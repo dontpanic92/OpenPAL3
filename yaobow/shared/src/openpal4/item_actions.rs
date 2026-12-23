@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiPointer, UiRect, UiTree, UiVisual, surface::draw_visual_scaled},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::build_ui_tree;
+use crate::loaders::cegui::ui_tree::{build_pal4_dialog_tree, build_ui_tree, nine_slice_visual};
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
@@ -58,20 +58,16 @@ impl Default for State {
 }
 
 struct Artwork {
-    popup: Option<ComRc<IUiLayoutHandle>>,
     targets: Option<ComRc<IUiLayoutHandle>>,
-    dialog: Option<ComRc<IUiLayoutHandle>>,
-    panels: Vec<Sprite>,
+    popup_panel: UiVisual,
     buttons: Vec<Sprite>,
 }
 
 impl Default for Artwork {
     fn default() -> Self {
         Self {
-            popup: None,
             targets: None,
-            dialog: None,
-            panels: Vec::new(),
+            popup_panel: UiVisual::None,
             buttons: Vec::new(),
         }
     }
@@ -259,33 +255,6 @@ impl Pal4ItemActions {
         r
     }
 
-    fn panel(&self, ui: &ComRc<IUiHost>, r: Rect, part: usize, ox: f32, oy: f32, scale: f32) {
-        let art = self.art.borrow();
-        if art.panels.len() != 18 {
-            return;
-        }
-        let edge = if part == 0 { 17. } else { 13. };
-        let xs = [r.x, r.x + edge, r.x + r.w - edge, r.x + r.w];
-        let ys = [r.y, r.y + edge, r.y + r.h - edge, r.y + r.h];
-        let order = [0, 1, 2, 7, 8, 3, 6, 5, 4];
-        for (i, index) in order.iter().enumerate() {
-            let x = i % 3;
-            let y = i / 3;
-            art.panels[part * 9 + index].draw(
-                ui,
-                Rect {
-                    x: xs[x],
-                    y: ys[y],
-                    w: xs[x + 1] - xs[x],
-                    h: ys[y + 1] - ys[y],
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
-    }
-
     fn text(
         ui: &ComRc<IUiHost>,
         r: Rect,
@@ -367,9 +336,6 @@ impl Pal4ItemActions {
         dialog: bool,
         state: &State,
     ) -> Vec<UiEvent> {
-        let Some(handle) = &layout.0 else {
-            return Vec::new();
-        };
         let mut tree_guard = if dialog {
             self.dialog_tree.borrow_mut()
         } else {
@@ -378,12 +344,18 @@ impl Pal4ItemActions {
         let Some(tree) = tree_guard.as_mut() else {
             return Vec::new();
         };
+        if !dialog && layout.0.is_none() {
+            return Vec::new();
+        }
         for node in tree.roots_mut() {
             let id = node.id as i32;
             let visible = if dialog {
-                ["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
-                    && (node.name == "BtOk") == (state.mode == 3)
+                node.name == "__panel_top"
+                    || node.name == "__panel_bottom"
+                    || (["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
+                        && (node.name == "BtOk") == (state.mode == 3))
             } else {
+                let handle = layout.0.as_ref().unwrap();
                 let mut cur = id;
                 let mut ok = true;
                 while cur >= 0 {
@@ -429,28 +401,19 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         dialog: Option<ComRc<IUiLayoutHandle>>,
     ) {
         let mut art = self.art.borrow_mut();
-        let dialog_art = NativeLayout(dialog.clone());
-        let popup_art = NativeLayout(popup.clone());
-        art.panels.clear();
-        for part in 0..2 {
-            for i in 0..9 {
-                let prefix = if part == 0 {
-                    "wentikuang"
-                } else {
-                    "wentikuangb"
-                };
-                art.panels
-                    .push(dialog_art.sprite("duihuakuang0", &format!("{prefix}{}", i + 1)));
-            }
-        }
+        let popup_art = NativeLayout(popup);
+        art.popup_panel = dialog
+            .as_ref()
+            .map(|d| nine_slice_visual(d, "duihuakuang0", "wentikuang", 17.0))
+            .unwrap_or(UiVisual::None);
         art.buttons = (0..3)
             .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
         *self.targets_tree.borrow_mut() = targets.as_ref().map(build_ui_tree);
-        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
-        art.popup = popup;
+        *self.dialog_tree.borrow_mut() = dialog
+            .as_ref()
+            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
         art.targets = targets;
-        art.dialog = dialog;
     }
 
     fn reset(&self) {
@@ -588,7 +551,17 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 w: 76.,
                 h: 66.,
             };
-            self.panel(&ui, panel, 0, ox, oy, scale);
+            draw_visual_scaled(
+                &ui,
+                &self.art.borrow().popup_panel,
+                UiRect::new(
+                    ox + panel.x * scale,
+                    oy + panel.y * scale,
+                    panel.w * scale,
+                    panel.h * scale,
+                ),
+                scale,
+            );
             let moved = state.pointer_ready && (x != state.pointer_x || y != state.pointer_y);
             state.pointer_x = x;
             state.pointer_y = y;
@@ -748,31 +721,20 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         } else if mode == 2 || mode == 3 {
             let dx = 263.5;
             let dy = 230.;
-            self.panel(
+            let yes_name = if mode == 3 { "BtOk" } else { "BtYes" };
+            let events = self.draw(
                 &ui,
-                Rect {
-                    x: dx,
-                    y: dy,
-                    w: 273.,
-                    h: 73.,
-                },
-                0,
-                ox,
-                oy,
+                &NativeLayout(None),
+                ox + dx * scale,
+                oy + dy * scale,
                 scale,
-            );
-            self.panel(
-                &ui,
-                Rect {
-                    x: dx,
-                    y: dy + 73.,
-                    w: 273.,
-                    h: 34.,
-                },
-                1,
-                ox,
-                oy,
-                scale,
+                x - dx,
+                y - dy,
+                down,
+                press,
+                release,
+                true,
+                &state,
             );
             let text = Rect {
                 x: dx + 22.,
@@ -798,22 +760,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     scale,
                 );
             }
-            let dialog = NativeLayout(self.art.borrow().dialog.clone());
-            let yes_name = if mode == 3 { "BtOk" } else { "BtYes" };
-            for event in self.draw(
-                &ui,
-                &dialog,
-                ox + dx * scale,
-                oy + dy * scale,
-                scale,
-                x - dx,
-                y - dy,
-                down,
-                press,
-                release,
-                true,
-                &state,
-            ) {
+            for event in events {
                 if let UiEvent::Clicked { name, .. } = event {
                     if name == yes_name {
                         if mode == 2 {

@@ -230,6 +230,8 @@ fn parse_node(node: roxmltree::Node, next_id: &mut u32) -> anyhow::Result<UiNode
             thumb_start: (0.0, 0.0),
             track_pad_start: 0.0,
             track_pad_end: 0.0,
+            track_cross: None,
+            thumb_cross: None,
         }
     } else if node.attribute("InBPic").is_some()
         && node.attribute("NormalCapFontFColor").is_some()

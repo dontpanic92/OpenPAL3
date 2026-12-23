@@ -6,7 +6,7 @@ use crosscom::ComRc;
 
 use crate::comdef::{IUiHost, IUiTreeImpl};
 
-use super::surface::{UiSurface, draw_visual};
+use super::surface::{UiSurface, draw_visual, draw_visual_scaled};
 use super::widgets::{
     ListBoxRow, ListBoxStyle, ScrollTextMetrics, caption_pixel_size, caption_scroll_range,
     draw_colored_prompt, draw_scroll_text, render_list_box, scroll_text_lines,
@@ -148,6 +148,13 @@ pub enum ControlKind {
         thumb_start: (f32, f32),
         track_pad_start: f32,
         track_pad_end: f32,
+        /// Optional `(offset, size)` in design pixels along the cross-axis for
+        /// the track visual (drawn between the end buttons). When `None`,
+        /// `node.visual` fills the full node rect.
+        track_cross: Option<(f32, f32)>,
+        /// Optional `(offset, size)` in design pixels along the cross-axis for
+        /// the thumb. When `None`, the thumb fills the node's cross-axis width.
+        thumb_cross: Option<(f32, f32)>,
     },
     ListBox {
         items: Vec<String>,
@@ -667,6 +674,11 @@ impl UiTree {
         &mut self.roots
     }
 
+    /// Appends a top-level node to the tree.
+    pub fn push_root(&mut self, node: UiNode) {
+        self.roots.push(node);
+    }
+
     pub fn node(&self, id: u32) -> Option<&UiNode> {
         self.roots.iter().find_map(|r| r.find_id_ref(id))
     }
@@ -930,9 +942,15 @@ impl UiTree {
                 if let Some(node) = self.node_mut(scroll_target) {
                     match &mut node.kind {
                         ControlKind::ScrollBar {
-                            value, max, step, ..
+                            vertical,
+                            min,
+                            max,
+                            value,
+                            step,
+                            ..
                         } => {
-                            let next = (*value + delta * (*step).max(1.0)).clamp(0.0, *max);
+                            let dir = if *vertical { delta } else { pointer.wheel };
+                            let next = (*value + dir * (*step).max(1.0)).clamp(*min, *max);
                             if (next - *value).abs() > f32::EPSILON {
                                 *value = next;
                                 events.push(UiEvent::ScrollChanged {
@@ -1133,9 +1151,9 @@ fn render_node(
         ControlKind::Panel | ControlKind::Static => {
             if let Some(states) = &node.state_visuals {
                 let visual = states.pick(node.enabled, false, false, node.focused);
-                draw_visual(surface, visual, rect);
+                draw_visual_scaled(surface, visual, rect, scale);
             } else {
-                draw_visual(surface, &node.visual, rect);
+                draw_visual_scaled(surface, &node.visual, rect, scale);
             }
         }
         ControlKind::Button {
@@ -1149,9 +1167,9 @@ fn render_node(
                 } else {
                     states.pick(node.enabled, pressed, hovered || node.focused, false)
                 };
-                draw_visual(surface, visual, rect);
+                draw_visual_scaled(surface, visual, rect, scale);
             } else {
-                draw_visual(surface, &node.visual, rect);
+                draw_visual_scaled(surface, &node.visual, rect, scale);
             }
             if clicked && node.enabled {
                 if let Some(sound_id) = *click_sound {
@@ -1212,8 +1230,9 @@ fn render_node(
             thumb_start,
             track_pad_start,
             track_pad_end,
+            track_cross,
+            thumb_cross,
         } => {
-            draw_visual(surface, &node.visual, rect);
             let prev_value = *value;
             let end = *end_size * scale;
             let pad_start = *track_pad_start * scale + end;
@@ -1225,6 +1244,16 @@ fn render_node(
             };
             let track_span =
                 (if *vertical { rect.height } else { rect.width } - pad_start - pad_end).max(0.0);
+            let track_rect = match *track_cross {
+                Some((off, size)) if *vertical => {
+                    UiRect::new(rect.x + off * scale, track_origin, size * scale, track_span)
+                }
+                Some((off, size)) => {
+                    UiRect::new(track_origin, rect.y + off * scale, track_span, size * scale)
+                }
+                None => rect,
+            };
+            draw_visual(surface, &node.visual, track_rect);
             let t_len = (*thumb_len * scale).clamp(1.0, track_span.max(1.0));
             let travel = (track_span - t_len).max(0.0);
             let range = (*max - *min).max(0.0);
@@ -1238,12 +1267,20 @@ fn render_node(
                     track_origin
                 }
             };
-            let thumb_pos = thumb_pos_for(*value);
-            let thumb_rect = if *vertical {
-                UiRect::new(rect.x, thumb_pos, rect.width, t_len)
-            } else {
-                UiRect::new(thumb_pos, rect.y, t_len, rect.height)
+            let thumb_rect_at = |pos: f32| -> UiRect {
+                match (*vertical, *thumb_cross) {
+                    (true, Some((off, size))) => {
+                        UiRect::new(rect.x + off * scale, pos, size * scale, t_len)
+                    }
+                    (true, None) => UiRect::new(rect.x, pos, rect.width, t_len),
+                    (false, Some((off, size))) => {
+                        UiRect::new(pos, rect.y + off * scale, t_len, size * scale)
+                    }
+                    (false, None) => UiRect::new(pos, rect.y, t_len, rect.height),
+                }
             };
+            let thumb_pos = thumb_pos_for(*value);
+            let thumb_rect = thumb_rect_at(thumb_pos);
 
             let up_rect = if *vertical {
                 UiRect::new(rect.x, rect.y, rect.width, end)
@@ -1385,18 +1422,14 @@ fn render_node(
             }
 
             let final_thumb_pos = thumb_pos_for(*value);
-            let final_thumb_rect = if *vertical {
-                UiRect::new(rect.x, final_thumb_pos, rect.width, t_len)
-            } else {
-                UiRect::new(final_thumb_pos, rect.y, t_len, rect.height)
-            };
+            let final_thumb_rect = thumb_rect_at(final_thumb_pos);
             let t_pressed = part_pressed == Some(ScrollBarPart::Thumb);
             let t_hovered = if part_pressed.is_some() {
                 t_pressed
             } else {
                 thumb_hovered
             };
-            if bar_enabled || up.is_some() {
+            if bar_enabled || (up.is_some() && *thumb_len > 0.0) {
                 draw_thumb(
                     surface,
                     thumb,
@@ -1404,7 +1437,7 @@ fn render_node(
                     scale,
                     bar_enabled,
                     t_pressed,
-                    t_hovered,
+                    t_hovered || node.focused,
                 );
             }
         }
@@ -2040,5 +2073,123 @@ mod tests {
         assert!(!com.node_visible(2));
         assert!((com.node_rect(2, 100.0, 50.0, 2.0, 0) - 130.0).abs() < 0.01);
         assert!((com.node_rect(2, 100.0, 50.0, 2.0, 1) - 102.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrollbar_cross_axis_insets_and_horizontal_wheel() {
+        let surface = MockUiSurface::default();
+        let mut vbar = UiNode::new(
+            1,
+            "vbar",
+            UiRect::new(0.0, 0.0, 34.0, 200.0),
+            ControlKind::ScrollBar {
+                vertical: true,
+                min: 0.0,
+                max: 100.0,
+                value: 0.0,
+                step: 10.0,
+                page: 50.0,
+                up: None,
+                down: None,
+                end_size: 29.0,
+                thumb: ThumbVisual::Single(StateVisuals {
+                    normal: UiVisual::Sprite(UiSprite {
+                        texture_id: 2,
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                    }),
+                    ..StateVisuals::default()
+                }),
+                thumb_len: 40.0,
+                click_sound: None,
+                active_part: None,
+                repeat_timer: 0.0,
+                thumb_start: (0.0, 0.0),
+                track_pad_start: 0.0,
+                track_pad_end: 0.0,
+                track_cross: Some((15.0, 5.0)),
+                thumb_cross: Some((11.0, 12.0)),
+            },
+        );
+        vbar.visual = UiVisual::Sprite(UiSprite {
+            texture_id: 1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+
+        let hbar = UiNode::new(
+            2,
+            "hbar",
+            UiRect::new(50.0, 0.0, 125.0, 20.0),
+            ControlKind::ScrollBar {
+                vertical: false,
+                min: 0.0,
+                max: 100.0,
+                value: 50.0,
+                step: 1.0,
+                page: 1.0,
+                up: None,
+                down: None,
+                end_size: 0.0,
+                thumb: ThumbVisual::Single(StateVisuals {
+                    normal: UiVisual::Sprite(UiSprite {
+                        texture_id: 3,
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                    }),
+                    hover: UiVisual::Sprite(UiSprite {
+                        texture_id: 4,
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                    }),
+                    ..StateVisuals::default()
+                }),
+                thumb_len: 25.0,
+                click_sound: None,
+                active_part: None,
+                repeat_timer: 0.0,
+                thumb_start: (0.0, 0.0),
+                track_pad_start: 0.0,
+                track_pad_end: 0.0,
+                track_cross: None,
+                thumb_cross: None,
+            },
+        );
+
+        let mut tree = UiTree::from_roots(vec![vbar, hbar]);
+        tree.find_mut("hbar").unwrap().focused = true;
+        let events = tree.render(
+            &surface,
+            [0.0, 0.0],
+            1.0,
+            UiPointer {
+                x: 80.0,
+                y: 10.0,
+                wheel: 2.0,
+                ..UiPointer::default()
+            },
+        );
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            UiEvent::ScrollChanged { name, value, .. } if name == "hbar" && (*value - 52.0).abs() < 0.01
+        )));
+        let ops = surface.ops.borrow();
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            DrawOp::Sprite(s, rect)
+                if s.texture_id == 1
+                    && (rect.x - 15.0).abs() < 0.01
+                    && (rect.y - 29.0).abs() < 0.01
+                    && (rect.width - 5.0).abs() < 0.01
+                    && (rect.height - 142.0).abs() < 0.01
+        )));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            DrawOp::Sprite(s, rect)
+                if s.texture_id == 2
+                    && (rect.x - 11.0).abs() < 0.01
+                    && (rect.width - 12.0).abs() < 0.01
+        )));
+        // Focused horizontal slider uses its hover/highlight thumb texture (4).
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, DrawOp::Sprite(s, _) if s.texture_id == 4))
+        );
     }
 }

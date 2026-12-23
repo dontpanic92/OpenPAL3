@@ -570,52 +570,6 @@ impl ListChrome {
             scale,
         );
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_scrollbar(
-        &self,
-        ui: &ComRc<IUiHost>,
-        up: Rect,
-        down_btn: Rect,
-        track: Rect,
-        thumb_x: f32,
-        thumb_w: f32,
-        cap_h: f32,
-        page: f32,
-        content: f32,
-        scroll: f32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        mouse_down: bool,
-    ) {
-        self.track.draw(ui, track, ox, oy, scale);
-        let btn_state = |r: Rect| {
-            if r.contains(x, y) {
-                if mouse_down { 2 } else { 1 }
-            } else {
-                0
-            }
-        };
-        self.up[btn_state(up)].draw(ui, up, ox, oy, scale);
-        self.down[btn_state(down_btn)].draw(ui, down_btn, ox, oy, scale);
-        let min_thumb = cap_h * 2.;
-        let max_scroll = (content - page).max(0.);
-        if max_scroll <= 0. || track.h < min_thumb {
-            return;
-        }
-        let thumb_h = min_thumb.max(track.h.min(track.h * (page / page.max(content))));
-        let thumb_y = track.y + (track.h - thumb_h) * (scroll / max_scroll).clamp(0., 1.);
-        let thumb = Rect {
-            x: thumb_x,
-            y: thumb_y,
-            w: thumb_w,
-            h: thumb_h,
-        };
-        self.draw_thumb(ui, thumb, cap_h, thumb.contains(x, y), ox, oy, scale);
-    }
 }
 
 #[derive(Clone, Default)]

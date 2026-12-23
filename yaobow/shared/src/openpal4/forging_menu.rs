@@ -3,11 +3,14 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
+use crate::loaders::cegui::ui_tree::{
+    attach_pal4_scrollbar, build_pal4_dialog_tree, build_ui_tree, set_node_sprite,
+    sync_pal4_scrollbar,
+};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
@@ -166,6 +169,7 @@ impl Pal4ForgingMenu {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_layout(
         &self,
         ui: &ComRc<IUiHost>,
@@ -180,12 +184,19 @@ impl Pal4ForgingMenu {
         can_act: bool,
         has_eq_caption: bool,
         mode: i32,
+        rx_list: Rect,
+        rx_content: f32,
+        rx_scroll: f32,
+        eq_list: Rect,
     ) -> Vec<UiEvent> {
         let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
             return Vec::new();
         };
         for node in tree.roots_mut() {
+            if node.name == "__rx_scrollbar" || node.name == "__eq_scrollbar" {
+                continue;
+            }
             node.visible = self.visible(node.id as i32, mode, has_eq_caption);
             let mut enabled = true;
             let mut sel = false;
@@ -201,6 +212,24 @@ impl Pal4ForgingMenu {
                 *selected = sel;
             }
         }
+        sync_pal4_scrollbar(
+            tree,
+            "__rx_scrollbar",
+            UiRect::new(rx_list.x + rx_list.w - 34., rx_list.y, 34., rx_list.h),
+            (rx_list.h - 26.).max(1.),
+            rx_content,
+            rx_scroll,
+            rx_list.w > 34. && rx_list.h > 58.,
+        );
+        sync_pal4_scrollbar(
+            tree,
+            "__eq_scrollbar",
+            UiRect::new(eq_list.x + eq_list.w - 34., eq_list.y, 34., eq_list.h),
+            (eq_list.h - 26.).max(1.),
+            162.,
+            0.,
+            mode > 0 && eq_list.w > 34. && eq_list.h > 58.,
+        );
         let pointer = UiPointer {
             x: ox + x * scale,
             y: oy + y * scale,
@@ -356,58 +385,6 @@ impl Pal4ForgingMenu {
         }
     }
 
-    fn scrollbar(
-        &self,
-        ui: &ComRc<IUiHost>,
-        list: Rect,
-        content: f32,
-        scroll: f32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-    ) {
-        let bar_x = list.x + list.w - 34.;
-        let up = Rect {
-            x: bar_x,
-            y: list.y,
-            w: 34.,
-            h: 29.,
-        };
-        let dn = Rect {
-            x: bar_x,
-            y: list.y + list.h - 29.,
-            w: 34.,
-            h: 29.,
-        };
-        let track = Rect {
-            x: bar_x + 15.,
-            y: list.y + 29.,
-            w: 5.,
-            h: (list.h - 58.).max(0.),
-        };
-        self.chrome.borrow().draw_scrollbar(
-            ui,
-            up,
-            dn,
-            track,
-            bar_x + 11.,
-            12.,
-            11.,
-            (list.h - 26.).max(1.),
-            content,
-            scroll,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            down,
-        );
-    }
-
     fn dialog(
         &self,
         ui: &ComRc<IUiHost>,
@@ -436,16 +413,26 @@ impl Pal4ForgingMenu {
             0.,
             0.35,
         );
-        ui.fill_rect(
-            left,
-            top,
-            left + 273. * scale,
-            top + 107. * scale,
-            0.1,
-            0.07,
-            0.05,
-            0.96,
-        );
+        let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
+        let events = if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+            for node in tree.roots_mut() {
+                node.visible = node.name == "__panel_top"
+                    || node.name == "__panel_bottom"
+                    || node.name == yes
+                    || (state.pending != 0 && node.name == "BtNo");
+            }
+            let pointer = UiPointer {
+                x: left + (x - dx) * scale,
+                y: top + (y - dy) * scale,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            };
+            tree.render(ui, [left, top], scale, pointer)
+        } else {
+            Vec::new()
+        };
         let message = if state.pending == 0 {
             state.feedback.clone()
         } else if self.game.prescription_need_potential(state.pending)
@@ -468,23 +455,6 @@ impl Pal4ForgingMenu {
             1.,
             &message,
         );
-        let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
-        let events = if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
-            for node in tree.roots_mut() {
-                node.visible = node.name == yes || (state.pending != 0 && node.name == "BtNo");
-            }
-            let pointer = UiPointer {
-                x: left + (x - dx) * scale,
-                y: top + (y - dy) * scale,
-                down,
-                clicked: press,
-                released: release,
-                ..UiPointer::default()
-            };
-            tree.render(ui, [left, top], scale, pointer)
-        } else {
-            Vec::new()
-        };
         for event in events {
             if let UiEvent::Clicked { name, .. } = event {
                 if name == yes {
@@ -572,6 +542,8 @@ impl Pal4ForgingMenu {
                 has_eq_caption = true;
             }
         }
+        let rx_list = art.rect("ListPrescription");
+        let eq_list = art.rect("ListEquipment");
         let mut action_clicked = false;
         for event in self.draw_layout(
             ui,
@@ -586,9 +558,13 @@ impl Pal4ForgingMenu {
             can_act,
             has_eq_caption,
             state.mode,
+            rx_list,
+            count as f32 * 27.,
+            state.scroll,
+            eq_list,
         ) {
-            if let UiEvent::Clicked { name, .. } = event {
-                match name.as_str() {
+            match event {
+                UiEvent::Clicked { name, .. } => match name.as_str() {
                     "ButtonLeft" if state.mode > 0 => role_delta = -1,
                     "ButtonRight" if state.mode > 0 => role_delta = 1,
                     "anniu1" => action_clicked = true,
@@ -601,7 +577,12 @@ impl Pal4ForgingMenu {
                             state.hovered_eq = -1;
                         }
                     }
+                },
+                UiEvent::ScrollChanged { name, value, .. } if name == "__rx_scrollbar" => {
+                    state.scroll = value;
+                    self.clamp(state);
                 }
+                _ => {}
             }
         }
         if state.mode == 0 && selected > 0 {
@@ -625,7 +606,6 @@ impl Pal4ForgingMenu {
                 }
             }
         }
-        let eq_list = art.rect("ListEquipment");
         if state.mode > 0 {
             self.header(
                 ui,
@@ -753,7 +733,6 @@ impl Pal4ForgingMenu {
                     }),
                 );
             }
-            self.scrollbar(ui, eq_list, 162., 0., ox, oy, scale, x, y, down);
             let eq = self.game.equipped_item(role, state.equip);
             if eq > 0 {
                 self.formatted(
@@ -959,18 +938,6 @@ impl Pal4ForgingMenu {
                 }),
             );
         }
-        self.scrollbar(
-            ui,
-            list,
-            count as f32 * 27.,
-            state.scroll,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            down,
-        );
         let selected = if count > 0 {
             self.game.prescription_id(state.mode, state.selected)
         } else {
@@ -1078,8 +1045,35 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         art.image("zuozi", 0, "zi0", "zhuzao");
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
         *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
-        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
-        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
+        *self.tree.borrow_mut() = layout.as_ref().map(|l| {
+            let mut tree = build_ui_tree(l);
+            for (idx, (node_name, win_name)) in [
+                ("__rx_scrollbar", "ListPrescription"),
+                ("__eq_scrollbar", "ListEquipment"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = art.rect(win_name);
+                attach_pal4_scrollbar(
+                    &mut tree,
+                    l,
+                    u32::MAX - 10 - idx as u32,
+                    node_name,
+                    "ListPrescription",
+                    UiRect::new(r.x + r.w - 34., r.y, 34., r.h),
+                    29.,
+                    Some((15., 5.)),
+                    Some((11., 12.)),
+                    11.,
+                    27.,
+                );
+            }
+            tree
+        });
+        *self.dialog_tree.borrow_mut() = dialog
+            .as_ref()
+            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
         *self.layout.borrow_mut() = layout;
     }
     fn preview_product_id(&self) -> i32 {

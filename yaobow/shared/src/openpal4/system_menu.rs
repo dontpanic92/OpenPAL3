@@ -3,15 +3,17 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiPointer, UiTree},
+    ui::{ControlKind, StateVisuals, ThumbVisual, UiEvent, UiNode, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
+use crate::loaders::cegui::ui_tree::{
+    build_pal4_dialog_tree, build_ui_tree, layout_visual, set_node_sprite,
+};
 
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
-    native_ui::{NativeLayout, Rect, SaveRows, Sprite},
+    native_ui::{NativeLayout, Rect, SaveRows},
     ui_action::ui_action,
 };
 
@@ -47,15 +49,11 @@ struct State {
     held: i32,
     dragging: i32,
     drag_origin: f32,
-    thumb_drag: bool,
-    drag_offset: f32,
+    audio_dirty: bool,
     audio_focus: i32,
     setting_focus: i32,
     music_highlight: bool,
     sound_highlight: bool,
-    audio_hover: i32,
-    audio_x: f32,
-    audio_y: f32,
     waiting: bool,
     feedback: String,
 }
@@ -71,15 +69,11 @@ impl Default for State {
             held: -1,
             dragging: -1,
             drag_origin: 0.,
-            thumb_drag: false,
-            drag_offset: 0.,
+            audio_dirty: false,
             audio_focus: 0,
             setting_focus: -1,
             music_highlight: false,
             sound_highlight: false,
-            audio_hover: -1,
-            audio_x: 0.,
-            audio_y: 0.,
             waiting: false,
             feedback: String::new(),
         }
@@ -88,14 +82,7 @@ impl Default for State {
 
 struct Artwork {
     layout: Option<ComRc<IUiLayoutHandle>>,
-    dialog: Option<ComRc<IUiLayoutHandle>>,
     portable: Option<ComRc<IUiLayoutHandle>>,
-    panels: Vec<Sprite>,
-    buttons: Vec<Sprite>,
-    thumb: Sprite,
-    thumb_highlight: Sprite,
-    marker: Sprite,
-    portable_marker: Sprite,
     rows: SaveRows,
     portable_rows: SaveRows,
 }
@@ -104,14 +91,7 @@ impl Default for Artwork {
     fn default() -> Self {
         Self {
             layout: None,
-            dialog: None,
             portable: None,
-            panels: Vec::new(),
-            buttons: Vec::new(),
-            thumb: Sprite::default(),
-            thumb_highlight: Sprite::default(),
-            marker: Sprite::default(),
-            portable_marker: Sprite::default(),
             rows: SaveRows::default(),
             portable_rows: SaveRows::default(),
         }
@@ -157,7 +137,6 @@ impl Pal4SystemMenu {
             state.audio_focus = 0;
             state.music_highlight = true;
             state.sound_highlight = false;
-            state.audio_hover = -1;
         }
         if mode == 3 {
             state.modal = 2;
@@ -334,17 +313,57 @@ impl Pal4SystemMenu {
             return Vec::new();
         };
         let interactive = !state.waiting && (modal || state.modal < 0);
+        let portable = self.standalone_save_active();
+        let native = NativeLayout(Some(layout.clone()));
+        let prefix = if portable { "BtnLoad" } else { "BtnData" };
+        let marker_rect = if !modal && state.mode < 2 {
+            let selected = native.rect(&format!("{prefix}{}", state.page));
+            let mask = native.rect(if portable {
+                "ImgSelectMask"
+            } else {
+                "ImgDataMask"
+            });
+            Some(UiRect::new(
+                selected.x - 30.,
+                selected.y - 25.,
+                mask.w,
+                mask.h,
+            ))
+        } else {
+            None
+        };
         for node in tree.roots_mut() {
             let id = node.id as i32;
+            if !modal && node.name == "__page_marker" {
+                node.visible = marker_rect.is_some();
+                if let Some(r) = marker_rect {
+                    node.rect = r;
+                }
+                continue;
+            }
+            if !modal && (node.name == "ScroolAudio1" || node.name == "ScroolAudio2") {
+                let is_music = node.name == "ScroolAudio1";
+                node.visible = !portable && state.mode == 2;
+                node.enabled = interactive;
+                node.focused = if is_music {
+                    state.music_highlight
+                } else {
+                    state.sound_highlight
+                };
+                if let ControlKind::ScrollBar { value, .. } = &mut node.kind {
+                    *value = (self.game.audio_volume(is_music) * 100.0).round();
+                }
+                continue;
+            }
             node.visible = if modal {
-                ["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
-                    && (node.name == "BtOk") == (state.modal == 4)
+                node.name == "__panel_top"
+                    || node.name == "__panel_bottom"
+                    || (["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
+                        && (node.name == "BtOk") == (state.modal == 4))
             } else {
-                self.standalone_save_active() || self.visible(layout, id, state)
+                portable || self.visible(layout, id, state)
             };
-            let sel = !modal
-                && !self.standalone_save_active()
-                && self.setting_selected(state, &node.name);
+            let sel = !modal && !portable && self.setting_selected(state, &node.name);
             let focused = interactive
                 && !modal
                 && !self.game.portable_save_active()
@@ -365,6 +384,7 @@ impl Pal4SystemMenu {
                 down,
                 clicked: press,
                 released: release,
+                wheel: ui.mouse_wheel(),
                 ..UiPointer::default()
             }
         } else {
@@ -498,33 +518,6 @@ impl Pal4SystemMenu {
         );
     }
 
-    fn panel(&self, ui: &ComRc<IUiHost>, r: Rect, part: usize, ox: f32, oy: f32, scale: f32) {
-        let art = self.art.borrow();
-        if art.panels.len() != 18 {
-            return;
-        }
-        let edge = if part == 0 { 17. } else { 13. };
-        let xs = [r.x, r.x + edge, r.x + r.w - edge, r.x + r.w];
-        let ys = [r.y, r.y + edge, r.y + r.h - edge, r.y + r.h];
-        let order = [0, 1, 2, 7, 8, 3, 6, 5, 4];
-        for (i, index) in order.iter().enumerate() {
-            let x = i % 3;
-            let y = i / 3;
-            art.panels[part * 9 + index].draw(
-                ui,
-                Rect {
-                    x: xs[x],
-                    y: ys[y],
-                    w: xs[x + 1] - xs[x],
-                    h: ys[y + 1] - ys[y],
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
-    }
-
     fn confirmation(
         ui: &ComRc<IUiHost>,
         r: Rect,
@@ -538,12 +531,65 @@ impl Pal4SystemMenu {
     }
 }
 
-fn audio_thumb(slider: Rect, value: f32) -> Rect {
-    Rect {
-        x: slider.x + value * (slider.w - 25.).max(0.),
-        y: slider.y,
-        w: 25.,
-        h: slider.h,
+fn attach_page_marker(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
+    let mut marker = UiNode::new(
+        u32::MAX - 10,
+        "__page_marker",
+        UiRect::new(0.0, 0.0, 0.0, 0.0),
+        ControlKind::Static,
+    );
+    marker.visual = layout_visual(layout, "jingquedianji0", "huali");
+    marker.visible = false;
+    tree.push_root(marker);
+}
+
+fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
+    let native = NativeLayout(Some(layout.clone()));
+    let thumb_normal = layout_visual(layout, "gy0", "huakuai");
+    let thumb_hi = layout_visual(layout, "gy0", "huakuai2");
+    for (idx, name) in ["ScroolAudio1", "ScroolAudio2"].into_iter().enumerate() {
+        let r = native.rect(name);
+        let kind = ControlKind::ScrollBar {
+            vertical: false,
+            min: 0.0,
+            max: 100.0,
+            value: 100.0,
+            step: 1.0,
+            page: 1.0,
+            up: None,
+            down: None,
+            end_size: 0.0,
+            thumb: ThumbVisual::Single(StateVisuals {
+                normal: thumb_normal.clone(),
+                hover: thumb_hi.clone(),
+                pressed: thumb_hi.clone(),
+                disabled: thumb_normal.clone(),
+                selected: thumb_hi.clone(),
+            }),
+            thumb_len: 25.0,
+            click_sound: None,
+            active_part: None,
+            repeat_timer: 0.0,
+            thumb_start: (0.0, 0.0),
+            track_pad_start: 0.0,
+            track_pad_end: 0.0,
+            track_cross: None,
+            thumb_cross: None,
+        };
+        if let Some(node) = tree.find_mut(name) {
+            node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+            node.kind = kind;
+            node.state_visuals = None;
+        } else {
+            let mut node = UiNode::new(
+                u32::MAX - 20 - idx as u32,
+                name,
+                UiRect::new(r.x, r.y, r.w, r.h),
+                kind,
+            );
+            node.visible = false;
+            tree.push_root(node);
+        }
     }
 }
 
@@ -554,39 +600,27 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         dialog: Option<ComRc<IUiLayoutHandle>>,
     ) {
         let mut art = self.art.borrow_mut();
-        let main = NativeLayout(layout.clone());
-        let dialog_art = NativeLayout(dialog.clone());
-        art.panels.clear();
-        for part in 0..2 {
-            for i in 0..9 {
-                let prefix = if part == 0 {
-                    "wentikuang"
-                } else {
-                    "wentikuangb"
-                };
-                art.panels
-                    .push(dialog_art.sprite("duihuakuang0", &format!("{prefix}{}", i + 1)));
-            }
-        }
-        art.buttons = (0..3)
-            .map(|i| dialog_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
-            .collect();
-        art.thumb = main.sprite("gy0", "huakuai");
-        art.thumb_highlight = main.sprite("gy0", "huakuai2");
-        art.marker = main.sprite("jingquedianji0", "huali");
         art.rows = SaveRows::new(layout.clone(), "ImgDataMask");
-        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
-        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
+        *self.tree.borrow_mut() = layout.as_ref().map(|l| {
+            let mut t = build_ui_tree(l);
+            attach_page_marker(&mut t, l);
+            attach_audio_sliders(&mut t, l);
+            t
+        });
+        *self.dialog_tree.borrow_mut() = dialog
+            .as_ref()
+            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
         art.layout = layout;
-        art.dialog = dialog;
     }
 
     fn install_portable(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let mut art = self.art.borrow_mut();
-        let portable = NativeLayout(layout.clone());
-        art.portable_marker = portable.sprite("jingquedianji0", "huali");
         art.portable_rows = SaveRows::new(layout.clone(), "ImgSelectMask");
-        *self.portable_tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
+        *self.portable_tree.borrow_mut() = layout.as_ref().map(|l| {
+            let mut t = build_ui_tree(l);
+            attach_page_marker(&mut t, l);
+            t
+        });
         art.portable = layout;
     }
 
@@ -615,7 +649,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             self.game
                 .set_audio_volume(state.dragging == 0, state.drag_origin);
             state.dragging = -1;
-            state.thumb_drag = false;
+            state.audio_dirty = false;
             return true;
         }
         if state.modal >= 0 {
@@ -774,6 +808,15 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         };
         let blocked = state.modal >= 0 || state.waiting;
         let was_settings = state.mode == 2 && !portable;
+        if was_settings && !blocked && press {
+            for (i, name) in ["ScroolAudio1", "ScroolAudio2"].into_iter().enumerate() {
+                if layout.rect(name).contains(x, y) {
+                    state.dragging = i as i32;
+                    state.drag_origin = self.game.audio_volume(i == 0);
+                    break;
+                }
+            }
+        }
         let events = if let Some(handle) = &layout.0 {
             self.draw(
                 &ui, handle, ox, oy, scale, x, y, down, press, release, false, &state,
@@ -782,65 +825,66 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             Vec::new()
         };
         let prefix = if portable { "BtnLoad" } else { "BtnData" };
+        let mut save_audio = false;
         for event in events {
-            if let UiEvent::Clicked { name, .. } = event {
-                if portable && name == "BtnClose" {
-                    self.game.close();
-                    return;
+            match event {
+                UiEvent::Clicked { name, .. } => {
+                    if portable && name == "BtnClose" {
+                        self.game.close();
+                        return;
+                    }
+                    if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name)
+                    {
+                        self.set_mode(&mut state, i as i32);
+                        state.feedback.clear();
+                        state.held = -1;
+                        continue;
+                    }
+                    if was_settings
+                        && state.mode == 2
+                        && state.dragging < 0
+                        && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
+                    {
+                        self.game
+                            .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
+                        state.held = -1;
+                        continue;
+                    }
+                    if state.mode < 2
+                        && let Some(page) = name
+                            .strip_prefix(prefix)
+                            .and_then(|s| s.parse::<i32>().ok())
+                        && (0..10).contains(&page)
+                    {
+                        state.page = page;
+                        state.selected = 0;
+                        state.first = 0;
+                        state.held = -1;
+                    }
                 }
-                if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name) {
-                    self.set_mode(&mut state, i as i32);
-                    state.feedback.clear();
-                    state.held = -1;
-                    continue;
-                }
-                if was_settings
-                    && state.mode == 2
-                    && state.dragging < 0
-                    && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
+                UiEvent::ScrollChanged { name, value, .. }
+                    if was_settings && (name == "ScroolAudio1" || name == "ScroolAudio2") =>
                 {
+                    let is_music = name == "ScroolAudio1";
                     self.game
-                        .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
-                    state.held = -1;
-                    continue;
+                        .set_audio_volume(is_music, (value / 100.0).clamp(0.0, 1.0));
+                    if down {
+                        state.audio_dirty = true;
+                    } else {
+                        save_audio = true;
+                    }
                 }
-                if state.mode < 2
-                    && let Some(page) = name
-                        .strip_prefix(prefix)
-                        .and_then(|s| s.parse::<i32>().ok())
-                    && (0..10).contains(&page)
-                {
-                    state.page = page;
-                    state.selected = 0;
-                    state.first = 0;
-                    state.held = -1;
-                }
+                _ => {}
+            }
+        }
+        if !down && state.dragging >= 0 {
+            state.dragging = -1;
+            if state.audio_dirty {
+                state.audio_dirty = false;
+                save_audio = true;
             }
         }
         if state.mode < 2 {
-            let selected = layout.rect(&format!("{prefix}{}", state.page));
-            let mask = layout.rect(if portable {
-                "ImgSelectMask"
-            } else {
-                "ImgDataMask"
-            });
-            let marker = if portable {
-                &art.portable_marker
-            } else {
-                &art.marker
-            };
-            marker.draw(
-                &ui,
-                Rect {
-                    x: selected.x - 30.,
-                    y: selected.y - 25.,
-                    w: mask.w,
-                    h: mask.h,
-                },
-                ox,
-                oy,
-                scale,
-            );
             for page in 0..10 {
                 self.page_text(&ui, page, ox, oy, scale, &state);
             }
@@ -902,84 +946,6 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             }
         }
         if state.mode == 2 {
-            let mut save_audio = false;
-            let moved = x != state.audio_x || y != state.audio_y;
-            let mut hover = -1;
-            for i in 0..2 {
-                let r = layout.rect(if i == 0 {
-                    "ScroolAudio1"
-                } else {
-                    "ScroolAudio2"
-                });
-                let thumb = audio_thumb(r, self.game.audio_volume(i == 0));
-                if !blocked && press && r.contains(x, y) {
-                    state.dragging = i;
-                    state.drag_origin = self.game.audio_volume(i == 0);
-                    state.thumb_drag = thumb.contains(x, y);
-                    state.drag_offset = x - thumb.x;
-                    if !state.thumb_drag {
-                        let direction = if x < thumb.x {
-                            -1.
-                        } else if x > thumb.x + thumb.w {
-                            1.
-                        } else {
-                            0.
-                        };
-                        self.game.set_audio_volume(
-                            i == 0,
-                            (state.drag_origin + direction * 0.01).clamp(0., 1.),
-                        );
-                    }
-                }
-                if state.dragging == i {
-                    if state.thumb_drag && (down || release) {
-                        self.game.set_audio_volume(
-                            i == 0,
-                            ((x - r.x - state.drag_offset) / (r.w - 25.).max(1.)).clamp(0., 1.),
-                        );
-                    }
-                    if !down {
-                        state.dragging = -1;
-                        state.thumb_drag = false;
-                        save_audio = true;
-                    }
-                }
-                if !blocked && state.dragging < 0 && r.contains(x, y) && ui.mouse_wheel() != 0. {
-                    self.game.set_audio_volume(
-                        i == 0,
-                        (self.game.audio_volume(i == 0) + 0.01 * ui.mouse_wheel()).clamp(0., 1.),
-                    );
-                    save_audio = true;
-                }
-                let thumb = audio_thumb(r, self.game.audio_volume(i == 0));
-                let over = !blocked
-                    && thumb.contains(x, y)
-                    && (state.dragging < 0 || !state.thumb_drag || state.dragging == i);
-                if state.audio_hover == i && !over {
-                    Self::highlight(&mut state, i, false);
-                }
-                if over {
-                    hover = i;
-                    if moved || state.audio_hover != i || press || release {
-                        Self::highlight(&mut state, i, true);
-                    }
-                }
-                let highlighted = if i == 0 {
-                    state.music_highlight
-                } else {
-                    state.sound_highlight
-                };
-                let image =
-                    if !blocked && (highlighted || (state.dragging == i && state.thumb_drag)) {
-                        &art.thumb_highlight
-                    } else {
-                        &art.thumb
-                    };
-                image.draw(&ui, thumb, ox, oy, scale);
-            }
-            state.audio_hover = hover;
-            state.audio_x = x;
-            state.audio_y = y;
             if save_audio && !self.game.save_audio_settings() {
                 state.feedback = "音量已应用，但设定保存失败。".into();
                 state.modal = 4;
@@ -1046,32 +1012,25 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             );
             let dx = if state.modal == 2 { 240. } else { 263.5 };
             let dy = if state.modal == 2 { 240. } else { 230. };
-            self.panel(
-                &ui,
-                Rect {
-                    x: dx,
-                    y: dy,
-                    w: 273.,
-                    h: 73.,
-                },
-                0,
-                ox,
-                oy,
-                scale,
-            );
-            self.panel(
-                &ui,
-                Rect {
-                    x: dx,
-                    y: dy + 73.,
-                    w: 273.,
-                    h: 34.,
-                },
-                1,
-                ox,
-                oy,
-                scale,
-            );
+            let yes_name = if state.modal == 4 { "BtOk" } else { "BtYes" };
+            let modal_events = if let Some(handle) = &layout.0 {
+                self.draw(
+                    &ui,
+                    handle,
+                    ox + dx * scale,
+                    oy + dy * scale,
+                    scale,
+                    x - dx,
+                    y - dy,
+                    down,
+                    press,
+                    release,
+                    true,
+                    &state,
+                )
+            } else {
+                Vec::new()
+            };
             let message = Rect {
                 x: dx + 22.,
                 y: dy + 18.,
@@ -1104,26 +1063,6 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 };
                 Self::text(&ui, message, message_text, ox, oy, scale, true);
             }
-            let dialog = NativeLayout(art.dialog.clone());
-            let yes_name = if state.modal == 4 { "BtOk" } else { "BtYes" };
-            let modal_events = if let Some(handle) = &dialog.0 {
-                self.draw(
-                    &ui,
-                    handle,
-                    ox + dx * scale,
-                    oy + dy * scale,
-                    scale,
-                    x - dx,
-                    y - dy,
-                    down,
-                    press,
-                    release,
-                    true,
-                    &state,
-                )
-            } else {
-                Vec::new()
-            };
             for event in modal_events {
                 if let UiEvent::Clicked { name, .. } = event {
                     if name == yes_name {

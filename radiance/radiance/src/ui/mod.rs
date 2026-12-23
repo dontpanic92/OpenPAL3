@@ -108,6 +108,16 @@ impl SpriteSequence {
     }
 }
 
+/// 9-slice panel visual drawn as a 3×3 grid (row-major: TL, T, TR, L, C, R, BL, B, BR).
+///
+/// `edges` specifies `[left, top, right, bottom]` border thicknesses in logical units
+/// (multiplied by the tree's render scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiNineSlice {
+    pub slices: [UiSprite; 9],
+    pub edges: [f32; 4],
+}
+
 /// Format-agnostic visual attached to a UI node or widget state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum UiVisual {
@@ -118,6 +128,8 @@ pub enum UiVisual {
     Sprite(UiSprite),
     /// Frame-animated sequence of sprites.
     Animated(SpriteSequence),
+    /// 9-slice stretchable panel (corners fixed at logical `edges`, edges/center stretched).
+    NineSlice(UiNineSlice),
     /// Opaque game-specific symbol/picture ID resolved by [`UiSurface::draw_symbol`].
     Symbol(u32),
 }

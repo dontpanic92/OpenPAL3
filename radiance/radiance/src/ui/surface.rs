@@ -48,8 +48,13 @@ pub trait UiSurface {
     fn play_sound(&self, _sound_id: u32) {}
 }
 
-/// Draw any [`UiVisual`] onto `surface`.
+/// Draw any [`UiVisual`] onto `surface` at unit scale (`1.0`).
 pub fn draw_visual(surface: &dyn UiSurface, visual: &UiVisual, rect: UiRect) {
+    draw_visual_scaled(surface, visual, rect, 1.0);
+}
+
+/// Draw any [`UiVisual`] onto `surface` with logical-to-screen `scale` (used by `NineSlice`).
+pub fn draw_visual_scaled(surface: &dyn UiSurface, visual: &UiVisual, rect: UiRect, scale: f32) {
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
@@ -59,6 +64,41 @@ pub fn draw_visual(surface: &dyn UiSurface, visual: &UiVisual, rect: UiRect) {
         UiVisual::Animated(seq) => {
             if let Some(sprite) = seq.sample(surface.elapsed_time()) {
                 surface.draw_sprite(sprite, rect);
+            }
+        }
+        UiVisual::NineSlice(nine) => {
+            let s = scale.max(0.0);
+            let l = (nine.edges[0] * s).min(rect.width * 0.5);
+            let t = (nine.edges[1] * s).min(rect.height * 0.5);
+            let r = (nine.edges[2] * s).min((rect.width - l).max(0.0));
+            let b = (nine.edges[3] * s).min((rect.height - t).max(0.0));
+            let xs = [
+                rect.x,
+                rect.x + l,
+                rect.x + rect.width - r,
+                rect.x + rect.width,
+            ];
+            let ys = [
+                rect.y,
+                rect.y + t,
+                rect.y + rect.height - b,
+                rect.y + rect.height,
+            ];
+            for row in 0..3 {
+                let h = ys[row + 1] - ys[row];
+                if h <= 0.0 {
+                    continue;
+                }
+                for col in 0..3 {
+                    let w = xs[col + 1] - xs[col];
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let sprite = nine.slices[row * 3 + col];
+                    if sprite.texture_id != 0 {
+                        surface.draw_sprite(sprite, UiRect::new(xs[col], ys[row], w, h));
+                    }
+                }
             }
         }
         UiVisual::Symbol(id) => surface.draw_symbol(*id, rect),
@@ -270,5 +310,48 @@ pub(crate) mod mock {
         fn play_sound(&self, sound_id: u32) {
             self.ops.borrow_mut().push(DrawOp::Sound(sound_id));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mock::{DrawOp, MockUiSurface};
+    use super::*;
+    use crate::ui::UiNineSlice;
+
+    #[test]
+    fn nine_slice_scales_edges_and_stretches_center() {
+        let surface = MockUiSurface::new();
+        let slices = std::array::from_fn(|i| UiSprite {
+            texture_id: (i + 1) as i32,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        let visual = UiVisual::NineSlice(UiNineSlice {
+            slices,
+            edges: [10.0, 10.0, 10.0, 10.0],
+        });
+        draw_visual_scaled(
+            &surface,
+            &visual,
+            UiRect::new(100.0, 50.0, 200.0, 100.0),
+            2.0,
+        );
+        let ops = surface.ops();
+        assert_eq!(ops.len(), 9);
+        // Top-left corner: 20×20 (10 * scale 2)
+        assert_eq!(
+            ops[0],
+            DrawOp::Sprite(slices[0], UiRect::new(100.0, 50.0, 20.0, 20.0))
+        );
+        // Center: 160×60
+        assert_eq!(
+            ops[4],
+            DrawOp::Sprite(slices[4], UiRect::new(120.0, 70.0, 160.0, 60.0))
+        );
+        // Bottom-right corner: 20×20 at (280, 130)
+        assert_eq!(
+            ops[8],
+            DrawOp::Sprite(slices[8], UiRect::new(280.0, 130.0, 20.0, 20.0))
+        );
     }
 }

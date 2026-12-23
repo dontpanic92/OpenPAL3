@@ -3,10 +3,12 @@
 
 use crosscom::ComRc;
 use radiance::ui::{
-    CaptionStyle, ControlKind, SpriteFrame, SpriteSequence, StateVisuals, UiNode, UiRect, UiSprite,
-    UiTree, UiVisual,
+    CaptionStyle, ControlKind, SpriteFrame, SpriteSequence, StateVisuals, ThumbVisual, UiNineSlice,
+    UiNode, UiRect, UiSprite, UiTree, UiVisual,
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
+
+use super::layout::parse_image_ref;
 
 const DEFAULT_SEQUENCE_FRAME_DURATION: f32 = 1.0 / 8.0;
 
@@ -107,6 +109,81 @@ pub fn layout_visual(layout: &ComRc<IUiLayoutHandle>, set: &str, image: &str) ->
             layout.image_uv(set, image, 3),
         ],
     })
+}
+
+/// Build a 9-slice [`UiVisual`] from CEGUI's 1-based clockwise-plus-center
+/// imageset pieces (`{prefix}1..={prefix}9` in `imageset`), with uniform
+/// logical `edge` thickness.
+pub fn nine_slice_visual(
+    layout: &ComRc<IUiLayoutHandle>,
+    imageset: &str,
+    prefix: &str,
+    edge: f32,
+) -> UiVisual {
+    // CEGUI piece order: 1=TL, 2=T, 3=TR, 4=R, 5=BR, 6=B, 7=BL, 8=L, 9=C.
+    // UiNineSlice order (row-major): TL, T, TR, L, C, R, BL, B, BR.
+    const ORDER: [usize; 9] = [1, 2, 3, 8, 9, 4, 7, 6, 5];
+    let mut slices = [UiSprite {
+        texture_id: 0,
+        uv: [0.0; 4],
+    }; 9];
+    let mut any = false;
+    for (dst, piece) in slices.iter_mut().zip(ORDER) {
+        let name = format!("{prefix}{piece}");
+        let tex = layout.image_texture(imageset, &name);
+        if tex != 0 {
+            any = true;
+            *dst = UiSprite {
+                texture_id: tex,
+                uv: [
+                    layout.image_uv(imageset, &name, 0),
+                    layout.image_uv(imageset, &name, 1),
+                    layout.image_uv(imageset, &name, 2),
+                    layout.image_uv(imageset, &name, 3),
+                ],
+            };
+        }
+    }
+    if !any {
+        return UiVisual::None;
+    }
+    UiVisual::NineSlice(UiNineSlice {
+        slices,
+        edges: [edge, edge, edge, edge],
+    })
+}
+
+/// Build a PAL4 two-part confirmation/feedback modal [`UiTree`] from a dialog
+/// layout (`duihuakuang0` `wentikuang` top + `wentikuangb` bottom 9-slice panels
+/// prepended behind the layout's `BtYes`/`BtNo`/`BtOk` buttons).
+pub fn build_pal4_dialog_tree(
+    layout: &ComRc<IUiLayoutHandle>,
+    width: f32,
+    top_h: f32,
+    bottom_h: f32,
+) -> UiTree {
+    let mut top = UiNode::new(
+        u32::MAX - 1,
+        "__panel_top",
+        UiRect::new(0.0, 0.0, width, top_h),
+        ControlKind::Panel,
+    );
+    top.visual = nine_slice_visual(layout, "duihuakuang0", "wentikuang", 17.0);
+
+    let mut bottom = UiNode::new(
+        u32::MAX - 2,
+        "__panel_bottom",
+        UiRect::new(0.0, top_h, width, bottom_h),
+        ControlKind::Panel,
+    );
+    bottom.visual = nine_slice_visual(layout, "duihuakuang0", "wentikuangb", 13.0);
+
+    let tree = build_ui_tree(layout);
+    let mut roots = Vec::with_capacity(tree.roots().len() + 2);
+    roots.push(top);
+    roots.push(bottom);
+    roots.extend(tree.roots().iter().cloned());
+    UiTree::from_roots(roots)
 }
 
 /// Build a retained [`UiTree`] from a parsed CEGUI [`IUiLayoutHandle`].
@@ -212,6 +289,138 @@ pub fn set_node_sprite(
         node.state_visuals = Some(states);
     }
     true
+}
+
+fn property_visual(layout: &ComRc<IUiLayoutHandle>, window_id: i32, property: &str) -> UiVisual {
+    let raw = layout.window_property(window_id, property);
+    let Some(refr) = parse_image_ref(&raw) else {
+        return UiVisual::None;
+    };
+    layout_visual(layout, &refr.set, &refr.image)
+}
+
+/// Attaches a retained vertical `ControlKind::ScrollBar` node to `tree`,
+/// resolving its track, up/down button, and 3-slice thumb visuals from an
+/// `OiramLook/MultiColumnList` window's `olxVertScrollbar*` XML properties.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_pal4_scrollbar(
+    tree: &mut UiTree,
+    layout: &ComRc<IUiLayoutHandle>,
+    id: u32,
+    node_name: &str,
+    list_window: &str,
+    rect: UiRect,
+    end_size: f32,
+    track_cross: Option<(f32, f32)>,
+    thumb_cross: Option<(f32, f32)>,
+    cap_h: f32,
+    step: f32,
+) {
+    let Some(window_id) =
+        (0..layout.window_count()).find(|&i| layout.window_name(i) == list_window)
+    else {
+        return;
+    };
+    let prop = |name: &str| property_visual(layout, window_id, name);
+    let up = StateVisuals {
+        normal: prop("olxVertScrollbarxUpButtonNormalImage"),
+        hover: prop("olxVertScrollbarxUpButtonHighlightImage"),
+        pressed: prop("olxVertScrollbarxUpButtonPushedImage"),
+        disabled: prop("olxVertScrollbarxUpButtonNormalImage"),
+        selected: UiVisual::None,
+    };
+    let down = StateVisuals {
+        normal: prop("olxVertScrollbarxDownButtonNormalImage"),
+        hover: prop("olxVertScrollbarxDownButtonHighlightImage"),
+        pressed: prop("olxVertScrollbarxDownButtonPushedImage"),
+        disabled: prop("olxVertScrollbarxDownButtonNormalImage"),
+        selected: UiVisual::None,
+    };
+    let thumb = ThumbVisual::ThreeSlice {
+        normal: [
+            prop("olxVertScrollbarxThumbNormalTopImage"),
+            prop("olxVertScrollbarxThumbNormalMiddleImage"),
+            prop("olxVertScrollbarxThumbNormalBottomImage"),
+        ],
+        hover: [
+            prop("olxVertScrollbarxThumbHighlightTopImage"),
+            prop("olxVertScrollbarxThumbHighlightMiddleImage"),
+            prop("olxVertScrollbarxThumbHighlightBottomImage"),
+        ],
+        cap_h,
+    };
+    let mut node = UiNode::new(
+        id,
+        node_name,
+        rect,
+        ControlKind::ScrollBar {
+            vertical: true,
+            min: 0.0,
+            max: 0.0,
+            value: 0.0,
+            step,
+            page: 1.0,
+            up: Some(up),
+            down: Some(down),
+            end_size,
+            thumb,
+            thumb_len: 0.0,
+            click_sound: None,
+            active_part: None,
+            repeat_timer: 0.0,
+            thumb_start: (0.0, 0.0),
+            track_pad_start: 0.0,
+            track_pad_end: 0.0,
+            track_cross,
+            thumb_cross,
+        },
+    );
+    node.visual = prop("olxVertScrollbarBodyImage");
+    tree.push_root(node);
+}
+
+/// Synchronizes a PAL4 vertical `ControlKind::ScrollBar` node's rect, range,
+/// proportional thumb length, and current scroll offset before `tree.render`.
+pub fn sync_pal4_scrollbar(
+    tree: &mut UiTree,
+    node_name: &str,
+    rect: UiRect,
+    page: f32,
+    content: f32,
+    scroll: f32,
+    visible: bool,
+) {
+    let Some(node) = tree.find_mut(node_name) else {
+        return;
+    };
+    node.visible = visible;
+    node.rect = rect;
+    if let ControlKind::ScrollBar {
+        max,
+        value,
+        page: bar_page,
+        end_size,
+        thumb,
+        thumb_len,
+        ..
+    } = &mut node.kind
+    {
+        let page = page.max(1.0);
+        let max_scroll = (content - page).max(0.0);
+        *max = max_scroll;
+        *value = scroll.clamp(0.0, max_scroll);
+        *bar_page = page;
+        let track_h = (rect.height - *end_size * 2.0).max(0.0);
+        let min_thumb = match thumb {
+            ThumbVisual::ThreeSlice { cap_h, .. } => *cap_h * 2.0,
+            ThumbVisual::Single(_) => 12.0,
+        };
+        *thumb_len = if max_scroll <= 0.0 || track_h < min_thumb {
+            0.0
+        } else {
+            min_thumb.max(track_h.min(track_h * (page / page.max(content))))
+        };
+    }
 }
 
 #[cfg(test)]

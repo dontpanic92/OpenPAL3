@@ -3,11 +3,13 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
+use crate::loaders::cegui::ui_tree::{
+    attach_pal4_scrollbar, build_ui_tree, set_node_sprite, sync_pal4_scrollbar,
+};
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
@@ -118,6 +120,7 @@ impl Pal4MissionMenu {
         release && state.held == key && rect.contains(x, y)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_layout(
         &self,
         ui: &ComRc<IUiHost>,
@@ -130,18 +133,33 @@ impl Pal4MissionMenu {
         press: bool,
         release: bool,
         mode: i32,
+        list: Rect,
+        content_h: f32,
+        scroll: f32,
     ) -> Vec<UiEvent> {
         let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
             return Vec::new();
         };
         for node in tree.roots_mut() {
+            if node.name == "__list_scrollbar" {
+                continue;
+            }
             node.visible = self.visible(node.id as i32, mode);
             if let ControlKind::Button { selected, .. } = &mut node.kind {
                 *selected = (node.name == "BtnMission" && mode == 0)
                     || (node.name == "BtnScenario" && mode == 1);
             }
         }
+        sync_pal4_scrollbar(
+            tree,
+            "__list_scrollbar",
+            UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
+            (list.h - 6.).max(1.),
+            content_h,
+            scroll,
+            list.w > 34. && list.h > 58.,
+        );
         let pointer = UiPointer {
             x: ox + x * scale,
             y: oy + y * scale,
@@ -151,58 +169,6 @@ impl Pal4MissionMenu {
             ..UiPointer::default()
         };
         tree.render(ui, [ox, oy], scale, pointer)
-    }
-
-    fn scrollbar(
-        &self,
-        ui: &ComRc<IUiHost>,
-        list: Rect,
-        content_h: f32,
-        scroll: f32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-    ) {
-        let bar_x = list.x + list.w - 34.;
-        let up = Rect {
-            x: bar_x,
-            y: list.y,
-            w: 34.,
-            h: 29.,
-        };
-        let dn = Rect {
-            x: bar_x,
-            y: list.y + list.h - 29.,
-            w: 34.,
-            h: 29.,
-        };
-        let track = Rect {
-            x: bar_x + 15.,
-            y: list.y + 29.,
-            w: 5.,
-            h: (list.h - 58.).max(0.),
-        };
-        self.chrome.borrow().draw_scrollbar(
-            ui,
-            up,
-            dn,
-            track,
-            bar_x + 11.,
-            12.,
-            11.,
-            (list.h - 6.).max(1.),
-            content_h,
-            scroll,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            down,
-        );
     }
 
     fn text(&self, ui: &ComRc<IUiHost>, rect: Rect, text: &str, ox: f32, oy: f32, scale: f32) {
@@ -239,7 +205,24 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
-        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
+        *self.tree.borrow_mut() = layout.as_ref().map(|l| {
+            let mut tree = build_ui_tree(l);
+            let list = art.rect("List");
+            attach_pal4_scrollbar(
+                &mut tree,
+                l,
+                u32::MAX - 10,
+                "__list_scrollbar",
+                "List",
+                UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
+                29.,
+                Some((15., 5.)),
+                Some((11., 12.)),
+                11.,
+                27.,
+            );
+            tree
+        });
         *self.layout.borrow_mut() = layout;
     }
 
@@ -311,9 +294,25 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 },
             );
         }
-        for event in self.draw_layout(&ui, ox, oy, scale, x, y, down, press, release, state.mode) {
-            if let UiEvent::Clicked { name, .. } = event {
-                match name.as_str() {
+        let list = art.rect("List");
+        let count_before = self.count(state.mode);
+        for event in self.draw_layout(
+            &ui,
+            ox,
+            oy,
+            scale,
+            x,
+            y,
+            down,
+            press,
+            release,
+            state.mode,
+            list,
+            count_before as f32 * 27.,
+            state.scroll,
+        ) {
+            match event {
+                UiEvent::Clicked { name, .. } => match name.as_str() {
                     "BtnMission" => {
                         state.mode = 0;
                         state.selected = 0;
@@ -327,10 +326,14 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                         state.hovered = -1;
                     }
                     _ => {}
+                },
+                UiEvent::ScrollChanged { name, value, .. } if name == "__list_scrollbar" => {
+                    state.scroll = value;
+                    self.clamp(&mut state);
                 }
+                _ => {}
             }
         }
-        let list = art.rect("List");
         let body = Rect {
             x: list.x + 2.,
             y: list.y + 4.,
@@ -439,18 +442,6 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 }),
             );
         }
-        self.scrollbar(
-            &ui,
-            list,
-            count as f32 * 27.,
-            state.scroll,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            down,
-        );
         if count > 0 {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");
