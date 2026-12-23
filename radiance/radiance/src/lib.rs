@@ -27,6 +27,7 @@ pub mod perf;
 pub mod radiance;
 pub mod rendering;
 pub mod scene;
+pub mod ui;
 pub mod utils;
 pub mod video;
 

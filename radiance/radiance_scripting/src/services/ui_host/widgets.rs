@@ -1228,6 +1228,121 @@ impl IUiHostImpl for ImguiUiHost {
         .unwrap_or(0.)
     }
 
+    fn dpi_scale(&self) -> f32 {
+        with_frame("dpi_scale", |f| {
+            if f.dpi_scale.is_finite() && f.dpi_scale > 0. {
+                f.dpi_scale
+            } else {
+                1.
+            }
+        })
+        .unwrap_or(1.)
+    }
+
+    fn delta_time(&self) -> f32 {
+        with_frame("delta_time", |f| f.ui.io().delta_time).unwrap_or(0.)
+    }
+
+    fn text_width_size(&self, size: f32, s: &str) -> f32 {
+        if !size.is_finite() || size <= 0. || s.is_empty() {
+            return 0.;
+        }
+        with_frame("text_width_size", |f| {
+            let _font = radiance::imgui::native_game_font().map(|(id, _)| f.ui.push_font(id));
+            let mut bounds = imgui::sys::ImVec2::default();
+            unsafe {
+                imgui::sys::ImFont_CalcTextSizeA(
+                    &mut bounds,
+                    imgui::sys::igGetFont(),
+                    size,
+                    f32::MAX,
+                    0.0,
+                    s.as_ptr().cast(),
+                    s.as_ptr().add(s.len()).cast(),
+                    std::ptr::null_mut(),
+                );
+            }
+            bounds.x
+        })
+        .unwrap_or(0.)
+    }
+
+    fn text_height_size(&self, size: f32, wrap_width: f32, s: &str) -> f32 {
+        if !size.is_finite() || size <= 0. {
+            return 0.;
+        }
+        with_frame("text_height_size", |f| {
+            let _font = radiance::imgui::native_game_font().map(|(id, _)| f.ui.push_font(id));
+            let mut bounds = imgui::sys::ImVec2::default();
+            let wrap = if wrap_width.is_finite() && wrap_width > 0. {
+                wrap_width
+            } else {
+                0.0
+            };
+            unsafe {
+                imgui::sys::ImFont_CalcTextSizeA(
+                    &mut bounds,
+                    imgui::sys::igGetFont(),
+                    size,
+                    f32::MAX,
+                    wrap,
+                    s.as_ptr().cast(),
+                    s.as_ptr().add(s.len()).cast(),
+                    std::ptr::null_mut(),
+                );
+            }
+            bounds.y
+        })
+        .unwrap_or(size)
+    }
+
+    fn text_at_size_wrapped(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        wrap_width: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        if ![x, y, size, wrap_width].iter().all(|v| v.is_finite()) || size <= 0. || s.is_empty() {
+            return;
+        }
+        with_frame("text_at_size_wrapped", |f| {
+            let _font = radiance::imgui::native_game_font().map(|(id, _)| f.ui.push_font(id));
+            let dpi = if f.dpi_scale.is_finite() && f.dpi_scale > 0. {
+                f.dpi_scale
+            } else {
+                1.
+            };
+            let wrap = if wrap_width > 0. {
+                wrap_width * dpi
+            } else {
+                0.0
+            };
+            let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
+            unsafe {
+                imgui::sys::ImDrawList_AddText_FontPtr(
+                    imgui::sys::igGetBackgroundDrawList_Nil(),
+                    imgui::sys::igGetFont(),
+                    size * dpi,
+                    imgui::sys::ImVec2 {
+                        x: x * dpi,
+                        y: y * dpi,
+                    },
+                    color,
+                    s.as_ptr().cast(),
+                    s.as_ptr().add(s.len()).cast(),
+                    wrap,
+                    std::ptr::null(),
+                );
+            }
+        });
+    }
+
     fn style_color(&self, slot: i32, r: f32, g: f32, b: f32, a: f32, body: ComRc<IAction>) {
         with_frame("style_color", |f| {
             let token = f.ui.push_style_color(map_style_color(slot), [r, g, b, a]);

@@ -3,9 +3,8 @@
 
 use anyhow::{anyhow, ensure};
 
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiNodeId, UiTree};
-use crate::openpal5::ui::xml::LayoutVariant;
+use crate::openpal5::ui::xml::{LayoutVariant, parse_subtree};
+use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Difficulty {
@@ -26,8 +25,8 @@ const MODES: [(Difficulty, &str); 3] = [
 #[derive(Clone)]
 pub struct DifficultyDialog {
     tree: UiTree,
-    mode_buttons: [(Difficulty, UiNodeId); 3],
-    start_button: UiNodeId,
+    mode_buttons: [(Difficulty, u32); 3],
+    start_button: u32,
     selected: Difficulty,
 }
 
@@ -40,14 +39,16 @@ impl DifficultyDialog {
     }
 
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let tree = UiTree::parse_subtree(bytes, "Plane")?;
-        let canvas = tree.root().local_rect;
+        let tree = parse_subtree(bytes, "Plane")?;
+        let canvas = tree.root().rect;
         ensure!(
             canvas.width > 0.0 && canvas.height > 0.0,
             "invalid mode dialog canvas"
         );
         ensure!(
-            tree.find("Label").and_then(|node| node.pictures).is_some(),
+            tree.find("Label")
+                .and_then(|node| node.state_visuals.as_ref())
+                .is_some(),
             "missing mode dialog panel"
         );
 
@@ -55,17 +56,17 @@ impl DifficultyDialog {
         for (mode, name) in MODES {
             let id = tree
                 .find(&format!("Label/{name}"))
-                .filter(|node| node.pictures.is_some())
+                .filter(|node| node.state_visuals.is_some())
                 .map(|node| node.id)
                 .ok_or_else(|| anyhow!("missing mode dialog button {name}"))?;
             mode_ids.push((mode, id));
         }
-        let mode_buttons: [(Difficulty, UiNodeId); 3] = mode_ids
+        let mode_buttons: [(Difficulty, u32); 3] = mode_ids
             .try_into()
             .map_err(|_| anyhow!("missing mode dialog buttons"))?;
         let start_button = tree
             .find("Label/ButtonStart")
-            .filter(|node| node.pictures.is_some())
+            .filter(|node| node.state_visuals.is_some())
             .map(|node| node.id)
             .ok_or_else(|| anyhow!("missing mode dialog button ButtonStart"))?;
 
@@ -95,9 +96,9 @@ impl DifficultyDialog {
         &mut self,
         canvas: &UiCanvas,
         display: [f32; 2],
-        input: PointerInput,
+        input: UiPointer,
     ) -> Option<Difficulty> {
-        let root_rect = self.tree.root().local_rect;
+        let root_rect = self.tree.root().rect;
         let scale = (display[0] / root_rect.width).min(display[1] / root_rect.height);
         let origin = [
             (display[0] - root_rect.width * scale) * 0.5,
@@ -143,7 +144,7 @@ mod tests {
         "#;
         let dialog = DifficultyDialog::parse(xml.as_bytes()).unwrap();
         assert_eq!(dialog.selected(), Difficulty::Normal);
-        assert!(dialog.tree.root().pictures.is_none());
+        assert!(dialog.tree.root().state_visuals.is_none());
         assert!(dialog.tree.find("Label/ButtonEasy").unwrap().enabled);
         assert!(!dialog.tree.find("Label/ButtonGeneral").unwrap().enabled);
         assert!(dialog.tree.find("Label/ButtonHard").unwrap().enabled);

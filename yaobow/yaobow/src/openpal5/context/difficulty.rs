@@ -5,9 +5,8 @@ use imgui::MouseButton;
 
 use super::Pal5ScriptContext;
 pub(super) use crate::openpal5::dialogs::difficulty::{Difficulty, DifficultyDialog as Picker};
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::PointerInput;
 use crate::openpal5::ui::xml::Rect;
+use crate::openpal5::ui::{UiCanvas, UiPointer};
 
 impl Pal5ScriptContext {
     pub fn global_get_game_mode(&mut self) -> f64 {
@@ -79,7 +78,7 @@ impl Pal5ScriptContext {
             picker.render(
                 &canvas,
                 display,
-                PointerInput::new(mouse_pos, left_down, left_clicked),
+                UiPointer::new(mouse_pos, left_down, left_clicked),
             )
         };
 

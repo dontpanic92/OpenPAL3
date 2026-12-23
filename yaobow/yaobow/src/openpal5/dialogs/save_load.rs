@@ -8,9 +8,8 @@
 
 use anyhow::{anyhow, bail};
 
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{ControlKind, PointerInput, UiEvent, UiNodeId, UiTree};
-use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect};
+use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, parse_subtree};
+use crate::openpal5::ui::{ControlKind, UiCanvas, UiEvent, UiPointer, UiTree};
 
 /// View data for a single occupied save slot rendered in `PlaneSLContent`.
 pub struct SaveCardEntry<'a> {
@@ -23,15 +22,15 @@ pub struct SaveCardEntry<'a> {
 
 #[derive(Clone)]
 struct RowBindings {
-    button: UiNodeId,
+    button: u32,
     normal_pictures: PictureStates,
-    portraits: [UiNodeId; 4],
-    map_name: UiNodeId,
-    play_time: UiNodeId,
-    thumbnail: UiNodeId,
-    digit_high: UiNodeId,
-    digit_low: UiNodeId,
-    auto_label: Option<UiNodeId>,
+    portraits: [u32; 4],
+    map_name: u32,
+    play_time: u32,
+    thumbnail: u32,
+    digit_high: u32,
+    digit_low: u32,
+    auto_label: Option<u32>,
 }
 
 /// Controller for OIRAMLOOK's `PlaneSLContent` Save/Load card list.
@@ -39,7 +38,7 @@ struct RowBindings {
 pub struct SaveLoadDialog {
     tree: UiTree,
     rows: Vec<RowBindings>,
-    scrollbar: UiNodeId,
+    scrollbar: u32,
     auto_pictures: PictureStates,
     digit_zero_picture: u32,
 }
@@ -55,9 +54,9 @@ impl SaveLoadDialog {
     /// Parses `PlaneSLContent` from `/UI/OptionDlg{1280,1440}.xml` into a
     /// generic [`UiTree`] and binds its named controls.
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let mut tree = UiTree::parse_subtree(bytes, "PlaneSLContent")?;
+        let mut tree = parse_subtree(bytes, "PlaneSLContent")?;
 
-        let mut row_indices: Vec<(usize, UiNodeId)> = tree
+        let mut row_indices: Vec<(usize, u32)> = tree
             .root()
             .children
             .iter()
@@ -83,7 +82,8 @@ impl SaveLoadDialog {
             let row_name = format!("ButtonRow{index}");
             let normal_pictures = tree
                 .node(button_id)
-                .and_then(|node| node.pictures)
+                .and_then(|node| node.state_visuals.as_ref())
+                .and_then(PictureStates::from_state_visuals)
                 .ok_or_else(|| anyhow!("{row_name} lacks NormalPic"))?;
             // Preserve retail hover art while the pointer is held down on a card.
             let normal_pictures = PictureStates {
@@ -91,7 +91,7 @@ impl SaveLoadDialog {
                 ..normal_pictures
             };
 
-            let child_id = |name: String| -> anyhow::Result<UiNodeId> {
+            let child_id = |name: String| -> anyhow::Result<u32> {
                 tree.find(&format!("{row_name}/{name}"))
                     .map(|node| node.id)
                     .ok_or_else(|| anyhow!("{row_name} lacks {name}"))
@@ -118,7 +118,8 @@ impl SaveLoadDialog {
             if digit_zero.is_none()
                 && let Some(pic) = tree
                     .node(digit_high)
-                    .and_then(|node| node.pictures)
+                    .and_then(|node| node.state_visuals.as_ref())
+                    .and_then(PictureStates::from_state_visuals)
                     .map(|pics| pics.normal)
             {
                 // Retail authors LabelNumHigh* with digit '1' (2532 -> UV 2531); digit '0' is one before it.
@@ -129,7 +130,7 @@ impl SaveLoadDialog {
             for label_id in [map_name, play_time] {
                 if let Some(node) = tree.node_mut(label_id) {
                     node.caption_style.vertical_center = true;
-                    node.caption_style.color = Some([1.0; 4]);
+                    node.caption_style.color = [1.0; 4];
                 }
             }
 
@@ -181,7 +182,7 @@ impl SaveLoadDialog {
     /// Returns all atlas picture IDs needed by this dialog, including dynamic
     /// auto-save card art and 0–9 slot digit sprites.
     pub fn picture_ids(&self) -> Vec<u32> {
-        let mut ids = self.tree.picture_ids();
+        let mut ids = self.tree.collect_symbol_ids();
         ids.extend(self.auto_pictures.all());
         ids.extend(self.digit_zero_picture..self.digit_zero_picture + 10);
         ids.sort_unstable();
@@ -218,9 +219,11 @@ impl SaveLoadDialog {
             };
 
             if let Some(button) = self.tree.node_mut(row.button) {
-                button.set_pictures(Some(card_pictures));
+                button.state_visuals = Some(card_pictures.to_state_visuals());
                 button.set_enabled(true);
-                button.down_sound = 0;
+                if let ControlKind::Button { click_sound, .. } = &mut button.kind {
+                    *click_sound = None;
+                }
             }
 
             if let Some(auto_id) = row.auto_label
@@ -237,8 +240,16 @@ impl SaveLoadDialog {
                 if let Some(digit_node) = self.tree.node_mut(digit_id) {
                     digit_node.set_visible(slot != 0);
                     if slot != 0 {
-                        digit_node
-                            .set_picture(Some(self.digit_zero_picture + u32::from(byte - b'0')));
+                        let pic = self.digit_zero_picture + u32::from(byte - b'0');
+                        digit_node.state_visuals = Some(
+                            PictureStates {
+                                normal: pic,
+                                hover: pic,
+                                down: pic,
+                                disabled: pic,
+                            }
+                            .to_state_visuals(),
+                        );
                     }
                 }
             }
@@ -247,7 +258,15 @@ impl SaveLoadDialog {
                 if let Some(portrait_node) = self.tree.node_mut(portrait_id) {
                     let pic = entry.and_then(|e| e.portraits[index]);
                     portrait_node.set_visible(pic.is_some());
-                    portrait_node.set_picture(pic);
+                    portrait_node.state_visuals = pic.map(|p| {
+                        PictureStates {
+                            normal: p,
+                            hover: p,
+                            down: p,
+                            disabled: p,
+                        }
+                        .to_state_visuals()
+                    });
                 }
             }
 
@@ -271,7 +290,7 @@ impl SaveLoadDialog {
         rect: Rect,
         entries: &[SaveCardEntry<'_>],
         scale: f32,
-        input: PointerInput,
+        input: UiPointer,
         controller_step: i32,
     ) -> Option<i32> {
         self.sync(entries, controller_step);
@@ -327,6 +346,7 @@ fn play_time_label(seconds: Option<f32>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal5::ui::UiVisual;
 
     const SAMPLE_SL_XML: &str = r#"
     <Head><Plane ID="0" Width="1280" Height="1024" Left="0" Top="0">
@@ -379,10 +399,11 @@ mod tests {
                 .tree
                 .find("ButtonRow1")
                 .unwrap()
-                .pictures
+                .state_visuals
+                .as_ref()
                 .unwrap()
                 .normal,
-            2526
+            UiVisual::Symbol(2526)
         );
         assert!(
             dialog
@@ -431,10 +452,11 @@ mod tests {
                 .tree
                 .find("ButtonRow1")
                 .unwrap()
-                .pictures
+                .state_visuals
+                .as_ref()
                 .unwrap()
                 .normal,
-            2528
+            UiVisual::Symbol(2528)
         );
         assert!(
             !dialog
@@ -455,20 +477,22 @@ mod tests {
                 .tree
                 .find("ButtonRow1/LabelNumHigh1")
                 .unwrap()
-                .pictures
+                .state_visuals
+                .as_ref()
                 .unwrap()
                 .normal,
-            2530
+            UiVisual::Symbol(2530)
         );
         assert_eq!(
             dialog
                 .tree
                 .find("ButtonRow1/LabelNumLow1")
                 .unwrap()
-                .pictures
+                .state_visuals
+                .as_ref()
                 .unwrap()
                 .normal,
-            2531
+            UiVisual::Symbol(2531)
         );
         assert_eq!(
             dialog

@@ -676,7 +676,7 @@ impl Pal5StartMenuDirector {
         let mut runtimes = self.button_runtime.borrow_mut();
         let pointer_focus = if pointer_ready {
             layout.buttons.iter().position(|button| {
-                let rect = button.rect.scaled(scale, offset_x, offset_y);
+                let rect = button.rect.scaled([offset_x, offset_y], scale);
                 button.enabled
                     && self.button_masks.get(&button.pictures.normal).map_or_else(
                         || rect.contains(mouse_x, mouse_y),
@@ -695,7 +695,7 @@ impl Pal5StartMenuDirector {
             .as_ref()
             .map_or(1.0, |_| self.root_button_fade.get().alpha());
         for (index, button) in layout.buttons.iter().enumerate() {
-            let rect = button.rect.scaled(scale, offset_x, offset_y);
+            let rect = button.rect.scaled([offset_x, offset_y], scale);
             let hovered = pointer_focus == Some(index);
             let focused =
                 menu_ready && self.keyboard_focus.get() && self.focused_button.get() == index;
@@ -780,7 +780,7 @@ impl Pal5StartMenuDirector {
                     self,
                     ui,
                     panel,
-                    |rect| rect.scaled(scale, offset_x, offset_y),
+                    |rect| rect.scaled([offset_x, offset_y], scale),
                     scale,
                 );
             } else {

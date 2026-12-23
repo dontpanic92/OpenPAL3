@@ -3,9 +3,8 @@
 
 use anyhow::{anyhow, bail};
 
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiNodeId, UiTree};
-use crate::openpal5::ui::xml::Rect;
+use crate::openpal5::ui::xml::{Rect, parse_subtree};
+use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskBoxResult {
@@ -17,17 +16,17 @@ pub enum AskBoxResult {
 #[derive(Clone)]
 pub struct AskBoxDialog {
     tree: UiTree,
-    label: UiNodeId,
-    ok: UiNodeId,
-    cancel: UiNodeId,
+    label: u32,
+    ok: u32,
+    cancel: u32,
 }
 
 impl AskBoxDialog {
     pub const PATH: &'static str = "/UI/AskBox.xml";
 
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let mut tree = UiTree::parse_subtree(bytes, "Plane")?;
-        if tree.root().pictures.is_none() {
+        let mut tree = parse_subtree(bytes, "Plane")?;
+        if tree.root().state_visuals.is_none() {
             bail!("AskBox plane has no picture");
         }
         let label = tree
@@ -36,12 +35,12 @@ impl AskBoxDialog {
             .ok_or_else(|| anyhow!("AskBox is missing LabelInfo"))?;
         let ok = tree
             .find("ButtonOK")
-            .filter(|node| node.pictures.is_some())
+            .filter(|node| node.state_visuals.is_some())
             .map(|node| node.id)
             .ok_or_else(|| anyhow!("AskBox is missing ButtonOK"))?;
         let cancel = tree
             .find("ButtonCancel")
-            .filter(|node| node.pictures.is_some())
+            .filter(|node| node.state_visuals.is_some())
             .map(|node| node.id)
             .ok_or_else(|| anyhow!("AskBox is missing ButtonCancel"))?;
 
@@ -57,7 +56,7 @@ impl AskBoxDialog {
     }
 
     pub fn picture_ids(&self) -> Vec<u32> {
-        self.tree.picture_ids()
+        self.tree.collect_symbol_ids()
     }
 
     pub fn reset_pointer(&mut self) {
@@ -70,12 +69,12 @@ impl AskBoxDialog {
         prompt: &str,
         fit: impl Fn(Rect) -> Rect,
         scale: f32,
-        input: PointerInput,
+        input: UiPointer,
     ) -> Option<AskBoxResult> {
         if let Some(node) = self.tree.node_mut(self.label) {
             node.set_caption(Some(prompt.to_string()));
         }
-        let root_rect = fit(self.tree.root().local_rect);
+        let root_rect = fit(self.tree.root().rect);
         let events = self
             .tree
             .render(canvas, [root_rect.x, root_rect.y], scale, input);

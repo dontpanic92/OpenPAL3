@@ -1047,6 +1047,41 @@ impl IUiHostImpl for HostFacade {
             })
             .fold(0., f32::max)
     }
+
+    fn dpi_scale(&self) -> f32 {
+        1.0
+    }
+
+    fn delta_time(&self) -> f32 {
+        1.0 / 60.0
+    }
+
+    fn text_width_size(&self, size: f32, s: &str) -> f32 {
+        self.text_width_native(-1, size, s)
+    }
+
+    fn text_height_size(&self, size: f32, _wrap_width: f32, s: &str) -> f32 {
+        if size.is_finite() && size > 0. {
+            (s.split('\n').count().max(1) as f32) * size
+        } else {
+            0.0
+        }
+    }
+
+    fn text_at_size_wrapped(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        _wrap_width: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        self.text_at_size(x, y, size, r, g, b, a, s);
+    }
     fn style_color(&self, _slot: i32, _r: f32, _g: f32, _b: f32, _a: f32, body: ComRc<IAction>) {
         invoke_body("style_color", &self.inner, body);
     }

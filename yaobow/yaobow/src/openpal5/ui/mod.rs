@@ -1,21 +1,22 @@
-//! Shared OIRAMLOOK UI runtime for PAL5 / PAL5Q menus and in-game overlays:
-//! XML dialog/control parsing (`xml`), reusable widgets (`widgets`), and the
-//! retained hierarchical control tree (`tree`).
+//! PAL5 / PAL5Q OIRAMLOOK UI adapter on top of the shared `radiance::ui`
+//! retained UI runtime: XML dialog/control parsing (`xml`), atlas cropping,
+//! and the `UiCanvas` (`UiSurface`) bridge.
 
-pub mod tree;
-pub mod widgets;
 pub mod xml;
 
 use std::collections::HashMap;
 
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
 use radiance::radiance::UiManager;
-use common::store_ext::StoreExt2;
+pub use radiance::ui::{
+    CaptionStyle, ControlKind, ScrollTextMetrics, StateVisuals, ThumbVisual, UiEvent, UiNode,
+    UiPointer, UiRect, UiSurface, UiTree, UiVisual,
+};
 
-use self::widgets::{Pointer, draw_panel_text};
 use self::xml::Rect;
 
 /// Loads an RGBA atlas image from the VFS by stem (trying `.dds`, then `.tga`).
@@ -61,8 +62,9 @@ pub fn sprite_pixels(
         .then(|| image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image())
 }
 
-/// Drawing and sound surface passed to generic OIRAMLOOK widgets so they do
-/// not depend on any specific director (start menu, pause menu, dialog, etc.).
+/// Drawing and sound surface bridging PAL5's sprite/sound tables onto
+/// `radiance::ui::UiSurface` (backed by `IUiHost` when available, or
+/// `UiManager` for director-owned overlays).
 pub struct UiCanvas<'a> {
     pub host: Option<&'a ComRc<IUiHost>>,
     pub manager: &'a UiManager,
@@ -102,10 +104,6 @@ impl<'a> UiCanvas<'a> {
         self.manager.dpi_scale()
     }
 
-    pub fn delta_time(&self) -> f32 {
-        self.manager.ui().io().delta_time
-    }
-
     pub fn draw_sprite(&self, id: u32, rect: Rect) {
         (self.draw_sprite_fn)(id, rect);
     }
@@ -115,31 +113,112 @@ impl<'a> UiCanvas<'a> {
             (self.play_sound_fn)(id);
         }
     }
+}
 
-    pub fn button<T: Copy + PartialEq>(
-        &self,
-        pointer: &mut Pointer<T>,
-        rect: Rect,
-        target: T,
-        enabled: bool,
-        sound: u32,
-    ) -> bool {
-        let hovered = pointer.button(rect, target, enabled, 0);
-        if hovered && pointer.clicked && sound != 0 {
-            self.play_sound(sound);
-        }
-        hovered
+impl UiSurface for UiCanvas<'_> {
+    fn dpi_scale(&self) -> f32 {
+        self.host
+            .map(|host| UiSurface::dpi_scale(host))
+            .unwrap_or_else(|| self.manager.dpi_scale())
     }
 
-    pub fn draw_text(
-        &self,
-        rect: Rect,
-        text: &str,
-        size: f32,
-        centered: bool,
-        scroll: f32,
-        color: Option<[f32; 4]>,
-    ) {
-        draw_panel_text(self.manager, rect, text, size, centered, scroll, color);
+    fn delta_time(&self) -> f32 {
+        self.host
+            .map(|host| UiSurface::delta_time(host))
+            .unwrap_or_else(|| self.manager.ui().io().delta_time)
+    }
+
+    fn draw_sprite(&self, sprite: radiance::ui::UiSprite, rect: UiRect) {
+        if let Some(host) = self.host {
+            UiSurface::draw_sprite(host, sprite, rect);
+        } else {
+            self.manager
+                .ui()
+                .get_background_draw_list()
+                .add_image(
+                    imgui::TextureId::from(sprite.texture_id as usize),
+                    [rect.x, rect.y],
+                    [rect.x + rect.width, rect.y + rect.height],
+                )
+                .uv_min([sprite.uv[0], sprite.uv[1]])
+                .uv_max([sprite.uv[2], sprite.uv[3]])
+                .build();
+        }
+    }
+
+    fn draw_symbol(&self, id: u32, rect: UiRect) {
+        (self.draw_sprite_fn)(id, rect);
+    }
+
+    fn draw_texture(&self, texture_id: i32, rect: UiRect) {
+        if let Some(host) = self.host {
+            UiSurface::draw_texture(host, texture_id, rect);
+        } else {
+            self.manager
+                .ui()
+                .get_background_draw_list()
+                .add_image(
+                    imgui::TextureId::from(texture_id as usize),
+                    [rect.x, rect.y],
+                    [rect.x + rect.width, rect.y + rect.height],
+                )
+                .build();
+        }
+    }
+
+    fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        if let Some(host) = self.host {
+            UiSurface::clip_rect(host, rect, body);
+        } else {
+            let draw_list = self.manager.ui().get_background_draw_list();
+            draw_list.with_clip_rect(
+                [rect.x, rect.y],
+                [rect.x + rect.width, rect.y + rect.height],
+                body,
+            );
+        }
+    }
+
+    fn text_width(&self, size: f32, text: &str) -> f32 {
+        if let Some(host) = self.host {
+            UiSurface::text_width(host, size, text)
+        } else {
+            let ui = self.manager.ui();
+            let measured = ui.calc_text_size(text);
+            let font_size = ui.current_font_size().max(1.0);
+            measured[0] * (size / font_size)
+        }
+    }
+
+    fn text_height(&self, size: f32, wrap_width: f32, text: &str) -> f32 {
+        if let Some(host) = self.host {
+            UiSurface::text_height(host, size, wrap_width, text)
+        } else {
+            let ui = self.manager.ui();
+            let measured = if wrap_width > 0.0 {
+                ui.calc_text_size_with_opts(text, false, wrap_width)
+            } else {
+                ui.calc_text_size(text)
+            };
+            let font_size = ui.current_font_size().max(1.0);
+            measured[1] * (size / font_size)
+        }
+    }
+
+    fn draw_text(&self, x: f32, y: f32, size: f32, wrap_width: f32, color: [f32; 4], text: &str) {
+        if let Some(host) = self.host {
+            UiSurface::draw_text(host, x, y, size, wrap_width, color, text);
+        } else {
+            self.manager
+                .ui()
+                .get_background_draw_list()
+                .add_text([x, y], color, text);
+        }
+    }
+
+    fn play_sound(&self, sound_id: u32) {
+        if sound_id != 0 {
+            (self.play_sound_fn)(sound_id);
+        }
     }
 }

@@ -2,8 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 use crate::openpal5::profile;
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiTree};
+use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree, UiVisual};
 
 // (First music ID, first system-string ID, track count), in native tab order.
 const TABS: [(u32, u32, usize); 5] = [
@@ -107,7 +106,7 @@ impl MusicGallery {
         scale: f32,
     ) {
         let mut state = self.state.borrow_mut();
-        let pointer = PointerInput::from_host(ui);
+        let pointer = UiPointer::sample_host(ui);
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();
         let back = key(Key::GamePadEast);
@@ -142,19 +141,21 @@ impl MusicGallery {
             }
         }
 
-        let panel_local = panel.tree.root().local_rect;
+        let panel_local = panel.tree.root().rect;
         let panel_rect = fit(panel_local);
         let origin = [panel_rect.x, panel_rect.y];
 
         // Draw panel frame, background plate, list backing, and divider behind controls.
-        if let Some(pictures) = panel.tree.root().pictures {
-            menu.draw_sprite_id(ui, pictures.normal, panel_rect);
+        if let Some(UiVisual::Symbol(id)) =
+            panel.tree.root().state_visuals.as_ref().map(|s| &s.normal)
+        {
+            menu.draw_sprite_id(ui, *id, panel_rect);
         }
         if let Some(background) = panel.tree.find("Planeditu")
-            && let Some(pictures) = background.pictures
+            && let Some(UiVisual::Symbol(id)) = background.state_visuals.as_ref().map(|s| &s.normal)
             && let Some(rect) = panel.tree.node_rect(background.id, origin, scale)
         {
-            menu.draw_sprite_id(ui, pictures.normal, rect);
+            menu.draw_sprite_id(ui, *id, rect);
         }
         let backing = fit(Rect {
             x: panel_local.x + 19.0,
@@ -183,7 +184,7 @@ impl MusicGallery {
         let key = &panel.tree as *const UiTree as usize;
         if !matches!(state.tree, Some((saved_key, _)) if saved_key == key) {
             let mut tree = panel.tree.clone();
-            tree.root_mut().set_pictures(None);
+            tree.root_mut().state_visuals = None;
             if let Some(background) = tree.find_mut("Planeditu") {
                 background.set_visible(false);
             }
@@ -288,7 +289,7 @@ impl MusicGallery {
                         }
                     }
                 },
-                UiEvent::ScrollChanged { .. } => {}
+                _ => {}
             }
         }
     }

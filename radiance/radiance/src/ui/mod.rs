@@ -1,0 +1,225 @@
+//! Format-agnostic retained UI runtime for `radiance`.
+//!
+//! Game-specific format loaders (e.g., PAL5/PAL5Q OIRAMLOOK XML, PAL4 CEGUI
+//! `.layout`/`.imageset`) parse their native assets into [`UiTree`] nodes with
+//! [`UiVisual`] / [`StateVisuals`] graphics. The runtime handles layout scaling,
+//! hit-testing, hover/press/selected/disabled visual states, scrollbar dragging,
+//! list selection/activation, word-wrapped scrolling text, and rendering through
+//! [`UiSurface`] (primarily implemented for [`crosscom::ComRc<crate::comdef::IUiHost>`]).
+
+pub mod surface;
+pub mod tree;
+pub mod widgets;
+
+pub use surface::UiSurface;
+pub use tree::{
+    CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPointer, UiTree, UiTreeObject,
+};
+pub use widgets::{
+    ListBoxRow, ListBoxStyle, PANEL_TEXT_COLOR, PANEL_TEXT_HIGHLIGHT_COLOR, PanelTextStyle,
+    ScrollTextMetrics, caption_pixel_size, caption_scroll_range, draw_colored_prompt,
+    draw_panel_text_lines, draw_scroll_text, render_list_box, scroll_text_lines,
+    vertically_centered_caption_geometry,
+};
+
+/// Axis-aligned rectangle in logical or screen pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl UiRect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    pub fn scaled(&self, origin: [f32; 2], scale: f32) -> Self {
+        Self {
+            x: origin[0] + self.x * scale,
+            y: origin[1] + self.y * scale,
+            width: self.width * scale,
+            height: self.height * scale,
+        }
+    }
+}
+
+/// A resolved atlas sub-rectangle ready to draw on any [`UiSurface`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiSprite {
+    pub texture_id: i32,
+    /// `[u0, v0, u1, v1]` normalized UV coordinates.
+    pub uv: [f32; 4],
+}
+
+/// Single frame in an animated [`SpriteSequence`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteFrame {
+    pub sprite: UiSprite,
+    /// Frame duration in seconds.
+    pub duration: f32,
+}
+
+/// Time-based sprite animation (used by CEGUI `ImageAnimate` and similar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSequence {
+    pub frames: Vec<SpriteFrame>,
+    /// `0` = loop forever; `N > 0` = stop on last frame after `N` cycles.
+    pub loop_count: u32,
+}
+
+impl SpriteSequence {
+    pub fn sample(&self, elapsed: f32) -> Option<UiSprite> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let total: f32 = self.frames.iter().map(|f| f.duration.max(0.0)).sum();
+        if total <= 0.0 {
+            return Some(self.frames[0].sprite);
+        }
+        let t = if self.loop_count == 0 {
+            elapsed.rem_euclid(total)
+        } else {
+            let max_t = total * self.loop_count as f32;
+            if elapsed >= max_t {
+                return self.frames.last().map(|f| f.sprite);
+            }
+            elapsed.max(0.0).rem_euclid(total)
+        };
+        let mut acc = 0.0;
+        for frame in &self.frames {
+            acc += frame.duration.max(0.0);
+            if t < acc {
+                return Some(frame.sprite);
+            }
+        }
+        self.frames.last().map(|f| f.sprite)
+    }
+}
+
+/// Format-agnostic visual attached to a UI node or widget state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum UiVisual {
+    /// Nothing drawn for this slot.
+    #[default]
+    None,
+    /// Direct texture + UV quad.
+    Sprite(UiSprite),
+    /// Frame-animated sequence of sprites.
+    Animated(SpriteSequence),
+    /// Opaque game-specific symbol/picture ID resolved by [`UiSurface::draw_symbol`].
+    Symbol(u32),
+}
+
+impl UiVisual {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn symbol(&self) -> Option<u32> {
+        match *self {
+            Self::Symbol(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Visuals for interactive widget states (covers both 4-state OIRAMLOOK and 5-state CEGUI/OiramLook).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StateVisuals {
+    pub normal: UiVisual,
+    pub hover: UiVisual,
+    pub pressed: UiVisual,
+    pub disabled: UiVisual,
+    pub selected: UiVisual,
+}
+
+impl StateVisuals {
+    /// Convenience constructor for 4-state symbol IDs (normal / hover / pressed / disabled).
+    pub const fn from_symbols(normal: u32, hover: u32, pressed: u32, disabled: u32) -> Self {
+        Self {
+            normal: UiVisual::Symbol(normal),
+            hover: UiVisual::Symbol(hover),
+            pressed: UiVisual::Symbol(pressed),
+            disabled: UiVisual::Symbol(disabled),
+            selected: UiVisual::None,
+        }
+    }
+
+    /// Collect any `UiVisual::Symbol` IDs referenced by these states.
+    pub fn push_symbols(&self, out: &mut Vec<u32>) {
+        for v in [
+            &self.normal,
+            &self.hover,
+            &self.pressed,
+            &self.disabled,
+            &self.selected,
+        ] {
+            if let UiVisual::Symbol(id) = *v {
+                out.push(id);
+            }
+        }
+    }
+
+    /// Resolve the best non-empty visual for the requested state, falling back to `normal`.
+    pub fn pick(&self, enabled: bool, pressed: bool, hovered: bool, selected: bool) -> &UiVisual {
+        if !enabled && !self.disabled.is_empty() {
+            return &self.disabled;
+        }
+        if pressed && !self.pressed.is_empty() {
+            return &self.pressed;
+        }
+        if hovered && !self.hover.is_empty() {
+            return &self.hover;
+        }
+        if selected && !self.selected.is_empty() {
+            return &self.selected;
+        }
+        &self.normal
+    }
+}
+
+/// Visual representation for a scrollbar thumb.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThumbVisual {
+    /// Single stretched sprite/symbol with per-state variants.
+    Single(StateVisuals),
+    /// Vertical 3-slice (top cap, stretched middle, bottom cap) with normal & hover sets.
+    ThreeSlice {
+        normal: [UiVisual; 3],
+        hover: [UiVisual; 3],
+        cap_h: f32,
+    },
+}
+
+impl Default for ThumbVisual {
+    fn default() -> Self {
+        Self::Single(StateVisuals::default())
+    }
+}
+
+impl ThumbVisual {
+    pub fn push_symbols(&self, out: &mut Vec<u32>) {
+        match self {
+            Self::Single(states) => states.push_symbols(out),
+            Self::ThreeSlice { normal, hover, .. } => {
+                for v in normal.iter().chain(hover.iter()) {
+                    if let UiVisual::Symbol(id) = *v {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+    }
+}

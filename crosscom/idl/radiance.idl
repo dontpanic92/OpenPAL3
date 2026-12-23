@@ -939,7 +939,55 @@ interface IUiHost: IUnknown {
     float text_line_height_native(int font_idx, float size);
     // CEGUI's int(value + 0.5) alignment, in framebuffer pixels.
     float pixel_aligned_native(float value);
+
+    // Current DPI scale factor and frame delta time in seconds.
+    float dpi_scale();
+    float delta_time();
+
+    // Measure and draw text with the native game font at exact logical `size`.
+    float text_width_size(float size, &str s);
+    float text_height_size(float size, float wrap_width, &str s);
+    void text_at_size_wrapped(float x, float y, float size, float wrap_width,
+                              float r, float g, float b, float a, &str s);
 }
+
+// Engine-owned retained UI control tree. Game-specific adapters (CEGUI,
+// OIRAMLOOK, etc.) construct a `UiTree` and wrap it in `UiTreeObject`;
+// Rust and p7 controllers mutate named nodes, call `render`, and drain
+// the semantic events produced for the frame.
+//
+// `event_kind` values:
+//   0 = Clicked
+//   1 = ScrollChanged
+//   2 = ListSelectionChanged
+//   3 = ListActivated
+//   4 = SoundRequested
+[uuid(9c7d2f18-4b3a-4e85-9a21-6f0e3d5c8b42), protosept(scriptable)]
+interface IUiTree: IUnknown {
+    int find_node(&str path);
+    bool node_visible(int id);
+    void set_node_visible(int id, bool visible);
+    bool node_enabled(int id);
+    void set_node_enabled(int id, bool enabled);
+    void set_node_caption(int id, &str caption);
+    void set_node_selected(int id, bool selected);
+    void set_node_focused(int id, bool focused);
+    void set_node_texture(int id, int texture_com_id);
+    float node_rect(int id, float ox, float oy, float scale, int component);
+    void reset_pointer();
+    void render(IUiHost ui, float ox, float oy, float scale);
+    int event_count();
+    int event_kind(int index);
+    int event_node_id(int index);
+    int event_row(int index);
+    float event_value(int index);
+}
+
+[uuid(d4e8a130-7c2f-491b-b506-2a9f4e1c7d83)]
+class UiTreeObject: IUiTree {}
+
+[uuid(b71e4c92-3d58-4a06-8e2f-1c9d7a6b3e40)]
+class UiScopedAction: IAction {}
 
 // Engine-owned immediate-mode UI layer. Decoupled from `IDirector`:
 // anything (a director that also draws a screen, a debug overlay, a

@@ -1,9 +1,9 @@
 use super::*;
 use crate::openpal5::dialogs::ask_box::{AskBoxDialog, AskBoxResult};
 use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
-use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{ControlKind, PointerInput, UiEvent, UiNode, UiNodeId, UiTree};
-use crate::openpal5::ui::widgets::ScrollTextMetrics;
+use crate::openpal5::ui::{
+    ControlKind, ScrollTextMetrics, UiCanvas, UiEvent, UiNode, UiPointer, UiTree, UiVisual,
+};
 use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates};
 use shared::openpal5::script::ScriptIndex;
@@ -83,7 +83,7 @@ pub(super) fn picture_ids(
     let states = |pictures: PictureStates| pictures.all();
     panel
         .tree
-        .picture_ids()
+        .collect_symbol_ids()
         .into_iter()
         .chain(
             (panel.kind == PanelKind::Dlc)
@@ -118,7 +118,7 @@ pub(super) struct PanelState {
     confirming_slot: Option<i32>,
 }
 
-fn first_scroll_text_node(node: &UiNode) -> Option<UiNodeId> {
+fn first_scroll_text_node(node: &UiNode) -> Option<u32> {
     if matches!(node.kind, ControlKind::ScrollText { .. }) {
         return Some(node.id);
     }
@@ -143,12 +143,12 @@ impl Pal5StartMenuDirector {
         ask_box_template: Option<&AskBoxDialog>,
         save_load_template: Option<&SaveLoadDialog>,
     ) {
-        let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
+        let fit = |rect: Rect| rect.scaled([offset_x, offset_y], scale);
         let mut state = self.panel_state.borrow_mut();
         let confirming = state.confirming_slot.is_some();
-        let live_pointer = PointerInput::from_host(ui);
+        let live_pointer = UiPointer::sample_host(ui);
         let panel_pointer = if confirming {
-            PointerInput::disabled()
+            UiPointer::disabled()
         } else {
             live_pointer
         };
@@ -197,7 +197,7 @@ impl Pal5StartMenuDirector {
             }
         }
 
-        let panel_rect = fit(panel.tree.root().local_rect);
+        let panel_rect = fit(panel.tree.root().rect);
         let origin = [panel_rect.x, panel_rect.y];
 
         let tree_key = &panel.tree as *const UiTree as usize;
@@ -221,7 +221,7 @@ impl Pal5StartMenuDirector {
                 let metrics = match panel.kind {
                     PanelKind::History => ScrollTextMetrics::Hinted17,
                     PanelKind::Info => ScrollTextMetrics::Hinted19,
-                    _ => ScrollTextMetrics::Default,
+                    _ => ScrollTextMetrics::Natural,
                 };
                 edit.set_scroll_text_metrics(metrics);
             }
@@ -278,7 +278,7 @@ impl Pal5StartMenuDirector {
                         if let Some(button) = tree.find_mut(&format!("ButtonDLC{}", index + 1)) {
                             button.set_visible(chapter.is_some());
                             button.set_enabled(chapter.is_some_and(|c| c.script.is_some()));
-                            button.set_pictures(chapter.map(|c| c.pictures));
+                            button.state_visuals = chapter.map(|c| c.pictures.to_state_visuals());
                         }
                         if let Some(small) = tree.find_mut(&format!("Labelsmall{}", index + 1)) {
                             small.set_visible(index < dlc.len());
@@ -287,10 +287,8 @@ impl Pal5StartMenuDirector {
                     for (name, step, key_pressed) in
                         [("ButtonMinus", -1, left), ("ButtonPlus", 1, right)]
                     {
-                        let template_enabled = panel
-                            .tree
-                            .find(name)
-                            .is_some_and(|node| node.enabled);
+                        let template_enabled =
+                            panel.tree.find(name).is_some_and(|node| node.enabled);
                         let enabled = template_enabled
                             && dlc_page(
                                 current_dlc_page,
@@ -302,7 +300,13 @@ impl Pal5StartMenuDirector {
                         if let Some(button) = tree.find_mut(name) {
                             button.set_enabled(enabled);
                             if enabled && key_pressed {
-                                keyboard_dlc_step = Some((step, button.down_sound));
+                                let sound = match button.kind {
+                                    ControlKind::Button { click_sound, .. } => {
+                                        click_sound.unwrap_or(0)
+                                    }
+                                    _ => 0,
+                                };
+                                keyboard_dlc_step = Some((step, sound));
                             }
                         }
                     }
@@ -316,20 +320,27 @@ impl Pal5StartMenuDirector {
                     for child in &mut tree.root_mut().children {
                         if let Some(movie) = layout::cg_movie_for_control(&child.name) {
                             let template_node = panel.tree.node(child.id);
-                            let template_enabled =
-                                template_node.is_some_and(|node| node.enabled);
+                            let template_enabled = template_node.is_some_and(|node| node.enabled);
                             let enabled = template_enabled && cg_available[movie as usize];
                             child.set_enabled(enabled);
                             child.set_focused(enabled && cg_focus == Some(movie));
-                            if let Some(pictures) =
-                                template_node.and_then(|node| node.pictures)
+                            if let Some(pictures) = template_node
+                                .and_then(|node| node.state_visuals.as_ref())
+                                .and_then(PictureStates::from_state_visuals)
                             {
-                                child.set_pictures(Some(PictureStates {
-                                    disabled: LOCKED_CG_PICTURE,
-                                    ..pictures
-                                }));
+                                child.state_visuals = Some(
+                                    PictureStates {
+                                        disabled: LOCKED_CG_PICTURE,
+                                        ..pictures
+                                    }
+                                    .to_state_visuals(),
+                                );
                             }
-                            child.set_overlay_picture(is_prequel.then_some(PREQUEL_CG_FRAME));
+                            child.overlay = if is_prequel {
+                                UiVisual::Symbol(PREQUEL_CG_FRAME)
+                            } else {
+                                UiVisual::None
+                            };
                         }
                     }
                 }

@@ -2,8 +2,10 @@ use anyhow::{anyhow, bail};
 
 use crate::openpal5::dialogs::ask_box::AskBoxDialog;
 use crate::openpal5::dialogs::save_load::SaveLoadDialog;
-use crate::openpal5::ui::tree::{UiNode, UiTree};
-pub use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, panel_picture_id};
+pub use crate::openpal5::ui::xml::{
+    LayoutVariant, PictureStates, Rect, panel_picture_id, parse_subtree,
+};
+use crate::openpal5::ui::{ControlKind, UiNode, UiTree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -73,16 +75,18 @@ pub fn music_layout_path(variant: LayoutVariant) -> &'static str {
 }
 
 pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
-    let root = UiTree::parse_subtree(bytes, "Plane")?.into_root();
-    let width = root.local_rect.width;
-    let height = root.local_rect.height;
+    let root = parse_subtree(bytes, "Plane")?.into_root();
+    let width = root.rect.width;
+    let height = root.rect.height;
 
     let mut buttons = Vec::new();
     let mut panels = Vec::new();
     for child in root.children {
         if let Some(action) = action_for_tag(&child.name) {
             let uv = child
-                .pictures
+                .state_visuals
+                .as_ref()
+                .and_then(PictureStates::from_state_visuals)
                 .ok_or_else(|| anyhow!("{} lacks NormalPic", child.name))?;
             // Root title buttons reference 1-based animated sprite IDs, not 0-based UV indices.
             let raw_hover = uv.hover + 1;
@@ -91,9 +95,13 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
                 (MenuAction::NewGame, 722) => 2722,
                 (_, id) => id,
             };
+            let down_sound = match child.kind {
+                ControlKind::Button { click_sound, .. } => click_sound.unwrap_or(0),
+                _ => 0,
+            };
             buttons.push(MenuButton {
                 action,
-                rect: child.local_rect,
+                rect: child.rect,
                 pictures: PictureStates {
                     normal: uv.normal + 1,
                     hover,
@@ -101,7 +109,7 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
                     disabled: uv.disabled + 1,
                 },
                 enabled: child.enabled,
-                down_sound: child.down_sound,
+                down_sound,
             });
         } else {
             collect_panels(child, &mut panels);
@@ -145,7 +153,7 @@ fn collect_panels(mut node: UiNode, out: &mut Vec<MenuPanel>) {
             if matches!(
                 child.name.as_str(),
                 "Label" | "Label0" | "Label1" | "Plane1" | "Plane2"
-            ) && child.pictures.is_some()
+            ) && child.state_visuals.is_some()
                 && child.children.is_empty()
             {
                 backing.push(child);
@@ -167,7 +175,7 @@ fn collect_panels(mut node: UiNode, out: &mut Vec<MenuPanel>) {
 }
 
 pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    let tree = UiTree::parse_subtree(bytes, "Planemusic")?;
+    let tree = parse_subtree(bytes, "Planemusic")?;
     Ok(MenuPanel {
         kind: PanelKind::Music,
         tree,
@@ -342,7 +350,7 @@ mod tests {
         assert_eq!(panel.kind, PanelKind::History);
         let root = panel.tree.root();
         assert_eq!(
-            root.local_rect,
+            root.rect,
             Rect {
                 x: 240.0,
                 y: 291.0,
@@ -350,17 +358,34 @@ mod tests {
                 height: 441.0
             }
         );
-        assert_eq!(root.pictures.unwrap().normal, 2623);
+        assert_eq!(
+            PictureStates::from_state_visuals(root.state_visuals.as_ref().unwrap())
+                .unwrap()
+                .normal,
+            2623
+        );
         let edit = panel.tree.find("Edit0").unwrap();
         assert_eq!(edit.caption.as_deref(), Some("仙剑\nSecond line"));
-        assert_eq!(root.local_rect.x + edit.local_rect.x, 282.0);
+        assert_eq!(root.rect.x + edit.rect.x, 282.0);
         let vscroll = panel.tree.find("Edit0/VScroll").unwrap();
-        let crate::openpal5::ui::tree::ControlKind::ScrollBar { style, .. } = &vscroll.kind else {
+        let crate::openpal5::ui::ControlKind::ScrollBar {
+            thumb: crate::openpal5::ui::ThumbVisual::Single(thumb),
+            ..
+        } = &vscroll.kind
+        else {
             panic!("VScroll should parse as ScrollBar");
         };
-        assert_eq!(style.thumb.normal, 2323);
+        assert_eq!(
+            PictureStates::from_state_visuals(thumb).unwrap().normal,
+            2323
+        );
         let close = panel.tree.find("ButtonHistoryReturn").unwrap();
         assert!(is_panel_close_control(&close.name));
-        assert_eq!(close.pictures.unwrap().hover, 2376);
+        assert_eq!(
+            PictureStates::from_state_visuals(close.state_visuals.as_ref().unwrap())
+                .unwrap()
+                .hover,
+            2376
+        );
     }
 }
