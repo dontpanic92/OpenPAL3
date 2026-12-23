@@ -403,27 +403,51 @@ impl VulkanRenderingEngine {
                 + self.scratch.cutout.len()
                 + self.scratch.transparent_ordered.len(),
         );
-        for (idx, obj) in self
+        for (idx, (obj, meta)) in self
             .scratch
             .opaque
             .iter()
-            .chain(self.scratch.cutout.iter())
-            .chain(self.scratch.transparent_ordered.iter())
+            .zip(self.scratch.opaque_meta.iter())
+            .chain(
+                self.scratch
+                    .cutout
+                    .iter()
+                    .zip(self.scratch.cutout_meta.iter()),
+            )
+            .chain(
+                self.scratch
+                    .transparent_ordered
+                    .iter()
+                    .zip(self.scratch.transparent_meta.iter()),
+            )
             .enumerate()
         {
             let mat = obj.material();
             let key = mat.key();
             candidates.push(crate::rendering::RenderCandidate {
                 candidate_index: idx,
-                entity_index: idx,
-                object_index: 0,
+                entity_index: meta.entity_index,
+                object_index: meta.object_index,
                 program: key.program,
                 blend: key.blend,
                 depth: key.depth,
                 cull: key.cull,
                 casts_shadow: mat.params().casts_shadow,
-                world_bounds: None,
-                camera_distance_sq: 0.0,
+                world_bounds: meta.world_bounds.map(|(min, max)| {
+                    let center = [
+                        0.5 * (min[0] + max[0]),
+                        0.5 * (min[1] + max[1]),
+                        0.5 * (min[2] + max[2]),
+                    ];
+                    let dx = max[0] - center[0];
+                    let dy = max[1] - center[1];
+                    let dz = max[2] - center[2];
+                    crate::math::BoundingSphere {
+                        center,
+                        radius: (dx * dx + dy * dy + dz * dz).sqrt(),
+                    }
+                }),
+                camera_distance_sq: meta.camera_distance_sq,
             });
         }
         candidates
@@ -441,18 +465,16 @@ impl VulkanRenderingEngine {
         custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
     ) -> crate::rendering::PreparedView {
-        use crate::rendering::{DefaultScenePreparer, DrawListKind, ScenePrepareContext, ScenePreparer};
+        use crate::rendering::{
+            DefaultScenePreparer, DrawListKind, ScenePrepareContext, ScenePreparer,
+        };
 
         let default_lighting = crate::scene::SceneLighting::default();
         let lighting_ref = scene.map(|s| s.lighting());
         let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
         let candidates = self.build_render_candidates();
-        let shadow_cascade_counts: Vec<usize> = self
-            .scratch
-            .shadow_casters
-            .iter()
-            .map(Vec::len)
-            .collect();
+        let shadow_cascade_counts: Vec<usize> =
+            self.scratch.shadow_casters.iter().map(Vec::len).collect();
         let has_harbor_refraction = self.scratch.primary_water.is_some()
             && self
                 .scratch
@@ -500,9 +522,9 @@ impl VulkanRenderingEngine {
             DrawListKind::ReflectionOnly => self.scratch.reflection_only.len(),
         };
 
-        if let Err(err) = prepared.plan.validate(&capabilities, validate_list_len) {
+        if let Err(err) = prepared.validate(&capabilities, candidates.len(), validate_list_len) {
             log::error!(
-                "ScenePreparer emitted invalid FramePlan for {view_purpose:?}: {err}; falling back to DefaultScenePreparer"
+                "ScenePreparer emitted invalid PreparedView for {view_purpose:?}: {err}; falling back to DefaultScenePreparer"
             );
             return DefaultScenePreparer.prepare_view(&ctx);
         }
@@ -621,7 +643,7 @@ impl VulkanRenderingEngine {
         let resolved_draws: Vec<_> = match prepared.custom_draws.as_ref() {
             Some(custom) => custom
                 .iter()
-                .filter_map(|draw| default_draws.get(draw.candidate_index).cloned())
+                .map(|draw| default_draws[draw.candidate_index].clone())
                 .collect(),
             None => default_draws,
         };
@@ -1027,7 +1049,7 @@ impl VulkanRenderingEngine {
     /// `(position, color, range)` point lights (`range` = `[inner, outer]`
     /// attenuation radii), and an optional `(direction, color)` directional
     /// sun (`direction` = unit vector from the surface toward the sun).
-    fn collect_scene_lights(scene: &ComRc<IScene>) -> SceneLightsSnapshot {
+    pub(super) fn collect_scene_lights(scene: &ComRc<IScene>) -> SceneLightsSnapshot {
         let lighting = scene.lighting();
         let lights = lighting
             .lights
@@ -1363,50 +1385,31 @@ impl VulkanRenderingEngine {
             })
         });
 
-        let (custom_opaque, custom_cutout, custom_transparent);
-        let (opaque_slice, cutout_slice, transparent_slice): (
-            &[Rc<super::render_object::VulkanRenderObject>],
-            &[Rc<super::render_object::VulkanRenderObject>],
-            &[Rc<super::render_object::VulkanRenderObject>],
-        ) = if let Some(custom) = prepared.custom_draws.as_ref() {
-            let default_draws: Vec<_> = self
-                .scratch
-                .opaque
+        let default_draws: Vec<_> = self
+            .scratch
+            .opaque
+            .iter()
+            .chain(self.scratch.cutout.iter())
+            .chain(self.scratch.transparent_ordered.iter())
+            .cloned()
+            .collect();
+        let main_draw_list: Vec<_> = if let Some(custom) = prepared.custom_draws.as_ref() {
+            custom
                 .iter()
-                .chain(self.scratch.cutout.iter())
-                .chain(self.scratch.transparent_ordered.iter())
-                .cloned()
-                .collect();
-            let mut o = Vec::new();
-            let mut c = Vec::new();
-            let mut t = Vec::new();
-            for draw in custom {
-                if let Some(obj) = default_draws.get(draw.candidate_index) {
-                    match obj.material().key().blend {
-                        crate::rendering::BlendMode::Opaque => o.push(obj.clone()),
-                        crate::rendering::BlendMode::AlphaTest => c.push(obj.clone()),
-                        _ => t.push(obj.clone()),
-                    }
-                }
-            }
-            custom_opaque = o;
-            custom_cutout = c;
-            custom_transparent = t;
-            (&custom_opaque, &custom_cutout, &custom_transparent)
+                .map(|draw| default_draws[draw.candidate_index].clone())
+                .collect()
         } else {
-            (
-                &self.scratch.opaque,
-                &self.scratch.cutout,
-                &self.scratch.transparent_ordered,
-            )
+            default_draws
         };
 
         let command_buffer = swapchain!()
             .record_command_buffers(
                 image_index as usize,
-                opaque_slice,
-                cutout_slice,
-                transparent_slice,
+                &self.scratch.opaque,
+                &self.scratch.cutout,
+                &self.scratch.transparent_ordered,
+                &main_draw_list,
+                &prepared.plan,
                 &self.scratch.shadow_casters,
                 &self.draw_frames[frame],
                 viewport,

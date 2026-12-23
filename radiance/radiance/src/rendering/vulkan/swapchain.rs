@@ -415,6 +415,8 @@ impl SwapChain {
         opaque_objects: &[Rc<VulkanRenderObject>],
         cutout_objects: &[Rc<VulkanRenderObject>],
         transparent_objects: &[Rc<VulkanRenderObject>],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        plan: &crate::rendering::FramePlan,
         shadow_casters: &[Vec<Rc<VulkanRenderObject>>],
         dub_manager: &DrawFrame,
         viewport: Viewport,
@@ -478,8 +480,7 @@ impl SwapChain {
         } else {
             None
         };
-        let custom_fullscreen_effect =
-            custom_fullscreen_effect.filter(|_| self.bloom.is_some());
+        let custom_fullscreen_effect = custom_fullscreen_effect.filter(|_| self.bloom.is_some());
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -892,6 +893,8 @@ impl SwapChain {
                 opaque_objects,
                 cutout_objects,
                 transparent_objects,
+                main_draw_list,
+                plan,
                 dub_manager,
                 viewport,
                 ui_frame,
@@ -922,6 +925,8 @@ impl SwapChain {
                 &clear_values,
                 per_frame_descriptor_set,
                 [opaque_objects, cutout_objects, transparent_objects],
+                main_draw_list,
+                plan,
                 dub_manager,
                 snapshot,
             );
@@ -1003,6 +1008,8 @@ impl SwapChain {
                 &clear_values,
                 per_frame_descriptor_set,
                 [opaque_objects, cutout_objects, transparent_objects],
+                main_draw_list,
+                plan,
                 dub_manager,
                 snapshot,
             );
@@ -1170,6 +1177,8 @@ impl SwapChain {
         clear_values: &[vk::ClearValue],
         frame_set: vk::DescriptorSet,
         [opaque, cutout, transparent]: [&[Rc<VulkanRenderObject>]; 3],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        plan: &crate::rendering::FramePlan,
         draws: &DrawFrame,
         snapshot: Option<(usize, vk::DescriptorSet)>,
     ) {
@@ -1200,10 +1209,26 @@ impl SwapChain {
                 pipelines,
                 command,
                 frame_set,
-                [opaque, cutout, transparent],
+                [main_draw_list, &[], &[]],
             );
-            for bucket in [opaque, cutout, transparent] {
-                Self::draw_bucket(device, pipelines, command, bucket.iter(), draws);
+            for pass in plan.passes() {
+                if let crate::rendering::FramePass::DrawRange {
+                    target:
+                        crate::rendering::RenderTargetId::PrimaryColor
+                        | crate::rendering::RenderTargetId::SceneColor,
+                    list: crate::rendering::DrawListKind::Main,
+                    range,
+                    ..
+                } = pass
+                {
+                    Self::draw_bucket(
+                        device,
+                        pipelines,
+                        command,
+                        main_draw_list[range.clone()].iter(),
+                        draws,
+                    );
+                }
             }
             draws.record_quads(device, command, pipelines);
             return;
@@ -1352,6 +1377,8 @@ impl SwapChain {
         opaque_objects: &[Rc<VulkanRenderObject>],
         cutout_objects: &[Rc<VulkanRenderObject>],
         transparent_objects: &[Rc<VulkanRenderObject>],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        plan: &crate::rendering::FramePlan,
         dub_manager: &DrawFrame,
         viewport: Viewport,
         ui_frame: ImguiFrame,
@@ -1388,6 +1415,8 @@ impl SwapChain {
             clear_values,
             per_frame_descriptor_set,
             [opaque_objects, cutout_objects, transparent_objects],
+            main_draw_list,
+            plan,
             dub_manager,
             snapshot,
         );
@@ -1694,12 +1723,11 @@ impl SwapChain {
                 ..
             } = pass
             {
-                let slice = draw_list.get(range.clone()).unwrap_or(&[]);
                 Self::draw_bucket(
                     &self.device,
                     pipelines,
                     command_buffer,
-                    slice.iter(),
+                    draw_list[range.clone()].iter(),
                     dub_manager,
                 );
             }

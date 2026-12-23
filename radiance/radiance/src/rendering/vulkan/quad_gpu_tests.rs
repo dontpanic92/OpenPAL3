@@ -1,8 +1,8 @@
 use crate::rendering::{
     BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, ProgramDesc, RenderObject,
-    RenderObjectHandle, RenderingComponent, TEXTURED_DUAL_UV_PROGRAM,
-    TEXTURED_DYNAMIC_LIT_PROGRAM, TEXTURED_LIGHTMAP_PROGRAM, TEXTURED_NO_LIGHT_PROGRAM,
-    TextureStore, VertexBuffer, VertexComponents,
+    RenderObjectHandle, RenderingComponent, TEXTURED_DUAL_UV_PROGRAM, TEXTURED_DYNAMIC_LIT_PROGRAM,
+    TEXTURED_LIGHTMAP_PROGRAM, TEXTURED_NO_LIGHT_PROGRAM, TextureStore, VertexBuffer,
+    VertexComponents,
     vulkan::{
         adhoc_command_runner::AdhocCommandRunner,
         buffer::{Buffer, BufferType},
@@ -133,10 +133,7 @@ fn pal5_tree_gpu_interpolates_vertex_lighting_without_sampling_shadows() {
     check_quad_gpu(None, Some(&TEXTURED_DYNAMIC_LIT_PROGRAM));
 }
 
-fn check_quad_gpu(
-    authored: Option<AuthoredQuadFrames>,
-    opacity: Option<&'static ProgramDesc>,
-) {
+fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<&'static ProgramDesc>) {
     let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
     let instance = Rc::new(Instance::new(entry));
     let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
@@ -514,7 +511,13 @@ fn check_color_visibility(
         .iter()
         .map(|obj| (obj.clone(), PerInstanceUniformBuffer::_new(&identity)))
         .collect();
-    frame.prepare_visible_with_quads(&instances, &[], &[], &[], &crate::rendering::DefaultScenePreparer);
+    frame.prepare_visible_with_quads(
+        &instances,
+        &[],
+        &[],
+        &[],
+        &crate::rendering::DefaultScenePreparer,
+    );
     let clear = [
         vk::ClearValue {
             color: vk::ClearColorValue {
@@ -720,6 +723,7 @@ fn check_scatter_retained_depth(
     }
 }
 
+#[allow(dead_code)]
 struct QuadReadback<'a> {
     runner: &'a AdhocCommandRunner,
     render_pass: &'a RenderPass,
@@ -732,6 +736,7 @@ struct QuadReadback<'a> {
     fog: bool,
 }
 
+#[allow(dead_code)]
 impl QuadReadback<'_> {
     fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
         let frame_set = self.frame_sets[usize::from(self.fog)];
@@ -1559,11 +1564,7 @@ fn check_vertex_lighting(
         let authored: Option<Vec<u8>> = None;
         let reflected: Option<Vec<u8>> = None;
         if authored.is_some() || reflected.is_some() {
-            per_frame.set_secondary_fog(crate::scene::Fog::new(
-                [0.2, 0.4, 0.6],
-                -100.,
-                -50.,
-            ));
+            per_frame.set_secondary_fog(crate::scene::Fog::new([0.2, 0.4, 0.6], -100., -50.));
             ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
             let fogged = draw(target, &frame);
             if let Some(reflected) = &reflected {
@@ -2155,6 +2156,7 @@ fn check_actor_alpha(
 }
 
 #[derive(serde::Deserialize)]
+#[allow(dead_code)]
 struct AuthoredQuadFrames {
     width: u32,
     height: u32,
@@ -2171,6 +2173,7 @@ struct AuthoredTexture {
 }
 
 #[derive(serde::Deserialize)]
+#[allow(dead_code)]
 struct AuthoredFrame {
     case: usize,
     frame: usize,

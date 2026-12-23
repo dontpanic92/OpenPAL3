@@ -11,6 +11,7 @@ mod device;
 mod draw_frame;
 mod error;
 mod factory;
+mod headless;
 mod helpers;
 mod image;
 mod image_view;
@@ -37,6 +38,7 @@ mod uniform_buffers;
 mod vulkan_engine;
 mod water_reflection;
 
+pub use headless::HeadlessSceneRenderer;
 pub use vulkan_engine::VulkanRenderingEngine;
 
 // Backend-typed handles surfaced to sibling rendering modules

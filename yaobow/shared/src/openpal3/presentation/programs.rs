@@ -130,7 +130,7 @@ pub static PAL3_PROP_PROGRAM: ProgramDesc = ProgramDesc {
     alpha_test_disables_blend: true,
     billboard: BillboardMode::None,
     supports_actor_alpha_tint: false,
-    uses_instance_lights: true,
+    uses_instance_lights: false,
     shadow_caster: ShadowCasterPolicy::Standard,
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,

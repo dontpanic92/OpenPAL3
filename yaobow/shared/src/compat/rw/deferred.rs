@@ -134,10 +134,7 @@ impl RwDeferredEntityState {
     }
 }
 
-fn ensure_deferred_frame(
-    entity: &CoreEntity,
-    queue: &Rc<DeferredFrameQueue>,
-) -> Rc<DeferredFrame> {
+fn ensure_deferred_frame(entity: &CoreEntity, queue: &Rc<DeferredFrameQueue>) -> Rc<DeferredFrame> {
     let state = RwDeferredEntityState::for_entity(entity);
     if let Some(root) = state
         .deferred_frame
@@ -273,14 +270,12 @@ impl RwDeferredEntityExt for CoreEntity {
     }
 
     fn renew_deferred_frame(&self) {
-        let frame = self
-            .user_data::<RwDeferredEntityState>()
-            .and_then(|s| {
-                s.deferred_frame
-                    .borrow()
-                    .as_ref()
-                    .and_then(|frame| frame.replacement())
-            });
+        let frame = self.user_data::<RwDeferredEntityState>().and_then(|s| {
+            s.deferred_frame
+                .borrow()
+                .as_ref()
+                .and_then(|frame| frame.replacement())
+        });
         if let Some(frame) = frame {
             let branch = frame.alloc_branch();
             bind_deferred_frame(self, frame, branch);
@@ -547,14 +542,51 @@ fn sort_native_deferred<T>(queue: &mut [(f32, T)]) {
 /// Compare the deferred ordering of pre-material CPU rows with a single-owner control.
 /// Input must be in collector order and contain only admitted atomics from one pass.
 /// Returns input indices in production-metadata and control order, respectively.
+/// Computes the native RenderWare deferred-pass permutation for a single pass.
+/// Returns `Some(indices)` in draw order when all native preconditions hold, or
+/// `None` when the caller must fall back to the default transparent draw order.
+fn native_deferred_pass_permutation(
+    pass_blocked: bool,
+    items: &[(f32, Option<&NativeAtomicOrder>)],
+) -> Option<Vec<usize>> {
+    if pass_blocked || items.is_empty() {
+        return None;
+    }
+    let first = items[0].1?;
+    if items.iter().any(|(dist, meta)| {
+        !dist.is_finite()
+            || meta.is_none_or(|entry| {
+                !entry.distance_sq.is_finite() || !Rc::ptr_eq(&first.owner, &entry.owner)
+            })
+    }) {
+        return None;
+    }
+
+    let mut enqueue: Vec<usize> = (0..items.len()).collect();
+    enqueue.sort_by_key(|&i| {
+        let meta = items[i].1.unwrap();
+        (meta.sector, Reverse(meta.sync))
+    });
+    if enqueue.windows(2).any(|pair| {
+        let a = items[pair[0]].1.unwrap();
+        let b = items[pair[1]].1.unwrap();
+        (a.sector, Reverse(a.sync)) == (b.sector, Reverse(b.sync))
+    }) {
+        return None;
+    }
+
+    let mut queue: Vec<(f32, usize)> = enqueue.into_iter().map(|i| (items[i].0, i)).collect();
+    sort_native_deferred(&mut queue);
+    Some(queue.into_iter().map(|(_, i)| i).collect())
+}
+
 pub fn deferred_atomic_order_readback(
     rows: &[(ComRc<IEntity>, Option<u64>, f32)],
 ) -> [Vec<usize>; 2] {
     let control_owner = Rc::new(());
     [false, true].map(|control| {
         let mut blocked = false;
-        let mut first_owner: Option<Rc<()>> = None;
-        let mut items: Vec<((u8, u64), f32, usize, Option<NativeAtomicOrder>)> = rows
+        let items: Vec<((u8, u64), f32, usize, Option<NativeAtomicOrder>)> = rows
             .iter()
             .enumerate()
             .map(|(index, (entity, sector, distance))| {
@@ -571,47 +603,33 @@ pub fn deferred_atomic_order_readback(
                 }
                 let native = source
                     .zip(*sector)
-                    .map(|((owner, sync), sector)| {
-                        match &first_owner {
-                            None => first_owner = Some(owner.clone()),
-                            Some(prev) if !Rc::ptr_eq(prev, &owner) => blocked = true,
-                            _ => {}
-                        }
-                        NativeAtomicOrder {
-                            owner,
-                            sector,
-                            sync,
-                            distance_sq: *distance,
-                        }
+                    .map(|((owner, sync), sector)| NativeAtomicOrder {
+                        owner,
+                        sector,
+                        sync,
+                        distance_sq: *distance,
                     });
-                if native.is_none() {
-                    blocked = true;
-                }
                 (order, *distance, index, native)
             })
             .collect();
 
-        if blocked {
-            items.sort_by(|a, b| {
-                a.0.0
-                    .cmp(&b.0.0)
-                    .then_with(|| b.1.total_cmp(&a.1))
-                    .then_with(|| a.0.1.cmp(&b.0.1))
-                    .then_with(|| a.2.cmp(&b.2))
-            });
-            return items.into_iter().map(|(_, _, index, _)| index).collect();
+        let keys: Vec<(f32, Option<&NativeAtomicOrder>)> = items
+            .iter()
+            .map(|(_, dist, _, native)| (*dist, native.as_ref()))
+            .collect();
+        if let Some(perm) = native_deferred_pass_permutation(blocked, &keys) {
+            return perm.into_iter().map(|i| items[i].2).collect();
         }
 
-        items.sort_by_key(|(_, _, _, native)| {
-            let n = native.as_ref().unwrap();
-            (n.sector, Reverse(n.sync))
+        let mut fallback = items;
+        fallback.sort_by(|a, b| {
+            a.0.0
+                .cmp(&b.0.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.0.1.cmp(&b.0.1))
+                .then_with(|| a.2.cmp(&b.2))
         });
-        let mut queue: Vec<(f32, usize)> = items
-            .into_iter()
-            .map(|(_, dist, idx, _)| (dist, idx))
-            .collect();
-        sort_native_deferred(&mut queue);
-        queue.into_iter().map(|(_, index)| index).collect()
+        fallback.into_iter().map(|(_, _, index, _)| index).collect()
     })
 }
 
@@ -625,6 +643,7 @@ pub struct RwDeferredScenePreparer {
     state: Rc<RwDeferredSceneState>,
     current_bsp_bounds: RefCell<Option<(Rc<BspVisibility>, [f32; 3], [f32; 3], [f32; 3])>>,
     frame_tokens: RefCell<Vec<NativeAtomicOrder>>,
+    blocked_passes: RefCell<[bool; 256]>,
 }
 
 impl RwDeferredScenePreparer {
@@ -633,6 +652,7 @@ impl RwDeferredScenePreparer {
             state,
             current_bsp_bounds: RefCell::new(None),
             frame_tokens: RefCell::new(Vec::new()),
+            blocked_passes: RefCell::new([false; 256]),
         }
     }
 }
@@ -645,6 +665,7 @@ impl ScenePreparer for RwDeferredScenePreparer {
     fn begin_view_culling(&self, camera: &Camera, _frustum: &Frustum) {
         self.state.deferred_frames.drain();
         self.frame_tokens.borrow_mut().clear();
+        self.blocked_passes.borrow_mut().fill(false);
         let bounds = self.state.bsp_visibility.borrow().clone().map(|bsp| {
             let (eye, min, max) = BspView::compute_bounds(camera);
             (bsp, eye, min, max)
@@ -682,11 +703,9 @@ impl ScenePreparer for RwDeferredScenePreparer {
 
         let atomic_sphere = deferred_world_sphere(world, local_sphere);
         let bsp_borrow = self.current_bsp_bounds.borrow();
-        let bsp_view = bsp_borrow
-            .as_ref()
-            .map(|(tree, b_eye, b_min, b_max)| {
-                BspView::from_bounds(tree, frustum, *b_eye, *b_min, *b_max)
-            });
+        let bsp_view = bsp_borrow.as_ref().map(|(tree, b_eye, b_min, b_max)| {
+            BspView::from_bounds(tree, frustum, *b_eye, *b_min, *b_max)
+        });
 
         let (visible, tie) = match atomic_sphere {
             Some(sphere) => deferred_sphere_visibility(sphere, frustum, bsp_view.as_ref()),
@@ -702,9 +721,11 @@ impl ScenePreparer for RwDeferredScenePreparer {
         let sort_token = if visible {
             let owner = state.deferred_queue_owner.borrow().clone();
             let sync = core.deferred_atomic_sync_key();
-            if let (Some(owner), Some(sync), Some(sector)) =
-                (owner, sync, tie.and_then(|(_, path)| path))
-            {
+            let source = owner.zip(sync);
+            if source.is_none() {
+                self.blocked_passes.borrow_mut()[order.0 as usize] = true;
+            }
+            if let Some(((owner, sync), sector)) = source.zip(tie.and_then(|(_, path)| path)) {
                 let mut tokens = self.frame_tokens.borrow_mut();
                 tokens.push(NativeAtomicOrder {
                     owner,
@@ -728,40 +749,25 @@ impl ScenePreparer for RwDeferredScenePreparer {
         })
     }
 
-    fn reorder_deferred_pass(&self, _pass: u8, entries: &mut [(f32, u64, usize)]) -> bool {
-        if entries.is_empty() {
-            return false;
-        }
+    fn reorder_deferred_pass(&self, pass: u8, entries: &mut [(f32, u64, usize)]) -> bool {
+        let pass_blocked = self.blocked_passes.borrow()[pass as usize];
         let tokens = self.frame_tokens.borrow();
-        let mut first_owner: Option<&Rc<()>> = None;
-        let mut metas = Vec::with_capacity(entries.len());
-
-        for &(_, token, _) in entries.iter() {
-            if token == 0 {
-                return false;
-            }
-            let Some(meta) = tokens.get((token - 1) as usize) else {
-                return false;
-            };
-            match first_owner {
-                None => first_owner = Some(&meta.owner),
-                Some(owner) if !Rc::ptr_eq(owner, &meta.owner) => return false,
-                _ => {}
-            }
-            metas.push(meta);
-        }
-
-        let mut enqueue: Vec<usize> = (0..entries.len()).collect();
-        enqueue.sort_by_key(|&i| (metas[i].sector, Reverse(metas[i].sync)));
-        let mut queue: Vec<(f32, (f32, u64, usize))> = enqueue
-            .into_iter()
-            .map(|i| (metas[i].distance_sq, entries[i]))
+        let items: Vec<(f32, Option<&NativeAtomicOrder>)> = entries
+            .iter()
+            .map(|&(dist, token, _)| {
+                let meta = if token == 0 {
+                    None
+                } else {
+                    tokens.get((token - 1) as usize)
+                };
+                (dist, meta)
+            })
             .collect();
-        sort_native_deferred(&mut queue);
-
-        for (dst, (_, entry)) in entries.iter_mut().zip(queue) {
-            *dst = entry;
-        }
+        let Some(perm) = native_deferred_pass_permutation(pass_blocked, &items) else {
+            return false;
+        };
+        let reordered: Vec<(f32, u64, usize)> = perm.into_iter().map(|i| entries[i]).collect();
+        entries.copy_from_slice(&reordered);
         true
     }
 }
@@ -907,5 +913,103 @@ mod tests {
             (d2.distance_sq, d2.sort_token, 1),
         ];
         assert!(!preparer.reorder_deferred_pass(0, &mut entries));
+    }
+
+    #[test]
+    fn native_deferred_permutation_falls_back_on_non_finite_duplicate_key_and_blocked_pass() {
+        let owner = Rc::new(());
+        let a = NativeAtomicOrder {
+            owner: owner.clone(),
+            sector: 1,
+            sync: (10, 0, 0),
+            distance_sq: 4.0,
+        };
+        let b = NativeAtomicOrder {
+            owner: owner.clone(),
+            sector: 1,
+            sync: (9, 0, 0),
+            distance_sq: 4.0,
+        };
+        let dup = NativeAtomicOrder {
+            owner: owner.clone(),
+            sector: 1,
+            sync: (10, 0, 0),
+            distance_sq: 4.0,
+        };
+
+        // Valid distinct enqueue keys succeed.
+        assert_eq!(
+            native_deferred_pass_permutation(false, &[(4.0, Some(&a)), (4.0, Some(&b))]),
+            Some(vec![0, 1])
+        );
+        // Blocked pass falls back.
+        assert_eq!(
+            native_deferred_pass_permutation(true, &[(4.0, Some(&a)), (4.0, Some(&b))]),
+            None
+        );
+        // Non-finite distance falls back.
+        assert_eq!(
+            native_deferred_pass_permutation(false, &[(f32::NAN, Some(&a)), (4.0, Some(&b))]),
+            None
+        );
+        assert_eq!(
+            native_deferred_pass_permutation(false, &[(f32::INFINITY, Some(&a)), (4.0, Some(&b))]),
+            None
+        );
+        // Duplicate (sector, Reverse(sync)) enqueue key falls back.
+        assert_eq!(
+            native_deferred_pass_permutation(false, &[(4.0, Some(&a)), (4.0, Some(&dup))]),
+            None
+        );
+        // Incomplete metadata falls back.
+        assert_eq!(
+            native_deferred_pass_permutation(false, &[(4.0, Some(&a)), (4.0, None)]),
+            None
+        );
+    }
+
+    #[test]
+    fn reorder_deferred_pass_blocks_when_any_visible_entity_lacks_owner_or_sync() {
+        let scene = CoreScene::new();
+        let owner = Rc::new(());
+        let valid = CoreEntity::create("valid".into(), true);
+        let incomplete = CoreEntity::create("incomplete".into(), true);
+        scene.set_bsp_visibility(BspVisibility::Leaf {
+            min: [-10.0, -10.0, -10.0],
+            max: [10.0, 10.0, 10.0],
+        });
+        let sphere = BoundingSphere {
+            center: [0.0, 0.0, -2.0],
+            radius: 0.5,
+        };
+        {
+            let core = valid.inner::<CoreEntity>();
+            core.set_deferred_atomic((3, 0), sphere);
+            core.set_deferred_queue_owner(Some(&owner));
+            core.set_deferred_atomic_ordinal(Some(0));
+            scene.track_deferred_frame(&valid);
+            core.mark_deferred_frame();
+        }
+        {
+            let core = incomplete.inner::<CoreEntity>();
+            core.set_deferred_atomic((3, 1), sphere);
+            // Missing owner and sync -> must block pass 3 even if only `valid` is submitted.
+        }
+        let mut camera = Camera::new();
+        camera.set_orthographic(4.0);
+        camera.set_clip_planes(0.1, 10.0);
+        let frustum = camera.frustum();
+        let preparer = scene.scene_preparer();
+        preparer.begin_view_culling(&camera, &frustum);
+        let d_valid = preparer
+            .evaluate_deferred_entity(&valid, &Mat44::new_identity(), &camera, &frustum)
+            .unwrap();
+        let d_inc = preparer
+            .evaluate_deferred_entity(&incomplete, &Mat44::new_identity(), &camera, &frustum)
+            .unwrap();
+        assert!(d_valid.visible && d_valid.sort_token > 0);
+        assert!(d_inc.visible && d_inc.sort_token == 0);
+        let mut entries = [(d_valid.distance_sq, d_valid.sort_token, 0)];
+        assert!(!preparer.reorder_deferred_pass(3, &mut entries));
     }
 }

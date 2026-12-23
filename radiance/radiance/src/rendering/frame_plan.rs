@@ -151,6 +151,11 @@ pub enum FramePlanError {
         end: usize,
         available: usize,
     },
+    InvalidCandidateIndex {
+        draw_index: usize,
+        candidate_index: usize,
+        candidate_count: usize,
+    },
     UnsupportedOperation {
         pass_index: usize,
         label: &'static str,
@@ -203,6 +208,14 @@ impl std::fmt::Display for FramePlanError {
             } => write!(
                 f,
                 "frame plan pass {pass_index} ({label:?}) draw range end {end} exceeds {list:?} length {available}"
+            ),
+            Self::InvalidCandidateIndex {
+                draw_index,
+                candidate_index,
+                candidate_count,
+            } => write!(
+                f,
+                "prepared draw {draw_index} references out-of-bounds candidate_index {candidate_index} (available: {candidate_count})"
             ),
             Self::UnsupportedOperation {
                 pass_index,

@@ -13,7 +13,16 @@ use super::shader::VulkanShader;
 pub struct VulkanShaderCache {
     device: Rc<Device>,
     next_handle: Cell<u32>,
-    shaders: RefCell<HashMap<ProgramKey, (ProgramHandle, Rc<VulkanShader>)>>,
+    shaders: RefCell<HashMap<ProgramKey, (ProgramHandle, ProgramSpec, Rc<VulkanShader>)>>,
+}
+
+fn descriptors_match(a: ProgramSpec, b: ProgramSpec) -> bool {
+    let da = a.desc();
+    let db = b.desc();
+    std::ptr::eq(da, db)
+        || (da.id == db.id
+            && da.vulkan == db.vulkan
+            && da.custom_spec_constants == db.custom_spec_constants)
 }
 
 impl VulkanShaderCache {
@@ -30,18 +39,47 @@ impl VulkanShaderCache {
         let key = spec.key();
         let mut shaders = self.shaders.borrow_mut();
         if let Some(entry) = shaders.get(&key) {
-            return (entry.0, entry.1.clone());
+            assert!(
+                descriptors_match(entry.1, spec),
+                "conflicting ProgramDesc registered for ProgramKey {:?} (existing id={:?}, new id={:?})",
+                key,
+                entry.1.desc().id,
+                spec.desc().id,
+            );
+            return (entry.0, entry.2.clone());
         }
 
         let handle = ProgramHandle(self.next_handle.get());
         self.next_handle.set(handle.0 + 1);
         let shader = Rc::new(VulkanShader::from_spec(spec, self.device.clone()).unwrap());
-        shaders.insert(key, (handle, shader.clone()));
+        shaders.insert(key, (handle, spec, shader.clone()));
         (handle, shader)
     }
 
     #[cfg(test)]
     pub fn handle_for(&self, key: ProgramKey) -> Option<ProgramHandle> {
         self.shaders.borrow().get(&key).map(|entry| entry.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::{ProgramDesc, TEXTURED_LIGHTMAP_PROGRAM};
+
+    #[test]
+    fn descriptors_match_detects_conflicting_descriptors_with_same_key() {
+        static CONFLICTING: ProgramDesc = ProgramDesc {
+            custom_spec_constants: &[(42, 1)],
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        assert!(descriptors_match(
+            ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM),
+            ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM)
+        ));
+        assert!(!descriptors_match(
+            ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM),
+            ProgramSpec(&CONFLICTING)
+        ));
     }
 }

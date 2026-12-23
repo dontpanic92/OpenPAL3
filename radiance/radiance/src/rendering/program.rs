@@ -102,7 +102,7 @@ pub enum SurfaceRole {
 }
 
 /// Vulkan-backend shader bytecode for a [`ProgramDesc`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VulkanProgramArtifacts {
     Spirv {
         vert: &'static [u8],
@@ -205,6 +205,14 @@ impl ProgramSpec {
 
     pub const fn color_override_policy(&self) -> ColorOverridePolicy {
         self.0.color_override
+    }
+
+    pub const fn shadow_caster_policy(&self) -> ShadowCasterPolicy {
+        self.0.shadow_caster
+    }
+
+    pub const fn custom_spec_constants(&self) -> &'static [(u32, u32)] {
+        self.0.custom_spec_constants
     }
 
     pub const fn custom_spec_constant(&self, id: u32) -> u32 {

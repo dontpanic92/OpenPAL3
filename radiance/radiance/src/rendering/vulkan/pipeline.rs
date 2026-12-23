@@ -90,8 +90,11 @@ impl Pipeline {
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(shader.vk_vert_shader_module());
 
-        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> PAL5_RIGID_BUMP,
-        // 3..4 -> reserved, 5 -> VERTEX_GLOSS, 6 -> PAL5_SKIN.
+        // Engine-owned specialization IDs:
+        //   0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 7 -> SKYBOX,
+        //   8 -> WATER_MASK, 9 -> SKIN_ALPHA_REF.
+        // Any custom specialization constants declared on `ProgramDesc` are
+        // appended dynamically so game programs may use arbitrary non-reserved IDs.
         let alpha_blend = key.blend == BlendMode::AlphaBlend;
         let depth_writing_blend = alpha_blend && key.depth == DepthMode::TestWriteLessEqual;
         let alpha_test_value = u32::from(key.blend == BlendMode::AlphaTest || depth_writing_blend);
@@ -101,64 +104,17 @@ impl Pipeline {
             SkinAlphaPass::DepthWrite(reference) => i32::from(reference),
             SkinAlphaPass::DepthRead(reference) => -i32::from(reference),
         };
-        let alpha_test_bytes = [
-            alpha_test_value.to_ne_bytes(),
-            alpha_blend_value.to_ne_bytes(),
-            program_spec.custom_spec_constant(2).to_ne_bytes(),
-            0u32.to_ne_bytes(),
-            0u32.to_ne_bytes(),
-            program_spec.custom_spec_constant(5).to_ne_bytes(),
-            program_spec.custom_spec_constant(6).to_ne_bytes(),
-            u32::from(key.depth == DepthMode::Skybox).to_ne_bytes(),
-            u32::from(water_mask).to_ne_bytes(),
-            skin_alpha_ref.to_ne_bytes(),
-        ]
-        .concat();
-        let spec_map_entries = [
-            vk::SpecializationMapEntry::default()
-                .constant_id(0)
-                .offset(0)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(1)
-                .offset(4)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(2)
-                .offset(8)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(3)
-                .offset(12)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(4)
-                .offset(16)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(5)
-                .offset(20)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(6)
-                .offset(24)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(7)
-                .offset(28)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(8)
-                .offset(32)
-                .size(std::mem::size_of::<u32>()),
-            vk::SpecializationMapEntry::default()
-                .constant_id(9)
-                .offset(36)
-                .size(std::mem::size_of::<u32>()),
-        ];
+        let (spec_map_entries, spec_bytes) = build_specialization_constants(
+            alpha_test_value,
+            alpha_blend_value,
+            u32::from(key.depth == DepthMode::Skybox),
+            u32::from(water_mask),
+            skin_alpha_ref,
+            program_spec.custom_spec_constants(),
+        );
         let spec_info = vk::SpecializationInfo::default()
             .map_entries(&spec_map_entries)
-            .data(&alpha_test_bytes);
+            .data(&spec_bytes);
         let vert_shader_stage_create_info =
             vert_shader_stage_create_info.specialization_info(&spec_info);
         let frag_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
@@ -417,6 +373,83 @@ impl Pipeline {
 impl Drop for Pipeline {
     fn drop(&mut self) {
         self.device.destroy_pipeline(self.pipeline);
+    }
+}
+
+const ENGINE_RESERVED_SPEC_IDS: [u32; 5] = [0, 1, 7, 8, 9];
+
+fn build_specialization_constants(
+    alpha_test_value: u32,
+    alpha_blend_value: u32,
+    skybox_value: u32,
+    water_mask_value: u32,
+    skin_alpha_ref: i32,
+    custom_constants: &[(u32, u32)],
+) -> (Vec<vk::SpecializationMapEntry>, Vec<u8>) {
+    let mut entries = Vec::with_capacity(5 + custom_constants.len());
+    let mut bytes = Vec::with_capacity((5 + custom_constants.len()) * std::mem::size_of::<u32>());
+
+    let push_entry = |entries: &mut Vec<vk::SpecializationMapEntry>,
+                      bytes: &mut Vec<u8>,
+                      constant_id: u32,
+                      raw: [u8; 4]| {
+        let offset = bytes.len() as u32;
+        entries.push(
+            vk::SpecializationMapEntry::default()
+                .constant_id(constant_id)
+                .offset(offset)
+                .size(std::mem::size_of::<u32>()),
+        );
+        bytes.extend_from_slice(&raw);
+    };
+
+    push_entry(&mut entries, &mut bytes, 0, alpha_test_value.to_ne_bytes());
+    push_entry(&mut entries, &mut bytes, 1, alpha_blend_value.to_ne_bytes());
+    push_entry(&mut entries, &mut bytes, 7, skybox_value.to_ne_bytes());
+    push_entry(&mut entries, &mut bytes, 8, water_mask_value.to_ne_bytes());
+    push_entry(&mut entries, &mut bytes, 9, skin_alpha_ref.to_ne_bytes());
+
+    let mut seen_custom = Vec::with_capacity(custom_constants.len());
+    for &(constant_id, value) in custom_constants {
+        assert!(
+            !ENGINE_RESERVED_SPEC_IDS.contains(&constant_id),
+            "ProgramDesc custom_spec_constants cannot override engine-reserved constant_id {constant_id}"
+        );
+        assert!(
+            !seen_custom.contains(&constant_id),
+            "ProgramDesc custom_spec_constants contains duplicate constant_id {constant_id}"
+        );
+        seen_custom.push(constant_id);
+        push_entry(&mut entries, &mut bytes, constant_id, value.to_ne_bytes());
+    }
+
+    (entries, bytes)
+}
+
+#[cfg(test)]
+mod spec_constant_tests {
+    use super::*;
+
+    #[test]
+    fn custom_specialization_constants_support_arbitrary_ids() {
+        let (entries, bytes) =
+            build_specialization_constants(1, 0, 0, 1, -128, &[(2, 1), (17, 99), (42, 7)]);
+        let ids: Vec<u32> = entries.iter().map(|e| e.constant_id).collect();
+        assert_eq!(ids, vec![0, 1, 7, 8, 9, 2, 17, 42]);
+        assert_eq!(bytes.len(), 8 * 4);
+        let read_u32 = |idx: usize| -> u32 {
+            let off = entries[idx].offset as usize;
+            u32::from_ne_bytes(bytes[off..off + 4].try_into().unwrap())
+        };
+        assert_eq!(read_u32(5), 1);
+        assert_eq!(read_u32(6), 99);
+        assert_eq!(read_u32(7), 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "engine-reserved")]
+    fn custom_specialization_constants_reject_reserved_ids() {
+        let _ = build_specialization_constants(0, 0, 0, 0, 0, &[(7, 1)]);
     }
 }
 

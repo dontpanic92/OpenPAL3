@@ -51,19 +51,22 @@ struct TransparentDrawKey {
     deferred_sort_token: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CandidateMeta {
+    pub entity_index: usize,
+    pub object_index: usize,
+    pub world_bounds: Option<([f32; 3], [f32; 3])>,
+    pub camera_distance_sq: f32,
+}
+
 #[derive(Clone)]
 enum TransparentDraw {
-    Single(Rc<VulkanRenderObject>),
+    Single(Rc<VulkanRenderObject>, CandidateMeta),
     Atomic(Range<usize>),
 }
 
 impl TransparentDrawKey {
-    fn deferred_atomic(
-        order: (u8, u64),
-        distance_sq: f32,
-        entity: usize,
-        sort_token: u64,
-    ) -> Self {
+    fn deferred_atomic(order: (u8, u64), distance_sq: f32, entity: usize, sort_token: u64) -> Self {
         Self {
             depth_writing: false,
             render_last: true,
@@ -143,13 +146,11 @@ fn order_transparent<T: Clone>(
             continue;
         }
         entries.clear();
-        entries.extend(queue.iter().enumerate().map(|(idx, (key, _))| {
-            (
-                key.distance_sq,
-                key.deferred_sort_token.unwrap_or(0),
-                idx,
-            )
-        }));
+        entries.extend(
+            queue.iter().enumerate().map(|(idx, (key, _))| {
+                (key.distance_sq, key.deferred_sort_token.unwrap_or(0), idx)
+            }),
+        );
         if preparer.reorder_deferred_pass(pass, &mut entries) && entries.len() == queue.len() {
             let snapshot: Vec<_> = queue.to_vec();
             for (dst, &(_, _, src)) in queue.iter_mut().zip(&entries) {
@@ -174,10 +175,16 @@ fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
 /// frame.
 pub(super) struct FrameScratch {
     pub(super) opaque: Vec<Rc<VulkanRenderObject>>,
+    pub(super) opaque_meta: Vec<CandidateMeta>,
+    opaque_entries: Vec<(Rc<VulkanRenderObject>, CandidateMeta)>,
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
+    pub(super) cutout_meta: Vec<CandidateMeta>,
+    cutout_entries: Vec<(Rc<VulkanRenderObject>, CandidateMeta)>,
     transparent: Vec<(TransparentDrawKey, TransparentDraw)>,
     deferred_atomic_draws: Vec<Rc<VulkanRenderObject>>,
+    deferred_atomic_meta: Vec<CandidateMeta>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
+    pub(super) transparent_meta: Vec<CandidateMeta>,
     pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
     reflection_candidates: Vec<CasterCandidate>,
     pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
@@ -198,10 +205,16 @@ impl FrameScratch {
     pub(super) fn new() -> Self {
         Self {
             opaque: Vec::new(),
+            opaque_meta: Vec::new(),
+            opaque_entries: Vec::new(),
             cutout: Vec::new(),
+            cutout_meta: Vec::new(),
+            cutout_entries: Vec::new(),
             transparent: Vec::new(),
             deferred_atomic_draws: Vec::new(),
+            deferred_atomic_meta: Vec::new(),
             transparent_ordered: Vec::new(),
+            transparent_meta: Vec::new(),
             reflection_sun: Vec::new(),
             reflection_candidates: Vec::new(),
             reflection_only: Vec::new(),
@@ -216,10 +229,16 @@ impl FrameScratch {
 
     pub(super) fn clear_scene(&mut self) {
         self.opaque.clear();
+        self.opaque_meta.clear();
+        self.opaque_entries.clear();
         self.cutout.clear();
+        self.cutout_meta.clear();
+        self.cutout_entries.clear();
         self.transparent.clear();
         self.deferred_atomic_draws.clear();
+        self.deferred_atomic_meta.clear();
         self.transparent_ordered.clear();
+        self.transparent_meta.clear();
         self.reflection_sun.clear();
         self.reflection_candidates.clear();
         self.reflection_only.clear();
@@ -296,9 +315,8 @@ impl FrameScratch {
                 };
             let shadow_instance =
                 PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
-            let deferred = preparer.and_then(|p| {
-                p.evaluate_deferred_entity(entity, &world, camera, &frustum)
-            });
+            let deferred =
+                preparer.and_then(|p| p.evaluate_deferred_entity(entity, &world, camera, &frustum));
             let first_atomic_draw = self.deferred_atomic_draws.len();
             let atomic_visible = deferred.map(|d| d.visible);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
@@ -309,7 +327,16 @@ impl FrameScratch {
                     // Sky is a background, not a world-space occluder or caster.
                     self.visible_for_prepare
                         .push((vro.clone(), PerInstanceUniformBuffer::_new(&world)));
-                    self.opaque.push(vro.clone());
+                    let center = world_point(&world, vro.local_centroid());
+                    self.opaque_entries.push((
+                        vro.clone(),
+                        CandidateMeta {
+                            entity_index: entity_idx,
+                            object_index: ro_idx,
+                            world_bounds: None,
+                            camera_distance_sq: distance_sq(center, camera_world),
+                        },
+                    ));
                     total_count += 1;
                     continue;
                 }
@@ -362,15 +389,23 @@ impl FrameScratch {
                     }
                     self.reflection_sun.push(vro.clone());
                 }
-                if deferred.is_some() {
+                if let Some(decision) = deferred {
                     if visible {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.deferred_atomic_draws.push(vro.clone());
+                        self.deferred_atomic_meta.push(CandidateMeta {
+                            entity_index: entity_idx,
+                            object_index: ro_idx,
+                            world_bounds: world_aabb,
+                            camera_distance_sq: decision.distance_sq,
+                        });
                     }
                     continue;
                 }
                 if let Some(order) = rendering.transparent_order(ro_idx) {
                     if visible {
+                        let center = world_point(&world, vro.local_centroid());
+                        let dist_sq = distance_sq(center, camera_world);
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
                             TransparentDrawKey {
@@ -385,7 +420,15 @@ impl FrameScratch {
                                 object: ro_idx,
                                 deferred_sort_token: None,
                             },
-                            TransparentDraw::Single(vro.clone()),
+                            TransparentDraw::Single(
+                                vro.clone(),
+                                CandidateMeta {
+                                    entity_index: entity_idx,
+                                    object_index: ro_idx,
+                                    world_bounds: world_aabb,
+                                    camera_distance_sq: dist_sq,
+                                },
+                            ),
                         ));
                     }
                     continue;
@@ -398,7 +441,10 @@ impl FrameScratch {
                     self.reflection_candidates
                         .push((vro.clone(), world_aabb, instance));
                 }
-                if shadows_enabled {
+                if shadows_enabled
+                    && material.program_spec().shadow_caster_policy()
+                        != crate::rendering::ShadowCasterPolicy::None
+                {
                     let candidates = match blend {
                         BlendMode::Opaque => (!material.params().fog_exempt)
                             .then_some(&mut self.caster_candidates_opaque),
@@ -422,14 +468,32 @@ impl FrameScratch {
                 match blend {
                     BlendMode::Opaque => {
                         if visible {
+                            let center = world_point(&world, vro.local_centroid());
                             self.visible_for_prepare.push((vro.clone(), instance));
-                            self.opaque.push(vro.clone());
+                            self.opaque_entries.push((
+                                vro.clone(),
+                                CandidateMeta {
+                                    entity_index: entity_idx,
+                                    object_index: ro_idx,
+                                    world_bounds: world_aabb,
+                                    camera_distance_sq: distance_sq(center, camera_world),
+                                },
+                            ));
                         }
                     }
                     BlendMode::AlphaTest => {
                         if visible {
+                            let center = world_point(&world, vro.local_centroid());
                             self.visible_for_prepare.push((vro.clone(), instance));
-                            self.cutout.push(vro.clone());
+                            self.cutout_entries.push((
+                                vro.clone(),
+                                CandidateMeta {
+                                    entity_index: entity_idx,
+                                    object_index: ro_idx,
+                                    world_bounds: world_aabb,
+                                    camera_distance_sq: distance_sq(center, camera_world),
+                                },
+                            ));
                         }
                     }
                     BlendMode::AlphaBlend
@@ -474,7 +538,15 @@ impl FrameScratch {
                                 object: ro_idx,
                                 deferred_sort_token: None,
                             },
-                            TransparentDraw::Single(vro.clone()),
+                            TransparentDraw::Single(
+                                vro.clone(),
+                                CandidateMeta {
+                                    entity_index: entity_idx,
+                                    object_index: ro_idx,
+                                    world_bounds: world_aabb,
+                                    camera_distance_sq: dist_sq,
+                                },
+                            ),
                         ));
                     }
                 }
@@ -536,16 +608,34 @@ impl FrameScratch {
         // Sort opaque and cutout buckets by (MaterialKey, material_ptr) in
         // place so command recording runs in a single zero-allocation pass with
         // minimal pipeline and Set-3 material-params rebinds.
-        self.opaque.sort_unstable_by_key(|o| material_sort_key(o));
-        self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
+        self.opaque_entries
+            .sort_unstable_by_key(|(o, _)| material_sort_key(o));
+        self.cutout_entries
+            .sort_unstable_by_key(|(o, _)| material_sort_key(o));
+        for (ro, meta) in self.opaque_entries.drain(..) {
+            self.opaque.push(ro);
+            self.opaque_meta.push(meta);
+        }
+        for (ro, meta) in self.cutout_entries.drain(..) {
+            self.cutout.push(ro);
+            self.cutout_meta.push(meta);
+        }
+        crate::perf::gauge("vulkan.render.opaque_draws", self.opaque.len() as u64);
+        crate::perf::gauge("vulkan.render.cutout_draws", self.cutout.len() as u64);
 
         order_transparent(&mut self.transparent, preparer);
         for (_, draw) in &self.transparent {
             match draw {
-                TransparentDraw::Single(ro) => self.transparent_ordered.push(ro.clone()),
-                TransparentDraw::Atomic(range) => self
-                    .transparent_ordered
-                    .extend_from_slice(&self.deferred_atomic_draws[range.clone()]),
+                TransparentDraw::Single(ro, meta) => {
+                    self.transparent_ordered.push(ro.clone());
+                    self.transparent_meta.push(*meta);
+                }
+                TransparentDraw::Atomic(range) => {
+                    self.transparent_ordered
+                        .extend_from_slice(&self.deferred_atomic_draws[range.clone()]);
+                    self.transparent_meta
+                        .extend_from_slice(&self.deferred_atomic_meta[range.clone()]);
+                }
             }
         }
         crate::perf::gauge(

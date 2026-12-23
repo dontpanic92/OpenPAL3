@@ -108,6 +108,33 @@ pub struct PreparedView {
     pub plan: FramePlan,
 }
 
+impl PreparedView {
+    /// Validates both custom draw candidate indices and the frame plan against
+    /// backend capabilities and draw-list lengths.
+    pub fn validate<F>(
+        &self,
+        capabilities: &BackendCapabilities,
+        candidate_count: usize,
+        list_len: F,
+    ) -> Result<(), super::FramePlanError>
+    where
+        F: Fn(DrawListKind) -> usize,
+    {
+        if let Some(custom_draws) = self.custom_draws.as_ref() {
+            for (draw_index, draw) in custom_draws.iter().enumerate() {
+                if draw.candidate_index >= candidate_count {
+                    return Err(super::FramePlanError::InvalidCandidateIndex {
+                        draw_index,
+                        candidate_index: draw.candidate_index,
+                        candidate_count,
+                    });
+                }
+            }
+        }
+        self.plan.validate(capabilities, list_len)
+    }
+}
+
 /// Per-entity deferred-draw decision returned by
 /// [`ScenePreparer::evaluate_deferred_entity`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -358,17 +385,19 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
 
     // Determine whether scene color renders into an intermediate target for
     // fullscreen post-processing or directly into PrimaryColor.
-    let custom_post = ctx
-        .custom_fullscreen_effect
-        .filter(|_| ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
-    let bloom = ctx
-        .lighting
-        .bloom
-        .filter(|_| custom_post.is_none() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
-    let scatter = ctx
-        .lighting
-        .light_scatter
-        .filter(|_| ctx.camera.is_some() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
+    let custom_post = ctx.custom_fullscreen_effect.filter(|_| {
+        ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main
+    });
+    let bloom = ctx.lighting.bloom.filter(|_| {
+        custom_post.is_none()
+            && ctx.capabilities.supports_fullscreen_effects
+            && ctx.view_purpose == ViewPurpose::Main
+    });
+    let scatter = ctx.lighting.light_scatter.filter(|_| {
+        ctx.camera.is_some()
+            && ctx.capabilities.supports_fullscreen_effects
+            && ctx.view_purpose == ViewPurpose::Main
+    });
     let uses_fullscreen_post = custom_post.is_some() || bloom.is_some() || scatter.is_some();
     let scene_target = if uses_fullscreen_post {
         RenderTargetId::SceneColor
@@ -566,7 +595,10 @@ mod tests {
 
         for (purpose, caps) in [
             (ViewPurpose::Main, full_caps),
-            (ViewPurpose::OffscreenTarget, BackendCapabilities::BASIC_OFFSCREEN),
+            (
+                ViewPurpose::OffscreenTarget,
+                BackendCapabilities::BASIC_OFFSCREEN,
+            ),
             (ViewPurpose::Capture, BackendCapabilities::BASIC_OFFSCREEN),
         ] {
             let ctx = ScenePrepareContext {
@@ -708,6 +740,39 @@ mod tests {
         assert!(
             dropped.get(),
             "custom ScenePreparer must drop with its owning CoreScene (no COM cycle)"
+        );
+    }
+
+    #[test]
+    fn prepared_view_validation_rejects_out_of_bounds_candidate_index() {
+        let mut plan = FramePlan::new();
+        plan.push(FramePass::DrawRange {
+            label: "custom",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..2,
+        });
+        let view = PreparedView {
+            custom_draws: Some(vec![
+                PreparedDraw { candidate_index: 0 },
+                PreparedDraw { candidate_index: 5 },
+            ]),
+            secondary_views: Vec::new(),
+            plan,
+        };
+        let err = view
+            .validate(&BackendCapabilities::BASIC_OFFSCREEN, 2, |_| 2)
+            .expect_err("out-of-bounds candidate_index must be rejected");
+        assert_eq!(
+            err,
+            crate::rendering::FramePlanError::InvalidCandidateIndex {
+                draw_index: 1,
+                candidate_index: 5,
+                candidate_count: 2,
+            }
         );
     }
 
@@ -854,34 +919,34 @@ mod tests {
         // Plain scene retains untouched defaults and uses DefaultScenePreparer.
         assert_eq!(plain_light.custom_frame_params, [[0.0; 4]; 5]);
         assert!(plain_view.custom_draws.is_none());
-        assert!(
-            !plain_view
-                .plan
-                .passes()
-                .iter()
-                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
-        );
+        assert!(!plain_view.plan.passes().iter().any(|p| matches!(
+            p,
+            FramePass::Fullscreen {
+                label: "preview-fx",
+                ..
+            }
+        )));
 
         // Preview A and Preview B stay strictly isolated from each other and from Plain.
         assert_eq!(light_a.custom_frame_params[0], [10.0, 20.0, 0.0, 1.0]);
         assert_eq!(view_a.custom_draws.as_ref().map(Vec::len), Some(1));
-        assert!(
-            view_a
-                .plan
-                .passes()
-                .iter()
-                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
-        );
+        assert!(view_a.plan.passes().iter().any(|p| matches!(
+            p,
+            FramePass::Fullscreen {
+                label: "preview-fx",
+                ..
+            }
+        )));
 
         assert_eq!(light_b.custom_frame_params[0], [30.0, 40.0, 0.0, 1.0]);
         assert_eq!(view_b.custom_draws.as_ref().map(Vec::len), Some(2));
-        assert!(
-            !view_b
-                .plan
-                .passes()
-                .iter()
-                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
-        );
+        assert!(!view_b.plan.passes().iter().any(|p| matches!(
+            p,
+            FramePass::Fullscreen {
+                label: "preview-fx",
+                ..
+            }
+        )));
 
         // Dropping Preview A releases only its preparer; Plain and Preview B stay live.
         drop(preview_a);

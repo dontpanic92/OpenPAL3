@@ -32,9 +32,9 @@ pub use frame_plan::{
     FullscreenEffect, LoadOp, RenderTargetId,
 };
 pub use material::{
-    decode_texture_data, BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef,
-    LitMaterialDef, MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams,
-    SimpleMaterialDef, TextureAnimation,
+    BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef, LitMaterialDef,
+    MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams, SimpleMaterialDef,
+    TextureAnimation, decode_texture_data,
 };
 pub use platform::Window;
 pub use program::{
@@ -60,6 +60,9 @@ pub use sprite::Sprite;
 pub use texture::{AlphaKind, ResolvedTexture, Texture, TextureDef, TextureStore};
 pub use vertex_buffer::{VertexBuffer, VertexComponents};
 pub use video_player::VideoPlayer;
+
+#[cfg(vulkan)]
+pub use vulkan::HeadlessSceneRenderer;
 
 #[cfg(vitagl)]
 pub use vitagl::VitaGLRenderingEngine;

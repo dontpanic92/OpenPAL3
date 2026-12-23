@@ -164,7 +164,7 @@ pub struct VulkanComponentFactory {
     texture_store: RefCell<VulkanTextureStore>,
     shader_cache: Rc<VulkanShaderCache>,
     material_cache: RefCell<HashMap<MaterialIdentity, Rc<VulkanMaterial>>>,
-    imgui: Rc<RefCell<ImguiRenderer>>,
+    imgui: Option<Rc<RefCell<ImguiRenderer>>>,
 }
 
 impl ComponentFactory for VulkanComponentFactory {
@@ -244,13 +244,17 @@ impl ComponentFactory for VulkanComponentFactory {
 
         let texture_id = self
             .imgui
+            .as_ref()
+            .expect("imgui renderer unavailable in headless component factory")
             .borrow_mut()
             .upsert_texture(texture_id, descriptor_set);
         (Box::new(texture), texture_id)
     }
 
     fn remove_imgui_texture(&self, texture_id: Option<TextureId>) {
-        self.imgui.borrow_mut().remove_texture(texture_id);
+        if let Some(imgui) = self.imgui.as_ref() {
+            imgui.borrow_mut().remove_texture(texture_id);
+        }
     }
 
     fn create_render_object(
@@ -319,7 +323,7 @@ impl VulkanComponentFactory {
             self.descriptor_manager.clone(),
             self.dub_manager.clone(),
             self.command_runner.clone(),
-            preview.then(|| self.imgui.clone()),
+            if preview { self.imgui.clone() } else { None },
         )
     }
 
@@ -332,6 +336,50 @@ impl VulkanComponentFactory {
         dub_manager: &Arc<DynamicUniformBufferManager>,
         command_runner: &Rc<AdhocCommandRunner>,
         imgui: Rc<RefCell<ImguiRenderer>>,
+    ) -> Self {
+        Self::new_inner(
+            instance,
+            physical_device,
+            device,
+            allocator,
+            descriptor_manager,
+            dub_manager,
+            command_runner,
+            Some(imgui),
+        )
+    }
+
+    pub(super) fn new_headless(
+        instance: Rc<super::instance::Instance>,
+        physical_device: ash::vk::PhysicalDevice,
+        device: Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptor_manager: &Rc<DescriptorManager>,
+        dub_manager: &Arc<DynamicUniformBufferManager>,
+        command_runner: &Rc<AdhocCommandRunner>,
+    ) -> Self {
+        Self::new_inner(
+            instance,
+            physical_device,
+            device,
+            allocator,
+            descriptor_manager,
+            dub_manager,
+            command_runner,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_inner(
+        instance: Rc<super::instance::Instance>,
+        physical_device: ash::vk::PhysicalDevice,
+        device: Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptor_manager: &Rc<DescriptorManager>,
+        dub_manager: &Arc<DynamicUniformBufferManager>,
+        command_runner: &Rc<AdhocCommandRunner>,
+        imgui: Option<Rc<RefCell<ImguiRenderer>>>,
     ) -> Self {
         let shader_cache = Rc::new(VulkanShaderCache::new(device.clone()));
         Self {
