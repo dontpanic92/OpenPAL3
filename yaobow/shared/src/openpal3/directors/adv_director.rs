@@ -1017,21 +1017,38 @@ impl AdventureDirectorProps {
             }
             return true;
         }
-        if arena.hp() == 0
-            && self
-                .input_engine
-                .borrow()
-                .get_key_state(Key::Enter)
-                .pressed()
-        {
-            let assets = self.sce_vm.state().asset_mgr().clone();
-            if let Err(error) = self
-                .row
-                .as_mut()
-                .unwrap()
-                .retry(&assets, &self.scene_manager)
+        let confirm_key = {
+            let input = self.input_engine.borrow();
+            input.get_key_state(Key::Enter).pressed() || input.get_key_state(Key::Space).pressed()
+        };
+        if arena.intro_open() {
+            let hp = arena.hp();
+            let intro = arena.intro_text().to_string();
+            if self
+                .sce_vm
+                .state()
+                .render_row_hud(hp, Some(&intro), true, confirm_key)
             {
-                log::warn!("PAL3 Row retry failed: {error:#}");
+                self.row.as_mut().unwrap().dismiss_intro();
+            }
+            return true;
+        }
+        if arena.hp() == 0 {
+            let retry = arena.retry_text().to_string();
+            if self
+                .sce_vm
+                .state()
+                .render_row_hud(0, Some(&retry), false, confirm_key)
+            {
+                let assets = self.sce_vm.state().asset_mgr().clone();
+                if let Err(error) = self
+                    .row
+                    .as_mut()
+                    .unwrap()
+                    .retry(&assets, &self.scene_manager)
+                {
+                    log::warn!("PAL3 Row retry failed: {error:#}");
+                }
             }
             return true;
         }
@@ -1072,9 +1089,10 @@ impl AdventureDirectorProps {
                 Err(error) => log::warn!("PAL3 Row encounter failed: {error:?}"),
             }
         }
+        let hp = self.row.as_ref().unwrap().hp();
         self.sce_vm
             .state()
-            .render_row_hp(self.row.as_ref().unwrap().hp());
+            .render_row_hud(hp, None, false, false);
         true
     }
 
@@ -1614,19 +1632,11 @@ impl AdventureDirectorProps {
             return;
         }
 
-        // Native `0x406000..0x4060b6`: draw `"%03d"` remaining countdown; pulse red below 30s.
+        // Native `0x405ffc..0x406154`: draw `"%03d"` remaining countdown at virtual (690, 32).
         let remaining = session.remaining_seconds();
-        let text = format!("{remaining:03}");
-        let color = if session.is_warning() {
-            let pulse = (session.elapsed * 4.0).sin().abs();
-            [1.0, 0.25 + 0.55 * (1.0 - pulse), 0.25, 1.0]
-        } else {
-            [1.0, 0.95, 0.78, 1.0]
-        };
-        self.ui
-            .ui()
-            .get_foreground_draw_list()
-            .add_text([24.0, 20.0], color, &text);
+        self.sce_vm
+            .state()
+            .render_hide_and_seek_hud(remaining, session.elapsed);
         self.hide_and_seek = Some(session);
     }
 
@@ -2371,24 +2381,33 @@ impl AdventureDirectorProps {
             self.skiing = Some((session, course, presentation));
             return true;
         }
-        let [disp_w, disp_h] = ui.io().display_size;
-        let win_w = 560.0_f32.min((disp_w - 40.0).max(320.0));
-        let win_h = 360.0_f32.min((disp_h - 40.0).max(260.0));
-
-        let (position, size) = if show_course {
-            // Leave the native top-center pickup notices clear of the host controls.
-            let controls_h = if has_hud { 88. } else { 112. };
-            (
-                [12., (disp_h - controls_h - 12.).max(0.)],
-                [win_w, controls_h],
-            )
-        } else {
-            (
-                [(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5],
-                [win_w, win_h],
-            )
-        };
-        if running {
+        if running && show_course && has_hud {
+            // Retail Skiing renders only the native SkeeTimeBk/Number/sb0..1 HUD and pickup
+            // notices during active 3D play (no overlay window). Allow Escape to abort.
+            if self
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed()
+            {
+                close_now = true;
+            }
+        } else if running {
+            let [disp_w, disp_h] = ui.io().display_size;
+            let win_w = 560.0_f32.min((disp_w - 40.0).max(320.0));
+            let win_h = 360.0_f32.min((disp_h - 40.0).max(260.0));
+            let (position, size) = if show_course {
+                let controls_h = 112.;
+                (
+                    [12., (disp_h - controls_h - 12.).max(0.)],
+                    [win_w, controls_h],
+                )
+            } else {
+                (
+                    [(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5],
+                    [win_w, win_h],
+                )
+            };
             ui.window("冰风谷滑雪")
                 .position(position, imgui::Condition::Always)
                 .size(size, imgui::Condition::Always)
@@ -2396,14 +2415,12 @@ impl AdventureDirectorProps {
                 .resizable(false)
                 .build(|| {
                     if show_course {
-                        if !has_hud {
-                            ui.text(format!(
-                                "剩余时间: {:02} 秒 | 宝物: {}/{}",
-                                session.remaining_whole_sec(),
-                                session.collected_count(),
-                                session.treasures().len()
-                            ));
-                        }
+                        ui.text(format!(
+                            "剩余时间: {:02} 秒 | 宝物: {}/{}",
+                            session.remaining_whole_sec(),
+                            session.collected_count(),
+                            session.treasures().len()
+                        ));
                         ui.text("左键/Space 跳跃 · 半程后右键/W 加速");
                         close_now = ui.button("放弃滑行");
                         return;

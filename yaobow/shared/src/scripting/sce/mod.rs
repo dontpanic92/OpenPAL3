@@ -2066,9 +2066,25 @@ impl SceState {
     pub(crate) fn row_proc(&self) -> Option<i32> {
         self.row_proc
     }
-    pub(crate) fn render_row_hp(&self, hp: i32) {
+    pub(crate) fn render_row_hud(
+        &self,
+        hp: i32,
+        modal_text: Option<&str>,
+        is_intro: bool,
+        confirm_key: bool,
+    ) -> bool {
         self.ui
-            .with_ui_host(|ui| crate::openpal3::ui::draw_row_hud(ui, hp));
+            .with_ui_host(|ui| {
+                self.status_renderer
+                    .inner::<crate::openpal3::ui::Pal3StatusRenderer>()
+                    .render_row_hud(ui, hp, modal_text, is_intro, confirm_key)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn render_hide_and_seek_hud(&self, remaining: i32, elapsed: f32) {
+        self.ui
+            .with_ui_host(|ui| crate::openpal3::ui::draw_hide_and_seek_hud(ui, remaining, elapsed));
     }
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {

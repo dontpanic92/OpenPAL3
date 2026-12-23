@@ -2831,7 +2831,9 @@ fn shipped_pal3_hockshop_investment_artwork_and_sounds_exist() {
 fn row_hud_shows_native_hp_format_and_retry() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    crate::openpal3::ui::draw_row_hud(&native.ui, 917);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+
+    assert!(!renderer.render_row_hud(&native.ui, 917, None, false, false));
     assert!(
         native
             .recorder
@@ -2840,15 +2842,52 @@ fn row_hud_shows_native_hp_format_and_retry() {
             .iter()
             .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "917/1000"))
     );
-    crate::openpal3::ui::draw_row_hud(&native.ui, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/Communal/Bar_2.tga")
+    )));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("/basedata/basedata/SubGame/Row/ship_hp.tga")
+    )));
+
+    native.recorder.calls.borrow_mut().clear();
+    assert!(renderer.render_row_hud(&native.ui, 0, Some("船身受损严重\n请重新开始"), false, true));
+    assert!(
+        !native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.ends_with("/1000")))
+    );
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga")
+    )));
     assert!(
         native
             .recorder
             .calls
             .borrow()
             .iter()
-            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Retry: Enter"))
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.contains("船身受损严重")))
     );
+}
+
+#[test]
+fn hide_and_seek_hud_draws_at_scaled_top_right() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(1600, 1200);
+    crate::openpal3::ui::draw_hide_and_seek_hud(&native.ui, 45, 15.0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { x, y, s, .. }
+            if s == "045" && (*x - 1380.0).abs() < 1.0 && (*y - 64.0).abs() < 1.0
+    )));
 }
 
 #[test]

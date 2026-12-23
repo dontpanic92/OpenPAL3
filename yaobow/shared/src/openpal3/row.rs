@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
@@ -10,9 +11,13 @@ use radiance::{
 use super::{
     asset_manager::AssetManager,
     comdef::IScnSceneComponent,
+    encampment::language_entry,
     loaders::nav_loader::NavMap,
     scene::{EncounterRoleOwner, RoleController, ScnScene},
 };
+
+const ROW_INTRO_FALLBACK: &str = "左、右键控制船的方向，躲避暗礁与怪物，安全通过峡谷。";
+const ROW_RETRY_FALLBACK: &str = "       船身受损严重\n       请重新开始";
 
 pub(crate) struct RowArena {
     scene: ComRc<IScene>,
@@ -27,6 +32,9 @@ pub(crate) struct RowArena {
     health: RowHealth,
     entry_stage: i32,
     contacted: Option<usize>,
+    intro_open: bool,
+    intro_text: String,
+    retry_text: String,
 }
 
 #[derive(Debug)]
@@ -198,6 +206,30 @@ fn row_role_contact(ship: &Vec3, half_z: f32, role: &Vec3, radius: f32) -> bool 
     ((ship.x - role.x).hypot(ship.z - role.z) - half_z).abs() < radius
 }
 
+fn load_row_dialog_copy(assets: &Rc<AssetManager>) -> (String, String) {
+    let Ok(language) = assets
+        .vfs()
+        .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+    else {
+        return (ROW_INTRO_FALLBACK.to_string(), ROW_RETRY_FALLBACK.to_string());
+    };
+    // Native Row_UI::Create / SetDamage (0x536437..0x536881):
+    // intro dialog uses Lang378; ship-sunk retry dialog formats "       %s\n       %s"
+    // from Lang342 and Lang344.
+    let intro = language_entry(&language, "Lang378")
+        .filter(|text| !text.is_empty())
+        .unwrap_or(ROW_INTRO_FALLBACK)
+        .to_string();
+    let retry = match (
+        language_entry(&language, "Lang342").filter(|text| !text.is_empty()),
+        language_entry(&language, "Lang344").filter(|text| !text.is_empty()),
+    ) {
+        (Some(first), Some(second)) => format!("       {first}\n       {second}"),
+        _ => ROW_RETRY_FALLBACK.to_string(),
+    };
+    (intro, retry)
+}
+
 fn load_stage(assets: &Rc<AssetManager>, stage: i32) -> anyhow::Result<(ComRc<IScene>, NavMap)> {
     let (cpk, name) = stage_assets(stage);
     let grid = assets
@@ -252,6 +284,7 @@ impl RowArena {
                 log::warn!("PAL3 Row ship has no mesh bounds; using center-cell collision");
                 (0., 0.)
             });
+        let (intro_text, retry_text) = load_row_dialog_copy(assets);
         log::debug!("PAL3 Row stage {stage}");
         Ok(Self {
             scene,
@@ -266,11 +299,30 @@ impl RowArena {
             health: RowHealth::default(),
             entry_stage: stage,
             contacted: None,
+            intro_open: true,
+            intro_text,
+            retry_text,
         })
     }
 
     pub(crate) fn hp(&self) -> i32 {
         self.health.hp
+    }
+
+    pub(crate) fn intro_open(&self) -> bool {
+        self.intro_open
+    }
+
+    pub(crate) fn dismiss_intro(&mut self) {
+        self.intro_open = false;
+    }
+
+    pub(crate) fn intro_text(&self) -> &str {
+        &self.intro_text
+    }
+
+    pub(crate) fn retry_text(&self) -> &str {
+        &self.retry_text
     }
 
     pub(crate) fn poll_encounter(&mut self) -> Option<(u8, [u32; 3], EncounterRoleOwner)> {

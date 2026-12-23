@@ -31,24 +31,41 @@ use crate::openpal3::{
     states::inventory::InventoryState,
 };
 
-pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
+// Native Row_UI::Create (0x536560..0x53688f) in 800x600 virtual space.
+const ROW_BAR_RECT: [f64; 4] = [350., 310., 440., 322.];
+const ROW_BAR_INSET: f64 = 2.;
+const ROW_LABEL_POS: [f64; 2] = [350., 284.];
+const ROW_INTRO_RECT: [f64; 4] = [250., 200., 550., 328.];
+const ROW_RETRY_RECT: [f64; 4] = [300., 250., 500., 370.];
+const ROW_TEXT_COLOR: [f64; 4] = [1., 251. / 255., 31. / 255., 1.];
+
+// Native Hide-and-Seek countdown (0x405ffc..0x406154) in 800x600 virtual space.
+const HIDE_TIMER_POS: [f64; 2] = [690., 32.];
+const HIDE_TIMER_SIZE: f64 = 30.;
+const HIDE_TIMER_NORMAL: [f64; 4] = [254. / 255., 214. / 255., 0., 200. / 255.];
+
+pub(crate) fn draw_hide_and_seek_hud(ui: &ComRc<IUiHost>, remaining: i32, elapsed: f32) {
     let Some(c) = Canvas::fitted(ui, None) else {
         return;
     };
-    c.fill([310., 322., 440., 350.], [0.1, 0.1, 0.1, 0.85]);
-    c.fill(
-        [
-            310.,
-            322.,
-            310. + 130. * hp.clamp(0, 1000) as f64 / 1000.,
-            350.,
-        ],
-        [0.15, 0.75, 0.2, 1.],
+    let remaining = remaining.max(0);
+    let color = if remaining < 30 {
+        let pulse = ((elapsed * 4.0).sin() * 255.0) as i32 as u8;
+        if pulse != 0 {
+            [154. / 255., 114. / 255., f64::from(pulse) / 255., 200. / 255.]
+        } else {
+            HIDE_TIMER_NORMAL
+        }
+    } else {
+        HIDE_TIMER_NORMAL
+    };
+    c.text(
+        HIDE_TIMER_POS[0],
+        HIDE_TIMER_POS[1],
+        HIDE_TIMER_SIZE,
+        color,
+        &format!("{remaining:03}"),
     );
-    c.text(345., 326., 18., [1., 1., 1., 1.], &format!("{hp}/1000"));
-    if hp == 0 {
-        c.text(320., 360., 18., [1., 1., 1., 1.], "Retry: Enter");
-    }
 }
 
 pub(crate) const HOCKSHOP_CHAT: i32 = 7;
@@ -93,6 +110,7 @@ pub struct Pal3StatusRenderer {
     hockshop_operating_held: Cell<i32>,
     hockshop_sale: RefCell<SaleWindow>,
     hockshop_buy: RefCell<BuyWindow>,
+    row_art: RefCell<Option<(Option<ComRc<ISprite>>, Option<ComRc<ISprite>>)>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -326,6 +344,106 @@ impl Pal3StatusRenderer {
         true
     }
 
+    pub(crate) fn render_row_hud(
+        &self,
+        ui: &ComRc<IUiHost>,
+        hp: i32,
+        modal_text: Option<&str>,
+        is_intro: bool,
+        confirm_key: bool,
+    ) -> bool {
+        let Some(c) = Canvas::fitted(ui, Some(&self.atlas)) else {
+            return false;
+        };
+        if hp > 0 {
+            let mut cache = self.row_art.borrow_mut();
+            let (bar_bk, ship_hp) = cache.get_or_insert_with(|| {
+                let bk = self
+                    .atlas
+                    .sprite("ui/GameMainUI/Communal/Bar_2.tga")
+                    .or_else(|| {
+                        self.sprites
+                            .load_sprite("/basedata/basedata/ui/GameMainUI/Communal/Bar_2.tga")
+                    });
+                let fill = self
+                    .sprites
+                    .load_sprite("/basedata/basedata/SubGame/Row/ship_hp.tga");
+                (bk, fill)
+            });
+            if let Some(bk) = bar_bk.as_ref() {
+                c.sprite(Some(bk), ROW_BAR_RECT);
+            } else {
+                c.fill(ROW_BAR_RECT, [0.1, 0.1, 0.1, 0.85]);
+            }
+            let ratio = f64::from(hp.clamp(0, 1000)) / 1000.;
+            let inner_w = (ROW_BAR_RECT[2] - ROW_BAR_RECT[0] - 2. * ROW_BAR_INSET) * ratio;
+            if inner_w > 0. {
+                let fill_rect = [
+                    ROW_BAR_RECT[0] + ROW_BAR_INSET,
+                    ROW_BAR_RECT[1] + ROW_BAR_INSET,
+                    ROW_BAR_RECT[0] + ROW_BAR_INSET + inner_w,
+                    ROW_BAR_RECT[3] - ROW_BAR_INSET,
+                ];
+                if let Some(fill) = ship_hp.as_ref() {
+                    c.sprite(Some(fill), fill_rect);
+                } else {
+                    c.fill(fill_rect, [0.15, 0.75, 0.2, 1.]);
+                }
+            }
+            c.text(
+                ROW_LABEL_POS[0],
+                ROW_LABEL_POS[1],
+                18.,
+                ROW_TEXT_COLOR,
+                &format!("{hp}/1000"),
+            );
+        }
+
+        let Some(text) = modal_text else {
+            return false;
+        };
+        let (frame, text_inset_y) = if is_intro {
+            (ROW_INTRO_RECT, 26.)
+        } else {
+            (ROW_RETRY_RECT, 22.)
+        };
+        let art = "ui/GameMainUI/MUIDialog/Normal";
+        if let Some(background) = self.atlas.sprite(&format!("{art}/DlgBackground.tga")) {
+            c.sprite(Some(&background), frame);
+        } else if !self.paint_hockshop_dialog(&c, frame) {
+            c.fill(frame, [0.18, 0.14, 0.08, 1.]);
+        }
+        c.text(frame[0] + 6., frame[1] + text_inset_y, 18., ROW_TEXT_COLOR, text);
+
+        let btn_w = 90.;
+        let btn_h = 24.;
+        let bx0 = (frame[0] + frame[2] - btn_w) * 0.5;
+        let by0 = frame[3] - btn_h - 10.;
+        let button = [bx0, by0, bx0 + btn_w, by0 + btn_h];
+        let press = ui.mouse_clicked(0);
+        let down = ui.mouse_down(0);
+        let pointer = Pointer {
+            x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
+            y: (f64::from(ui.mouse_pos_y()) - c.y) / c.scale,
+            press,
+            release: !press && !down,
+            down,
+        };
+        let over = pointer.over(bx0, by0, btn_w, btn_h);
+        let state = if over && down {
+            2
+        } else {
+            usize::from(over)
+        };
+        if let Some(sprite) = self.atlas.sprite(&format!("{art}/Yes{state}.tga")) {
+            c.sprite(Some(&sprite), button);
+        } else {
+            c.fill(button, [0.22, 0.18, 0.1, 1.]);
+            c.text(bx0 + 27., by0 + 3., 18., [1., 1., 1., 1.], "确定");
+        }
+        confirm_key || (over && press)
+    }
+
     pub(crate) fn reset_hockshop_sale_input(&self) {
         self.hockshop_sale.borrow_mut().reset();
     }
@@ -424,6 +542,7 @@ impl Pal3StatusRenderer {
             hockshop_operating_held: Cell::new(-1),
             hockshop_sale: RefCell::default(),
             hockshop_buy: RefCell::default(),
+            row_art: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
