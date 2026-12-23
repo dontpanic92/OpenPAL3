@@ -43,7 +43,7 @@ use crate::{
         Pal4TextureResolver, TextureResolver,
         dff::{
             DffLoaderConfig, PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG,
-            create_entity_from_dff_chunks, create_pal4_weapon_entity_from_dff_chunks,
+            create_entity_from_dff_chunks, create_pal4_actor_entity_from_dff_chunks,
         },
     },
     openpal4::{
@@ -5901,7 +5901,7 @@ pub(in crate::openpal4) fn load_weapon_entity(
     let factory = loader.component_factory();
     let resolver = WeaponTextureResolver;
     let config = DffLoaderConfig::new(&resolver);
-    Some(create_pal4_weapon_entity_from_dff_chunks(
+    Some(create_pal4_actor_entity_from_dff_chunks(
         &factory,
         vfs,
         Path::new(&path),

@@ -273,10 +273,8 @@ pub fn load_game_font(game: GameType, asset_path: &str) -> Option<Vec<u8>> {
 static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
     loaders::dff::DffLoaderConfig {
         texture_resolver: &loaders::Pal4TextureResolver {},
-        keep_right_to_render_only: true,
         hide_tagged_part_meshes: false,
         pal5_material_rules: false,
-        force_unique_materials: false,
         ignore_root_frame_translation: false,
 
         bsp_lightmap_tint: None,
@@ -292,10 +290,8 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
 static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
     loaders::dff::DffLoaderConfig {
         texture_resolver: &loaders::Pal5TextureResolver {},
-        keep_right_to_render_only: false,
         hide_tagged_part_meshes: false,
         pal5_material_rules: true,
-        force_unique_materials: false,
         ignore_root_frame_translation: false,
 
         bsp_lightmap_tint: None,
@@ -311,10 +307,8 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
 static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
     loaders::dff::DffLoaderConfig {
         texture_resolver: &loaders::Swd5TextureResolver {},
-        keep_right_to_render_only: false,
         hide_tagged_part_meshes: false,
         pal5_material_rules: false,
-        force_unique_materials: false,
         ignore_root_frame_translation: false,
 
         bsp_lightmap_tint: None,

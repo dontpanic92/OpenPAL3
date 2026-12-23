@@ -516,22 +516,7 @@ fn load_dff(
             path,
             "preview".to_string(),
             true,
-            &DffLoaderConfig {
-                texture_resolver: &Pal4TextureResolver {},
-                keep_right_to_render_only: false,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
-
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
-            },
+            &DffLoaderConfig::new(&Pal4TextureResolver {}),
         )
         .map_err(|e| {
             log::warn!(
@@ -551,22 +536,7 @@ fn load_dff(
             dff_path.clone(),
             "preview".to_string(),
             true,
-            &DffLoaderConfig {
-                texture_resolver: &Pal4TextureResolver {},
-                keep_right_to_render_only: false,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
-
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
-            },
+            &DffLoaderConfig::new(&Pal4TextureResolver {}),
         )
         .map_err(|e| {
             log::warn!(

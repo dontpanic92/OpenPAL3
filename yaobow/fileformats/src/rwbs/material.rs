@@ -69,6 +69,10 @@ pub struct Material {
     /// without the entry (the typical case for non-water materials).
     /// PAL5's UV-animation plugin (`0x135`) supplies the same binding key.
     pub userdata_name: Option<String>,
+    /// True when the material carries a valid RenderWare UV-animation
+    /// plugin (`PLUGIN_UVANIM` / `0x135`), indicating its UV transform is
+    /// mutated at runtime and should not share a cached GPU material.
+    pub has_uv_anim: bool,
     /// PAL5 material render tags from the separate `PLUGIN_USERDATA prt` entry.
     pub prt: Option<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
@@ -120,8 +124,9 @@ impl Material {
         // Materials carry no per-vertex skin data; keep only the fields
         // consumed by the renderer rather than retaining all extensions.
         let extensions = Extension::read_data(cursor, header.length, 0)?;
-        let userdata_name = userdata_string(&extensions, "name")
-            .or_else(|| uv_anim_name_from_extensions(&extensions));
+        let uv_anim_name = uv_anim_name_from_extensions(&extensions);
+        let has_uv_anim = uv_anim_name.is_some();
+        let userdata_name = userdata_string(&extensions, "name").or(uv_anim_name);
         let prt = userdata_string(&extensions, "prt");
         let matfx_type = extensions.iter().find_map(|extension| match extension {
             Extension::LightMapPlugin(plugin) => plugin.matfx_type(),
@@ -144,6 +149,7 @@ impl Material {
             specular,
             diffuse,
             userdata_name,
+            has_uv_anim,
             prt,
             lightmap,
             matfx_type,

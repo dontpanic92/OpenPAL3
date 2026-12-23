@@ -38,21 +38,11 @@ use radiance::comdef::{IEntityExt, IHAnimBoneComponentExt};
 
 pub struct DffLoaderConfig<'a> {
     pub texture_resolver: &'a dyn TextureResolver,
-    pub keep_right_to_render_only: bool,
     /// Omit meshes on authored `@` part slots from the normal scene draw,
     /// without removing their frames or HAnim tracks.
     pub hide_tagged_part_meshes: bool,
     /// Use PAL5-family prelight and material `prt` rules.
     pub pal5_material_rules: bool,
-    /// When `true`, every `MaterialDef` built from this DFF is stamped
-    /// with [`MaterialDef::make_unique`], opting it out of the
-    /// renderer's identity-keyed material cache. Required for DFFs
-    /// whose materials get mutated at runtime (PAL4 `_water.dff`s) so
-    /// the per-frame UV transform doesn't leak onto unrelated geometry
-    /// (grass / leaves / hair) that happens to share the same texture.
-    /// Default `false` so non-animated DFFs keep benefiting from the
-    /// cache.
-    pub force_unique_materials: bool,
     /// When `true`, the translation column of every clump-root frame
     /// (`parent == -1`) is forced to zero before being applied to the
     /// frame's entity. PAL4 game-object DFFs bake a small "world-rest"
@@ -128,14 +118,11 @@ pub struct BillboardLighting {
 }
 
 impl<'a> DffLoaderConfig<'a> {
-    /// Constructor with default (`force_unique_materials = false`).
     pub fn new(texture_resolver: &'a dyn TextureResolver) -> Self {
         Self {
             texture_resolver,
-            keep_right_to_render_only: false,
             hide_tagged_part_meshes: false,
             pal5_material_rules: false,
-            force_unique_materials: false,
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
             dynamic_lighting: false,
@@ -275,34 +262,11 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
     )
 }
 
-#[cfg(feature = "pal4")]
-pub(crate) fn create_pal4_weapon_entity_from_dff_chunks(
-    component_factory: &Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
-    path: &Path,
-    name: String,
-    config: &DffLoaderConfig,
-    chunks: &[Clump],
-) -> ComRc<IEntity> {
-    create_dff_entity(
-        component_factory,
-        vfs,
-        path,
-        name,
-        true,
-        config,
-        chunks,
-        DffHooks::Pal4Weapon,
-    )
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DffHooks {
     None,
     #[cfg(feature = "pal4")]
     Pal4,
-    #[cfg(feature = "pal4")]
-    Pal4Weapon,
     #[cfg(feature = "pal4")]
     Pal4Effect,
 }
@@ -319,7 +283,7 @@ impl DffHooks {
     fn captures_hef_hooks(self) -> bool {
         match self {
             #[cfg(feature = "pal4")]
-            Self::Pal4 | Self::Pal4Weapon => true,
+            Self::Pal4 => true,
             _ => false,
         }
     }
@@ -744,10 +708,6 @@ fn load_clump(
                 }
             }
         }
-        if config.keep_right_to_render_only && !atomic.contains_right_to_render() {
-            continue;
-        }
-
         let frame = &chunk.frames[atomic.frame as usize];
         let geometry = &chunk.geometries[atomic.geometry as usize];
         let hidden_mount = config.hide_tagged_part_meshes
@@ -766,22 +726,7 @@ fn load_clump(
                 .0
                 .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
         }
-        #[cfg(not(feature = "pal4"))]
-        let hidden_hook = false;
-        #[cfg(feature = "pal4")]
-        let hidden_hook = hooks == DffHooks::Pal4Weapon
-            && frame
-                .name()
-                .is_some_and(|name| name.to_ascii_lowercase().starts_with("hook_"))
-            && chunk
-                .geometries
-                .get(atomic.geometry as usize)
-                .is_some_and(|geometry| {
-                    geometry
-                        .materials
-                        .iter()
-                        .all(|material| material.texture.is_none())
-                });
+        let hidden_hook = is_untextured_hook_marker(frame, geometry);
         if check_frame_name(frame) || hidden_mount || hidden_hook {
             continue;
         }
@@ -801,8 +746,8 @@ fn load_clump(
         let is_skinned = geometry_skin(geometry).is_some();
         if !is_skinned
             && !atomic.contains_right_to_render()
-            && geometry.texcoord_sets.is_empty()
-            && is_prt_socket_box(frame, geometry)
+            && ((geometry.texcoord_sets.is_empty() && is_prt_socket_box(frame, geometry))
+                || is_untextured_bone_helper_box(frame, geometry))
         {
             continue;
         }
@@ -859,7 +804,6 @@ fn load_clump(
                     vfs,
                     &path,
                     config.texture_resolver,
-                    config.force_unique_materials,
                     config.dynamic_lighting,
                     config.fog_exempt,
                     foliage_shadow.unwrap_or(0.0),
@@ -895,7 +839,6 @@ fn load_clump(
             vfs,
             &path,
             config.texture_resolver,
-            config.force_unique_materials,
             config.bsp_lightmap_tint,
             prt.as_deref(),
             config.dynamic_lighting,
@@ -999,6 +942,32 @@ fn has_part_slot(tag: &str) -> bool {
     matches!(tag.as_bytes(), [b'[', b'@', b'1'..=b'9' | b'a'..=b'z', ..])
 }
 
+fn is_untextured_hook_marker(
+    frame: &Frame,
+    geometry: &fileformats::rwbs::geometry::Geometry,
+) -> bool {
+    frame
+        .name()
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("hook_"))
+        && geometry
+            .materials
+            .iter()
+            .all(|material| material.texture.is_none())
+}
+
+fn is_untextured_bone_helper_box(
+    frame: &Frame,
+    geometry: &fileformats::rwbs::geometry::Geometry,
+) -> bool {
+    frame.is_hanim_bone()
+        && geometry.vertices_count == 24
+        && geometry.triangles.len() == 12
+        && geometry
+            .materials
+            .iter()
+            .all(|material| material.texture.is_none())
+}
+
 fn is_prt_socket_box(frame: &Frame, geometry: &fileformats::rwbs::geometry::Geometry) -> bool {
     // The fallback only infers that untextured box primitives are
     // helpers, not arbitrary geometry.
@@ -1099,7 +1068,6 @@ fn create_foliage_geometry(
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
-    force_unique_materials: bool,
     dynamic_lighting: bool,
     fog_exempt: bool,
     shadow_alpha_ref: f32,
@@ -1135,7 +1103,6 @@ fn create_foliage_geometry(
         vfs,
         path,
         texture_resolver,
-        force_unique_materials,
         None,
         None,
         dynamic_lighting,
@@ -1274,7 +1241,6 @@ fn create_geometry(
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
-    force_unique_materials: bool,
     bsp_lightmap_tint: Option<[f32; 4]>,
     frame_prt: Option<&str>,
     dynamic_lighting: bool,
@@ -1474,7 +1440,6 @@ fn create_geometry(
         vfs,
         path,
         texture_resolver,
-        force_unique_materials,
         bsp_lightmap_tint,
         frame_prt,
         dynamic_lighting,
@@ -1677,7 +1642,6 @@ pub(crate) fn create_geometry_internal(
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
-    force_unique_materials: bool,
     bsp_lightmap_tint: Option<[f32; 4]>,
     frame_prt: Option<&str>,
     dynamic_lighting: bool,
@@ -2135,7 +2099,7 @@ pub(crate) fn create_geometry_internal(
                         }
                     }
                 }
-                if force_unique_materials {
+                if material.has_uv_anim {
                     md = md.make_unique();
                 }
 
@@ -3364,7 +3328,6 @@ mod lightmap_cache_key_tests {
                     &vfs,
                     Path::new("leaf.dff"),
                     &resolver,
-                    false,
                     None,
                     frame_tag,
                     lit,
@@ -3644,7 +3607,6 @@ mod lightmap_cache_key_tests {
                 &vfs,
                 Path::new("/Model/load/jiemianyun.dff"),
                 &resolver,
-                true,
                 None,
                 Some(frame_tag),
                 true,
@@ -3907,7 +3869,6 @@ mod lightmap_cache_key_tests {
                 &vfs,
                 Path::new("dual.dff"),
                 &resolver,
-                false,
                 None,
                 None,
                 true,
@@ -3980,7 +3941,6 @@ mod lightmap_cache_key_tests {
                 &MiniFs::new(false),
                 Path::new("skin.dff"),
                 &resolver,
-                false,
                 None,
                 None,
                 false,
@@ -3999,6 +3959,75 @@ mod lightmap_cache_key_tests {
                     .all(|child| { child.get_component(ISkinnedMeshComponent::uuid()).is_some() })
             );
         }
+    }
+
+    #[test]
+    fn uv_anim_material_is_automatically_unique() {
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let resolver = ConstResolver(one_by_one_png());
+        let vfs = MiniFs::new(false);
+        let vertices = vec![
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            };
+            3
+        ];
+        let texcoords = vec![vec![TexCoord { u: 0., v: 0. }; 3]];
+        let triangles = [Triangle {
+            index: [0, 1, 2],
+            material: 0,
+        }];
+        let build = |has_uv_anim: bool| {
+            let entity = CoreEntity::create("uv".into(), true);
+            let material = RwMaterial {
+                texture: Some(RwTexture {
+                    name: "water".into(),
+                    ..Default::default()
+                }),
+                has_uv_anim,
+                ..Default::default()
+            };
+            create_geometry_internal(
+                entity.clone(),
+                &factory,
+                &vertices,
+                None,
+                None,
+                &triangles,
+                &texcoords,
+                std::slice::from_ref(&material),
+                None,
+                &vfs,
+                Path::new("water.dff"),
+                &resolver,
+                None,
+                None,
+                false,
+                false,
+                false,
+                None,
+                false,
+                false,
+                None,
+            );
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            component.inner::<StaticMeshComponent>().get_geometries()[0]
+                .material
+                .clone()
+        };
+
+        let static_a = build(false);
+        let static_b = build(false);
+        assert_eq!(static_a.unique_nonce(), None);
+        assert_eq!(static_b.unique_nonce(), None);
+
+        let anim_a = build(true);
+        let anim_b = build(true);
+        assert!(anim_a.unique_nonce().is_some());
+        assert!(anim_b.unique_nonce().is_some());
+        assert_ne!(anim_a.unique_nonce(), anim_b.unique_nonce());
     }
 
     #[test]

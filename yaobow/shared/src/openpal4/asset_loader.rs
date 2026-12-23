@@ -60,6 +60,29 @@ use super::{
     uv_anim::attach_uv_anim,
 };
 
+fn merge_bounding_spheres(prior: (Vec3, f32), next: (Vec3, f32)) -> (Vec3, f32) {
+    let (prior_center, prior_radius) = prior;
+    let (center, radius) = next;
+    let delta = Vec3::sub(&center, &prior_center);
+    let distance = delta.norm();
+    if distance + radius <= prior_radius {
+        (prior_center, prior_radius)
+    } else if distance == 0. {
+        (center, radius.max(prior_radius))
+    } else {
+        let merged = (distance + prior_radius + radius) * 0.5;
+        let shift = (merged - prior_radius) / distance;
+        (
+            Vec3::new(
+                prior_center.x + delta.x * shift,
+                prior_center.y + delta.y * shift,
+                prior_center.z + delta.z * shift,
+            ),
+            merged,
+        )
+    }
+}
+
 fn sky_clump_radius(clump: &Clump) -> anyhow::Result<f32> {
     let mut sphere: Option<(Vec3, f32)> = None;
     // The retail clump reader inserts each streamed atomic at the list head.
@@ -111,30 +134,10 @@ fn sky_clump_radius(clump: &Clump) -> anyhow::Result<f32> {
             center.iter().all(|v| v.is_finite()) && radius.is_finite() && radius >= 0.,
             "invalid sky bounding sphere"
         );
-        let center = Vec3::new(center[0], center[1], center[2]);
+        let next = (Vec3::new(center[0], center[1], center[2]), radius);
         sphere = Some(match sphere {
-            Some((prior, prior_radius)) => {
-                let delta = Vec3::sub(&center, &prior);
-                let distance = delta.norm();
-                if distance + radius <= prior_radius {
-                    (prior, prior_radius)
-                } else {
-                    let offset = if distance > 0. {
-                        (radius - prior_radius) / distance
-                    } else {
-                        0.
-                    };
-                    (
-                        Vec3::new(
-                            (center.x + prior.x + delta.x * offset) * 0.5,
-                            (center.y + prior.y + delta.y * offset) * 0.5,
-                            (center.z + prior.z + delta.z * offset) * 0.5,
-                        ),
-                        (distance + prior_radius + radius) * 0.5,
-                    )
-                }
-            }
-            None => (center, radius),
+            Some(prior) => merge_bounding_spheres(prior, next),
+            None => next,
         });
     }
     sphere
@@ -375,64 +378,20 @@ impl AssetLoader {
         // BSP: identity lightmap tint — UI worlds don't ship a
         // `_ltMap.cfg`. `bsp_lightmap_tint = None` falls back to the
         // identity-modulation path inside the BSP material builder.
-        let bsp_config = DffLoaderConfig {
-            texture_resolver: &self.texture_resolver,
-            keep_right_to_render_only: false,
-            hide_tagged_part_meshes: false,
-            pal5_material_rules: false,
-            force_unique_materials: false,
-            ignore_root_frame_translation: false,
-            bsp_lightmap_tint: None,
-            dynamic_lighting: false,
-            normal_maps: false,
-            pal5_clump_pipeline: false,
-            billboard_lighting: None,
-            fog_exempt: false,
-            foliage_resolver: None,
-        };
+        let config = DffLoaderConfig::new(&self.texture_resolver);
         let bsp = create_entity_from_bsp_model(
             &self.component_factory,
             &self.vfs,
             ZJM_BSP_PATH,
             "zjm_world".to_string(),
-            &bsp_config,
+            &config,
         )?;
 
         let scene = CoreScene::create();
         scene.add_entity(bsp);
 
-        // Water / trans DFFs are loaded with `force_unique_materials =
-        // true` so per-frame UV xform mutations don't bleed into
-        // unrelated geometry sharing a material key.
-        let overlay_config = DffLoaderConfig {
-            texture_resolver: &self.texture_resolver,
-            keep_right_to_render_only: false,
-            hide_tagged_part_meshes: false,
-            pal5_material_rules: false,
-            force_unique_materials: true,
-            ignore_root_frame_translation: false,
-            bsp_lightmap_tint: None,
-            dynamic_lighting: false,
-            normal_maps: false,
-            pal5_clump_pipeline: false,
-            billboard_lighting: None,
-            fog_exempt: false,
-            foliage_resolver: None,
-        };
-        self.attach_uv_overlay(
-            &scene,
-            ZJM_WATER_DFF,
-            ZJM_WATER_UVA,
-            "zjm_water",
-            &overlay_config,
-        );
-        self.attach_uv_overlay(
-            &scene,
-            ZJM_TRANS_DFF,
-            ZJM_TRANS_UVA,
-            "zjm_trans",
-            &overlay_config,
-        );
+        self.attach_uv_overlay(&scene, ZJM_WATER_DFF, ZJM_WATER_UVA, "zjm_water", &config);
+        self.attach_uv_overlay(&scene, ZJM_TRANS_DFF, ZJM_TRANS_UVA, "zjm_trans", &config);
 
         Ok(scene)
     }
@@ -527,19 +486,8 @@ impl AssetLoader {
         // position (mostly a vertical gap). See
         // `DffLoaderConfig::ignore_root_frame_translation`.
         let config = DffLoaderConfig {
-            texture_resolver: &self.texture_resolver,
-            keep_right_to_render_only: false,
-            hide_tagged_part_meshes: false,
-            pal5_material_rules: false,
-            force_unique_materials: false,
             ignore_root_frame_translation: true,
-            bsp_lightmap_tint: None,
-            dynamic_lighting: false,
-            normal_maps: false,
-            pal5_clump_pipeline: false,
-            billboard_lighting: None,
-            fog_exempt: false,
-            foliage_resolver: None,
+            ..DffLoaderConfig::new(&self.texture_resolver)
         };
         let bytes = self
             .vfs
@@ -620,21 +568,7 @@ impl AssetLoader {
             &self.vfs,
             std::path::Path::new(&model_path),
             entity_name.to_string(),
-            &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: true,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
-            },
+            &DffLoaderConfig::new(&self.texture_resolver),
             &chunks,
         );
 
@@ -823,31 +757,7 @@ impl AssetLoader {
                 }
                 sphere = Some(match sphere {
                     None => (center, target.radius),
-                    Some((previous, radius)) => {
-                        let delta = Vec3::new(
-                            center.x - previous.x,
-                            center.y - previous.y,
-                            center.z - previous.z,
-                        );
-                        let distance =
-                            (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
-                        if distance + target.radius <= radius {
-                            (previous, radius)
-                        } else if distance == 0. {
-                            (center, target.radius.max(radius))
-                        } else {
-                            let merged = (distance + radius + target.radius) * 0.5;
-                            let shift = (merged - radius) / distance;
-                            (
-                                Vec3::new(
-                                    previous.x + delta.x * shift,
-                                    previous.y + delta.y * shift,
-                                    previous.z + delta.z * shift,
-                                ),
-                                merged,
-                            )
-                        }
-                    }
+                    Some(previous) => merge_bounding_spheres(previous, (center, target.radius)),
                 });
             }
         }
@@ -1049,19 +959,8 @@ impl AssetLoader {
             path,
             "world".to_string(),
             &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
                 bsp_lightmap_tint,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
+                ..DffLoaderConfig::new(&self.texture_resolver)
             },
             Some(scene.inner::<CoreScene>()),
             |sector| {
@@ -1168,19 +1067,8 @@ impl AssetLoader {
             bsp_path,
             format!("combat_world_{}", stem),
             &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
                 bsp_lightmap_tint,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
+                ..DffLoaderConfig::new(&self.texture_resolver)
             },
         )?;
         scene.add_entity(entity);
@@ -1228,17 +1116,13 @@ impl AssetLoader {
         } else {
             None
         };
-        let force_unique_materials = uva.is_some();
         let entity = match create_entity_from_dff_model(
             &self.component_factory,
             &self.vfs,
             dff_path.clone(),
             object_name.to_string(),
             true,
-            &DffLoaderConfig {
-                force_unique_materials,
-                ..DffLoaderConfig::new(&self.texture_resolver)
-            },
+            &DffLoaderConfig::new(&self.texture_resolver),
         ) {
             Ok(e) => e,
             Err(e) => {
@@ -1573,25 +1457,7 @@ impl AssetLoader {
             path.clone(),
             "water".to_string(),
             true,
-            &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
-                hide_tagged_part_meshes: false,
-                pal5_material_rules: false,
-                // Water materials are mutated per-frame by a UvAnimationComponent.
-                // Opt them out of the shared material cache so the UV
-                // transform doesn't leak onto unrelated geometry that
-                // happens to share the same texture+params.
-                force_unique_materials: true,
-                ignore_root_frame_translation: false,
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                pal5_clump_pipeline: false,
-                billboard_lighting: None,
-                fog_exempt: false,
-                foliage_resolver: None,
-            },
+            &DffLoaderConfig::new(&self.texture_resolver),
         )
         .map_err(|e| log::warn!("try_load_scene_water: failed to load {}: {:#}", path, e))
         .ok()?;

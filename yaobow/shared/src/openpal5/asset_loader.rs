@@ -806,10 +806,8 @@ impl AssetLoader {
             true,
             &DffLoaderConfig {
                 texture_resolver,
-                keep_right_to_render_only: false,
                 hide_tagged_part_meshes: self.retail_pal5_scene || usage == ModelUsage::StoryActor,
                 pal5_material_rules: true,
-                force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
