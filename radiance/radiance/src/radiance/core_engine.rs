@@ -236,18 +236,19 @@ impl CoreRadianceEngine {
             if let Some(s) = scene_manager.scene() {
                 let camera = s.camera();
                 let m = *camera.transform().matrix().floats();
-                let position = [m[0][3], m[1][3], m[2][3]];
+                let eye = [m[0][3], m[1][3], m[2][3]];
+                let (listener_position, listener_up) = match camera.audio_listener_position() {
+                    Some(pos) => ([pos.x, pos.y, pos.z], [0., 1., 0.]),
+                    None => (eye, [m[0][1], m[1][1], m[2][1]]),
+                };
                 let forward = [-m[0][2], -m[1][2], -m[2][2]];
-                let up = [m[0][1], m[1][1], m[2][1]];
                 drop(camera);
-                audio_engine.set_listener(position, forward, up);
+                audio_engine.set_listener(listener_position, forward, listener_up);
 
                 // Publish the camera position for billboard components
                 // (PAL5 wind foliage) to orient toward this frame.
                 crate::components::billboard::set_camera_position(crate::math::Vec3::new(
-                    position[0],
-                    position[1],
-                    position[2],
+                    eye[0], eye[1], eye[2],
                 ));
             }
 

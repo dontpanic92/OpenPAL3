@@ -1,6 +1,7 @@
 use crate::math::Mat44;
 use crate::math::Rect;
 use crate::math::Transform;
+use crate::math::Vec3;
 
 #[derive(Copy, Clone)]
 pub enum Viewport {
@@ -18,6 +19,7 @@ pub struct Camera {
     far_clip: f32,
     orthographic_height: Option<f32>,
     perspective_half_tan: Option<PerspectiveHalfTan>,
+    audio_listener_position: Option<Vec3>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,7 +54,16 @@ impl Camera {
             far_clip,
             orthographic_height: None,
             perspective_half_tan: None,
+            audio_listener_position: None,
         }
+    }
+
+    pub fn audio_listener_position(&self) -> Option<Vec3> {
+        self.audio_listener_position
+    }
+
+    pub fn set_audio_listener_position(&mut self, position: Option<Vec3>) {
+        self.audio_listener_position = position;
     }
 
     pub fn viewport(&self) -> Viewport {

@@ -206,6 +206,13 @@ impl Pal4GameHud {
         release && rect.contains(x, y) && state.held == key
     }
 
+    /// Bottom-left Y offset of `minimap.xml` on the 800×600 HUD canvas
+    /// (`pal4_dump.exe` `0x00478590..0x004785f4`: `(0, screen_h - root_h)`).
+    fn minimap_offset_y(root_h: f32) -> f32 {
+        let h = if root_h > 0. { root_h } else { 203. };
+        (600. - h).max(0.)
+    }
+
     fn map(&self, ui: &ComRc<IUiHost>, art: &NativeLayout, ox: f32, oy: f32, scale: f32) {
         let r = art.rect("ImgMinimap");
         if r.w <= 0. || r.h <= 0. {
@@ -392,18 +399,24 @@ impl IPal4GameHudImpl for Pal4GameHud {
         }
         let map = self.minimap();
         if map.0.is_some() {
+            // Retail (`pal4_dump.exe` `0x00478590..0x004785f4`) anchors
+            // `minimap.xml` (Root 265×203) to the bottom-left corner:
+            // `(0, screen_h - minimap_h)`.
+            let map_offset_y = Self::minimap_offset_y(map.rect("Root").h);
+            let map_oy = fitted.y + map_offset_y * scale;
+            let map_y = y - map_offset_y;
             if minimap_visible {
-                self.map(&ui, &map, fitted.x, fitted.y, scale);
+                self.map(&ui, &map, fitted.x, map_oy, scale);
             }
             self.prepare_minimap(&mut state);
-            Self::draw(&ui, &map, false, fitted.x, fitted.y, scale, x, y, down);
+            Self::draw(&ui, &map, false, fitted.x, map_oy, scale, x, map_y, down);
             let scene = map.rect("StaticScene");
             if scene.w > 0. && scene.h > 0. {
                 let name = self.game.scene_display_name().to_owned();
                 if !name.is_empty() {
                     let size = 12. * scale;
                     let left = fitted.x + scene.x * scale;
-                    let top = fitted.y + scene.y * scale;
+                    let top = map_oy + scene.y * scale;
                     let right = left + scene.w * scale;
                     let bottom = top + scene.h * scale;
                     let tx = ui.pixel_aligned_native(
@@ -439,7 +452,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 2002,
                 map.rect("BtnMinimap"),
                 x,
-                y,
+                map_y,
                 press,
                 release,
             ) {
@@ -476,5 +489,12 @@ mod tests {
         assert!(Pal4GameHud::hit(
             &mut state, 2000, rect, 15., 25., false, true
         ));
+    }
+
+    #[test]
+    fn minimap_anchors_to_bottom_left_of_800x600_canvas() {
+        assert_eq!(Pal4GameHud::minimap_offset_y(203.), 397.);
+        assert_eq!(Pal4GameHud::minimap_offset_y(0.), 397.);
+        assert_eq!(Pal4GameHud::minimap_offset_y(700.), 0.);
     }
 }

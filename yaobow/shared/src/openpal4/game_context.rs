@@ -790,6 +790,10 @@ impl IPal4GameContextImpl for Pal4GameContext {
             } else {
                 session.state_mut().set_camera_target(Some(target));
             }
+            let effective_target = session.state().camera_target().unwrap_or(target);
+            self.scene
+                .camera_mut()
+                .set_audio_listener_position(Some(effective_target));
         }
     }
 

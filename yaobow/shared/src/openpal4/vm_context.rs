@@ -129,23 +129,16 @@ pub struct Pal4VmContext {
     /// restarted.
     bgm_current: Option<String>,
     /// True while an explicit script-driven track (`giScriptMusicPlay`)
-    /// owns the BGM channel. The scene's default ("baseline") BGM —
-    /// chosen by the `<SCENE>_MUSIC` config function via
-    /// `giBGMConfigSetMusic` — never interrupts an active script track;
-    /// it only takes over on the next block load (which resets this
-    /// flag) or once the script track stops. This realises the
-    /// "default BGM is a baseline; script music overrides it until the
-    /// next block re-eval" precedence.
+    /// owns the BGM channel (`pal4_dump.exe` `BGMManager+0x34 == 2`).
     script_music_active: bool,
+    /// Deferred stop policy for script music (`pal4_dump.exe` `BGMManager+0x38`):
+    /// `0` persists across block loads, `1` fades/stops, `2` stops on the next
+    /// block load.
+    script_music_stop_policy: i32,
     /// Most recent baseline track chosen by `giBGMConfigSetMusic` for
     /// the current block (normalized). Recorded even when a script
-    /// track is overriding it, so it is available for reference.
+    /// track is overriding it so `giScriptMusicStop(0, _)` can resume it.
     bgm_baseline_track: Option<String>,
-    /// Scene whose `<SCENE>_MUSIC` config function still needs to run.
-    /// Set on every block load (see [`note_block_loaded`]) and drained
-    /// once by the director at the next idle VM frame
-    /// ([`take_pending_music_eval`]).
-    pending_music_scene: Option<String>,
     /// Cached, lazily-loaded `gamedata/script/Music.csb` module (global,
     /// shared by every scene).
     music_module: Option<Rc<RefCell<ScriptModule>>>,
@@ -348,9 +341,6 @@ impl TimeScript {
 
 impl ScriptVm<Pal4VmContext> {
     pub(crate) fn queue_pending_scene_events(&mut self) {
-        if self.is_idle() && self.vm_context.pending_music_scene.is_some() {
-            return;
-        }
         let (scene_name, module, pending) = {
             let scene = self.vm_context.scene.borrow();
             let (Some(module), Some(game)) = (&scene.module, &scene.game_context) else {
@@ -395,6 +385,15 @@ impl ScriptVm<Pal4VmContext> {
         if quake_sampled {
             app.publish_camera_quake_sample();
         }
+        // Retail (`pal4_dump.exe` `0x00422aa0`, `0x00426ebd`, `0x0043e614`)
+        // places the 3D audio listener at `camera_controller + 0x74` (the
+        // camera target / look-at point), not the camera eye.
+        let listener_target = app.camera_target();
+        app.scene
+            .borrow()
+            .scene
+            .camera_mut()
+            .set_audio_listener_position(Some(listener_target));
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
         // The native GUI pulse follows the field update, including the EFT
@@ -461,8 +460,8 @@ impl Pal4VmContext {
             field_pet_requested: false,
             field_fast_effect_owner: None,
             script_music_active: false,
+            script_music_stop_policy: 0,
             bgm_baseline_track: None,
-            pending_music_scene: None,
             music_module: None,
             sound_sources: HashMap::new(),
             sound_id: 0,
@@ -947,16 +946,18 @@ impl Pal4VmContext {
 
         match decision {
             super::field_picker::FieldClaimDecision::Claimed(action) => match action {
-                super::field_picker::ClaimedAction::Actor { function, .. } => Some(match function {
-                    Some(func) if !func.is_empty() => SceneInteraction::Script(func),
-                    _ => SceneInteraction::NpcWithoutCallback,
-                }),
+                super::field_picker::ClaimedAction::Actor { function, .. } => {
+                    Some(match function {
+                        Some(func) if !func.is_empty() => SceneInteraction::Script(func),
+                        _ => SceneInteraction::NpcWithoutCallback,
+                    })
+                }
                 super::field_picker::ClaimedAction::Gob { entity } => {
                     scene.gob_interaction_for_entity(&entity)
                 }
-                super::field_picker::ClaimedAction::Evf { function, .. } => {
-                    function.filter(|f| !f.is_empty()).map(SceneInteraction::Script)
-                }
+                super::field_picker::ClaimedAction::Evf { function, .. } => function
+                    .filter(|f| !f.is_empty())
+                    .map(SceneInteraction::Script),
             },
             _ => None,
         }
@@ -2365,22 +2366,67 @@ impl Pal4VmContext {
     }
 
     /// Play an explicit, script-driven background track
-    /// (`giScriptMusicPlay`). Marks the BGM channel as script-owned so
-    /// the scene's baseline default BGM won't interrupt it until the
-    /// next block load.
+    /// (`giScriptMusicPlay`, `pal4_dump.exe` `0x513da0`). Marks the BGM
+    /// channel as script-owned (`mode == 2`, `stop_policy == 0`) so it
+    /// overrides the scene baseline and persists across block loads until
+    /// stopped.
     pub fn play_script_bgm(&mut self, name: &str) -> anyhow::Result<()> {
         self.play_bgm(name)?;
         self.script_music_active = true;
+        self.script_music_stop_policy = 0;
         Ok(())
     }
 
-    /// Stop the BGM on behalf of a script (`giScriptMusicStop` /
-    /// `giArenaMusicStop`) and release the script-owned channel. The
-    /// baseline default BGM does not auto-resume; it re-establishes on
-    /// the next block load / `<SCENE>_MUSIC` re-evaluation.
-    pub fn stop_script_bgm(&mut self) {
+    /// Stop script-driven BGM (`giScriptMusicStop(flag, fade_in)`,
+    /// `pal4_dump.exe` `0x513f10`):
+    /// - `flag == 0`: stop script track immediately and resume the current
+    ///   block's `bgm_baseline_track` if set.
+    /// - `flag == 1`: stop script track without resuming baseline (`stop_policy = 1`).
+    /// - `flag == 2`: keep playing until the next block load (`stop_policy = 2`).
+    pub fn stop_script_bgm(&mut self, flag: i32, _fade_in: f32) {
+        match flag {
+            0 => {
+                if self.script_music_active {
+                    self.stop_bgm();
+                }
+                self.script_music_active = false;
+                self.script_music_stop_policy = 0;
+                if let Some(baseline) = self.bgm_baseline_track.clone() {
+                    if let Err(e) = self.play_bgm(&baseline) {
+                        log::error!("Failed to resume baseline bgm '{}': {:#}", baseline, e);
+                    }
+                }
+            }
+            1 => {
+                if self.script_music_active {
+                    self.stop_bgm();
+                }
+                self.script_music_active = false;
+                self.script_music_stop_policy = 1;
+            }
+            2 => {
+                self.script_music_stop_policy = 2;
+            }
+            _ => {}
+        }
+    }
+
+    /// Stop arena/baseline BGM (`giArenaMusicStop`, `pal4_dump.exe`
+    /// `0x513f80`). No-op while script music owns the channel.
+    pub fn stop_arena_bgm(&mut self) {
+        if self.script_music_active {
+            return;
+        }
         self.stop_bgm();
+    }
+
+    /// Reset script-music ownership when starting a new game or loading a
+    /// save so a previous session's script track never suppresses the new
+    /// block's baseline BGM.
+    pub fn reset_script_music_state(&mut self) {
         self.script_music_active = false;
+        self.script_music_stop_policy = 0;
+        self.bgm_baseline_track = None;
     }
 
     /// Apply the scene's default ("baseline") background track, as
@@ -2417,9 +2463,20 @@ impl Pal4VmContext {
         area.eq_ignore_ascii_case(&self.block_name())
     }
 
+    /// Answer `giIsNightTime()` (`pal4_dump.exe` `0x5d7040`): retail takes
+    /// the last character of the current block name and compares it against
+    /// `"y"` (`0x8bad2c`, e.g. `q01y`, `q09y` = night; `Q01` = day).
+    pub fn is_night_time(&self) -> bool {
+        self.block_name()
+            .as_bytes()
+            .last()
+            .is_some_and(|b| b.eq_ignore_ascii_case(&b'y'))
+    }
+
     pub(super) fn start_new_game(&mut self) -> anyhow::Result<()> {
         self.session_mut().new_game()?;
         self.clear_obstacle_status();
+        self.reset_script_music_state();
         Ok(())
     }
 
@@ -2473,10 +2530,7 @@ impl Pal4VmContext {
             let session = self.session.borrow();
             session.clear_mechanism_minimap_positions();
             let block_name = session.state().block_name();
-            if let Some(enabled) = session
-                .catalog()
-                .scene_foot_visuals(scene_name, block_name)
-            {
+            if let Some(enabled) = session.catalog().scene_foot_visuals(scene_name, block_name) {
                 self.field_foot_visuals_enabled = enabled;
             }
             if session.catalog().has_scene_types() {
@@ -2519,42 +2573,45 @@ impl Pal4VmContext {
         self.restore_object_quakes();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
-        self.script_music_active = false;
+        // Retail `BGMManager` (`pal4_dump.exe` `0x513a80`) evaluates
+        // `Music.csb::<SCENE>_MUSIC` synchronously on block load so
+        // `bgm_baseline_track` is populated even while an opening cutscene
+        // script is running, and preserves active script music when
+        // `stop_policy == 0`.
+        if self.script_music_active && self.script_music_stop_policy != 0 {
+            self.script_music_active = false;
+            self.script_music_stop_policy = 0;
+        }
         self.bgm_baseline_track = None;
-        self.pending_music_scene = Some(scene_name.to_string());
+        if let Some(track) = self.evaluate_scene_music(scene_name) {
+            self.set_default_bgm(&track);
+        }
     }
 
-    /// Drain the pending `<SCENE>_MUSIC` evaluation, if any, returning
-    /// the Music.csb module and the function name to run. Returns `None`
-    /// when nothing is pending, the module can't be loaded, or the scene
-    /// has no music config function. The module is parsed once and
-    /// cached.
-    pub fn take_pending_music_eval(&mut self) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
-        let scene = self.pending_music_scene.take()?;
-
+    /// Synchronously evaluate `<SCENE>_MUSIC` in `gamedata/script/Music.csb`
+    /// on a scratch AngelScript VM (`pal4_dump.exe` `0x513a80`). Returns the
+    /// track passed to `giBGMConfigSetMusic`, if any.
+    fn evaluate_scene_music(&mut self, scene_name: &str) -> Option<String> {
+        if scene_name.is_empty() {
+            return None;
+        }
         if self.music_module.is_none() {
             match self.loader.load_music_module() {
                 Ok(module) => self.music_module = Some(module),
                 Err(e) => {
-                    log::warn!("take_pending_music_eval: failed to load Music.csb: {:#}", e);
+                    log::warn!("evaluate_scene_music: failed to load Music.csb: {:#}", e);
                     return None;
                 }
             }
         }
         let module = self.music_module.clone()?;
-
-        let fn_name = format!("{}_MUSIC", scene.to_uppercase());
-        let exists = module
-            .borrow()
-            .functions
-            .iter()
-            .any(|f| f.name.as_str() == fn_name);
-        if !exists {
-            log::debug!("no '{}' in Music.csb; leaving BGM untouched", fn_name);
-            return None;
-        }
-
-        Some((module, fn_name))
+        evaluate_scene_music_from_module(
+            module,
+            scene_name,
+            &self.block_name(),
+            self.is_night_time(),
+            self.loader.crt_random(),
+        )
     }
 
     pub fn pause_bgm(&mut self) {
@@ -4218,6 +4275,88 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
     let fx = mat[0][2];
     let fz = mat[2][2];
     fx.atan2(fz).to_degrees()
+}
+
+fn evaluate_scene_music_from_module(
+    module: Rc<RefCell<ScriptModule>>,
+    scene_name: &str,
+    block_name: &str,
+    is_night_time: bool,
+    random: Rc<super::random::Pal4CrtRandom>,
+) -> Option<String> {
+    let fn_name = format!("{}_MUSIC", scene_name.to_uppercase());
+    let exists = module
+        .borrow()
+        .functions
+        .iter()
+        .any(|f| f.name.as_str() == fn_name);
+    if !exists {
+        log::debug!("no '{}' in Music.csb; leaving BGM untouched", fn_name);
+        return None;
+    }
+
+    let chosen = Rc::new(RefCell::new(None::<String>));
+    let block_cmp = block_name.to_string();
+    let fn_label = fn_name.clone();
+
+    use crate::scripting::angelscript::{
+        GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction,
+    };
+    let native = super::scripting::create_context();
+    let mut gctx = ScriptGlobalContext::<()>::new();
+    for function in native.functions().iter().skip(gctx.functions().len()) {
+        let chosen_set = chosen.clone();
+        let block_cmp = block_cmp.clone();
+        let random = random.clone();
+        let fn_label = fn_label.clone();
+        gctx.register_function(ScriptGlobalFunction::new(
+            &function.name,
+            Box::new(move |name: &str, vm: &mut ScriptVm<()>| {
+                match name {
+                    "giBGMConfigSetMusic" => {
+                        crate::as_params!(vm, file_str: i32);
+                        if let Some(obj) = vm.resolve_object_index(file_str as u32) {
+                            if let Some(track) = vm.get_object(obj) {
+                                if !track.is_empty() {
+                                    *chosen_set.borrow_mut() = Some(track.clone());
+                                }
+                            }
+                        }
+                    }
+                    "giBGMConfigIsInArea" => {
+                        crate::as_params!(vm, area_str: i32);
+                        let matches = vm
+                            .resolve_object_index(area_str as u32)
+                            .and_then(|obj| vm.get_object(obj))
+                            .is_some_and(|area| block_cmp.eq_ignore_ascii_case(area));
+                        vm.set_ret_value(i32::from(matches));
+                    }
+                    "giIsNightTime" => {
+                        vm.set_ret_value(i32::from(is_night_time));
+                    }
+                    "giGetRandnum" => {
+                        crate::as_params!(vm, min: i32, max: i32);
+                        vm.set_ret_value(random.script_integer(min, max));
+                    }
+                    other => {
+                        log::warn!("Music.csb {} ignored syscall: {}", fn_label, other);
+                    }
+                }
+                GlobalFunctionState::Completed
+            }),
+        ));
+    }
+
+    let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(gctx)), ());
+    vm.set_function_by_name2(module, &fn_name);
+    for _ in 0..256 {
+        if vm.is_idle() {
+            break;
+        }
+        vm.execute(0.0);
+    }
+
+    chosen.borrow().clone()
 }
 
 #[cfg(test)]
@@ -6908,6 +7047,67 @@ mod tests {
         // Dashes are not extension separators.
         assert_eq!(normalize_track_name("p01-1"), "p01-1");
         assert_eq!(normalize_track_name("WA15"), "wa15");
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn q01_day_vs_night_bgm_and_script_music_stop_resume_baseline() {
+        let mut vm = headless_npc_vm();
+        let loader = vm.vm_context.loader.clone();
+        let module = loader.load_music_module().unwrap();
+
+        // Retail `giIsNightTime` (`0x5d7040`): block ending in 'y'/'Y' is night.
+        let day_track = super::evaluate_scene_music_from_module(
+            module.clone(),
+            "Q01",
+            "Q01",
+            false,
+            loader.crt_random(),
+        );
+        let night_track = super::evaluate_scene_music_from_module(
+            module,
+            "Q01",
+            "q01y",
+            true,
+            loader.crt_random(),
+        );
+        assert!(
+            day_track.is_some(),
+            "daytime Q01_MUSIC must select a baseline track"
+        );
+        assert_ne!(day_track, night_track);
+
+        // Verify `giScriptMusicStop(0, _)` resumes baseline, `giArenaMusicStop`
+        // is a no-op during script music, and `flag == 2` defers until next block.
+        let ctx = vm.vm_context_mut();
+        ctx.set_default_bgm(day_track.as_deref().unwrap());
+        let expected_baseline = normalize_track_name(day_track.as_deref().unwrap());
+        assert_eq!(ctx.bgm_current.as_deref(), Some(expected_baseline.as_str()));
+
+        ctx.play_script_bgm("p01-1").unwrap();
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
+
+        // `giArenaMusicStop` must not interrupt active script music.
+        ctx.stop_arena_bgm();
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
+
+        // `giScriptMusicStop(0, _)` stops script music and resumes baseline.
+        ctx.stop_script_bgm(0, 0.0);
+        assert!(!ctx.script_music_active);
+        assert_eq!(ctx.bgm_current.as_deref(), Some(expected_baseline.as_str()));
+
+        // `giScriptMusicStop(2, _)` keeps script music playing until next block load.
+        ctx.play_script_bgm("p01-1").unwrap();
+        ctx.stop_script_bgm(2, 0.0);
+        assert!(ctx.script_music_active);
+        assert_eq!(ctx.script_music_stop_policy, 2);
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
+
+        // `giArenaMusicStop` stops arena BGM once script music is inactive.
+        ctx.stop_script_bgm(0, 0.0);
+        ctx.stop_arena_bgm();
+        assert_eq!(ctx.bgm_current, None);
     }
 
     #[test]

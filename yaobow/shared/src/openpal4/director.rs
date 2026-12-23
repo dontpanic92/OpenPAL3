@@ -647,6 +647,7 @@ impl OpenPAL4Director {
 
         vm.abort_script();
         vm.vm_context_mut().dialog_box.close();
+        vm.vm_context_mut().reset_script_music_state();
         vm.g.borrow_mut().restore_globals(&snapshot.script_globals);
 
         if snapshot.scene_name.is_empty() {
@@ -1053,41 +1054,25 @@ impl IDirectorImpl for OpenPAL4Director {
             .update_world(effective_dt, motion_dt, script_present);
 
         if can_start_scene_script && !gob_boundary_claimed {
-            // Establish the scene's default ("baseline") BGM before any
-            // event/trigger script runs this block, so a cutscene's
-            // `giScriptMusicPlay` still overrides it. One-shot per block
-            // load; the `<SCENE>_MUSIC` config function is a pure
-            // selector (no yields) and runs to completion within this
-            // tick, returning the VM to idle.
-            let pending_music = self
-                .vm
-                .borrow_mut()
-                .vm_context_mut()
-                .take_pending_music_eval();
-            if let Some((module, fn_name)) = pending_music {
-                self.vm.borrow_mut().set_function_by_name2(module, &fn_name);
-            } else {
-                let function =
-                    radiance::perf::time("pal4.director.event_triggered_total_ns", || {
-                        let mut vm = self.vm.borrow_mut();
-                        let ctx = vm.vm_context_mut();
-                        ctx.select_scene_interaction()
-                            .and_then(|action| ctx.execute_scene_interaction(action))
-                    });
-                if let Some(function) = function {
-                    let module = self
-                        .vm
-                        .borrow()
-                        .vm_context
-                        .scene
-                        .borrow()
-                        .module
-                        .clone()
-                        .unwrap();
-                    self.vm
-                        .borrow_mut()
-                        .set_function_by_name2(module, &function);
-                }
+            let function = radiance::perf::time("pal4.director.event_triggered_total_ns", || {
+                let mut vm = self.vm.borrow_mut();
+                let ctx = vm.vm_context_mut();
+                ctx.select_scene_interaction()
+                    .and_then(|action| ctx.execute_scene_interaction(action))
+            });
+            if let Some(function) = function {
+                let module = self
+                    .vm
+                    .borrow()
+                    .vm_context
+                    .scene
+                    .borrow()
+                    .module
+                    .clone()
+                    .unwrap();
+                self.vm
+                    .borrow_mut()
+                    .set_function_by_name2(module, &function);
             }
         }
 

@@ -40,17 +40,17 @@ pub(super) fn script_music_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 }
 
 pub(super) fn script_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _flag: i32, _fade_in: f32);
-    vm.vm_context.stop_script_bgm();
+    as_params!(vm, flag: i32, fade_in: f32);
+    vm.vm_context.stop_script_bgm(flag, fade_in);
     Pal4FunctionState::Completed
 }
 
 pub(super) fn arena_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    // No separate "arena music" channel yet; arena BGM rides the regular
-    // BGM source, so stopping the BGM gives the correct audible result.
+    // Retail (`pal4_dump.exe` `0x513f80`) is a no-op while script music
+    // (`mode == 2`) owns the BGM channel; otherwise it stops arena BGM.
     // _fade_out ignored (audio backend lacks per-source fade).
     as_params!(vm, _fade_out: f32);
-    vm.vm_context.stop_script_bgm();
+    vm.vm_context.stop_arena_bgm();
     Pal4FunctionState::Completed
 }
 

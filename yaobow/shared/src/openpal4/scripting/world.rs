@@ -557,7 +557,7 @@ pub(super) fn arena_skill_enable(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 }
 
 pub(super) fn is_night_time(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    vm.set_ret_value(1);
+    vm.set_ret_value(i32::from(vm.vm_context.is_night_time()));
     Pal4FunctionState::Completed
 }
 
