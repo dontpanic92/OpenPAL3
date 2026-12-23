@@ -123,6 +123,23 @@ mod native_feedback_tests {
     }
 
     #[test]
+    fn skiing_pickup_notices_age_independently_and_reflow_after_expiry() {
+        let mut stack = Vec::new();
+        append_reward_notices(&mut stack, ["得到宝物甲".to_owned()], true);
+        advance_skiing_reward_notices(&mut stack, 3.);
+        append_reward_notices(&mut stack, ["得到宝物乙".to_owned()], true);
+        assert_eq!((stack[1].row, stack[1].elapsed), (1, 0.));
+        advance_skiing_reward_notices(&mut stack, 1.);
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].text, "得到宝物乙");
+        assert_eq!((stack[0].row, stack[0].elapsed), (0, 1.));
+        advance_skiing_reward_notices(&mut stack, 2.99);
+        assert_eq!(stack.len(), 1);
+        advance_skiing_reward_notices(&mut stack, 0.01);
+        assert!(stack.is_empty());
+    }
+
+    #[test]
     fn hockshop_chat_closes_and_dispatches_before_sound_without_changing_operand_admission() {
         use HockShopChatEvent::{Close, Invoke, Sound};
 
@@ -396,6 +413,16 @@ fn advance_reward_notices(stack: &mut Vec<RewardNotice>, delta: f32, script_only
         notice.elapsed += delta.max(0.);
     }
     stack.retain(|notice| notice.elapsed < 4.);
+}
+
+fn advance_skiing_reward_notices(stack: &mut Vec<RewardNotice>, delta: f32) {
+    let before = stack.len();
+    advance_reward_notices(stack, delta, false);
+    if stack.len() != before {
+        for (row, notice) in stack.iter_mut().enumerate() {
+            notice.row = row as i32;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2489,6 +2516,18 @@ impl SceState {
     pub fn show_reward_notices(&mut self, notices: Vec<String>) {
         let during_script = self.asset_mgr.game() == crate::GameType::PAL3;
         append_reward_notices(&mut self.reward_notices, notices, during_script);
+    }
+
+    pub(crate) fn render_skiing_pickup_notices(&mut self, notices: Vec<String>, delta: f32) {
+        if !notices.is_empty() && !self.fades.borrow().has_pending_effects() {
+            self.show_reward_notices(notices);
+        }
+        if !self.reward_notices.is_empty() {
+            advance_skiing_reward_notices(&mut self.reward_notices, delta);
+            self.ui.with_ui_host(|ui| {
+                Self::draw_reward_notices(&self.reward_notices, &self.status_renderer, ui, false);
+            });
+        }
     }
 
     pub fn show_hazard_damage(&mut self, delta: i32) {

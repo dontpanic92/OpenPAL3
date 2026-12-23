@@ -1,5 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -7,7 +8,10 @@ use mini_fs::MiniFs;
 use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-use super::comdef::{IPal3MinigameGallery, IPal3MinigameGalleryImpl};
+use super::{
+    appraisal_art::{AppraisalResultNote, AppraisalVerdictNote},
+    comdef::{IPal3MinigameGallery, IPal3MinigameGalleryImpl},
+};
 use crate::scripting::sce::vm::ScriptInstanceId;
 use crate::ydirs;
 
@@ -308,6 +312,8 @@ pub enum AppraisalPhase {
     Exhibit,
     /// Active appraisal phase (`Appraise_Show` / `0x5257b0`): 60s timer, 3 magnifiers, Left vs Right.
     Doing,
+    /// The current verdict Note is opening or awaiting acknowledgment (`0x5273d0`).
+    Verdict { correct: bool },
     /// Completed (`0x527610`), awaiting exit acknowledgment.
     Finished { won: bool },
 }
@@ -317,6 +323,30 @@ pub enum AppraisalChoiceOutcome {
     CorrectNextRound(usize),
     WonAll,
     Wrong { round: usize },
+}
+
+#[derive(Debug, Clone)]
+struct AppraisalResultLabels([String; 6]);
+
+impl AppraisalResultLabels {
+    // The four summary rows, then the story-only reward heading and empty value.
+    const KEYS: [&str; 6] = ["Lang082", "Lang083", "Lang084", "Lang085", "Lang086", "Lang074"];
+
+    fn parse(language: &str) -> anyhow::Result<Self> {
+        let mut labels = Self::default();
+        for (label, key) in labels.0.iter_mut().zip(Self::KEYS) {
+            *label = super::encampment::language_entry(language, key)
+                .ok_or_else(|| anyhow::anyhow!("missing Appraisal result label {key}"))?
+                .to_owned();
+        }
+        Ok(labels)
+    }
+}
+
+impl Default for AppraisalResultLabels {
+    fn default() -> Self {
+        Self(["剩余时间", "剩余放大镜", "鉴定成功", "总分数", "获得物品", "无"].map(str::to_owned))
+    }
 }
 
 /// Native PAL3 Minigame 2 (Appraisal / 鉴宝, state `8`, `0x5279d0..0x529576`) state machine.
@@ -334,6 +364,8 @@ pub struct AppraisalSession {
     passed: [bool; 5],
     /// Remaining magnifier uses (`esi + 0x3aac`, starts at 3).
     magnifiers_left: u32,
+    /// Stock slot picked up by the cursor, before committing to either exhibit.
+    armed_magnifier: Option<u32>,
     /// Side shown in the currently open magnifier preview.
     magnified_side: Option<bool>,
     /// The displayed minute/second pair, represented as whole seconds.
@@ -350,6 +382,10 @@ pub struct AppraisalSession {
     exhibit_notes: Vec<String>,
     /// Antique display info `(genuine_name, genuine_desc, fake_desc)` for the 5 pairs.
     antique_info: Vec<(String, String, String)>,
+    result_labels: AppraisalResultLabels,
+    verdict_labels: [String; 2],
+    pub(super) verdict_note: AppraisalVerdictNote,
+    pub(super) result_note: AppraisalResultNote,
 }
 
 impl AppraisalSession {
@@ -373,6 +409,7 @@ impl AppraisalSession {
             completed: [false; 5],
             passed: [false; 5],
             magnifiers_left: APPRAISAL_MAX_MAGNIFIERS,
+            armed_magnifier: None,
             magnified_side: None,
             remaining_sec: APPRAISAL_TIME_LIMIT_SEC,
             clock_elapsed: None,
@@ -381,7 +418,39 @@ impl AppraisalSession {
             accepted_entry: cover_mode,
             exhibit_notes,
             antique_info,
+            result_labels: AppraisalResultLabels::default(),
+            verdict_labels: ["鉴定失败", "鉴定成功"].map(str::to_owned),
+            verdict_note: AppraisalVerdictNote::default(),
+            result_note: AppraisalResultNote::default(),
         }
+    }
+
+    pub fn with_result_language(mut self, vfs: &MiniFs) -> Self {
+        let language = match vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang") {
+            Ok(language) => language,
+            Err(error) => {
+                log::warn!("Cannot read PAL3 Appraisal AssisLang.lang: {error}");
+                return self;
+            }
+        };
+        match AppraisalResultLabels::parse(&language) {
+            Ok(labels) => self.result_labels = labels,
+            Err(error) => log::warn!("Cannot load PAL3 Appraisal result labels: {error:#}"),
+        }
+        for (label, key) in self.verdict_labels.iter_mut().zip(["Lang195", "Lang084"]) {
+            if let Some(text) =
+                super::encampment::language_entry(&language, key).filter(|text| !text.is_empty())
+            {
+                *label = text.to_owned();
+            } else {
+                log::warn!("Missing PAL3 Appraisal verdict label {key}");
+            }
+        }
+        self
+    }
+
+    pub(super) fn verdict_text(&self, correct: bool) -> &str {
+        &self.verdict_labels[usize::from(correct)]
     }
 
     pub fn is_cover_mode(&self) -> bool {
@@ -410,14 +479,21 @@ impl AppraisalSession {
         self.current_round
     }
 
-    pub fn select_round(&mut self, idx: usize) -> bool {
-        if idx < APPRAISAL_PAIRS.len() && !self.completed[idx] {
-            self.current_round = idx;
-            self.selected_right = None;
-            true
-        } else {
-            false
+    /// Retail reloads the chosen unfinished pair and draws its side placement
+    /// again (`0x526c0a`–`0x526c55`, `0x527130`).
+    pub fn select_round(&mut self, idx: usize, genuine_on_right: bool) -> bool {
+        if self.phase != AppraisalPhase::Doing
+            || self.armed_magnifier.is_some()
+            || self.magnified_side.is_some()
+            || self.completed.get(idx) != Some(&false)
+        {
+            return false;
         }
+        self.current_round = idx;
+        self.genuine_on_right[idx] = genuine_on_right;
+        self.selected_right = None;
+        self.last_feedback = None;
+        true
     }
 
     pub fn genuine_on_right(&self, round: usize) -> bool {
@@ -440,6 +516,26 @@ impl AppraisalSession {
         self.magnified_side
     }
 
+    pub fn armed_magnifier(&self) -> Option<u32> {
+        self.armed_magnifier
+    }
+
+    pub fn arm_magnifier(&mut self, slot: u32) -> bool {
+        if self.phase != AppraisalPhase::Doing
+            || self.armed_magnifier.is_some()
+            || self.magnified_side.is_some()
+            || slot >= self.magnifiers_left
+        {
+            return false;
+        }
+        self.armed_magnifier = Some(slot);
+        true
+    }
+
+    pub fn cancel_magnifier_selection(&mut self) {
+        self.armed_magnifier = None;
+    }
+
     pub fn remaining_sec(&self) -> u32 {
         self.remaining_sec
     }
@@ -449,7 +545,10 @@ impl AppraisalSession {
     }
 
     pub fn set_selected_right(&mut self, right: bool) {
-        if self.phase == AppraisalPhase::Doing && self.magnified_side.is_none() {
+        if self.phase == AppraisalPhase::Doing
+            && self.armed_magnifier.is_none()
+            && self.magnified_side.is_none()
+        {
             self.selected_right = Some(right);
         }
     }
@@ -494,18 +593,16 @@ impl AppraisalSession {
             self.remaining_sec = APPRAISAL_TIME_LIMIT_SEC;
             self.clock_elapsed = None;
             self.magnifiers_left = APPRAISAL_MAX_MAGNIFIERS;
+            self.armed_magnifier = None;
             self.magnified_side = None;
             self.selected_right = None;
             self.last_feedback = None;
         }
     }
 
-    /// Consume one of the 3 magnifiers (`0x527230`) to inspect the chosen side.
+    /// Commit the armed tool to the clicked exhibit (`0x526fae`, `0x527230`).
     pub fn use_magnifier(&mut self, right: bool) -> bool {
-        if self.phase != AppraisalPhase::Doing || self.magnifiers_left == 0 {
-            return false;
-        }
-        if self.magnified_side().is_some() {
+        if self.phase != AppraisalPhase::Doing || self.armed_magnifier.take().is_none() {
             return false;
         }
         self.magnifiers_left -= 1;
@@ -521,7 +618,7 @@ impl AppraisalSession {
     /// Retail arms the interval on an eligible update and decrements once after
     /// more than 1,000 ms, discarding overshoot (`0x5267ad`–`0x526851`).
     pub fn tick(&mut self, delta_sec: f32) -> bool {
-        if self.phase != AppraisalPhase::Doing {
+        if !matches!(self.phase, AppraisalPhase::Doing | AppraisalPhase::Verdict { .. }) {
             return false;
         }
         if let Some(elapsed) = &mut self.clock_elapsed
@@ -529,7 +626,7 @@ impl AppraisalSession {
         {
             *elapsed += f64::from(delta_sec);
         }
-        if self.magnified_side.is_some() {
+        if self.phase != AppraisalPhase::Doing || self.magnified_side.is_some() {
             return false;
         }
         let elapsed = self.clock_elapsed.get_or_insert(0.);
@@ -538,7 +635,9 @@ impl AppraisalSession {
         }
         self.clock_elapsed = None;
         if self.remaining_sec == 0 {
+            self.cancel_magnifier_selection();
             self.phase = AppraisalPhase::Finished { won: false };
+            self.result_note = AppraisalResultNote::default();
             self.last_feedback = Some("时间已到，鉴定失败。".to_string());
             return true;
         }
@@ -546,39 +645,63 @@ impl AppraisalSession {
         false
     }
 
-    /// Submit Left (`false`) or Right (`true`) as the genuine antique (`0x5273d0` + `0x527510`).
-    pub fn submit_choice(&mut self, pick_right: bool) -> Option<AppraisalChoiceOutcome> {
-        if self.phase != AppraisalPhase::Doing || self.magnified_side.is_some() {
-            return None;
+    /// Submit Left (`false`) or Right (`true`) to open the verdict (`0x5273d0`).
+    pub fn submit_choice(&mut self, pick_right: bool) -> bool {
+        if self.phase != AppraisalPhase::Doing
+            || self.armed_magnifier.is_some()
+            || self.magnified_side.is_some()
+        {
+            return false;
         }
         let round = self.current_round;
-        let is_correct = pick_right == self.genuine_on_right[round];
-        self.completed[round] = true;
-        self.passed[round] = is_correct;
+        let correct = pick_right == self.genuine_on_right[round];
+        self.passed[round] = correct;
         self.selected_right = None;
+        self.phase = AppraisalPhase::Verdict { correct };
+        self.verdict_note = AppraisalVerdictNote::default();
+        let note = self.exhibit_note(round);
+        self.last_feedback = Some(if correct {
+            "鉴定正确！".to_owned()
+        } else if note.is_empty() {
+            "鉴定失败！".to_owned()
+        } else {
+            format!("鉴定失败！真品特征：{note}")
+        });
+        true
+    }
 
-        if !is_correct {
+    /// Only the verdict acknowledgement advances the queue or opens the final result.
+    pub fn acknowledge_verdict(
+        &mut self,
+        next_genuine_on_right: bool,
+    ) -> Option<AppraisalChoiceOutcome> {
+        let AppraisalPhase::Verdict { correct } = self.phase else {
+            return None;
+        };
+        let round = self.current_round;
+
+        if !correct {
             self.phase = AppraisalPhase::Finished { won: false };
-            let note = self.exhibit_note(round).to_string();
-            self.last_feedback = Some(if note.is_empty() {
-                "鉴定失败！".to_string()
-            } else {
-                format!("鉴定失败！真品特征：{}", note)
-            });
+            self.result_note = AppraisalResultNote::default();
+            self.last_feedback = None;
             return Some(AppraisalChoiceOutcome::Wrong { round });
         }
 
+        self.completed[round] = true;
         // Advance to next un-appraised antique (wrapping 0..5, matching `0x52756d..0x5275c3`).
         for step in 1..=APPRAISAL_PAIRS.len() {
             let next = (round + step) % APPRAISAL_PAIRS.len();
             if !self.completed[next] {
                 self.current_round = next;
-                self.last_feedback = Some("鉴定正确！请继续鉴定下一件古董。".to_string());
+                self.genuine_on_right[next] = next_genuine_on_right;
+                self.phase = AppraisalPhase::Doing;
+                self.last_feedback = None;
                 return Some(AppraisalChoiceOutcome::CorrectNextRound(next));
             }
         }
 
         self.phase = AppraisalPhase::Finished { won: true };
+        self.result_note = AppraisalResultNote::default();
         self.last_feedback = Some("全部五件古董鉴定成功！".to_string());
         Some(AppraisalChoiceOutcome::WonAll)
     }
@@ -586,7 +709,7 @@ impl AppraisalSession {
     /// Genuine item IDs awarded on exit in story mode (`0x526e83..0x526ed8`).
     /// Cover mode awards no inventory items (`parent + 0x6cc == 0`).
     pub fn earned_story_reward_items(&self) -> Vec<u32> {
-        if self.cover_mode {
+        if self.cover_mode || !matches!(self.phase, AppraisalPhase::Finished { .. }) {
             return Vec::new();
         }
         APPRAISAL_PAIRS
@@ -594,6 +717,49 @@ impl AppraisalSession {
             .enumerate()
             .filter_map(|(idx, (genuine_id, _))| self.passed[idx].then_some(*genuine_id))
             .collect()
+    }
+
+    /// Retail tallies completed passes in antique index order, not answer order
+    /// (`0x527704`–`0x5277ab`). The clock is displayed but adds no score.
+    pub fn result_score(&self) -> u32 {
+        let subtotal = self.passed.iter().zip(self.completed).enumerate().fold(
+            80,
+            |score, (idx, (&passed, completed))| {
+                if passed && completed {
+                    2 * (score + 10 * idx as u32)
+                } else {
+                    score
+                }
+            },
+        );
+        subtotal + 40 * self.magnifiers_left
+    }
+
+    pub fn result_text(&self) -> String {
+        use std::fmt::Write as _;
+
+        let [time, stock, success, score, rewards, empty] = &self.result_labels.0;
+        let seconds = self.remaining_sec % 60;
+        let remaining = self.magnifiers_left;
+        let passed = self.passed.iter().filter(|&&passed| passed).count();
+        let total = self.result_score();
+        // Native summary and story reward formatting at 0x52777d–0x52788b.
+        let mut text = format!(
+            "\n\n        {time}:   {seconds}\n        {stock}: {remaining}\n        {success}:   {passed}\n        {score}:     {total}\n"
+        );
+        if !self.cover_mode {
+            if passed == 0 {
+                write!(text, "\n\n        {rewards}:   {empty}").unwrap();
+            } else {
+                write!(text, "\n\n        {rewards}: \n\n").unwrap();
+                for (idx, &passed) in self.passed.iter().enumerate() {
+                    if passed {
+                        writeln!(text, "        {}", self.antique_info(idx).0).unwrap();
+                    }
+                }
+            }
+        }
+        text
     }
 }
 
@@ -648,6 +814,32 @@ pub const SKIING_TREASURE_IDS: [u32; 3] = [6019, 6029, 6017];
 pub const SKIING_OBSTACLE_COUNT: usize = 6;
 
 pub const SKIING_COURSE_LENGTH: f32 = 1000.0;
+const SKIING_TEXT_SNOWBALL_SPEED: f32 = 21.5;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SkiingSnowballPose {
+    pub distance: f32,
+    pub position: Vec3,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SkiingSnowballCatch {
+    pub radius: f64,
+    pub track_units_per_race_unit: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SkiingSnowballLaunch {
+    BeforeHalfway,
+    Pending {
+        crossing: f32,
+        armed_at: Option<Instant>,
+    },
+    Launched {
+        pose: SkiingSnowballPose,
+        visible: bool,
+    },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkiingPhase {
@@ -660,6 +852,11 @@ pub struct SkiingObstacle {
     pub distance: f32,
     pub lane: f32,
     pub hit: bool,
+}
+
+pub(super) enum SkiingContact {
+    Obstacle(usize),
+    Treasure(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -702,6 +899,7 @@ pub struct SkiingSession {
     jump_velocity: f32,
     stumble_sec: f32,
     snowball_distance: f32,
+    snowball_launch: SkiingSnowballLaunch,
     obstacles: Vec<SkiingObstacle>,
     treasures: Vec<SkiingTreasure>,
 }
@@ -756,6 +954,7 @@ impl SkiingSession {
             jump_velocity: 0.0,
             stumble_sec: 0.0,
             snowball_distance: -65.0,
+            snowball_launch: SkiingSnowballLaunch::BeforeHalfway,
             obstacles,
             treasures,
         }
@@ -801,8 +1000,54 @@ impl SkiingSession {
         self.jump_height
     }
 
+    pub(super) fn is_stumbling(&self) -> bool {
+        self.stumble_sec > 0.
+    }
+
     pub fn snowball_gap(&self) -> f32 {
         (self.player_distance - self.snowball_distance).max(0.0)
+    }
+
+    pub(super) fn snowball_pose(&self) -> Option<SkiingSnowballPose> {
+        match self.snowball_launch {
+            SkiingSnowballLaunch::Launched { pose, visible: true } => Some(pose),
+            _ => None,
+        }
+    }
+
+    pub(super) fn update_snowball(
+        &mut self,
+        now: Instant,
+        seed: impl FnOnce(f32) -> SkiingSnowballPose,
+        advance: impl FnOnce(SkiingSnowballPose) -> Option<SkiingSnowballPose>,
+    ) {
+        let pose = match &mut self.snowball_launch {
+            SkiingSnowballLaunch::Launched { pose, visible: true } => *pose,
+            _ if self.phase != SkiingPhase::Running => return,
+            SkiingSnowballLaunch::BeforeHalfway
+                if self.player_distance >= SKIING_COURSE_LENGTH * 0.5 =>
+            {
+                self.snowball_launch = SkiingSnowballLaunch::Pending {
+                    crossing: self.player_distance,
+                    armed_at: None,
+                };
+                return;
+            }
+            SkiingSnowballLaunch::Pending { crossing, armed_at } => {
+                // Crossing and arming are separate rider updates in retail.
+                let start = *armed_at.get_or_insert(now);
+                if now.duration_since(start).as_millis() <= 300 {
+                    return;
+                }
+                seed(*crossing)
+            }
+            _ => return,
+        };
+        let advanced = advance(pose);
+        self.snowball_launch = SkiingSnowballLaunch::Launched {
+            pose: advanced.unwrap_or(pose),
+            visible: advanced.is_some(),
+        };
     }
 
     pub fn obstacles(&self) -> &[SkiingObstacle] {
@@ -840,6 +1085,16 @@ impl SkiingSession {
     }
 
     pub fn tick(&mut self, delta_sec: f32, input: SkiingInput) -> SkiingPhase {
+        self.tick_with_contacts(delta_sec, input, None, None)
+    }
+
+    pub(super) fn tick_with_contacts(
+        &mut self,
+        delta_sec: f32,
+        input: SkiingInput,
+        mut intersects: Option<&mut dyn FnMut(SkiingContact, [f32; 3]) -> bool>,
+        snowball_catch: Option<SkiingSnowballCatch>,
+    ) -> SkiingPhase {
         if self.phase != SkiingPhase::Running {
             return self.phase;
         }
@@ -857,7 +1112,7 @@ impl SkiingSession {
         // Lateral steering.
         self.player_lane = (self.player_lane + input.steer.clamp(-1.0, 1.0) * 1.65 * dt).clamp(-1.0, 1.0);
 
-        // Jump physics (clears obstacles when jump_height >= 0.45).
+        // Jump physics.
         if input.jump && self.jump_height <= 0.001 && self.stumble_sec <= 0.0 {
             self.jump_velocity = 5.2;
         }
@@ -881,35 +1136,66 @@ impl SkiingSession {
 
         self.player_distance += self.player_speed * dt;
 
-        // Trailing giant snowball (`SkeeSnowBall`) chases at steady 21.5 u/s.
-        self.snowball_distance += 21.5 * dt;
+        if snowball_catch.is_none() {
+            self.snowball_distance += SKIING_TEXT_SNOWBALL_SPEED * dt;
+        }
 
-        // Check obstacle collisions.
-        for obs in &mut self.obstacles {
-            if !obs.hit
-                && (self.player_distance - obs.distance).abs() <= 14.0
-                && (self.player_lane - obs.lane).abs() <= 0.24
-                && self.jump_height < 0.45
-            {
+        let rider = [self.player_distance, self.player_lane, self.jump_height];
+        let can_pick_up = !self.is_stumbling();
+        for (index, obs) in self.obstacles.iter_mut().enumerate() {
+            if obs.hit {
+                continue;
+            }
+            let hit = match intersects.as_mut() {
+                Some(intersects) => intersects(SkiingContact::Obstacle(index), rider),
+                None => {
+                    (rider[0] - obs.distance).abs() <= 14.0
+                        && (rider[1] - obs.lane).abs() <= 0.24
+                        && rider[2] < 0.45
+                }
+            };
+            if hit {
                 obs.hit = true;
                 self.stumble_sec = 1.1;
                 self.player_speed = 11.0;
             }
         }
 
-        // Check treasure pickups (`0x531aa4..0x531b13`: skip if already owned in story mode).
-        for tr in &mut self.treasures {
-            if !tr.collected
-                && !tr.already_owned
-                && (self.player_distance - tr.distance).abs() <= 18.0
-                && (self.player_lane - tr.lane).abs() <= 0.28
+        if let Some(intersects) = intersects {
+            // Retail reuses the pre-hit rider box and stops at the first contact,
+            // even if ownership prevents that prize from being collected.
+            if can_pick_up
+                && let Some((_, treasure)) = self.treasures.iter_mut().enumerate().find(|(i, _)| {
+                    intersects(SkiingContact::Treasure(*i), rider)
+                })
+                && !treasure.already_owned
+                && !treasure.collected
             {
-                tr.collected = true;
+                treasure.collected = true;
+            }
+        } else {
+            for tr in &mut self.treasures {
+                if !tr.collected
+                    && !tr.already_owned
+                    && (rider[0] - tr.distance).abs() <= 18.0
+                    && (rider[1] - tr.lane).abs() <= 0.28
+                {
+                    tr.collected = true;
+                }
             }
         }
 
-        // Snowball catch -> fail.
-        if self.snowball_distance >= self.player_distance {
+        let caught = match snowball_catch {
+            Some(catch) => matches!(
+                self.snowball_launch,
+                SkiingSnowballLaunch::Launched { pose, .. }
+                    if (f64::from(self.player_distance) * catch.track_units_per_race_unit
+                        - f64::from(pose.distance))
+                        .abs() < catch.radius
+            ),
+            None => self.snowball_distance >= self.player_distance,
+        };
+        if caught {
             self.phase = SkiingPhase::Finished {
                 won: false,
                 score: 0,
@@ -1212,6 +1498,92 @@ Lang258 $outside&\n";
     }
 
     #[test]
+    fn skiing_snowball_catch_uses_strict_gap_after_launch_once() {
+        let failed = SkiingPhase::Finished {
+            won: false,
+            score: 0,
+        };
+        let input = SkiingInput::default();
+        let contact = Some(SkiingSnowballCatch {
+            radius: 5.,
+            track_units_per_race_unit: 1.,
+        });
+        let launched = |distance| SkiingSnowballLaunch::Launched {
+            pose: SkiingSnowballPose {
+                distance,
+                position: Vec3::new(0., 0., 0.),
+            },
+            visible: true,
+        };
+        for (ball, expected) in [
+            (545.0_f32.next_up(), failed),
+            (545., SkiingPhase::Running),
+            (545.0_f32.next_down(), SkiingPhase::Running),
+            (555.0_f32.next_down(), failed),
+            (555., SkiingPhase::Running),
+        ] {
+            let mut session = SkiingSession::new(false, None, Default::default(), [false; 3]);
+            session.snowball_launch = launched(ball);
+            session.player_distance = 550.;
+            assert_eq!(
+                session.tick_with_contacts(0., input, None, contact),
+                expected
+            );
+            if expected == failed {
+                let remaining = session.remaining_sec();
+                let player = session.player_distance;
+                let ball = session.snowball_pose().unwrap().distance;
+                assert_eq!(
+                    session.tick_with_contacts(0.25, input, None, contact),
+                    failed
+                );
+                assert_eq!(
+                    (
+                        session.remaining_sec(),
+                        session.player_distance,
+                        session.snowball_pose().unwrap().distance,
+                    ),
+                    (remaining, player, ball)
+                );
+            }
+        }
+
+        let mut session = SkiingSession::new(false, None, Default::default(), [false; 3]);
+        session.player_distance = 499.;
+        assert_eq!(
+            session.tick_with_contacts(0.1, input, None, contact),
+            SkiingPhase::Running
+        );
+        assert!(session.progress() >= 0.5);
+        assert_eq!(
+            session.tick_with_contacts(0., input, None, contact),
+            SkiingPhase::Running
+        );
+
+        let mut session = SkiingSession::new(false, None, Default::default(), [false; 3]);
+        session.snowball_launch = launched(545.);
+        session.player_distance = 550.;
+        session.player_speed = 15.;
+        let brake = SkiingInput {
+            accel: -1.,
+            ..input
+        };
+        assert_eq!(
+            session.tick_with_contacts(0.25, brake, None, contact),
+            SkiingPhase::Running
+        );
+        session.update_snowball(
+            Instant::now(),
+            |_| unreachable!(),
+            |pose| Some(SkiingSnowballPose { distance: 550.375, ..pose }),
+        );
+        assert_eq!(
+            session.tick_with_contacts(0., brake, None, contact),
+            failed
+        );
+    }
+
+    #[test]
     fn appraisal_session_enforces_native_60s_timer_3_magnifiers_and_story_vs_cover_rewards() {
         let placement = [false, true, false, true, false];
         let notes = (0..5).map(|i| format!("note-{i}")).collect::<Vec<_>>();
@@ -1235,6 +1607,7 @@ Lang258 $outside&\n";
         win.start_doing();
         assert_eq!(win.phase(), AppraisalPhase::Doing);
         assert_eq!(win.magnifiers_left(), 3);
+        assert!(win.arm_magnifier(0));
         assert!(win.use_magnifier(true));
         assert_eq!(win.magnified_side(), Some(true));
         assert!(!win.use_magnifier(false)); // preview is still open
@@ -1242,43 +1615,58 @@ Lang258 $outside&\n";
         win.close_magnifier();
 
         for round in 0..4 {
+            assert!(win.submit_choice(placement[round]));
             assert_eq!(
-                win.submit_choice(placement[round]),
+                win.acknowledge_verdict(placement[round + 1]),
                 Some(AppraisalChoiceOutcome::CorrectNextRound(round + 1))
             );
             assert_eq!(win.magnified_side(), None);
         }
 
-        assert_eq!(win.submit_choice(placement[4]), Some(AppraisalChoiceOutcome::WonAll));
+        assert!(win.submit_choice(placement[4]));
+        assert_eq!(win.phase(), AppraisalPhase::Verdict { correct: true });
+        assert!(win.earned_story_reward_items().is_empty());
+        assert_eq!(
+            win.acknowledge_verdict(false),
+            Some(AppraisalChoiceOutcome::WonAll)
+        );
         assert_eq!(win.phase(), AppraisalPhase::Finished { won: true });
         assert_eq!(
             win.earned_story_reward_items(),
             vec![6025, 6021, 6023, 6010, 6001]
         );
+        assert_eq!(win.result_score(), 3160);
 
         // Partial story pass then wrong verdict awards only passed antiques (`0x526e83`).
         let mut partial = AppraisalSession::new(false, placement, notes.clone(), info.clone());
         partial.answer_intro(true);
         partial.start_doing();
+        assert!(partial.submit_choice(placement[0]));
         assert_eq!(
-            partial.submit_choice(placement[0]),
+            partial.acknowledge_verdict(placement[1]),
             Some(AppraisalChoiceOutcome::CorrectNextRound(1))
         );
+        assert!(partial.submit_choice(!placement[1]));
+        assert_eq!(partial.phase(), AppraisalPhase::Verdict { correct: false });
+        assert!(partial.last_feedback().unwrap().contains("note-1"));
+        assert!(partial.earned_story_reward_items().is_empty());
         assert_eq!(
-            partial.submit_choice(!placement[1]),
+            partial.acknowledge_verdict(false),
             Some(AppraisalChoiceOutcome::Wrong { round: 1 })
         );
         assert_eq!(partial.phase(), AppraisalPhase::Finished { won: false });
         assert_eq!(partial.earned_story_reward_items(), vec![6025]);
+        assert_eq!(partial.result_score(), 280);
 
         // Cover mode skips IntroPrompt and never awards story inventory items.
         let mut cover = AppraisalSession::new(true, placement, notes, info);
         assert_eq!(cover.phase(), AppraisalPhase::Exhibit);
         cover.start_doing();
-        assert_eq!(
-            cover.submit_choice(placement[0]),
-            Some(AppraisalChoiceOutcome::CorrectNextRound(1))
-        );
+        assert!(cover.submit_choice(placement[0]));
+        cover.acknowledge_verdict(placement[1]);
+        assert!(cover.submit_choice(!placement[1]));
+        cover.acknowledge_verdict(false);
+        assert_eq!(cover.phase(), AppraisalPhase::Finished { won: false });
         assert!(cover.earned_story_reward_items().is_empty());
     }
 
@@ -1317,12 +1705,13 @@ Lang258 $outside&\n";
         session.tick(0.);
         session.tick(0.25);
         session.set_selected_right(false);
+        assert!(session.arm_magnifier(2));
         assert!(session.use_magnifier(true));
         assert!(!session.tick(75.));
         assert_eq!(session.remaining_sec(), 60);
         session.set_selected_right(true);
         assert_eq!(session.selected_right(), Some(false));
-        assert_eq!(session.submit_choice(false), None);
+        assert!(!session.submit_choice(false));
         assert!(!session.use_magnifier(false));
         assert_eq!(session.magnified_side(), Some(true));
         session.close_magnifier();
@@ -1333,17 +1722,225 @@ Lang258 $outside&\n";
         session.tick(0.);
         assert_eq!(session.remaining_sec(), 59);
 
+        assert!(session.arm_magnifier(1));
         assert!(session.use_magnifier(false));
         assert_eq!(session.magnified_side(), Some(false));
         session.close_magnifier();
+        assert!(session.arm_magnifier(0));
         assert!(session.use_magnifier(true));
         session.close_magnifier();
         assert!(!session.use_magnifier(false));
+        assert!(!session.arm_magnifier(0));
         assert_eq!(session.magnifiers_left(), 0);
+        assert!(session.submit_choice(false));
         assert_eq!(
-            session.submit_choice(false),
+            session.acknowledge_verdict(false),
             Some(AppraisalChoiceOutcome::CorrectNextRound(1))
         );
         assert!(!session.use_magnifier(false));
+    }
+
+    #[test]
+    fn appraisal_queue_switches_unfinished_pairs_and_never_resets_the_clock_or_stock() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        assert!(!session.select_round(4, true));
+        session.start_doing();
+        session.tick(0.);
+        session.tick(1.002);
+        session.set_selected_right(false);
+        assert!(session.arm_magnifier(0));
+        assert!(session.use_magnifier(false));
+        assert!(!session.select_round(4, true));
+        session.close_magnifier();
+        assert!(!session.select_round(5, true));
+        assert!(session.select_round(4, true));
+        assert_eq!(session.current_round(), 4);
+        assert!(session.genuine_on_right(4));
+        assert_eq!(session.selected_right(), None);
+        assert_eq!(session.remaining_sec(), 59);
+        assert_eq!(session.magnifiers_left(), 2);
+
+        assert!(session.select_round(4, false));
+        assert!(!session.genuine_on_right(4));
+        assert!(session.submit_choice(false));
+        assert_eq!(
+            session.acknowledge_verdict(true),
+            Some(AppraisalChoiceOutcome::CorrectNextRound(0))
+        );
+        assert!(session.genuine_on_right(0));
+        assert!(!session.select_round(4, false));
+        assert_eq!(session.current_round(), 0);
+    }
+
+    #[test]
+    fn appraisal_armed_magnifier_keeps_clock_running_and_can_be_put_back() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        assert!(!session.arm_magnifier(0));
+        session.start_doing();
+        assert!(!session.use_magnifier(true));
+        assert!(!session.arm_magnifier(3));
+        assert!(session.arm_magnifier(2));
+        assert!(!session.arm_magnifier(1));
+        assert_eq!(session.armed_magnifier(), Some(2));
+        assert_eq!(session.magnifiers_left(), 3);
+        assert!(!session.select_round(1, true));
+        assert!(!session.submit_choice(false));
+        session.tick(0.);
+        session.tick(1.002);
+        assert_eq!(session.remaining_sec(), 59);
+        session.cancel_magnifier_selection();
+        assert_eq!(session.magnifiers_left(), 3);
+        assert!(session.select_round(1, true));
+        assert!(session.arm_magnifier(2));
+        assert!(session.use_magnifier(true));
+        assert_eq!(session.armed_magnifier(), None);
+        assert!(!session.arm_magnifier(0));
+        session.close_magnifier();
+        assert!(!session.arm_magnifier(2));
+        assert_eq!(session.magnifiers_left(), 2);
+    }
+
+    #[test]
+    fn appraisal_verdict_holds_the_antique_and_clock_until_acknowledged() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        session.start_doing();
+        session.tick(0.);
+        session.tick(0.75);
+        assert_eq!(session.acknowledge_verdict(false), None);
+        assert!(session.submit_choice(false));
+        assert!(!session.tick(5.));
+        assert_eq!(session.remaining_sec(), 60);
+        assert_eq!(session.current_round(), 0);
+        assert!(!session.completed()[0]);
+        assert!(!session.select_round(3, false));
+        assert!(!session.use_magnifier(false));
+        assert!(!session.submit_choice(true));
+        assert_eq!(
+            session.acknowledge_verdict(true),
+            Some(AppraisalChoiceOutcome::CorrectNextRound(1))
+        );
+        assert_eq!(session.acknowledge_verdict(false), None);
+        assert!(session.completed()[0]);
+        assert!(session.genuine_on_right(1));
+        assert!(!session.tick(0.));
+        assert_eq!(session.remaining_sec(), 59);
+    }
+
+    #[test]
+    fn appraisal_verdict_note_animates_and_arms_fresh_for_each_answer() {
+        use std::time::Duration;
+
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        session.start_doing();
+        let start = Instant::now();
+        for (round, correct) in [(0, true), (1, false)] {
+            let now = start + Duration::from_secs(round as u64);
+            assert!(session.submit_choice(!correct));
+            assert_eq!(session.phase(), AppraisalPhase::Verdict { correct });
+            assert_eq!(
+                session.verdict_note.panel(),
+                ([384., 234., 32., 32.], false)
+            );
+            for (ms, dt, panel, show_text) in [
+                (0, 0., [384., 234., 32., 32.], false),
+                (125, 0.125, [371., 229., 57., 41.], false),
+                (250, 0.125, [342., 217., 116., 66.], false),
+                (375, 0.125, [312., 204., 175., 91.], false),
+                (500, 0.125, [300., 200., 200., 100.], true),
+                (600, 0., [300., 200., 200., 100.], true),
+                (601, 0., [300., 200., 200., 100.], true),
+            ] {
+                assert!(
+                    !session
+                        .verdict_note
+                        .update(dt, now + Duration::from_millis(ms))
+                );
+                assert_eq!(session.verdict_note.panel(), (panel, show_text));
+                assert_eq!(session.current_round(), round);
+            }
+            assert!(
+                session
+                    .verdict_note
+                    .update(0., now + Duration::from_millis(602))
+            );
+            let expected = if correct {
+                AppraisalChoiceOutcome::CorrectNextRound(1)
+            } else {
+                AppraisalChoiceOutcome::Wrong { round }
+            };
+            assert_eq!(session.acknowledge_verdict(false), Some(expected));
+        }
+        assert_eq!(session.phase(), AppraisalPhase::Finished { won: false });
+    }
+
+    #[test]
+    fn appraisal_result_scores_passed_slots_in_index_order() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        session.start_doing();
+        assert!(session.select_round(4, false));
+        assert!(session.submit_choice(false));
+        session.acknowledge_verdict(false);
+        assert!(session.submit_choice(false));
+        session.acknowledge_verdict(false);
+        assert!(session.submit_choice(true));
+        session.acknowledge_verdict(false);
+        assert_eq!(session.phase(), AppraisalPhase::Finished { won: false });
+        assert_eq!(session.result_score(), 520);
+    }
+
+    #[test]
+    fn appraisal_result_uses_retail_summary_order_and_story_reward_rows() {
+        let mut session = AppraisalSession::new(
+            false,
+            [false; 5],
+            vec![],
+            (0..5)
+                .map(|idx| (format!("Antique {idx}"), String::new(), String::new()))
+                .collect(),
+        );
+        session.result_labels = AppraisalResultLabels::parse(
+            "Lang074 $None&\nLang082 $Time&\nLang083 $Stock&\nLang084 $Passed&\n\
+             Lang085 $Score&\nLang086 $Rewards&",
+        )
+        .unwrap();
+        let summary =
+            "\n\n        Time:   0\n        Stock: 3\n        Passed:   0\n        Score:     200\n";
+        assert_eq!(
+            session.result_text(),
+            format!("{summary}\n\n        Rewards:   None")
+        );
+        session.answer_intro(true);
+        session.start_doing();
+        session.tick(0.);
+        session.tick(1.002);
+        assert!(session.select_round(4, false));
+        assert!(session.submit_choice(false));
+        session.acknowledge_verdict(false);
+        assert!(session.submit_choice(false));
+        session.acknowledge_verdict(false);
+        assert!(session.submit_choice(true));
+        session.acknowledge_verdict(false);
+        let summary =
+            "\n\n        Time:   59\n        Stock: 3\n        Passed:   2\n        Score:     520\n";
+        assert_eq!(
+            session.result_text(),
+            format!("{summary}\n\n        Rewards: \n\n        Antique 0\n        Antique 4\n")
+        );
+        session.cover_mode = true;
+        assert_eq!(session.result_text(), summary);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_appraisal_result_and_verdict_language_matches_retail() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let session = AppraisalSession::new(true, [false; 5], vec![], vec![])
+            .with_result_language(&vfs);
+        assert_eq!(
+            session.result_labels.0,
+            AppraisalResultLabels::default().0
+        );
+        assert_eq!(session.verdict_text(true), "鉴定成功");
+        assert_eq!(session.verdict_text(false), "鉴定失败");
     }
 }

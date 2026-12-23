@@ -1,20 +1,334 @@
+use std::time::Instant;
+
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance_scripting::{
     TextureResolver, comdef::services::ISprite, services::sprite::SpriteUploader,
 };
 
-use super::asset_manager::AssetManager;
+use super::{asset_manager::AssetManager, comdef::IPal3UiAtlas};
 
-const ROOT: &str = "/basedata/basedata/SubGame/Appraise/Do";
-const FILES: [&str; 3] = ["TimeBarbk.tga", "TimeBarFo.tga", "ExhibitZoom.tga"];
+const ROOT: &str = "/basedata/basedata/SubGame/Appraise";
+const FILES: [&str; 8] = [
+    "Do/TimeBarbk.tga",
+    "Do/TimeBarFo.tga",
+    "Do/ExhibitZoom.tga",
+    "Do/DoingBk.tga",
+    "Exhibit/ExhibitBk.tga",
+    "Exhibit/ExhibitRemark.tga",
+    "Exhibit/word_type.tga",
+    "Exhibit/Do0.tga",
+];
+const QUEUE: [&str; 3] = ["Do/queue0.tga", "Do/queue1.tga", "Do/unQueue.tga"];
+const STOCK: [&str; 2] = ["Do/Magnifier0.tga", "Do/unMagnifier.tga"];
+const SIDE: [&str; 2] = ["Do/Result0.tga", "Do/Result1.tga"];
+const TIMER_DIGITS: [&str; 10] = [
+    "Number/0.tga",
+    "Number/1.tga",
+    "Number/2.tga",
+    "Number/3.tga",
+    "Number/4.tga",
+    "Number/5.tga",
+    "Number/6.tga",
+    "Number/7.tga",
+    "Number/8.tga",
+    "Number/9.tga",
+];
+pub(super) const NOTE: [&str; 9] = [
+    "UI/Flex/Note0.tga",
+    "UI/Flex/Note1.tga",
+    "UI/Flex/Note2.tga",
+    "UI/Flex/Note3.tga",
+    "UI/Flex/Note4.tga",
+    "UI/Flex/Note5.tga",
+    "UI/Flex/Note6.tga",
+    "UI/Flex/Note7.tga",
+    "UI/Flex/Note8.tga",
+];
+const VERDICT_FRAME: [f32; 4] = [300., 200., 200., 100.];
+pub(super) const NOTE_ANIMATION_SEC: f32 = 0.5;
+const NOTE_DEBOUNCE_MS: u128 = 600;
+const NOTE_FONT_SIZE: f32 = 16.;
+const NOTE_TEXT_COLOR: imgui::ImColor32 = imgui::ImColor32::from_rgba(31, 251, 255, 255);
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AppraisalVerdictNote {
+    age: f32,
+    started: Option<Instant>,
+    armed: bool,
+}
+
+impl AppraisalVerdictNote {
+    pub(super) fn update(&mut self, delta_sec: f32, now: Instant) -> bool {
+        if delta_sec.is_finite() && delta_sec > 0. {
+            self.age = (self.age + delta_sec).min(NOTE_ANIMATION_SEC);
+        }
+        let started = *self.started.get_or_insert(now);
+        // The first update past the threshold only arms the Note.
+        let was_armed = self.armed;
+        self.armed |= now.duration_since(started).as_millis() > NOTE_DEBOUNCE_MS;
+        was_armed
+    }
+
+    pub(super) fn panel(&self) -> ([f32; 4], bool) {
+        let [x, y, w, h] = VERDICT_FRAME;
+        let ([l, t, r, b], show_text) = opening_note_panel([x, y, x + w, y + h], self.age);
+        ([l, t, r - l, b - t], show_text)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AppraisalResultNote {
+    age: f32,
+}
+
+impl AppraisalResultNote {
+    pub(super) fn update(&mut self, delta_sec: f32) {
+        if delta_sec.is_finite() && delta_sec > 0. {
+            self.age = (self.age + delta_sec).min(NOTE_ANIMATION_SEC);
+        }
+    }
+
+    pub(super) fn panel(&self, [x, y, w, h]: [f32; 4]) -> ([f32; 4], bool) {
+        let ([l, t, r, b], show_text) = opening_note_panel([x, y, x + w, y + h], self.age);
+        ([l, t, r - l, b - t], show_text)
+    }
+}
+
+pub(super) fn note_animation_blend(age: f32) -> f32 {
+    (1. - (std::f32::consts::PI * (age / NOTE_ANIMATION_SEC).min(1.)).cos()) * 0.5
+}
+
+pub(super) fn opening_note_panel([l, t, r, b]: [f32; 4], age: f32) -> ([f32; 4], bool) {
+    let [x, y] = [(l + r) * 0.5, (t + b) * 0.5];
+    let blend = note_animation_blend(age);
+    let lerp = |from: f32, to: f32| (from + (to - from) * blend).trunc();
+    (
+        [
+            lerp(x - 16., l),
+            lerp(y - 16., t),
+            lerp(x + 16., r),
+            lerp(y + 16., b),
+        ],
+        age >= NOTE_ANIMATION_SEC,
+    )
+}
+
+pub(super) fn verdict_acknowledged(ui: &imgui::Ui, armed: bool) -> bool {
+    armed
+        && (ui.is_mouse_clicked(imgui::MouseButton::Left)
+            || [
+                imgui::Key::Enter,
+                imgui::Key::Escape,
+                imgui::Key::Space,
+                imgui::Key::LeftArrow,
+                imgui::Key::RightArrow,
+                imgui::Key::UpArrow,
+                imgui::Key::DownArrow,
+                imgui::Key::Tab,
+            ]
+            .into_iter()
+            .any(|key| ui.is_key_pressed_no_repeat(key)))
+}
+
+pub(super) fn note_rects([x, y, w, h]: [f32; 4]) -> [[f32; 4]; 9] {
+    let (cw, ch) = (32_f32.min((w * 0.5).floor()), 32_f32.min((h * 0.5).floor()));
+    let (r, b) = (x + w - cw, y + h - ch);
+    let (w, h) = (w - 2. * cw, h - 2. * ch);
+    [
+        [x, y, cw, ch],
+        [x, b, cw, ch],
+        [r, b, cw, ch],
+        [r, y, cw, ch],
+        [x, y + ch, cw, h],
+        [x + cw, b, w, ch],
+        [r, y + ch, cw, h],
+        [x + cw, y, w, ch],
+        [x + cw, y + ch, w, h],
+    ]
+}
+
+fn result_glyphs(
+    [left, top, width, height]: [f32; 4],
+    text: &str,
+) -> impl Iterator<Item = (char, [f32; 2])> + '_ {
+    let start = left + 8.;
+    let right = left + width - 8.;
+    let bottom = top + height - 8.;
+    let mut x = start;
+    let mut y = top + 8. + NOTE_FONT_SIZE;
+    // The slot-1 renderer checks each GBK character's cell before drawing, not whole words.
+    text.chars()
+        .filter_map(move |ch| {
+            if ch == '\n' {
+                x = start;
+                y += NOTE_FONT_SIZE;
+                return None;
+            }
+            let advance = if ch.is_ascii() {
+                NOTE_FONT_SIZE / 2.
+            } else {
+                NOTE_FONT_SIZE
+            };
+            if x + advance > right {
+                x = start;
+                y += NOTE_FONT_SIZE;
+            }
+            let position = [x, y];
+            x += advance;
+            Some((ch, position))
+        })
+        .take_while(move |(_, [_, y])| *y <= bottom)
+        .filter(|(ch, _)| *ch != ' ')
+}
 
 pub(super) struct AppraisalArt {
-    sprites: [Option<ComRc<ISprite>>; 3],
+    sprites: [Option<ComRc<ISprite>>; FILES.len()],
+    queue: [Option<ComRc<ISprite>>; 3],
+    stock: [Option<ComRc<ISprite>>; 2],
+    side: [Option<ComRc<ISprite>>; 2],
+    note: [Option<ComRc<ISprite>>; 9],
+    confirm: Option<ComRc<ISprite>>,
+    digits: [Option<ComRc<ISprite>>; TIMER_DIGITS.len()],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AppraisalLayout {
+    pub origin: [f32; 2],
+    pub scale: f32,
+}
+
+impl AppraisalLayout {
+    pub const COMPARISON_EXHIBITS: [[f32; 4]; 2] =
+        [[96., 216., 304., 324.], [400., 216., 304., 324.]];
+
+    pub fn fit([width, height]: [f32; 2]) -> Self {
+        let scale = (width / 800.).min(height / 600.);
+        Self {
+            origin: [(width - 800. * scale) / 2., (height - 600. * scale) / 2.],
+            scale,
+        }
+    }
+
+    pub fn position(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        [
+            self.origin[0] + x * self.scale,
+            self.origin[1] + y * self.scale,
+        ]
+    }
+
+    pub fn size(self, [w, h]: [f32; 2]) -> [f32; 2] {
+        [w * self.scale, h * self.scale]
+    }
+
+    pub fn place(self, ui: &imgui::Ui, xy: [f32; 2]) {
+        ui.set_cursor_screen_pos(self.position(xy));
+    }
+
+    pub fn image(self, ui: &imgui::Ui, texture: imgui::TextureId, [x, y, w, h]: [f32; 4]) {
+        ui.get_window_draw_list()
+            .add_image(
+                texture,
+                self.position([x, y]),
+                self.position([x + w, y + h]),
+            )
+            .build();
+    }
+
+    pub fn panel(self, ui: &imgui::Ui, [x, y, w, h]: [f32; 4]) {
+        ui.get_window_draw_list()
+            .add_rect(
+                self.position([x, y]),
+                self.position([x + w, y + h]),
+                [0.12, 0.10, 0.09, 0.95],
+            )
+            .filled(true)
+            .build();
+    }
+
+    fn verdict_text_position(self) -> [f32; 2] {
+        let [x, y, ..] = VERDICT_FRAME;
+        // The text child starts one line down within its inset, then reads `\n      `.
+        self.position([
+            x + 8. + 6. * (NOTE_FONT_SIZE / 2.),
+            y + 8. + 2. * NOTE_FONT_SIZE,
+        ])
+    }
+
+    pub fn draw_verdict_text(self, ui: &imgui::Ui, text: &str) {
+        self.set_note_font(ui);
+        ui.get_window_draw_list()
+            .add_text(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
+        ui.set_window_font_scale(self.scale);
+    }
+
+    pub fn draw_result_text(self, ui: &imgui::Ui, rect: [f32; 4], text: &str) {
+        self.set_note_font(ui);
+        let list = ui.get_window_draw_list();
+        let mut utf8 = [0; 4];
+        for (glyph, position) in result_glyphs(rect, text) {
+            list.add_text(
+                self.position(position),
+                NOTE_TEXT_COLOR,
+                &*glyph.encode_utf8(&mut utf8),
+            );
+        }
+        ui.set_window_font_scale(self.scale);
+    }
+
+    fn set_note_font(self, ui: &imgui::Ui) {
+        ui.set_window_font_scale(
+            self.scale * (NOTE_FONT_SIZE * self.scale / ui.current_font_size()),
+        );
+    }
+
+    pub fn draw_timer_digits(
+        self,
+        ui: &imgui::Ui,
+        seconds: u32,
+        mut texture: impl FnMut(usize) -> Option<imgui::TextureId>,
+    ) {
+        let digits = timer_digits(seconds);
+        let textures = digits.map(&mut texture);
+        for ((digit, rect), id) in digits.into_iter().zip(TIMER_DIGIT_RECTS).zip(textures) {
+            if let Some(id) = id {
+                self.image(ui, id, rect);
+            } else {
+                self.place(ui, [rect[0], rect[1]]);
+                ui.text(digit.to_string());
+            }
+        }
+    }
+
+    pub fn button(
+        self,
+        ui: &imgui::Ui,
+        label: &str,
+        texture: Option<imgui::TextureId>,
+        [x, y, w, h]: [f32; 4],
+    ) -> bool {
+        self.place(ui, [x, y]);
+        let size = self.size([w, h]);
+        if let Some(texture) = texture {
+            let clicked = ui.invisible_button(label, size);
+            self.image(ui, texture, [x, y, w, h]);
+            if ui.is_item_hovered() {
+                ui.tooltip_text(label.split("##").next().unwrap_or(label));
+            }
+            clicked
+        } else {
+            ui.button_with_size(label, size)
+        }
+    }
 }
 
 fn read_art(vfs: &mini_fs::MiniFs, name: &str) -> anyhow::Result<image::RgbaImage> {
-    let bytes = vfs.read_to_end(&format!("{ROOT}/{name}"))?;
+    let path = if name.starts_with("UI/") {
+        format!("/basedata/basedata/{name}")
+    } else {
+        format!("{ROOT}/{name}")
+    };
+    let bytes = vfs.read_to_end(&path)?;
     Ok(image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)?.into_rgba8())
 }
 
@@ -28,23 +342,122 @@ fn fill_fraction(seconds: u32) -> f32 {
     }
 }
 
+// Two stacked widgets consume only the seconds field (0x525a45–0x525aa5,
+// 0x52688d–0x5268b4). The initial minute is stored but not drawn.
+const TIMER_DIGIT_RECTS: [[f32; 4]; 2] = [[64., 18., 32., 24.], [64., 42., 32., 24.]];
+
+fn timer_digits(remaining: u32) -> [usize; 2] {
+    let seconds = (remaining % 60) as usize;
+    [seconds / 10, seconds % 10]
+}
+
 impl AppraisalArt {
-    pub(super) fn load(assets: &AssetManager, uploader: &SpriteUploader) -> Self {
+    pub(super) fn load(
+        assets: &AssetManager,
+        uploader: &SpriteUploader,
+        atlas: &IPal3UiAtlas,
+    ) -> Self {
+        let load = |name| match read_art(assets.vfs(), name).and_then(|image| {
+            let (width, height) = image.dimensions();
+            uploader
+                .upload(image.into_raw(), width, height)
+                .ok_or_else(|| anyhow::anyhow!("sprite upload rejected"))
+        }) {
+            Ok(sprite) => Some(sprite),
+            Err(error) => {
+                log::warn!("Cannot load PAL3 Appraisal art {name}: {error:#}");
+                None
+            }
+        };
         Self {
-            sprites: FILES.map(|name| {
-                match read_art(assets.vfs(), name).and_then(|image| {
-                    let (width, height) = image.dimensions();
-                    uploader
-                        .upload(image.into_raw(), width, height)
-                        .ok_or_else(|| anyhow::anyhow!("sprite upload rejected"))
-                }) {
-                    Ok(sprite) => Some(sprite),
-                    Err(error) => {
-                        log::warn!("Cannot load PAL3 Appraisal art {name}: {error:#}");
-                        None
-                    }
-                }
-            }),
+            sprites: FILES.map(load),
+            queue: QUEUE.map(load),
+            stock: STOCK.map(load),
+            side: SIDE.map(load),
+            note: NOTE.map(load),
+            confirm: atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes0.tga"),
+            digits: TIMER_DIGITS.map(load),
+        }
+    }
+
+    pub(super) fn digit_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+        digit: usize,
+    ) -> Option<imgui::TextureId> {
+        textures.resolve(i64::from(self.digits[digit].as_ref()?.com_id()))
+    }
+
+    pub(super) fn queue_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+        selected: bool,
+        completed: bool,
+    ) -> Option<imgui::TextureId> {
+        let index = if completed { 2 } else { usize::from(selected) };
+        textures.resolve(i64::from(self.queue[index].as_ref()?.com_id()))
+    }
+
+    pub(super) fn stock_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+        available: bool,
+    ) -> Option<imgui::TextureId> {
+        textures.resolve(i64::from(
+            self.stock[usize::from(!available)].as_ref()?.com_id(),
+        ))
+    }
+
+    pub(super) fn side_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+        selected: bool,
+    ) -> Option<imgui::TextureId> {
+        textures.resolve(i64::from(
+            self.side[usize::from(selected)].as_ref()?.com_id(),
+        ))
+    }
+
+    pub(super) fn start_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+    ) -> Option<imgui::TextureId> {
+        textures.resolve(i64::from(self.sprites[7].as_ref()?.com_id()))
+    }
+
+    pub(super) fn confirm_texture(
+        &self,
+        textures: &mut dyn TextureResolver,
+    ) -> Option<imgui::TextureId> {
+        textures.resolve(i64::from(self.confirm.as_ref()?.com_id()))
+    }
+
+    pub(super) fn draw_backdrop(
+        &self,
+        ui: &imgui::Ui,
+        textures: &mut dyn TextureResolver,
+        layout: AppraisalLayout,
+        study: bool,
+    ) {
+        // Retail uses a shared remark panel and distinct study/comparison backdrops.
+        let panels: &[_] = if study {
+            &[
+                (4, [86., 138., 626., 468.]),
+                (6, [32., 10., 128., 128.]),
+                (5, [165., 34., 468., 104.]),
+            ]
+        } else {
+            &[(3, [90., 136., 624., 462.]), (5, [168., 32., 468., 104.])]
+        };
+        for &(index, rect) in panels {
+            if let Some(texture) = self.sprites[index]
+                .as_ref()
+                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+            {
+                layout.image(ui, texture, rect);
+            } else {
+                layout.panel(ui, rect);
+            }
         }
     }
 
@@ -55,13 +468,36 @@ impl AppraisalArt {
         textures.resolve(i64::from(self.sprites[2].as_ref()?.com_id()))
     }
 
+    pub(super) fn draw_note_frame(
+        &self,
+        ui: &imgui::Ui,
+        textures: &mut dyn TextureResolver,
+        layout: AppraisalLayout,
+        rect: [f32; 4],
+    ) -> bool {
+        let ids = self
+            .note
+            .each_ref()
+            .map(|sprite| textures.resolve(i64::from(sprite.as_ref()?.com_id())));
+        if ids.iter().any(Option::is_none) {
+            return false;
+        }
+        for (id, rect) in ids.into_iter().zip(note_rects(rect)) {
+            if let Some(id) = id {
+                layout.image(ui, id, rect);
+            }
+        }
+        true
+    }
+
     pub(super) fn draw_timer(
         &self,
         ui: &imgui::Ui,
         textures: &mut dyn TextureResolver,
+        layout: AppraisalLayout,
         seconds: u32,
     ) {
-        let [Some(back), Some(fill), _] = &self.sprites else {
+        let [Some(back), Some(fill), ..] = &self.sprites else {
             return;
         };
         let (Some(back_id), Some(fill_id)) = (
@@ -70,11 +506,12 @@ impl AppraisalArt {
         ) else {
             return;
         };
-        let [x, y] = ui.cursor_screen_pos();
-        let width = ui.content_region_avail()[0];
-        let height = width * (76. / 788.);
+        let [x, y] = layout.position([16., 0.]);
+        let [width, height] = layout.size([772., 92.]);
         let fraction = fill_fraction(seconds);
-        imgui::Image::new(back_id, [width, height]).build(ui);
+        ui.get_window_draw_list()
+            .add_image(back_id, [x, y], [x + width, y + height])
+            .build();
         ui.get_window_draw_list()
             .add_image(fill_id, [x, y], [x + width * fraction, y + height])
             .uv_max([fraction, 1.])
@@ -94,10 +531,202 @@ mod tests {
     }
 
     #[test]
+    fn appraisal_layout_scales_the_art_and_hit_regions_together() {
+        let layout = AppraisalLayout::fit([1600., 900.]);
+        assert_eq!(layout.origin, [200., 0.]);
+        assert_eq!(layout.position([552., 146.]), [1028., 219.]);
+        assert_eq!(layout.size([45., 64.]), [67.5, 96.]);
+        let narrow = AppraisalLayout::fit([600., 800.]);
+        assert_eq!(narrow.origin, [0., 175.]);
+        assert_eq!(narrow.position([800., 600.]), [600., 625.]);
+    }
+
+    #[test]
+    fn appraisal_hud_draws_the_seconds_field_with_leading_zero() {
+        assert_eq!(timer_digits(60), [0, 0]);
+        assert_eq!(timer_digits(59), [5, 9]);
+        assert_eq!(timer_digits(9), [0, 9]);
+        assert_eq!(timer_digits(0), [0, 0]);
+
+        let layout = AppraisalLayout::fit([1600., 900.]);
+        let [tens, ones] =
+            TIMER_DIGIT_RECTS.map(|[x, y, w, h]| (layout.position([x, y]), layout.size([w, h])));
+        assert_eq!(tens, ([296., 27.], [48., 36.]));
+        assert_eq!(ones, ([296., 63.], [48., 36.]));
+    }
+
+    #[test]
+    fn appraisal_verdict_note_skin_fits_the_retail_dialog_bounds() {
+        let rects = note_rects(VERDICT_FRAME);
+        assert_eq!(rects[0], [300., 200., 32., 32.]);
+        assert_eq!(rects[2], [468., 268., 32., 32.]);
+        assert_eq!(rects[8], [332., 232., 136., 36.]);
+        let area: f32 = rects.iter().map(|rect| rect[2] * rect[3]).sum();
+        assert_eq!(area, 200. * 100.);
+    }
+
+    #[test]
+    fn appraisal_verdicts_share_the_scaled_retail_glyph_origin() {
+        let session =
+            super::super::minigames::AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.fonts().build_rgba32_texture();
+        for (viewport, glyph_origin) in
+            [([800., 600.], [356., 240.]), ([1600., 900.], [734., 360.])]
+        {
+            let layout = AppraisalLayout::fit(viewport);
+            context.io_mut().display_size = viewport;
+            let ui = context.frame();
+            ui.window("##verdict_geometry")
+                .position([0., 0.], imgui::Condition::Always)
+                .size(viewport, imgui::Condition::Always)
+                .title_bar(false)
+                .draw_background(false)
+                .resizable(false)
+                .build(|| {
+                    ui.set_window_font_scale(layout.scale);
+                    for correct in [true, false] {
+                        layout.draw_verdict_text(ui, session.verdict_text(correct));
+                    }
+                    layout.set_note_font(ui);
+                    let list = ui.get_window_draw_list();
+                    for correct in [true, false] {
+                        list.add_text(glyph_origin, NOTE_TEXT_COLOR, session.verdict_text(correct));
+                    }
+                });
+            let vertices: Vec<_> = context
+                .render()
+                .draw_lists()
+                .flat_map(|list| list.vtx_buffer().iter().map(|vertex| vertex.pos))
+                .collect();
+            assert!(!vertices.is_empty());
+            let (actual, expected) = vertices.split_at(vertices.len() / 2);
+            assert_eq!(actual, expected, "viewport {viewport:?}");
+        }
+    }
+
+    #[test]
+    fn appraisal_result_uses_retail_summary_and_story_row_positions() {
+        let summary = "\n\n        剩余时间:   59\n        剩余放大镜: 2\n        鉴定成功:   2\n        总分数:     520\n";
+        let cover: Vec<_> = result_glyphs([278., 200., 256., 200.], summary)
+            .filter(|(_, [x, _])| *x == 350.)
+            .collect();
+        assert_eq!(
+            cover,
+            [
+                ('剩', [350., 256.]),
+                ('剩', [350., 272.]),
+                ('鉴', [350., 288.]),
+                ('总', [350., 304.]),
+            ]
+        );
+        let story = format!("{summary}\n\n        获得物品: \n\n        古董一\n        古董二\n");
+        let story_glyphs: Vec<_> = result_glyphs([278., 150., 256., 240.], &story)
+            .filter(|(_, [x, y])| *x == 350. && *y >= 300.)
+            .collect();
+        assert_eq!(
+            story_glyphs,
+            [
+                ('获', [350., 302.]),
+                ('古', [350., 334.]),
+                ('古', [350., 350.])
+            ]
+        );
+        assert_eq!(
+            AppraisalLayout::fit([1600., 900.]).position(story_glyphs[1].1),
+            [725., 501.]
+        );
+    }
+
+    #[test]
+    fn appraisal_result_wraps_cells_only_past_the_retail_right_edge() {
+        let text = format!("\n\n        剩余时间:   59\n{}A中文\nB", " ".repeat(27));
+        let glyphs: Vec<_> = result_glyphs([278., 200., 256., 200.], &text).collect();
+        assert_eq!(
+            &glyphs[4..],
+            &[
+                (':', [414., 256.]),
+                ('5', [446., 256.]),
+                ('9', [454., 256.]),
+                ('A', [502., 272.]),
+                ('中', [510., 272.]),
+                ('文', [286., 288.]),
+                ('B', [286., 304.]),
+            ]
+        );
+        let glyphs: Vec<_> = result_glyphs([278., 200., 256., 96.], &text).collect();
+        assert_eq!(glyphs.last(), Some(&('文', [286., 288.])));
+    }
+
+    #[test]
+    fn appraisal_result_note_opens_over_half_second_before_revealing_text() {
+        let target = [278., 200., 256., 200.];
+        let mut note = AppraisalResultNote::default();
+        assert_eq!(note.panel(target), ([390., 284., 32., 32.], false));
+        note.update(0.25);
+        assert_eq!(note.panel(target), ([334., 242., 144., 116.], false));
+        note.update(0.25);
+        assert_eq!(note.panel(target), (target, true));
+    }
+
+    #[test]
+    fn appraisal_verdict_discards_the_arming_click_and_requires_a_fresh_input() {
+        use std::time::Duration;
+
+        let mut note = AppraisalVerdictNote::default();
+        let start = Instant::now();
+        assert!(!note.update(0., start));
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.fonts().build_rgba32_texture();
+        context.io_mut().display_size = [800., 600.];
+        context.io_mut().add_mouse_pos_event([5., 5.]);
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Left, true);
+        let armed = note.update(0.601, start + Duration::from_millis(601));
+        assert!(!verdict_acknowledged(context.frame(), armed));
+        context.render();
+
+        let armed = note.update(0., start + Duration::from_millis(602));
+        assert!(armed);
+        assert!(!verdict_acknowledged(context.frame(), armed));
+        context.render();
+
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Right, true);
+        assert!(!verdict_acknowledged(context.frame(), true));
+        context.render();
+
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Left, false);
+        context.frame();
+        context.render();
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Left, true);
+        assert!(verdict_acknowledged(context.frame(), true));
+        context.render();
+
+        context.io_mut().add_key_event(imgui::Key::Space, true);
+        assert!(verdict_acknowledged(context.frame(), true));
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
-    fn shipped_appraisal_timer_and_zoom_art_decode() {
+    fn shipped_appraisal_comparison_art_decodes() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-        for name in FILES {
+        for name in FILES
+            .into_iter()
+            .chain(QUEUE)
+            .chain(STOCK)
+            .chain(SIDE)
+            .chain(NOTE)
+            .chain(TIMER_DIGITS)
+        {
             let image = read_art(&vfs, name).unwrap();
             assert!(image.width() > 0 && image.height() > 0, "{name}");
             assert!(image.pixels().any(|pixel| pixel.0[3] != 0), "{name}");
