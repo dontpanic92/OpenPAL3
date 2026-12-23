@@ -16871,6 +16871,247 @@ slide rules of `0x00602f60`, or choose a route around an obstruction.
 The port retains its direct position tween rather than substituting a
 generic height ray for those unmodeled navigation rules.
 
+An isolated replay of `0x00602f60` on the shipped `Q09Y_floor.dff`
+agrees in both retail builds. The floor callback (`0x0051bce0`) builds
+2,936 polygons; `0x00603240` assigns 7,282 directed edge links by
+matching both vertices in XYZ, not by proximity in XZ. The step starts
+from the controller's current polygon. It takes the first qualifying
+edge in stored edge order (`0x00601510`). The hit must be within the
+finite polygon edge, not its infinite line (`0x00602570`). A linked edge
+transfers to that polygon with the segment start moved to the intersection.
+An unlinked edge does not admit a neighbor even if the requested endpoint
+is over other geometry. It first advances the segment start to the
+intersection, then projects the remaining travel onto the edge tangent
+(`0x006015c0`). It moves that start inward from the centroid ray's edge
+hit by retaining 90% of the centroid-to-hit vector when that ray
+reports a crossing (`0x00601780`).
+For the slide endpoint, let `d` be its signed edge distance, positive
+inward. Retail moves it along the inward normal by `0.001 - d` for
+`d <= 0`, by `0.001` for `0 < d <= 0.001`, and not at all for
+`d > 0.001` (`0x006016d0`, subtract at `0x0060170c`). The resulting
+segment is then shortened to 90% and retried.
+The output Y comes from the resulting polygon's plane, not a ray to the
+highest floor. The traversal cap is 100 edge attempts; reaching it
+returns status 3 without applying the final crossing. The controller
+(`0x00603bc1` onward) only commits position and polygon for success;
+status 0 stops and status 3 records the failed proposal separately.
+
+On polygon 0, the stock open-edge probe reaches polygon 2 at
+`(-3740.35669, 221.47040, -2457.96094)`; the same probe with a
+test-only cap of 1 reports status 3 and retains polygon 0. The oblique
+blocked-edge probe remains on polygon 0 and slides to
+`(-3772.48389, 223.75606, -2450.50879)` instead of applying the
+requested XZ `(-3776.54736, -2450.31128)`. A zero-XZ step returns
+status 0 even when it recomputes Y. These are isolated solver controls,
+not proof that projecting a direct tween onto this graph reproduces
+the scripted controller. The controller separately picks a start
+polygon and constructs a route (`0x00603cf0` → `0x00602c40`,
+`0x00602e00`), then attempts collision-checked waypoint shortcuts
+(`0x00603da0`). A block that needs an intermediate waypoint cannot
+be validated by the unobstructed MN001 direct-step control.
+
+A separate floating-point step model was compared against 3,780
+requests per build, sampled from shipped polygon centroids across each
+edge at three tangent offsets. Treating an edge as an infinite line
+gave the wrong polygon; for example, from polygon 0 toward
+`(-3652.67529, -2519.01807)`, retail follows `0 → 1 → 3 → 11`.
+After correcting the finite-edge test, status and final polygon
+matched in all requests, but 15 XZ endpoints still differed by more
+than 0.002 units (worst: 1.97043). On polygon 14's first wall retry,
+the tangent endpoint and clamped start already matched. The first
+difference was a slide endpoint about 0.000064 units outside the
+edge: biasing by just 0.001 made the next proposal differ by one
+stored X-coordinate increment (0.00024414 units). The final endpoint
+on polygon 17 differed by 0.63566 units. Adding the exterior depth
+to the inward bias makes all 3,780 XZ endpoints match exactly in the
+isolated replay of both builds. Focused controls also match the
+tangent endpoints, clamped starts, corrected endpoints and damped
+retry segments for the wall chain from polygon 14, four alternating
+wall retries on polygon 196, and the previous worst case from polygon
+2856.
+
+The script and actor update use the same controller at actor `+0x564`.
+After resolving the authored goal, `giNpcWalkTo` calls controller slots
+`+0x18` (route creation, `0x00603cf0`) and `+0x24` (speed 45).
+`0x00442180` calls slot `+0x10` (`0x006039f0`), then publishes the
+controller position when its update state permits. The first update
+normally consumes the route's start node. The ordinary node-advance
+helper (`0x00603690`) can then skip later nodes by testing fixed XZ
+chords through linked floor polygons (`0x00603150`); an unlinked edge
+rejects the chord instead of sliding it. This is how the first MN001
+walk picks the last node on tick 1 without a BSP query.
+
+On a moving update, the controller computes a 3D delta toward its
+current node, caps it by speed times delta time, and zeros components
+with magnitude below 0.005. Its optional shortcut pass (`0x00603da0`)
+checks later nodes against the BSP callback at actor-radius height,
+then admits only chords accepted by the floor test. The step call at
+`0x00603bc1` receives the resulting proposal and the controller's
+current polygon; success replaces both XYZ and polygon before actor
+publication. The arrival update that consumes the final node can
+clear the route without another step.
+
+An offline control between the shipped Q09Y floor centroids of polygons
+650 and 833 exercises the blocked shortcut in both retail builds. The
+17-node route initially selects node 14 (zero-based). The BSP callback
+rejects the first attempt to skip it on tick 2. The first proposed step
+is `(-2325.08008, 376.11304, -1858.05566)`; the solver keeps polygon
+650 and changes Y to `376.42792` before the actor receives the position.
+The controller makes 18 successful steps toward node 14, then 156
+toward node 16. The final position is published on tick 175 and the
+route becomes inactive on tick 176. The replay uses the stock floor
+and BSP triangle data; the intersection adapter and actor publication
+sinks stand in for RenderWare, not for route choice or movement.
+Forcing the controller directly to node 16 after the initial update,
+while keeping the native polygon step, changes the first publication to
+`(-2324.95801, 376.30252, -1858.23486)` and bypasses the BSP check.
+It reaches the same destination but goes inactive on tick 178 in
+both builds. Endpoint agreement alone therefore cannot validate a
+direct tween with floor resolution added.
+
+OpenPAL4's `npc_to` instead stores one raw XYZ target, and
+`tick_scripted_npc_walks` drives `MovingEntity::step` without a route
+cursor or a current polygon. The scene's floor raycaster has no
+native-order polygon IDs or links, and the wall caster is not the
+actor's BSP shortcut probe. The missing integration is a producer for
+the native-ordered floor graph and route-node sequence, plus the
+ordinary chord and actor-radius BSP admission in the same order.
+The direct tween remains unchanged: attaching the verified step
+function to its unconditional goal proposal would still skip native
+waypoint decisions.
+
+The raw assets do supply those inputs for this control. The port's
+`read_dff` preserves the authored `Q09Y_floor.dff` triangle order
+before render material grouping. An independent offline builder
+matched the retail vertex and neighbor arrays for all 2,936 polygons
+and 7,282 directed links. `scenedata.cpk` also contains
+`Q09\Q09Y\pathway.pwy`, but it is a separate named-path input; no
+waypoints from it are needed to reproduce the 650→833 route.
+
+For that route the retail search (`0x00602e00`) expands from the
+destination polygon toward the source. It scans outgoing edges in
+stored order, scoring a neighbor with accumulated cost plus the
+largest absolute XYZ difference from its centroid to the projected
+start. Expansion adds the stored 3D midpoint cost indexed by the
+absolute difference of the incoming and outgoing edge indices.
+The fixture uses the same min-heap ordering: insertion or a decrease
+moves up only on a strict priority improvement, and pop chooses the
+right child on equal priority. Only open nodes can be improved. It
+matches all 38 popped polygon IDs and priorities, then reconstructs
+all 17 node IDs and XYZ values by following the recorded incoming
+edges from the source, clamping an out-of-polygon midpoint before
+projecting it to that edge's owning polygon plane.
+
+The reconstructed floor graph matches all 16 recorded chord decisions:
+the initial scan accepts nodes 2 through 14 and rejects node 15; on
+tick 20, node 15 passes the BSP probe but fails the floor chord, while
+node 16 passes both.
+
+**Endpoint and edge ownership.** `giNpcWalkTo` (`0x005e1a70`) samples
+the actor's live XYZ (`+0xac/+0xb0/+0xb4`). It resolves the goal through
+`0x00603f60`; controller route start (`0x00603cf0`) independently picks
+and projects the source, replacing the cached polygon at `+8`. Both
+use `0x00602c40`: XZ containment, including boundaries, outranks any
+outside candidate. Among containing polygons, the smallest absolute
+vertical error to the plane wins. If none contains the point, compare
+3D distance from the input to each centroid ray's boundary hit on
+the plane, **before** the inset. A strict improvement is required,
+so equal scores retain the first polygon in floor order. An outside
+endpoint is then moved to 90% of the centroid-to-hit offset before
+its final plane projection (`0x00602be0`). Both builds matched ten
+stock and ten synthetic requests, including a stale source polygon,
+overlapping layers, a containment tie, and an outside point whose
+nearest XZ candidate loses in 3D. The 650→833 route now selects its
+endpoint IDs from input XYZ rather than seeding them.
+
+The linker (`0x00603240`/`0x006012d0`) scans source polygons and
+candidates in floor order, then scans the source's empty edges in
+edge order. A match compares both vertices in full XYZ and writes
+the reciprocal edge even if it already has a neighbor. Only the
+first source edge matched for that candidate is processed. A
+four-face shared-edge control yielded `[3, 0, 0, 0]` on edge zero in
+both builds; identical XZ with different edge heights did not link.
+The stock Q09Y fixture is manifold, so its graph digest alone could
+not distinguish this rule from symmetric edge pairing.
+
+**Shortcut probe inputs.** Native actor binding (`0x004439b0`)
+installs callback `0x00443b50` and copies the actor's clump-local
+sphere radius (`actor+0xdc`) to controller `+0x70`, not the
+interaction diameter. Replaying bind and detach on the composed
+MN001 and MN002 actor objects verified radii of about 32.78986 and
+25.79943, respectively; detach clears the callback and floor binding
+but leaves the radius. The saved shot actors were unbound at capture;
+the callback was verified by executing native bind, not inferred
+from the snapshot. The 650→833 control also produces its identical
+trace when using native bind instead of injecting controller fields.
+
+**NPC binding lifetime.** Arena registration (`0x0051b6a0`) binds
+an NPC to a nonempty floor graph even if the actor is not active.
+`giNpcShow(name, 1)` (`0x005d2d10`) removes any previous arena
+attachment (`0x0051c670`), enables the actor, then adds it again
+(`0x0051c5a0`). The add attaches the current floor and sets the
+callbacks and radius. Route completion clears the active route
+flag, not that binding. `giNpcShow(name, 0)` takes only the removal
+path. It clears the floor, current polygon, shortcut callback and
+active-route flag but retains the radius field. A paired headless
+control replays the authored WalkTo requests on copies of the saved
+MN001 and MN002 actor objects. They finish after 193 and 200 native
+actor updates respectively, with the binding intact. Hiding either
+actor mid-route cancels the route; showing it again rebinds without
+resuming it.
+
+In the composed Q09Y story trace, both NPCs bind during registration,
+then detach and rebind on their show calls at tick 5. Their first
+WalkTo requests activate their bound controllers on ticks 20 and 23.
+The routes clear on ticks 212 and 222 (`0x00603b61`), with floor,
+polygon, callback and radius still bound on the next update.
+The existing paired through-shot trace calls the actual hide path at
+ticks 5461 and 5464 (script offsets `0x1e1e` and `0x1e80`). Its shot
+capture confirms both controllers are detached by tick 5484. The
+field writes at hide were reproduced separately by replaying
+the native hide callback on the saved actors, rather than inferred
+solely from world membership or visibility.
+
+The port has no actor-owned floor or shortcut callback to attach.
+`Pal4AssetLoader` caches the local sphere by model, and scene
+staging owns camera collision separately. `giNpcShow` toggles
+visibility, enabled state and owned visual effects; the post-script
+`npc_to` tween skips disabled actors but keeps the queued movement.
+Thus an in-progress port tween paused by hiding can resume after
+showing, unlike the native route. Explicit NPC deletion does remove
+the tween.
+
+For each shortcut candidate, `0x00603da0` adds the radius to both
+controller and node Y, then clamps **only the source XZ** against
+the current polygon (`0x006018a0`). An outside-point control verified
+the XZ inset with Y unchanged. The callback tests one directed BSP
+query and retries in reverse on a miss. A blocked BSP probe ends the
+scan; a clear one admits a floor chord test using the original,
+unraised endpoints. Starting with captured per-tick controller
+positions/polygons and the reconstructed route, the independent
+model generates all 20 ray endpoints in order and matches both
+builds' decisions (18 blocked, two clear). The port's `read_bsp` and
+`AtomicSector::collision_triangles` recover the same 65,294 collision
+triangles in 97 sectors as the offline native adapter.
+
+**Camera query comparison.** A standalone fixture runs the port's
+`CameraCollision::cast_segment` with the actual Q09Y BSP and EVF
+loaders. It matches all 20 clear/blocked decisions of the obstructed
+650→833 route from native per-tick controller states, plus all six
+clear probes from the two saved actors replaying their authored
+WalkTo requests. Q09Y contributes no EVF camera occluders; all 18
+blocked segments hit in both directions and the clear segments miss
+in both. These routes therefore do not distinguish a forward-only
+camera cast from the native NPC two-direction callback. A single
+front-only triangle does distinguish
+them: the camera cast misses from the back and the reverse cast hits
+at fraction 0.5. A separate control verifies that a camera-only
+two-sided EVF panel can block the same segment, but disappears from
+the camera query when disabled. The native NPC callback queries the
+BSP world, not that combined camera scene. The shared BSP triangle
+test is a candidate for reuse, but the complete camera query is not
+an NPC shortcut query. The runtime remains unchanged.
+
 The adventure update's third argument is not the movie-playing flag.
 The normal window dispatcher (`0x00409190`) passes zero to the render
 callback. The auxiliary path (`0x005fb3c0`) temporarily swaps raster
