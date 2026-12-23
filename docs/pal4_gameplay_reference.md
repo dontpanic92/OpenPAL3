@@ -17420,10 +17420,22 @@ retail GPU output or pixel parity.
 
 The effects-enabled OpenPAL4 headless replay starts the stock script
 at the same post-load PC and advances real field, actor, and effect
-updates, with three-poll dialog and 3,098-poll movie adapters. It reaches
-the movie at tick 1990 and shot `001` at 5128, both 356 ticks earlier
-than the retail fixture. The elapsed movie-start-to-shot interval is
-the same; the earlier pre-movie divergence is not localized here.
+updates, with three-poll dialog and 3,098-poll movie adapters. Before
+the NPC end-action fix, it reached the movie at tick 1990 and shot `001`
+at 5128, both 356 ticks earlier than the retail fixture. Per-PC timing
+localized 281 ticks of that lead to the two `MN001` `giNpcEndAction`
+calls (saved PCs `0x088c` and `0x108a`): each advanced after one port
+tick instead of waiting 170 and 113 retail ticks. Both retail handlers
+(`0x005e2790`) ignore the second argument, clear the action hold flag,
+and install a waiter. The poll (`0x005df780`) checks completion, then
+selects `C01`, falling back to `Z01`, before resuming the script. The
+port now waits for the current action and resumes idle when it ends.
+In the headless replay the two waits now last 170 and 114 ticks, and
+the movie starts at 2272 and shot `001` at 5410, both 74 ticks early.
+The other large timing difference starts at `0x0578`: the first
+`MN001` walk wait holds 187 retail ticks versus 108 in the port, which
+still uses a faster direct tween rather than the native route and
+grounding controller.
 At the shot, the viewport half-window, clips, four visible party slots
 and exact 30-NPC roster match the native capture. The 1,065 visible port
 Clump atomics yield 688 BSP/frustum accepts, a one-to-one sphere match
@@ -17475,7 +17487,9 @@ enqueued the new Clump before the old one, each in reverse sync order.
 The saved callbacks interleaved them on the shared queue by distance,
 including equal-key pairs. After the detached countdown expired only
 the new Clump's 16 rows remained. Both builds agreed on the complete
-CPU sequences.
+CPU sequences. A same-pose reparent while both Clumps were present
+synced only the active one; it changed neither the BSP enqueue order
+nor the saved callback order in this stock control.
 
 In the port, `GobFrame` samples the GOB pose rather than attaching the
 modeled frame group to the GOB's frame. `begin_instance_drain` freezes

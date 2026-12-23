@@ -402,6 +402,11 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.context.as_mut().unwrap().pc = pc;
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_pc(&self) -> Option<usize> {
+        self.context.as_ref().map(|context| context.pc)
+    }
+
     /// Name of the function the VM is currently executing, if any.
     /// `None` when the VM is idle between scripts (e.g. waiting for
     /// the director to load the next entry).

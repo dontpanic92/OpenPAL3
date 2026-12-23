@@ -711,8 +711,16 @@ pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 pub(super) fn npc_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32, _end_action: i32);
     let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
-    vm.vm_context.npc_unhold_act(&name);
-    Pal4FunctionState::Completed
+    if !vm.vm_context.begin_npc_end_action(&name) {
+        return Pal4FunctionState::Completed;
+    }
+    Pal4FunctionState::Yield(Box::new(move |vm, _| {
+        if vm.vm_context.npc_end_action_completed(&name) {
+            ContinuationState::Completed
+        } else {
+            ContinuationState::Loop
+        }
+    }))
 }
 
 pub(super) fn npc_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

@@ -1390,6 +1390,9 @@ mod tests {
 
         let dt = 1. / 60.;
         let mut launch_tick = None;
+        let trace_prefix = std::env::var_os("PAL4_TRACE_Q09Y_PREFIX").is_some();
+        let mut previous_pc = None;
+        let mut npc_end_action_ticks = [0_u32; 2];
         for tick in 1..=12_000 {
             frame.set(tick);
             director.tick_moving_entities(dt);
@@ -1400,6 +1403,18 @@ mod tests {
                 vm.execute_script_tick(dt),
                 "script ended before shot 001 at tick {tick}"
             );
+            let pc = vm.test_pc();
+            match pc {
+                Some(0x088c) => npc_end_action_ticks[0] += 1,
+                Some(0x108a) => npc_end_action_ticks[1] += 1,
+                _ => {}
+            }
+            if trace_prefix && movie_start.get().is_none() && pc != previous_pc {
+                if let Some(pc) = pc {
+                    eprintln!("Q09Y PREFIX {tick} {pc}");
+                }
+                previous_pc = pc;
+            }
             director.scene.borrow().advance_world_mechanisms(dt);
             vm.update_world(dt, dt, true);
             scene_manager.update(dt);
@@ -1409,6 +1424,12 @@ mod tests {
             }
         }
         let tick = launch_tick.expect("Q09Y did not reach shot 001");
+        for (port, retail) in npc_end_action_ticks.into_iter().zip([170, 113]) {
+            assert!(
+                port.abs_diff(retail) <= 1,
+                "NPC action wait: {port} vs {retail}"
+            );
+        }
         let field = director.scene.borrow();
         let eye = director.vm.borrow().vm_context.camera_position();
         assert!(Vec3::sub(&eye, &Vec3::new(2036.9358, 698.8828, -1311.958)).norm() < 0.01);

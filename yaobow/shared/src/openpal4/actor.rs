@@ -241,6 +241,20 @@ impl Pal4ActorAnimationController {
         Ok(())
     }
 
+    pub(super) fn release_script_action_hold(&self) {
+        if matches!(
+            self.armature.animation_state(),
+            AnimationState::Playing | AnimationState::Paused
+        ) {
+            self.unhold();
+        }
+    }
+
+    pub(super) fn finish_npc_script_action(&self) {
+        self.field_monster_clip.set(None);
+        self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, false);
+    }
+
     pub(super) fn play_combat_animation(
         &self,
         keyframes: Vec<Vec<AnimKeyFrame>>,
@@ -418,7 +432,7 @@ impl Pal4ActorAnimationController {
                     return;
                 }
                 Err(error) if clip == clips[1] => log::warn!(
-                    "Could not start field monster animation ({:?}) for '{}': {error:#}",
+                    "Could not start field actor animation ({:?}) for '{}': {error:#}",
                     clips,
                     self.actor_name
                 ),
