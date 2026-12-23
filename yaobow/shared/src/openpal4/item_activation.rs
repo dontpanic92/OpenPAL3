@@ -561,6 +561,9 @@ impl Pal4VmContext {
                 continue;
             }
             entity.transform().borrow_mut().set_matrix(saved.pose);
+            entity
+                .inner::<radiance::scene::CoreEntity>()
+                .mark_deferred_frame();
             entity.set_visible(saved.visible);
             entity.set_enabled(saved.active);
             component.active.set(saved.active);

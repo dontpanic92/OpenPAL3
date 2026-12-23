@@ -1455,7 +1455,12 @@ mod tests {
                         let p = npc.transform().borrow().position();
                         eprintln!(
                             "Q09Y ROUTE {tick} {pc:?} {name} {} {} {} {} {} {}",
-                            previously_moving[i] as u8, started[i] as u8, active as u8, p.x, p.y, p.z
+                            previously_moving[i] as u8,
+                            started[i] as u8,
+                            active as u8,
+                            p.x,
+                            p.y,
+                            p.z
                         );
                     }
                     previously_moving[i] = active;
@@ -1632,7 +1637,7 @@ mod tests {
                     .is_some()
         }));
         let [live, control] = radiance::rendering::deferred_atomic_order_readback(&queue);
-        assert_eq!(keyed, 0);
+        assert_eq!(keyed, 80);
         let mut enqueue: Vec<_> = (0..queue.len()).collect();
         enqueue.sort_by_key(|&index| {
             let (entity, sector, _) = &queue[index];
@@ -1646,6 +1651,41 @@ mod tests {
                 ),
             )
         });
+        if routed {
+            let sources = field.test_field_deferred_atomic_sources();
+            let expected: Vec<_> = [
+                "effect058",
+                "effect055",
+                "effect056",
+                "effect092",
+                "effect095",
+            ]
+            .into_iter()
+            .flat_map(|tag| (0..16).rev().map(move |ordinal| (tag, "mx", ordinal)))
+            .collect();
+            let identity = |row: usize| {
+                let entity = &queue[row].0;
+                let (tag, object) = &sources[&entity.ptr_value()];
+                let (_, _, ordinal) = entity
+                    .inner::<CoreEntity>()
+                    .deferred_atomic_sync_key()
+                    .unwrap();
+                (tag.as_str(), object.as_str(), ordinal)
+            };
+            if trace_atomics {
+                for (rank, row) in enqueue.iter().copied().enumerate() {
+                    let (tag, object, ordinal) = identity(row);
+                    eprintln!(
+                        "Q09Y EFT identity {} {row} {tag} {object} {ordinal}",
+                        rank + 1
+                    );
+                }
+            }
+            assert_eq!(
+                enqueue.iter().copied().map(identity).collect::<Vec<_>>(),
+                expected
+            );
+        }
         let mut enqueue_rank = [0; 80];
         for (index, row) in enqueue.into_iter().enumerate() {
             enqueue_rank[row] = index + 1;
@@ -1663,13 +1703,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ranks(&control), retail);
-        let mut fallback = retail;
-        for start in [26, 41, 58] {
-            let (a, b) = (control[start], control[start + 1]);
-            assert_eq!(queue[a].2.to_bits(), queue[b].2.to_bits());
-            fallback.swap(start, start + 1);
-        }
-        assert_eq!(ranks(&live), fallback);
+        assert_eq!(ranks(&live), retail);
         if trace_atomics {
             eprintln!("Q09Y live order {live:?}");
             eprintln!("Q09Y control order {control:?}");

@@ -15,6 +15,7 @@ pub(super) struct DeferredFrame {
     queue: Weak<DeferredFrameQueue>,
     pending: Cell<bool>,
     last_sync: Cell<Option<u64>>,
+    next_branch: Cell<u32>,
 }
 
 impl DeferredFrameQueue {
@@ -23,6 +24,7 @@ impl DeferredFrameQueue {
             queue: Rc::downgrade(self),
             pending: Cell::new(false),
             last_sync: Cell::new(None),
+            next_branch: Cell::new(0),
         })
     }
 
@@ -53,6 +55,12 @@ impl DeferredFrame {
 
     pub(super) fn tracks(&self, queue: &Rc<DeferredFrameQueue>) -> bool {
         Weak::ptr_eq(&self.queue, &Rc::downgrade(queue))
+    }
+
+    pub(super) fn alloc_branch(&self) -> u32 {
+        let branch = self.next_branch.get();
+        self.next_branch.set(branch + 1);
+        branch
     }
 
     pub(super) fn last_sync(&self) -> Option<u64> {

@@ -1114,6 +1114,17 @@ mod tests {
         order_transparent(&mut complete, &blocked);
         assert_eq!(indices(&complete), native);
 
+        let mut transposed = draws(17);
+        let positions = [1, 12].map(|id| transposed.iter().position(|row| row.1 == id).unwrap());
+        let [a, b] = transposed.get_disjoint_mut(positions).unwrap();
+        std::mem::swap(&mut a.0.native_atomic, &mut b.0.native_atomic);
+        order_transparent(&mut transposed, &blocked);
+        // Both retail drains move row 5 ahead of row 11 without changing either row's input.
+        assert_eq!(
+            indices(&transposed),
+            [14, 2, 5, 11, 8, 16, 13, 1, 10, 7, 4, 9, 6, 3, 12, 15, 0]
+        );
+
         let mut mixed = draws(17);
         mixed[0].0.native_atomic.as_mut().unwrap().owner = Rc::new(());
         order_transparent(&mut mixed, &blocked);

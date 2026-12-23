@@ -328,6 +328,9 @@ impl QuakeMotion {
                         }
                     }
                     transform.set_matrix(pose);
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 Some(MotionTaskEvent::Started(started)) if started == move_index => {
                     self.start = Some(entity.transform().borrow().position())
@@ -338,6 +341,9 @@ impl QuakeMotion {
                         &self.target,
                         elapsed / self.duration,
                     ));
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 Some(MotionTaskEvent::Started(started)) => match &self.kind {
                     QuakeMotionKind::StopQuake { .. } if started == 1 => {
@@ -407,10 +413,8 @@ impl QuakeMotion {
                     || task.phase == TaskPhase::Finished && task.elapsed != duration
                     || task.phase == TaskPhase::Finished && task.finished_at != task.clock
                     || task.phase != TaskPhase::Waiting
-                        && !task.ready_mode_one(
-                            index.checked_sub(1).map(|p| tasks[p]),
-                            waits[index],
-                        )
+                        && !task
+                            .ready_mode_one(index.checked_sub(1).map(|p| tasks[p]), waits[index])
                     || index == move_index
                         && (task.phase != TaskPhase::Waiting) != saved.start.is_some()
                 {
@@ -423,6 +427,9 @@ impl QuakeMotion {
         self.pending = None;
         self.pending_activations.clear();
         entity.transform().borrow_mut().set_matrix(saved.pose);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         true
     }
 }

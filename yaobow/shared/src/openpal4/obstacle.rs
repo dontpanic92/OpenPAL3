@@ -722,7 +722,9 @@ impl ObjectObstacle {
 
     pub(super) fn lava_link_targets(&self) -> impl Iterator<Item = &str> {
         self.tasks.iter().filter_map(|task| match task {
-            ObstacleTask::TouchOther { target } if self.lava_scan.is_some() => Some(target.as_str()),
+            ObstacleTask::TouchOther { target } if self.lava_scan.is_some() => {
+                Some(target.as_str())
+            }
             _ => None,
         })
     }
@@ -1035,6 +1037,9 @@ impl ObjectObstacle {
                     };
                     let pos = Vec3::lerp(&self.task_start_pos, &target, t);
                     entity.transform().borrow_mut().set_position(&pos);
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                     if self.task_elapsed >= self.task_duration {
                         self.advance_to_next_task(entity);
                     } else {
@@ -1170,7 +1175,8 @@ impl ObjectObstacle {
                     lava_effect: true, ..
                 } => {
                     self.task_start_pos = entity.transform().borrow().position();
-                    self.lava_move_effects.attach(self.tasks.len() + task, entity);
+                    self.lava_move_effects
+                        .attach(self.tasks.len() + task, entity);
                 }
                 _ => {}
             },
@@ -1209,6 +1215,9 @@ impl ObjectObstacle {
                 };
                 let pos = Vec3::lerp(&self.task_start_pos, target, clock.elapsed / duration);
                 entity.transform().borrow_mut().set_position(&pos);
+                entity
+                    .inner::<radiance::scene::CoreEntity>()
+                    .mark_deferred_frame();
                 finished
             }
             ObstacleTask::TouchOther { target } => {
@@ -1219,12 +1228,7 @@ impl ObjectObstacle {
         }
     }
 
-    fn advance_compound(
-        &mut self,
-        mut scan: CompoundScan,
-        entity: &ComRc<IEntity>,
-        delta: f32,
-    ) {
+    fn advance_compound(&mut self, mut scan: CompoundScan, entity: &ComRc<IEntity>, delta: f32) {
         if scan
             .tasks
             .iter()
@@ -1341,6 +1345,9 @@ impl ObjectObstacle {
         let mut transform = tf.borrow_mut();
         transform.set_position(&pos);
         apply_self_rotation(&mut transform, speed_deg, delta);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         finished
     }
 
@@ -1389,6 +1396,9 @@ impl ObjectObstacle {
             transform.set_position(&pos);
             apply_self_rotation(&mut transform, self.rollback_speed_deg, delta_sec);
         }
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         finished
     }
 
@@ -1495,7 +1505,8 @@ impl ObjectObstacle {
                 Vec3::new(dx, 0., dz)
             };
             if self.suction > 0.0 && outside_stop_radius {
-                impact.submissions[0] = Some(force_step(&toward, f64::from(self.suction), delta_sec));
+                impact.submissions[0] =
+                    Some(force_step(&toward, f64::from(self.suction), delta_sec));
             }
 
             // Thrust pushes player along object forward (applyDirect) or radially outward.
@@ -1525,7 +1536,8 @@ impl ObjectObstacle {
                 let strength = f64::from(self.active_thrust) - f64::from(THRUST_DECAY_PER_SCAN);
                 self.active_thrust = strength.max(0.0) as f32;
                 if strength > 0.0 {
-                    impact.submissions[1] = Some(force_step(&self.thrust_basis, strength, delta_sec));
+                    impact.submissions[1] =
+                        Some(force_step(&self.thrust_basis, strength, delta_sec));
                 }
             }
             if self.active_thrust == 0.0 {
@@ -2164,7 +2176,9 @@ mod tests {
                 .zip(&gob.header.object_types)
                 .find(|(entry, _)| entry.name.to_string().unwrap() == "cookie01_1")
                 .unwrap();
-            let mut launcher = ObjectObstacle::from_entry(entry, kind).unwrap().into_inner();
+            let mut launcher = ObjectObstacle::from_entry(entry, kind)
+                .unwrap()
+                .into_inner();
             let entity = CoreEntity::create("cookie01_1".into(), true);
             let transform = entity.transform();
             transform
@@ -2213,8 +2227,7 @@ mod tests {
                     let (right, up) = reset_basis.unwrap();
                     let pose = *transform.borrow().matrix();
                     let spun_right = Vec3::new(pose[0][0], pose[1][0], pose[2][0]);
-                    let roll = Vec3::dot(&up, &spun_right)
-                        .atan2(Vec3::dot(&right, &spun_right));
+                    let roll = Vec3::dot(&up, &spun_right).atan2(Vec3::dot(&right, &spun_right));
                     let expected = if scan == 5 { 0.0 } else { spin.to_radians() };
                     assert!((roll - expected).abs() < 1e-5, "M17/{block} scan {scan}");
                 }
@@ -2240,7 +2253,9 @@ mod tests {
             .zip(&gob.header.object_types)
             .find(|(entry, _)| entry.name.to_string().unwrap() == "cookie01_1")
             .unwrap();
-        let mut obstacle = ObjectObstacle::from_entry(entry, kind).unwrap().into_inner();
+        let mut obstacle = ObjectObstacle::from_entry(entry, kind)
+            .unwrap()
+            .into_inner();
         let entity = CoreEntity::create("cookie01_1".into(), true);
         entity
             .transform()
@@ -2312,10 +2327,7 @@ mod tests {
             assert_eq!(xyz(entity.transform().borrow().position()), start);
         }
         obstacle.advance_tasks(&entity, 1.25, &random);
-        assert_eq!(
-            xyz(entity.transform().borrow().position()),
-            outbound
-        );
+        assert_eq!(xyz(entity.transform().borrow().position()), outbound);
     }
 
     #[test]
@@ -2651,21 +2663,11 @@ mod tests {
         let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
             .unwrap()
             .into_inner();
-        let hit = obstacle.apply_player_interaction(
-            &entity,
-            Vec3::new(5., 0., 0.),
-            10.,
-            50.,
-            1. / 60.,
-        );
+        let hit =
+            obstacle.apply_player_interaction(&entity, Vec3::new(5., 0., 0.), 10., 50., 1. / 60.);
         assert_eq!(hit.submissions[1].unwrap().x.to_bits(), 0x403a_aaab);
-        let decay = obstacle.apply_player_interaction(
-            &entity,
-            Vec3::new(500., 0., 0.),
-            10.,
-            50.,
-            1. / 60.,
-        );
+        let decay =
+            obstacle.apply_player_interaction(&entity, Vec3::new(500., 0., 0.), 10., 50., 1. / 60.);
         assert_eq!(decay.submissions[1].unwrap().x.to_bits(), 0x4036_aaab);
     }
 
@@ -2953,7 +2955,8 @@ mod tests {
         let mut eft = EftCombatPlayer::new_field(scene.clone());
         let read = |block| {
             GobFile::read(&mut std::io::Cursor::new(
-                loader.vfs()
+                loader
+                    .vfs()
                     .read_to_end(&format!("/gamedata/scenedata/M14/{block}/GameObjs.gob"))
                     .unwrap(),
             ))
@@ -3141,9 +3144,10 @@ mod tests {
                 );
                 assert!(retained_tags.iter().all(|tag| !eft.has_tag(tag)));
                 assert!(
-                    effects.attached.iter().all(|&id| {
-                        eft.has_tag(&LavaMoveEffects::tag(&parent_entity, id))
-                    })
+                    effects
+                        .attached
+                        .iter()
+                        .all(|&id| { eft.has_tag(&LavaMoveEffects::tag(&parent_entity, id)) })
                 );
                 assert!(started_overlap);
                 drained_return = true;
@@ -3152,14 +3156,19 @@ mod tests {
             assert!(retained_tags.iter().all(|tag| eft.has_tag(tag)));
             if effects.attached.len() == 2 {
                 assert_eq!(
-                    eft.test_root_frames().filter(|(tag, _)| tag.is_some()).count(),
+                    eft.test_root_frames()
+                        .filter(|(tag, _)| tag.is_some())
+                        .count(),
                     4
                 );
                 started_overlap = true;
             }
             eft.update(0.25);
         }
-        assert!(drained_return, "the next Task 6 must release the retained return roots");
+        assert!(
+            drained_return,
+            "the next Task 6 must release the retained return roots"
+        );
 
         // M14/1 lava01's final task is mode two. With the barrier's own delay zero
         // it starts on the last wait's finish scan; the standard mode-one variant cannot.

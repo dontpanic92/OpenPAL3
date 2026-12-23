@@ -98,10 +98,34 @@ impl CoreScene {
             return;
         }
         let root = self.deferred_frames.track();
-        for (branch, model) in models.enumerate() {
+        for model in models {
+            let branch = root.alloc_branch();
             model
                 .inner::<super::CoreEntity>()
-                .bind_deferred_frame(root.clone(), branch as u32);
+                .bind_deferred_frame(root.clone(), branch);
+        }
+        root.mark();
+    }
+
+    /// Bind a group of models to an owner entity's deferred frame root on this
+    /// scene's queue (creating the owner's root if needed) and mark it dirty.
+    pub fn track_deferred_frame_under<'a>(
+        &self,
+        owner: &ComRc<IEntity>,
+        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
+    ) {
+        let mut models = models.rev().peekable();
+        if models.peek().is_none() {
+            return;
+        }
+        let root = owner
+            .inner::<super::CoreEntity>()
+            .ensure_deferred_frame(&self.deferred_frames);
+        for model in models {
+            let branch = root.alloc_branch();
+            model
+                .inner::<super::CoreEntity>()
+                .bind_deferred_frame(root.clone(), branch);
         }
         root.mark();
     }

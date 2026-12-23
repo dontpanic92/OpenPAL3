@@ -421,7 +421,11 @@ fn gob_interaction_distance(dx: f32, dz: f32) -> f32 {
     super::native_math::vector_length(Vec3::new(dx, 0., dz))
 }
 
-pub(super) fn gob_interaction_height_contains(player_y: f32, tolerance: f32, object_y: f32) -> bool {
+pub(super) fn gob_interaction_height_contains(
+    player_y: f32,
+    tolerance: f32,
+    object_y: f32,
+) -> bool {
     let (player_y, tolerance, object_y) = (
         f64::from(player_y),
         f64::from(tolerance),
@@ -679,6 +683,9 @@ impl Pal4Scene {
                 if let Some(projectile) = self.get_object(&name) {
                     self.stop_obstacle_task_effect(&projectile);
                     projectile.transform().borrow_mut().set_position(&position);
+                    projectile
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                     projectile.set_enabled(true);
                     if let Some(component) = object_component(&projectile) {
                         let component = component.inner::<Pal4ObjectComponent>();
@@ -1664,28 +1671,27 @@ impl Pal4SceneLoader {
                     } else {
                         None
                     };
-                    let (entity, model_radius) = if effect.is_some()
-                        || object_type == GobObjectType::MARKER
-                    {
-                        (CoreEntity::create(entity_name.clone(), true), None)
-                    } else {
-                        self.asset_loader
-                            .load_object_model(
-                                &entity_name,
-                                &folder,
-                                &file_name,
-                                object_type == GobObjectType::OBSTACLE,
-                            )
-                            .unwrap_or_else(|| {
-                                log::error!(
-                                    "Cannot load object: {:?} {:?} {:?}",
-                                    entity_name,
-                                    folder,
-                                    file_name
-                                );
-                                (CoreEntity::create(entity_name.clone(), false), None)
-                            })
-                    };
+                    let (entity, model_radius) =
+                        if effect.is_some() || object_type == GobObjectType::MARKER {
+                            (CoreEntity::create(entity_name.clone(), true), None)
+                        } else {
+                            self.asset_loader
+                                .load_object_model(
+                                    &entity_name,
+                                    &folder,
+                                    &file_name,
+                                    object_type == GobObjectType::OBSTACLE,
+                                )
+                                .unwrap_or_else(|| {
+                                    log::error!(
+                                        "Cannot load object: {:?} {:?} {:?}",
+                                        entity_name,
+                                        folder,
+                                        file_name
+                                    );
+                                    (CoreEntity::create(entity_name.clone(), false), None)
+                                })
+                        };
 
                     // Cutscene-only set-dressing (GENERIC type with the
                     // "scripted" bit clear) must start hidden; the plot script
@@ -2680,6 +2686,19 @@ impl Pal4Scene {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn test_field_deferred_atomic_sources(
+        &self,
+    ) -> HashMap<*const std::ffi::c_void, (String, String)> {
+        self.field_effects
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .player
+            .borrow()
+            .test_deferred_atomic_sources()
+    }
+
     #[cfg(all(test, target_os = "windows"))]
     pub(super) fn test_field_effect_frame(&self, tag: &str) -> Option<Mat44> {
         let group = self.field_effects.borrow();
@@ -2752,6 +2771,9 @@ impl Pal4Scene {
                     &Vec3::UP,
                     (speed * delta_sec).rem_euclid(360.).to_radians(),
                 );
+                entity
+                    .inner::<radiance::scene::CoreEntity>()
+                    .mark_deferred_frame();
             }
         }
     }
@@ -3593,7 +3615,10 @@ impl Pal4Scene {
     }
 
     pub(crate) fn set_object_research_enabled(&self, name: &str, enabled: bool) {
-        if let Some(component) = self.get_object(name).and_then(|entity| object_component(&entity)) {
+        if let Some(component) = self
+            .get_object(name)
+            .and_then(|entity| object_component(&entity))
+        {
             component
                 .inner::<Pal4ObjectComponent>()
                 .research_enabled
@@ -3796,6 +3821,9 @@ impl Pal4Scene {
             return false;
         };
         entity.transform().borrow_mut().set_matrix(saved);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
             if let Some(quake) = &component.inner::<Pal4ObjectComponent>().quake {
@@ -4283,9 +4311,11 @@ mod tests {
                         .find(|m| m.name == "m14-01-01")
                         .unwrap();
                     assert!(monster.entity.visible() && !monster.pursuit_suppressed);
-                    assert!(scene
-                        .test_field_effect_frame(&actor_bottom_effect_tag(&monster.entity))
-                        .is_some());
+                    assert!(
+                        scene
+                            .test_field_effect_frame(&actor_bottom_effect_tag(&monster.entity))
+                            .is_some()
+                    );
                     assert_eq!(*random.state(), before);
                     assert_eq!(loader.released_effect_roots.borrow().available("462"), 0);
                     return;
@@ -4793,9 +4823,10 @@ mod tests {
                     None
                 },
             );
-            scene
-                .world_gobs
-                .insert((name.as_bytes().to_vec(), 0), WorldGob::Sound(entity, sound));
+            scene.world_gobs.insert(
+                (name.as_bytes().to_vec(), 0),
+                WorldGob::Sound(entity, sound),
+            );
             sample
         };
         let before = observe("a-probe", &mut scene);
@@ -5957,15 +5988,30 @@ mod tests {
             }
             let expected_touches: &[(&str, usize)] = if block == "1" {
                 &[
-                    ("lava01", 2), ("lava02", 4), ("lava03", 6), ("lava04", 8),
-                    ("lava05", 10), ("lava06", 12), ("lava07", 14), ("lava08", 16),
-                    ("lava09", 18), ("lava10", 20), ("lava12", 22), ("lava13", 24),
+                    ("lava01", 2),
+                    ("lava02", 4),
+                    ("lava03", 6),
+                    ("lava04", 8),
+                    ("lava05", 10),
+                    ("lava06", 12),
+                    ("lava07", 14),
+                    ("lava08", 16),
+                    ("lava09", 18),
+                    ("lava10", 20),
+                    ("lava12", 22),
+                    ("lava13", 24),
                     ("lava14", 26),
                 ]
             } else {
                 &[
-                    ("lava01", 2), ("lava02", 4), ("lava03", 6), ("lava04", 313),
-                    ("lava05", 8), ("lava06", 10), ("lava07", 318), ("lava08", 12),
+                    ("lava01", 2),
+                    ("lava02", 4),
+                    ("lava03", 6),
+                    ("lava04", 313),
+                    ("lava05", 8),
+                    ("lava06", 10),
+                    ("lava07", 318),
+                    ("lava08", 12),
                 ]
             };
             assert_eq!(
@@ -6376,9 +6422,11 @@ mod tests {
             scene.interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_0100)), 30.),
             Some(SceneInteraction::Script(name)) if name == "first"
         ));
-        assert!(scene
-            .interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_1000)), 30.)
-            .is_none());
+        assert!(
+            scene
+                .interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_1000)), 30.)
+                .is_none()
+        );
         first.set_enabled(false);
         assert_eq!(examine(35., 0.).as_deref(), Some("second"));
     }
@@ -6387,7 +6435,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
     fn original_scripted_examine_toggles_q01_and_q03_objects() {
-        use super::super::{platforms::tests::UnrenderedFactory, scripting, vm_context::Pal4VmContext};
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting, vm_context::Pal4VmContext,
+        };
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
         use radiance::{
@@ -6462,7 +6512,9 @@ mod tests {
                 vm.stack_push(arg);
                 (toggle.func)(&toggle.name, &mut vm);
                 if value as u8 != 0 {
-                    assert!(matches!(examine(), Some(SceneInteraction::Script(f)) if f == expected));
+                    assert!(
+                        matches!(examine(), Some(SceneInteraction::Script(f)) if f == expected)
+                    );
                 } else {
                     assert!(examine().is_none());
                 }
@@ -6732,9 +6784,11 @@ mod tests {
         }
         let nearer_first = Vec3::lerp(&origins[0], &origins[1], 0.4);
         for (position, expected) in [(nearer_first, "func7006"), (overlap, "func7005")] {
-            assert!(origins.iter().all(|origin| {
-                (origin.x - position.x).hypot(origin.z - position.z) < 60.
-            }));
+            assert!(
+                origins
+                    .iter()
+                    .all(|origin| { (origin.x - position.x).hypot(origin.z - position.z) < 60. })
+            );
             assert!(matches!(
                 scene.interaction_at(position, 30.),
                 Some(SceneInteraction::Script(name)) if name == expected
@@ -6825,12 +6879,30 @@ mod tests {
             (95, [-396.6794, 477.90738, 943.4079]),
         ];
         for (block, expected, contact, approach, first_hit) in [
-            ("1", &block1[..], contact1, [575.2776, 18.9674, 1564.4862], 47),
-            ("3", &block3[..], contact3, [-153.8613, 488.72113, 775.3713], 46),
+            (
+                "1",
+                &block1[..],
+                contact1,
+                [575.2776, 18.9674, 1564.4862],
+                47,
+            ),
+            (
+                "3",
+                &block3[..],
+                contact3,
+                [-153.8613, 488.72113, 775.3713],
+                46,
+            ),
         ] {
             random.set_seed_override(Some(31));
             let mut scene = Pal4Scene::load_staged(
-                &loader, input.clone(), "M17", block, block, None, [false; 3],
+                &loader,
+                input.clone(),
+                "M17",
+                block,
+                block,
+                None,
+                [false; 3],
             )
             .unwrap();
             scene
@@ -6919,9 +6991,9 @@ mod tests {
                     let effects = group.player.borrow();
                     for (i, (warning, trail)) in tags.iter().enumerate() {
                         for (kind, tag) in [warning, trail].into_iter().enumerate() {
-                            let root = effects.test_root_registrations().find_map(|(id, name)| {
-                                (name == Some(tag.as_str())).then_some(id)
-                            });
+                            let root = effects
+                                .test_root_registrations()
+                                .find_map(|(id, name)| (name == Some(tag.as_str())).then_some(id));
                             if let Some(id) = root
                                 && !previous[i][kind]
                                 && observed[i][kind].len() < 2
@@ -6939,7 +7011,9 @@ mod tests {
                 if let Some(group) = scene.borrow().field_effects.borrow().as_ref() {
                     let effects = group.player.borrow();
                     trail_roots.retain(|id, owner| {
-                        let alive = effects.test_root_registrations().any(|(root, _)| root == *id);
+                        let alive = effects
+                            .test_root_registrations()
+                            .any(|(root, _)| root == *id);
                         if !alive {
                             observed[*owner][2].push(scan);
                         }
@@ -6947,7 +7021,9 @@ mod tests {
                     });
                 }
             }
-            for (i, (observed, (warnings, retirements))) in observed.iter().zip(expected).enumerate() {
+            for (i, (observed, (warnings, retirements))) in
+                observed.iter().zip(expected).enumerate()
+            {
                 let trails = warnings.map(|scan| scan + 20);
                 assert_eq!(
                     [&observed[0][..], &observed[1][..], &observed[2][..]],

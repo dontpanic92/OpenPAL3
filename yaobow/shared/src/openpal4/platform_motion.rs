@@ -407,6 +407,9 @@ impl SequentialMotion {
             }
         }
         transform.set_matrix(pose);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
     }
 
     fn apply_leg(&self, entity: &ComRc<IEntity>, i: usize, elapsed: f32) {
@@ -455,6 +458,9 @@ impl SequentialMotion {
             transform.set_matrix(*pose.matrix());
         }
         transform.set_position(&Vec3::lerp(&capture.position, &target, amount));
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
     }
 
     pub fn yaw(&self, entity: &ComRc<IEntity>) -> f32 {
@@ -532,6 +538,9 @@ impl SequentialMotion {
             return false;
         }
         entity.transform().borrow_mut().set_matrix(saved.pose);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         self.progress = saved;
         true
     }

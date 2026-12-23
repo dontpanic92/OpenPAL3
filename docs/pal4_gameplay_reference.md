@@ -17867,6 +17867,33 @@ native enqueue order and all 80 draw positions. Thus the missing owner
 selects the fallback; neither the inherited sync order nor admission
 causes the mismatch at this shot.
 
+The tick-5484 retail snapshot identifies the owner separately from draw
+order. In both builds the atomic plugin (`0x008c39ac` gives its offset)
+points all 1,065 registered effect atomics at the same `runtime+0x34`
+queue. Each GOB's handle (`+0x1dc`) resolves through the runtime's
+active tree (`+0x10`) to the Clump frame's parent EFT root. The root's
+`mx` slot points to the exact Clump through
+`object+0x48` → `wrapper+0x14`. This joins 60 sixteen-atomic and 15
+seven-atomic authored Clumps without matching by sphere or texture.
+The native queue starts empty; all 80 enqueue callbacks go to that
+queue, the other three recorded deferred drains are empty, and each
+queued atomic has exactly one callback before the EFT drain clears it.
+The enqueue groups, in order, are `effect058`, `effect055`, `effect056`,
+`effect092`, and `effect095`, each `mx` atomics 15 through 0.
+
+The routed fixture matches all 80 identities in the reconstructed
+enqueue order: it walks the live port EFT object trees and joins each
+candidate by entity pointer to its GOB entity name and EFT object
+label, using the DFF loader's Clump ordinal. The shared-owner control
+matches all 80 callback positions; the unmodified ownerless fallback
+matches 74.
+The check is at the CPU atomic-geometry readback, not a graphics-device
+submission. The complete candidate set at this shot is distinct from
+live renderer queue provenance: the port still supplies no owner token
+for these GOB-bound nested effects. This snapshot does not establish
+complete ownership across other passes or frames, including external
+and nested frame writes. The renderer eligibility guard is unchanged.
+
 Replaying the real retail drain with the 80 inherited rows in that
 enqueue order, once with the retail distance bits and once with the
 port's, gives the same callback permutation and the same swaps
@@ -17883,6 +17910,24 @@ the shared-owner control and exactly those adjacent reversals in
 the live fallback. There is no general equal-key tiebreaker to apply
 to an unproven queue: its partition permutation depends on all the
 members of that queue.
+
+Controlled replays of the retail drain (`0x0065f3c0`) confirm the
+dependency for each of the three pairs. Keep all 80 records, all
+distance bits, and the six tied records' enqueue slots fixed. In
+separate trials, transpose the records at one-based enqueue positions
+41/43, 1/41, or 1/38. The only resulting callback changes are the
+reversals at 27–28, 42–43, or 59–60 respectively. Both retail builds
+give the same results with either their captured keys or the port keys
+from the routed tick-5484 readback. The Rust sorter reproduces all three
+80-record permutations when the readback has a shared owner; the same
+transpositions leave the ownerless fallback unchanged. A smaller
+17-record control also reverses an untouched tie when two unrelated
+records trade enqueue slots; the renderer test checks both native
+permutations. These are counterfactual queue replays, not alternate
+scene captures. For the
+captured queue the native order is deterministic; without verified
+live queue ownership and complete enqueue order, the tied records
+alone cannot determine it. No fallback or eligibility rule changes.
 
 **Late procedural material submissions.** A separate readback of both
 composed launch snapshots identifies all 168 procedural calls by
@@ -18107,6 +18152,49 @@ for the operation that changes a live parent link and for the relative
 first-write events across attach, detach, root construction, and
 animation in a shared camera interval. Neither adding a stop-only mark
 nor polling owner transforms can supply that proof.
+
+A paired same-camera-interval control in both retail builds (`pal4_dump.exe`
+and `pal4_dump_SCY.exe`) resolved that ordering rule directly by omitting
+the intermediate `0x006aa000` drain between operations:
+- `CASE1` (`anchor_A` → `anchor_B` → `anchor_A` via `0x00693c70` before
+  `RwCameraBeginUpdate`): reverse drain synced `B1` before `A1` and the BSP
+  enqueued `A1` before `B1`.
+- `T1` (same-interval `stop(A1)` via `0x0059bc00(0)` → `start(A2)` via
+  `0x0059bc00(1)` → `0x005228a0` → `RwCameraBeginUpdate`): `A1`'s detach
+  marked its fresh frame first, `A2` bound and marked `owner_A` second, and
+  `B1` marked `owner_B` third, so reverse drain synced `B1`, then `A2`, then
+  `A1`.
+- `T2` (same-interval `stop(A2)` → `move(B1)` → `RwCameraBeginUpdate`):
+  reverse drain synced `B1` before `A2`.
+- `T3` (same-interval `move(B1)` → `start(A3)` → `0x005228a0` →
+  `RwCameraBeginUpdate`): reverse drain synced `A2`, `A1`, `A3`, `B1`.
+Both retail builds produced identical sequences in every case. In addition,
+all 75 Q09Y GOB effects (`60` × `H_008`, `15` × `H_069`) have nested
+`SubEffect` children containing only `BillBordObject` and
+`SequnceAnimObject` (no nested `ClumpObject`s).
+
+The port now implements this owner-frame rule directly:
+- `DeferredFrame::alloc_branch`, `CoreEntity::ensure_deferred_frame`,
+  `CoreEntity::detach_deferred_frame_group`, and
+  `CoreScene::track_deferred_frame_under` bind `GobFrame` Clump atomics to
+  the GOB anchor's `DeferredFrame` with distinct per-group branch IDs and
+  detach draining tails onto a fresh immediately marked `DeferredFrame`.
+- GOB transform mutation sites across `openpal4` (`flat_motion.rs`,
+  `item_activation.rs`, `platform_motion.rs`, `quake_motion.rs`,
+  `traversal_controller.rs`, `obstacle.rs`, `mechanisms.rs`, and `scene.rs`)
+  call `CoreEntity::mark_deferred_frame()`.
+- `eft_player.rs` binds `GobFrame` instances in `play_internal` via
+  `bind_gob_frame`, detaches them in `begin_instance_drain`, and admits
+  `deferred_queue_owner` for `GobFrame` and non-Clump nested `SubEffect`s
+  (`!has_nested_clump`), while keeping `Camera`, `ActorHook`,
+  `attachment_socket`, and nested `ClumpObject`s gated.
+- `eft_q09y_gob_frame_lifecycle_replays_retail_write_order` now verifies
+  live `GobFrame` ownership (`deferred_queue_owner().is_some()`) including
+  same-camera-interval `CASE1`, `T1`, and `T2`.
+- `original_q09y_headless_routed_story_reaches_the_night_shot` now reports
+  `native-keyed 80` (`by pass {8: 80}`) and matches all 80/80 retail
+  deferred atomic ranks (`ranks(&live) == retail`), including the three
+  equal-distance tied pairs `[26, 27]`, `[41, 42]`, and `[58, 59]`.
 
 The stock NPC factory gives both actors a nonzero `actor+0x18`.
 Their Show callback therefore skips the direct BSP Clump add at

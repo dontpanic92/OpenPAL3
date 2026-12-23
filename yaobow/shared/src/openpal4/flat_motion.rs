@@ -260,6 +260,9 @@ impl FlatMotion {
                         .transform()
                         .borrow_mut()
                         .set_matrix(self.initial_transform);
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 Some(MotionTaskEvent::Started(1)) => {
                     self.leg_start = Some(entity.transform().borrow().position());
@@ -282,6 +285,9 @@ impl FlatMotion {
                         start.y * (1. - amount) + leg.target.y * amount,
                         start.z * (1. - amount) + leg.target.z * amount,
                     ));
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 _ => {}
             }
@@ -355,6 +361,9 @@ impl FlatMotion {
         }
         self.pending_deactivations.clear();
         entity.transform().borrow_mut().set_matrix(progress.pose);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         true
     }
 }

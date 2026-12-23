@@ -95,6 +95,9 @@ impl ScriptObjectMotion {
             self.start.y * (1. - amount) + self.target.y * amount,
             self.start.z * (1. - amount) + self.target.z * amount,
         ));
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         self.completed.set(self.elapsed == self.duration);
     }
 }
@@ -186,7 +189,12 @@ impl MotionTaskClock {
         duration: Option<f32>,
     ) -> Option<MotionTaskEvent> {
         self.clock += delta;
-        self.update(index, delta, duration, self.ready_mode_one(predecessor, wait))
+        self.update(
+            index,
+            delta,
+            duration,
+            self.ready_mode_one(predecessor, wait),
+        )
     }
 
     pub(super) fn ready_mode_one(&self, predecessor: Option<Self>, wait: f32) -> bool {
@@ -787,6 +795,9 @@ impl ObjectMotion {
                             elapsed / self.duration,
                         ));
                     }
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 _ => {}
             }
@@ -886,6 +897,9 @@ impl ObjectMotion {
                         transform.set_matrix(*pose.matrix());
                     }
                     transform.set_position(&Vec3::lerp(&start, &target, amount));
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 MotionTaskEvent::Started(index) if index == usize::from(!returning) => {
                     let rollback = self.rollback.as_mut().unwrap();
@@ -927,6 +941,9 @@ impl ObjectMotion {
             .transform()
             .borrow_mut()
             .set_matrix(self.initial_transform);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         self.apply_position(entity);
     }
 
@@ -940,6 +957,9 @@ impl ObjectMotion {
                 start.z * (1. - amount) + self.target.z * amount,
             );
             entity.transform().borrow_mut().set_position(&position);
+            entity
+                .inner::<radiance::scene::CoreEntity>()
+                .mark_deferred_frame();
         }
     }
 
@@ -1148,6 +1168,9 @@ impl ObjectMotion {
                 yaw.return_start = saved.return_rotation;
             }
             entity.transform().borrow_mut().set_matrix(saved.pose);
+            entity
+                .inner::<radiance::scene::CoreEntity>()
+                .mark_deferred_frame();
             self.progress = progress;
         } else if let Some(linear) = self.linear.as_mut() {
             let Some(saved) = progress.linear.take() else {
@@ -1186,12 +1209,18 @@ impl ObjectMotion {
             }
             linear.automatic_pending = false;
             entity.transform().borrow_mut().set_matrix(saved.pose);
+            entity
+                .inner::<radiance::scene::CoreEntity>()
+                .mark_deferred_frame();
             self.progress = progress;
         } else {
             let stopped_pose = progress.stopped_pose.take();
             self.progress = progress;
             if let Some(pose) = stopped_pose {
                 entity.transform().borrow_mut().set_matrix(pose);
+                entity
+                    .inner::<radiance::scene::CoreEntity>()
+                    .mark_deferred_frame();
             } else {
                 self.apply_pose(entity);
             }
@@ -1480,9 +1509,8 @@ impl ObjectLinks {
                                     return true;
                                 }
                                 parents.push(id);
-                                let supported = children.all(|child| {
-                                    target_supported(child, entities, parents)
-                                });
+                                let supported = children
+                                    .all(|child| target_supported(child, entities, parents));
                                 parents.pop();
                                 supported
                             })
@@ -2205,8 +2233,7 @@ impl ScriptVm<Pal4VmContext> {
                     .world_gobs
                     .values()
                     .filter(|object| {
-                        !scene.waiting_for_arena_ready
-                            || !matches!(object, WorldGob::Sound(..))
+                        !scene.waiting_for_arena_ready || !matches!(object, WorldGob::Sound(..))
                     })
                     .cloned()
                     .collect(),
@@ -2358,7 +2385,11 @@ impl ScriptVm<Pal4VmContext> {
                 game.submit_obstacle_force(leader, &player, step, delta_sec);
             }
             app.scene.borrow().advance_obstacle_launch(
-                &app.loader, &entity, obstacle, delta_sec, &random,
+                &app.loader,
+                &entity,
+                obstacle,
+                delta_sec,
+                &random,
             );
         });
 
@@ -2382,7 +2413,11 @@ impl ScriptVm<Pal4VmContext> {
 }
 
 impl Pal4VmContext {
-    fn sync_obstacle_motion_effect(&mut self, entity: &ComRc<IEntity>, obstacle: &mut ObjectObstacle) {
+    fn sync_obstacle_motion_effect(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        obstacle: &mut ObjectObstacle,
+    ) {
         self.scene
             .borrow()
             .sync_obstacle_task_effect(&self.loader, entity, obstacle);
@@ -3161,6 +3196,9 @@ pub(super) fn apply_task_start_pose(entity: &ComRc<IEntity>, mut pose: Mat44) {
         }
     }
     transform.set_matrix(pose);
+    entity
+        .inner::<radiance::scene::CoreEntity>()
+        .mark_deferred_frame();
 }
 
 fn initial_motion_pose(

@@ -452,6 +452,9 @@ impl TraversalController {
                 }
                 Some(MotionTaskEvent::Started(1)) => {
                     entity.transform().borrow_mut().set_matrix(self.start);
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 Some(MotionTaskEvent::Started(2)) => {
                     self.progress.movement_start = Some(entity.transform().borrow().position());
@@ -487,6 +490,9 @@ impl TraversalController {
                         start.y * (1. - amount) + self.target.y * amount,
                         start.z * (1. - amount) + self.target.z * amount,
                     ));
+                    entity
+                        .inner::<radiance::scene::CoreEntity>()
+                        .mark_deferred_frame();
                 }
                 Some(MotionTaskEvent::Moved(elapsed)) if i == 3 => {
                     if let Some(camera) = &self.progress.camera {
@@ -578,6 +584,9 @@ impl TraversalController {
         }
         self.stop_sound();
         entity.transform().borrow_mut().set_matrix(progress.pose);
+        entity
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
         entity.set_enabled(progress.active);
         entity.set_visible(progress.visible);
         self.input.set(progress.tasks.as_ref().is_some_and(|tasks| {
@@ -697,7 +706,10 @@ mod tests {
                 original.advance(&entity, delta, false);
             }
             let saved = original.snapshot(&entity, true);
-            assert_eq!(saved.tasks.as_ref().unwrap()[index].phase, TaskPhase::Running);
+            assert_eq!(
+                saved.tasks.as_ref().unwrap()[index].phase,
+                TaskPhase::Running
+            );
 
             let (mut restored, reloaded) = fixture();
             restored.waits[..2].copy_from_slice(&waits);

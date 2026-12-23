@@ -267,20 +267,29 @@ impl CoreEntity {
         self.props().world_transform.clone()
     }
 
+    pub(super) fn ensure_deferred_frame(
+        &self,
+        queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
+    ) -> Rc<super::deferred_frame::DeferredFrame> {
+        if let Some(root) = self
+            .props()
+            .deferred_frame
+            .as_ref()
+            .filter(|root| root.tracks(queue))
+        {
+            return root.clone();
+        }
+        let root = queue.track();
+        let branch = root.alloc_branch();
+        self.bind_deferred_frame(root.clone(), branch);
+        root
+    }
+
     pub(super) fn track_deferred_frame(
         &self,
         queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
     ) {
-        if self
-            .props()
-            .deferred_frame
-            .as_ref()
-            .is_some_and(|root| root.tracks(queue))
-        {
-            return;
-        }
-        let root = queue.track();
-        self.bind_deferred_frame(root, 0);
+        let _ = self.ensure_deferred_frame(queue);
     }
 
     pub(super) fn bind_deferred_frame(
@@ -341,8 +350,36 @@ impl CoreEntity {
             .as_ref()
             .and_then(|frame| frame.replacement());
         if let Some(frame) = frame {
-            self.bind_deferred_frame(frame, 0);
+            let branch = frame.alloc_branch();
+            self.bind_deferred_frame(frame, branch);
         }
+    }
+
+    /// Detach a group of models onto a fresh deferred frame root on the same
+    /// queue and mark that new root dirty.
+    pub fn detach_deferred_frame_group<'a>(
+        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
+    ) {
+        let mut models = models.rev().peekable();
+        let Some(first) = models.next() else {
+            return;
+        };
+        let Some(fresh) = first
+            .inner::<CoreEntity>()
+            .props()
+            .deferred_frame
+            .as_ref()
+            .and_then(|frame| frame.replacement())
+        else {
+            return;
+        };
+        for model in std::iter::once(first).chain(models) {
+            let branch = fresh.alloc_branch();
+            model
+                .inner::<CoreEntity>()
+                .bind_deferred_frame(fresh.clone(), branch);
+        }
+        fresh.mark();
     }
 
     pub fn deferred_frame_sync_serial(&self) -> Option<u64> {
