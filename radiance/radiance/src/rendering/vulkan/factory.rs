@@ -180,8 +180,11 @@ impl ComponentFactory for VulkanComponentFactory {
         }
     }
 
-    fn supports_pal4_effects(&self) -> bool {
-        true
+    fn supports_program(&self, desc: &crate::rendering::ProgramDesc) -> bool {
+        matches!(
+            desc.vulkan,
+            crate::rendering::VulkanProgramArtifacts::Spirv { .. }
+        )
     }
 
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
@@ -193,7 +196,11 @@ impl ComponentFactory for VulkanComponentFactory {
     }
 
     fn supports_color_override(&self, material: &MaterialDef) -> bool {
-        VulkanMaterial::supports_color_override(&material.key(), material.params())
+        VulkanMaterial::supports_color_override(
+            material.program_spec(),
+            material.blend(),
+            material.params(),
+        )
     }
 
     fn supports_camera_clip(&self) -> bool {

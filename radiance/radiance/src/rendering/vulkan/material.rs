@@ -5,7 +5,8 @@ use super::texture::VulkanTextureStore;
 use super::{device::Device, shader::VulkanShader, texture::VulkanTexture};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::{
-    BlendMode, DepthMode, MaterialDef, MaterialKey, MaterialParams, ShaderProgram,
+    BlendMode, ColorOverridePolicy, DepthMode, MaterialDef, MaterialKey, MaterialParams,
+    ProgramHandle, ProgramSpec, ShaderProgram,
 };
 use ash::vk;
 use std::cell::Cell;
@@ -15,6 +16,8 @@ use std::rc::Rc;
 pub struct VulkanMaterial {
     debug_name: String,
     key: MaterialKey,
+    program_spec: ProgramSpec,
+    program_handle: ProgramHandle,
     shader: Rc<VulkanShader>,
     textures: Vec<Rc<VulkanTexture>>,
     texture_names: Vec<String>,
@@ -90,18 +93,28 @@ impl std::fmt::Debug for VulkanMaterial {
 }
 
 impl VulkanMaterial {
-    pub(super) fn supports_color_override(key: &MaterialKey, params: &MaterialParams) -> bool {
-        // An authored material alpha can itself determine the original blend key.
-        matches!(
-            key.program,
-            ShaderProgram::TexturedNoLight
-                | ShaderProgram::TexturedLightmap
-                | ShaderProgram::Pal5PrelitLit
-                | ShaderProgram::Pal4Effect
-        ) && matches!(
-            key.blend,
+    pub(super) fn supports_color_override(
+        program: ProgramSpec,
+        blend: BlendMode,
+        params: &MaterialParams,
+    ) -> bool {
+        if !matches!(
+            blend,
             BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
-        ) && (key.program == ShaderProgram::Pal5PrelitLit || params.tint[3] == 1.)
+        ) {
+            return false;
+        }
+        // An authored material alpha can itself determine the original blend key.
+        match program {
+            ProgramSpec::Builtin(ShaderProgram::Pal5PrelitLit) => true,
+            ProgramSpec::Builtin(
+                ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap,
+            ) => params.tint[3] == 1.,
+            ProgramSpec::Custom(desc) => {
+                desc.color_override == ColorOverridePolicy::PrelitTintFlag && params.tint[3] == 1.
+            }
+            ProgramSpec::Builtin(_) => false,
+        }
     }
 
     pub(super) fn alpha_blend_variant(&self) -> Self {
@@ -113,6 +126,8 @@ impl VulkanMaterial {
         Self {
             debug_name: self.debug_name.clone(),
             key,
+            program_spec: self.program_spec,
+            program_handle: self.program_handle,
             shader: self.shader.clone(),
             textures: self.textures.clone(),
             texture_names: self.texture_names.clone(),
@@ -160,7 +175,10 @@ impl VulkanMaterial {
             return;
         }
         params.tint = color.map(|channel| channel as f32 / 255.);
-        if self.key.program == ShaderProgram::Pal4Effect {
+        if matches!(
+            self.program_spec,
+            ProgramSpec::Custom(desc) if desc.color_override == ColorOverridePolicy::PrelitTintFlag
+        ) {
             // Legacy prelit draws ignore material tint unless an instance overrides it.
             params.ambient[2] = 1.;
         }
@@ -189,7 +207,8 @@ impl VulkanMaterial {
         descriptor_manager: &Rc<DescriptorManager>,
     ) -> Self {
         let _ = device;
-        let shader = shader_cache.get_or_create(def.program());
+        let program_spec = def.program_spec();
+        let (program_handle, shader) = shader_cache.get_or_create(program_spec);
         let texture_names: Vec<String> = def
             .textures()
             .iter()
@@ -224,6 +243,8 @@ impl VulkanMaterial {
         let mut material = Self {
             debug_name: def.debug_name().to_string(),
             key: def.key(),
+            program_spec,
+            program_handle,
             shader,
             textures,
             texture_names,
@@ -281,6 +302,14 @@ impl VulkanMaterial {
 
     pub fn key(&self) -> &MaterialKey {
         &self.key
+    }
+
+    pub fn program_spec(&self) -> ProgramSpec {
+        self.program_spec
+    }
+
+    pub fn program_handle(&self) -> ProgramHandle {
+        self.program_handle
     }
 
     pub fn shader(&self) -> &VulkanShader {

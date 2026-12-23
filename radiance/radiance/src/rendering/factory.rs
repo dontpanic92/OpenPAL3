@@ -3,8 +3,8 @@ use std::rc::Rc;
 use imgui::TextureId;
 
 use super::{
-    MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent, Texture, VertexBuffer,
-    VideoPlayer, texture::TextureDef,
+    MaterialDef, ProgramDesc, RenderObjectHandle, RenderTarget, RenderingComponent, Texture,
+    VertexBuffer, VideoPlayer, texture::TextureDef,
 };
 
 pub trait ComponentFactory {
@@ -19,7 +19,8 @@ pub trait ComponentFactory {
     /// [`begin_upload_batch`](Self::begin_upload_batch).
     fn end_upload_batch(&self) {}
 
-    fn supports_pal4_effects(&self) -> bool {
+    /// Returns `true` when this backend can compile and bind `desc`.
+    fn supports_program(&self, _desc: &ProgramDesc) -> bool {
         false
     }
 

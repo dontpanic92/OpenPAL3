@@ -681,7 +681,7 @@ impl ParticleDefinition {
                 BlendMode::AlphaBlend
             };
             Some(
-                MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
+                MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
                     .debug_name("PAL4 particles")
                     .textures(vec![texture])
                     .params(MaterialParams {

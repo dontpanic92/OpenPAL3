@@ -66,12 +66,12 @@ impl Pal3QuadDraw {
         }
 
         if !matches!(
-            (material.program(), material.blend()),
+            (material.builtin_program(), material.blend()),
             (
-                ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle,
+                Some(ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle),
                 BlendMode::AlphaBlend | BlendMode::Additive
             ) | (
-                ShaderProgram::Pal3Particle,
+                Some(ShaderProgram::Pal3Particle),
                 BlendMode::Opaque
                     | BlendMode::SourceDestinationAlpha
                     | BlendMode::AlphaScreen

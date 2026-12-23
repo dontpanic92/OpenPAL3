@@ -114,7 +114,7 @@ pub struct ShadowMap {
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
     /// grass cards cast a textured silhouette instead of a solid rectangle.
     cutout_pipelines:
-        RefCell<HashMap<(ShaderProgram, vk::DescriptorSetLayout), Rc<ShadowPipeline>>>,
+        RefCell<HashMap<(crate::rendering::ProgramKey, vk::DescriptorSetLayout), Rc<ShadowPipeline>>>,
 }
 
 impl ShadowMap {
@@ -218,14 +218,15 @@ impl ShadowMap {
     /// share a pipeline.
     pub fn pipeline_for(
         &self,
-        program: ShaderProgram,
+        program: impl Into<crate::rendering::ProgramSpec>,
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
     ) -> Rc<ShadowPipeline> {
+        let program = program.into();
         let stride =
             VertexComponentsLayout::from_components(program_components(program)).size() as u32;
         if let Some(layout) = texture_layout {
-            let key = (program, layout);
+            let key = (program.key(), layout);
             if let Some(p) = self.cutout_pipelines.borrow().get(&key) {
                 return p.clone();
             }
@@ -246,7 +247,7 @@ impl ShadowMap {
 
     fn create_pipeline(
         &self,
-        program: ShaderProgram,
+        program: crate::rendering::ProgramSpec,
         stride: u32,
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
@@ -279,27 +280,31 @@ impl ShadowMap {
         let layout = self.device.create_pipeline_layout(&layout_info).unwrap();
 
         let entry = std::ffi::CString::new("main").unwrap();
-        let grass = cutout && program == ShaderProgram::GrassWind;
+        let grass = cutout && program.builtin() == Some(ShaderProgram::GrassWind);
         // Some programs repurpose uv_xform (for example grass wind), or
         // sample their first texture without applying the transform.
-        let transform_uv = matches!(
-            program,
-            ShaderProgram::TexturedNoLight
-                | ShaderProgram::Pal3aShadow
-                | ShaderProgram::Pal3SceneSprite
-                | ShaderProgram::TexturedLightmap
-                | ShaderProgram::TexturedDynamicLit
-                | ShaderProgram::StaticVertexGloss
-                | ShaderProgram::Pal5SkinLit
-                | ShaderProgram::Pal5NormalLit
-                | ShaderProgram::Pal5SkinNormalLit
-                | ShaderProgram::Pal5PrelitGloss
-                | ShaderProgram::Pal3Actor
-                | ShaderProgram::Pal3Lightmap
-                | ShaderProgram::Pal3Prop
-                | ShaderProgram::Pal4Effect
-                | ShaderProgram::Pal5PrelitLit
-        );
+        let transform_uv = match program {
+            crate::rendering::ProgramSpec::Custom(desc) => {
+                desc.shadow_caster == crate::rendering::ShadowCasterPolicy::CutoutTransformUv
+            }
+            crate::rendering::ProgramSpec::Builtin(shader) => matches!(
+                shader,
+                ShaderProgram::TexturedNoLight
+                    | ShaderProgram::Pal3aShadow
+                    | ShaderProgram::Pal3SceneSprite
+                    | ShaderProgram::TexturedLightmap
+                    | ShaderProgram::TexturedDynamicLit
+                    | ShaderProgram::StaticVertexGloss
+                    | ShaderProgram::Pal5SkinLit
+                    | ShaderProgram::Pal5NormalLit
+                    | ShaderProgram::Pal5SkinNormalLit
+                    | ShaderProgram::Pal5PrelitGloss
+                    | ShaderProgram::Pal3Actor
+                    | ShaderProgram::Pal3Lightmap
+                    | ShaderProgram::Pal3Prop
+                    | ShaderProgram::Pal5PrelitLit
+            ),
+        };
         let mut cutout_values = [0; 8];
         cutout_values[..4].copy_from_slice(&u32::from(grass).to_ne_bytes());
         cutout_values[4..].copy_from_slice(&u32::from(transform_uv).to_ne_bytes());
@@ -475,11 +480,15 @@ impl Drop for ShadowMap {
     }
 }
 
-fn program_components(program: ShaderProgram) -> VertexComponents {
+fn program_components(program: crate::rendering::ProgramSpec) -> VertexComponents {
     match program {
-        ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle | ShaderProgram::Pal4Effect => {
-            VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD
-        }
+        crate::rendering::ProgramSpec::Custom(desc) => desc.vertex_components,
+        crate::rendering::ProgramSpec::Builtin(shader) => match shader {
+            ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle => {
+                VertexComponents::POSITION
+                    | VertexComponents::DIFFUSE_ARGB
+                    | VertexComponents::TEXCOORD
+            }
         ShaderProgram::Pal5PrelitLit => {
             VertexComponents::POSITION
                 | VertexComponents::NORMAL
@@ -509,7 +518,7 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
             let mut components =
                 VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
             if matches!(
-                program,
+                shader,
                 ShaderProgram::Pal5NormalLit
                     | ShaderProgram::Pal5SkinNormalLit
                     | ShaderProgram::Pal5RigidNormalLit
@@ -539,6 +548,7 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         ShaderProgram::Pal3Prop => {
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD
         }
+    }
     }
 }
 

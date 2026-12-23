@@ -187,10 +187,8 @@ impl DrawFrame {
             if !pal3_lights.is_empty()
                 && !params.pal3_vertex_color
                 && (baked
-                    || matches!(
-                        key.program,
-                        ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
-                    ))
+                    ||                     key.program == ShaderProgram::Pal3Actor
+                        || key.program == ShaderProgram::Pal3Geom)
             {
                 let world = instance.model();
                 let center = params
@@ -358,8 +356,8 @@ impl DrawFrame {
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
             if matches!(
-                material.key().program,
-                ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad
+                material.program_spec().builtin(),
+                Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad)
             ) {
                 self.try_prepare_material(material)?;
             }
@@ -540,8 +538,8 @@ impl DrawFrame {
                 &[self.get_offset(quad.model_slot) as u32],
             );
             if matches!(
-                quad.material.key().program,
-                ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad
+                quad.material.program_spec().builtin(),
+                Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad)
             ) {
                 device.cmd_bind_descriptor_sets(
                     command_buffer,

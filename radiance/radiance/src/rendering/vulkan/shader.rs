@@ -1,6 +1,9 @@
 use super::device::Device;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
-use crate::rendering::{Shader, ShaderProgram, shader::ShaderProgramData};
+use crate::rendering::{
+    ProgramDesc, ProgramSpec, Shader, ShaderProgram, VulkanProgramArtifacts,
+    shader::ShaderProgramData,
+};
 use ash::vk;
 use std::error::Error;
 use std::rc::Rc;
@@ -22,16 +25,45 @@ impl Shader for VulkanShader {
 impl VulkanShader {
     pub fn new(shader: ShaderProgram, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
         let data = get_shader_proram_data(shader);
+        Self::from_parts(
+            data.name,
+            data.vert_src,
+            data.frag_src,
+            data.components,
+            device,
+        )
+    }
 
-        let vert_shader = Self::create_shader_module_from_memory(&device, data.vert_src).unwrap();
-        let frag_shader = Self::create_shader_module_from_memory(&device, data.frag_src).unwrap();
+    pub fn from_desc(desc: &ProgramDesc, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
+        let VulkanProgramArtifacts::Spirv { vert, frag } = desc.vulkan else {
+            return Err(format!("program '{}' has no Vulkan SPIR-V artifacts", desc.id).into());
+        };
+        Self::from_parts(desc.id, vert, frag, desc.vertex_components, device)
+    }
+
+    pub fn from_spec(spec: ProgramSpec, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
+        match spec {
+            ProgramSpec::Builtin(shader) => Self::new(shader, device),
+            ProgramSpec::Custom(desc) => Self::from_desc(desc, device),
+        }
+    }
+
+    fn from_parts(
+        name: &str,
+        vert_src: &[u8],
+        frag_src: &[u8],
+        components: VertexComponents,
+        device: Rc<Device>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let vert_shader = Self::create_shader_module_from_memory(&device, vert_src)?;
+        let frag_shader = Self::create_shader_module_from_memory(&device, frag_src)?;
 
         Ok(Self {
             device,
-            vertex_component_layout: VertexComponentsLayout::from_components(data.components),
+            vertex_component_layout: VertexComponentsLayout::from_components(components),
             vert_shader,
             frag_shader,
-            name: data.name.to_owned(),
+            name: name.to_owned(),
         })
     }
 
@@ -226,23 +258,15 @@ static PAL3_QUAD_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_qu
 static PAL3_QUAD_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.frag.spv"));
 static PAL3_PARTICLE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_particle.frag.spv"));
-static PAL4_EFFECT_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal4_effect.vert.spv"));
-static PAL4_EFFECT_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal4_effect.frag.spv"));
+static PAL5_PRELIT_LIT_FRAG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_lit.frag.spv"));
 
 fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
     match shader {
-        ShaderProgram::Pal4Effect => ShaderProgramData::new(
-            "pal4_effect",
-            PAL4_EFFECT_VERT,
-            PAL4_EFFECT_FRAG,
-            VertexComponents::POSITION
-                | VertexComponents::DIFFUSE_ARGB
-                | VertexComponents::TEXCOORD,
-        ),
         ShaderProgram::Pal5PrelitLit => ShaderProgramData::new(
             "pal5_prelit_lit",
             include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_lit.vert.spv")),
-            PAL4_EFFECT_FRAG,
+            PAL5_PRELIT_LIT_FRAG,
             VertexComponents::POSITION
                 | VertexComponents::NORMAL
                 | VertexComponents::DIFFUSE_ARGB

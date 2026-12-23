@@ -214,7 +214,7 @@ pub(super) fn cylinder_material(texture: Arc<TextureDef>, additive: bool) -> Opt
     #[cfg(not(vita))]
     {
         Some(
-            MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
+            MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
                 .debug_name("PAL4 EFT cylinder")
                 .textures(vec![texture])
                 .params(MaterialParams {

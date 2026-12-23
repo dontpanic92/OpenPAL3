@@ -25,12 +25,12 @@ type CasterCandidate = (
 );
 
 #[inline]
-fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u8, u8, u8, u8, usize) {
+fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u32, u8, u8, u8, usize) {
     let mat = obj.material();
     let key = mat.key();
     (
         key.depth != DepthMode::Skybox,
-        key.program as u8,
+        mat.program_handle().0,
         key.blend as u8,
         key.depth as u8,
         key.cull as u8,

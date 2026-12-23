@@ -56,7 +56,7 @@ impl SwapChain {
                 device.cmd_set_viewport(command_buffer, 0, &[viewport]);
                 device.cmd_set_scissor(command_buffer, 0, &[scissor]);
             }
-            let mut last_program: Option<crate::rendering::ShaderProgram> = None;
+            let mut last_program: Option<crate::rendering::ProgramSpec> = None;
             let mut last_texture_count = None;
             let mut last_layout = vk::PipelineLayout::null();
             let mut last_vertex_buffer = vk::Buffer::null();
@@ -65,7 +65,7 @@ impl SwapChain {
 
             for object in casters {
                 let material = object.material();
-                let program = material.key().program;
+                let program = material.program_spec();
                 let cutout = material.key().blend
                     == crate::rendering::material::BlendMode::AlphaTest
                     || material.params().casts_shadow;

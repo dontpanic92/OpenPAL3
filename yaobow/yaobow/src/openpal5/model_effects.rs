@@ -720,13 +720,12 @@ fn deferred_effect_material(material: MaterialDef, additive: bool) -> Option<Mat
     // Retail `SEManager::Render` runs after water in both PAL5 and PAL5Q, and
     // `SEModel` child `+0x48` sets or clears the additive-blend flag (`0x01000000`).
     let depth = material.depth();
-    if !matches!(
-        material.program(),
-        ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit
-    ) || !matches!(
-        material.blend(),
-        BlendMode::AlphaBlend | BlendMode::Additive
-    ) || depth != DepthMode::TestOnlyLessEqual
+    if !(material.program() == &shared::programs::PAL4_EFFECT_PROGRAM
+        || material.program() == ShaderProgram::Pal5PrelitLit)
+        || !matches!(
+            material.blend(),
+            BlendMode::AlphaBlend | BlendMode::Additive
+        ) || depth != DepthMode::TestOnlyLessEqual
     {
         return None;
     }
@@ -1112,13 +1111,13 @@ mod tests {
     fn deferred_regular_effect_uses_record_blend_and_authored_read_only_depth() {
         for (program, authored, additive, expected) in [
             (
-                ShaderProgram::Pal5PrelitLit,
+                radiance::rendering::ProgramSpec::Builtin(ShaderProgram::Pal5PrelitLit),
                 BlendMode::Additive,
                 false,
                 BlendMode::AlphaBlend,
             ),
             (
-                ShaderProgram::Pal4Effect,
+                radiance::rendering::ProgramSpec::Custom(&shared::programs::PAL4_EFFECT_PROGRAM),
                 BlendMode::AlphaBlend,
                 true,
                 BlendMode::Additive,
@@ -1155,7 +1154,7 @@ mod tests {
             (BlendMode::AlphaTest, DepthMode::TestOnlyLessEqual),
             (BlendMode::AlphaBlend, DepthMode::TestWriteLessEqual),
         ] {
-            let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+            let material = MaterialDef::builder(&shared::programs::PAL4_EFFECT_PROGRAM)
                 .blend(blend)
                 .depth(depth)
                 .build();

@@ -1,8 +1,36 @@
 use super::*;
 
+const SYNTHETIC_EFFECT_PROGRAM: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
+    id: "test.synthetic_effect",
+    vertex_components: crate::rendering::VertexComponents::POSITION
+        .union(crate::rendering::VertexComponents::DIFFUSE_ARGB)
+        .union(crate::rendering::VertexComponents::TEXCOORD),
+    blend_alpha: crate::rendering::BlendAlphaPolicy::StraightAlpha,
+    shadow_caster: crate::rendering::ShadowCasterPolicy::CutoutTransformUv,
+    color_override: crate::rendering::ColorOverridePolicy::PrelitTintFlag,
+    vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
+        vert: &[],
+        frag: &[],
+    },
+    vitagl: crate::rendering::VitaGlProgramArtifacts::Unsupported,
+};
+
+const SYNTHETIC_PLAIN_PROGRAM: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
+    id: "test.synthetic_plain",
+    vertex_components: crate::rendering::VertexComponents::POSITION
+        .union(crate::rendering::VertexComponents::TEXCOORD),
+    blend_alpha: crate::rendering::BlendAlphaPolicy::Standard,
+    shadow_caster: crate::rendering::ShadowCasterPolicy::Standard,
+    color_override: crate::rendering::ColorOverridePolicy::Unsupported,
+    vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
+        vert: &[],
+        frag: &[],
+    },
+    vitagl: crate::rendering::VitaGlProgramArtifacts::Unsupported,
+};
+
 #[test]
 fn effect_material_cache_separates_fog_and_ordering_states() {
-    use crate::rendering::ShaderProgram;
     let identities = [
         (false, false, false),
         (false, false, true),
@@ -12,7 +40,7 @@ fn effect_material_cache_separates_fog_and_ordering_states() {
     ]
     .map(|(fog_exempt, after_water, render_last)| {
         MaterialIdentity::from(
-            &MaterialDef::builder(ShaderProgram::Pal4Effect)
+            &MaterialDef::builder(&SYNTHETIC_EFFECT_PROGRAM)
                 .params(MaterialParams {
                     fog_exempt,
                     after_water,
@@ -28,13 +56,24 @@ fn effect_material_cache_separates_fog_and_ordering_states() {
 }
 
 #[test]
+fn synthetic_custom_programs_have_distinct_keys_and_identities() {
+    let effect = MaterialDef::builder(&SYNTHETIC_EFFECT_PROGRAM).build();
+    let plain = MaterialDef::builder(&SYNTHETIC_PLAIN_PROGRAM).build();
+    assert_eq!(effect.program(), &SYNTHETIC_EFFECT_PROGRAM);
+    assert_eq!(plain.program(), &SYNTHETIC_PLAIN_PROGRAM);
+    assert_ne!(effect.key(), plain.key());
+    assert!(MaterialIdentity::from(&effect) != MaterialIdentity::from(&plain));
+}
+
+#[test]
 fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() {
-    use crate::rendering::{BlendMode, MaterialParams, ShaderProgram};
-    for program in [
-        ShaderProgram::TexturedNoLight,
-        ShaderProgram::TexturedLightmap,
-        ShaderProgram::Pal3Actor,
-        ShaderProgram::Pal4Effect,
+    use crate::rendering::{BlendMode, MaterialParams, ProgramSpec, ShaderProgram};
+    for (program, supports_color) in [
+        (ProgramSpec::Builtin(ShaderProgram::TexturedNoLight), true),
+        (ProgramSpec::Builtin(ShaderProgram::TexturedLightmap), true),
+        (ProgramSpec::Builtin(ShaderProgram::Pal3Actor), false),
+        (ProgramSpec::Custom(&SYNTHETIC_EFFECT_PROGRAM), true),
+        (ProgramSpec::Custom(&SYNTHETIC_PLAIN_PROGRAM), false),
     ] {
         for blend in [
             BlendMode::Opaque,
@@ -45,13 +84,12 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
         ] {
             let material = MaterialDef::builder(program).blend(blend).build();
             assert_eq!(
-                VulkanMaterial::supports_color_override(&material.key(), material.params()),
-                matches!(
-                    program,
-                    ShaderProgram::TexturedNoLight
-                        | ShaderProgram::TexturedLightmap
-                        | ShaderProgram::Pal4Effect
-                ) && !matches!(blend, BlendMode::Multiply)
+                VulkanMaterial::supports_color_override(
+                    material.program_spec(),
+                    material.blend(),
+                    material.params(),
+                ),
+                supports_color && !matches!(blend, BlendMode::Multiply)
             );
         }
     }
@@ -62,8 +100,9 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
         })
         .build();
     assert!(!VulkanMaterial::supports_color_override(
-        &material.key(),
-        material.params()
+        material.program_spec(),
+        material.blend(),
+        material.params(),
     ));
 }
 

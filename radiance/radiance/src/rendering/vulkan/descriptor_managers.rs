@@ -4,7 +4,6 @@ use super::{
     device::Device, image::Image, image_view::ImageView, instance::Instance,
     sampler::VulkanSamplerCache, texture::VulkanTexture,
 };
-use crate::rendering::ShaderProgram;
 use crate::rendering::vulkan::material::VulkanMaterial;
 use crate::rendering::vulkan::uniform_buffers::{MaterialParamsGpu, PerFrameUniformBuffer};
 use ash::prelude::VkResult;
@@ -17,7 +16,7 @@ use std::sync::Mutex;
 const MAX_DESCRIPTOR_SET_COUNT: u32 = 40960;
 const MAX_DESCRIPTOR_COUNT: u32 = 40960;
 
-type PerMaterialLayoutKey = (ShaderProgram, u32);
+type PerMaterialLayoutKey = (crate::rendering::ProgramKey, u32);
 
 pub struct DescriptorManager {
     device: Rc<Device>,

@@ -145,8 +145,8 @@ impl StaticMeshComponent {
                 || !self.component_factory.supports_pal3_node_blend()
                 || !self.geometries.borrow().iter().all(|geometry| {
                     matches!(
-                        geometry.material.program(),
-                        ShaderProgram::Pal3Geom | ShaderProgram::Pal3Lightmap
+                        geometry.material.builtin_program(),
+                        Some(ShaderProgram::Pal3Geom | ShaderProgram::Pal3Lightmap)
                     )
                 })
         }) {

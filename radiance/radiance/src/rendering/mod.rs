@@ -4,6 +4,7 @@ mod material;
 #[cfg(not(vita))]
 mod pal3_quad;
 mod platform;
+mod program;
 mod render_object;
 mod render_target;
 mod rendering_component;
@@ -31,6 +32,10 @@ pub use material::{
 #[cfg(not(vita))]
 pub use pal3_quad::Pal3QuadDraw;
 pub use platform::Window;
+pub use program::{
+    BlendAlphaPolicy, ColorOverridePolicy, ProgramDesc, ProgramHandle, ProgramKey, ProgramSpec,
+    ShadowCasterPolicy, VitaGlProgramArtifacts, VulkanProgramArtifacts,
+};
 pub use render_object::{RenderObject, RenderObjectHandle};
 pub use render_target::RenderTarget;
 pub use rendering_component::RenderingComponent;

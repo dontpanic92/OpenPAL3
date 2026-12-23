@@ -15,8 +15,8 @@ use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     math::{Mat44, Vec2, Vec3},
     rendering::{
-        BlendMode, CullMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
-        VertexBuffer, VertexComponents,
+        BlendMode, CullMode, MaterialDef, MaterialParams, TextureStore, VertexBuffer,
+        VertexComponents,
     },
     scene::CoreEntity,
 };
@@ -100,7 +100,7 @@ impl SpriteTemplate {
             return None;
         }
         let image = image::load_from_memory(bytes).ok()?.to_rgba8();
-        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
             .debug_name("PAL5 sprite emitter")
             .textures(vec![TextureStore::get_or_update_straight(
                 &texture_key,
@@ -823,7 +823,10 @@ mod tests {
         };
 
         let additive_tb = make_template([5, 2]).expect("Particle.tb [5, 2] should be supported");
-        assert_eq!(additive_tb.material.program(), ShaderProgram::Pal4Effect);
+        assert_eq!(
+            additive_tb.material.program(),
+            &crate::programs::PAL4_EFFECT_PROGRAM
+        );
         assert_eq!(additive_tb.material.blend(), BlendMode::Additive);
 
         let additive_dff = make_template([2, 2]).expect("DFF [2, 2] should remain supported");

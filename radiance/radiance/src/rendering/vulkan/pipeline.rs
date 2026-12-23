@@ -48,6 +48,7 @@ impl Pipeline {
             &extent,
             material.shader(),
             &key,
+            material.program_spec(),
             scatter_source,
             water_mask,
             super::water_reflection::is_harbor_water(material),
@@ -77,6 +78,7 @@ impl Pipeline {
         extent: &vk::Extent2D,
         shader: &VulkanShader,
         key: &MaterialKey,
+        program_spec: crate::rendering::ProgramSpec,
         scatter_source: bool,
         water_mask: bool,
         harbor_water: bool,
@@ -107,8 +109,8 @@ impl Pipeline {
             u32::from(key.program == ShaderProgram::Pal3SceneSprite).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::StaticVertexGloss).to_ne_bytes(),
             u32::from(matches!(
-                key.program,
-                ShaderProgram::Pal5SkinLit | ShaderProgram::Pal5SkinNormalLit
+                program_spec.builtin(),
+                Some(ShaderProgram::Pal5SkinLit | ShaderProgram::Pal5SkinNormalLit)
             ))
             .to_ne_bytes(),
             u32::from(key.depth == DepthMode::Skybox).to_ne_bytes(),
@@ -305,36 +307,54 @@ impl Pipeline {
             ),
         };
         // Native quads sample straight RGB and use SRCALPHA for alpha too.
-        let (src_color, src_alpha) = match (key.program, key.blend) {
-            (
-                ShaderProgram::Pal3Quad
-                | ShaderProgram::Pal4Effect
-                | ShaderProgram::Pal5PrelitLit
-                | ShaderProgram::Pal3SceneSprite,
-                BlendMode::AlphaBlend | BlendMode::Additive,
-            )
-            | (ShaderProgram::Pal3Particle | ShaderProgram::Pal3aShadow, BlendMode::AlphaBlend) => {
-                (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+        let straight_alpha_program = matches!(
+            program_spec,
+            crate::rendering::ProgramSpec::Custom(desc)
+                if desc.blend_alpha == crate::rendering::BlendAlphaPolicy::StraightAlpha
+        );
+        let (src_color, src_alpha) = if straight_alpha_program
+            && matches!(key.blend, BlendMode::AlphaBlend | BlendMode::Additive)
+        {
+            (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+        } else {
+            match (program_spec.builtin(), key.blend) {
+                (
+                    Some(
+                        ShaderProgram::Pal3Quad
+                        | ShaderProgram::Pal5PrelitLit
+                        | ShaderProgram::Pal3SceneSprite,
+                    ),
+                    BlendMode::AlphaBlend | BlendMode::Additive,
+                )
+                | (
+                    Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3aShadow),
+                    BlendMode::AlphaBlend,
+                ) => (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA),
+                (Some(ShaderProgram::Pal5Water), BlendMode::AlphaBlend) if harbor_water => {
+                    (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+                }
+                (
+                    Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap),
+                    BlendMode::Additive,
+                ) => (vk::BlendFactor::ONE, vk::BlendFactor::ONE),
+                (_, BlendMode::AlphaBlend)
+                    if depth_writing_blend
+                        || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
+                {
+                    (src_color, vk::BlendFactor::SRC_ALPHA)
+                }
+                _ => (src_color, src_alpha),
             }
-            (ShaderProgram::Pal5Water, BlendMode::AlphaBlend) if harbor_water => {
-                (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
-            }
-            (ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap, BlendMode::Additive) => {
-                (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
-            }
-            (_, BlendMode::AlphaBlend)
-                if depth_writing_blend
-                    || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
-            {
-                (src_color, vk::BlendFactor::SRC_ALPHA)
-            }
-            _ => (src_color, src_alpha),
         };
         // PAL3's opaque coverage pass is a real, non-blended alpha test.
         let blend_enable = blend_enable
             && !(matches!(
-                key.program,
-                ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap | ShaderProgram::Pal3Geom
+                program_spec.builtin(),
+                Some(
+                    ShaderProgram::Pal3Prop
+                        | ShaderProgram::Pal3Lightmap
+                        | ShaderProgram::Pal3Geom
+                )
             ) && key.blend == BlendMode::AlphaTest);
 
         let mut pipeline_color_blend_attachment_state =

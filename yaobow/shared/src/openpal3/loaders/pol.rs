@@ -565,9 +565,9 @@ fn load_pol_model(
 fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     let material = &coverage.material;
     let params = material.params();
-    let opaque_threshold = match material.program() {
-        ShaderProgram::Pal3Lightmap => 0.5,
-        ShaderProgram::Pal3Geom => params.alpha_ref,
+    let opaque_threshold = match material.builtin_program() {
+        Some(ShaderProgram::Pal3Lightmap) => 0.5,
+        Some(ShaderProgram::Pal3Geom) => params.alpha_ref,
         _ => return None,
     };
     if material.blend() != BlendMode::AlphaTest

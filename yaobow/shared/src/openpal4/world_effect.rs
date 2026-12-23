@@ -93,7 +93,7 @@ fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
     #[cfg(not(vita))]
     {
         Some(
-            MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
+            MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
                 .debug_name("PAL4 H_168")
                 .textures(vec![texture])
                 .params(MaterialParams {
@@ -1623,7 +1623,10 @@ impl ObjectEffect {
         loader: &AssetLoader,
         group: impl FnOnce() -> Rc<FieldEffects>,
     ) -> Option<Self> {
-        if !loader.component_factory().supports_pal4_effects() {
+        if !loader
+            .component_factory()
+            .supports_program(&crate::programs::PAL4_EFFECT_PROGRAM)
+        {
             return None;
         }
         let kind = GobObjectType::EFFECT;

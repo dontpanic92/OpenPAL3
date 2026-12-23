@@ -426,8 +426,8 @@ fn pal4_model_color_gpu_composes_clipping_and_preserves_cutouts_and_shared_frame
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal4_effect_gpu_preserves_straight_filtering_blends_depth_and_inherited_fog() {
-    check_quad_gpu(None, Some(ShaderProgram::Pal4Effect));
+fn pal5_prelit_lit_gpu_preserves_straight_filtering_blends_depth_and_inherited_fog() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5PrelitLit));
 }
 
 #[test]
@@ -731,10 +731,8 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut textures,
                 &mut target,
             );
-        } else if let Some(program @ (ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit)) =
-            opacity
-        {
-            check_pal4_effect(
+        } else if let Some(program @ ShaderProgram::Pal5PrelitLit) = opacity {
+            check_prelit_lit(
                 &device,
                 &allocator,
                 &runner,
@@ -1450,7 +1448,7 @@ fn check_color_visibility(
     descriptors.free_per_frame_descriptor_sets(&sets);
 }
 
-fn check_pal4_effect(
+fn check_prelit_lit(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,
     runner: &Rc<AdhocCommandRunner>,
@@ -2219,10 +2217,12 @@ fn check_pal3_geometry(
         let baked = base.program() == ShaderProgram::Pal3Lightmap;
         let packed = base.program() == ShaderProgram::Pal3Geom;
         let lit = !matches!(
-            base.program(),
-            ShaderProgram::TexturedNoLight
-                | ShaderProgram::Pal3aShadow
-                | ShaderProgram::Pal3SceneSprite
+            base.builtin_program(),
+            Some(
+                ShaderProgram::TexturedNoLight
+                    | ShaderProgram::Pal3aShadow
+                    | ShaderProgram::Pal3SceneSprite
+            )
         );
         let mut world = identity;
         if !baked {

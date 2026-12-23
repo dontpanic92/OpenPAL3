@@ -19,8 +19,8 @@ use radiance::{
     components::mesh::skinned_mesh::ArmatureComponent,
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
-        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
-        VertexBuffer, VertexComponents,
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, TextureStore, VertexBuffer,
+        VertexComponents,
     },
     scene::{Camera, CoreEntity, CoreScene},
 };
@@ -5945,7 +5945,7 @@ fn build_combat_shadow_entity(loader: &AssetLoader, radius: f32) -> Option<ComRc
             Some(img)
         });
 
-        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
             .debug_name("PAL4 Combat ActorShadow")
             .textures(vec![tex])
             .params(MaterialParams {
@@ -6009,7 +6009,7 @@ fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
                 image::Rgba([255, 255, 255, 255]),
             ))
         });
-        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
             .debug_name("PAL4 Combat TargetRing")
             .textures(vec![tex])
             .params(MaterialParams {

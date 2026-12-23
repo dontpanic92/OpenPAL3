@@ -29,7 +29,25 @@ fn main() {
     }
     generate_comdef("shared_services.idl", "shared_services_comdef.rs");
 
+    if cfg!(feature = "renderware") && radiance_shader_build::target_supports_vulkan() {
+        build_vulkan_shader("openpal4/pal4_effect.vert");
+        build_vulkan_shader("openpal4/pal4_effect.frag");
+    }
+
     pack_script_bundle();
+}
+
+#[allow(dead_code)]
+fn build_vulkan_shader(shader_name: &str) {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let shader_dir = manifest_dir.join("shaders");
+    let shader_basename = std::path::Path::new(shader_name)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let out_file = out_path(&format!("{shader_basename}.spv"));
+    radiance_shader_build::compile_vulkan_shader(&shader_dir, shader_name, &out_file, &[]);
 }
 
 fn idl_path(idl_file: &str) -> PathBuf {

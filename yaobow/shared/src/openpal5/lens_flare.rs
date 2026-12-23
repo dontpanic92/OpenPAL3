@@ -7,7 +7,7 @@ use radiance::{
     math::{Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, Pal3QuadDraw, RenderingEngine,
-        SamplerDef, ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
+        SamplerDef, TextureStore, VertexBuffer, VertexComponents,
     },
     scene::{Camera, CoreEntity, Viewport},
 };
@@ -75,7 +75,7 @@ impl LensFlare {
                 let uv = uvlist.entries.get(&record.texture_id)?.frames.first()?;
                 let path = format!("/Texture/{}.dds", uv.atlas.replace('\\', "/"));
                 let image = decode_texture(&loader.read_file(&path).ok()?)?;
-                let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+                let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
                     .debug_name("PAL5 lens flare")
                     .textures_with_samplers(
                         vec![TextureStore::get_or_update_straight(&path, || Some(image))],

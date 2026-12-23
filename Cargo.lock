@@ -4218,6 +4218,7 @@ dependencies = [
  "memoffset",
  "mini-fs",
  "radiance-assets",
+ "radiance-shader-build",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -4235,6 +4236,10 @@ dependencies = [
 
 [[package]]
 name = "radiance-assets"
+version = "0.1.0"
+
+[[package]]
+name = "radiance-shader-build"
 version = "0.1.0"
 
 [[package]]
@@ -4829,6 +4834,7 @@ dependencies = [
  "packfs",
  "paste",
  "radiance",
+ "radiance-shader-build",
  "radiance_scripting",
  "rand 0.8.8",
  "regex",

@@ -2,7 +2,9 @@ use image::ImageFormat;
 
 use crate::rendering::texture::TextureStore;
 
-use super::{ShaderProgram, sampler::SamplerDef, texture::TextureDef};
+use super::{
+    ProgramDesc, ProgramKey, ProgramSpec, ShaderProgram, sampler::SamplerDef, texture::TextureDef,
+};
 use std::{io::Read, sync::Arc};
 
 /// Color-blend mode for a material. Today every variant maps to a distinct
@@ -205,7 +207,7 @@ impl Default for MaterialParams {
 /// share both.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub struct MaterialKey {
-    pub program: ShaderProgram,
+    pub program: ProgramKey,
     pub blend: BlendMode,
     pub depth: DepthMode,
     pub cull: CullMode,
@@ -222,7 +224,7 @@ pub struct TextureAnimation {
 #[derive(Clone)]
 pub struct MaterialDef {
     debug_name: String,
-    program: ShaderProgram,
+    program: ProgramSpec,
     textures: Vec<Arc<TextureDef>>,
     samplers: Vec<SamplerDef>,
     params: MaterialParams,
@@ -247,14 +249,18 @@ pub struct MaterialDef {
 impl MaterialDef {
     /// Construct a `MaterialDef` directly. New code should prefer
     /// [`MaterialDef::builder`].
-    pub fn new(name: String, shader: ShaderProgram, textures: Vec<Arc<TextureDef>>) -> Self {
+    pub fn new(
+        name: String,
+        shader: impl Into<ProgramSpec>,
+        textures: Vec<Arc<TextureDef>>,
+    ) -> Self {
         MaterialDefBuilder::new(shader)
             .debug_name(name)
             .textures(textures)
             .build()
     }
 
-    pub fn builder(program: ShaderProgram) -> MaterialDefBuilder {
+    pub fn builder(program: impl Into<ProgramSpec>) -> MaterialDefBuilder {
         MaterialDefBuilder::new(program)
     }
 
@@ -262,12 +268,24 @@ impl MaterialDef {
         &self.debug_name
     }
 
-    pub fn shader(&self) -> ShaderProgram {
+    pub fn shader(&self) -> ProgramKey {
+        self.program.key()
+    }
+
+    pub fn program(&self) -> ProgramKey {
+        self.program.key()
+    }
+
+    pub fn program_spec(&self) -> ProgramSpec {
         self.program
     }
 
-    pub fn program(&self) -> ShaderProgram {
-        self.program
+    pub fn builtin_program(&self) -> Option<ShaderProgram> {
+        self.program.builtin()
+    }
+
+    pub fn custom_program(&self) -> Option<&'static ProgramDesc> {
+        self.program.custom()
     }
 
     pub fn textures(&self) -> &[Arc<TextureDef>] {
@@ -316,7 +334,7 @@ impl MaterialDef {
 
     pub fn key(&self) -> MaterialKey {
         MaterialKey {
-            program: self.program,
+            program: self.program.key(),
             blend: self.blend,
             depth: self.depth,
             cull: self.cull,
@@ -354,8 +372,8 @@ impl MaterialDef {
         self
     }
 
-    pub fn with_program(mut self, program: ShaderProgram) -> Self {
-        self.program = program;
+    pub fn with_program(mut self, program: impl Into<ProgramSpec>) -> Self {
+        self.program = program.into();
         self
     }
 
@@ -434,7 +452,7 @@ impl MaterialDef {
 /// `CullMode::Back`, and default `MaterialParams` (`alpha_ref = 0.5`).
 pub struct MaterialDefBuilder {
     debug_name: String,
-    program: ShaderProgram,
+    program: ProgramSpec,
     textures: Vec<Arc<TextureDef>>,
     samplers: Vec<SamplerDef>,
     params: MaterialParams,
@@ -444,10 +462,10 @@ pub struct MaterialDefBuilder {
 }
 
 impl MaterialDefBuilder {
-    pub fn new(program: ShaderProgram) -> Self {
+    pub fn new(program: impl Into<ProgramSpec>) -> Self {
         Self {
             debug_name: String::new(),
-            program,
+            program: program.into(),
             textures: Vec::new(),
             samplers: Vec::new(),
             params: MaterialParams::default(),

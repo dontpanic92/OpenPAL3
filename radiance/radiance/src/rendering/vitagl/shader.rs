@@ -1,6 +1,9 @@
 use std::ffi::CString;
 
-use crate::rendering::{Shader, ShaderProgram, VertexComponents, shader::ShaderProgramData};
+use crate::rendering::{
+    ProgramSpec, Shader, ShaderProgram, VertexComponents, VitaGlProgramArtifacts,
+    shader::ShaderProgramData,
+};
 
 pub struct VitaGLShader {
     name: String,
@@ -19,8 +22,24 @@ impl Shader for VitaGLShader {
 }
 
 impl VitaGLShader {
+    pub fn from_spec(spec: ProgramSpec) -> anyhow::Result<Self> {
+        let data = match spec {
+            ProgramSpec::Builtin(shader) => get_shader_proram_data(shader),
+            ProgramSpec::Custom(desc) => {
+                let VitaGlProgramArtifacts::Cg { vert, frag } = desc.vitagl else {
+                    anyhow::bail!("program '{}' has no VitaGL Cg artifacts", desc.id);
+                };
+                ShaderProgramData::new(desc.id, vert, frag, desc.vertex_components)
+            }
+        };
+        Self::from_data(data)
+    }
+
     pub fn new(shader: ShaderProgram) -> anyhow::Result<Self> {
-        let data = get_shader_proram_data(shader);
+        Self::from_data(get_shader_proram_data(shader))
+    }
+
+    fn from_data(data: ShaderProgramData) -> anyhow::Result<Self> {
         log::info!("loading shader {}", data.name);
         unsafe {
             use vitagl_sys::*;

@@ -36,7 +36,7 @@ use radiance::{
     math::{Mat44, Quaternion, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
-        ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
+        TextureStore, VertexBuffer, VertexComponents,
     },
     scene::{CoreEntity, CoreScene},
 };
@@ -6194,7 +6194,7 @@ fn eft_quad_material(
     } else {
         BlendMode::AlphaBlend
     };
-    MaterialDef::builder(ShaderProgram::Pal4Effect)
+    MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
         .debug_name("PAL4 Combat EFT Quad")
         .textures(vec![texture])
         .params(MaterialParams {

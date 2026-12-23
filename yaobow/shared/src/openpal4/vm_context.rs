@@ -724,7 +724,11 @@ impl Pal4VmContext {
                 .borrow_mut()
                 .take_pending()
         });
-        if self.component_factory.supports_pal4_effects() && !requests.is_empty() {
+        if self
+            .component_factory
+            .supports_program(&crate::programs::PAL4_EFFECT_PROGRAM)
+            && !requests.is_empty()
+        {
             let effects = self
                 .field_effects
                 .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));

@@ -409,14 +409,14 @@ pub(super) mod tests {
     }
 
     impl ComponentFactory for Factory {
-        fn supports_pal4_effects(&self) -> bool {
+        fn supports_program(&self, _desc: &radiance::rendering::ProgramDesc) -> bool {
             true
         }
 
         fn supports_color_override(&self, material: &MaterialDef) -> bool {
             matches!(
-                material.program(),
-                ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
+                material.builtin_program(),
+                Some(ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap)
             ) && matches!(
                 material.blend(),
                 BlendMode::Opaque
@@ -435,10 +435,11 @@ pub(super) mod tests {
             let draw = Rc::new(Draw {
                 color: Cell::new(None),
                 #[cfg(target_os = "windows")]
-                eft_material: (material.program() == ShaderProgram::Pal4Effect)
+                eft_material: (material.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
                     .then(|| Box::new(material.clone())),
                 #[cfg(target_os = "windows")]
-                eft_geometry: (self.1 && material.program() == ShaderProgram::Pal4Effect)
+                eft_geometry: (self.1
+                    && material.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
                     .then(|| Box::new((RefCell::new(_vertices), _indices))),
                 reject: material.debug_name() == "reject",
                 updates: Cell::new(0),

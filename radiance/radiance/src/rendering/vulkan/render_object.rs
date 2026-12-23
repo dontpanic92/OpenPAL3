@@ -76,7 +76,11 @@ impl RenderObject for VulkanRenderObject {
             }
             return true;
         };
-        if !VulkanMaterial::supports_color_override(self.material.key(), &self.material.params()) {
+        if !VulkanMaterial::supports_color_override(
+            self.material.program_spec(),
+            self.material.key().blend,
+            &self.material.params(),
+        ) {
             return false;
         }
         let state = self.color_override.get_or_init(|| ColorOverride {

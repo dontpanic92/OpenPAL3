@@ -551,3 +551,96 @@ impl MaterialParamsGpu {
         }
     }
 }
+
+#[cfg(test)]
+mod spirv_abi_tests {
+    use super::{MaterialParamsGpu, PerFrameUniformBuffer};
+    use memoffset::offset_of;
+    use radiance_shader_build::spirv_reflect::inspect_uniform_blocks;
+
+    #[test]
+    fn compiled_spirv_ubo_offsets_match_rust_repr_c_structs() {
+        let spv = include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_lit.frag.spv"));
+        let blocks = inspect_uniform_blocks(spv).expect("valid SPIR-V");
+
+        let frame = blocks
+            .iter()
+            .find(|b| (b.set, b.binding) == (0, 0))
+            .expect("PerFrameUbo at set=0, binding=0");
+        assert_eq!(
+            frame.member("view").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, view)
+        );
+        assert_eq!(
+            frame.member("proj").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, projection)
+        );
+        assert_eq!(
+            frame.member("ambient").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, ambient)
+        );
+        let light_pos = frame.member("lightPos").unwrap();
+        assert_eq!(
+            light_pos.offset as usize,
+            offset_of!(PerFrameUniformBuffer, light_pos)
+        );
+        assert_eq!(light_pos.array_stride, Some(16));
+        let light_color = frame.member("lightColor").unwrap();
+        assert_eq!(
+            light_color.offset as usize,
+            offset_of!(PerFrameUniformBuffer, light_color)
+        );
+        assert_eq!(light_color.array_stride, Some(16));
+        assert_eq!(
+            frame.member("sunDir").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, sun_dir)
+        );
+        assert_eq!(
+            frame.member("sunColor").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, sun_color)
+        );
+        let light_vp = frame.member("lightViewProj").unwrap();
+        assert_eq!(
+            light_vp.offset as usize,
+            offset_of!(PerFrameUniformBuffer, light_view_proj)
+        );
+        assert_eq!(light_vp.array_stride, Some(64));
+        assert_eq!(
+            frame.member("cascadeSplits").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, cascade_splits)
+        );
+        assert_eq!(
+            frame.member("shadowParams").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, shadow_params)
+        );
+        assert_eq!(
+            frame.member("fogColor").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, fog_color)
+        );
+        assert_eq!(
+            frame.member("fogParams").unwrap().offset as usize,
+            offset_of!(PerFrameUniformBuffer, fog_params)
+        );
+
+        let material = blocks
+            .iter()
+            .find(|b| (b.set, b.binding) == (3, 0))
+            .expect("MaterialParams at set=3, binding=0");
+        assert_eq!(
+            material.member("tint").unwrap().offset as usize,
+            offset_of!(MaterialParamsGpu, tint)
+        );
+        assert_eq!(
+            material.member("misc").unwrap().offset as usize,
+            offset_of!(MaterialParamsGpu, misc)
+        );
+        assert_eq!(
+            material.member("uv_xform").unwrap().offset as usize,
+            offset_of!(MaterialParamsGpu, uv_xform)
+        );
+        assert_eq!(
+            material.member("ambient").unwrap().offset as usize,
+            offset_of!(MaterialParamsGpu, ambient)
+        );
+    }
+}

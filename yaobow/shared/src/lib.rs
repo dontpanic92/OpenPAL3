@@ -15,6 +15,7 @@ pub mod exporters;
 #[cfg(feature = "tools")]
 pub mod importers;
 pub mod loaders;
+pub mod programs;
 #[cfg(feature = "pal3-runtime")]
 pub mod openpal3;
 #[cfg(feature = "pal4")]
