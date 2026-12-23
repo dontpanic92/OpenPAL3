@@ -38,77 +38,76 @@ impl TitleScene {
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
     ) -> Option<(Self, Option<Pal5Scene>)> {
-        if game == GameType::PAL5Q {
-            return Self::load_prequel(vfs, component_factory)
-                .map(|(title, map)| (title, Some(map)))
-                .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
-                .ok();
-        }
-        Self::load_pal5(vfs, component_factory)
-            .map(|title| (title, None))
-            .map_err(|error| log::warn!("PAL5 title scene unavailable: {error:#}"))
+        Self::load_inner(vfs, component_factory, game)
+            .map_err(|error| log::warn!("{} title scene unavailable: {error:#}", game.app_name()))
             .ok()
     }
 
-    fn load_pal5(
+    fn load_inner(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
-    ) -> anyhow::Result<Self> {
+        game: GameType,
+    ) -> anyhow::Result<(Self, Option<Pal5Scene>)> {
         let table = vfs.read_to_end("/Config/SETable.tb")?;
         let opening = title_composite(&table, TITLE_OPENING)?;
         let main = title_composite(&table, TITLE_MAIN)?;
-        let loader = AssetLoader::new(component_factory, vfs, GameType::PAL5);
+        let loader = AssetLoader::new(component_factory, vfs, game);
+
+        if game == GameType::PAL5Q {
+            let map_name = loader
+                .map_name(9999)
+                .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
+            let camera = EffectCamera::load(
+                &loader,
+                main.camera_role,
+                main.camera_clip,
+                PREQUEL_TITLE_ORIGIN,
+                false,
+            )?;
+            // Retail PAL5Q title state (`0x85569f`, `0x85d096`) overrides map PreLit to 7
+            // and forces full-quality water reflection/refraction.
+            let mut map = Pal5Scene::load_with_options(
+                &loader,
+                map_name,
+                SceneLoadOptions {
+                    pre_lit_override: Some(7.0),
+                    force_full_water: true,
+                },
+            )?;
+            let mut title = Self {
+                scene: map.scene.clone(),
+                pal5_scene: None,
+                camera: Some(camera),
+                model_effects: Vec::new(),
+                lens_cues: [opening.lens_cues, main.lens_cues],
+                effect_clock: None,
+                elapsed: 0.0,
+            };
+            title.update_camera(0.0);
+            let eye = title.scene.camera().transform().position();
+            map.update_grass(0.0, eye);
+            let camera = title.scene.camera();
+            log::info!(
+                "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, general fog off",
+                camera.transform().position(),
+                camera.projection_matrix()[1][1].abs().recip(),
+                camera.near_clip(),
+                camera.far_clip(),
+            );
+            drop(camera);
+            return Ok((title, Some(map)));
+        }
+
         let map_name = loader.map_name(9999).unwrap_or("jiemian");
         let pal5_scene = Pal5Scene::load_environment(&loader, map_name, Some(PAL5_TITLE_SKY));
         let scene = pal5_scene.scene.clone();
-
-        let mut model_effects = vec![];
-        let mut landscape_phases = [false; 2];
-        let mut seen = std::collections::HashSet::new();
-        for &id in opening.model_effects.iter().chain(&main.model_effects) {
-            if !seen.insert(id) {
-                continue;
-            }
-            let phases = [
-                opening.model_effects.contains(&id),
-                main.model_effects.contains(&id),
-            ];
-            let children = indexed_model_effect(&table, id)
-                .with_context(|| format!("invalid PAL5 title backdrop {id}"))?;
-            for child in children {
-                let role = u32::from(child.model_id);
-                let keyed_color = child.keys().any(|key| key.argb != u32::MAX);
-                let fallback_clip = (role == 8000).then_some("load/jiemianyun.anm");
-                match TimedModelEffect::load(&loader, child, PAL5_TITLE_ORIGIN, fallback_clip) {
-                    Ok(effect) => {
-                        if role == 7001 {
-                            for (has_landscape, in_phase) in landscape_phases.iter_mut().zip(phases)
-                            {
-                                *has_landscape |= in_phase;
-                            }
-                        }
-                        let entity = effect.entity().clone();
-                        if !effect.timing().is_timed() && phases == [true; 2] && !keyed_color {
-                            scene.add_entity(entity);
-                            continue;
-                        }
-                        entity.set_visible(false);
-                        entity.set_enabled(false);
-                        scene.add_entity(entity);
-                        model_effects.push((phases, effect));
-                    }
-                    Err(error) if role == 7001 || phases != [true; 2] => {
-                        return Err(error.context(format!("PAL5 title backdrop {id}, role {role}")));
-                    }
-                    Err(error) => log::warn!("PAL5 title backdrop {id}, role {role}: {error:#}"),
-                }
-            }
-        }
-        anyhow::ensure!(
-            landscape_phases == [true; 2],
-            "PAL5 title backdrop is missing the landscape in a phase"
-        );
-
+        let model_effects = load_pal5_model_effects(
+            &loader,
+            &table,
+            &scene,
+            &opening.model_effects,
+            &main.model_effects,
+        )?;
         let camera = EffectCamera::load(
             &loader,
             main.camera_role,
@@ -130,68 +129,18 @@ impl TitleScene {
             scene.camera_mut().transform_mut().set_matrix(fallback);
         }
 
-        Ok(Self {
-            scene,
-            pal5_scene: Some(pal5_scene),
-            camera,
-            model_effects,
-            lens_cues: [opening.lens_cues, main.lens_cues],
-            effect_clock: None,
-            elapsed: 0.0,
-        })
-    }
-
-    fn load_prequel(
-        vfs: Rc<MiniFs>,
-        component_factory: Rc<dyn ComponentFactory>,
-    ) -> anyhow::Result<(Self, Pal5Scene)> {
-        let loader = AssetLoader::new(component_factory, vfs.clone(), GameType::PAL5Q);
-        let map_name = loader
-            .map_name(9999)
-            .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
-        let table = vfs.read_to_end("/Config/SETable.tb")?;
-        let opening = title_composite(&table, TITLE_OPENING)?;
-        let camera_effect = title_composite(&table, TITLE_MAIN)?;
-        let camera = EffectCamera::load(
-            &loader,
-            camera_effect.camera_role,
-            camera_effect.camera_clip,
-            PREQUEL_TITLE_ORIGIN,
-            false,
-        )?;
-        // Retail PAL5Q title state (`0x85569f`, `0x85d096`) overrides map PreLit to 7
-        // and forces full-quality water reflection/refraction.
-        let mut map = Pal5Scene::load_with_options(
-            &loader,
-            map_name,
-            SceneLoadOptions {
-                pre_lit_override: Some(7.0),
-                force_full_water: true,
+        Ok((
+            Self {
+                scene,
+                pal5_scene: Some(pal5_scene),
+                camera,
+                model_effects,
+                lens_cues: [opening.lens_cues, main.lens_cues],
+                effect_clock: None,
+                elapsed: 0.0,
             },
-        )?;
-        let scene = map.scene.clone();
-        let mut title = Self {
-            scene,
-            pal5_scene: None,
-            camera: Some(camera),
-            model_effects: Vec::new(),
-            lens_cues: [opening.lens_cues, camera_effect.lens_cues],
-            effect_clock: None,
-            elapsed: 0.0,
-        };
-        title.update_camera(0.0);
-        let eye = title.scene.camera().transform().position();
-        map.update_grass(0.0, eye);
-        let camera = title.scene.camera();
-        log::info!(
-            "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, general fog off",
-            camera.transform().position(),
-            camera.projection_matrix()[1][1].abs().recip(),
-            camera.near_clip(),
-            camera.far_clip(),
-        );
-        drop(camera);
-        Ok((title, map))
+            None,
+        ))
     }
 
     pub fn update_camera(&mut self, delta_sec: f32) {
@@ -220,4 +169,56 @@ impl TitleScene {
             scene.advance_sky(delta_sec);
         }
     }
+}
+
+fn load_pal5_model_effects(
+    loader: &AssetLoader,
+    table: &[u8],
+    scene: &ComRc<IScene>,
+    opening_ids: &[u32],
+    main_ids: &[u32],
+) -> anyhow::Result<Vec<([bool; 2], TimedModelEffect)>> {
+    let mut model_effects = Vec::new();
+    let mut landscape_phases = [false; 2];
+    let mut seen = std::collections::HashSet::new();
+    for &id in opening_ids.iter().chain(main_ids) {
+        if !seen.insert(id) {
+            continue;
+        }
+        let phases = [opening_ids.contains(&id), main_ids.contains(&id)];
+        let children = indexed_model_effect(table, id)
+            .with_context(|| format!("invalid PAL5 title backdrop {id}"))?;
+        for child in children {
+            let role = u32::from(child.model_id);
+            let keyed_color = child.keys().any(|key| key.argb != u32::MAX);
+            let fallback_clip = (role == 8000).then_some("load/jiemianyun.anm");
+            match TimedModelEffect::load(loader, child, PAL5_TITLE_ORIGIN, fallback_clip) {
+                Ok(effect) => {
+                    if role == 7001 {
+                        for (has_landscape, in_phase) in landscape_phases.iter_mut().zip(phases) {
+                            *has_landscape |= in_phase;
+                        }
+                    }
+                    let entity = effect.entity().clone();
+                    if !effect.timing().is_timed() && phases == [true; 2] && !keyed_color {
+                        scene.add_entity(entity);
+                        continue;
+                    }
+                    entity.set_visible(false);
+                    entity.set_enabled(false);
+                    scene.add_entity(entity);
+                    model_effects.push((phases, effect));
+                }
+                Err(error) if role == 7001 || phases != [true; 2] => {
+                    return Err(error.context(format!("PAL5 title backdrop {id}, role {role}")));
+                }
+                Err(error) => log::warn!("PAL5 title backdrop {id}, role {role}: {error:#}"),
+            }
+        }
+    }
+    anyhow::ensure!(
+        landscape_phases == [true; 2],
+        "PAL5 title backdrop is missing the landscape in a phase"
+    );
+    Ok(model_effects)
 }
