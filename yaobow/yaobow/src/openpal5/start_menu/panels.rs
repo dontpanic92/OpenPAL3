@@ -75,16 +75,10 @@ pub(super) fn load_dlc(vfs: &MiniFs) -> Vec<DlcChapter> {
 pub(super) fn picture_ids(
     panel: &MenuPanel,
     chapters: &[DlcChapter],
+    save_cards: Option<&layout::SaveCardLayout>,
     game: GameType,
 ) -> impl Iterator<Item = u32> {
-    let states = |pictures: PictureStates| {
-        [
-            pictures.normal,
-            pictures.hover,
-            pictures.down,
-            pictures.disabled,
-        ]
-    };
+    let states = |pictures: PictureStates| pictures.all();
     panel
         .controls
         .iter()
@@ -113,8 +107,10 @@ pub(super) fn picture_ids(
         )
         .chain((panel.kind == PanelKind::Music).then_some(music::LIST_BACKING))
         .chain(
-            (panel.kind == PanelKind::Load && game == GameType::PAL5Q)
-                .then(save_cards::picture_ids)
+            (panel.kind == PanelKind::Load)
+                .then_some(save_cards)
+                .flatten()
+                .map(layout::SaveCardLayout::picture_ids)
                 .into_iter()
                 .flatten(),
         )
@@ -300,6 +296,7 @@ impl Pal5StartMenuDirector {
         offset_x: f32,
         offset_y: f32,
         load_confirmation: Option<&MenuPanel>,
+        save_cards: Option<&layout::SaveCardLayout>,
     ) {
         let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
         let mut state = self.panel_state.borrow_mut();
@@ -488,10 +485,11 @@ impl Pal5StartMenuDirector {
                     None,
                 );
             } else if name == "ButtonLoadContent" {
-                if self.game == GameType::PAL5Q {
+                if let Some(card_layout) = save_cards {
                     self.render_save_cards(
                         ui,
                         rect,
+                        card_layout,
                         scale,
                         &mut pointer,
                         &mut state,

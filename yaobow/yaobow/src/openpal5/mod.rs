@@ -11,6 +11,7 @@ pub mod commands;
 pub mod context;
 pub mod director;
 mod effect_camera;
+mod flash;
 mod lua51;
 mod model_effects;
 mod profile;
@@ -18,6 +19,7 @@ mod script_timers;
 pub mod service;
 mod start_menu;
 mod transition;
+mod ui_xml;
 mod world;
 
 pub use director::Pal5StoryDirector;

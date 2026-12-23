@@ -3,9 +3,7 @@ use common::store_ext::StoreExt2;
 use imgui::MouseButton;
 
 use super::Pal5ScriptContext;
-use crate::openpal5::start_menu::layout::{
-    LayoutVariant, MenuLayout, PictureStates, Rect, absolute_rect,
-};
+use crate::openpal5::ui_xml::{LayoutVariant, PictureStates, Rect, absolute_rect};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Difficulty {
@@ -35,7 +33,7 @@ pub(super) struct Picker {
 
 impl Picker {
     fn path(display: [f32; 2]) -> &'static str {
-        match MenuLayout::for_display(display[0], display[1]) {
+        match LayoutVariant::for_display(display[0], display[1]) {
             LayoutVariant::Standard => "/UI/ModeDlg1280.xml",
             LayoutVariant::Widescreen => "/UI/ModeDlg1440.xml",
         }

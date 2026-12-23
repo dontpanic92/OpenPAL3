@@ -651,7 +651,7 @@ impl Pal5StartMenuDirector {
                 if self.game == GameType::PAL5Q {
                     modal_panel = Some(panel);
                 } else {
-                    self.render_panel(ui, panel, scale, offset_x, offset_y, None);
+                    self.render_panel(ui, panel, scale, offset_x, offset_y, None, None);
                     return;
                 }
             } else {
@@ -837,7 +837,15 @@ impl Pal5StartMenuDirector {
                     .panels
                     .iter()
                     .find(|panel| panel.kind == PanelKind::LoadConfirm);
-                self.render_panel(ui, panel, scale, offset_x, offset_y, load_confirmation);
+                self.render_panel(
+                    ui,
+                    panel,
+                    scale,
+                    offset_x,
+                    offset_y,
+                    load_confirmation,
+                    layout.save_cards.as_ref(),
+                );
             }
         }
     }
@@ -1345,7 +1353,7 @@ fn load_assets(
                 &mut textures,
                 &mut sprites,
             );
-            for id in panels::picture_ids(panel, dlc_chapters, game) {
+            for id in panels::picture_ids(panel, dlc_chapters, layout.save_cards.as_ref(), game) {
                 ensure_sprite(
                     id,
                     vfs,
@@ -1396,7 +1404,7 @@ fn load_layout(vfs: &MiniFs, path: &str) -> anyhow::Result<MenuLayout> {
 
 fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant) -> MenuLayout {
     let widescreen = variant == layout::LayoutVariant::Widescreen;
-    let mut menu = load_layout(vfs, variant.path()).unwrap_or_else(|error| {
+    let mut menu = load_layout(vfs, layout::menu_layout_path(variant)).unwrap_or_else(|error| {
         log::warn!(
             "{} start menu: {error}; using built-in {variant:?} fallback",
             game.app_name()
@@ -1416,8 +1424,18 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
             Ok(panel) => menu.panels.push(panel),
             Err(error) => log::warn!("PAL5Q start menu: load confirmation unavailable: {error}"),
         }
+        let option_path = layout::option_layout_path(variant);
         match vfs
-            .read_to_end(variant.music_path())
+            .read_to_end(option_path)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| layout::parse_save_cards_layout(&bytes))
+        {
+            Ok(save_cards) => menu.save_cards = Some(save_cards),
+            Err(error) => log::warn!("PAL5Q start menu: {option_path} unavailable: {error}"),
+        }
+        let music_path = layout::music_layout_path(variant);
+        match vfs
+            .read_to_end(music_path)
             .map_err(anyhow::Error::from)
             .and_then(|bytes| layout::parse_music_panel(&bytes))
         {
@@ -1445,10 +1463,7 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
                 }
             }
             Err(error) => {
-                log::warn!(
-                    "PAL5Q start menu: {} unavailable: {error}",
-                    variant.music_path()
-                );
+                log::warn!("PAL5Q start menu: {music_path} unavailable: {error}");
                 menu.buttons
                     .retain(|button| button.action != MenuAction::Music);
             }
@@ -1507,6 +1522,7 @@ fn synthetic_layout(widescreen: bool) -> MenuLayout {
         height,
         buttons,
         panels: Vec::new(),
+        save_cards: None,
     }
 }
 

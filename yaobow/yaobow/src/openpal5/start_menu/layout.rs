@@ -1,5 +1,13 @@
 use anyhow::{anyhow, bail};
-use encoding::{DecoderTrap, Encoding};
+
+pub use crate::openpal5::ui_xml::{
+    LayoutVariant, PictureStates, Rect, SaveCardLayout, Scrollbar, panel_picture_id,
+    parse_save_cards_layout,
+};
+use crate::openpal5::ui_xml::{
+    absolute_rect, argb_color, decode_gbk_xml, panel_pictures, parse_scrollbar, required_attr,
+    required_f32, required_u32,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -11,37 +19,6 @@ pub enum MenuAction {
     Music,
     Info,
     Quit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl Rect {
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
-    }
-
-    pub fn scaled(self, scale: f32, offset_x: f32, offset_y: f32) -> Self {
-        Self {
-            x: offset_x + self.x * scale,
-            y: offset_y + self.y * scale,
-            width: self.width * scale,
-            height: self.height * scale,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PictureStates {
-    pub normal: u32,
-    pub hover: u32,
-    pub down: u32,
-    pub disabled: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +36,7 @@ pub struct MenuLayout {
     pub height: f32,
     pub buttons: Vec<MenuButton>,
     pub panels: Vec<MenuPanel>,
+    pub save_cards: Option<SaveCardLayout>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,51 +84,35 @@ pub struct MusicRowStyle {
     pub sound: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Scrollbar {
-    pub up: PictureStates,
-    pub thumb: PictureStates,
-    pub down: PictureStates,
-    pub end_size: f32,
-    pub thumb_size: f32,
-}
-
 impl MenuLayout {
     pub fn for_display(display_width: f32, display_height: f32) -> LayoutVariant {
-        if display_width / display_height >= 1.5 {
-            LayoutVariant::Widescreen
-        } else {
-            LayoutVariant::Standard
-        }
+        LayoutVariant::for_display(display_width, display_height)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayoutVariant {
-    Standard,
-    Widescreen,
+pub fn menu_layout_path(variant: LayoutVariant) -> &'static str {
+    match variant {
+        LayoutVariant::Standard => "/UI/StartMenuDlg1280.xml",
+        LayoutVariant::Widescreen => "/UI/StartMenuDlg1440.xml",
+    }
 }
 
-impl LayoutVariant {
-    pub fn path(self) -> &'static str {
-        match self {
-            Self::Standard => "/UI/StartMenuDlg1280.xml",
-            Self::Widescreen => "/UI/StartMenuDlg1440.xml",
-        }
+pub fn music_layout_path(variant: LayoutVariant) -> &'static str {
+    match variant {
+        LayoutVariant::Standard => "/UI/MusicDlg1280.xml",
+        LayoutVariant::Widescreen => "/UI/MusicDlg1440.xml",
     }
+}
 
-    pub fn music_path(self) -> &'static str {
-        match self {
-            Self::Standard => "/UI/MusicDlg1280.xml",
-            Self::Widescreen => "/UI/MusicDlg1440.xml",
-        }
+pub fn option_layout_path(variant: LayoutVariant) -> &'static str {
+    match variant {
+        LayoutVariant::Standard => "/UI/OptionDlg1280.xml",
+        LayoutVariant::Widescreen => "/UI/OptionDlg1440.xml",
     }
 }
 
 pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
-    let text = encoding::all::GBK
-        .decode(bytes, DecoderTrap::Replace)
-        .map_err(|_| anyhow!("StartMenuDlg is not valid GBK"))?;
+    let text = decode_gbk_xml(bytes, "StartMenuDlg")?;
     let doc = roxmltree::Document::parse(&text)?;
     let root = doc
         .root_element()
@@ -227,13 +189,12 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         height,
         buttons,
         panels,
+        save_cards: None,
     })
 }
 
 pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    let text = encoding::all::GBK
-        .decode(bytes, DecoderTrap::Replace)
-        .map_err(|_| anyhow!("MusicDlg is not valid GBK"))?;
+    let text = decode_gbk_xml(bytes, "MusicDlg")?;
     let doc = roxmltree::Document::parse(&text)?;
     let node = doc
         .descendants()
@@ -246,9 +207,7 @@ pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
 }
 
 pub fn parse_load_confirmation(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    let text = encoding::all::GBK
-        .decode(bytes, DecoderTrap::Replace)
-        .map_err(|_| anyhow!("AskBox is not valid GBK"))?;
+    let text = decode_gbk_xml(bytes, "AskBox")?;
     let doc = roxmltree::Document::parse(&text)?;
     let root = doc.root_element();
     let node = root
@@ -277,13 +236,7 @@ fn parse_panel(
         .filter(|child| child.attribute("Width").is_some() && child.attribute("Height").is_some())
         .map(|child| {
             let scrollbar = if child.attribute("Type") == Some("8") {
-                Some(Scrollbar {
-                    up: panel_pictures(&child, "Btn0")?,
-                    thumb: panel_pictures(&child, "Btn1")?,
-                    down: panel_pictures(&child, "Btn2")?,
-                    end_size: required_f32(&child, "SideSize")?,
-                    thumb_size: required_f32(&child, "MidSize")?,
-                })
+                Some(parse_scrollbar(&child)?)
             } else {
                 None
             };
@@ -345,62 +298,6 @@ fn parse_panel(
     })
 }
 
-fn argb_color(argb: i32) -> [f32; 4] {
-    let [a, r, g, b] = argb.to_be_bytes();
-    [r, g, b, a].map(|channel| f32::from(channel) / 255.0)
-}
-
-pub fn panel_picture_id(id: u32) -> u32 {
-    // OIRAMLOOK panel controls address UV entries starting at one.
-    id.saturating_sub(1)
-}
-
-fn panel_pictures(node: &roxmltree::Node, prefix: &str) -> anyhow::Result<PictureStates> {
-    let normal = required_u32(node, &format!("{prefix}NormalPic"))?;
-    let get = |suffix| {
-        panel_picture_id(
-            node.attribute(format!("{prefix}{suffix}").as_str())
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(normal),
-        )
-    };
-    Ok(PictureStates {
-        normal: panel_picture_id(normal),
-        hover: get("MouseOnPic"),
-        down: get("MouseDownPic"),
-        disabled: get("DisablePic"),
-    })
-}
-
-pub(in crate::openpal5) fn absolute_rect(
-    node: &roxmltree::Node,
-    root: &roxmltree::Node,
-) -> anyhow::Result<Rect> {
-    let mut x = 0.0;
-    let mut y = 0.0;
-    let mut current = Some(*node);
-    while let Some(candidate) = current {
-        if candidate == *root {
-            break;
-        }
-        x += candidate
-            .attribute("Left")
-            .and_then(|value| value.parse::<f32>().ok())
-            .unwrap_or(0.0);
-        y += candidate
-            .attribute("Top")
-            .and_then(|value| value.parse::<f32>().ok())
-            .unwrap_or(0.0);
-        current = candidate.parent();
-    }
-    Ok(Rect {
-        x,
-        y,
-        width: required_f32(node, "Width")?,
-        height: required_f32(node, "Height")?,
-    })
-}
-
 fn panel_kind(tag: &str) -> Option<PanelKind> {
     match tag {
         "PlaneDLC" => Some(PanelKind::Dlc),
@@ -458,30 +355,10 @@ fn sort_in_original_order(buttons: &mut [MenuButton]) {
     });
 }
 
-fn required_f32(node: &roxmltree::Node, attribute: &str) -> anyhow::Result<f32> {
-    required_attr(node, attribute)
-}
-
-fn required_u32(node: &roxmltree::Node, attribute: &str) -> anyhow::Result<u32> {
-    required_attr(node, attribute)
-}
-
-fn required_attr<T: std::str::FromStr>(
-    node: &roxmltree::Node,
-    attribute: &str,
-) -> anyhow::Result<T> {
-    node.attribute(attribute)
-        .ok_or_else(|| anyhow!("{} lacks {attribute}", node.tag_name().name()))
-        .and_then(|value| {
-            value
-                .parse()
-                .map_err(|_| anyhow!("invalid {attribute} on {}", node.tag_name().name()))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use encoding::Encoding;
 
     fn control(tag: &str, x: u32) -> String {
         format!(
