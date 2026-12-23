@@ -607,12 +607,8 @@ impl AssetLoader {
         Ok(entity)
     }
 
-    pub fn load_socket_effect_model(
-        &self,
-        model_id: u32,
-        fog_exempt: bool,
-    ) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_role_effect_model(model_id, fog_exempt, ModelUsage::SocketEffect)
+    pub fn load_socket_effect_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_role_effect_model(model_id, false, ModelUsage::SocketEffect)
     }
 
     pub fn load_unlit_effect_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
@@ -813,8 +809,7 @@ impl AssetLoader {
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
-                dynamic_lighting: usage != ModelUsage::UnlitEffect
-                    && (!fog_exempt || usage == ModelUsage::SocketEffect),
+                dynamic_lighting: usage != ModelUsage::UnlitEffect && !fog_exempt,
                 normal_maps: !fog_exempt && usage != ModelUsage::UnlitEffect,
                 pal5_clump_pipeline: use_clump_pipeline,
                 billboard_lighting: (!fog_exempt

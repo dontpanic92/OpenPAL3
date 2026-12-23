@@ -96,7 +96,6 @@ impl Pal5ScriptContext {
         match MountedModelEffect::load_scaled(
             &self.asset_loader,
             &npc.entity,
-            npc.model_id,
             defer_translucent,
             table,
             id,
@@ -150,7 +149,6 @@ impl Pal5ScriptContext {
         match MountedModelEffect::load_scaled(
             &self.asset_loader,
             &anchor,
-            0,
             defer_translucent,
             table,
             id,
@@ -202,7 +200,6 @@ impl Pal5ScriptContext {
         match MountedModelEffect::load_scaled(
             &self.asset_loader,
             &player,
-            role_id,
             defer_translucent,
             table,
             id,

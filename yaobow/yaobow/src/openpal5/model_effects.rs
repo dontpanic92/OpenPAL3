@@ -15,7 +15,6 @@ use shared::openpal5::asset_loader::AssetLoader;
 
 use super::context::point_light::find_socket_anchor;
 
-const PREQUEL_TITLE_SHIP: i32 = 13581;
 const MAX_PROJECTILE_SLOTS: usize = 16;
 
 struct Effect(Vec<Child>, f32);
@@ -24,7 +23,6 @@ impl Effect {
     fn load_record(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
-        actor_model: i32,
         defer_translucent: bool,
         id: u32,
         record: ModelEffectRecord,
@@ -48,16 +46,7 @@ impl Effect {
         let children = record
             .children
             .into_iter()
-            .map(|spec| {
-                Child::load(
-                    loader,
-                    actor,
-                    actor_model,
-                    defer_translucent,
-                    spec,
-                    attach_to_actor,
-                )
-            })
+            .map(|spec| Child::load(loader, actor, defer_translucent, spec, attach_to_actor))
             .collect::<Result<_>>()?;
         Ok(Self(children, record.duration))
     }
@@ -191,21 +180,9 @@ impl ProjectileFlight {
 }
 
 impl MountedModelEffect {
-    pub(super) fn load(
-        loader: &AssetLoader,
-        actor: &ComRc<IEntity>,
-        actor_model: i32,
-        defer_translucent: bool,
-        table: &[u8],
-        id: u32,
-    ) -> Result<Self> {
-        Self::load_scaled(loader, actor, actor_model, defer_translucent, table, id, 1.)
-    }
-
     pub(super) fn load_scaled(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
-        actor_model: i32,
         defer_translucent: bool,
         table: &[u8],
         id: u32,
@@ -220,7 +197,6 @@ impl MountedModelEffect {
                 MountedType3Effect::load_record(
                     loader,
                     actor,
-                    actor_model,
                     defer_translucent,
                     id,
                     record,
@@ -233,7 +209,6 @@ impl MountedModelEffect {
                 MountedProjectileEffect::load_record(
                     loader,
                     actor,
-                    actor_model,
                     defer_translucent,
                     table,
                     id,
@@ -281,21 +256,12 @@ impl MountedType3Effect {
     fn load_record(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
-        actor_model: i32,
         defer_translucent: bool,
         id: u32,
         record: ModelEffectRecord,
         scale: f32,
     ) -> Result<Self> {
-        let mut effect = Effect::load_record(
-            loader,
-            actor,
-            actor_model,
-            defer_translucent,
-            id,
-            record,
-            true,
-        )?;
+        let mut effect = Effect::load_record(loader, actor, defer_translucent, id, record, true)?;
         let mounts = effect
             .0
             .iter()
@@ -344,7 +310,6 @@ impl MountedProjectileEffect {
     fn load_record(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
-        actor_model: i32,
         defer_translucent: bool,
         table: &[u8],
         id: u32,
@@ -382,7 +347,6 @@ impl MountedProjectileEffect {
             let effect = Effect::load_record(
                 loader,
                 &mount,
-                actor_model,
                 defer_translucent,
                 record.sub_effect_id,
                 sub_record,
@@ -586,7 +550,6 @@ impl Child {
     fn load(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
-        actor_model: i32,
         defer_translucent: bool,
         spec: ModelEffectChild,
         attach_to_actor: bool,
@@ -596,7 +559,6 @@ impl Child {
         } else {
             actor.clone()
         };
-        let wake_shading = actor_model == PREQUEL_TITLE_SHIP && spec.socket == b'1';
         ensure!(
             [spec.start_delay, spec.repeat_interval, spec.duration]
                 .into_iter()
@@ -613,7 +575,7 @@ impl Child {
             "unsupported model effect overlap: {count}"
         );
         let instances = (0..count)
-            .map(|_| Instance::load(loader, &spec, wake_shading, defer_translucent))
+            .map(|_| Instance::load(loader, &spec, defer_translucent))
             .collect::<Result<_>>()?;
         Ok(Self {
             spec,
@@ -635,10 +597,9 @@ impl Instance {
     fn load(
         loader: &AssetLoader,
         spec: &ModelEffectChild,
-        wake_shading: bool,
         defer_translucent: bool,
     ) -> Result<Self> {
-        let entity = loader.load_socket_effect_model(spec.model_id.into(), wake_shading)?;
+        let entity = loader.load_socket_effect_model(spec.model_id.into())?;
         let roots = entity.children();
         let [clump] = roots.as_slice() else {
             anyhow::bail!("expected one clump in effect model {}", spec.model_id);
@@ -660,18 +621,15 @@ impl Instance {
         entity.set_enabled(false);
         let mut meshes = Vec::new();
         let keyed_color = spec.keys().any(|key| key.argb != u32::MAX);
-        if keyed_color || defer_translucent {
-            collect_static_meshes(&entity, &mut meshes);
-        }
-        if defer_translucent {
-            for mesh in &meshes {
-                let mesh = mesh.inner::<StaticMeshComponent>();
-                for index in 0..mesh.geometry_count() {
-                    let material = mesh.get_geometries()[index].material.clone();
-                    if let Some(material) = deferred_effect_material(material, spec.additive_blend)
-                    {
-                        mesh.replace_material(index, material);
-                    }
+        collect_static_meshes(&entity, &mut meshes);
+        for mesh in &meshes {
+            let mesh = mesh.inner::<StaticMeshComponent>();
+            for index in 0..mesh.geometry_count() {
+                let material = mesh.get_geometries()[index].material.clone();
+                if let Some(material) =
+                    effect_material_override(material, defer_translucent, spec.additive_blend)
+                {
+                    mesh.replace_material(index, material);
                 }
             }
         }
@@ -764,6 +722,29 @@ impl Instance {
     }
 }
 
+fn effect_material_override(
+    material: MaterialDef,
+    defer_translucent: bool,
+    additive: bool,
+) -> Option<MaterialDef> {
+    // Retail `SEManager::RenderShadow` (`Pal5Q.exe 0x676670`) only submits type-7
+    // composite effects; type-3 / type-1 model effects never cast shadows.
+    let had_shadow = material.params().casts_shadow;
+    let material = if had_shadow {
+        let mut params = *material.params();
+        params.casts_shadow = false;
+        material.with_params(params)
+    } else {
+        material
+    };
+    if defer_translucent {
+        if let Some(deferred) = deferred_effect_material(material.clone(), additive) {
+            return Some(deferred);
+        }
+    }
+    had_shadow.then_some(material)
+}
+
 fn deferred_effect_material(material: MaterialDef, additive: bool) -> Option<MaterialDef> {
     // Map the retail regular queue onto Vulkan's post-water translucent pass.
     let depth = material.depth();
@@ -829,15 +810,29 @@ mod tests {
                 BlendMode::Additive,
             ),
         ] {
+            let mut params = radiance::rendering::MaterialParams::default();
+            params.casts_shadow = true;
             let material = MaterialDef::builder(program)
                 .blend(authored)
                 .depth(DepthMode::TestOnlyLessEqual)
+                .params(params)
                 .build();
-            let deferred = deferred_effect_material(material, additive).unwrap();
+            let deferred = effect_material_override(material, true, additive).unwrap();
             assert!(deferred.params().after_water);
+            assert!(!deferred.params().casts_shadow);
             assert_eq!(deferred.blend(), expected);
             assert_eq!(deferred.depth(), DepthMode::TestOnlyLessEqual);
         }
+
+        let mut shadow_params = radiance::rendering::MaterialParams::default();
+        shadow_params.casts_shadow = true;
+        let opaque = MaterialDef::builder(ShaderProgram::TexturedDynamicLit)
+            .blend(BlendMode::Opaque)
+            .params(shadow_params)
+            .build();
+        let non_deferred = effect_material_override(opaque, false, false).unwrap();
+        assert!(!non_deferred.params().casts_shadow);
+        assert!(!non_deferred.params().after_water);
     }
 
     #[test]

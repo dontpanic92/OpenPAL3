@@ -1577,6 +1577,7 @@ struct Pal5AtomicState {
     no_depth_write: bool,
     additive: bool,
     use_first_material_ambient: bool,
+    no_fog: bool,
 }
 
 fn pal5_atomic_state(materials: &[Material]) -> Pal5AtomicState {
@@ -1601,6 +1602,7 @@ impl Pal5AtomicState {
                 b'*' => self.no_depth_write = true,
                 b')' => self.additive = true,
                 b'M' => self.use_first_material_ambient = true,
+                b'N' => self.no_fog = true,
                 _ => {}
             }
         }
@@ -1732,6 +1734,7 @@ pub(crate) fn create_geometry_internal(
             state.two_sided |= frame_state.two_sided;
             state.alpha_test |= frame_state.alpha_test;
             state.use_first_material_ambient |= frame_state.use_first_material_ambient;
+            state.no_fog |= frame_state.no_fog;
             state
         });
     let foliage_lighting = generated_foliage || legacy_foliage_lighting(frame_prt);
@@ -2092,6 +2095,12 @@ pub(crate) fn create_geometry_internal(
                         && state.no_depth_write
                     {
                         md = md.with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual);
+                    }
+                    // Retail blended rigid callbacks disable fog only when `prt` sets `n`/`N` (`0x400`).
+                    if colored_effect && state.no_fog {
+                        let mut p = *md.params();
+                        p.fog_exempt = true;
+                        md = md.with_params(p);
                     }
                     #[cfg(not(vita))]
                     if state.alpha_test {
@@ -3217,6 +3226,10 @@ mod harbor_skin_tests {
         let untagged =
             pal5_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply_single_pass(base.clone());
         assert_eq!(untagged.key(), base.key());
+
+        assert!(pal5_atomic_state(&[tag("[n*]")]).no_fog);
+        assert!(pal5_atomic_state(&[tag("[C$*N]wake")]).no_fog);
+        assert!(!pal5_atomic_state(&[tag("[C$*]wake")]).no_fog);
     }
 
     #[cfg(not(vita))]
