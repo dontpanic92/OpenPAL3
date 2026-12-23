@@ -1655,6 +1655,7 @@ impl SkiingCourse {
     ) -> Result<Self> {
         let track = Track::load(assets.vfs()).context("cannot read PAL3 Skiing track")?;
         let scene = CoreScene::create();
+        scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
         scene.add_entity(assets.load_minigame_model(TERRAIN)?);
         let skier = assets.load_minigame_model("SubGame/Skee/Weapon/J13.POL")?;
         let rider = Rider::load(assets)?;

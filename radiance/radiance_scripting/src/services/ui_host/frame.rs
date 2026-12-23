@@ -268,11 +268,18 @@ pub trait UiManagerImmediateExt {
     fn with_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R>;
 }
 
+struct SharedTextureResolver(std::rc::Rc<std::cell::RefCell<dyn TextureResolver>>);
+
+impl TextureResolver for SharedTextureResolver {
+    fn resolve(&mut self, com_id: i64) -> Option<imgui::TextureId> {
+        self.0.borrow_mut().resolve(com_id)
+    }
+}
+
 impl UiManagerImmediateExt for radiance::radiance::UiManager {
     fn with_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R> {
-        let resolver = self.texture_resolver()?;
-        let mut guard = resolver.borrow_mut();
-        Some(with_ui_host(self, &mut *guard, body))
+        let mut resolver = SharedTextureResolver(self.texture_resolver()?);
+        Some(with_ui_host(self, &mut resolver, body))
     }
 }
 

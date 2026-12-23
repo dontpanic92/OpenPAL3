@@ -2798,6 +2798,7 @@ impl AdventureDirectorProps {
                 Ok(arena) => {
                     self.row = Some(arena);
                     self.sce_vm.state_mut().set_row_active(true, proc);
+                    return None;
                 }
                 Err(error) => log::warn!("Cannot enter PAL3 Row: {error:#}"),
             }
@@ -2811,6 +2812,7 @@ impl AdventureDirectorProps {
                 Ok(arena) => {
                     self.encampment = Some(arena);
                     self.sce_vm.state_mut().set_encampment_active(true);
+                    return None;
                 }
                 Err(error) => {
                     log::warn!("Cannot enter PAL3 Encampment: {error:#}");

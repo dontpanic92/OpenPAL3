@@ -118,13 +118,13 @@ impl UiLabels {
         };
         Self {
             roles: [
-                entry("Lang399", "温慧"),
-                entry("Lang400", "王蓬絮"),
-                entry("Lang401", "星璇"),
-                entry("Lang402", "雷元戈"),
+                entry("Lang423", "温慧"),
+                entry("Lang424", "王蓬絮"),
+                entry("Lang425", "星璇"),
+                entry("Lang426", "雷元戈"),
             ],
-            favor_gain: entry("Lang403", "好感度提高"),
-            exit_prompt: entry("Lang411", "是否要结束合成与赠送？"),
+            favor_gain: entry("Lang427", "好感度上升"),
+            exit_prompt: entry("Lang435", "是否离开赠送合成系统？"),
         }
     }
 }
@@ -899,8 +899,8 @@ impl Session {
             | imgui::WindowFlags::NO_BACKGROUND;
         ui.window("##compose_donate_dialog")
             .flags(borderless | imgui::WindowFlags::NO_INPUTS)
-            .position(pos(24., 464.), imgui::Condition::Always)
-            .size([752. * scale, 124. * scale], imgui::Condition::Always)
+            .position(pos(44., 466.), imgui::Condition::Always)
+            .size([540. * scale, 120. * scale], imgui::Condition::Always)
             .build(|| {
                 ui.set_window_font_scale(super::ui_art::retail_font_scale(
                     scale,
@@ -1278,9 +1278,9 @@ mod tests {
             "missing DlgBackground.tga"
         );
         let labels = UiLabels::load(&vfs);
-        assert!(!labels.roles[0].is_empty());
-        assert!(!labels.favor_gain.is_empty());
-        assert!(!labels.exit_prompt.is_empty());
+        assert_eq!(labels.roles, ["温慧", "王蓬絮", "星璇", "雷元戈"]);
+        assert_eq!(labels.favor_gain, "好感度上升");
+        assert_eq!(labels.exit_prompt, "是否离开赠送合成系统？");
         let config = RoleConfig::load_all(&vfs).unwrap();
         assert!(
             config[0].portraits[Portrait::LowFavor as usize]

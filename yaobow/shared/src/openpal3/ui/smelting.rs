@@ -72,19 +72,23 @@ impl SmeltingWindow {
             down: ui.mouse_down(0),
         };
         let cache = &mut self.art;
-        let mut art = |name: &str, rect| {
+        let mut draw_art = |name: &str, rect, cropped: bool| {
             let sprite = cache.entry(name.into()).or_insert_with(|| {
                 atlas
                     .sprite(name)
                     .or_else(|| sprites.load_sprite(&format!("/basedata/basedata/{name}")))
             });
-            c.sprite(sprite.as_ref(), rect);
+            if cropped {
+                c.sprite_cropped(sprite.as_ref(), rect);
+            } else {
+                c.sprite(sprite.as_ref(), rect);
+            }
             sprite.is_some()
         };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         if phase == Phase::Parent {
-            art("ui/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.]);
-            art("ui/Assistant/Deal/FlagB.tga", [360., 244., 428., 255.]);
+            draw_art("ui/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.], false);
+            draw_art("ui/Assistant/Deal/FlagB.tga", [360., 244., 428., 255.], false);
             let mut action = None;
             for (y, id, label, choice, enabled) in [
                 (168., 181, "冶炼", Action::OpenList, true),
@@ -97,10 +101,11 @@ impl SmeltingWindow {
                 } else {
                     "unrawbtn".into()
                 };
-                art("ui/Assistant/Deal/FlagM.tga", [350., y, 440., y + 26.]);
-                if art(
+                draw_art("ui/Assistant/Deal/FlagM.tga", [350., y, 440., y + 26.], false);
+                if draw_art(
                     &format!("SubGame/HockShop/Control/{style}.tga"),
                     [350., y, 440., y + 26.],
+                    true,
                 ) {
                     c.small_text(370., y + 3., session.text(id, label));
                 } else {
@@ -112,6 +117,7 @@ impl SmeltingWindow {
             }
             return action;
         }
+        let mut art = |name: &str, rect| draw_art(name, rect, false);
         art(FLAG, [220., 6., 348., 134.]);
         art(WORD, [265., 150., 281., 182.]);
         art(FRAME, [342., 20., 715., 414.]);

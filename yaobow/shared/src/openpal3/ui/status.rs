@@ -371,8 +371,12 @@ impl Pal3StatusRenderer {
                             .load_sprite("/basedata/basedata/ui/GameMainUI/Communal/Bar_2.tga")
                     });
                 let fill = self
-                    .sprites
-                    .load_sprite("/basedata/basedata/SubGame/Row/Bar_2.tga");
+                    .atlas
+                    .sprite("SubGame/Row/ship_hp.tga")
+                    .or_else(|| {
+                        self.sprites
+                            .load_sprite("/basedata/basedata/SubGame/Row/ship_hp.tga")
+                    });
                 (bk, fill)
             });
             if let Some(bk) = bar_bk.as_ref() {
@@ -418,10 +422,14 @@ impl Pal3StatusRenderer {
         } else if !self.paint_hockshop_dialog(&c, frame) {
             c.fill(frame, [0.18, 0.14, 0.08, 1.]);
         }
-        c.text(
-            frame[0] + 6.,
-            frame[1] + text_inset_y,
-            18.,
+        c.text_wrapped(
+            [
+                frame[0] + 10.,
+                frame[1] + text_inset_y,
+                frame[2] - 10.,
+                frame[3] - 38.,
+            ],
+            16.,
             ROW_TEXT_COLOR,
             text,
         );
@@ -813,7 +821,7 @@ impl Pal3StatusRenderer {
             };
             c.sprite_cropped(Some(&art[state]), HOCKSHOP_EXIT_RECT);
         }
-        c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], HOCKSHOP_EXIT_LABEL);
+        c.text(x0 + 18., y0 + 5., 15., [0.06, 0.14, 0.12, 1.], HOCKSHOP_EXIT_LABEL);
         if exit {
             return HOCKSHOP_EXIT;
         }
@@ -861,7 +869,7 @@ impl Pal3StatusRenderer {
                 c.sprite_cropped(Some(&art[state]), rect);
             }
             if enabled {
-                c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], name);
+                c.text(x0 + 18., y0 + 5., 15., [0.06, 0.14, 0.12, 1.], name);
             }
             if activated {
                 if pointer.release {

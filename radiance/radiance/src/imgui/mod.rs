@@ -444,19 +444,32 @@ fn ideograph_span_ratio(data: &[u8]) -> Option<f32> {
 /// which is the regular font we want (SimSun / MingLiU / Kai).
 #[cfg(not(vita))]
 fn add_game_font_face(context: &mut Context, data: &[u8], size_pixels: f32) -> imgui::FontId {
-    context.fonts().add_font(&[FontSource::TtfData {
-        data,
-        size_pixels,
-        config: Some(FontConfig {
-            rasterizer_multiply: 1.75,
-            #[cfg(target_os = "ios")]
-            glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
-            #[cfg(not(target_os = "ios"))]
-            glyph_ranges: FontGlyphRanges::chinese_full(),
-            glyph_offset: [0.0, -size_pixels * 0.06],
-            ..FontConfig::default()
-        }),
-    }])
+    static ARROW_RANGES: [u32; 3] = [0x2190, 0x2193, 0];
+    context.fonts().add_font(&[
+        FontSource::TtfData {
+            data,
+            size_pixels,
+            config: Some(FontConfig {
+                rasterizer_multiply: 1.75,
+                #[cfg(target_os = "ios")]
+                glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
+                #[cfg(not(target_os = "ios"))]
+                glyph_ranges: FontGlyphRanges::chinese_full(),
+                glyph_offset: [0.0, -size_pixels * 0.06],
+                ..FontConfig::default()
+            }),
+        },
+        FontSource::TtfData {
+            data,
+            size_pixels,
+            config: Some(FontConfig {
+                rasterizer_multiply: 1.75,
+                glyph_ranges: FontGlyphRanges::from_slice(&ARROW_RANGES),
+                glyph_offset: [0.0, -size_pixels * 0.06],
+                ..FontConfig::default()
+            }),
+        },
+    ])
 }
 
 #[cfg(not(vita))]
@@ -483,18 +496,35 @@ fn add_native_game_font_face(
         #[cfg(not(target_os = "ios"))]
         FontGlyphRanges::chinese_full()
     });
-    let id = context.fonts().add_font(&[FontSource::TtfData {
+    static ARROW_RANGES: [u32; 3] = [0x2190, 0x2193, 0];
+    let primary_config = FontConfig {
+        oversample_h: 1,
+        oversample_v: 1,
+        pixel_snap_h: true,
+        glyph_ranges,
+        glyph_offset: [0., ascent - ascent.ceil()],
+        ..FontConfig::default()
+    };
+    let mut sources = vec![FontSource::TtfData {
         data,
         size_pixels: size,
-        config: Some(FontConfig {
-            oversample_h: 1,
-            oversample_v: 1,
-            pixel_snap_h: true,
-            glyph_ranges,
-            glyph_offset: [0., ascent - ascent.ceil()],
-            ..FontConfig::default()
-        }),
-    }]);
+        config: Some(primary_config),
+    }];
+    if ranges.is_none() {
+        sources.push(FontSource::TtfData {
+            data,
+            size_pixels: size,
+            config: Some(FontConfig {
+                oversample_h: 1,
+                oversample_v: 1,
+                pixel_snap_h: true,
+                glyph_ranges: FontGlyphRanges::from_slice(&ARROW_RANGES),
+                glyph_offset: [0., ascent - ascent.ceil()],
+                ..FontConfig::default()
+            }),
+        });
+    }
+    let id = context.fonts().add_font(&sources);
     let hhea = face.tables().hhea;
     let line_height = (f32::from(hhea.ascender) - f32::from(hhea.descender)
         + f32::from(hhea.line_gap))

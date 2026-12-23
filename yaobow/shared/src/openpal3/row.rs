@@ -264,6 +264,8 @@ impl RowArena {
         model
             .transform()
             .borrow_mut()
+            .clear_rotation()
+            .rotate_axis_angle(&Vec3::UP, std::f32::consts::PI)
             .set_position(&motion.position);
         scene.add_entity(model.clone());
         scene

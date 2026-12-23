@@ -161,6 +161,33 @@ impl<'a> Canvas<'a> {
         ));
     }
 
+    pub fn text_wrapped(&self, [x0, y0, x1, y1]: [f64; 4], size: f64, color: [f64; 4], text: &str) {
+        let max_cols = (((x1 - x0) / (size * 0.95)).floor() as usize).max(6);
+        let line_height = size + 4.;
+        let mut y = y0;
+        for paragraph in text.lines() {
+            let mut line = String::new();
+            let mut count = 0usize;
+            for ch in paragraph.chars() {
+                let weight = if ch.is_ascii() { 1 } else { 2 };
+                if count + weight > max_cols * 2 && !line.is_empty() {
+                    if y + size <= y1 {
+                        self.text(x0, y, size, color, &line);
+                    }
+                    y += line_height;
+                    line.clear();
+                    count = 0;
+                }
+                line.push(ch);
+                count += weight;
+            }
+            if !line.is_empty() && y + size <= y1 {
+                self.text(x0, y, size, color, &line);
+                y += line_height;
+            }
+        }
+    }
+
     pub fn menu_text(&self, x: f64, y: f64, text: &str, light: bool) {
         let v = if light { 0.94 } else { 0.05 };
         self.text(x, y, 18., [v, v, if light { 0.80 } else { 0.08 }, 1.], text);
