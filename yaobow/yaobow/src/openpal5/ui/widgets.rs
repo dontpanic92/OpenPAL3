@@ -6,7 +6,7 @@ use radiance::comdef::IUiHost;
 use radiance::radiance::UiManager;
 
 use super::UiCanvas;
-use super::xml::{ListBoxStyle, PictureStates, Rect, Scrollbar, UiPanel};
+use super::xml::{ListBoxStyle, PictureStates, Rect, Scrollbar};
 
 pub struct Pointer<T> {
     pub x: f32,
@@ -276,40 +276,6 @@ pub fn render_scrollbar<T: Copy + PartialEq>(
             thumb
         },
     );
-}
-
-/// Renders a generic OIRAMLOOK `AskBox` modal (`Plane` + `LabelInfo` + `ButtonOK` + `ButtonCancel`).
-#[allow(clippy::too_many_arguments)]
-pub fn render_ask_box<T: Copy + PartialEq>(
-    canvas: &UiCanvas,
-    panel: &UiPanel,
-    prompt: &str,
-    fit: impl Fn(Rect) -> Rect,
-    scale: f32,
-    pointer: &mut Pointer<T>,
-    confirm_target: T,
-    cancel_target: T,
-) {
-    canvas.draw_sprite(panel.picture, fit(panel.rect));
-    for control in &panel.controls {
-        let rect = fit(control.rect);
-        let target = match control.name.as_str() {
-            "ButtonOK" => confirm_target,
-            "ButtonCancel" => cancel_target,
-            "LabelInfo" => {
-                draw_colored_prompt(canvas, rect, prompt, control.text_size * scale);
-                continue;
-            }
-            _ => continue,
-        };
-        if let Some(pictures) = control.pictures {
-            let hovered = canvas.button(pointer, rect, target, control.enabled, control.down_sound);
-            canvas.draw_sprite(
-                pointer.picture(pictures, control.enabled, hovered, target),
-                rect,
-            );
-        }
-    }
 }
 
 /// Draws centered OIRAMLOOK prompt text containing `\1\2cRRGGBB|...` color tags.

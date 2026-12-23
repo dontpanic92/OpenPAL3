@@ -16,10 +16,10 @@ use self::xml::Rect;
 /// Drawing and sound surface passed to generic OIRAMLOOK widgets so they do
 /// not depend on any specific director (start menu, pause menu, dialog, etc.).
 pub struct UiCanvas<'a> {
-    pub host: &'a ComRc<IUiHost>,
+    pub host: Option<&'a ComRc<IUiHost>>,
     pub manager: &'a UiManager,
     pub sound_on_press: bool,
-    draw_sprite_fn: &'a dyn Fn(&ComRc<IUiHost>, u32, Rect),
+    draw_sprite_fn: &'a dyn Fn(u32, Rect),
     play_sound_fn: &'a dyn Fn(u32),
 }
 
@@ -28,11 +28,26 @@ impl<'a> UiCanvas<'a> {
         host: &'a ComRc<IUiHost>,
         manager: &'a UiManager,
         sound_on_press: bool,
-        draw_sprite_fn: &'a dyn Fn(&ComRc<IUiHost>, u32, Rect),
+        draw_sprite_fn: &'a dyn Fn(u32, Rect),
         play_sound_fn: &'a dyn Fn(u32),
     ) -> Self {
         Self {
-            host,
+            host: Some(host),
+            manager,
+            sound_on_press,
+            draw_sprite_fn,
+            play_sound_fn,
+        }
+    }
+
+    pub fn without_host(
+        manager: &'a UiManager,
+        sound_on_press: bool,
+        draw_sprite_fn: &'a dyn Fn(u32, Rect),
+        play_sound_fn: &'a dyn Fn(u32),
+    ) -> Self {
+        Self {
+            host: None,
             manager,
             sound_on_press,
             draw_sprite_fn,
@@ -49,7 +64,7 @@ impl<'a> UiCanvas<'a> {
     }
 
     pub fn draw_sprite(&self, id: u32, rect: Rect) {
-        (self.draw_sprite_fn)(self.host, id, rect);
+        (self.draw_sprite_fn)(id, rect);
     }
 
     pub fn play_sound(&self, id: u32) {

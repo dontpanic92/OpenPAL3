@@ -9,8 +9,8 @@ use anyhow::{anyhow, bail};
 
 use super::UiCanvas;
 use super::widgets::{
-    ListBoxRow, Pointer, ScrollState, ScrollTarget, caption_pixel_size, render_list_box,
-    render_scrollbar,
+    ListBoxRow, Pointer, ScrollState, ScrollTarget, caption_pixel_size, draw_colored_prompt,
+    render_list_box, render_scrollbar,
 };
 use super::xml::{
     ListBoxStyle, PictureStates, Rect, Scrollbar, argb_color, decode_gbk_xml, local_rect,
@@ -54,6 +54,7 @@ pub struct CaptionStyle {
     pub font_size: f32,
     pub centered: bool,
     pub vertical_center: bool,
+    pub colored_markup: bool,
     pub color: Option<[f32; 4]>,
 }
 
@@ -63,6 +64,7 @@ impl Default for CaptionStyle {
             font_size: 16.0,
             centered: false,
             vertical_center: false,
+            colored_markup: false,
             color: None,
         }
     }
@@ -349,9 +351,21 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
         ControlKind::Label
     };
 
-    let pictures = node
+    let has_picture = node
         .attribute("NormalPic")
-        .map(|_| panel_pictures(&node, ""))
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0)
+        > 0
+        || ["MouseOnPic", "MouseDownPic", "DisablePic"]
+            .iter()
+            .any(|attr| {
+                node.attribute(*attr)
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(0)
+                    > 0
+            });
+    let pictures = (node.attribute("NormalPic").is_some() && has_picture)
+        .then(|| panel_pictures(&node, ""))
         .transpose()?;
     let caption = node
         .attribute("CapText")
@@ -367,6 +381,7 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             .and_then(|value| value.parse::<u32>().ok())
             .is_some_and(|pos| pos % 3 == 1),
         vertical_center: false,
+        colored_markup: false,
         color: node
             .attribute("NormalCapFontFColor")
             .or_else(|| node.attribute("CapFontFColor"))
@@ -558,8 +573,8 @@ fn render_node<T: Copy + PartialEq>(
         }
     }
 
-    if let Some(texture_id) = node.texture {
-        canvas.host.image_rect(
+    if let (Some(host), Some(texture_id)) = (canvas.host, node.texture) {
+        host.image_rect(
             texture_id,
             rect.x,
             rect.y,
@@ -573,7 +588,9 @@ fn render_node<T: Copy + PartialEq>(
     }
 
     if let Some(text) = &node.caption {
-        if node.caption_style.vertical_center {
+        if node.caption_style.colored_markup {
+            draw_colored_prompt(canvas, rect, text, node.caption_style.font_size * scale);
+        } else if node.caption_style.vertical_center {
             let (text_rect, size) = vertically_centered_caption_geometry(
                 rect,
                 node.caption_style.font_size,

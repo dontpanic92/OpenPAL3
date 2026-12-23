@@ -833,17 +833,13 @@ impl Pal5StartMenuDirector {
                     scale,
                 );
             } else {
-                let load_confirmation = layout
-                    .panels
-                    .iter()
-                    .find(|panel| panel.kind == PanelKind::LoadConfirm);
                 self.render_panel(
                     ui,
                     panel,
                     scale,
                     offset_x,
                     offset_y,
-                    load_confirmation,
+                    layout.ask_box.as_ref(),
                     layout.save_load.as_ref(),
                 );
             }
@@ -1365,6 +1361,19 @@ fn load_assets(
                 );
             }
         }
+        if let Some(ask_box) = &layout.ask_box {
+            for id in ask_box.picture_ids() {
+                ensure_sprite(
+                    id,
+                    vfs,
+                    uvlist,
+                    cache,
+                    &mut uploaded,
+                    &mut textures,
+                    &mut sprites,
+                );
+            }
+        }
     }
     for &id in save_portraits.values() {
         ensure_sprite(
@@ -1419,9 +1428,9 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         match vfs
             .read_to_end("/UI/AskBox.xml")
             .map_err(anyhow::Error::from)
-            .and_then(|bytes| layout::parse_load_confirmation(&bytes))
+            .and_then(|bytes| crate::openpal5::dialogs::ask_box::AskBoxDialog::parse(&bytes))
         {
-            Ok(panel) => menu.panels.push(panel),
+            Ok(ask_box) => menu.ask_box = Some(ask_box),
             Err(error) => log::warn!("PAL5Q start menu: load confirmation unavailable: {error}"),
         }
         let option_path = layout::option_layout_path(variant);
@@ -1523,6 +1532,7 @@ fn synthetic_layout(widescreen: bool) -> MenuLayout {
         buttons,
         panels: Vec::new(),
         save_load: None,
+        ask_box: None,
     }
 }
 

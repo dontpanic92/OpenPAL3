@@ -1,7 +1,7 @@
 //! Generic OIRAMLOOK XML UI primitives, panel/control tree parsers, and
 //! shared dialog-section parsers for PAL5 / PAL5Q menus and in-game overlays.
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use encoding::{DecoderTrap, Encoding};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -245,29 +245,6 @@ pub fn parse_ui_panel(node: roxmltree::Node, root: &roxmltree::Node) -> anyhow::
         picture: panel_picture_id(required_u32(&node, "NormalPic")?),
         controls,
     })
-}
-
-/// Parses PAL5 / PAL5Q's shared modal confirmation dialog (`/UI/AskBox{1280,1440}.xml`).
-pub fn parse_ask_box(bytes: &[u8]) -> anyhow::Result<UiPanel> {
-    let text = decode_gbk_xml(bytes, "AskBox")?;
-    let doc = roxmltree::Document::parse(&text)?;
-    let root = doc.root_element();
-    let node = root
-        .children()
-        .find(|node| node.has_tag_name("Plane"))
-        .ok_or_else(|| anyhow!("AskBox has no plane"))?;
-    let panel = parse_ui_panel(node, &root)?;
-    if ["LabelInfo", "ButtonOK", "ButtonCancel"]
-        .iter()
-        .any(|name| {
-            !panel.controls.iter().any(|control| {
-                control.name == *name && (*name == "LabelInfo" || control.pictures.is_some())
-            })
-        })
-    {
-        bail!("AskBox is missing a label or button");
-    }
-    Ok(panel)
 }
 
 pub fn local_rect(node: &roxmltree::Node) -> anyhow::Result<Rect> {

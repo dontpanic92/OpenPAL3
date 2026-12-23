@@ -1,11 +1,11 @@
 use super::*;
+use crate::openpal5::dialogs::ask_box::{AskBoxDialog, AskBoxResult};
 use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
 use crate::openpal5::ui::UiCanvas;
 use crate::openpal5::ui::tree::UiTarget;
 use crate::openpal5::ui::widgets::{
     Pointer as GenericPointer, ScrollState, ScrollTarget, caption_pixel_size, caption_scroll_range,
-    draw_panel_text, draw_panel_text_lines, panel_text_height, render_ask_box, render_scrollbar,
-    wrap_caption,
+    draw_panel_text, draw_panel_text_lines, panel_text_height, render_scrollbar, wrap_caption,
 };
 use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates, Scrollbar};
@@ -127,8 +127,6 @@ enum Target {
     Close,
     Movie(i32),
     Load(i32),
-    ConfirmLoad,
-    CancelLoad,
     Dlc(u32),
     DlcPage(i32),
     ScrollBy(i32),
@@ -144,6 +142,7 @@ pub(super) struct PanelState {
     pressed: Option<Target>,
     scroll: ScrollState,
     save_load: Option<(usize, SaveLoadDialog)>,
+    ask_box: Option<(usize, AskBoxDialog)>,
     cg_focus: Option<i32>,
     dlc_page: usize,
     confirming_slot: Option<i32>,
@@ -198,7 +197,7 @@ impl Pal5StartMenuDirector {
         scale: f32,
         offset_x: f32,
         offset_y: f32,
-        load_confirmation: Option<&MenuPanel>,
+        ask_box_template: Option<&AskBoxDialog>,
         save_load_template: Option<&SaveLoadDialog>,
     ) {
         let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
@@ -391,8 +390,8 @@ impl Pal5StartMenuDirector {
                 );
             } else if name == "ButtonLoadContent" {
                 if let Some(template) = save_load_template {
-                    let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
-                        self.draw_sprite_id(host, id, rect);
+                    let draw_sprite = |id: u32, rect: Rect| {
+                        self.draw_sprite_id(ui, id, rect);
                     };
                     let play_sound = |id: u32| self.audio.play_sound(id);
                     let canvas = UiCanvas::new(
@@ -521,10 +520,10 @@ impl Pal5StartMenuDirector {
             }
         }
         if let Some(pointer) = confirmation_pointer.as_mut()
-            && let Some(panel) = load_confirmation
+            && let Some(template) = ask_box_template
         {
-            let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
-                self.draw_sprite_id(host, id, rect);
+            let draw_sprite = |id: u32, rect: Rect| {
+                self.draw_sprite_id(ui, id, rect);
             };
             let play_sound = |id: u32| self.audio.play_sound(id);
             let canvas = UiCanvas::new(
@@ -539,21 +538,25 @@ impl Pal5StartMenuDirector {
                 .as_ref()
                 .and_then(|gallery| gallery.system_label(33))
                 .unwrap_or("你确定要\\1\\2c35f3ff|读取\\1\\2cffffff|吗?");
-            render_ask_box(
-                &canvas,
-                &panel.ui,
-                prompt,
-                fit,
-                scale,
-                pointer,
-                Target::ConfirmLoad,
-                Target::CancelLoad,
-            );
-            let target = pointer.activated.map(|(target, _)| target);
-            if back || target == Some(Target::CancelLoad) {
+            let key = template as *const AskBoxDialog as usize;
+            if !matches!(state.ask_box, Some((saved_key, _)) if saved_key == key) {
+                state.ask_box = Some((key, template.clone()));
+            }
+            let result = state.ask_box.as_mut().and_then(|(_, dialog)| {
+                dialog.render(
+                    &canvas,
+                    prompt,
+                    fit,
+                    scale,
+                    pointer,
+                    Target::Ui,
+                    is_scrollbar_target,
+                )
+            });
+            if back || result == Some(AskBoxResult::Cancel) {
                 state.confirming_slot = None;
                 state.pressed = None;
-            } else if accept || target == Some(Target::ConfirmLoad) {
+            } else if accept || result == Some(AskBoxResult::Confirm) {
                 self.pending_load_slot.set(state.confirming_slot.take());
                 state.pressed = None;
             } else {
@@ -570,7 +573,7 @@ impl Pal5StartMenuDirector {
                 Target::Close => self.screen.set(MenuScreen::Root),
                 Target::Movie(movie) => self.play_cg(movie),
                 Target::Load(slot) if self.game == GameType::PAL5Q => {
-                    if load_confirmation.is_some() {
+                    if ask_box_template.is_some() {
                         state.confirming_slot = Some(slot);
                         self.audio.play_sound(1003);
                     }
@@ -589,8 +592,6 @@ impl Pal5StartMenuDirector {
                 | Target::ScrollThumb
                 | Target::MusicPage(_)
                 | Target::MusicPlay
-                | Target::ConfirmLoad
-                | Target::CancelLoad
                 | Target::Ui(_) => {}
             }
         }
@@ -691,8 +692,8 @@ impl Pal5StartMenuDirector {
         steps: [f32; 2],
         sound: u32,
     ) {
-        let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
-            self.draw_sprite_id(host, id, rect);
+        let draw_sprite = |id: u32, rect: Rect| {
+            self.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| self.audio.play_sound(id);
         let canvas = UiCanvas::new(

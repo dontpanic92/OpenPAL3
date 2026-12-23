@@ -1,8 +1,9 @@
 use anyhow::{anyhow, bail};
 
+use crate::openpal5::dialogs::ask_box::AskBoxDialog;
 use crate::openpal5::dialogs::save_load::SaveLoadDialog;
 pub use crate::openpal5::ui::xml::{
-    LayoutVariant, PictureStates, Rect, Scrollbar, UiPanel, panel_picture_id, parse_ask_box,
+    LayoutVariant, PictureStates, Rect, Scrollbar, UiPanel, panel_picture_id,
 };
 use crate::openpal5::ui::xml::{decode_gbk_xml, parse_ui_panel, required_f32, required_u32};
 
@@ -34,6 +35,7 @@ pub struct MenuLayout {
     pub buttons: Vec<MenuButton>,
     pub panels: Vec<MenuPanel>,
     pub save_load: Option<SaveLoadDialog>,
+    pub ask_box: Option<AskBoxDialog>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +46,6 @@ pub enum PanelKind {
     History,
     Info,
     Music,
-    LoadConfirm,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +173,7 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         buttons,
         panels,
         save_load: None,
+        ask_box: None,
     })
 }
 
@@ -188,13 +190,6 @@ pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
     Ok(MenuPanel {
         kind: PanelKind::Music,
         ui: parse_ui_panel(node, &root)?,
-    })
-}
-
-pub fn parse_load_confirmation(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    Ok(MenuPanel {
-        kind: PanelKind::LoadConfirm,
-        ui: parse_ask_box(bytes)?,
     })
 }
 

@@ -219,8 +219,8 @@ impl MusicGallery {
                 1.0,
             );
         }
-        let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
-            menu.draw_sprite_id(host, id, rect);
+        let draw_sprite = |id: u32, rect: Rect| {
+            menu.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| menu.audio.play_sound(id);
         let canvas = crate::openpal5::ui::UiCanvas::new(
