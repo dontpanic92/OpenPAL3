@@ -59,6 +59,7 @@ pub(crate) struct Pal4ForgingMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
     dialog_tree: RefCell<Option<UiTree>>,
     chrome: RefCell<ListChrome>,
@@ -77,6 +78,7 @@ impl Pal4ForgingMenu {
             game,
             input,
             layout: RefCell::new(None),
+            _dialog_owner: RefCell::new(None),
             tree: RefCell::new(None),
             dialog_tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
@@ -1074,6 +1076,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         *self.dialog_tree.borrow_mut() = dialog
             .as_ref()
             .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
+        *self._dialog_owner.borrow_mut() = dialog;
         *self.layout.borrow_mut() = layout;
     }
     fn preview_product_id(&self) -> i32 {

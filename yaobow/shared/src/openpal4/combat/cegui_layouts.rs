@@ -1,7 +1,7 @@
 //! Native CEGUI `.xml` layout loader & renderer for PAL4 combat HUD windows.
 //!
 //! Drives the combat HUD from original PAL4 `<GUILayout>` files via
-//! [`UiLayoutHandle`]:
+//! `radiance::ui::UiTree` (adapted at load time from [`UiLayoutHandle`]):
 //! - `CombatMainWindow.xml` (`StaticActionSequence` ATB rail)
 //! - `CombatActionConsoleWindow.xml` (radial 6-button action console)
 //! - `CombatRoleState.xml` (bottom party bar, frames, HP/Rage/MP fills)
@@ -9,17 +9,21 @@
 //! - `CombatMagicSelectWindow.xml` / `CombatStuntSelectWindow.xml` /
 //!   `CombatPropertySelectWindow.xml` (spell/stunt/item selector windows)
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crosscom::ComRc;
 use mini_fs::MiniFs;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        UiEvent, UiNode, UiPointer, UiRect, UiSprite, UiTree, UiVisual, surface::draw_visual_scaled,
+    },
+};
 use radiance_scripting::{
     comdef::services::IUiLayoutHandle, services::texture_cache::ImguiTextureCache,
 };
 
-use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
-use crate::openpal4::native_ui::NativeLayout;
+use crate::loaders::cegui::{ui_layout_handle::UiLayoutHandle, ui_tree::build_ui_tree};
 
 /// Scaled screen-space rectangle `(x, y, w, h)` in pixels.
 #[derive(Debug, Clone, Copy)]
@@ -45,19 +49,94 @@ pub enum CeguiButtonState {
     Disabled,
 }
 
-/// Holds parsed & GPU-uploaded `UiLayoutHandle`s for PAL4 combat windows.
+/// Retained `radiance::ui::UiTree` backing a single PAL4 combat CEGUI layout.
+///
+/// The `IUiLayoutHandle` is only kept alive to own the uploaded GPU atlas
+/// textures in `ImguiTextureCache`; all runtime rendering and hit-testing go
+/// directly through `tree` and the cached `window_rects` map.
+pub struct CombatLayout {
+    tree: RefCell<UiTree>,
+    native_size: [f32; 2],
+    window_rects: HashMap<String, UiRect>,
+    name_to_id: HashMap<String, u32>,
+    _atlas_owner: ComRc<IUiLayoutHandle>,
+}
+
+impl CombatLayout {
+    pub fn from_handle(handle: ComRc<IUiLayoutHandle>) -> Self {
+        let tree = build_ui_tree(&handle);
+        let native_size = [
+            (handle.native_width() as f32).max(1.0),
+            (handle.native_height() as f32).max(1.0),
+        ];
+        let mut window_rects = HashMap::new();
+        for wid in 0..handle.window_count() {
+            let w = handle.window_rect(wid, 2);
+            let h = handle.window_rect(wid, 3);
+            if w > 0.5 && h > 0.5 {
+                let key = handle.window_name(wid).to_ascii_lowercase();
+                window_rects.entry(key).or_insert(UiRect {
+                    x: handle.window_rect(wid, 0),
+                    y: handle.window_rect(wid, 1),
+                    width: w,
+                    height: h,
+                });
+            }
+        }
+        let mut name_to_id = HashMap::new();
+        collect_node_ids(tree.roots(), &mut name_to_id);
+        Self {
+            tree: RefCell::new(tree),
+            native_size,
+            window_rects,
+            name_to_id,
+            _atlas_owner: handle,
+        }
+    }
+
+    pub fn scale(&self, vw: f32, vh: f32) -> [f32; 2] {
+        [vw / self.native_size[0], vh / self.native_size[1]]
+    }
+
+    /// Runs `configure` against the retained `UiTree` and renders it with full
+    /// `radiance::ui` pointer hit-testing and event dispatch.
+    pub fn render_interactive(
+        &self,
+        ui: &ComRc<IUiHost>,
+        vw: f32,
+        vh: f32,
+        pointer: UiPointer,
+        configure: impl FnOnce(&mut UiTree),
+    ) -> Vec<UiEvent> {
+        let mut tree = self.tree.borrow_mut();
+        for node in tree.roots_mut() {
+            node.visible = true;
+        }
+        configure(&mut tree);
+        tree.render_scaled(ui, [0.0, 0.0], self.scale(vw, vh), pointer)
+    }
+}
+
+fn collect_node_ids(nodes: &[UiNode], out: &mut HashMap<String, u32>) {
+    for node in nodes {
+        out.entry(node.name.to_ascii_lowercase()).or_insert(node.id);
+        collect_node_ids(&node.children, out);
+    }
+}
+
+/// Holds retained `CombatLayout` trees for PAL4 combat windows.
 /// Preserved across `CombatUi::reset_transient()` so atlases are only uploaded once.
 pub struct CombatCeguiLayouts {
-    pub main_window: Option<ComRc<IUiLayoutHandle>>,
-    pub action_console: Option<ComRc<IUiLayoutHandle>>,
-    pub role_state: Option<ComRc<IUiLayoutHandle>>,
-    pub ending_window: Option<ComRc<IUiLayoutHandle>>,
-    pub magic_select: Option<ComRc<IUiLayoutHandle>>,
-    pub stunt_select: Option<ComRc<IUiLayoutHandle>>,
-    pub property_select: Option<ComRc<IUiLayoutHandle>>,
-    pub quick_combat: Option<ComRc<IUiLayoutHandle>>,
-    pub hint_window: Option<ComRc<IUiLayoutHandle>>,
-    pub hint2_window: Option<ComRc<IUiLayoutHandle>>,
+    pub main_window: Option<CombatLayout>,
+    pub action_console: Option<CombatLayout>,
+    pub role_state: Option<CombatLayout>,
+    pub ending_window: Option<CombatLayout>,
+    pub magic_select: Option<CombatLayout>,
+    pub stunt_select: Option<CombatLayout>,
+    pub property_select: Option<CombatLayout>,
+    pub quick_combat: Option<CombatLayout>,
+    pub hint_window: Option<CombatLayout>,
+    pub hint2_window: Option<CombatLayout>,
 }
 
 impl std::fmt::Debug for CombatCeguiLayouts {
@@ -81,7 +160,7 @@ impl CombatCeguiLayouts {
     pub fn load(vfs: &MiniFs, cache: Rc<RefCell<ImguiTextureCache>>) -> Self {
         let load_one = |name: &str| {
             let path = format!("/gamedata/ui/layouts/{name}");
-            UiLayoutHandle::try_create(vfs, &path, cache.clone())
+            UiLayoutHandle::try_create(vfs, &path, cache.clone()).map(CombatLayout::from_handle)
         };
         Self {
             main_window: load_one("CombatMainWindow.xml"),
@@ -105,133 +184,105 @@ impl CombatCeguiLayouts {
     }
 }
 
-/// Scale factors mapping a layout's native coordinate space (typically 800×600)
-/// to the current viewport `(vw, vh)`.
-#[derive(Debug, Clone, Copy)]
-pub struct LayoutScale {
-    pub sx: f32,
-    pub sy: f32,
-}
-
-impl LayoutScale {
-    pub fn for_layout(layout: &ComRc<IUiLayoutHandle>, vw: f32, vh: f32) -> Self {
-        let nw = (layout.native_width() as f32).max(1.0);
-        let nh = (layout.native_height() as f32).max(1.0);
-        Self {
-            sx: vw / nw,
-            sy: vh / nh,
-        }
-    }
-
-    pub fn rect(self, x: f32, y: f32, w: f32, h: f32) -> ScreenRect {
-        ScreenRect {
-            x: x * self.sx,
-            y: y * self.sy,
-            w: w * self.sx,
-            h: h * self.sy,
-        }
-    }
-}
-
 /// Finds a window's scaled screen rect by exact CEGUI window name.
-pub fn find_window_rect(
-    layout: &ComRc<IUiLayoutHandle>,
-    name: &str,
-    vw: f32,
-    vh: f32,
-) -> Option<ScreenRect> {
-    let scale = LayoutScale::for_layout(layout, vw, vh);
-    let count = layout.window_count();
-    for wid in 0..count {
-        if layout.window_name(wid).eq_ignore_ascii_case(name) {
-            let x = layout.window_rect(wid, 0);
-            let y = layout.window_rect(wid, 1);
-            let w = layout.window_rect(wid, 2);
-            let h = layout.window_rect(wid, 3);
-            if w > 0.5 && h > 0.5 {
-                return Some(scale.rect(x, y, w, h));
-            }
-        }
-    }
-    None
+pub fn find_window_rect(layout: &CombatLayout, name: &str, vw: f32, vh: f32) -> Option<ScreenRect> {
+    let rect = layout.window_rects.get(&name.to_ascii_lowercase())?;
+    let [sx, sy] = layout.scale(vw, vh);
+    Some(ScreenRect {
+        x: rect.x * sx,
+        y: rect.y * sy,
+        w: rect.width * sx,
+        h: rect.height * sy,
+    })
 }
 
-/// Draws a single named draw command from a CEGUI layout, optionally clipped
+/// Draws a single named widget from a combat `UiTree`, optionally clipped
 /// horizontally to `fill_ratio` (`0.0..=1.0`, useful for HP/MP/Rage bars) and
 /// selecting normal/hover/pressed/disabled imagery.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_named_widget(
     ui: &ComRc<IUiHost>,
-    layout: &ComRc<IUiLayoutHandle>,
+    layout: &CombatLayout,
     name: &str,
     vw: f32,
     vh: f32,
     state: CeguiButtonState,
     fill_ratio: f32,
 ) -> Option<ScreenRect> {
-    let scale = LayoutScale::for_layout(layout, vw, vh);
-    let count = layout.draw_count();
-    for i in 0..count {
-        let wid = layout.draw_window_id(i);
-        if !layout.window_name(wid).eq_ignore_ascii_case(name) {
-            continue;
+    let &node_id = layout.name_to_id.get(&name.to_ascii_lowercase())?;
+    let tree = layout.tree.borrow();
+    let node = tree.node(node_id)?;
+    let scale = layout.scale(vw, vh);
+    let ui_rect = node.rect.scaled_xy([0.0, 0.0], scale);
+    let visual = select_state_visual(node, state);
+    let ratio = fill_ratio.clamp(0.0, 1.0);
+    if ratio > 0.001 {
+        let uniform_scale = scale[0].min(scale[1]);
+        if ratio < 0.9999 {
+            if let UiVisual::Sprite(s) = visual {
+                let clipped_rect = UiRect {
+                    width: ui_rect.width * ratio,
+                    ..ui_rect
+                };
+                let clipped = UiSprite {
+                    texture_id: s.texture_id,
+                    uv: [
+                        s.uv[0],
+                        s.uv[1],
+                        s.uv[0] + (s.uv[2] - s.uv[0]) * ratio,
+                        s.uv[3],
+                    ],
+                };
+                draw_visual_scaled(ui, &UiVisual::Sprite(clipped), clipped_rect, uniform_scale);
+            } else {
+                draw_visual_scaled(ui, visual, ui_rect, uniform_scale);
+            }
+        } else {
+            draw_visual_scaled(ui, visual, ui_rect, uniform_scale);
         }
-        let rect = scale.rect(
-            layout.draw_x(i),
-            layout.draw_y(i),
-            layout.draw_w(i),
-            layout.draw_h(i),
-        );
-        draw_cmd_with_state(ui, layout, i, rect, state, fill_ratio);
-        return Some(rect);
     }
-    None
+    Some(ScreenRect {
+        x: ui_rect.x,
+        y: ui_rect.y,
+        w: ui_rect.width,
+        h: ui_rect.height,
+    })
 }
 
-/// Draws all draw commands in a CEGUI layout except those whose window name
+/// Draws all nodes in a combat `UiTree` except those whose window name
 /// matches `skip_predicate`.
 pub fn draw_layout_filtered(
     ui: &ComRc<IUiHost>,
-    layout: &ComRc<IUiLayoutHandle>,
+    layout: &CombatLayout,
     vw: f32,
     vh: f32,
     mut skip_predicate: impl FnMut(&str) -> bool,
 ) {
-    let scale = LayoutScale::for_layout(layout, vw, vh);
-    let count = layout.draw_count();
-    for i in 0..count {
-        let wid = layout.draw_window_id(i);
-        let name = layout.window_name(wid);
-        if skip_predicate(name) {
-            continue;
-        }
-        let rect = scale.rect(
-            layout.draw_x(i),
-            layout.draw_y(i),
-            layout.draw_w(i),
-            layout.draw_h(i),
-        );
-        draw_cmd_with_state(ui, layout, i, rect, CeguiButtonState::Normal, 1.0);
+    let mut tree = layout.tree.borrow_mut();
+    for node in tree.roots_mut() {
+        node.visible = !skip_predicate(&node.name);
+    }
+    let _ = tree.render_scaled(ui, [0.0, 0.0], layout.scale(vw, vh), UiPointer::default());
+    for node in tree.roots_mut() {
+        node.visible = true;
     }
 }
 
-fn draw_cmd_with_state(
-    ui: &ComRc<IUiHost>,
-    layout: &ComRc<IUiLayoutHandle>,
-    i: i32,
-    rect: ScreenRect,
-    state: CeguiButtonState,
-    fill_ratio: f32,
-) {
-    let state_id = match state {
-        CeguiButtonState::Normal => 0,
-        CeguiButtonState::Hover => 1,
-        CeguiButtonState::Pressed => 2,
-        CeguiButtonState::Disabled => 3,
+fn select_state_visual(node: &UiNode, state: CeguiButtonState) -> &UiVisual {
+    let Some(states) = node.state_visuals.as_ref() else {
+        return &node.visual;
     };
-    NativeLayout(Some(layout.clone()))
-        .draw_sprite(i, state_id)
-        .draw_screen_fraction(ui, rect.x, rect.y, rect.w, rect.h, fill_ratio);
+    let picked = match state {
+        CeguiButtonState::Normal => states.pick(true, false, false, false),
+        CeguiButtonState::Hover => states.pick(true, false, true, false),
+        CeguiButtonState::Pressed => states.pick(true, true, true, false),
+        CeguiButtonState::Disabled => states.pick(false, false, false, false),
+    };
+    if picked.is_empty() {
+        &node.visual
+    } else {
+        picked
+    }
 }
 
 #[cfg(test)]

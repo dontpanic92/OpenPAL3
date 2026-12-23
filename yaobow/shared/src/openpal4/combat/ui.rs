@@ -6,7 +6,12 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use mini_fs::MiniFs;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        UiEvent, UiNineSlice, UiPointer, UiRect, UiSprite, UiVisual, surface::draw_visual_scaled,
+    },
+};
 use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
 
 use super::{
@@ -362,6 +367,19 @@ impl CombatChromeAtlas {
         true
     }
 
+    fn sprite(&self, name: &str) -> UiSprite {
+        self.uv_rects.get(name).map_or(
+            UiSprite {
+                texture_id: 0,
+                uv: [0.0; 4],
+            },
+            |&(u0, v0, u1, v1)| UiSprite {
+                texture_id: self.com_id as i32,
+                uv: [u0, v0, u1, v1],
+            },
+        )
+    }
+
     /// Draw a complete non-overlapping PAL4 CEGUI 9-slice panel (`{prefix}1`..`{prefix}9`:
     /// TL, T, TR, R, BR, B, BL, L, Center) filling `(x0, y0, x1, y1)` without double-alpha seams.
     fn draw_nine_slice(
@@ -377,34 +395,38 @@ impl CombatChromeAtlas {
     ) {
         let cw = cw.min((x1 - x0) * 0.45);
         let ch = ch.min((y1 - y0) * 0.45);
-        if !self.draw(
-            ui,
-            &format!("{prefix}9"),
-            x0 + cw,
-            y0 + ch,
-            x1 - cw,
-            y1 - ch,
-        ) {
+        let mut center = self.sprite(&format!("{prefix}9"));
+        if center.texture_id == 0 {
             // Handle PAL4's native imageset typo `guaiwuxuantingkuan9` (missing trailing 'g').
             if let Some(trimmed) = prefix.strip_suffix('g') {
-                self.draw(
-                    ui,
-                    &format!("{trimmed}9"),
-                    x0 + cw,
-                    y0 + ch,
-                    x1 - cw,
-                    y1 - ch,
-                );
+                center = self.sprite(&format!("{trimmed}9"));
             }
         }
-        self.draw(ui, &format!("{prefix}1"), x0, y0, x0 + cw, y0 + ch);
-        self.draw(ui, &format!("{prefix}2"), x0 + cw, y0, x1 - cw, y0 + ch);
-        self.draw(ui, &format!("{prefix}3"), x1 - cw, y0, x1, y0 + ch);
-        self.draw(ui, &format!("{prefix}8"), x0, y0 + ch, x0 + cw, y1 - ch);
-        self.draw(ui, &format!("{prefix}4"), x1 - cw, y0 + ch, x1, y1 - ch);
-        self.draw(ui, &format!("{prefix}7"), x0, y1 - ch, x0 + cw, y1);
-        self.draw(ui, &format!("{prefix}6"), x0 + cw, y1 - ch, x1 - cw, y1);
-        self.draw(ui, &format!("{prefix}5"), x1 - cw, y1 - ch, x1, y1);
+        let visual = UiVisual::NineSlice(UiNineSlice {
+            slices: [
+                self.sprite(&format!("{prefix}1")),
+                self.sprite(&format!("{prefix}2")),
+                self.sprite(&format!("{prefix}3")),
+                self.sprite(&format!("{prefix}8")),
+                center,
+                self.sprite(&format!("{prefix}4")),
+                self.sprite(&format!("{prefix}7")),
+                self.sprite(&format!("{prefix}6")),
+                self.sprite(&format!("{prefix}5")),
+            ],
+            edges: [cw, ch, cw, ch],
+        });
+        draw_visual_scaled(
+            ui,
+            &visual,
+            UiRect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            },
+            1.0,
+        );
     }
 
     /// Render a numeric popup string (e.g. `"-98"`, `"+120"`, `"98"`) using native 19x25
@@ -2215,15 +2237,6 @@ fn render_command_panel(
             if let Some(console_layout) =
                 hud.layouts.as_ref().and_then(|l| l.action_console.as_ref())
             {
-                let panel_rect = draw_named_widget(
-                    ui,
-                    console_layout,
-                    "StaticControlPanel",
-                    w,
-                    h,
-                    CeguiButtonState::Normal,
-                    1.0,
-                );
                 let has_combat_magic = actor.magics.iter().any(|&mid| {
                     sim.gameplay
                         .magics
@@ -2236,55 +2249,62 @@ fn render_command_panel(
                         .get(&sid)
                         .is_some_and(|s| is_combat_selectable_ai_cmd_type(s.ai_cmd_type))
                 });
-                let btns: [(&str, bool, u8); 6] = [
-                    ("BtnAttack", true, 0),
-                    ("BtnMagic", has_combat_magic && actor.can_use_magic(), 1),
-                    ("BtnStunt", has_combat_stunt && actor.can_use_stunt(), 2),
-                    ("BtnArticle", actor.can_use_item(), 3),
-                    ("BtnDefend", true, 4),
-                    ("BtnFlee", sim.config.allow_flee, 5),
+                let btns: [(&str, bool); 6] = [
+                    ("BtnAttack", true),
+                    ("BtnMagic", has_combat_magic && actor.can_use_magic()),
+                    ("BtnStunt", has_combat_stunt && actor.can_use_stunt()),
+                    ("BtnArticle", actor.can_use_item()),
+                    ("BtnDefend", true),
+                    ("BtnFlee", sim.config.allow_flee),
                 ];
-                let mut triggered: Option<u8> = None;
-                for (name, enabled, tag) in btns {
-                    let rect = find_window_rect(console_layout, name, w, h);
-                    let hovered = rect.is_some_and(|r| r.contains(mx, my));
-                    let st = if !enabled {
-                        CeguiButtonState::Disabled
-                    } else if hovered && clicked {
-                        CeguiButtonState::Pressed
-                    } else if hovered {
-                        CeguiButtonState::Hover
-                    } else {
-                        CeguiButtonState::Normal
+                let pointer = UiPointer {
+                    x: mx,
+                    y: my,
+                    down: clicked,
+                    clicked,
+                    released: clicked,
+                    ..UiPointer::default()
+                };
+                let events = console_layout.render_interactive(ui, w, h, pointer, |tree| {
+                    for node in tree.roots_mut() {
+                        if node.name.eq_ignore_ascii_case("StaticControlPanel") {
+                            node.visible = true;
+                        } else if let Some(&(_, enabled)) = btns
+                            .iter()
+                            .find(|&&(n, _)| node.name.eq_ignore_ascii_case(n))
+                        {
+                            node.visible = true;
+                            node.enabled = enabled;
+                        } else {
+                            node.visible = false;
+                        }
+                    }
+                });
+                for ev in events {
+                    let UiEvent::Clicked { name, .. } = ev else {
+                        continue;
                     };
-                    draw_named_widget(ui, console_layout, name, w, h, st, 1.0);
-                    if enabled && hovered && clicked {
-                        triggered = Some(tag);
-                    }
-                }
-                match triggered {
-                    Some(0) => {
+                    if name.eq_ignore_ascii_case("BtnAttack") {
                         hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack));
-                    }
-                    Some(1) => hud.submenu = CommandSubmenu::Magic,
-                    Some(2) => hud.submenu = CommandSubmenu::Stunt,
-                    Some(3) => hud.submenu = CommandSubmenu::Item,
-                    Some(4) => {
+                    } else if name.eq_ignore_ascii_case("BtnMagic") {
+                        hud.submenu = CommandSubmenu::Magic;
+                    } else if name.eq_ignore_ascii_case("BtnStunt") {
+                        hud.submenu = CommandSubmenu::Stunt;
+                    } else if name.eq_ignore_ascii_case("BtnArticle") {
+                        hud.submenu = CommandSubmenu::Item;
+                    } else if name.eq_ignore_ascii_case("BtnDefend") {
                         return Some(CombatUiAction::SubmitCommand(
                             actor_id,
                             CombatCommand::Defend,
                         ));
-                    }
-                    Some(5) => {
+                    } else if name.eq_ignore_ascii_case("BtnFlee") {
                         return Some(CombatUiAction::SubmitCommand(actor_id, CombatCommand::Flee));
                     }
-                    _ => {}
                 }
 
                 // Native `CombatActionConsoleWindow.xml` has no text header or extra imgui
                 // buttons around the radial petal wheel (`BtnSubstitution1..3` in
                 // `CombatRoleState.xml` handles Swap; `A`/`R`/`Q` keys handle Auto/Quick).
-                let _ = panel_rect;
                 return None;
             }
 

@@ -595,16 +595,16 @@ impl UiNode {
         target_id: u32,
         origin: [f32; 2],
         use_local_offset: bool,
-        scale: f32,
+        scale: [f32; 2],
     ) -> Option<UiRect> {
         let rect = if use_local_offset {
-            self.rect.scaled(origin, scale)
+            self.rect.scaled_xy(origin, scale)
         } else {
             UiRect::new(
                 origin[0],
                 origin[1],
-                self.rect.width * scale,
-                self.rect.height * scale,
+                self.rect.width * scale[0],
+                self.rect.height * scale[1],
             )
         };
         if self.id == target_id {
@@ -709,6 +709,10 @@ impl UiTree {
     }
 
     pub fn screen_rect(&self, id: u32, origin: [f32; 2], scale: f32) -> Option<UiRect> {
+        self.screen_rect_scaled(id, origin, [scale, scale])
+    }
+
+    pub fn screen_rect_scaled(&self, id: u32, origin: [f32; 2], scale: [f32; 2]) -> Option<UiRect> {
         let use_offset = self.root_uses_local_offset;
         self.roots
             .iter()
@@ -894,6 +898,19 @@ impl UiTree {
         scale: f32,
         pointer: UiPointer,
     ) -> Vec<UiEvent> {
+        self.render_scaled(surface, origin, [scale, scale], pointer)
+    }
+
+    /// Update interaction state, render the tree onto `surface` using
+    /// independent `[sx, sy]` scale factors, and return all semantic
+    /// [`UiEvent`]s produced this frame.
+    pub fn render_scaled(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: [f32; 2],
+        pointer: UiPointer,
+    ) -> Vec<UiEvent> {
         let mut events = Vec::new();
 
         // Topmost interactive node under pointer.
@@ -1015,7 +1032,13 @@ impl UiTree {
         events
     }
 
-    fn hit_test_interactive(&self, origin: [f32; 2], scale: f32, x: f32, y: f32) -> Option<u32> {
+    fn hit_test_interactive(
+        &self,
+        origin: [f32; 2],
+        scale: [f32; 2],
+        x: f32,
+        y: f32,
+    ) -> Option<u32> {
         let mut hit = None;
         let use_offset = self.root_uses_local_offset;
         for root in &self.roots {
@@ -1033,7 +1056,13 @@ impl UiTree {
         hit
     }
 
-    fn hit_test_scrollable(&self, origin: [f32; 2], scale: f32, x: f32, y: f32) -> Option<u32> {
+    fn hit_test_scrollable(
+        &self,
+        origin: [f32; 2],
+        scale: [f32; 2],
+        x: f32,
+        y: f32,
+    ) -> Option<u32> {
         let mut hit = None;
         let use_offset = self.root_uses_local_offset;
         for root in &self.roots {
@@ -1077,7 +1106,7 @@ fn hit_test_node(
     node: &UiNode,
     origin: [f32; 2],
     use_local_offset: bool,
-    scale: f32,
+    scale: [f32; 2],
     x: f32,
     y: f32,
     out: &mut Option<u32>,
@@ -1087,13 +1116,13 @@ fn hit_test_node(
         return;
     }
     let rect = if use_local_offset {
-        node.rect.scaled(origin, scale)
+        node.rect.scaled_xy(origin, scale)
     } else {
         UiRect::new(
             origin[0],
             origin[1],
-            node.rect.width * scale,
-            node.rect.height * scale,
+            node.rect.width * scale[0],
+            node.rect.height * scale[1],
         )
     };
     if node.enabled && predicate(&node.kind) && rect.contains(x, y) {
@@ -1121,7 +1150,7 @@ fn render_node(
     surface: &dyn UiSurface,
     origin: [f32; 2],
     use_local_offset: bool,
-    scale: f32,
+    scale_xy: [f32; 2],
     pointer: UiPointer,
     hovered_id: Option<u32>,
     pressed_id: Option<u32>,
@@ -1132,14 +1161,15 @@ fn render_node(
         return;
     }
 
+    let scale = scale_xy[0].min(scale_xy[1]);
     let rect = if use_local_offset {
-        node.rect.scaled(origin, scale)
+        node.rect.scaled_xy(origin, scale_xy)
     } else {
         UiRect::new(
             origin[0],
             origin[1],
-            node.rect.width * scale,
-            node.rect.height * scale,
+            node.rect.width * scale_xy[0],
+            node.rect.height * scale_xy[1],
         )
     };
     let hovered = hovered_id == Some(node.id);
@@ -1556,7 +1586,7 @@ fn render_node(
                     surface,
                     [rect.x, rect.y],
                     true,
-                    scale,
+                    scale_xy,
                     pointer,
                     hovered_id,
                     pressed_id,
@@ -1648,7 +1678,7 @@ fn render_node(
             surface,
             [rect.x, rect.y],
             true,
-            scale,
+            scale_xy,
             pointer,
             hovered_id,
             pressed_id,
@@ -2190,6 +2220,65 @@ mod tests {
         assert!(
             ops.iter()
                 .any(|op| matches!(op, DrawOp::Sprite(s, _) if s.texture_id == 4))
+        );
+    }
+
+    #[test]
+    fn render_scaled_applies_non_uniform_axes() {
+        let surface = MockUiSurface::default();
+        let mut btn = UiNode::new(
+            1,
+            "BtnAttack",
+            UiRect::new(100.0, 50.0, 40.0, 20.0),
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        );
+        btn.state_visuals = Some(StateVisuals {
+            normal: UiVisual::Sprite(UiSprite {
+                texture_id: 10,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }),
+            ..StateVisuals::default()
+        });
+        let mut tree = UiTree::from_roots(vec![btn]);
+        // Non-uniform 16:9-like scale [2.0, 1.5]: screen rect is (200, 75, 80, 30).
+        let rect = tree.screen_rect_scaled(1, [0.0, 0.0], [2.0, 1.5]).unwrap();
+        assert!((rect.x - 200.0).abs() < 0.01);
+        assert!((rect.y - 75.0).abs() < 0.01);
+        assert!((rect.width - 80.0).abs() < 0.01);
+        assert!((rect.height - 30.0).abs() < 0.01);
+
+        let _ = tree.render_scaled(
+            &surface,
+            [0.0, 0.0],
+            [2.0, 1.5],
+            UiPointer {
+                x: 240.0,
+                y: 90.0,
+                down: true,
+                clicked: true,
+                ..UiPointer::default()
+            },
+        );
+        let events = tree.render_scaled(
+            &surface,
+            [0.0, 0.0],
+            [2.0, 1.5],
+            UiPointer {
+                x: 240.0,
+                y: 90.0,
+                down: false,
+                released: true,
+                ..UiPointer::default()
+            },
+        );
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, UiEvent::Clicked { name, .. } if name == "BtnAttack"))
         );
     }
 }

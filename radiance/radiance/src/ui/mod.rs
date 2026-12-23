@@ -46,11 +46,15 @@ impl UiRect {
     }
 
     pub fn scaled(&self, origin: [f32; 2], scale: f32) -> Self {
+        self.scaled_xy(origin, [scale, scale])
+    }
+
+    pub fn scaled_xy(&self, origin: [f32; 2], scale: [f32; 2]) -> Self {
         Self {
-            x: origin[0] + self.x * scale,
-            y: origin[1] + self.y * scale,
-            width: self.width * scale,
-            height: self.height * scale,
+            x: origin[0] + self.x * scale[0],
+            y: origin[1] + self.y * scale[1],
+            width: self.width * scale[0],
+            height: self.height * scale[1],
         }
     }
 }

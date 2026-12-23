@@ -119,35 +119,6 @@ impl Sprite {
             );
         }
     }
-
-    pub fn draw_screen_fraction(
-        &self,
-        ui: &ComRc<IUiHost>,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        fraction: f32,
-    ) {
-        if self.texture == 0 {
-            return;
-        }
-        let ratio = fraction.clamp(0.0, 1.0);
-        if ratio <= 0.001 {
-            return;
-        }
-        ui.image_rect(
-            self.texture,
-            x,
-            y,
-            x + w * ratio,
-            y + h,
-            self.uv[0],
-            self.uv[1],
-            self.uv[0] + (self.uv[2] - self.uv[0]) * ratio,
-            self.uv[3],
-        );
-    }
 }
 
 pub(crate) struct NativeLayout(pub Option<ComRc<IUiLayoutHandle>>);
@@ -206,60 +177,6 @@ impl NativeLayout {
             .map_or(if component == 3 { 1. } else { 0. }, |handle| {
                 handle.window_text_color(id, component)
             })
-    }
-
-    pub fn draw_sprite(&self, i: i32, state: i32) -> Sprite {
-        let Some(handle) = &self.0 else {
-            return Sprite::default();
-        };
-        let (texture, uv) = match state {
-            4 if handle.draw_selected_texture_com_id(i) != 0 => (
-                handle.draw_selected_texture_com_id(i),
-                [
-                    handle.draw_selected_u0(i),
-                    handle.draw_selected_v0(i),
-                    handle.draw_selected_u1(i),
-                    handle.draw_selected_v1(i),
-                ],
-            ),
-            3 if handle.draw_disabled_texture_com_id(i) != 0 => (
-                handle.draw_disabled_texture_com_id(i),
-                [
-                    handle.draw_disabled_u0(i),
-                    handle.draw_disabled_v0(i),
-                    handle.draw_disabled_u1(i),
-                    handle.draw_disabled_v1(i),
-                ],
-            ),
-            2 if handle.draw_pressed_texture_com_id(i) != 0 => (
-                handle.draw_pressed_texture_com_id(i),
-                [
-                    handle.draw_pressed_u0(i),
-                    handle.draw_pressed_v0(i),
-                    handle.draw_pressed_u1(i),
-                    handle.draw_pressed_v1(i),
-                ],
-            ),
-            1 if handle.draw_hover_texture_com_id(i) != 0 => (
-                handle.draw_hover_texture_com_id(i),
-                [
-                    handle.draw_hover_u0(i),
-                    handle.draw_hover_v0(i),
-                    handle.draw_hover_u1(i),
-                    handle.draw_hover_v1(i),
-                ],
-            ),
-            _ => (
-                handle.draw_texture_com_id(i),
-                [
-                    handle.draw_u0(i),
-                    handle.draw_v0(i),
-                    handle.draw_u1(i),
-                    handle.draw_v1(i),
-                ],
-            ),
-        };
-        Sprite::from_parts(texture, uv)
     }
 
     pub fn image(&self, name: &str, state: i32, set: &str, image: &str) {

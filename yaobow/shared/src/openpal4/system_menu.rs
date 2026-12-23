@@ -102,6 +102,7 @@ pub(crate) struct Pal4SystemMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
+    _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
     dialog_tree: RefCell<Option<UiTree>>,
     portable_tree: RefCell<Option<UiTree>>,
@@ -123,6 +124,7 @@ impl Pal4SystemMenu {
             game,
             input,
             art: RefCell::new(Artwork::default()),
+            _dialog_owner: RefCell::new(None),
             tree: RefCell::new(None),
             dialog_tree: RefCell::new(None),
             portable_tree: RefCell::new(None),
@@ -610,6 +612,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         *self.dialog_tree.borrow_mut() = dialog
             .as_ref()
             .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
+        *self._dialog_owner.borrow_mut() = dialog;
         art.layout = layout;
     }
 

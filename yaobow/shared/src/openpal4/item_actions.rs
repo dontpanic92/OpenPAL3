@@ -77,6 +77,7 @@ pub(crate) struct Pal4ItemActions {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
+    _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     targets_tree: RefCell<Option<UiTree>>,
     dialog_tree: RefCell<Option<UiTree>>,
     state: RefCell<State>,
@@ -93,6 +94,7 @@ impl Pal4ItemActions {
             game,
             input,
             art: RefCell::new(Artwork::default()),
+            _dialog_owner: RefCell::new(None),
             targets_tree: RefCell::new(None),
             dialog_tree: RefCell::new(None),
             state: RefCell::new(State::default()),
@@ -413,6 +415,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         *self.dialog_tree.borrow_mut() = dialog
             .as_ref()
             .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
+        *self._dialog_owner.borrow_mut() = dialog;
         art.targets = targets;
     }
 
