@@ -40,7 +40,7 @@ use crate::{
     loaders::{
         Pal4TextureResolver, TextureResolver,
         anm::{load_amf, load_anm, load_anm_action},
-        bsp::{create_entity_from_bsp_model, create_entity_from_bsp_world, load_bsp_model},
+        bsp::load_bsp_model,
         dff::{
             DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
@@ -209,13 +209,10 @@ impl TextureResolver for CatalogTextureResolver {
     }
 }
 
-// Vfs paths inside the per-launch PAL4 vfs (ui.cpk mounts at
-// `/gamedata/ui/`) for the ZJM start-menu backdrop.
-const ZJM_BSP_PATH: &str = "/gamedata/ui/uiWorld/zjm/ZJM.bsp";
-const ZJM_WATER_DFF: &str = "/gamedata/ui/uiWorld/zjm/ZJM_water.dff";
-const ZJM_WATER_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_water.uva";
-const ZJM_TRANS_DFF: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.dff";
-const ZJM_TRANS_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.uva";
+// VFS base directory & stem inside ui.cpk (`/gamedata/ui/`) for the ZJM
+// start-menu backdrop world.
+const ZJM_WORLD_DIR: &str = "/gamedata/ui/uiWorld/zjm";
+const ZJM_WORLD_STEM: &str = "ZJM";
 
 pub struct AssetLoader {
     crt_random: Rc<super::random::Pal4CrtRandom>,
@@ -371,75 +368,13 @@ impl AssetLoader {
         }
     }
 
-    /// Build the ZJM start-menu scene. Returns `Err` only when the BSP
-    /// itself can't be loaded; missing water / trans / uva files are
-    /// optional and only logged at debug.
+    /// Build the ZJM start-menu scene via the shared PAL4 `World::load`
+    /// pipeline (`<stem>.bsp` + optional `_ltMap.cfg` + 5 aux layers & `.uva`).
     fn load_zjm_world(&self) -> anyhow::Result<ComRc<IScene>> {
-        // BSP: identity lightmap tint — UI worlds don't ship a
-        // `_ltMap.cfg`. `bsp_lightmap_tint = None` falls back to the
-        // identity-modulation path inside the BSP material builder.
-        let config = DffLoaderConfig::new(&self.texture_resolver);
-        let bsp = create_entity_from_bsp_model(
-            &self.component_factory,
-            &self.vfs,
-            ZJM_BSP_PATH,
-            "zjm_world".to_string(),
-            &config,
-        )?;
-
-        let scene = CoreScene::create();
-        scene.add_entity(bsp);
-
-        self.attach_uv_overlay(&scene, ZJM_WATER_DFF, ZJM_WATER_UVA, "zjm_water", &config);
-        self.attach_uv_overlay(&scene, ZJM_TRANS_DFF, ZJM_TRANS_UVA, "zjm_trans", &config);
-
+        let (scene, _) =
+            self.load_world_bsp(ZJM_WORLD_DIR, ZJM_WORLD_STEM, "zjm_world".to_string(), None)?;
+        self.attach_world_aux_layers(&scene, ZJM_WORLD_DIR, ZJM_WORLD_STEM, "zjm_", false);
         Ok(scene)
-    }
-
-    /// Optionally load `dff_path` as a UV-animated overlay and wire its
-    /// sibling `uva_path`'s self-ticking component. Missing files are
-    /// logged at debug and skipped — the start menu degrades gracefully
-    /// to BSP-only if a Steam install ever ships without these assets.
-    fn attach_uv_overlay(
-        &self,
-        scene: &ComRc<IScene>,
-        dff_path: &str,
-        uva_path: &str,
-        name: &str,
-        config: &DffLoaderConfig<'_>,
-    ) {
-        let entity = match create_entity_from_dff_model(
-            &self.component_factory,
-            &self.vfs,
-            dff_path,
-            name.to_string(),
-            true,
-            config,
-        ) {
-            Ok(e) => e,
-            Err(err) => {
-                log::debug!("load_menu_scene: optional menu overlay {dff_path} missing: {err:#}");
-                return;
-            }
-        };
-        scene.add_entity(entity.clone());
-
-        let Ok(uva_bytes) = self.vfs.read_to_end(uva_path) else {
-            log::debug!("load_menu_scene: menu overlay {dff_path} has no sibling {uva_path}");
-            return;
-        };
-        match UvAnimDict::read_from_bytes(&uva_bytes) {
-            Ok(dict) => {
-                log::info!(
-                    "load_menu_scene: {name} loaded with {} UV animation(s) from {uva_path}",
-                    dict.animations.len()
-                );
-                attach_uv_anim(&entity, &dict);
-            }
-            Err(err) => {
-                log::warn!("load_menu_scene: failed to parse {uva_path}: {err}");
-            }
-        }
     }
 
     pub fn load_script_module(&self, scene: &str) -> anyhow::Result<Rc<RefCell<ScriptModule>>> {
@@ -892,55 +827,38 @@ impl AssetLoader {
         Ok(GobFile::read(&mut reader).with_context(|| format!("parsing GOB {}", path))?)
     }
 
-    pub(super) fn load_scene(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-        camera_collision: Option<&mut super::camera_collision::CameraCollision>,
-    ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
-        let path = format!(
-            "/gamedata/PALWorld/{}/{}/{}.bsp",
-            scene_name, block_name, block_name,
-        );
+    fn field_world_dir(scene_name: &str, block_name: &str) -> String {
+        format!("/gamedata/PALWorld/{scene_name}/{block_name}")
+    }
 
-        // Per-scene lightmap modulation (`<block>_ltMap.cfg`). The
-        // baked lightmap path itself is *always* engaged on PAL4 BSPs
-        // (every BSP material's `texture.name` is a `*LightingMap`; the
-        // paired `*DiffuseMap.dds` is derived by string substitution),
-        // so we pass an identity `[1, 1, 1, 1]` tint when the scene
-        // doesn't ship a `_ltMap.cfg`. With a config, the bake itself
-        // is shared across day/night variants (Q01 ↔ Q01Y reference
-        // the same `*LightingMap.dds`) — `_ltMap.cfg` is the only knob
-        // that differs. Stamping the tint into `MaterialParams.tint`
-        // is enough — `MaterialIdentity` already includes params, so
-        // distinct tints yield distinct backend materials without
-        // `make_unique`.
-        let (mut ltmap, has_cfg) = match self.try_load_scene_ltmap(scene_name, block_name) {
-            Some(c) => (c, true),
-            None => (LtMapCfg::IDENTITY, false),
+    fn load_world_ltmap_tint(&self, base_dir: &str, stem: &str) -> [f32; 4] {
+        let path = format!("{base_dir}/{stem}_ltMap.cfg");
+        let (mut ltmap, has_cfg) = match self.vfs.read_to_end(&path) {
+            Ok(data) => match LtMapCfg::read(&mut Cursor::new(data)) {
+                Ok(cfg) => (cfg, true),
+                Err(e) => {
+                    log::error!("[ltmap] failed to parse {path}: {e}");
+                    (LtMapCfg::IDENTITY, false)
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (LtMapCfg::IDENTITY, false),
+            Err(e) => {
+                log::warn!("[ltmap] failed to read {path}: {e}");
+                (LtMapCfg::IDENTITY, false)
+            }
         };
         // Some PAL4 `_ltMap.cfg` files ship with `intensity = 0` (e.g.
-        // `M01/1/1_ltMap.cfg`). The lightmap shader multiplies its
-        // output by `MaterialParams.intensity` (UBO `misc.y`), so a
-        // literal zero blacks out the entire BSP and the world mesh
-        // "vanishes". Treat zero as a sentinel meaning "intensity
-        // disabled — use the identity multiplier 1.0" so the
-        // unmodulated lightmap survives the multiply. The RGB tint is
-        // intentionally left untouched (a tint of `[0, 0, 0]` would
-        // similarly zero the output, but we have not observed that in
-        // shipped data; revisit if it ever surfaces).
+        // `M01/1/1_ltMap.cfg`). Treat zero as a sentinel meaning "intensity
+        // disabled — use the identity multiplier 1.0" so the unmodulated
+        // lightmap survives the shader multiply.
         if ltmap.intensity == 0.0 {
             log::warn!(
-                "[ltmap] {}/{}: cfg intensity is 0; treating as 1.0 to avoid black BSP",
-                scene_name,
-                block_name,
+                "[ltmap] {base_dir}/{stem}: cfg intensity is 0; treating as 1.0 to avoid black BSP",
             );
             ltmap.intensity = 1.0;
         }
         log::debug!(
-            "[ltmap] {}/{}: tint={:?} intensity={} (cfg={})",
-            scene_name,
-            block_name,
+            "[ltmap] {base_dir}/{stem}: tint={:?} intensity={} (cfg={})",
             ltmap.tint,
             ltmap.intensity,
             if has_cfg {
@@ -949,15 +867,24 @@ impl AssetLoader {
                 "missing→identity"
             },
         );
-        let bsp_lightmap_tint =
-            Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
+        [ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]
+    }
 
+    fn load_world_bsp(
+        &self,
+        base_dir: &str,
+        stem: &str,
+        entity_name: String,
+        camera_collision: Option<&mut super::camera_collision::CameraCollision>,
+    ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
+        let path = format!("{base_dir}/{stem}.bsp");
+        let bsp_lightmap_tint = Some(self.load_world_ltmap_tint(base_dir, stem));
         let scene = CoreScene::create();
         let entity = load_bsp_model(
             &self.component_factory,
             &self.vfs,
-            path,
-            "world".to_string(),
+            &path,
+            entity_name,
             &DffLoaderConfig {
                 bsp_lightmap_tint,
                 ..DffLoaderConfig::new(&self.texture_resolver)
@@ -967,21 +894,130 @@ impl AssetLoader {
                 if let Some(collision) = camera_collision
                     && let Err(error) = collision.add_bsp(sector)
                 {
-                    log::warn!("PAL4 camera BSP {scene_name}/{block_name}: {error:#}");
+                    log::warn!("PAL4 camera BSP {base_dir}/{stem}: {error:#}");
                 }
             },
         )?;
-
         scene.add_entity(entity.clone());
-
-        println!("Loaded scene: {} {}", scene_name, block_name);
         Ok((scene, entity))
+    }
+
+    /// Attach all optional `World::load` auxiliary layers (`clip`, `clipNA`,
+    /// `sky`, `water`, `trans`) and their sibling `.uva` UV animations under
+    /// `base_dir`/`stem`. Returns the sky clump's bounding radius when a valid
+    /// `_sky.dff` is present.
+    fn attach_world_aux_layers(
+        &self,
+        scene: &ComRc<IScene>,
+        base_dir: &str,
+        stem: &str,
+        entity_prefix: &str,
+        skip_clip: bool,
+    ) -> Option<f32> {
+        let mut sky_radius = None;
+        let config = DffLoaderConfig::new(&self.texture_resolver);
+
+        for suffix in WORLD_AUX_LAYERS {
+            if skip_clip && suffix == "clip" {
+                continue;
+            }
+            let dff_path = format!("{base_dir}/{stem}_{suffix}.dff");
+            let data = match self.vfs.read_to_end(&dff_path) {
+                Ok(data) => data,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    log::warn!("Failed to read PAL4 world layer {dff_path}: {error:#}");
+                    continue;
+                }
+            };
+            let chunks = match read_dff(&data) {
+                Ok(chunks) => chunks,
+                Err(error) => {
+                    log::warn!("Failed to parse PAL4 world layer {dff_path}: {error:#}");
+                    continue;
+                }
+            };
+            if suffix == "sky" {
+                sky_radius = (|| {
+                    let [clump] = chunks.as_slice() else {
+                        anyhow::bail!("expected a single sky clump");
+                    };
+                    let radius = sky_clump_radius(clump)?;
+                    anyhow::ensure!(
+                        (2. * radius).is_finite()
+                            && 2. * radius > super::scene::FieldCameraClip::NEAR,
+                        "sky far plane is invalid"
+                    );
+                    Ok(radius)
+                })()
+                .map_err(|error: anyhow::Error| {
+                    log::warn!("Failed to bound PAL4 world sky {dff_path}: {error:#}")
+                })
+                .ok();
+            }
+            let entity = create_entity_from_dff_chunks_ref(
+                &self.component_factory,
+                &self.vfs,
+                Path::new(&dff_path),
+                format!("{entity_prefix}{suffix}"),
+                true,
+                &config,
+                &chunks,
+            );
+            scene.add_entity(entity.clone());
+
+            let uva_path = format!("{base_dir}/{stem}_{suffix}.uva");
+            match self.vfs.read_to_end(&uva_path) {
+                Ok(uva_bytes) => match UvAnimDict::read_from_bytes(&uva_bytes) {
+                    Ok(dict) => {
+                        log::debug!(
+                            "Attached {} UV animation(s) from {uva_path}",
+                            dict.animations.len(),
+                        );
+                        attach_uv_anim(&entity, &dict);
+                    }
+                    Err(error) => {
+                        log::warn!("Failed to parse {uva_path}: {error}");
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    log::warn!("Failed to read {uva_path}: {error:#}");
+                }
+            }
+        }
+
+        sky_radius
+    }
+
+    pub(super) fn attach_field_world_aux_layers(
+        &self,
+        scene: &ComRc<IScene>,
+        scene_name: &str,
+        block_name: &str,
+    ) -> Option<f32> {
+        let base_dir = Self::field_world_dir(scene_name, block_name);
+        self.attach_world_aux_layers(scene, &base_dir, block_name, "", cfg!(vita))
+    }
+
+    pub(super) fn load_scene(
+        &self,
+        scene_name: &str,
+        block_name: &str,
+        camera_collision: Option<&mut super::camera_collision::CameraCollision>,
+    ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
+        let base_dir = Self::field_world_dir(scene_name, block_name);
+        let result =
+            self.load_world_bsp(&base_dir, block_name, "world".to_string(), camera_collision)?;
+        println!("Loaded scene: {} {}", scene_name, block_name);
+        Ok(result)
     }
 
     /// Load a PAL4 3D combat arena from `/gamedata/PALWorld/CombatWorld/<scene>/`.
     /// Probes case variants of `<scene>.bsp`, applies optional `<scene>_ltMap.cfg`
-    /// lightmap modulation and `<scene>_sky.dff` skybox, and falls back to `m01`
-    /// when a requested arena name is absent.
+    /// lightmap modulation and auxiliary layers (`clip`, `clipNA`, `sky`,
+    /// `water`, `trans` + sibling `.uva`), and falls back to `m01` when a
+    /// requested arena name is absent.
     pub fn load_combat_scene(&self, combat_scene: &str) -> anyhow::Result<ComRc<IScene>> {
         let mut candidates = Vec::new();
         let trimmed = combat_scene.trim();
@@ -1042,103 +1078,12 @@ impl AssetLoader {
             anyhow::bail!("combat arena BSP not found for '{}'", combat_scene);
         };
 
-        let bsp_path = format!("{}/{}.bsp", base_dir, stem);
-        let ltmap_path = format!("{}/{}_ltMap.cfg", base_dir, stem);
-        let mut ltmap = if self.vfs.exists(&ltmap_path) {
-            self.vfs
-                .read_to_end(&ltmap_path)
-                .ok()
-                .and_then(|data| LtMapCfg::read(&mut Cursor::new(data)).ok())
-                .unwrap_or(LtMapCfg::IDENTITY)
-        } else {
-            LtMapCfg::IDENTITY
-        };
-        if ltmap.intensity == 0.0 {
-            ltmap.intensity = 1.0;
-        }
-        let bsp_lightmap_tint =
-            Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
-
-        let scene = CoreScene::create();
-        let entity = create_entity_from_bsp_world(
-            scene.inner::<CoreScene>(),
-            &self.component_factory,
-            &self.vfs,
-            bsp_path,
-            format!("combat_world_{}", stem),
-            &DffLoaderConfig {
-                bsp_lightmap_tint,
-                ..DffLoaderConfig::new(&self.texture_resolver)
-            },
-        )?;
-        scene.add_entity(entity);
-
-        // Match `pal4_dump.exe` World::load (`0x65fa5e..0x65fb20`, invoked by
-        // `CombatWorld` at `0x5d366e`): in addition to the main `.bsp`, combat
-        // arenas ship optional `_clip.dff`, `_clipNA.dff`, `_sky.dff`, and
-        // `_water.dff` layers, each optionally paired with a sibling `.uva`
-        // UV-animation dictionary (e.g. `M02A_water.dff`/`M02A_water.uva`,
-        // `M19B_sky.dff`/`_sky.uva`, and 25+ `*_clipNA.dff` arenas).
-        // `_floor.dff` is collision-only (`0x518c6c`) and is intentionally not
-        // added as visible geometry.
-        for (suffix, obj_name) in COMBAT_WORLD_AUX_LAYERS {
-            self.attach_combat_world_layer(&scene, &base_dir, &stem, suffix, obj_name);
-        }
+        let (scene, _) =
+            self.load_world_bsp(&base_dir, &stem, format!("combat_world_{stem}"), None)?;
+        self.attach_world_aux_layers(&scene, &base_dir, &stem, "combat_", false);
 
         log::info!("Loaded PAL4 combat arena: {}/{}", base_dir, stem);
         Ok(scene)
-    }
-
-    fn attach_combat_world_layer(
-        &self,
-        scene: &ComRc<IScene>,
-        base_dir: &str,
-        stem: &str,
-        suffix: &str,
-        object_name: &str,
-    ) {
-        let dff_path = format!("{}/{}_{}.dff", base_dir, stem, suffix);
-        if !self.vfs.exists(&dff_path) {
-            return;
-        }
-        let uva_path = format!("{}/{}_{}.uva", base_dir, stem, suffix);
-        let uva = if self.vfs.exists(&uva_path) {
-            self.vfs
-                .read_to_end(&uva_path)
-                .ok()
-                .and_then(|data| match UvAnimDict::read_from_bytes(&data) {
-                    Ok(dict) => Some(dict),
-                    Err(e) => {
-                        log::warn!("load_combat_scene: failed to parse {}: {}", uva_path, e);
-                        None
-                    }
-                })
-        } else {
-            None
-        };
-        let entity = match create_entity_from_dff_model(
-            &self.component_factory,
-            &self.vfs,
-            dff_path.clone(),
-            object_name.to_string(),
-            true,
-            &DffLoaderConfig::new(&self.texture_resolver),
-        ) {
-            Ok(e) => e,
-            Err(e) => {
-                log::warn!("load_combat_scene: failed to load {}: {:#}", dff_path, e);
-                return;
-            }
-        };
-        scene.add_entity(entity.clone());
-        if let Some(dict) = uva {
-            log::debug!(
-                "load_combat_scene: attached {} UV animation(s) from {}",
-                dict.animations.len(),
-                uva_path
-            );
-            crate::openpal4::uv_anim::attach_uv_anim(&entity, &dict);
-        }
     }
 
     /// Load a PAL4 3D effect DFF clump from `/gamedata/effect/Effect/clump/HY/<name>/<name>.dff`.
@@ -1328,227 +1273,6 @@ impl AssetLoader {
         let eft = EftFile::read(bytes)?;
         eft.validate_playback_root()?;
         Ok(eft)
-    }
-
-    /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte
-    /// per-scene lightmap modulation config (RGB tint + scalar
-    /// intensity) consumed by the BSP `TexturedLightmap` material path.
-    /// See `fileformats::pal4::ltmap` and `generated/ltmap.md`.
-    ///
-    /// Returns `None` when the scene does not ship one; callers should
-    /// fall back to identity modulation (white tint, full intensity).
-    pub fn try_load_scene_ltmap(&self, scene_name: &str, block_name: &str) -> Option<LtMapCfg> {
-        let path = format!(
-            "/gamedata/PALWorld/{}/{}/{}_ltMap.cfg",
-            scene_name, block_name, block_name,
-        );
-
-        if !self.vfs.exists(&path) {
-            return None;
-        }
-        let data = self.vfs.read_to_end(&path).ok()?;
-        match LtMapCfg::read(&mut Cursor::new(data)) {
-            Ok(cfg) => {
-                log::debug!(
-                    "[ltmap] {}/{}: tint={:?} intensity={}",
-                    scene_name,
-                    block_name,
-                    cfg.tint,
-                    cfg.intensity
-                );
-                Some(cfg)
-            }
-            Err(e) => {
-                log::error!("[ltmap] failed to parse {}: {}", path, e);
-                None
-            }
-        }
-    }
-
-    pub(super) fn try_load_scene_sky(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-    ) -> Option<(ComRc<IEntity>, Option<f32>)> {
-        let path = format!(
-            "/gamedata/PALWorld/{}/{}/{}_sky.dff",
-            scene_name, block_name, block_name,
-        );
-
-        let chunks = match self.vfs.read_to_end(&path) {
-            Ok(data) => read_dff(&data),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => Err(error.into()),
-        }
-        .map_err(|error| log::warn!("Failed to load PAL4 field sky {path}: {error:#}"))
-        .ok()?;
-        let radius = (|| {
-            let [clump] = chunks.as_slice() else {
-                anyhow::bail!("expected a single sky clump");
-            };
-            let radius = sky_clump_radius(clump)?;
-            anyhow::ensure!(
-                (2. * radius).is_finite() && 2. * radius > super::scene::FieldCameraClip::NEAR,
-                "sky far plane is invalid"
-            );
-            Ok(radius)
-        })()
-        .map_err(|error: anyhow::Error| {
-            log::warn!("Failed to bound PAL4 field sky {path}: {error:#}")
-        })
-        .ok();
-        let entity = create_entity_from_dff_chunks_ref(
-            &self.component_factory,
-            &self.vfs,
-            Path::new(&path),
-            "sky".to_string(),
-            true,
-            &self.aux_dff_config(false),
-            &chunks,
-        );
-        Some((entity, radius))
-    }
-
-    pub fn try_load_scene_clip(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-    ) -> Option<ComRc<IEntity>> {
-        let path = format!(
-            "/gamedata/PALWorld/{}/{}/{}_clip.dff",
-            scene_name, block_name, block_name,
-        );
-
-        self.try_load_dff(path, "clip".to_string())
-    }
-
-    pub fn try_load_scene_clip_na(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-    ) -> Option<ComRc<IEntity>> {
-        let path = format!(
-            "/gamedata/PALWorld/{}/{}/{}_clipNA.dff",
-            scene_name, block_name, block_name,
-        );
-
-        self.try_load_dff(path, "clipNA".to_string())
-    }
-
-    /// Try to load the optional `<block>_water.dff` (animated water
-    /// surface). Mirrors `try_load_scene_clip` / `try_load_scene_sky` �?    /// returns `None` for scenes that don't ship a water mesh.
-    ///
-    /// The on-disk layout for PAL4 water assets isn't uniform across
-    /// scene categories (M-series �?`/gamedata/scenedata/...`, Q-series
-    /// �?`/gamedata/{scene}/q01/{block}/...`, combat �?`/gamedata/
-    /// PALWorld/CombatWorld/...`), so this method probes several
-    /// plausible candidates and loads the first that exists.
-    pub fn try_load_scene_water(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-    ) -> Option<ComRc<IEntity>> {
-        let candidates = self.water_candidate_paths(scene_name, block_name, "dff");
-        let path = self.find_first_existing(&candidates)?;
-        log::debug!("[uv-anim] loading water DFF from {}", path);
-        let entity = create_entity_from_dff_model(
-            &self.component_factory,
-            &self.vfs,
-            path.clone(),
-            "water".to_string(),
-            true,
-            &DffLoaderConfig::new(&self.texture_resolver),
-        )
-        .map_err(|e| log::warn!("try_load_scene_water: failed to load {}: {:#}", path, e))
-        .ok()?;
-        Some(entity)
-    }
-
-    /// Try to load the UV-animation dictionary sibling of the water mesh
-    /// (`<block>_water.uva`). Returns `None` if the file is missing or
-    /// fails to parse �?water surfaces without a `.uva` render statically
-    /// with identity UVs.
-    pub fn try_load_scene_water_uva(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-    ) -> Option<UvAnimDict> {
-        let candidates = self.water_candidate_paths(scene_name, block_name, "uva");
-        let path = self.find_first_existing(&candidates)?;
-        let data = self.vfs.read_to_end(&path).ok()?;
-        match UvAnimDict::read_from_bytes(&data) {
-            Ok(dict) => {
-                log::debug!(
-                    "[uv-anim] parsed {} animation(s) from {}",
-                    dict.animations.len(),
-                    path
-                );
-                Some(dict)
-            }
-            Err(e) => {
-                log::error!("[uv-anim] failed to parse {}: {}", path, e);
-                None
-            }
-        }
-    }
-
-    fn find_first_existing(&self, candidates: &[String]) -> Option<String> {
-        for c in candidates {
-            let exists = self.vfs.exists(c);
-            log::debug!("[uv-anim] probe {} -> exists={}", c, exists);
-            if exists {
-                return Some(c.clone());
-            }
-        }
-        // Most PAL4 scenes don't ship water; keep this at debug so it
-        // doesn't drown the log on every scene load. Bump to info when
-        // diagnosing a scene that SHOULD have water but isn't being
-        // detected.
-        log::debug!(
-            "[uv-anim] no water asset found; tried {} path(s): {:?}",
-            candidates.len(),
-            candidates
-        );
-        None
-    }
-
-    /// Build the list of candidate VFS paths for a water asset, ordered
-    /// most→least likely based on observed disk layouts:
-    ///
-    /// 1. `/gamedata/PALWorld/{scene}/{block}/{block}_water.<ext>`
-    ///    (mirrors `_clip.dff` / `_sky.dff` �?combat scenes)
-    /// 2. `/gamedata/{scene}/q01/{block}/{block}_water.<ext>`
-    ///    (Q-series quest layout: Q01_water lives at this shape)
-    /// 3. `/gamedata/{scene}/{block_lower}/{block}/{block}_water.<ext>`
-    ///    (general form of #2 for any block-lowercase mid-folder)
-    /// 4. `/gamedata/scenedata/{scene}/{block}/{block}_water.<ext>`
-    ///    (M-series scenedata layout, parallel to `_floor.dff`)
-    /// 5. `/gamedata/ui2/ui/uiWorld/{block_lower}/{block}_water.<ext>`
-    ///    (UI worlds �?BJ_water, ZJM_water live here)
-    fn water_candidate_paths(&self, scene_name: &str, block_name: &str, ext: &str) -> Vec<String> {
-        let bl = block_name.to_lowercase();
-        vec![
-            format!(
-                "/gamedata/PALWorld/{}/{}/{}_water.{}",
-                scene_name, block_name, block_name, ext
-            ),
-            format!(
-                "/gamedata/{}/q01/{}/{}_water.{}",
-                scene_name, block_name, block_name, ext
-            ),
-            format!(
-                "/gamedata/{}/{}/{}/{}_water.{}",
-                scene_name, bl, block_name, block_name, ext
-            ),
-            format!(
-                "/gamedata/scenedata/{}/{}/{}_water.{}",
-                scene_name, block_name, block_name, ext
-            ),
-            format!(
-                "/gamedata/ui2/ui/uiWorld/{}/{}_water.{}",
-                bl, block_name, ext
-            ),
-        ]
     }
 
     fn try_load_dff(&self, path: String, object_name: String) -> Option<ComRc<IEntity>> {
@@ -1817,17 +1541,12 @@ fn load_portraits_single(
     Ok(())
 }
 
-/// Auxiliary visual mesh layers loaded alongside `<stem>.bsp` for PAL4 combat
-/// arenas (`pal4_dump.exe` `World::load` `0x65fa5e..0x65fb20`, called by
-/// `CombatWorld` at `0x5d366e`). Each layer is optionally paired with a sibling
-/// `<stem>_<suffix>.uva` UV-animation dictionary. `_floor.dff` is collision-only
-/// (`0x518c6c`) and is intentionally omitted from visible layers.
-const COMBAT_WORLD_AUX_LAYERS: [(&str, &str); 4] = [
-    ("clip", "combat_clip"),
-    ("clipNA", "combat_clip_na"),
-    ("sky", "combat_sky"),
-    ("water", "combat_water"),
-];
+/// Auxiliary visual mesh layers loaded alongside `<stem>.bsp` by retail
+/// `pal4_dump.exe` `World::load` (`0x65fa5e..0x65fb20`, string table
+/// `0x951818..0x95188f`). Each layer is optionally paired with a sibling
+/// `<stem>_<suffix>.uva` UV-animation dictionary. `_floor.dff` is
+/// collision-only (`0x518c6c`) and is intentionally omitted from visible layers.
+const WORLD_AUX_LAYERS: [&str; 5] = ["clip", "clipNA", "sky", "water", "trans"];
 
 pub struct Animation {
     pub keyframes: Vec<Vec<AnimKeyFrame>>,
@@ -1836,14 +1555,16 @@ pub struct Animation {
 
 #[cfg(test)]
 mod tests {
-    use super::COMBAT_WORLD_AUX_LAYERS;
+    use super::WORLD_AUX_LAYERS;
 
     #[test]
-    fn combat_world_aux_layers_match_pal4_world_load() {
-        let suffixes: Vec<&str> = COMBAT_WORLD_AUX_LAYERS.iter().map(|(s, _)| *s).collect();
-        assert_eq!(suffixes, vec!["clip", "clipNA", "sky", "water"]);
+    fn world_aux_layers_match_pal4_world_load() {
+        assert_eq!(
+            WORLD_AUX_LAYERS,
+            ["clip", "clipNA", "sky", "water", "trans"]
+        );
         assert!(
-            !suffixes.contains(&"floor"),
+            !WORLD_AUX_LAYERS.contains(&"floor"),
             "_floor.dff is collision-only and must not be rendered as a visible layer"
         );
     }

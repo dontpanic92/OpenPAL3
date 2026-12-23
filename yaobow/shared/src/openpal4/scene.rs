@@ -49,7 +49,6 @@ use super::{
     party_controller::Pal4PartyController,
     random::Pal4CrtRandom,
     session::Pal4Session,
-    uv_anim::attach_uv_anim,
 };
 
 /// Engine entity tags for PAL4 scene roles. Entities are tagged at
@@ -1094,54 +1093,11 @@ impl Pal4SceneLoader {
 
     fn stage_sky_clip_water(&mut self) -> anyhow::Result<()> {
         let scene = self.scene.as_ref().expect("stage_bsp must run first");
-
-        if !cfg!(vita) {
-            let clip = self
-                .asset_loader
-                .try_load_scene_clip(&self.scene_name, &self.block_name);
-            if let Some(clip) = clip {
-                scene.add_entity(clip);
-            }
-        }
-
-        let clip_na = self
-            .asset_loader
-            .try_load_scene_clip_na(&self.scene_name, &self.block_name);
-        if let Some(clip_na) = clip_na {
-            scene.add_entity(clip_na);
-        }
-
-        let skybox = self
-            .asset_loader
-            .try_load_scene_sky(&self.scene_name, &self.block_name);
-        if let Some((skybox, radius)) = skybox {
-            scene.add_entity(skybox);
-            self.sky_radius = radius;
-        }
-
-        // Optional water surface (PAL4 scenes that ship a `_water.dff`,
-        // e.g. Q01/q01/Q01, Q01/q01/Q01Y). The sibling `_water.uva`
-        // drives per-frame UV animation via a self-ticking
-        // `UvAnimationComponent` attached to the water entity.
-        let water = self
-            .asset_loader
-            .try_load_scene_water(&self.scene_name, &self.block_name);
-        if let Some(water) = water {
-            scene.add_entity(water.clone());
-            if let Some(dict) = self
-                .asset_loader
-                .try_load_scene_water_uva(&self.scene_name, &self.block_name)
-            {
-                log::debug!(
-                    "Loaded water UV-anim dict for {}/{}: {} animation(s)",
-                    self.scene_name,
-                    self.block_name,
-                    dict.animations.len()
-                );
-                attach_uv_anim(&water, &dict);
-            }
-        }
-
+        self.sky_radius = self.asset_loader.attach_field_world_aux_layers(
+            scene,
+            &self.scene_name,
+            &self.block_name,
+        );
         scene
             .camera_mut()
             .set_perspective_longest_axis_half_tan(0.5);
