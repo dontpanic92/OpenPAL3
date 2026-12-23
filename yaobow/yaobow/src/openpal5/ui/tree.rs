@@ -424,6 +424,19 @@ impl UiTree {
         })
     }
 
+    /// Wraps an already-parsed [`UiNode`] subtree as a standalone [`UiTree`].
+    pub fn from_node(root: UiNode) -> Self {
+        Self {
+            root,
+            pressed: None,
+        }
+    }
+
+    /// Consumes this tree and returns its root [`UiNode`].
+    pub fn into_root(self) -> UiNode {
+        self.root
+    }
+
     pub fn node_rect(&self, id: UiNodeId, origin: [f32; 2], scale: f32) -> Option<Rect> {
         self.root.find_rect(id, origin, true, scale)
     }

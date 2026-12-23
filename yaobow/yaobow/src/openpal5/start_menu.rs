@@ -1413,7 +1413,7 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         synthetic_layout(widescreen)
     });
     match vfs
-        .read_to_end("/UI/AskBox.xml")
+        .read_to_end(crate::openpal5::dialogs::ask_box::AskBoxDialog::PATH)
         .map_err(anyhow::Error::from)
         .and_then(|bytes| crate::openpal5::dialogs::ask_box::AskBoxDialog::parse(&bytes))
     {
@@ -1423,7 +1423,7 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
             game.app_name()
         ),
     }
-    let option_path = layout::option_layout_path(variant);
+    let option_path = crate::openpal5::dialogs::save_load::SaveLoadDialog::path(variant);
     match vfs
         .read_to_end(option_path)
         .map_err(anyhow::Error::from)

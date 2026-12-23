@@ -2,9 +2,8 @@ use anyhow::{anyhow, bail};
 
 use crate::openpal5::dialogs::ask_box::AskBoxDialog;
 use crate::openpal5::dialogs::save_load::SaveLoadDialog;
-use crate::openpal5::ui::tree::UiTree;
+use crate::openpal5::ui::tree::{UiNode, UiTree};
 pub use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, panel_picture_id};
-use crate::openpal5::ui::xml::{decode_gbk_xml, required_f32, required_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -73,60 +72,40 @@ pub fn music_layout_path(variant: LayoutVariant) -> &'static str {
     }
 }
 
-pub fn option_layout_path(variant: LayoutVariant) -> &'static str {
-    match variant {
-        LayoutVariant::Standard => "/UI/OptionDlg1280.xml",
-        LayoutVariant::Widescreen => "/UI/OptionDlg1440.xml",
-    }
-}
-
 pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
-    let text = decode_gbk_xml(bytes, "StartMenuDlg")?;
-    let doc = roxmltree::Document::parse(&text)?;
-    let root = doc
-        .root_element()
-        .descendants()
-        .filter(|node| node.is_element())
-        .find(|node| {
-            node.attribute("Width").is_some()
-                && node.attribute("Height").is_some()
-                && node.attribute("ID").is_some()
-        })
-        .ok_or_else(|| anyhow!("StartMenuDlg has no canvas root"))?;
-    let width = required_f32(&root, "Width")?;
-    let height = required_f32(&root, "Height")?;
+    let root = UiTree::parse_subtree(bytes, "Plane")?.into_root();
+    let width = root.local_rect.width;
+    let height = root.local_rect.height;
 
     let mut buttons = Vec::new();
-    for node in root.children().filter(|node| node.is_element()) {
-        let Some(action) = action_for_tag(node.tag_name().name()) else {
-            continue;
-        };
-        let hover = match (action, required_u32(&node, "MouseOnPic")?) {
-            // The 1280 XML drops the leading 2; the native callback uses 2722.
-            (MenuAction::NewGame, 722) => 2722,
-            (_, id) => id,
-        };
-        buttons.push(MenuButton {
-            action,
-            rect: Rect {
-                x: required_f32(&node, "Left")?,
-                y: required_f32(&node, "Top")?,
-                width: required_f32(&node, "Width")?,
-                height: required_f32(&node, "Height")?,
-            },
-            pictures: PictureStates {
-                normal: required_u32(&node, "NormalPic")?,
-                hover,
-                down: required_u32(&node, "MouseDownPic")?,
-                disabled: required_u32(&node, "DisablePic")?,
-            },
-            enabled: node.attribute("Enabled").unwrap_or("1") != "0",
-            down_sound: node
-                .attribute("DownSound")
-                .unwrap_or("0")
-                .parse()
-                .map_err(|_| anyhow!("invalid DownSound on {}", node.tag_name().name()))?,
-        });
+    let mut panels = Vec::new();
+    for child in root.children {
+        if let Some(action) = action_for_tag(&child.name) {
+            let uv = child
+                .pictures
+                .ok_or_else(|| anyhow!("{} lacks NormalPic", child.name))?;
+            // Root title buttons reference 1-based animated sprite IDs, not 0-based UV indices.
+            let raw_hover = uv.hover + 1;
+            let hover = match (action, raw_hover) {
+                // The 1280 XML drops the leading 2; the native callback uses 2722.
+                (MenuAction::NewGame, 722) => 2722,
+                (_, id) => id,
+            };
+            buttons.push(MenuButton {
+                action,
+                rect: child.local_rect,
+                pictures: PictureStates {
+                    normal: uv.normal + 1,
+                    hover,
+                    down: uv.down + 1,
+                    disabled: uv.disabled + 1,
+                },
+                enabled: child.enabled,
+                down_sound: child.down_sound,
+            });
+        } else {
+            collect_panels(child, &mut panels);
+        }
     }
 
     sort_in_original_order(&mut buttons);
@@ -147,33 +126,6 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
             bail!("StartMenuDlg must contain exactly one {action:?} control");
         }
     }
-    let panels = doc
-        .descendants()
-        .filter(|node| node.is_element())
-        .filter_map(|node| panel_kind(node.tag_name().name()).map(|kind| (node, kind)))
-        .map(|(node, kind)| {
-            let mut tree = UiTree::from_xml_node(node)?;
-            // Backing plates are drawn behind panel content even when listed later in XML.
-            let children = &mut tree.root_mut().children;
-            let mut backing = Vec::new();
-            let mut foreground = Vec::with_capacity(children.len());
-            for child in children.drain(..) {
-                if matches!(
-                    child.name.as_str(),
-                    "Label" | "Label0" | "Label1" | "Plane1" | "Plane2"
-                ) && child.pictures.is_some()
-                    && child.children.is_empty()
-                {
-                    backing.push(child);
-                } else {
-                    foreground.push(child);
-                }
-            }
-            backing.extend(foreground);
-            *children = backing;
-            Ok(MenuPanel { kind, tree })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(MenuLayout {
         width,
         height,
@@ -182,6 +134,36 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         save_load: None,
         ask_box: None,
     })
+}
+
+fn collect_panels(mut node: UiNode, out: &mut Vec<MenuPanel>) {
+    if let Some(kind) = panel_kind(&node.name) {
+        // Backing plates are drawn behind panel content even when listed later in XML.
+        let mut backing = Vec::new();
+        let mut foreground = Vec::with_capacity(node.children.len());
+        for child in node.children.drain(..) {
+            if matches!(
+                child.name.as_str(),
+                "Label" | "Label0" | "Label1" | "Plane1" | "Plane2"
+            ) && child.pictures.is_some()
+                && child.children.is_empty()
+            {
+                backing.push(child);
+            } else {
+                foreground.push(child);
+            }
+        }
+        backing.extend(foreground);
+        node.children = backing;
+        out.push(MenuPanel {
+            kind,
+            tree: UiTree::from_node(node),
+        });
+    } else {
+        for child in node.children {
+            collect_panels(child, out);
+        }
+    }
 }
 
 pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {

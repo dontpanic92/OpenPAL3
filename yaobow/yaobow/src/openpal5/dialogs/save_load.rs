@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail};
 
 use crate::openpal5::ui::UiCanvas;
 use crate::openpal5::ui::tree::{ControlKind, PointerInput, UiEvent, UiNodeId, UiTree};
-use crate::openpal5::ui::xml::{PictureStates, Rect};
+use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect};
 
 /// View data for a single occupied save slot rendered in `PlaneSLContent`.
 pub struct SaveCardEntry<'a> {
@@ -45,6 +45,13 @@ pub struct SaveLoadDialog {
 }
 
 impl SaveLoadDialog {
+    pub fn path(variant: LayoutVariant) -> &'static str {
+        match variant {
+            LayoutVariant::Standard => "/UI/OptionDlg1280.xml",
+            LayoutVariant::Widescreen => "/UI/OptionDlg1440.xml",
+        }
+    }
+
     /// Parses `PlaneSLContent` from `/UI/OptionDlg{1280,1440}.xml` into a
     /// generic [`UiTree`] and binds its named controls.
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {

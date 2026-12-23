@@ -23,6 +23,8 @@ pub struct AskBoxDialog {
 }
 
 impl AskBoxDialog {
+    pub const PATH: &'static str = "/UI/AskBox.xml";
+
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let mut tree = UiTree::parse_subtree(bytes, "Plane")?;
         if tree.root().pictures.is_none() {
