@@ -1,7 +1,10 @@
 use super::*;
-use crate::openpal5::ui_widgets::{
-    Pointer as GenericPointer, caption_pixel_size, caption_scroll_range, draw_panel_text,
-    draw_panel_text_lines, panel_text_height, text_bounds, wrap_caption,
+use crate::openpal5::ui::UiCanvas;
+use crate::openpal5::ui::save_cards::{SaveCardEntry, render_save_cards};
+use crate::openpal5::ui::widgets::{
+    Pointer as GenericPointer, ScrollState, ScrollTarget, caption_pixel_size, caption_scroll_range,
+    draw_panel_text, draw_panel_text_lines, panel_text_height, render_ask_box, render_scrollbar,
+    wrap_caption,
 };
 use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates, Scrollbar};
@@ -13,8 +16,6 @@ const DEFAULT_DLC_PAGE_SIZE: usize = 3;
 const SAVE_ROWS: usize = 10;
 const LOCKED_CG_PICTURE: u32 = 2822;
 pub(super) const PREQUEL_CG_FRAME: u32 = 2654;
-
-mod save_cards;
 
 #[derive(Debug)]
 pub(super) struct DlcChapter {
@@ -95,7 +96,7 @@ pub(super) fn picture_ids(
                 .chain(control.scrollbar.into_iter().flat_map(move |bar| {
                     [bar.up, bar.thumb, bar.down].into_iter().flat_map(states)
                 }))
-                .chain(control.music_row.map(|style| style.highlight))
+                .chain(control.list_box.map(|style| style.highlight))
         })
         .chain(
             (panel.kind == PanelKind::Dlc)
@@ -139,77 +140,27 @@ enum Target {
 #[derive(Default)]
 pub(super) struct PanelState {
     pressed: Option<Target>,
-    scroll: f32,
-    scroll_repeat: f32,
-    thumb_grab: f32,
-    thumb_start: (f32, f32),
+    scroll: ScrollState,
     cg_focus: Option<i32>,
     dlc_page: usize,
     confirming_slot: Option<i32>,
 }
 
-impl PanelState {
-    fn scroll_control(
-        &mut self,
-        pointer: &mut Pointer,
-        rect: Rect,
-        target: Target,
-        enabled: bool,
-        sound: u32,
-        repeat_delta: Option<f32>,
-    ) -> (bool, bool) {
-        let Some(delta) = repeat_delta else {
-            let hovered = pointer.button(rect, target, enabled, sound);
-            let step = pointer
-                .activated
-                .is_some_and(|(active, _)| active == target);
-            return (hovered, step);
-        };
-        let hovered = pointer.press(rect, target, enabled);
-        if !enabled || !pointer.down || pointer.pressed != Some(target) {
-            return (hovered, false);
-        }
-        if pointer.clicked {
-            self.scroll_repeat = 0.3;
-            if matches!(target, Target::ScrollBy(_)) {
-                pointer.activated = Some((target, sound));
-            }
-            return (hovered, true);
-        }
-        if matches!(target, Target::ScrollPage(_)) && !hovered {
-            return (hovered, false);
-        }
-        self.scroll_repeat -= delta;
-        if self.scroll_repeat > 0.0 {
-            return (hovered, false);
-        }
-        // Keep the 100 ms cadence without replaying missed steps after a stall.
-        self.scroll_repeat = 0.1 - (-self.scroll_repeat).rem_euclid(0.1);
-        (hovered, true)
+type Pointer = GenericPointer<Target>;
+
+fn map_scroll_target(target: ScrollTarget) -> Target {
+    match target {
+        ScrollTarget::Thumb => Target::ScrollThumb,
+        ScrollTarget::Step(direction) => Target::ScrollBy(direction),
+        ScrollTarget::Page(direction) => Target::ScrollPage(direction),
     }
 }
 
-type Pointer = GenericPointer<Target>;
-
-fn scrollbar_picture(
-    pointer: &Pointer,
-    pictures: PictureStates,
-    enabled: bool,
-    hovered: bool,
-    target: Target,
-    prequel: bool,
-) -> u32 {
-    let hovered = if prequel
-        && pointer.down
-        && matches!(
-            pointer.pressed,
-            Some(Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_))
-        ) {
-        pointer.pressed == Some(target)
-    } else {
-        hovered
-    };
-    pointer.picture(pictures, enabled, hovered, target)
+fn is_scrollbar_target(target: Target) -> bool {
+    matches!(
+        target,
+        Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_)
+    )
 }
 
 impl Pal5StartMenuDirector {
@@ -350,7 +301,7 @@ impl Pal5StartMenuDirector {
                 || matches!(name, "Label" | "Label0" | "Label1" | "Plane1" | "Plane2")
             {
                 continue;
-            } else if control.closes_panel {
+            } else if layout::is_panel_close_control(name) {
                 let enabled = control.enabled;
                 let hovered = self.panel_button(
                     &mut pointer,
@@ -366,7 +317,7 @@ impl Pal5StartMenuDirector {
                         rect,
                     );
                 }
-            } else if let Some(movie) = control.cg_movie {
+            } else if let Some(movie) = layout::cg_movie_for_control(name) {
                 let enabled = control.enabled && cg_available[movie as usize];
                 let target = Target::Movie(movie);
                 let hovered =
@@ -409,13 +360,8 @@ impl Pal5StartMenuDirector {
             } else if matches!(name, "ButtonMinus" | "ButtonPlus") {
                 let step = if name == "ButtonMinus" { -1 } else { 1 };
                 let enabled = control.enabled
-                    && dlc_page(
-                        state.dlc_page,
-                        step,
-                        self.dlc_chapters.len(),
-                        dlc_page_size,
-                    )
-                    .is_some();
+                    && dlc_page(state.dlc_page, step, self.dlc_chapters.len(), dlc_page_size)
+                        .is_some();
                 let target = Target::DlcPage(step);
                 let hovered = pointer.button(rect, target, enabled, control.down_sound);
                 if enabled && ((step < 0 && left) || (step > 0 && right)) {
@@ -439,14 +385,40 @@ impl Pal5StartMenuDirector {
                 );
             } else if name == "ButtonLoadContent" {
                 if let Some(card_layout) = save_cards {
-                    self.render_save_cards(
+                    let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
+                        self.draw_sprite_id(host, id, rect);
+                    };
+                    let play_sound = |id: u32| self.audio.play_sound(id);
+                    let canvas = UiCanvas::new(
                         ui,
+                        &self.ui,
+                        self.game == GameType::PAL5Q,
+                        &draw_sprite,
+                        &play_sound,
+                    );
+                    let slots = self.save_slots.borrow();
+                    let entries: Vec<SaveCardEntry<'_>> = slots
+                        .iter()
+                        .map(|entry| SaveCardEntry {
+                            slot: entry.slot,
+                            summary: &entry.summary,
+                            play_time_seconds: entry.play_time_seconds,
+                            portraits: entry.portraits,
+                            thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
+                        })
+                        .collect();
+                    render_save_cards(
+                        &canvas,
                         rect,
                         card_layout,
+                        &entries,
                         scale,
                         &mut pointer,
-                        &mut state,
+                        &mut state.scroll,
                         i32::from(pad_down) - i32::from(pad_up),
+                        Target::Load,
+                        map_scroll_target,
+                        is_scrollbar_target,
                     );
                 } else {
                     self.render_load_slots(ui, rect, scale, &mut pointer, &mut state, up, down);
@@ -491,7 +463,7 @@ impl Pal5StartMenuDirector {
                         i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel,
                     )
                 };
-                state.scroll = (state.scroll + steps * step).clamp(0.0, max);
+                state.scroll.scroll = (state.scroll.scroll + steps * step).clamp(0.0, max);
                 if let Some((bar_rect, bar, sound)) = bar {
                     self.panel_scrollbar(
                         ui,
@@ -515,7 +487,7 @@ impl Pal5StartMenuDirector {
                         rect,
                         lines
                             .into_iter()
-                            .skip(state.scroll as usize)
+                            .skip(state.scroll.scroll as usize)
                             .take(page as usize),
                         size,
                         panel.kind,
@@ -528,7 +500,7 @@ impl Pal5StartMenuDirector {
                         lines,
                         size,
                         control.text_centered,
-                        state.scroll,
+                        state.scroll.scroll,
                         color,
                         rect.width,
                     );
@@ -540,7 +512,32 @@ impl Pal5StartMenuDirector {
         if let Some(pointer) = confirmation_pointer.as_mut()
             && let Some(panel) = load_confirmation
         {
-            self.render_load_confirmation(ui, panel, fit, scale, pointer);
+            let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
+                self.draw_sprite_id(host, id, rect);
+            };
+            let play_sound = |id: u32| self.audio.play_sound(id);
+            let canvas = UiCanvas::new(
+                ui,
+                &self.ui,
+                self.game == GameType::PAL5Q,
+                &draw_sprite,
+                &play_sound,
+            );
+            let prompt = self
+                .music_gallery
+                .as_ref()
+                .and_then(|gallery| gallery.system_label(33))
+                .unwrap_or("你确定要\\1\\2c35f3ff|读取\\1\\2cffffff|吗?");
+            render_ask_box(
+                &canvas,
+                &panel.ui,
+                prompt,
+                fit,
+                scale,
+                pointer,
+                Target::ConfirmLoad,
+                Target::CancelLoad,
+            );
             let target = pointer.activated.map(|(target, _)| target);
             if back || target == Some(Target::CancelLoad) {
                 state.confirming_slot = None;
@@ -570,12 +567,9 @@ impl Pal5StartMenuDirector {
                 Target::Load(slot) => self.pending_load_slot.set(Some(slot)),
                 Target::Dlc(script) => self.pending_dlc.set(Some(script)),
                 Target::DlcPage(step) => {
-                    if let Some(page) = dlc_page(
-                        state.dlc_page,
-                        step,
-                        self.dlc_chapters.len(),
-                        dlc_page_size,
-                    ) {
+                    if let Some(page) =
+                        dlc_page(state.dlc_page, step, self.dlc_chapters.len(), dlc_page_size)
+                    {
                         state.dlc_page = page;
                     }
                 }
@@ -607,8 +601,9 @@ impl Pal5StartMenuDirector {
             0.0
         };
         let max = (100 - SAVE_ROWS) as f32;
-        state.scroll = (state.scroll + i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel)
-            .clamp(0.0, max);
+        state.scroll.scroll =
+            (state.scroll.scroll + i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel)
+                .clamp(0.0, max);
         let bar_rect = Rect {
             x: rect.x + rect.width - 35.0 * scale,
             y: rect.y,
@@ -635,7 +630,7 @@ impl Pal5StartMenuDirector {
                 sound,
             );
         }
-        let first = state.scroll.round() as i32 + 1;
+        let first = state.scroll.scroll.round() as i32 + 1;
         let slots = self.save_slots.borrow();
         for (row, slot) in (first..first + SAVE_ROWS as i32).enumerate() {
             let entry = slots.iter().find(|entry| entry.slot == slot);
@@ -681,109 +676,32 @@ impl Pal5StartMenuDirector {
         state: &mut PanelState,
         pointer: &mut Pointer,
         max: f32,
-        [step, page]: [f32; 2],
+        steps: [f32; 2],
         sound: u32,
     ) {
-        let end = bar.end_size * scale;
-        let thumb_size = bar.thumb_size * scale;
-        let travel = (rect.height - 2.0 * end - thumb_size).max(0.0);
-        let start = rect.y + end;
-        let thumb_y = |scroll| {
-            if max > 0.0 {
-                start + scroll / max * travel
-            } else {
-                start
-            }
+        let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
+            self.draw_sprite_id(host, id, rect);
         };
-        let thumb = Rect {
-            y: thumb_y(state.scroll),
-            height: thumb_size,
-            ..rect
-        };
-        let up = Rect {
-            height: end,
-            ..rect
-        };
-        let down = Rect {
-            y: rect.y + rect.height - end,
-            ..up
-        };
-        let enabled = max > 0.0 && travel > 0.0;
-        let repeat_delta = (self.game == GameType::PAL5Q).then(|| self.ui.ui().io().delta_time);
-        let thumb_sound = if repeat_delta.is_some() { sound } else { 0 };
-        let hovered = self.panel_button(pointer, thumb, Target::ScrollThumb, enabled, thumb_sound);
-        if hovered && pointer.clicked {
-            state.thumb_grab = pointer.y - thumb.y;
-            state.thumb_start = (pointer.y, state.scroll);
-        }
-        if enabled && pointer.down && pointer.pressed == Some(Target::ScrollThumb) {
-            state.scroll = if repeat_delta.is_some() {
-                let (grab_y, first_row) = state.thumb_start;
-                let rows = f64::from(pointer.y - grab_y) * f64::from(max) / f64::from(travel);
-                (f64::from(first_row) + rows)
-                    .ceil()
-                    .clamp(0.0, f64::from(max)) as f32
-            } else {
-                ((pointer.y - start - state.thumb_grab) / travel).clamp(0.0, 1.0) * max
-            };
-        }
-        for (direction, rect, pictures) in [(-1, up, bar.up), (1, down, bar.down)] {
-            let target = Target::ScrollBy(direction);
-            let (hovered, moved) =
-                state.scroll_control(pointer, rect, target, enabled, sound, repeat_delta);
-            if moved {
-                state.scroll = (state.scroll + direction as f32 * step).clamp(0.0, max);
-            }
-            self.draw_sprite_id(
-                ui,
-                scrollbar_picture(
-                    pointer,
-                    pictures,
-                    enabled,
-                    hovered,
-                    target,
-                    repeat_delta.is_some(),
-                ),
-                rect,
-            );
-        }
-        for (direction, top, bottom) in [(-1, start, thumb.y), (1, thumb.y + thumb.height, down.y)]
-        {
-            let target = Target::ScrollPage(direction);
-            let (_, moved) = state.scroll_control(
-                pointer,
-                Rect {
-                    y: top,
-                    height: bottom - top,
-                    ..rect
-                },
-                target,
-                enabled,
-                sound,
-                repeat_delta,
-            );
-            if moved {
-                state.scroll = (state.scroll + direction as f32 * page).clamp(0.0, max);
-            }
-        }
-        self.draw_sprite_id(
+        let play_sound = |id: u32| self.audio.play_sound(id);
+        let canvas = UiCanvas::new(
             ui,
-            scrollbar_picture(
-                pointer,
-                bar.thumb,
-                enabled,
-                hovered,
-                Target::ScrollThumb,
-                repeat_delta.is_some(),
-            ),
-            if repeat_delta.is_some() {
-                Rect {
-                    y: thumb_y(state.scroll),
-                    ..thumb
-                }
-            } else {
-                thumb
-            },
+            &self.ui,
+            self.game == GameType::PAL5Q,
+            &draw_sprite,
+            &play_sound,
+        );
+        render_scrollbar(
+            &canvas,
+            rect,
+            bar,
+            scale,
+            &mut state.scroll,
+            pointer,
+            max,
+            steps,
+            sound,
+            map_scroll_target,
+            is_scrollbar_target,
         );
     }
 
@@ -981,6 +899,7 @@ fn next_movie(available: &[bool; 10], focus: Option<i32>, step: i32) -> Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal5::ui::widgets::scrollbar_picture;
 
     #[test]
     fn prequel_scrollbar_keeps_pressed_art_until_capture_is_released() {
@@ -1001,25 +920,25 @@ mod tests {
             activated: None,
         };
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, thumb, true),
+            scrollbar_picture(&pointer, art, true, false, thumb, true, true),
             art.down
         );
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, true),
+            scrollbar_picture(&pointer, art, true, true, arrow, true, true),
             art.normal
         );
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, false),
+            scrollbar_picture(&pointer, art, true, true, arrow, true, false),
             art.hover
         );
         pointer.pressed = Some(arrow);
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, arrow, true),
+            scrollbar_picture(&pointer, art, true, false, arrow, true, true),
             art.down
         );
         pointer.down = false;
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, thumb, true),
+            scrollbar_picture(&pointer, art, true, true, thumb, true, true),
             art.hover
         );
     }
@@ -1033,7 +952,7 @@ mod tests {
             height: 20.0,
         };
         let target = Target::ScrollBy(1);
-        let mut state = PanelState::default();
+        let mut state = ScrollState::default();
         let mut pointer = Pointer {
             x: 10.0,
             y: 10.0,
@@ -1043,7 +962,7 @@ mod tests {
             activated: None,
         };
         let mut update = |pointer: &mut Pointer, delta| {
-            state.scroll_control(pointer, rect, target, true, 1210, Some(delta))
+            state.scroll_control(pointer, rect, target, true, false, true, 1210, Some(delta))
         };
         assert_eq!(update(&mut pointer, 0.016), (true, true));
         assert!(matches!(
@@ -1072,7 +991,7 @@ mod tests {
             height: 100.0,
         };
         let target = Target::ScrollPage(1);
-        let mut state = PanelState::default();
+        let mut state = ScrollState::default();
         let mut pointer = Pointer {
             x: 10.0,
             y: 45.0,
@@ -1086,6 +1005,8 @@ mod tests {
                 &mut pointer,
                 track_below_thumb,
                 target,
+                false,
+                true,
                 true,
                 1210,
                 Some(0.016)
@@ -1095,12 +1016,30 @@ mod tests {
         assert!(pointer.activated.is_none(), "bare track presses are silent");
         pointer.clicked = false;
         assert_eq!(
-            state.scroll_control(&mut pointer, track_below_thumb, target, true, 0, Some(0.32)),
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                false,
+                true,
+                true,
+                0,
+                Some(0.32)
+            ),
             (true, true)
         );
         track_below_thumb.y = 50.0;
         assert_eq!(
-            state.scroll_control(&mut pointer, track_below_thumb, target, true, 0, Some(0.5)),
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                false,
+                true,
+                true,
+                0,
+                Some(0.5)
+            ),
             (false, false)
         );
         assert!(pointer.activated.is_none());

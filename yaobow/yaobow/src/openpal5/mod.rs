@@ -20,8 +20,7 @@ mod script_timers;
 pub mod service;
 mod start_menu;
 mod transition;
-mod ui_widgets;
-mod ui_xml;
+pub mod ui;
 mod world;
 
 pub use director::Pal5StoryDirector;

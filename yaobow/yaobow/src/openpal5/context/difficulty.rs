@@ -3,7 +3,7 @@ use common::store_ext::StoreExt2;
 use imgui::MouseButton;
 
 use super::Pal5ScriptContext;
-use crate::openpal5::ui_xml::{LayoutVariant, PictureStates, Rect, absolute_rect};
+use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, absolute_rect};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Difficulty {

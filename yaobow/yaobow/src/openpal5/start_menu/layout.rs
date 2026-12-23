@@ -1,13 +1,10 @@
 use anyhow::{anyhow, bail};
 
-pub use crate::openpal5::ui_xml::{
-    LayoutVariant, PictureStates, Rect, SaveCardLayout, Scrollbar, panel_picture_id,
-    parse_save_cards_layout,
+pub use crate::openpal5::ui::xml::{
+    LayoutVariant, PictureStates, Rect, SaveCardLayout, Scrollbar, UiPanel, panel_picture_id,
+    parse_ask_box, parse_save_cards_layout,
 };
-use crate::openpal5::ui_xml::{
-    absolute_rect, argb_color, decode_gbk_xml, panel_pictures, parse_scrollbar, required_attr,
-    required_f32, required_u32,
-};
+use crate::openpal5::ui::xml::{decode_gbk_xml, parse_ui_panel, required_f32, required_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -53,36 +50,15 @@ pub enum PanelKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuPanel {
     pub kind: PanelKind,
-    pub rect: Rect,
-    pub picture: u32,
-    pub controls: Vec<PanelControl>,
+    pub ui: UiPanel,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct PanelControl {
-    pub name: String,
-    pub rect: Rect,
-    pub pictures: Option<PictureStates>,
-    pub enabled: bool,
-    pub visible: bool,
-    pub closes_panel: bool,
-    pub down_sound: u32,
-    pub cg_movie: Option<i32>,
-    pub text: Option<String>,
-    pub text_size: f32,
-    pub text_centered: bool,
-    pub text_color: Option<[f32; 4]>,
-    pub scrollbar: Option<Scrollbar>,
-    pub music_row: Option<MusicRowStyle>,
-}
+impl std::ops::Deref for MenuPanel {
+    type Target = UiPanel;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MusicRowStyle {
-    pub highlight: u32,
-    pub color: [f32; 4],
-    pub hover_color: [f32; 4],
-    pub sound: u32,
-    pub visible_rows: usize,
+    fn deref(&self) -> &Self::Target {
+        &self.ui
+    }
 }
 
 impl MenuLayout {
@@ -183,7 +159,12 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         .descendants()
         .filter(|node| node.is_element())
         .filter_map(|node| panel_kind(node.tag_name().name()).map(|kind| (node, kind)))
-        .map(|(node, kind)| parse_panel(node, kind, &root))
+        .map(|(node, kind)| {
+            Ok(MenuPanel {
+                kind,
+                ui: parse_ui_panel(node, &root)?,
+            })
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(MenuLayout {
         width,
@@ -204,104 +185,16 @@ pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
     let root = node
         .parent_element()
         .ok_or_else(|| anyhow!("MusicDlg has no canvas root"))?;
-    parse_panel(node, PanelKind::Music, &root)
+    Ok(MenuPanel {
+        kind: PanelKind::Music,
+        ui: parse_ui_panel(node, &root)?,
+    })
 }
 
 pub fn parse_load_confirmation(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    let text = decode_gbk_xml(bytes, "AskBox")?;
-    let doc = roxmltree::Document::parse(&text)?;
-    let root = doc.root_element();
-    let node = root
-        .children()
-        .find(|node| node.has_tag_name("Plane"))
-        .ok_or_else(|| anyhow!("AskBox has no plane"))?;
-    let panel = parse_panel(node, PanelKind::LoadConfirm, &root)?;
-    if ["LabelInfo", "ButtonOK", "ButtonCancel"]
-        .iter()
-        .any(|name| {
-            !panel.controls.iter().any(|control| {
-                control.name == *name && (*name == "LabelInfo" || control.pictures.is_some())
-            })
-        })
-    {
-        bail!("AskBox is missing a label or button");
-    }
-    Ok(panel)
-}
-
-fn parse_panel(
-    node: roxmltree::Node,
-    kind: PanelKind,
-    root: &roxmltree::Node,
-) -> anyhow::Result<MenuPanel> {
-    let controls = node
-        .descendants()
-        .filter(|child| child != &node && child.is_element())
-        .filter(|child| child.attribute("Width").is_some() && child.attribute("Height").is_some())
-        .map(|child| {
-            let scrollbar = if child.attribute("Type") == Some("8") {
-                Some(parse_scrollbar(&child)?)
-            } else {
-                None
-            };
-            let music_row = if kind == PanelKind::Music
-                && matches!(child.tag_name().name(), "ListBoxlLeft" | "ListBoxlRight")
-            {
-                let color = |attribute| required_attr::<i32>(&child, attribute).map(argb_color);
-                Some(MusicRowStyle {
-                    highlight: panel_picture_id(required_u32(&child, "InBPic")?),
-                    color: color("NormalCapFontFColor")?,
-                    hover_color: color("MouseInCapFontFColor")?,
-                    sound: required_u32(&child, "MouseDownSound")?,
-                    visible_rows: child
-                        .attribute("ShowPic")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .filter(|&rows| rows > 0)
-                        .unwrap_or(5),
-                })
-            } else {
-                None
-            };
-            Ok(PanelControl {
-                name: child.tag_name().name().to_string(),
-                rect: absolute_rect(&child, root)?,
-                pictures: child
-                    .attribute("NormalPic")
-                    .map(|_| panel_pictures(&child, ""))
-                    .transpose()?,
-                enabled: child.attribute("Enabled").unwrap_or("1") != "0",
-                visible: child
-                    .ancestors()
-                    .take_while(|ancestor| ancestor != &node)
-                    .all(|ancestor| ancestor.attribute("Visible") != Some("0")),
-                closes_panel: is_panel_close_control(child.tag_name().name()),
-                down_sound: child
-                    .attribute("DownSound")
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(0),
-                cg_movie: cg_movie_for_control(child.tag_name().name()),
-                text: child
-                    .attribute("CapText")
-                    .map(|text| text.replace("\\n", "\n")),
-                text_size: child
-                    .attribute("CapFontSize")
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(20.0),
-                text_centered: child.attribute("ALignH") == Some("1"),
-                text_color: child
-                    .attribute("NormalCapFontFColor")
-                    .map(|_| required_attr::<i32>(&child, "NormalCapFontFColor").map(argb_color))
-                    .transpose()?,
-                scrollbar,
-                music_row,
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(MenuPanel {
-        kind,
-        rect: absolute_rect(&node, root)?,
-        picture: panel_picture_id(required_u32(&node, "NormalPic")?),
-        controls,
+        kind: PanelKind::LoadConfirm,
+        ui: parse_ask_box(bytes)?,
     })
 }
 
@@ -316,7 +209,7 @@ fn panel_kind(tag: &str) -> Option<PanelKind> {
     }
 }
 
-fn is_panel_close_control(tag: &str) -> bool {
+pub fn is_panel_close_control(tag: &str) -> bool {
     matches!(
         tag,
         "ButtonDLCReturn0"
@@ -327,7 +220,7 @@ fn is_panel_close_control(tag: &str) -> bool {
     )
 }
 
-fn cg_movie_for_control(tag: &str) -> Option<i32> {
+pub fn cg_movie_for_control(tag: &str) -> Option<i32> {
     tag.strip_prefix("ButtonCg")?
         .parse::<i32>()
         .ok()
@@ -484,7 +377,7 @@ mod tests {
         assert_eq!(panel.controls[0].text.as_deref(), Some("仙剑\nSecond line"));
         assert_eq!(panel.controls[0].rect.x, 282.0);
         assert_eq!(panel.controls[1].scrollbar.unwrap().thumb.normal, 2323);
-        assert!(panel.controls[2].closes_panel);
+        assert!(is_panel_close_control(&panel.controls[2].name));
         assert_eq!(panel.controls[2].pictures.unwrap().hover, 2376);
     }
 }

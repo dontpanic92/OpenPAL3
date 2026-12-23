@@ -102,7 +102,10 @@ impl MusicGallery {
         self.labels.get(&id).map(String::as_str)
     }
 
-    pub(in crate::openpal5::start_menu) fn open(&self, audio: &crate::openpal5::audio::Pal5AudioPlayer) {
+    pub(in crate::openpal5::start_menu) fn open(
+        &self,
+        audio: &crate::openpal5::audio::Pal5AudioPlayer,
+    ) {
         let unlocked = profile::unlocked_soundtrack();
         let playable = unlocked
             .iter()
@@ -144,7 +147,7 @@ impl MusicGallery {
         let visible_rows = panel
             .controls
             .iter()
-            .filter_map(|control| control.music_row.map(|style| style.visible_rows))
+            .filter_map(|control| control.list_box.map(|style| style.visible_rows))
             .next()
             .unwrap_or(DEFAULT_VISIBLE_ROWS);
         let (first, first_label, count) = TABS[state.tab];
@@ -167,7 +170,7 @@ impl MusicGallery {
 
         let height = ROW_PITCH * scale;
         for control in panel.controls.iter().filter(|control| control.visible) {
-            let Some(style) = control.music_row else {
+            let Some(style) = control.list_box else {
                 continue;
             };
             let column = usize::from(control.name == "ListBoxlRight");
@@ -216,66 +219,63 @@ impl MusicGallery {
                 1.0,
             );
         }
+        let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
+            menu.draw_sprite_id(host, id, rect);
+        };
+        let play_sound = |id: u32| menu.audio.play_sound(id);
+        let canvas = crate::openpal5::ui::UiCanvas::new(
+            ui,
+            &menu.ui,
+            menu.game == GameType::PAL5Q,
+            &draw_sprite,
+            &play_sound,
+        );
         for control in panel.controls.iter().filter(|control| control.visible) {
             let rect = fit(control.rect);
             let target = match control.name.as_str() {
                 "Planeditu" => continue,
                 "ListBoxlLeft" | "ListBoxlRight" => {
-                    let Some(style) = control.music_row else {
+                    let Some(style) = control.list_box else {
                         continue;
                     };
                     let column = usize::from(control.name == "ListBoxlRight");
                     let hovered = state.track_at(column, rect, height, &pointer);
-                    for (row_index, index) in state.visible_tracks(column, style.visible_rows).enumerate() {
-                        let id = first + index as u32;
-                        let unlocked = state.unlocked.contains(&id);
-                        let row = Rect {
-                            y: rect.y + height * row_index as f32,
-                            height,
-                            ..rect
-                        };
-                        let highlighted = hovered == Some(index) || state.selected == Some(id);
-                        if highlighted {
-                            menu.draw_sprite_id(
-                                ui,
-                                style.highlight,
-                                Rect {
-                                    y: row.y + 2.0 * scale,
-                                    height: row.height - 8.0 * scale,
-                                    ..row
-                                },
-                            );
-                        }
-                        let label_id = if unlocked {
-                            first_label + index as u32
-                        } else {
-                            70
-                        };
-                        let fallback = id.to_string();
-                        let fallback = if unlocked {
-                            fallback.as_str()
-                        } else {
-                            "（未开启）"
-                        };
-                        let text = self.labels.get(&label_id).map_or(fallback, String::as_str);
-                        menu.draw_panel_text(
-                            Rect {
-                                x: row.x + 12.0 * scale,
-                                y: row.y + 18.0 * scale,
-                                width: row.width - 12.0 * scale,
-                                height: row.height - 18.0 * scale,
-                            },
-                            text,
-                            control.text_size * scale,
-                            false,
-                            0.0,
-                            Some(if highlighted {
-                                style.hover_color
+                    let fallbacks: Vec<String> = state
+                        .visible_tracks(column, style.visible_rows)
+                        .map(|index| (first + index as u32).to_string())
+                        .collect();
+                    let rows = state
+                        .visible_tracks(column, style.visible_rows)
+                        .zip(&fallbacks)
+                        .map(|(index, fallback)| {
+                            let id = first + index as u32;
+                            let unlocked = state.unlocked.contains(&id);
+                            let label_id = if unlocked {
+                                first_label + index as u32
                             } else {
-                                style.color
-                            }),
-                        );
-                    }
+                                70
+                            };
+                            let fallback = if unlocked {
+                                fallback.as_str()
+                            } else {
+                                "（未开启）"
+                            };
+                            let label = self.labels.get(&label_id).map_or(fallback, String::as_str);
+                            crate::openpal5::ui::widgets::ListBoxRow {
+                                label,
+                                selected: state.selected == Some(id),
+                                hovered: hovered == Some(index),
+                            }
+                        });
+                    crate::openpal5::ui::widgets::render_list_box(
+                        &canvas,
+                        rect,
+                        style,
+                        height,
+                        control.text_size,
+                        scale,
+                        rows,
+                    );
                     continue;
                 }
                 "ButtonReturn" => Some(Target::Close),
