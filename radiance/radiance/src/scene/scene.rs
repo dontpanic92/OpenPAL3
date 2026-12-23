@@ -36,6 +36,7 @@ pub struct CoreScene {
     lighting: RefCell<crate::scene::SceneLighting>,
     water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
+    preparer: RefCell<Rc<dyn crate::rendering::ScenePreparer>>,
     components: ComponentBag,
     loaded: Cell<bool>,
     mutations: MutationQueue<ScenePendingChange>,
@@ -57,6 +58,7 @@ impl CoreScene {
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
             water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
+            preparer: RefCell::new(Rc::new(crate::rendering::DefaultScenePreparer)),
             components: ComponentBag::new(),
             loaded: Cell::new(false),
             mutations: MutationQueue::new(),
@@ -73,6 +75,19 @@ impl CoreScene {
 
     pub fn set_water_time(&self, seconds: f32) {
         self.water_time.set(Some(seconds));
+    }
+
+    /// Returns the scene-owned [`crate::rendering::ScenePreparer`] invoked for
+    /// each requested view (main, offscreen preview, capture, shadow, reflection).
+    pub fn scene_preparer(&self) -> Rc<dyn crate::rendering::ScenePreparer> {
+        self.preparer.borrow().clone()
+    }
+
+    /// Installs a custom [`crate::rendering::ScenePreparer`] for this scene.
+    /// The preparer's lifetime is tied to the scene; it receives read-only view
+    /// inputs and should not retain `ComRc<IScene>`.
+    pub fn set_scene_preparer(&self, preparer: Rc<dyn crate::rendering::ScenePreparer>) {
+        self.preparer.replace(preparer);
     }
 
     pub fn set_bsp_visibility(&self, tree: BspVisibility) {

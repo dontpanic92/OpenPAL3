@@ -12,7 +12,7 @@ pub use rect::Rect;
 pub use transform::Transform;
 pub use vec::{Vec2, Vec3};
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingSphere {
     pub center: [f32; 3],
     pub radius: f32,

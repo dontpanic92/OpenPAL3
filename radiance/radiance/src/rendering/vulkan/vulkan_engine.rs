@@ -325,7 +325,12 @@ impl RenderingEngine for VulkanRenderingEngine {
                 return;
             }
         };
-        self.submit_offscreen(scene, target, true);
+        self.submit_offscreen(
+            scene,
+            target,
+            true,
+            crate::rendering::ViewPurpose::OffscreenTarget,
+        );
     }
 
     fn capture_scene(
@@ -339,7 +344,12 @@ impl RenderingEngine for VulkanRenderingEngine {
             .try_create_render_target(width, height, false)
             .map_err(|error| log::warn!("scene capture target allocation failed: {error}"))
             .ok()?;
-        if !self.submit_offscreen(scene, &mut target, false) {
+        if !self.submit_offscreen(
+            scene,
+            &mut target,
+            false,
+            crate::rendering::ViewPurpose::Capture,
+        ) {
             return None;
         }
         super::readback::capture_color_image(
@@ -376,11 +386,134 @@ impl RenderingEngine for VulkanRenderingEngine {
 }
 
 impl VulkanRenderingEngine {
+    fn main_backend_capabilities() -> crate::rendering::BackendCapabilities {
+        crate::rendering::BackendCapabilities {
+            supports_shadows: true,
+            supports_water_reflection: true,
+            supports_fullscreen_effects: true,
+            supports_pixel_readback: true,
+            max_shadow_cascades: super::shadow_map::CASCADE_COUNT as u8,
+        }
+    }
+
+    fn build_render_candidates(&self) -> Vec<crate::rendering::RenderCandidate> {
+        let mut candidates = Vec::with_capacity(
+            self.scratch.opaque.len()
+                + self.scratch.cutout.len()
+                + self.scratch.transparent_ordered.len(),
+        );
+        for (idx, obj) in self
+            .scratch
+            .opaque
+            .iter()
+            .chain(self.scratch.cutout.iter())
+            .chain(self.scratch.transparent_ordered.iter())
+            .enumerate()
+        {
+            let mat = obj.material();
+            let key = mat.key();
+            candidates.push(crate::rendering::RenderCandidate {
+                candidate_index: idx,
+                entity_index: idx,
+                object_index: 0,
+                program: key.program,
+                blend: key.blend,
+                depth: key.depth,
+                cull: key.cull,
+                casts_shadow: mat.params().casts_shadow,
+                world_bounds: None,
+                camera_distance_sq: 0.0,
+            });
+        }
+        candidates
+    }
+
+    fn prepare_view_plan(
+        &self,
+        scene: Option<&CoreScene>,
+        view_purpose: crate::rendering::ViewPurpose,
+        camera: Option<&Camera>,
+        viewport_extent: (u32, u32),
+        clocks: crate::rendering::FrameClocks,
+        capabilities: crate::rendering::BackendCapabilities,
+        shadow_tile_size: Option<u32>,
+        pal3_screen_effect: Option<u32>,
+        color_visibility_probe: Option<[f32; 2]>,
+    ) -> crate::rendering::PreparedView {
+        use crate::rendering::{DefaultScenePreparer, DrawListKind, ScenePrepareContext, ScenePreparer};
+
+        let default_lighting = crate::scene::SceneLighting::default();
+        let lighting_ref = scene.map(|s| s.lighting());
+        let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
+        let candidates = self.build_render_candidates();
+        let shadow_cascade_counts: Vec<usize> = self
+            .scratch
+            .shadow_casters
+            .iter()
+            .map(Vec::len)
+            .collect();
+        let has_harbor_refraction = self.scratch.primary_water.is_some()
+            && self
+                .scratch
+                .transparent_ordered
+                .iter()
+                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
+
+        let ctx = ScenePrepareContext {
+            view_purpose,
+            camera,
+            viewport_extent,
+            clocks,
+            capabilities,
+            candidates: &candidates,
+            lighting,
+            opaque_count: self.scratch.opaque.len(),
+            cutout_count: self.scratch.cutout.len(),
+            transparent_count: self.scratch.transparent_ordered.len(),
+            shadow_cascade_counts: &shadow_cascade_counts,
+            reflection_sun_count: self.scratch.reflection_sun.len(),
+            reflection_only_count: self.scratch.reflection_only.len(),
+            primary_water: self.scratch.primary_water,
+            has_harbor_refraction,
+            pal3_screen_effect,
+            color_visibility_probe,
+            shadow_tile_size,
+        };
+
+        let preparer = scene
+            .map(CoreScene::scene_preparer)
+            .unwrap_or_else(|| Rc::new(DefaultScenePreparer));
+        let prepared = preparer.prepare_view(&ctx);
+
+        let main_len = prepared
+            .custom_draws
+            .as_ref()
+            .map_or(candidates.len(), Vec::len);
+        let validate_list_len = |list: DrawListKind| match list {
+            DrawListKind::Main => main_len,
+            DrawListKind::ShadowCascade(c) => {
+                shadow_cascade_counts.get(c as usize).copied().unwrap_or(0)
+            }
+            DrawListKind::Reflection => self.scratch.opaque.len(),
+            DrawListKind::ReflectionSun => self.scratch.reflection_sun.len(),
+            DrawListKind::ReflectionOnly => self.scratch.reflection_only.len(),
+        };
+
+        if let Err(err) = prepared.plan.validate(&capabilities, validate_list_len) {
+            log::error!(
+                "ScenePreparer emitted invalid FramePlan for {view_purpose:?}: {err}; falling back to DefaultScenePreparer"
+            );
+            return DefaultScenePreparer.prepare_view(&ctx);
+        }
+        prepared
+    }
+
     fn submit_offscreen(
         &mut self,
         scene: ComRc<IScene>,
         target: &mut super::render_target::VulkanRenderTarget,
         present_dependency: bool,
+        view_purpose: crate::rendering::ViewPurpose,
     ) -> bool {
         if self.swapchain.is_none() {
             // No swapchain yet means no command pool / pipeline cache
@@ -455,10 +588,46 @@ impl VulkanRenderingEngine {
         ubo.set_grass_lighting(grass_lighting);
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
 
+        // Prepare offscreen / capture view through the scene's ScenePreparer + FramePlan.
+        let target_extent = target.vk_extent();
+        let clocks = crate::rendering::FrameClocks {
+            elapsed_seconds: shader_time_seconds(elapsed),
+            elapsed_ms: elapsed.as_millis() as u64,
+            water_time: scene.inner::<CoreScene>().water_time(),
+        };
+        let prepared = {
+            let camera = scene.camera();
+            self.prepare_view_plan(
+                Some(scene.inner::<CoreScene>()),
+                view_purpose,
+                Some(&camera),
+                (target_extent.width, target_extent.height),
+                clocks,
+                crate::rendering::BackendCapabilities::BASIC_OFFSCREEN,
+                None,
+                None,
+                None,
+            )
+        };
+        let default_draws: Vec<_> = self
+            .scratch
+            .opaque
+            .iter()
+            .chain(self.scratch.cutout.iter())
+            .chain(self.scratch.transparent_ordered.iter())
+            .cloned()
+            .collect();
+        let resolved_draws: Vec<_> = match prepared.custom_draws.as_ref() {
+            Some(custom) => custom
+                .iter()
+                .filter_map(|draw| default_draws.get(draw.candidate_index).cloned())
+                .collect(),
+            None => default_draws,
+        };
+
         // Record + submit the offscreen pass.
         let target_cmd = target.vk_command_buffer();
         let target_fb = target.vk_framebuffer();
-        let target_extent = target.vk_extent();
         let target_descriptor = target.per_frame_descriptor_set();
         let target_semaphore = target.vk_render_finished_semaphore();
         let clear_color = target.clear_color();
@@ -472,9 +641,8 @@ impl VulkanRenderingEngine {
             target_extent,
             target_descriptor,
             clear_color,
-            &self.scratch.opaque,
-            &self.scratch.cutout,
-            &self.scratch.transparent_ordered,
+            &resolved_draws,
+            &prepared.plan,
             draw_frame,
         ) {
             // Fence is still signaled (we never reset it), so the next
@@ -1166,25 +1334,104 @@ impl VulkanRenderingEngine {
             }
         };
 
-        let command_buffer = swapchain!()
-            .record_command_buffers(
-                image_index as usize,
+        let scene_extent = swapchain!().scene_extent();
+        let prepared = self.prepare_view_plan(
+            scene,
+            crate::rendering::ViewPurpose::Main,
+            camera,
+            (scene_extent.width, scene_extent.height),
+            crate::rendering::FrameClocks {
+                elapsed_seconds: shader_time_seconds(elapsed),
+                elapsed_ms: elapsed.as_millis() as u64,
+                water_time,
+            },
+            Self::main_backend_capabilities(),
+            shadow_data.map(|_| tile_size),
+            self.pal3_screen_effect.then_some(self.pal3_screen_seed),
+            color_visibility.as_ref().map(|probe| probe.center),
+        );
+        let plan_shadow_tile_size = prepared.plan.has_shadow_pass().then_some(tile_size);
+        let plan_bloom = lighting.5.filter(|_| {
+            prepared
+                .plan
+                .has_fullscreen_effect(|e| matches!(e, crate::rendering::FullscreenEffect::Bloom))
+        });
+        let plan_pal3_screen_effect = prepared.plan.passes().iter().find_map(|p| match p {
+            crate::rendering::FramePass::Fullscreen {
+                effect: crate::rendering::FullscreenEffect::Pal3ScreenBump { seed },
+                ..
+            } => Some(*seed),
+            _ => None,
+        });
+        let plan_water_reflection = water_reflection_ubo
+            .as_ref()
+            .filter(|_| prepared.plan.has_water_reflection());
+        let plan_color_visibility = color_visibility
+            .as_ref()
+            .filter(|_| prepared.plan.has_pixel_readback());
+        let plan_scatter = camera.zip(lighting.11).filter(|_| {
+            prepared.plan.has_fullscreen_effect(|e| {
+                matches!(e, crate::rendering::FullscreenEffect::LightScatter)
+            })
+        });
+
+        let (custom_opaque, custom_cutout, custom_transparent);
+        let (opaque_slice, cutout_slice, transparent_slice): (
+            &[Rc<super::render_object::VulkanRenderObject>],
+            &[Rc<super::render_object::VulkanRenderObject>],
+            &[Rc<super::render_object::VulkanRenderObject>],
+        ) = if let Some(custom) = prepared.custom_draws.as_ref() {
+            let default_draws: Vec<_> = self
+                .scratch
+                .opaque
+                .iter()
+                .chain(self.scratch.cutout.iter())
+                .chain(self.scratch.transparent_ordered.iter())
+                .cloned()
+                .collect();
+            let mut o = Vec::new();
+            let mut c = Vec::new();
+            let mut t = Vec::new();
+            for draw in custom {
+                if let Some(obj) = default_draws.get(draw.candidate_index) {
+                    match obj.material().key().blend {
+                        crate::rendering::BlendMode::Opaque => o.push(obj.clone()),
+                        crate::rendering::BlendMode::AlphaTest => c.push(obj.clone()),
+                        _ => t.push(obj.clone()),
+                    }
+                }
+            }
+            custom_opaque = o;
+            custom_cutout = c;
+            custom_transparent = t;
+            (&custom_opaque, &custom_cutout, &custom_transparent)
+        } else {
+            (
                 &self.scratch.opaque,
                 &self.scratch.cutout,
                 &self.scratch.transparent_ordered,
+            )
+        };
+
+        let command_buffer = swapchain!()
+            .record_command_buffers(
+                image_index as usize,
+                opaque_slice,
+                cutout_slice,
+                transparent_slice,
                 &self.scratch.shadow_casters,
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
-                shadow_data.map(|_| tile_size),
-                lighting.5,
-                self.pal3_screen_effect.then_some(self.pal3_screen_seed),
-                water_reflection_ubo.as_ref(),
+                plan_shadow_tile_size,
+                plan_bloom,
+                plan_pal3_screen_effect,
+                plan_water_reflection,
                 &self.scratch.reflection_sun,
                 &self.scratch.reflection_only,
                 &ubo,
-                color_visibility.as_ref(),
-                camera.zip(lighting.11),
+                plan_color_visibility,
+                plan_scatter,
             )
             .unwrap();
 

@@ -1,5 +1,6 @@
 mod engine;
 mod factory;
+mod frame_plan;
 mod material;
 #[cfg(not(vita))]
 mod pal3_quad;
@@ -9,6 +10,7 @@ mod render_object;
 mod render_target;
 mod rendering_component;
 mod sampler;
+mod scene_preparer;
 mod shader;
 mod sprite;
 mod texture;
@@ -23,6 +25,10 @@ mod vitagl;
 
 pub use engine::{CapturedFrame, RenderingEngine};
 pub use factory::{ComponentFactory, UploadBatchGuard};
+pub use frame_plan::{
+    BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError,
+    FullscreenEffect, LoadOp, RenderTargetId,
+};
 pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, GrassMaterialDef, LightMapMaterialDef,
     LitMaterialDef, MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams,
@@ -40,6 +46,11 @@ pub use render_object::{RenderObject, RenderObjectHandle};
 pub use render_target::RenderTarget;
 pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};
+pub use scene_preparer::{
+    BucketedDraws, DefaultScenePreparer, FrameClocks, PreparedDraw, PreparedView, RenderCandidate,
+    ScenePrepareContext, ScenePreparer, SecondaryViewKind, SecondaryViewRequest, ViewPurpose,
+    bucketize_candidates, build_default_frame_plan, frustum_cull_candidates, plan_shadow_cascades,
+};
 pub use shader::{Shader, ShaderProgram};
 pub use sprite::Sprite;
 pub use texture::{AlphaKind, ResolvedTexture, Texture, TextureDef, TextureStore};

@@ -1623,9 +1623,8 @@ impl SwapChain {
         extent: vk::Extent2D,
         per_frame_descriptor_set: vk::DescriptorSet,
         clear_color: [f32; 4],
-        opaque_objects: &[Rc<VulkanRenderObject>],
-        cutout_objects: &[Rc<VulkanRenderObject>],
-        transparent_objects: &[Rc<VulkanRenderObject>],
+        draw_list: &[Rc<VulkanRenderObject>],
+        plan: &crate::rendering::FramePlan,
         dub_manager: &DrawFrame,
     ) -> Result<(), vk::Result> {
         let begin_info = vk::CommandBufferBeginInfo::default()
@@ -1680,16 +1679,24 @@ impl SwapChain {
             pipelines,
             command_buffer,
             per_frame_descriptor_set,
-            [opaque_objects, cutout_objects, transparent_objects],
+            [draw_list, &[], &[]],
         );
-        for objects in [opaque_objects, cutout_objects, transparent_objects] {
-            Self::draw_bucket(
-                &self.device,
-                pipelines,
-                command_buffer,
-                objects.iter(),
-                dub_manager,
-            );
+        for pass in plan.passes() {
+            if let crate::rendering::FramePass::DrawRange {
+                list: crate::rendering::DrawListKind::Main,
+                range,
+                ..
+            } = pass
+            {
+                let slice = draw_list.get(range.clone()).unwrap_or(&[]);
+                Self::draw_bucket(
+                    &self.device,
+                    pipelines,
+                    command_buffer,
+                    slice.iter(),
+                    dub_manager,
+                );
+            }
         }
 
         self.device.cmd_end_render_pass(command_buffer);

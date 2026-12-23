@@ -1,0 +1,661 @@
+use std::ops::Range;
+
+use super::frame_plan::{
+    BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FullscreenEffect, LoadOp,
+    RenderTargetId,
+};
+use super::{BlendMode, CullMode, DepthMode, ProgramKey};
+use crate::math::BoundingSphere;
+use crate::scene::{Camera, Frustum, SceneLighting};
+
+/// Why a view is being prepared. A single scene may be prepared for multiple
+/// purposes within one frame (e.g. main swapchain + offscreen preview or capture).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewPurpose {
+    Main,
+    OffscreenTarget,
+    Capture,
+    Shadow,
+    Reflection,
+}
+
+/// Read-only clock inputs passed to [`ScenePreparer::prepare_view`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameClocks {
+    pub elapsed_seconds: f32,
+    pub elapsed_ms: u64,
+    pub water_time: Option<f32>,
+}
+
+/// Read-only summary of one visible render-object candidate in a scene.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderCandidate {
+    pub candidate_index: usize,
+    pub entity_index: usize,
+    pub object_index: usize,
+    pub program: ProgramKey,
+    pub blend: BlendMode,
+    pub depth: DepthMode,
+    pub cull: CullMode,
+    pub casts_shadow: bool,
+    pub world_bounds: Option<BoundingSphere>,
+    pub camera_distance_sq: f32,
+}
+
+/// One ordered draw entry emitted by a [`ScenePreparer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedDraw {
+    pub candidate_index: usize,
+}
+
+/// Result of composable opaque / cutout / transparent bucketing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BucketedDraws {
+    pub draws: Vec<PreparedDraw>,
+    pub opaque_range: Range<usize>,
+    pub cutout_range: Range<usize>,
+    pub transparent_range: Range<usize>,
+}
+
+/// Optional secondary view requested by a [`ScenePreparer`] (such as shadow
+/// cascades or planar water reflection).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SecondaryViewKind {
+    ShadowCascades { count: u8, tile_size: u32 },
+    WaterReflection { water_y: f32, harbor: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SecondaryViewRequest {
+    pub kind: SecondaryViewKind,
+    pub purpose: ViewPurpose,
+}
+
+/// Read-only input snapshot passed to [`ScenePreparer::prepare_view`] after
+/// animation and world transforms have settled.
+pub struct ScenePrepareContext<'a> {
+    pub view_purpose: ViewPurpose,
+    pub camera: Option<&'a Camera>,
+    pub viewport_extent: (u32, u32),
+    pub clocks: FrameClocks,
+    pub capabilities: BackendCapabilities,
+    pub candidates: &'a [RenderCandidate],
+    pub lighting: &'a SceneLighting,
+    pub opaque_count: usize,
+    pub cutout_count: usize,
+    pub transparent_count: usize,
+    pub shadow_cascade_counts: &'a [usize],
+    pub reflection_sun_count: usize,
+    pub reflection_only_count: usize,
+    pub primary_water: Option<(f32, bool)>,
+    pub has_harbor_refraction: bool,
+    pub pal3_screen_effect: Option<u32>,
+    pub color_visibility_probe: Option<[f32; 2]>,
+    pub shadow_tile_size: Option<u32>,
+}
+
+/// Per-view output produced by a [`ScenePreparer`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedView {
+    /// Optional custom ordered draw list overriding the backend's default
+    /// bucketized draws for `DrawListKind::Main`. `None` uses the backend's
+    /// default bucketized list (`opaque`, `cutout`, `transparent`).
+    pub custom_draws: Option<Vec<PreparedDraw>>,
+    pub secondary_views: Vec<SecondaryViewRequest>,
+    pub plan: FramePlan,
+}
+
+/// Scene-owned presentation hook invoked once per requested view (main,
+/// offscreen preview, capture, shadow, reflection) after scene updates settle.
+///
+/// Implementations must not retain `ComRc<IScene>` (to avoid COM reference
+/// cycles) and must not borrow frame-local buffers across calls.
+pub trait ScenePreparer {
+    fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView;
+}
+
+/// Default composable scene preparer used by plain scenes and as building blocks
+/// for game-specific preparers.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultScenePreparer;
+
+/// Composable helper: frustum-cull read-only [`RenderCandidate`]s using a
+/// camera frustum. Candidates without bounds are conservatively kept.
+pub fn frustum_cull_candidates(frustum: &Frustum, candidates: &[RenderCandidate]) -> Vec<usize> {
+    candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, candidate)| match candidate.world_bounds {
+            Some(sphere) => {
+                let [x, y, z] = sphere.center;
+                frustum
+                    .planes
+                    .iter()
+                    .all(|&[nx, ny, nz, d]| nx * x + ny * y + nz * z + d >= -sphere.radius)
+                    .then_some(idx)
+            }
+            None => Some(idx),
+        })
+        .collect()
+}
+
+/// Composable helper: partition candidate indices into opaque, cutout
+/// (`BlendMode::AlphaTest`), and transparent (`AlphaBlend` / `Additive` /
+/// `Multiply` / `InvSrcAlphaSrcAlpha`) ranges.
+pub fn bucketize_candidates(
+    candidates: &[RenderCandidate],
+    visible_indices: &[usize],
+) -> BucketedDraws {
+    let mut opaque = Vec::new();
+    let mut cutout = Vec::new();
+    let mut transparent = Vec::new();
+
+    for &idx in visible_indices {
+        let Some(c) = candidates.get(idx) else {
+            continue;
+        };
+        match c.blend {
+            BlendMode::Opaque => opaque.push(c),
+            BlendMode::AlphaTest => cutout.push(c),
+            BlendMode::AlphaBlend
+            | BlendMode::Additive
+            | BlendMode::Multiply
+            | BlendMode::Screen
+            | BlendMode::InverseAlphaBlend
+            | BlendMode::SourceDestinationAlpha
+            | BlendMode::AlphaScreen
+            | BlendMode::ColorScreen => transparent.push(c),
+        }
+    }
+
+    let state_key = |c: &&RenderCandidate| {
+        (
+            c.depth != DepthMode::Skybox,
+            c.blend as u8,
+            c.depth as u8,
+            c.cull as u8,
+            c.entity_index,
+            c.object_index,
+        )
+    };
+    opaque.sort_by_key(state_key);
+    cutout.sort_by_key(state_key);
+    transparent.sort_by(|a, b| {
+        b.camera_distance_sq
+            .total_cmp(&a.camera_distance_sq)
+            .then_with(|| a.entity_index.cmp(&b.entity_index))
+            .then_with(|| a.object_index.cmp(&b.object_index))
+    });
+
+    let mut draws = Vec::with_capacity(opaque.len() + cutout.len() + transparent.len());
+    let opaque_start = 0;
+    draws.extend(opaque.iter().map(|c| PreparedDraw {
+        candidate_index: c.candidate_index,
+    }));
+    let opaque_end = draws.len();
+    draws.extend(cutout.iter().map(|c| PreparedDraw {
+        candidate_index: c.candidate_index,
+    }));
+    let cutout_end = draws.len();
+    draws.extend(transparent.iter().map(|c| PreparedDraw {
+        candidate_index: c.candidate_index,
+    }));
+    let transparent_end = draws.len();
+
+    BucketedDraws {
+        draws,
+        opaque_range: opaque_start..opaque_end,
+        cutout_range: opaque_end..cutout_end,
+        transparent_range: cutout_end..transparent_end,
+    }
+}
+
+/// Composable helper: decide whether a view should request directional shadow
+/// cascades based on backend capabilities, lighting, and prepared cascades.
+pub fn plan_shadow_cascades(ctx: &ScenePrepareContext<'_>) -> Option<SecondaryViewRequest> {
+    if !ctx.capabilities.supports_shadows || ctx.view_purpose != ViewPurpose::Main {
+        return None;
+    }
+    let tile_size = ctx.shadow_tile_size?;
+    let count = ctx
+        .shadow_cascade_counts
+        .len()
+        .min(ctx.capabilities.max_shadow_cascades as usize) as u8;
+    if count == 0 {
+        return None;
+    }
+    Some(SecondaryViewRequest {
+        kind: SecondaryViewKind::ShadowCascades { count, tile_size },
+        purpose: ViewPurpose::Shadow,
+    })
+}
+
+/// Composable helper: build the default ordered [`FramePlan`] for any view
+/// (`Main`, `OffscreenTarget`, `Capture`, etc.).
+pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
+    let mut plan = FramePlan::new();
+
+    let opaque_end = ctx.opaque_count;
+    let cutout_end = opaque_end + ctx.cutout_count;
+    let total_main = cutout_end + ctx.transparent_count;
+
+    // 1. Directional shadow cascades (Main view only, when supported).
+    let mut scene_reads = Vec::new();
+    if let Some(SecondaryViewRequest {
+        kind: SecondaryViewKind::ShadowCascades { count, .. },
+        ..
+    }) = plan_shadow_cascades(ctx)
+    {
+        for cascade in 0..count {
+            let len = ctx
+                .shadow_cascade_counts
+                .get(cascade as usize)
+                .copied()
+                .unwrap_or(0);
+            plan.push(FramePass::DrawRange {
+                label: "shadow-cascade",
+                target: RenderTargetId::ShadowMap,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(cascade),
+                range: 0..len,
+            });
+        }
+        scene_reads.push(RenderTargetId::ShadowMap);
+    }
+
+    // 2. Planar water reflection (Main view only, when supported and a water plane is visible).
+    if ctx.capabilities.supports_water_reflection
+        && ctx.view_purpose == ViewPurpose::Main
+        && ctx.primary_water.is_some()
+    {
+        plan.push(FramePass::DrawRange {
+            label: "water-reflection",
+            target: RenderTargetId::WaterReflection,
+            reads: scene_reads.clone(),
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..ctx.opaque_count,
+        });
+        if ctx.reflection_sun_count > 0 {
+            plan.push(FramePass::DrawRange {
+                label: "water-reflection-sun",
+                target: RenderTargetId::WaterReflection,
+                reads: vec![],
+                load_op: LoadOp::Load,
+                depth: DepthPolicy::Preserve,
+                list: DrawListKind::ReflectionSun,
+                range: 0..ctx.reflection_sun_count,
+            });
+        }
+        if ctx.reflection_only_count > 0 {
+            plan.push(FramePass::DrawRange {
+                label: "water-reflection-only",
+                target: RenderTargetId::WaterReflection,
+                reads: vec![],
+                load_op: LoadOp::Load,
+                depth: DepthPolicy::Preserve,
+                list: DrawListKind::ReflectionOnly,
+                range: 0..ctx.reflection_only_count,
+            });
+        }
+        scene_reads.push(RenderTargetId::WaterReflection);
+    }
+
+    // Determine whether scene color renders into an intermediate target for
+    // fullscreen post-processing or directly into PrimaryColor.
+    let pal3_bump = ctx
+        .pal3_screen_effect
+        .filter(|_| ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
+    let bloom = ctx
+        .lighting
+        .bloom
+        .filter(|_| pal3_bump.is_none() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
+    let scatter = ctx
+        .lighting
+        .light_scatter
+        .filter(|_| ctx.camera.is_some() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
+    let uses_fullscreen_post = pal3_bump.is_some() || bloom.is_some() || scatter.is_some();
+    let scene_target = if uses_fullscreen_post {
+        RenderTargetId::SceneColor
+    } else {
+        RenderTargetId::PrimaryColor
+    };
+
+    // 3. Opaque + cutout scene draws.
+    plan.push(FramePass::DrawRange {
+        label: "scene-opaque",
+        target: scene_target,
+        reads: scene_reads.clone(),
+        load_op: LoadOp::Clear,
+        depth: DepthPolicy::Clear,
+        list: DrawListKind::Main,
+        range: 0..opaque_end,
+    });
+    if ctx.cutout_count > 0 {
+        plan.push(FramePass::DrawRange {
+            label: "scene-cutout",
+            target: scene_target,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::Main,
+            range: opaque_end..cutout_end,
+        });
+    }
+
+    // 4. Optional harbor water refraction snapshot before transparent draws.
+    let mut transparent_reads = Vec::new();
+    if ctx.capabilities.supports_water_reflection
+        && ctx.view_purpose == ViewPurpose::Main
+        && ctx.primary_water.is_some()
+        && ctx.has_harbor_refraction
+    {
+        plan.push(FramePass::CopyResolve {
+            label: "water-refraction-snapshot",
+            src: scene_target,
+            dst: RenderTargetId::WaterRefraction,
+            preserve_depth: false,
+        });
+        transparent_reads.push(RenderTargetId::WaterRefraction);
+    }
+
+    // 5. Transparent scene draws (preserving scene depth).
+    if ctx.transparent_count > 0 {
+        plan.push(FramePass::DrawRange {
+            label: "scene-transparent",
+            target: scene_target,
+            reads: transparent_reads,
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::Main,
+            range: cutout_end..total_main,
+        });
+    }
+
+    // 6. Optional 1x1 pixel visibility probe (before fullscreen overlays).
+    if let Some(ndc_center) = ctx.color_visibility_probe
+        && ctx.capabilities.supports_pixel_readback
+        && ctx.view_purpose == ViewPurpose::Main
+    {
+        plan.push(FramePass::ReadPixel {
+            label: "color-visibility-probe",
+            src: scene_target,
+            ndc_center,
+        });
+    }
+
+    // 7. Fullscreen post-processing (PAL3 screen bump takes precedence over bloom;
+    // radial light scatter can compose alongside bloom).
+    if let Some(seed) = pal3_bump {
+        plan.push(FramePass::Fullscreen {
+            label: "pal3-screen-bump",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::Pal3ScreenBump { seed },
+        });
+    } else if bloom.is_some() && scatter.is_some() {
+        plan.push(FramePass::Fullscreen {
+            label: "light-scatter",
+            target: RenderTargetId::Transient(0),
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
+        });
+        plan.push(FramePass::Fullscreen {
+            label: "bloom-composite",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::Transient(0)],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::Bloom,
+        });
+    } else if bloom.is_some() {
+        plan.push(FramePass::Fullscreen {
+            label: "bloom-composite",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::Bloom,
+        });
+    } else if scatter.is_some() {
+        plan.push(FramePass::Fullscreen {
+            label: "light-scatter",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
+        });
+    }
+
+    plan
+}
+
+impl ScenePreparer for DefaultScenePreparer {
+    fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+        let mut secondary_views = Vec::new();
+        if let Some(shadow_view) = plan_shadow_cascades(ctx) {
+            secondary_views.push(shadow_view);
+        }
+        if ctx.capabilities.supports_water_reflection
+            && ctx.view_purpose == ViewPurpose::Main
+            && let Some((water_y, harbor)) = ctx.primary_water
+        {
+            secondary_views.push(SecondaryViewRequest {
+                kind: SecondaryViewKind::WaterReflection { water_y, harbor },
+                purpose: ViewPurpose::Reflection,
+            });
+        }
+        let plan = build_default_frame_plan(ctx);
+        PreparedView {
+            custom_draws: None,
+            secondary_views,
+            plan,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::ShaderProgram;
+
+    fn sample_candidate(idx: usize, blend: BlendMode, dist: f32) -> RenderCandidate {
+        RenderCandidate {
+            candidate_index: idx,
+            entity_index: idx,
+            object_index: 0,
+            program: ProgramKey::Builtin(ShaderProgram::TexturedNoLight),
+            blend,
+            depth: DepthMode::TestWriteLessEqual,
+            cull: CullMode::Back,
+            casts_shadow: true,
+            world_bounds: None,
+            camera_distance_sq: dist,
+        }
+    }
+
+    #[test]
+    fn bucketize_candidates_partitions_and_sorts_transparent_back_to_front() {
+        let candidates = [
+            sample_candidate(0, BlendMode::AlphaBlend, 4.0),
+            sample_candidate(1, BlendMode::Opaque, 10.0),
+            sample_candidate(2, BlendMode::AlphaTest, 5.0),
+            sample_candidate(3, BlendMode::Additive, 25.0),
+        ];
+        let bucketed = bucketize_candidates(&candidates, &[0, 1, 2, 3]);
+        assert_eq!(bucketed.opaque_range, 0..1);
+        assert_eq!(bucketed.cutout_range, 1..2);
+        assert_eq!(bucketed.transparent_range, 2..4);
+        assert_eq!(bucketed.draws[0].candidate_index, 1);
+        assert_eq!(bucketed.draws[1].candidate_index, 2);
+        // Farther transparent draw (dist 25) precedes nearer draw (dist 4).
+        assert_eq!(bucketed.draws[2].candidate_index, 3);
+        assert_eq!(bucketed.draws[3].candidate_index, 0);
+    }
+
+    #[test]
+    fn default_preparer_produces_valid_plans_for_main_offscreen_and_capture() {
+        let lighting = SceneLighting::default();
+        let full_caps = BackendCapabilities {
+            supports_shadows: true,
+            supports_water_reflection: true,
+            supports_fullscreen_effects: true,
+            supports_pixel_readback: true,
+            max_shadow_cascades: 3,
+        };
+
+        for (purpose, caps) in [
+            (ViewPurpose::Main, full_caps),
+            (ViewPurpose::OffscreenTarget, BackendCapabilities::BASIC_OFFSCREEN),
+            (ViewPurpose::Capture, BackendCapabilities::BASIC_OFFSCREEN),
+        ] {
+            let ctx = ScenePrepareContext {
+                view_purpose: purpose,
+                camera: None,
+                viewport_extent: (800, 600),
+                clocks: FrameClocks::default(),
+                capabilities: caps,
+                candidates: &[],
+                lighting: &lighting,
+                opaque_count: 5,
+                cutout_count: 2,
+                transparent_count: 3,
+                shadow_cascade_counts: &[4, 2, 1],
+                reflection_sun_count: 0,
+                reflection_only_count: 0,
+                primary_water: None,
+                has_harbor_refraction: false,
+                pal3_screen_effect: None,
+                color_visibility_probe: None,
+                shadow_tile_size: Some(2048),
+            };
+            let prepared = DefaultScenePreparer.prepare_view(&ctx);
+            let validation = prepared.plan.validate(&caps, |list| match list {
+                DrawListKind::Main => 10,
+                DrawListKind::ShadowCascade(0) => 4,
+                DrawListKind::ShadowCascade(1) => 2,
+                DrawListKind::ShadowCascade(2) => 1,
+                _ => 0,
+            });
+            assert_eq!(validation, Ok(()), "purpose {purpose:?} should validate");
+            assert_eq!(
+                prepared.plan.has_shadow_pass(),
+                purpose == ViewPurpose::Main,
+                "only Main view should include shadow pass"
+            );
+        }
+    }
+
+    #[test]
+    fn scene_owned_custom_preparer_drops_with_scene_and_composes_default_helpers() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct CustomPreparer {
+            dropped: Rc<Cell<bool>>,
+            views_seen: Rc<Cell<u32>>,
+        }
+
+        impl Drop for CustomPreparer {
+            fn drop(&mut self) {
+                self.dropped.set(true);
+            }
+        }
+
+        impl ScenePreparer for CustomPreparer {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                self.views_seen.set(self.views_seen.get() + 1);
+                // Compose default helpers, overriding only what differs:
+                // filter out transparent draws on Capture views.
+                if ctx.view_purpose == ViewPurpose::Capture {
+                    let indices: Vec<usize> = ctx
+                        .candidates
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, c)| (c.blend != BlendMode::AlphaBlend).then_some(i))
+                        .collect();
+                    let bucketed = bucketize_candidates(ctx.candidates, &indices);
+                    let mut plan = FramePlan::new();
+                    plan.push(FramePass::DrawRange {
+                        label: "capture-filtered",
+                        target: RenderTargetId::PrimaryColor,
+                        reads: vec![],
+                        load_op: LoadOp::Clear,
+                        depth: DepthPolicy::Clear,
+                        list: DrawListKind::Main,
+                        range: 0..bucketed.draws.len(),
+                    });
+                    PreparedView {
+                        custom_draws: Some(bucketed.draws),
+                        secondary_views: vec![],
+                        plan,
+                    }
+                } else {
+                    DefaultScenePreparer.prepare_view(ctx)
+                }
+            }
+        }
+
+        let dropped = Rc::new(Cell::new(false));
+        let views_seen = Rc::new(Cell::new(0));
+        let lighting = SceneLighting::default();
+        let candidates = [
+            sample_candidate(0, BlendMode::Opaque, 10.0),
+            sample_candidate(1, BlendMode::AlphaBlend, 5.0),
+        ];
+
+        {
+            let scene = crate::scene::CoreScene::create();
+            scene
+                .inner::<crate::scene::CoreScene>()
+                .set_scene_preparer(Rc::new(CustomPreparer {
+                    dropped: dropped.clone(),
+                    views_seen: views_seen.clone(),
+                }));
+
+            let preparer = scene.inner::<crate::scene::CoreScene>().scene_preparer();
+            let ctx = ScenePrepareContext {
+                view_purpose: ViewPurpose::Capture,
+                camera: None,
+                viewport_extent: (320, 240),
+                clocks: FrameClocks::default(),
+                capabilities: BackendCapabilities::BASIC_OFFSCREEN,
+                candidates: &candidates,
+                lighting: &lighting,
+                opaque_count: 1,
+                cutout_count: 0,
+                transparent_count: 1,
+                shadow_cascade_counts: &[],
+                reflection_sun_count: 0,
+                reflection_only_count: 0,
+                primary_water: None,
+                has_harbor_refraction: false,
+                pal3_screen_effect: None,
+                color_visibility_probe: None,
+                shadow_tile_size: None,
+            };
+            let prepared = preparer.prepare_view(&ctx);
+            assert_eq!(views_seen.get(), 1);
+            assert_eq!(prepared.custom_draws.as_ref().map(Vec::len), Some(1));
+            assert_eq!(
+                prepared
+                    .plan
+                    .validate(&BackendCapabilities::BASIC_OFFSCREEN, |_| 1),
+                Ok(())
+            );
+        }
+
+        assert!(
+            dropped.get(),
+            "custom ScenePreparer must drop with its owning CoreScene (no COM cycle)"
+        );
+    }
+}
