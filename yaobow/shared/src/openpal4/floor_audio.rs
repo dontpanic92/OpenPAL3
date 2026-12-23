@@ -360,6 +360,11 @@ mod tests {
         );
         let scene = CoreScene::create();
         let catalog = loader.gameplay_catalog().unwrap();
+        assert_eq!(catalog.scene_type("q01", "Q01"), Some(0));
+        assert_eq!(catalog.scene_type("Q01", "N01"), Some(1));
+        assert_eq!(catalog.scene_type("Q05", "N06"), Some(1));
+        assert_eq!(catalog.scene_type("M17", "2"), Some(2));
+        assert_eq!(catalog.scene_type("Q01", "missing"), None);
         assert_eq!(catalog.scene_foot_visuals("q01", "Q01"), Some(true));
         assert_eq!(catalog.scene_foot_visuals("Q01", "N01"), Some(false));
         assert_eq!(catalog.scene_foot_visuals("M17", "2"), Some(true));

@@ -310,17 +310,25 @@ pub struct GameplayCatalog {
     pub help_tips: Vec<HelpTipDefinition>,
     pub scene_names: HashMap<(String, String), String>,
     pub scene_earthball: HashMap<(String, String), bool>,
-    scene_foot_visuals: HashMap<(String, String), bool>,
+    scene_types: HashMap<(String, String), i32>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
     pub monster_species_count: usize,
 }
 
 impl GameplayCatalog {
-    pub(super) fn scene_foot_visuals(&self, scene: &str, section: &str) -> Option<bool> {
-        self.scene_foot_visuals
+    pub(super) fn has_scene_types(&self) -> bool {
+        !self.scene_types.is_empty()
+    }
+
+    pub(super) fn scene_type(&self, scene: &str, section: &str) -> Option<i32> {
+        self.scene_types
             .get(&(scene.to_ascii_uppercase(), section.to_ascii_uppercase()))
             .copied()
+    }
+
+    pub(super) fn scene_foot_visuals(&self, scene: &str, section: &str) -> Option<bool> {
+        self.scene_type(scene, section).map(|ty| ty != 1)
     }
 
     pub(crate) fn infusion_weapon_hef(
@@ -1005,9 +1013,9 @@ impl GameplayCatalog {
                 let section = row.text("SECTION")?;
                 self.scene_names
                     .insert((scene.clone(), section.clone()), row.text("NAME")?);
-                self.scene_foot_visuals.insert(
+                self.scene_types.insert(
                     (scene.to_ascii_uppercase(), section.to_ascii_uppercase()),
-                    row.integer("TYPE")? != 1,
+                    row.integer("TYPE")?,
                 );
                 if let Ok(earthball) = row.integer("EARTHBALL") {
                     self.scene_earthball.insert((scene, section), earthball > 0);

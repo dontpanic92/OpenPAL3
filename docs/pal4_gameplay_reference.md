@@ -8020,6 +8020,12 @@ Native evidence from the original executable:
   that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
   helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.
   The helper still precedes the profile-dependent automatic correction.
+  OpenPAL4 now caches `Pal4db.Scene.TYPE` on block load in `note_block_loaded`
+  and sets `Pal4GameContext::manual_camera_locked` when the row is missing or
+  `TYPE == 1`, blocking manual camera yaw/orbit/zoom and Ctrl-peek arming in
+  `Pal4PartyController::update_camera` and `rotate_fixed_camera_yaw` while
+  keeping leader following active and keeping the lock independent of
+  `set_control_mode`.
 
   Two early cancellation routes differ. A nonzero result from
   `0x00424ab0` reaches `0x0042450e`, which restores yaw and pitch without

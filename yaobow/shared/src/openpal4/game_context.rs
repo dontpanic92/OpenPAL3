@@ -49,6 +49,7 @@ pub struct Pal4GameContext {
     pub(super) floor_surface: Rc<RefCell<FloorSurface>>,
     pub(super) foot_visuals: Rc<RefCell<FieldFootVisuals>>,
     pub(super) field_claim: RefCell<super::field_picker::Pal4FieldClaimState>,
+    manual_camera_locked: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -98,7 +99,16 @@ impl Pal4GameContext {
             floor_surface: Rc::default(),
             foot_visuals: Rc::default(),
             field_claim: RefCell::default(),
+            manual_camera_locked: Cell::new(false),
         })
+    }
+
+    pub(super) fn set_manual_camera_locked(&self, locked: bool) {
+        self.manual_camera_locked.set(locked);
+    }
+
+    pub(super) fn manual_camera_locked(&self) -> bool {
+        self.manual_camera_locked.get()
     }
 
     pub(super) fn on_set_leader_invalidation(&self) {
@@ -785,7 +795,7 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
     fn rotate_fixed_camera_yaw(&self, delta_degrees: f32) {
         use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
-        if !delta_degrees.is_finite() || delta_degrees == 0. {
+        if self.manual_camera_locked() || !delta_degrees.is_finite() || delta_degrees == 0. {
             return;
         }
         let Some(session) = self.session.borrow().upgrade() else {

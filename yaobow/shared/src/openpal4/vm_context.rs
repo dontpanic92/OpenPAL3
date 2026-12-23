@@ -171,6 +171,7 @@ pub struct Pal4VmContext {
     traversal_controller: Option<TraversalRun>,
     field_effects: Option<EftCombatPlayer>,
     field_foot_visuals_enabled: bool,
+    scene_manual_camera_locked: bool,
     pending_task_scripts: Vec<String>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
@@ -476,6 +477,7 @@ impl Pal4VmContext {
             traversal_controller: None,
             field_effects: None,
             field_foot_visuals_enabled: true,
+            scene_manual_camera_locked: false,
             pending_task_scripts: Vec::new(),
             scene,
             dialog_box: DialogBox::new(ui),
@@ -2448,6 +2450,13 @@ impl Pal4VmContext {
         }
     }
 
+    fn sync_scene_manual_camera_lock(&self) {
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .set_manual_camera_locked(self.scene_manual_camera_locked);
+        }
+    }
+
     /// Record that a new block has just loaded: reset the script-music
     /// ownership (a fresh block re-establishes the baseline) and arm the
     /// scene's `<SCENE>_MUSIC` config function to run at the next idle
@@ -2463,14 +2472,24 @@ impl Pal4VmContext {
         {
             let session = self.session.borrow();
             session.clear_mechanism_minimap_positions();
+            let block_name = session.state().block_name();
             if let Some(enabled) = session
                 .catalog()
-                .scene_foot_visuals(scene_name, session.state().block_name())
+                .scene_foot_visuals(scene_name, block_name)
             {
                 self.field_foot_visuals_enabled = enabled;
             }
+            if session.catalog().has_scene_types() {
+                // Retail gates keyboard yaw and Ctrl-peek on the cached Pal4db.Scene
+                // row at palGameArena+0x108: missing row or TYPE == 1 (interior) locks both.
+                self.scene_manual_camera_locked = session
+                    .catalog()
+                    .scene_type(scene_name, block_name)
+                    .is_none_or(|ty| ty == 1);
+            }
         }
         self.sync_field_control_mode();
+        self.sync_scene_manual_camera_lock();
         self.session
             .borrow()
             .repeat_touch()

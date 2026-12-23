@@ -118,9 +118,12 @@ impl Pal4PartyController {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
+        let manual_locked = game.manual_camera_locked();
         let comma = self.input.key_down(Key::Comma as i32);
         let period = self.input.key_down(Key::Period as i32);
-        let keyboard_yaw = if comma || (!period && self.input.key_down(KEY_Q)) {
+        let keyboard_yaw = if manual_locked {
+            0.
+        } else if comma || (!period && self.input.key_down(KEY_Q)) {
             KEYBOARD_CAMERA_YAW_SPEED * dt
         } else if period || self.input.key_down(KEY_E) {
             -KEYBOARD_CAMERA_YAW_SPEED * dt
@@ -133,44 +136,44 @@ impl Pal4PartyController {
             }
             return;
         }
-        let mut rotation = self.game.camera_orbit_rotation() + keyboard_yaw.to_radians();
-        let raw_rx = self.input.axis(AXIS_RX);
-        if raw_rx > DEADZONE || raw_rx < -DEADZONE {
-            rotation -= GAMEPAD_CAMERA_ROTATE_SPEED * dt * raw_rx;
-        }
-        let dragging = self.input.mouse_button_down(MOUSE_RIGHT);
-        if self.input.key_down(Key::Control as i32) {
-            let mut claim = game.field_claim.borrow_mut();
-            if !claim.peek.active {
-                claim.peek.arm(
-                    self.game.camera_orbit_rotation(),
-                    self.game.camera_orbit_height(),
-                );
-            }
-        }
-        if dragging {
-            rotation -= self.input.mouse_delta_x() * MOUSE_YAW_SENS;
-        }
-        if rotation < 0. {
-            rotation += std::f32::consts::TAU;
-        }
-        if rotation > std::f32::consts::TAU {
-            rotation -= std::f32::consts::TAU;
-        }
-
+        let mut rotation = self.game.camera_orbit_rotation();
         let mut height = self.game.camera_orbit_height();
-        if dragging {
-            let dmy = self.input.mouse_delta_y();
-            if dmy != 0. {
-                height = (height + dmy * MOUSE_PITCH_SENS).clamp(MIN_HEIGHT, MAX_HEIGHT);
-            }
-        }
         let mut distance = self.game.camera_orbit_distance();
-        let wheel = self.input.mouse_wheel();
-        if wheel != 0. {
-            distance = (distance - wheel * WHEEL_DISTANCE_STEP).clamp(MIN_DIST, MAX_DIST);
+        if !manual_locked {
+            let base_rotation = rotation;
+            rotation += keyboard_yaw.to_radians();
+            let raw_rx = self.input.axis(AXIS_RX);
+            if raw_rx > DEADZONE || raw_rx < -DEADZONE {
+                rotation -= GAMEPAD_CAMERA_ROTATE_SPEED * dt * raw_rx;
+            }
+            let dragging = self.input.mouse_button_down(MOUSE_RIGHT);
+            if self.input.key_down(Key::Control as i32) {
+                let mut claim = game.field_claim.borrow_mut();
+                if !claim.peek.active {
+                    claim.peek.arm(base_rotation, height);
+                }
+            }
+            if dragging {
+                rotation -= self.input.mouse_delta_x() * MOUSE_YAW_SENS;
+            }
+            if rotation < 0. {
+                rotation += std::f32::consts::TAU;
+            }
+            if rotation > std::f32::consts::TAU {
+                rotation -= std::f32::consts::TAU;
+            }
+            if dragging {
+                let dmy = self.input.mouse_delta_y();
+                if dmy != 0. {
+                    height = (height + dmy * MOUSE_PITCH_SENS).clamp(MIN_HEIGHT, MAX_HEIGHT);
+                }
+            }
+            let wheel = self.input.mouse_wheel();
+            if wheel != 0. {
+                distance = (distance - wheel * WHEEL_DISTANCE_STEP).clamp(MIN_DIST, MAX_DIST);
+            }
+            self.game.set_camera_orbit(rotation, height, distance);
         }
-        self.game.set_camera_orbit(rotation, height, distance);
 
         let (sr, cr) = rotation.sin_cos();
         let target =
@@ -711,6 +714,68 @@ mod tests {
             ));
             assert!(!game.camera_follow_enabled());
         }
+    }
+
+    #[test]
+    fn interior_camera_lock_blocks_manual_rotation_and_peek_while_following_leader() {
+        let scene = CoreScene::create();
+        let (controller, _, _, game) =
+            setup_in_scene(scene.clone(), 0., &[Key::Comma, Key::Q, Key::Control]);
+        let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+        let game_ctx = game.inner::<Pal4GameContext>();
+        game_ctx.set_session(Rc::downgrade(&session));
+        session.borrow_mut().state_mut().set_player_locked(false);
+        session.borrow_mut().state_mut().set_camera_mode(2);
+        session.borrow_mut().state_mut().set_camera_auto_seek(true);
+        let initial_orbit = [
+            game.camera_orbit_rotation(),
+            game.camera_orbit_height(),
+            game.camera_orbit_distance(),
+        ];
+
+        // Interior lock blocks keyboard yaw and Ctrl-peek, but still follows the leader.
+        game_ctx.set_manual_camera_locked(true);
+        let leader_pos = Vec3::new(120., 10., -45.);
+        controller
+            .inner::<Pal4PartyController>()
+            .update_camera(0, leader_pos, 0.125);
+        assert_eq!(
+            [
+                game.camera_orbit_rotation(),
+                game.camera_orbit_height(),
+                game.camera_orbit_distance(),
+            ],
+            initial_orbit
+        );
+        assert!(!game_ctx.field_claim.borrow().peek.active);
+        let target = session.borrow().state().camera_target().unwrap();
+        assert!((target.x - leader_pos.x).abs() < 1e-3);
+        assert!((target.z - leader_pos.z).abs() < 1e-3);
+
+        // Fixed-camera yaw is also blocked while manual_camera_locked is set.
+        session.borrow_mut().state_mut().set_camera_auto_seek(false);
+        let fixed_eye = Vec3::new(110., 70., 30.);
+        let fixed_target = Vec3::new(10., 20., 30.);
+        scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&fixed_eye)
+            .look_at(&fixed_target);
+        game.set_camera_target(fixed_target.x, fixed_target.y, fixed_target.z);
+        controller
+            .inner::<Pal4PartyController>()
+            .update_camera(0, leader_pos, 0.125);
+        game.rotate_fixed_camera_yaw(25.);
+        assert!(Vec3::sub(&scene.camera().transform().position(), &fixed_eye).norm() < 1e-4);
+
+        // Unlocking restores manual yaw and Ctrl-peek arming.
+        session.borrow_mut().state_mut().set_camera_auto_seek(true);
+        game_ctx.set_manual_camera_locked(false);
+        controller
+            .inner::<Pal4PartyController>()
+            .update_camera(0, leader_pos, 0.125);
+        assert_ne!(game.camera_orbit_rotation(), initial_orbit[0]);
+        assert!(game_ctx.field_claim.borrow().peek.active);
     }
 
     #[test]
