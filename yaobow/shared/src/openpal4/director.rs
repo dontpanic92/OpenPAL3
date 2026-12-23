@@ -1265,6 +1265,10 @@ impl IDirectorImpl for OpenPAL4Director {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+    use crate::compat::rw::deferred::{
+        RwDeferredEntityExt, RwDeferredSceneExt, deferred_atomic_geometry,
+        deferred_atomic_order_readback,
+    };
     use crate::openpal4::object_blend::tests::Factory;
     use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
     use radiance::{
@@ -1579,7 +1583,8 @@ mod tests {
             let Some(rendering) = entity.get_rendering_component() else {
                 continue;
             };
-            let Some(((pass, order), local)) = rendering.deferred_atomic() else {
+            let Some(((pass, order), local)) = entity.inner::<CoreEntity>().deferred_atomic()
+            else {
                 if trace_procedural {
                     for (i, object) in rendering.render_objects().iter().enumerate() {
                         if let Some(material) = factory.eft_material(object) {
@@ -1595,15 +1600,14 @@ mod tests {
             };
             atomics += 1;
             let world = entity.world_transform();
-            let (sphere, in_frustum, in_range, sector, distance) =
-                radiance::rendering::deferred_atomic_geometry(
-                    core,
-                    &camera,
-                    world.matrix(),
-                    local,
-                    rendering.deferred_clip_distance(),
-                )
-                .expect("invalid world atomic sphere");
+            let (sphere, in_frustum, in_range, sector, distance) = deferred_atomic_geometry(
+                core,
+                &camera,
+                world.matrix(),
+                local,
+                entity.inner::<CoreEntity>().deferred_clip_distance(),
+            )
+            .expect("invalid world atomic sphere");
             let visible = in_frustum && in_range;
             geometric += usize::from(in_frustum);
             let sync = entity.inner::<CoreEntity>().deferred_atomic_sync_key();
@@ -1618,7 +1622,12 @@ mod tests {
             }
             if visible {
                 admitted += 1;
-                if sector.is_some() && sync.is_some() && rendering.deferred_queue_owner().is_some()
+                if sector.is_some()
+                    && sync.is_some()
+                    && entity
+                        .inner::<CoreEntity>()
+                        .deferred_queue_owner()
+                        .is_some()
                 {
                     keyed += 1;
                 }
@@ -1659,7 +1668,7 @@ mod tests {
                     .deferred_atomic_sync_key()
                     .is_some()
         }));
-        let [live, control] = radiance::rendering::deferred_atomic_order_readback(&queue);
+        let [live, control] = deferred_atomic_order_readback(&queue);
         assert_eq!(keyed, 80);
         let mut enqueue: Vec<_> = (0..queue.len()).collect();
         enqueue.sort_by_key(|&index| {

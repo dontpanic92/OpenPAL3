@@ -2,7 +2,7 @@ use crosscom::ComRc;
 use uuid::Uuid;
 
 use super::{
-    BspVisibility, Camera,
+    Camera,
     entity::IEntityExt,
     mutation::{ComponentBag, MutationQueue},
 };
@@ -12,6 +12,7 @@ use crate::{
     scene::SceneLight,
 };
 use std::{
+    any::{Any, TypeId},
     cell::{Cell, Ref, RefCell, RefMut},
     rc::Rc,
 };
@@ -31,8 +32,7 @@ pub struct CoreScene {
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
     camera_distance_opt_enabled: Cell<bool>,
-    bsp_visibility: RefCell<Option<BspVisibility>>,
-    deferred_frames: Rc<super::deferred_frame::DeferredFrameQueue>,
+    user_data: RefCell<Option<Vec<(TypeId, Rc<dyn Any>)>>>,
     lighting: RefCell<crate::scene::SceneLighting>,
     water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
@@ -53,8 +53,7 @@ impl CoreScene {
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
             camera_distance_opt_enabled: Cell::new(true),
-            bsp_visibility: RefCell::new(None),
-            deferred_frames: Rc::default(),
+            user_data: RefCell::new(None),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
             water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
@@ -90,66 +89,36 @@ impl CoreScene {
         self.preparer.replace(preparer);
     }
 
-    pub fn set_bsp_visibility(&self, tree: BspVisibility) {
-        self.bsp_visibility.replace(Some(tree));
-    }
-
-    pub(crate) fn bsp_visibility(&self) -> Ref<'_, Option<BspVisibility>> {
-        self.bsp_visibility.borrow()
-    }
-
-    /// Track a RenderWare frame root independently of its draw entities.
-    pub fn track_deferred_frame(&self, root: &ComRc<IEntity>) {
-        root.inner::<super::CoreEntity>()
-            .track_deferred_frame(&self.deferred_frames);
-    }
-
-    /// Track models in attachment order, descending each nested group in place.
-    /// Frame callbacks visit that list in reverse, newest child first.
-    pub fn track_deferred_frame_group<'a>(
-        &self,
-        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
-    ) {
-        let mut models = models.rev().peekable();
-        if models.peek().is_none() {
-            return;
+    /// Attach or remove typed game/extension data owned alongside this scene.
+    pub fn set_user_data<T: 'static>(&self, data: Option<Rc<T>>) {
+        let mut user_data = self.user_data.borrow_mut();
+        let tid = TypeId::of::<T>();
+        match data {
+            Some(value) => {
+                let list = user_data.get_or_insert_with(Vec::new);
+                if let Some((_, slot)) = list.iter_mut().find(|(id, _)| *id == tid) {
+                    *slot = value;
+                } else {
+                    list.push((tid, value));
+                }
+            }
+            None => {
+                if let Some(list) = user_data.as_mut() {
+                    list.retain(|(id, _)| *id != tid);
+                    if list.is_empty() {
+                        *user_data = None;
+                    }
+                }
+            }
         }
-        let root = self.deferred_frames.track();
-        for model in models {
-            let branch = root.alloc_branch();
-            model
-                .inner::<super::CoreEntity>()
-                .bind_deferred_frame(root.clone(), branch);
-        }
-        root.mark();
     }
 
-    /// Bind a group of models to an owner entity's deferred frame root on this
-    /// scene's queue (creating the owner's root if needed) and mark it dirty.
-    pub fn track_deferred_frame_under<'a>(
-        &self,
-        owner: &ComRc<IEntity>,
-        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
-    ) {
-        let mut models = models.rev().peekable();
-        if models.peek().is_none() {
-            return;
-        }
-        let root = owner
-            .inner::<super::CoreEntity>()
-            .ensure_deferred_frame(&self.deferred_frames);
-        for model in models {
-            let branch = root.alloc_branch();
-            model
-                .inner::<super::CoreEntity>()
-                .bind_deferred_frame(root.clone(), branch);
-        }
-        root.mark();
-    }
-
-    /// Drain first-write marks in reverse order when a camera begins.
-    pub fn sync_deferred_frames(&self) {
-        self.deferred_frames.drain();
+    /// Retrieve typed game/extension data previously attached via [`Self::set_user_data`].
+    pub fn user_data<T: 'static>(&self) -> Option<Rc<T>> {
+        let tid = TypeId::of::<T>();
+        let user_data = self.user_data.borrow();
+        let (_, slot) = user_data.as_ref()?.iter().find(|(id, _)| *id == tid)?;
+        Rc::downcast::<T>(slot.clone()).ok()
     }
 
     /// Pause/resume per-frame entity updates for this scene. While

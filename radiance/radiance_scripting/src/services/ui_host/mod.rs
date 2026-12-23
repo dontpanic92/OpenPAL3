@@ -27,6 +27,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use crosscom::ComRc;
 use radiance::comdef::IUiHost;
@@ -38,7 +39,8 @@ mod widgets;
 pub use frame::{
     ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, with_imgui_frame, with_ui_host,
 };
-pub(crate) use text::{native_pixel_alignment, native_sc_text_runs, native_text_lines};
+pub use text::{DefaultRichTextFormatter, RichTextFormatter, RichTextRun};
+pub(crate) use text::native_text_lines;
 
 use text::TextBufferRegistry;
 
@@ -69,16 +71,26 @@ pub struct ImguiUiHost {
     ///
     /// Seeded with the scripts' `NO_PRESS` sentinel.
     press_latch: Cell<i32>,
+    /// Pluggable text-layout and pixel-alignment policy shared with
+    /// [`crate::services::ui_host_recording::RecordingUiHost`].
+    rich_text_formatter: Rc<dyn RichTextFormatter>,
 }
 
 ComObject_UiHost!(super::ImguiUiHost);
 
 impl ImguiUiHost {
     pub fn create() -> ComRc<IUiHost> {
+        Self::create_with_formatter(Rc::new(DefaultRichTextFormatter))
+    }
+
+    pub fn create_with_formatter(
+        rich_text_formatter: Rc<dyn RichTextFormatter>,
+    ) -> ComRc<IUiHost> {
         ComRc::<IUiHost>::from_object(ImguiUiHost {
             dock_layouts_built: RefCell::new(HashSet::new()),
             text_buffers: RefCell::new(TextBufferRegistry::default()),
             press_latch: Cell::new(NO_PRESS),
+            rich_text_formatter,
         })
     }
 }

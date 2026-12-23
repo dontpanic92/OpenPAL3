@@ -1,3 +1,4 @@
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use crosscom::ComRc;
 use fileformats::pal4::gob::{
     GobEntry, GobFixedProperty as Fixed, GobFloatProperty as Float, GobGomTaskProperty as Task,

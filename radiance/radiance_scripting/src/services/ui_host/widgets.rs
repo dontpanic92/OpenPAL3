@@ -9,8 +9,8 @@ use super::frame::{
     widen_next_menu_popup, with_frame,
 };
 use super::text::{
-    TEXT_BUFFER_CAP, TextBuffer, compute_line_ranges, native_pixel_alignment, native_sc_text_runs,
-    native_text_font, native_text_lines, render_clipped_lines,
+    TEXT_BUFFER_CAP, TextBuffer, compute_line_ranges, native_text_font, native_text_lines,
+    render_clipped_lines,
 };
 
 impl IUiHostImpl for ImguiUiHost {
@@ -1161,11 +1161,13 @@ impl IUiHostImpl for ImguiUiHost {
         let formatted = with_frame("text_at_native_sc", |f| {
             let (font, draw_size, line_height) = native_text_font(f.ui, font_idx, size);
             let _font = f.ui.push_font(font);
-            let lines = native_sc_text_runs(s, width, [r, g, b, a], |ch| {
-                let mut buffer = [0; 4];
-                f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
-                    / f.ui.current_font_size()
-            });
+            let lines = self
+                .rich_text_formatter
+                .layout_runs(s, width, [r, g, b, a], &|ch| {
+                    let mut buffer = [0; 4];
+                    f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
+                        / f.ui.current_font_size()
+                });
             (line_height, lines)
         });
         if let Some((line_height, lines)) = formatted {
@@ -1191,7 +1193,7 @@ impl IUiHostImpl for ImguiUiHost {
 
     fn pixel_aligned_native(&self, value: f32) -> f32 {
         with_frame("pixel_aligned_native", |f| {
-            native_pixel_alignment(value, f.dpi_scale)
+            self.rich_text_formatter.align_pixel(value, f.dpi_scale)
         })
         .unwrap_or(value)
     }

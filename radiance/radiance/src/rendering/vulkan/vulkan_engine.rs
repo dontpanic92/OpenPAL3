@@ -528,7 +528,7 @@ impl VulkanRenderingEngine {
             log::warn!("offscreen fence wait failed: {:?}", e);
             return false;
         }
-        scene.inner::<CoreScene>().sync_deferred_frames();
+        let preparer = scene.inner::<CoreScene>().scene_preparer();
         let entities = scene.visible_entities();
 
         // Build opaque / cutout / transparent buckets (mirrors `render_objects`).
@@ -546,7 +546,7 @@ impl VulkanRenderingEngine {
             &scene.camera(),
             scene.camera_distance_opt_enabled(),
             None,
-            scene.inner::<CoreScene>().bsp_visibility().as_ref(),
+            Some(preparer.as_ref()),
             scene.lighting().pal5_water_reflection_far_scale,
             scene.lighting().pal5_water_reflection_scope,
         );
@@ -1119,16 +1119,13 @@ impl VulkanRenderingEngine {
             .map(|s| s.lighting().pal5_water_reflection_scope)
             .unwrap_or_default();
         if let Some(cam) = camera {
-            let bsp = scene.map(|scene| {
-                scene.sync_deferred_frames();
-                scene.bsp_visibility()
-            });
+            let preparer = scene.map(CoreScene::scene_preparer);
             self.scratch.bucketize_visible(
                 &entities,
                 cam,
                 camera_distance_opt_enabled,
                 shadow_sun,
-                bsp.as_ref().and_then(|tree| tree.as_ref()),
+                preparer.as_deref(),
                 water_reflection_far_scale,
                 water_reflection_scope,
             );

@@ -12,6 +12,8 @@ use super::{
     appraisal_art::AppraisalLayout, asset_manager::AssetManager, loaders::pol::create_menu_preview,
     minigames::APPRAISAL_PAIRS,
 };
+#[cfg(test)]
+use crate::compat::rw::math::RenderWareMat44Ext;
 
 const MAGNIFIER_DRAG_POS: [f32; 2] = [203., 187.];
 const MAGNIFIER_DRAG_SIZE: [f32; 2] = [400., 346.];

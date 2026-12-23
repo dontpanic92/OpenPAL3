@@ -12,6 +12,7 @@
 
 use std::cell::RefCell;
 
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use crosscom::ComRc;
 use fileformats::pal4::gob::{
     GobCommonProperties, GobEntry, GobFixedProperty, GobGomTaskProperty as Task,

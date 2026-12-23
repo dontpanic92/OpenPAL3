@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     rc::Rc,
 };
@@ -15,9 +16,60 @@ use crate::{
 
 use super::{
     event::{AnimationEvent, AnimationEventManager},
-    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, sample_frames, sample_pose},
+    hanim_bone::{
+        BoneInterpolator, HAnimBoneComponent, IHAnimBoneComponentExt, sample_frames, sample_pose,
+    },
     skinned_mesh::{AnimKeyFrame, AnimationState},
 };
+
+/// Action returned by [`PlaybackPolicy::step`] to direct how [`ArmatureComponent`]
+/// advances its clock, bones, and events on a tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlaybackStep {
+    /// Fall back to the armature's default clock, loop, and repeat behavior.
+    Default,
+    /// Sample all bones explicitly at `time`, updating `animation_tick` and optionally pausing.
+    SampleFrames { time: f32, pause: bool },
+    /// Keep the current pose unchanged, optionally pausing.
+    Hold { pause: bool },
+    /// Advance a detached skeleton to `end` and emit `AnimationEventAdvance::End(end)`.
+    DetachedEnd { end: f32, delta: f32, pause: bool },
+    /// Rewind a detached skeleton to `0` and emit `AnimationEventAdvance::LoopEnd(end)`.
+    DetachedLoopEnd { end: f32, pause: bool },
+}
+
+/// Snapshot of armature playback state passed into [`PlaybackPolicy::step`].
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackContext {
+    pub tick: f32,
+    pub delta_sec: f32,
+    pub length: f32,
+    pub looping: bool,
+    pub hold_end: bool,
+    pub frame_driven: bool,
+}
+
+/// Pluggable clip-clock and cycle-budget policy for [`ArmatureComponent`].
+///
+/// The engine's default path handles standard looping, finite repeat counts,
+/// and hold-end clips. Game-specific clip-clock semantics (such as RenderWare
+/// actor wrap timing and GOB frame-clock cycle/pause budgets) plug in via this
+/// trait.
+pub trait PlaybackPolicy: Any {
+    fn as_any(&self) -> &dyn Any;
+    fn on_set_animation(&self) {}
+    fn on_clear_animation(&self) {}
+    fn on_set_looping(&self, _looping: bool) {}
+    /// Optional sample time to apply immediately on `stop()`.
+    fn on_stop_sample_time(&self) -> Option<f32> {
+        None
+    }
+    /// Whether `set_animation` should reset event cursors after installing events.
+    fn reset_events_on_set_animation(&self) -> bool {
+        false
+    }
+    fn step(&self, ctx: &PlaybackContext, repeat_count: &mut u32) -> PlaybackStep;
+}
 
 struct StartPoseBlend {
     duration: f32,
@@ -42,18 +94,13 @@ pub struct ArmatureComponent {
     animation_state: RefCell<AnimationState>,
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
-    renderware_actor_playback: Cell<bool>,
-    renderware_script_action: Cell<bool>,
-    renderware_frame_clock: Cell<bool>,
-    renderware_gob_cycles: Cell<u32>,
-    renderware_gob_paused: Cell<bool>,
+    playback_policy: RefCell<Option<Rc<dyn PlaybackPolicy>>>,
     /// Remaining cycles for a finite non-looping clip. The legacy clock
-    /// keeps `1` on completion; native-mode finite clips count to zero.
+    /// keeps `1` on completion; policy-driven finite clips may count to zero.
     animation_repeat_count: RefCell<u32>,
     /// When set (and not looping), the clip plays through its finite
     /// repeat count and then *holds* on its final keyframe instead of
-    /// stopping and snapping back to the start. Used by fallback ACTION
-    /// playback and `giObjectDoAction(..., -1, ...)`. Default `false`
+    /// stopping and snapping back to the start. Default `false`
     /// preserves the actor one-shot behaviour (stop + reset).
     animation_hold_end: RefCell<bool>,
     /// When set, the armature's `bones` are ordinary scene-graph *frame*
@@ -64,9 +111,7 @@ pub struct ArmatureComponent {
     /// (that would double-advance the clock and clobber placement with
     /// an identity parent). The armature then only owns the shared
     /// timeline: loop-resetting every bone in phase, or holding on the
-    /// final keyframe. Used by rigid, frame-hierarchy-animated PAL4
-    /// props (doors, levers, tip markers). Default `false` is the
-    /// skinned-actor path.
+    /// final keyframe. Default `false` is the skinned-actor path.
     frame_driven: bool,
     /// Optional `(detached_bone, scene_frame)` pairs mirrored each tick so
     /// rigid unskinned atomics attached to HAnim bone frames (e.g. weapons)
@@ -95,11 +140,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
-            renderware_actor_playback: Cell::new(false),
-            renderware_script_action: Cell::new(false),
-            renderware_frame_clock: Cell::new(false),
-            renderware_gob_cycles: Cell::new(0),
-            renderware_gob_paused: Cell::new(false),
+            playback_policy: RefCell::new(None),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
@@ -126,11 +167,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
-            renderware_actor_playback: Cell::new(false),
-            renderware_script_action: Cell::new(false),
-            renderware_frame_clock: Cell::new(false),
-            renderware_gob_cycles: Cell::new(0),
-            renderware_gob_paused: Cell::new(false),
+            playback_policy: RefCell::new(None),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
@@ -164,9 +201,10 @@ impl ArmatureComponent {
 
 impl IArmatureComponentImpl for ArmatureComponent {
     fn clear_animation(&self) {
-        self.renderware_script_action.set(false);
-        self.renderware_gob_paused.set(false);
-        self.set_renderware_frame_clock(false);
+        if let Some(policy) = self.playback_policy.borrow().as_ref() {
+            policy.on_clear_animation();
+        }
+        self.set_bones_external_clock(false);
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::NoAnimation);
         for b in &self.bones {
@@ -179,8 +217,8 @@ impl IArmatureComponentImpl for ArmatureComponent {
     }
 
     fn set_looping(&self, looping: bool) {
-        if looping {
-            self.renderware_script_action.set(false);
+        if let Some(policy) = self.playback_policy.borrow().as_ref() {
+            policy.on_set_looping(looping);
         }
         self.animation_looping.replace(looping);
     }
@@ -201,8 +239,13 @@ impl IArmatureComponentImpl for ArmatureComponent {
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::Stopped);
         self.reset_animation_state();
-        if self.renderware_frame_clock.get() {
-            self.sample_renderware_frames(0.);
+        let sample_time = self
+            .playback_policy
+            .borrow()
+            .as_ref()
+            .and_then(|policy| policy.on_stop_sample_time());
+        if let Some(time) = sample_time {
+            self.sample_bones_at(time);
         }
     }
 }
@@ -210,9 +253,16 @@ impl IArmatureComponentImpl for ArmatureComponent {
 impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
-        self.renderware_script_action.set(false);
-        self.renderware_gob_paused.set(false);
-        self.set_renderware_frame_clock(false);
+        let reset_events = {
+            let policy = self.playback_policy.borrow();
+            if let Some(policy) = policy.as_ref() {
+                policy.on_set_animation();
+                policy.reset_events_on_set_animation()
+            } else {
+                false
+            }
+        };
+        self.set_bones_external_clock(false);
         self.start_pose_blend.take();
         if keyframes.len() != self.bones.len() {
             log::debug!(
@@ -244,7 +294,7 @@ impl ArmatureComponent {
         self.animation_repeat_count.replace(1);
         let mut event_manager = self.event_manager.borrow_mut();
         event_manager.set_events(events);
-        if self.renderware_actor_playback.get() {
+        if reset_events {
             event_manager.reset();
         }
     }
@@ -341,89 +391,48 @@ impl ArmatureComponent {
         self.bones.clone()
     }
 
-    /// Use PAL4's RenderWare actor playback and type-1 pose sampling.
-    pub fn use_renderware_actor_playback(&self) {
-        self.renderware_actor_playback.set(true);
+    /// Install a pluggable [`PlaybackPolicy`] governing clip clock and cycle budgets.
+    pub fn set_playback_policy(&self, policy: Option<Rc<dyn PlaybackPolicy>>) {
+        self.playback_policy.replace(policy);
+    }
+
+    /// Return the currently installed [`PlaybackPolicy`], if any.
+    pub fn playback_policy(&self) -> Option<Rc<dyn PlaybackPolicy>> {
+        self.playback_policy.borrow().clone()
+    }
+
+    /// Install a [`BoneInterpolator`] on every bone in this armature.
+    pub fn set_bone_interpolator(&self, interpolator: Rc<dyn BoneInterpolator>) {
         for bone in &self.bones {
             bone.get_component(IHAnimBoneComponent::uuid())
                 .unwrap()
                 .query_interface::<IHAnimBoneComponent>()
                 .unwrap()
                 .inner::<HAnimBoneComponent>()
-                .use_renderware_type_one();
+                .set_interpolator(interpolator.clone());
         }
     }
 
-    /// Configure an installed PAL4 actor clip for a positive script count.
-    pub fn set_renderware_script_cycles(&self, cycles: u32) {
-        debug_assert!(self.renderware_actor_playback.get() && cycles > 0);
-        self.renderware_script_action.set(true);
-        self.set_looping(false);
-        self.set_repeat_count(cycles);
-        self.set_hold_end(cycles == 1);
-    }
-
-    /// Start a rigid type-1 ACTION clip on the authoritative clip clock.
-    pub fn play_renderware_action(
-        &self,
-        keyframes: Vec<Vec<AnimKeyFrame>>,
-        duration: f32,
-        play_times: i32,
-    ) {
-        self.set_renderware_gob_cycles(play_times);
-        self.start_renderware_frame_action(keyframes, duration, play_times);
-    }
-
-    /// Set the authored ACTION budget independently of the current script clip.
-    pub fn set_renderware_gob_cycles(&self, play_times: i32) {
-        self.renderware_gob_cycles.set(play_times.max(0) as u32);
-    }
-
-    fn start_renderware_frame_action(
-        &self,
-        keyframes: Vec<Vec<AnimKeyFrame>>,
-        duration: f32,
-        play_times: i32,
-    ) {
-        debug_assert!(self.frame_driven && duration.is_finite() && duration > 0.);
-        self.set_animation(keyframes, Vec::new());
-        self.animation_length.replace(duration);
-        self.set_looping(play_times <= 0);
-        self.set_repeat_count(play_times.max(1) as u32);
-        self.set_hold_end(false);
-        self.set_renderware_frame_clock(true);
-        self.sample_renderware_frames(0.);
-    }
-
-    /// Start a rigid type-1 clip owned by a PAL4 `giObjectDoAction` task.
-    pub fn play_renderware_object_script_action(
-        &self,
-        keyframes: Vec<Vec<AnimKeyFrame>>,
-        duration: f32,
-        play_times: i32,
-    ) {
-        self.start_renderware_frame_action(keyframes, duration, play_times);
-        self.renderware_script_action.set(true);
-        if play_times == -1 {
-            self.set_looping(false);
-            self.set_hold_end(true);
+    /// Toggle whether bones are clocked externally by the armature rather than
+    /// self-advancing during scene-graph updates.
+    pub fn set_bones_external_clock(&self, enabled: bool) {
+        for bone in &self.bones {
+            bone.get_component(IHAnimBoneComponent::uuid())
+                .unwrap()
+                .query_interface::<IHAnimBoneComponent>()
+                .unwrap()
+                .inner::<HAnimBoneComponent>()
+                .set_external_clock(enabled);
         }
     }
 
-    fn set_renderware_frame_clock(&self, enabled: bool) {
-        if self.renderware_frame_clock.replace(enabled) != enabled {
-            for bone in &self.bones {
-                bone.get_component(IHAnimBoneComponent::uuid())
-                    .unwrap()
-                    .query_interface::<IHAnimBoneComponent>()
-                    .unwrap()
-                    .inner::<HAnimBoneComponent>()
-                    .set_renderware_frame_clock(enabled);
-            }
-        }
+    /// Override the active clip's duration in seconds.
+    pub fn set_animation_length(&self, length: f32) {
+        self.animation_length.replace(length);
     }
 
-    fn sample_renderware_frames(&self, time: f32) {
+    /// Sample every bone in this armature at `time`.
+    pub fn sample_bones_at(&self, time: f32) {
         for bone in &self.bones {
             bone.get_component(IHAnimBoneComponent::uuid())
                 .unwrap()
@@ -578,79 +587,54 @@ impl ArmatureComponent {
             let tick = self.animation_tick();
             let new_tick = tick + delta_sec;
             let length = *self.animation_length.borrow();
-            if self.renderware_frame_clock.get() {
-                if self.renderware_script_action.get()
-                    && !self.animation_looping()
-                    && self.animation_repeat_count() == 0
-                {
-                    // The positive-count task finishes one poll after it counts
-                    // the final wrap, without advancing the clip again.
-                    self.pause();
-                    return None;
-                }
-                if self.renderware_gob_paused.get() {
-                    // A paused native model retains its last completion flag.
-                    self.animation_repeat_count
-                        .replace(self.animation_repeat_count().saturating_sub(1));
-                    return None;
-                }
-                let time = if new_tick >= length {
-                    let gob_cycles = self.renderware_gob_cycles.get();
-                    let gob_stops = gob_cycles == 1;
-                    self.renderware_gob_cycles.set(gob_cycles.saturating_sub(1));
-                    let hold_end = if !self.animation_looping() {
-                        let remaining = self.animation_repeat_count().saturating_sub(1);
-                        self.animation_repeat_count.replace(remaining);
-                        let hold_end = *self.animation_hold_end.borrow();
-                        if remaining == 0 && (hold_end || !self.renderware_script_action.get()) {
-                            self.pause();
-                        } else if gob_stops {
-                            self.renderware_gob_paused.set(true);
-                        }
-                        hold_end
-                    } else {
-                        if gob_stops {
+            if let Some(policy) = self.playback_policy.borrow().clone() {
+                let ctx = PlaybackContext {
+                    tick,
+                    delta_sec,
+                    length,
+                    looping: self.animation_looping(),
+                    hold_end: *self.animation_hold_end.borrow(),
+                    frame_driven: self.frame_driven,
+                };
+                let step = {
+                    let mut repeat = self.animation_repeat_count.borrow_mut();
+                    policy.step(&ctx, &mut repeat)
+                };
+                match step {
+                    PlaybackStep::Default => {}
+                    PlaybackStep::Hold { pause } => {
+                        if pause {
                             self.pause();
                         }
-                        false
-                    };
-                    // The model rewinds before the task decides where to pause.
-                    if hold_end { length } else { 0. }
-                } else {
-                    new_tick
-                };
-                self.animation_tick.replace(time);
-                self.sample_renderware_frames(time);
-                return None;
-            }
-            if self.renderware_script_action.get() && new_tick >= length {
-                let remaining = self.animation_repeat_count().saturating_sub(1);
-                self.animation_repeat_count.replace(remaining);
-                if remaining == 0 {
-                    self.pause();
+                        return None;
+                    }
+                    PlaybackStep::SampleFrames { time, pause } => {
+                        if pause {
+                            self.pause();
+                        }
+                        self.animation_tick.replace(time);
+                        self.sample_bones_at(time);
+                        return None;
+                    }
+                    PlaybackStep::DetachedEnd { end, delta, pause } => {
+                        if pause {
+                            self.pause();
+                        }
+                        self.animation_tick.replace(end);
+                        self.root_bone.update(delta);
+                        self.publish_detached_pose();
+                        return Some(AnimationEventAdvance::End(end));
+                    }
+                    PlaybackStep::DetachedLoopEnd { end, pause } => {
+                        if pause {
+                            self.pause();
+                        }
+                        self.rewind_pose();
+                        self.root_bone.update(0.);
+                        self.publish_detached_pose();
+                        return Some(AnimationEventAdvance::LoopEnd(end));
+                    }
                 }
-                let advance = if *self.animation_hold_end.borrow() {
-                    self.animation_tick.replace(length);
-                    self.root_bone.update(length - tick);
-                    AnimationEventAdvance::End(length)
-                } else {
-                    self.rewind_pose();
-                    self.root_bone.update(0.);
-                    AnimationEventAdvance::LoopEnd(length)
-                };
-                self.publish_detached_pose();
-                return Some(advance);
-            }
-            if self.renderware_actor_playback.get()
-                && !self.frame_driven
-                && *self.animation_looping.borrow()
-                && length > 0.
-                && new_tick >= length
-            {
-                self.rewind_pose();
-                self.root_bone.update(0.);
-                self.publish_detached_pose();
-                return Some(AnimationEventAdvance::LoopEnd(length));
             }
             if new_tick > length {
                 if *self.animation_looping.borrow() {

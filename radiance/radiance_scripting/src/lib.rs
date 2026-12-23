@@ -27,10 +27,15 @@ pub mod services;
 
 pub use proxies::{
     ImguiUiFrameRenderer, install_imgui_ui_renderer, install_imgui_ui_renderer_with_cache,
+    install_imgui_ui_renderer_with_cache_and_formatter, install_imgui_ui_renderer_with_formatter,
 };
+pub use services::sprite::SpriteImportOptions;
 pub use services::texture_cache::ImguiTextureCache;
 pub use services::texture_resolver::TextureResolver;
-pub use services::ui_host::{ImguiUiHost, UiManagerImmediateExt, with_ui_host};
+pub use services::ui_host::{
+    DefaultRichTextFormatter, ImguiUiHost, RichTextFormatter, RichTextRun, UiManagerImmediateExt,
+    with_ui_host,
+};
 // Auto-generated bridges re-exported under the historical names so
 // callers don't need to know where the codegen lives.
 pub use runtime::{RuntimeServices, ScriptDirectorHandle, ScriptHost};

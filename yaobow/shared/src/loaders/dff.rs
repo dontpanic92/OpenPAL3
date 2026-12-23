@@ -11,6 +11,7 @@ use fileformats::rwbs::{
     material::Material,
     read_dff,
 };
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{

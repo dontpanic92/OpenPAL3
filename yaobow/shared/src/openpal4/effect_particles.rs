@@ -13,6 +13,7 @@ use radiance::{
 };
 
 use super::effect_tasks::{integer, number, property, text};
+use crate::compat::rw::math::RenderWareMat44Ext;
 
 const CUBOID_EMITTER_TYPE: &str = "长方体";
 const CYLINDER_EMITTER_TYPE: &str = "圆柱体";

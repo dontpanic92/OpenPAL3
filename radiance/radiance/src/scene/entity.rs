@@ -7,9 +7,10 @@ use crate::comdef::{
 use crate::components::mesh::armature::ArmatureComponent;
 use crate::math::{Mat44, Transform, Vec3};
 use crate::rendering::RenderingComponent;
+use std::any::{Any, TypeId};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashSet;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use super::mutation::{ComponentBag, MutationQueue};
 
@@ -41,14 +42,7 @@ pub struct CoreEntityProps {
     enabled: bool,
 
     rendering_component: Option<Rc<RenderingComponent>>,
-    deferred_frame: Option<Rc<super::deferred_frame::DeferredFrame>>,
-    deferred_atomic: Option<Box<DeferredAtomicAttachment>>,
-}
-
-struct DeferredAtomicAttachment {
-    branch: u32,
-    ordinal: u32,
-    frame: Weak<super::deferred_frame::DeferredFrame>,
+    user_data: Option<Vec<(TypeId, Rc<dyn Any>)>>,
 }
 
 ComObject_Entity!(super::CoreEntity);
@@ -80,8 +74,7 @@ impl CoreEntity {
                 enabled: true,
 
                 rendering_component: None,
-                deferred_frame: None,
-                deferred_atomic: None,
+                user_data: None,
             }),
         }
     }
@@ -280,123 +273,36 @@ impl CoreEntity {
         self.props().world_transform.clone()
     }
 
-    pub(super) fn ensure_deferred_frame(
-        &self,
-        queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
-    ) -> Rc<super::deferred_frame::DeferredFrame> {
-        if let Some(root) = self
-            .props()
-            .deferred_frame
-            .as_ref()
-            .filter(|root| root.tracks(queue))
-        {
-            return root.clone();
-        }
-        let root = queue.track();
-        let branch = root.alloc_branch();
-        self.bind_deferred_frame(root.clone(), branch);
-        root
-    }
-
-    pub(super) fn track_deferred_frame(
-        &self,
-        queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
-    ) {
-        let _ = self.ensure_deferred_frame(queue);
-    }
-
-    pub(super) fn bind_deferred_frame(
-        &self,
-        root: Rc<super::deferred_frame::DeferredFrame>,
-        branch: u32,
-    ) {
-        self.props_mut().deferred_frame = Some(root.clone());
-        self.bind_deferred_atomics(&root, branch);
-    }
-
-    fn bind_deferred_atomics(&self, root: &Rc<super::deferred_frame::DeferredFrame>, branch: u32) {
+    /// Attach or remove typed game/extension data owned alongside this entity.
+    pub fn set_user_data<T: 'static>(&self, data: Option<Rc<T>>) {
         let mut props = self.props_mut();
-        if let Some(attachment) = &mut props.deferred_atomic {
-            attachment.frame = Rc::downgrade(root);
-            attachment.branch = branch;
-        }
-        for child in &props.children {
-            child
-                .inner::<CoreEntity>()
-                .bind_deferred_atomics(root, branch);
+        let tid = TypeId::of::<T>();
+        match data {
+            Some(value) => {
+                let list = props.user_data.get_or_insert_with(Vec::new);
+                if let Some((_, slot)) = list.iter_mut().find(|(id, _)| *id == tid) {
+                    *slot = value;
+                } else {
+                    list.push((tid, value));
+                }
+            }
+            None => {
+                if let Some(list) = props.user_data.as_mut() {
+                    list.retain(|(id, _)| *id != tid);
+                    if list.is_empty() {
+                        props.user_data = None;
+                    }
+                }
+            }
         }
     }
 
-    /// Record the native frame-object callback ordinal from the DFF stream.
-    pub fn set_deferred_atomic_ordinal(&self, ordinal: Option<u32>) {
-        self.props_mut().deferred_atomic = ordinal.map(|ordinal| {
-            Box::new(DeferredAtomicAttachment {
-                branch: 0,
-                ordinal,
-                frame: Weak::new(),
-            })
-        });
-    }
-
-    /// Atomic sync order is the scene's root drain order, then frame callback order.
-    pub fn deferred_atomic_sync_key(&self) -> Option<(u64, u32, u32)> {
+    /// Retrieve typed game/extension data previously attached via [`Self::set_user_data`].
+    pub fn user_data<T: 'static>(&self) -> Option<Rc<T>> {
+        let tid = TypeId::of::<T>();
         let props = self.props();
-        let attachment = props.deferred_atomic.as_ref()?;
-        Some((
-            attachment.frame.upgrade()?.last_sync()?,
-            attachment.branch,
-            attachment.ordinal,
-        ))
-    }
-
-    pub fn mark_deferred_frame(&self) {
-        if let Some(root) = &self.props().deferred_frame {
-            root.mark();
-        }
-    }
-
-    /// Reuse a model's draw resources without inheriting a previous frame's queue state.
-    pub fn renew_deferred_frame(&self) {
-        let frame = self
-            .props()
-            .deferred_frame
-            .as_ref()
-            .and_then(|frame| frame.replacement());
-        if let Some(frame) = frame {
-            let branch = frame.alloc_branch();
-            self.bind_deferred_frame(frame, branch);
-        }
-    }
-
-    /// Detach a group of models onto a fresh deferred frame root on the same
-    /// queue and mark that new root dirty.
-    pub fn detach_deferred_frame_group<'a>(
-        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
-    ) {
-        let mut models = models.rev().peekable();
-        let Some(first) = models.next() else {
-            return;
-        };
-        let Some(fresh) = first
-            .inner::<CoreEntity>()
-            .props()
-            .deferred_frame
-            .as_ref()
-            .and_then(|frame| frame.replacement())
-        else {
-            return;
-        };
-        for model in std::iter::once(first).chain(models) {
-            let branch = fresh.alloc_branch();
-            model
-                .inner::<CoreEntity>()
-                .bind_deferred_frame(fresh.clone(), branch);
-        }
-        fresh.mark();
-    }
-
-    pub fn deferred_frame_sync_serial(&self) -> Option<u64> {
-        self.props().deferred_frame.as_ref()?.last_sync()
+        let (_, slot) = props.user_data.as_ref()?.iter().find(|(id, _)| *id == tid)?;
+        Rc::downcast::<T>(slot.clone()).ok()
     }
 
     /// Publishes a loaded scene root's detached pose and socket transforms before

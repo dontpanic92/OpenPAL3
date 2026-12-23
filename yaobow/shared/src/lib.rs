@@ -1,5 +1,6 @@
 #[cfg(feature = "agent")]
 pub mod agent_common;
+pub mod compat;
 pub mod config;
 #[macro_use]
 pub mod comdef {

@@ -22,7 +22,10 @@ use fileformats::{
     },
     rwbs::{clump::Clump, extension::Extension, read_anm, read_dff, uva::UvAnimDict},
 };
+use crate::compat::rw::math::RenderWareMat44Ext;
 use mini_fs::{MiniFs, StoreExt};
+
+use crate::compat::rw::animation::RenderWareArmatureExt;
 use radiance::{
     audio::AudioEngine,
     comdef::{IArmatureComponent, IComponent, IEntity, IScene},

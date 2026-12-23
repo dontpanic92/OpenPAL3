@@ -11,10 +11,11 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::IEntity,
     rendering::ComponentFactory,
-    scene::{BspVisibility, CoreEntity, CoreScene},
+    scene::{CoreEntity, CoreScene},
 };
 
 use super::dff::DffLoaderConfig;
+use crate::compat::rw::{bsp_visibility::BspVisibility, deferred::RwDeferredSceneExt};
 use radiance::comdef::IEntityExt;
 
 pub fn create_entity_from_bsp_model<P: AsRef<Path>>(

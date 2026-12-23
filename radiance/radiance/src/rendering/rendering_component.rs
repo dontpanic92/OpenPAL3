@@ -1,9 +1,4 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
-
-use crate::math::BoundingSphere;
+use std::cell::RefCell;
 
 use super::RenderObjectHandle;
 
@@ -24,9 +19,6 @@ use super::RenderObjectHandle;
 pub struct RenderingComponent {
     objects: Vec<RenderObjectHandle>,
     transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
-    deferred_atomic: Cell<Option<((u8, u64), BoundingSphere)>>,
-    deferred_queue_owner: RefCell<Option<Rc<()>>>,
-    deferred_clip_distance: RefCell<Option<Rc<Cell<f32>>>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -38,9 +30,6 @@ impl RenderingComponent {
         RenderingComponent {
             objects: vec![],
             transparent_order: RefCell::new(vec![]),
-            deferred_atomic: Cell::new(None),
-            deferred_queue_owner: RefCell::new(None),
-            deferred_clip_distance: RefCell::new(None),
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vitagl)]
@@ -74,49 +63,7 @@ impl RenderingComponent {
         orders[index] = Some(order);
     }
 
-    /// Register all material subsets of this Clump atomic as one deferred entry.
-    pub fn set_deferred_atomic(&self, order: (u8, u64), sphere: BoundingSphere) {
-        self.deferred_atomic.set(Some((order, sphere)));
-        self.deferred_queue_owner.replace(None);
-        self.deferred_clip_distance.replace(None);
-    }
-
-    /// Use the owning effect group's current clip setting for this atomic.
-    pub fn set_deferred_clip_distance(&self, distance: Option<&Rc<Cell<f32>>>) {
-        self.deferred_clip_distance.replace(distance.cloned());
-    }
-
-    pub fn deferred_clip_distance(&self) -> Option<f32> {
-        self.deferred_clip_distance
-            .borrow()
-            .as_ref()
-            .map(|limit| limit.get())
-    }
-
-    pub fn set_deferred_queue_owner(&self, owner: Option<&Rc<()>>) {
-        self.deferred_queue_owner.replace(owner.cloned());
-    }
-
-    pub fn deferred_queue_owner(&self) -> Option<Rc<()>> {
-        self.deferred_queue_owner.borrow().clone()
-    }
-
-    pub fn deferred_atomic(&self) -> Option<((u8, u64), BoundingSphere)> {
-        self.deferred_atomic.get()
-    }
-
-    pub fn clear_deferred_atomic(&self) {
-        self.deferred_atomic.set(None);
-        self.deferred_queue_owner.replace(None);
-        self.deferred_clip_distance.replace(None);
-    }
-
     pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
-        if index < self.objects.len()
-            && let Some((key, _)) = self.deferred_atomic()
-        {
-            return Some(key);
-        }
         self.transparent_order
             .borrow()
             .get(index)

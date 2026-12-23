@@ -1,5 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use crosscom::ComRc;
 use fileformats::pal4::{
     cam::CameraOrbitTarget,

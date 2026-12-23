@@ -11,6 +11,9 @@ use std::{
     rc::Rc,
 };
 
+use crate::compat::rw::deferred::{
+    RwDeferredEntityExt, RwDeferredSceneExt, detach_deferred_frame_group,
+};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::{
@@ -30,7 +33,6 @@ use radiance::{
     components::mesh::{
         StaticMeshComponent,
         armature::ArmatureComponent,
-        hanim_bone::renderware_type_one_matrix,
         skinned_mesh::{AnimKeyFrame, SkinnedMeshComponent},
     },
     math::{Mat44, Quaternion, Transform, Vec2, Vec3},
@@ -40,6 +42,8 @@ use radiance::{
     },
     scene::{CoreEntity, CoreScene},
 };
+
+use crate::compat::rw::animation::renderware_type_one_matrix;
 
 use crate::openpal4::hef_geometry::HefVertexSource;
 use crate::openpal4::{
@@ -1448,10 +1452,7 @@ impl EftCombatPlayer {
             object: &str,
             sources: &mut HashMap<*const std::ffi::c_void, (String, String)>,
         ) {
-            if entity
-                .get_rendering_component()
-                .is_some_and(|component| component.deferred_atomic().is_some())
-            {
+            if entity.inner::<CoreEntity>().deferred_atomic().is_some() {
                 assert!(
                     sources
                         .insert(entity.ptr_value(), (tag.into(), object.into()))
@@ -4072,7 +4073,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     if detaching_gob {
         let mut models = Vec::new();
         collect_deferred_clump_frames(&inst.objects, &mut models);
-        CoreEntity::detach_deferred_frame_group(models.into_iter());
+        detach_deferred_frame_group(models.into_iter());
     }
     let mut duration = 0.0_f32;
     let mut alpha_rates = Vec::with_capacity(inst.objects.len());
@@ -7127,18 +7128,19 @@ fn update_clump_draw_order(
                         })
                 });
             let key = (WORLD_CLUMP_PASS, registration.order);
+            let core_entity = entity.inner::<CoreEntity>();
             if let Some(sphere) = sphere {
-                rendering.set_deferred_atomic(key, sphere);
-                rendering.set_deferred_queue_owner(registration.owner);
-                rendering.set_deferred_clip_distance(registration.clip_distance);
+                core_entity.set_deferred_atomic(key, sphere);
+                core_entity.set_deferred_queue_owner(registration.owner);
+                core_entity.set_deferred_clip_distance(registration.clip_distance);
             } else {
-                rendering.clear_deferred_atomic();
+                core_entity.clear_deferred_atomic();
                 for index in 0..rendering.render_objects().len() {
                     rendering.set_transparent_order(index, key);
                 }
             }
         } else {
-            rendering.clear_deferred_atomic();
+            entity.inner::<CoreEntity>().clear_deferred_atomic();
             for index in 0..rendering.render_objects().len() {
                 rendering.clear_transparent_order(index);
             }
@@ -17331,10 +17333,7 @@ mod tests {
             entity: &ComRc<IEntity>,
             result: &mut Vec<radiance::math::BoundingSphere>,
         ) {
-            if let Some(((pass, _), sphere)) = entity
-                .get_rendering_component()
-                .and_then(|rendering| rendering.deferred_atomic())
-            {
+            if let Some(((pass, _), sphere)) = entity.inner::<CoreEntity>().deferred_atomic() {
                 assert_eq!(pass, WORLD_CLUMP_PASS);
                 result.push(sphere);
             }
@@ -17709,10 +17708,9 @@ mod tests {
 
         fn check_mx(inst: &ActiveEftInstance, atomics: usize, clip: f32) {
             fn check_clip(entity: &ComRc<IEntity>, clip: f32) {
-                if let Some(component) = entity.get_rendering_component()
-                    && component.deferred_atomic().is_some()
-                {
-                    assert_eq!(component.deferred_clip_distance(), Some(clip));
+                let core = entity.inner::<CoreEntity>();
+                if core.deferred_atomic().is_some() {
+                    assert_eq!(core.deferred_clip_distance(), Some(clip));
                 }
                 for child in entity.children() {
                     check_clip(&child, clip);
@@ -18152,14 +18150,10 @@ mod tests {
         }
 
         fn collect(entity: &ComRc<IEntity>, base: u32, rows: &mut Vec<((u64, u32, u32), u32)>) {
-            if let Some(component) = entity.get_rendering_component()
-                && component.deferred_atomic().is_some()
-            {
-                assert!(component.deferred_queue_owner().is_some());
-                let key = entity
-                    .inner::<CoreEntity>()
-                    .deferred_atomic_sync_key()
-                    .unwrap();
+            let core = entity.inner::<CoreEntity>();
+            if core.deferred_atomic().is_some() {
+                assert!(core.deferred_queue_owner().is_some());
+                let key = core.deferred_atomic_sync_key().unwrap();
                 rows.push((key, base + key.2));
             }
             for child in entity.children() {
@@ -18349,15 +18343,12 @@ mod tests {
     }
 
     fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
-        let own_counts = entity
-            .get_rendering_component()
-            .and_then(|rendering| {
-                let ((pass, _), _) = rendering.deferred_atomic()?;
+        let core = entity.inner::<CoreEntity>();
+        let own_counts = core
+            .deferred_atomic()
+            .map_or((0, 0), |((pass, _), _)| {
                 assert_eq!(pass, WORLD_CLUMP_PASS);
-                Some(rendering)
-            })
-            .map_or((0, 0), |rendering| {
-                (1, usize::from(rendering.deferred_queue_owner().is_some()))
+                (1, usize::from(core.deferred_queue_owner().is_some()))
             });
         entity.children().iter().map(deferred_atomic_counts).fold(
             own_counts,
@@ -18401,8 +18392,8 @@ mod tests {
 
         fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
             entity
-                .get_rendering_component()
-                .and_then(|c| c.deferred_atomic())
+                .inner::<CoreEntity>()
+                .deferred_atomic()
                 .map(|(key, sphere)| {
                     assert_eq!(sphere.center.map(f32::to_bits), [0, 0xb6800000, 0xb61c0000]);
                     assert!(sphere.radius > 0.0);
@@ -18414,8 +18405,8 @@ mod tests {
 
         fn mesh_owner(entity: &ComRc<IEntity>) -> Option<Rc<()>> {
             entity
-                .get_rendering_component()
-                .and_then(|component| component.deferred_queue_owner())
+                .inner::<CoreEntity>()
+                .deferred_queue_owner()
                 .or_else(|| entity.children().iter().find_map(mesh_owner))
         }
 

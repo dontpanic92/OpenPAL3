@@ -182,7 +182,13 @@ impl Pal3Service {
             "Pal3Service::build_dialog_renderer called before the texture cache was installed. \
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
-        let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
+        let sprites = SpriteService::create_with_options(
+            asset_mgr.vfs_rc(),
+            texture_cache,
+            radiance_scripting::SpriteImportOptions {
+                flip_dds_vertically: true,
+            },
+        );
         Pal3DialogRenderer::create_for_game(sprites, asset_mgr.game())
     }
 
@@ -191,7 +197,13 @@ impl Pal3Service {
             "Pal3Service::build_status_renderer called before the texture cache was installed. \
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
-        let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
+        let sprites = SpriteService::create_with_options(
+            asset_mgr.vfs_rc(),
+            texture_cache,
+            radiance_scripting::SpriteImportOptions {
+                flip_dds_vertically: true,
+            },
+        );
         let font = self.build_save_font(&asset_mgr);
         let atlas = self
             .build_ui_atlas(asset_mgr)
@@ -212,7 +224,13 @@ impl Pal3Service {
     /// `ui/GameMainUI/*` sprites). Requires the texture cache.
     fn build_ui_atlas(&self, asset_mgr: Rc<AssetManager>) -> Option<ComRc<IPal3UiAtlas>> {
         let cache = self.texture_cache.borrow().clone()?;
-        let sprites = SpriteService::create(asset_mgr.vfs_rc(), cache);
+        let sprites = SpriteService::create_with_options(
+            asset_mgr.vfs_rc(),
+            cache,
+            radiance_scripting::SpriteImportOptions {
+                flip_dds_vertically: true,
+            },
+        );
         let kind = match self.last_game.get() {
             GameType::PAL3A => AtlasManifest::Plug,
             _ => AtlasManifest::Tli,
@@ -743,7 +761,13 @@ impl IPal3ServiceImpl for Pal3Service {
     fn create_sprite_service(&self, asset_path: &str) -> Option<ComRc<ISpriteService>> {
         let cache = self.texture_cache.borrow().clone()?;
         let asset_mgr = self.asset_manager_for(asset_path);
-        Some(SpriteService::create(asset_mgr.vfs_rc(), cache))
+        Some(SpriteService::create_with_options(
+            asset_mgr.vfs_rc(),
+            cache,
+            radiance_scripting::SpriteImportOptions {
+                flip_dds_vertically: true,
+            },
+        ))
     }
 
     fn create_ui_atlas(&self, asset_path: &str) -> Option<ComRc<IPal3UiAtlas>> {

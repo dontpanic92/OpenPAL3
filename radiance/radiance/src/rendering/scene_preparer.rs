@@ -1,11 +1,14 @@
 use std::ops::Range;
 
+use crosscom::ComRc;
+
 use super::frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FullscreenEffect, LoadOp,
     RenderTargetId,
 };
 use super::{BlendMode, CullMode, DepthMode, ProgramKey};
-use crate::math::BoundingSphere;
+use crate::comdef::IEntity;
+use crate::math::{BoundingSphere, Mat44};
 use crate::scene::{Camera, Frustum, SceneLighting};
 
 /// Why a view is being prepared. A single scene may be prepared for multiple
@@ -105,6 +108,18 @@ pub struct PreparedView {
     pub plan: FramePlan,
 }
 
+/// Per-entity deferred-draw decision returned by
+/// [`ScenePreparer::evaluate_deferred_entity`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeferredEntityDecision {
+    pub visible: bool,
+    pub order: (u8, u64),
+    pub distance_sq: f32,
+    /// Opaque per-view token passed back to
+    /// [`ScenePreparer::reorder_deferred_pass`] for pass-level tie-breaking.
+    pub sort_token: u64,
+}
+
 /// Scene-owned presentation hook invoked once per requested view (main,
 /// offscreen preview, capture, shadow, reflection) after scene updates settle.
 ///
@@ -112,6 +127,30 @@ pub struct PreparedView {
 /// cycles) and must not borrow frame-local buffers across calls.
 pub trait ScenePreparer {
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView;
+
+    /// Called once at the start of view culling/bucketing, before any entities
+    /// are evaluated.
+    fn begin_view_culling(&self, _camera: &Camera, _frustum: &Frustum) {}
+
+    /// Optional per-entity deferred-draw evaluation. Returning `Some(decision)`
+    /// overrides default per-render-object culling and groups the entity's
+    /// render objects into a single deferred transparent draw entry.
+    fn evaluate_deferred_entity(
+        &self,
+        _entity: &ComRc<IEntity>,
+        _world: &Mat44,
+        _camera: &Camera,
+        _frustum: &Frustum,
+    ) -> Option<DeferredEntityDecision> {
+        None
+    }
+
+    /// Optional in-place pass-level reordering for a contiguous deferred
+    /// transparent chunk. Each entry is `(distance_sq, sort_token, chunk_index)`.
+    /// Return `true` when `entries` was reordered and should be applied.
+    fn reorder_deferred_pass(&self, _pass: u8, _entries: &mut [(f32, u64, usize)]) -> bool {
+        false
+    }
 }
 
 /// Default composable scene preparer used by plain scenes and as building blocks

@@ -89,14 +89,6 @@ impl Mat44 {
         &self.0
     }
 
-    /// Affine point transform with the accumulation order of RenderWare's Windows SSE backends.
-    pub fn transform_renderware_point(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        [0, 1, 2].map(|i| {
-            let [a, b, c, t] = self.0[i];
-            (a * x + t) + (b * y + c * z)
-        })
-    }
-
     pub fn floats_mut(&mut self) -> &mut [[f32; 4]; 4] {
         &mut self.0
     }

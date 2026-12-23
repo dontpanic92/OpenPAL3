@@ -15,6 +15,8 @@ use radiance::{
     },
 };
 
+use crate::compat::rw::animation::RenderWareArmatureExt;
+
 use super::{
     asset_loader::AssetLoader,
     comdef::{IPal4ActorAnimationController, IPal4ActorAnimationControllerImpl},

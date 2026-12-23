@@ -1,6 +1,12 @@
-use crate::math::{BoundingSphere, aabb_visible};
+//! RenderWare world BSP sector visibility tree.
+//!
+//! Lightweight BSP used by deferred world effects, separate from the static
+//! geometry and its tight mesh bounds.
 
-use super::{Camera, Frustum};
+use radiance::{
+    math::{BoundingSphere, aabb_visible},
+    scene::{Camera, Frustum},
+};
 
 /// Lightweight BSP used by deferred world effects, separate from the static
 /// geometry and its tight mesh bounds.
@@ -28,7 +34,7 @@ pub(crate) struct BspView<'a> {
 }
 
 impl<'a> BspView<'a> {
-    pub(crate) fn new(tree: &'a BspVisibility, camera: &Camera, frustum: &'a Frustum) -> Self {
+    pub(crate) fn compute_bounds(camera: &Camera) -> ([f32; 3], [f32; 3], [f32; 3]) {
         let projection = camera.projection_matrix();
         let world = camera.transform().matrix();
         let mut min = [f32::INFINITY; 3];
@@ -48,13 +54,28 @@ impl<'a> BspView<'a> {
                 }
             }
         }
+        ([world[0][3], world[1][3], world[2][3]], min, max)
+    }
+
+    pub(crate) fn from_bounds(
+        tree: &'a BspVisibility,
+        frustum: &'a Frustum,
+        eye: [f32; 3],
+        min: [f32; 3],
+        max: [f32; 3],
+    ) -> Self {
         Self {
             tree,
             frustum,
-            eye: [world[0][3], world[1][3], world[2][3]],
+            eye,
             min,
             max,
         }
+    }
+
+    pub(crate) fn new(tree: &'a BspVisibility, camera: &Camera, frustum: &'a Frustum) -> Self {
+        let (eye, min, max) = Self::compute_bounds(camera);
+        Self::from_bounds(tree, frustum, eye, min, max)
     }
 
     pub(crate) fn first_visible_tie(

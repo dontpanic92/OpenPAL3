@@ -24,16 +24,25 @@ use radiance::comdef::IApplicationExt;
 use crate::ImguiUiFrameRenderer;
 use crate::script_bridges::radiance::register_ui_layer_proto;
 use crate::services::ImguiTextureCache;
-use crate::services::ui_host::ImguiUiHost;
+use crate::services::ui_host::{DefaultRichTextFormatter, ImguiUiHost, RichTextFormatter};
 use radiance::comdef::IUiHost;
 
 /// Install a fresh imgui UI renderer on the engine and return the
 /// texture cache it owns. Any previously installed renderer is cleared
 /// first.
 pub fn install_imgui_ui_renderer(app: &ComRc<IApplication>) -> Rc<RefCell<ImguiTextureCache>> {
+    install_imgui_ui_renderer_with_formatter(app, Rc::new(DefaultRichTextFormatter))
+}
+
+/// Install a fresh imgui UI renderer with a custom [`RichTextFormatter`]
+/// and return the texture cache it owns.
+pub fn install_imgui_ui_renderer_with_formatter(
+    app: &ComRc<IApplication>,
+    rich_text_formatter: Rc<dyn RichTextFormatter>,
+) -> Rc<RefCell<ImguiTextureCache>> {
     let factory = app.engine().borrow().rendering_component_factory();
     let textures = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
-    install_imgui_ui_renderer_with_cache(app, textures.clone());
+    install_imgui_ui_renderer_with_cache_and_formatter(app, textures.clone(), rich_text_formatter);
     textures
 }
 
@@ -44,6 +53,20 @@ pub fn install_imgui_ui_renderer_with_cache(
     app: &ComRc<IApplication>,
     textures: Rc<RefCell<ImguiTextureCache>>,
 ) {
+    install_imgui_ui_renderer_with_cache_and_formatter(
+        app,
+        textures,
+        Rc::new(DefaultRichTextFormatter),
+    );
+}
+
+/// Install a fresh imgui UI renderer with a shared texture cache and a
+/// custom [`RichTextFormatter`].
+pub fn install_imgui_ui_renderer_with_cache_and_formatter(
+    app: &ComRc<IApplication>,
+    textures: Rc<RefCell<ImguiTextureCache>>,
+    rich_text_formatter: Rc<dyn RichTextFormatter>,
+) {
     // Register the IUiLayer ProtoSpec before any script wrap might
     // surface a struct conforming to it. The fat-CCW wrap path consults
     // the registry to decide whether a slot is backable; without this, a
@@ -53,7 +76,7 @@ pub fn install_imgui_ui_renderer_with_cache(
 
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
-    let ui_host: ComRc<IUiHost> = ImguiUiHost::create();
+    let ui_host: ComRc<IUiHost> = ImguiUiHost::create_with_formatter(rich_text_formatter);
     // Hand the engine-owned UiManager the same texture cache the renderer
     // uses, so immediate-mode `with_ui_host` composition resolves textures
     // through one shared cache (no per-caller cache plumbing).

@@ -19,7 +19,7 @@ use radiance::{
         IApplication, IApplicationExt, IApplicationLoaderComponent, IComponentImpl, ISceneManager,
     },
 };
-use radiance_scripting::install_imgui_ui_renderer;
+use radiance_scripting::install_imgui_ui_renderer_with_formatter;
 #[cfg(feature = "agent")]
 use shared::agent_common::{
     AgentBootOptions, AgentBridge, install_global_log_sink, start_agent_server,
@@ -137,7 +137,10 @@ impl IComponentImpl for YaobowApplicationLoader {
         self.host_context.replace(Some(host_context.clone()));
 
         // Share the imgui texture cache with the PAL3, PAL4, and PAL5 services.
-        let texture_cache = install_imgui_ui_renderer(&self.app);
+        let texture_cache = install_imgui_ui_renderer_with_formatter(
+            &self.app,
+            Rc::new(shared::compat::oiram::OiramRichTextFormatter),
+        );
         #[cfg(feature = "pal3-runtime")]
         host_context
             .pal3()

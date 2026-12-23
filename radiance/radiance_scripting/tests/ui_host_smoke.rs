@@ -20,7 +20,6 @@
 //! 4. `button` returns `bool` (encoded as `int 0/1` across the C ABI)
 //!    so scripts can branch on click.
 
-use p7::interpreter::context::Data;
 use radiance_scripting::ScriptHost;
 use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
@@ -540,172 +539,62 @@ fn native_text_wraps_measured_glyphs_and_preserves_explicit_line_breaks() {
 }
 
 #[test]
-fn native_sc_post_wrap_uses_reserved_widths_and_does_not_cross_hard_breaks() {
-    let (recorder, ui) = RecordingUiHost::create();
-    for scale in [1., 1.5, 2.] {
-        for (text, width, expected) in [
-            (
-                "AB\"\"\u{754c}",
-                32.5,
-                vec![
-                    (0., 0, "A"),
-                    (13., 0, "B"),
-                    (26., 0, "\""),
-                    (0., 1, "\""),
-                    (9.75, 1, "\u{754c}"),
-                ],
-            ),
-            (
-                "AB\"\"\u{754c}",
-                32.49,
-                vec![(0., 0, "A"), (13., 0, "B"), (0., 1, "\"\"\u{754c}")],
-            ),
-            (
-                "AB\"\"\n\"\u{754c}",
-                32.5,
-                vec![(0., 0, "AB\"\""), (0., 1, "\"\u{754c}")],
-            ),
-        ] {
-            recorder.calls.borrow_mut().clear();
-            ui.text_at_native_sc(
-                1,
-                10. * scale,
-                20. * scale,
-                13. * scale,
-                width * scale,
-                10. * scale,
-                0.,
-                0.,
-                0.,
-                1.,
-                text,
-            );
-            let calls = recorder.calls.borrow();
-            let runs: Vec<_> = calls
-                .iter()
-                .filter_map(|call| match call {
-                    UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                runs,
-                expected
-                    .into_iter()
-                    .map(|(x, line, text)| (
-                        (10. + x) * scale,
-                        (20. + line as f32 * 23.) * scale,
-                        text,
-                    ))
-                    .collect::<Vec<_>>(),
-                "{text:?}, width {width}, scale {scale}"
-            );
-        }
-    }
-    recorder.calls.borrow_mut().clear();
-    ui.text_at_native(
-        1,
-        10.,
-        20.,
-        13.,
-        32.5,
-        10.,
-        0.,
-        0.,
-        0.,
-        1.,
-        "AB\"\"\u{754c}",
-    );
-    let lines: Vec<_> = recorder
-        .calls
-        .borrow()
-        .iter()
-        .filter_map(|call| match call {
-            UiCall::TextAt { s, .. } => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lines, ["AB\"\"", "\u{754c}"]);
-}
+fn rich_text_formatter_plugin_controls_both_recorded_and_live_hosts() {
+    use std::rc::Rc;
 
-#[test]
-fn native_sc_wrapping_repairs_only_authored_punctuation_at_soft_boundaries() {
-    let host = ScriptHost::new();
-    host.load_source(
-        r#"
-        import radiance;
-        pub fn draw(ui: &radiance.IUiHost, which: int, scale: float) {
-            let texts: array<string> = ["甲乙丙丁，戊","甲乙丙（丁戊","甲乙丙，，，丁",
-                "甲乙ABCD，丁","甲乙（\n，丙","甲乙丙丁","（甲，乙","甲，乙","甲乙丙丁,戊"];
-            let widths: array<float> = [52.0,52.0,52.0,39.0,52.0,52.0,13.0,0.0,52.0];
-            ui.text_at_native_sc(1,10.0*scale,20.0*scale,13.0*scale,widths[which]*scale,
-                10.0*scale,0.0,0.0,0.0,1.0,texts[which]);
+    use radiance_scripting::{RichTextFormatter, RichTextRun};
+
+    struct UpperSplitFormatter;
+    impl RichTextFormatter for UpperSplitFormatter {
+        fn layout_runs(
+            &self,
+            text: &str,
+            _width: f32,
+            default_color: [f32; 4],
+            _advance: &dyn Fn(char) -> f32,
+        ) -> Vec<Vec<RichTextRun>> {
+            vec![vec![RichTextRun {
+                x: 4.0,
+                text: text.to_ascii_uppercase(),
+                color: [1.0, 0.25, 0.0, default_color[3]],
+            }]]
         }
-        pub fn plain(ui: &radiance.IUiHost) {
-            ui.text_at_native(1,10.0,20.0,13.0,52.0,10.0,0.0,0.0,0.0,1.0,"甲乙丙丁，戊");
-        }
-        "#,
-    )
-    .unwrap();
-    let (recorder, ui) = RecordingUiHost::create();
-    let id = host.intern(ui);
-    let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
-    let expected: &[&[&str]] = &[
-        &["甲乙丙", "丁，戊"],
-        &["甲乙丙", "（丁戊"],
-        &["甲乙", "丙，，，", "丁"],
-        &["甲乙AB", "CD，丁"],
-        &["甲乙（", "，丙"],
-        &["甲乙丙丁"],
-        &["（", "甲", "，", "乙"],
-        &["甲，乙"],
-        &["甲乙丙丁", ",戊"],
-    ];
-    for scale in [1., 1.5, 2.] {
-        for (case, expected) in expected.iter().enumerate() {
-            recorder.calls.borrow_mut().clear();
-            host.call_void(
-                "draw",
-                vec![ui.clone(), Data::Int(case as i64), Data::Float(scale)],
-            )
-            .unwrap();
-            let calls = recorder.calls.borrow();
-            let mut lines: Vec<(f32, f32, String)> = Vec::new();
-            for call in calls.iter() {
-                if let UiCall::TextAt { x, y, s, .. } = call {
-                    match lines.last_mut() {
-                        Some((_, top, text)) if *top == *y => text.push_str(s),
-                        _ => lines.push((*x, *y, s.clone())),
-                    }
-                }
-            }
-            assert_eq!(
-                lines,
-                expected
-                    .iter()
-                    .enumerate()
-                    .map(|(line, text)| (
-                        (10. * scale) as f32,
-                        ((20. + 23. * line as f64) * scale) as f32,
-                        text.to_string()
-                    ))
-                    .collect::<Vec<_>>(),
-                "case {case}, scale {scale}"
-            );
+
+        fn align_pixel(&self, value: f32, dpi_scale: f32) -> f32 {
+            (value * dpi_scale).floor() / dpi_scale
         }
     }
-    recorder.calls.borrow_mut().clear();
-    host.call_void("plain", vec![ui]).unwrap();
-    let lines: Vec<_> = recorder
+
+    // Default formatter treats tags literally and rounds nearest.
+    let (default_rec, default_ui) = RecordingUiHost::create();
+    default_ui.text_at_native_sc(1, 10.0, 20.0, 13.0, 0.0, 10.0, 0.0, 0.0, 0.0, 1.0, "hi<br>");
+    let default_texts: Vec<_> = default_rec
         .calls
         .borrow()
         .iter()
-        .filter_map(|call| match call {
-            UiCall::TextAt { s, .. } => Some(s.clone()),
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, s, .. } => Some((*x, s.clone())),
             _ => None,
         })
         .collect();
-    assert_eq!(lines, ["甲乙丙丁", "，戊"]);
+    assert_eq!(default_texts, vec![(10.0, "hi<br>".to_string())]);
+    assert_eq!(default_ui.pixel_aligned_native(-0.75), -1.0);
+
+    // Custom formatter governs both layout_runs and align_pixel.
+    let (custom_rec, custom_ui) =
+        RecordingUiHost::create_with_formatter(Rc::new(UpperSplitFormatter));
+    custom_ui.text_at_native_sc(1, 10.0, 20.0, 13.0, 0.0, 10.0, 0.0, 0.0, 0.0, 1.0, "hello");
+    let custom_texts: Vec<_> = custom_rec
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, r, g, b, s, .. } => Some((*x, [*r, *g, *b], s.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom_texts, vec![(14.0, [1.0, 0.25, 0.0], "HELLO".to_string())]);
+    assert_eq!(custom_ui.pixel_aligned_native(2.9), 2.0);
 }
 
 #[test]
@@ -765,73 +654,6 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
     let fonts = context.fonts().fonts().to_vec();
     let mut textures = NoTextures;
 
-    for scale in [1., 1.5, 2.] {
-        for dpi in [1., 2.] {
-            let mut reference = Vec::new();
-            for formatted in [false, true] {
-                let ui = context.frame();
-                let mut frame = ImguiFrameState::new(ui, &mut textures, &fonts, dpi);
-                with_imgui_frame(&mut frame, || {
-                    let a = bridge.text_width_native(-1, 13. * scale, "A");
-                    let quote = bridge.text_width_native(-1, 13. * scale, "\"");
-                    let wide = bridge.text_width_native(-1, 13. * scale, "W");
-                    assert!(wide > quote && wide <= 2. * a + quote);
-                    let reserved = 2. * a + 2. * quote;
-                    if formatted {
-                        bridge.text_at_native_sc(
-                            -1,
-                            40.,
-                            150.,
-                            13. * scale,
-                            reserved + quote,
-                            10. * scale,
-                            0.,
-                            0.,
-                            0.,
-                            1.,
-                            "AA\"\"W",
-                        );
-                    } else {
-                        for (x, line, text) in [
-                            (0., 0., "A"),
-                            (a + quote, 0., "A"),
-                            (reserved, 0., "\""),
-                            (0., 1., "\""),
-                            (quote * 1.5, 1., "W"),
-                        ] {
-                            bridge.text_at_native(
-                                -1,
-                                40. + x,
-                                150. + line * 23. * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                1.,
-                                text,
-                            );
-                        }
-                    }
-                });
-                let data = context.render();
-                let mut vertices = Vec::new();
-                for list in data.draw_lists() {
-                    for vertex in list.vtx_buffer() {
-                        vertices.push((vertex.pos, vertex.uv, vertex.col));
-                    }
-                }
-                assert!(!vertices.is_empty());
-                if formatted {
-                    assert_eq!(vertices, reference, "SC runs at scale {scale}, DPI {dpi}");
-                } else {
-                    reference = vertices;
-                }
-            }
-        }
-    }
-
     for in_window in [false, true] {
         for dpi in [1.0, 2.0] {
             let ui = context.frame();
@@ -850,7 +672,7 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
                     );
                     assert_eq!(
                         bridge.pixel_aligned_native(-0.75),
-                        if dpi == 1. { 0. } else { -0.5 }
+                        if dpi == 1. { -1. } else { -1. }
                     );
                     for invalid in [0., -1., f32::NAN, f32::INFINITY] {
                         assert_eq!(bridge.text_line_height_native(-1, invalid), 0.);
@@ -898,85 +720,4 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
             );
         }
     }
-}
-
-#[test]
-fn native_sc_rich_text_parses_cross_color_runs_breaks_and_forbidden_punctuation() {
-    let (recorder, ui) = RecordingUiHost::create();
-    // 1. Mid-line <colour>, </colour>, <dc0>, <br/>, <font>, and literal unknown <tag>.
-    ui.text_at_native_sc(
-        1,
-        10.0,
-        20.0,
-        13.0,
-        200.0,
-        10.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        "甲<colour red=255 green=0 blue=0>乙丙</colour><dc0>丁</dc0><br/><font name=systemBold>戊<x></font>",
-    );
-    let runs: Vec<_> = recorder
-        .calls
-        .borrow()
-        .iter()
-        .filter_map(|call| match call {
-            UiCall::TextAt {
-                x,
-                y,
-                r,
-                g,
-                b,
-                a,
-                s,
-                ..
-            } => Some((*x, *y, [*r, *g, *b, *a], s.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        runs,
-        vec![
-            (10.0, 20.0, [0.0, 0.0, 0.0, 1.0], "甲".to_string()),
-            (23.0, 20.0, [1.0, 0.0, 0.0, 1.0], "乙丙".to_string()),
-            (49.0, 20.0, [0.0, 0.0, 0.0, 1.0], "丁".to_string()),
-            (10.0, 43.0, [0.0, 0.0, 0.0, 1.0], "戊<x>".to_string()),
-        ]
-    );
-
-    // 2. Cross-color LEADING_FORBIDDEN punctuation repair preserves each char's color.
-    recorder.calls.borrow_mut().clear();
-    ui.text_at_native_sc(
-        1,
-        10.0,
-        20.0,
-        13.0,
-        52.0,
-        10.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        "甲乙丙<colour red=0 green=0 blue=255>丁</colour>，戊",
-    );
-    let wrapped: Vec<_> = recorder
-        .calls
-        .borrow()
-        .iter()
-        .filter_map(|call| match call {
-            UiCall::TextAt { y, r, g, b, s, .. } => Some((*y, [*r, *g, *b], s.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        wrapped,
-        vec![
-            (20.0, [0.0, 0.0, 0.0], "甲".to_string()),
-            (20.0, [0.0, 0.0, 0.0], "乙".to_string()),
-            (20.0, [0.0, 0.0, 0.0], "丙".to_string()),
-            (43.0, [0.0, 0.0, 1.0], "丁".to_string()),
-            (43.0, [0.0, 0.0, 0.0], "，戊".to_string()),
-        ]
-    );
 }

@@ -37,7 +37,6 @@ mod uniform_buffers;
 mod vulkan_engine;
 mod water_reflection;
 
-pub use culling::{deferred_atomic_geometry, deferred_atomic_order_readback};
 pub use vulkan_engine::VulkanRenderingEngine;
 
 // Backend-typed handles surfaced to sibling rendering modules

@@ -47,9 +47,10 @@ pub use render_target::RenderTarget;
 pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};
 pub use scene_preparer::{
-    BucketedDraws, DefaultScenePreparer, FrameClocks, PreparedDraw, PreparedView, RenderCandidate,
-    ScenePrepareContext, ScenePreparer, SecondaryViewKind, SecondaryViewRequest, ViewPurpose,
-    bucketize_candidates, build_default_frame_plan, frustum_cull_candidates, plan_shadow_cascades,
+    BucketedDraws, DefaultScenePreparer, DeferredEntityDecision, FrameClocks, PreparedDraw,
+    PreparedView, RenderCandidate, ScenePrepareContext, ScenePreparer, SecondaryViewKind,
+    SecondaryViewRequest, ViewPurpose, bucketize_candidates, build_default_frame_plan,
+    frustum_cull_candidates, plan_shadow_cascades,
 };
 pub use shader::{Shader, ShaderProgram};
 pub use sprite::Sprite;
@@ -60,7 +61,7 @@ pub use video_player::VideoPlayer;
 #[cfg(vitagl)]
 pub use vitagl::VitaGLRenderingEngine;
 #[cfg(vulkan)]
-pub use vulkan::{VulkanRenderingEngine, deferred_atomic_geometry, deferred_atomic_order_readback};
+pub use vulkan::VulkanRenderingEngine;
 
 /// Engine-side mirror of the user-facing `SceneScaleMode` flag. Lives
 /// here (rather than in the downstream `shared` crate) so the radiance

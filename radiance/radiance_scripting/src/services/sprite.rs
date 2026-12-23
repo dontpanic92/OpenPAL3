@@ -196,18 +196,39 @@ impl IAtlasPageImpl for AtlasPage {
     }
 }
 
+/// Import conventions for [`SpriteService`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpriteImportOptions {
+    /// Flip `.dds` textures vertically on decode (required for legacy
+    /// D3D9 bottom-up DDS sprite sheets used by some titles).
+    pub flip_dds_vertically: bool,
+}
+
 /// `ISpriteService` — vfs-bound loader. Decodes + uploads images into the
 /// shared texture cache and wraps them as sprite handles.
 pub struct SpriteService {
     vfs: Rc<MiniFs>,
     cache: Rc<RefCell<ImguiTextureCache>>,
+    options: SpriteImportOptions,
 }
 
 ComObject_SpriteService!(super::SpriteService);
 
 impl SpriteService {
     pub fn create(vfs: Rc<MiniFs>, cache: Rc<RefCell<ImguiTextureCache>>) -> ComRc<ISpriteService> {
-        ComRc::from_object(Self { vfs, cache })
+        Self::create_with_options(vfs, cache, SpriteImportOptions::default())
+    }
+
+    pub fn create_with_options(
+        vfs: Rc<MiniFs>,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        options: SpriteImportOptions,
+    ) -> ComRc<ISpriteService> {
+        ComRc::from_object(Self {
+            vfs,
+            cache,
+            options,
+        })
     }
 
     fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -238,11 +259,12 @@ impl SpriteService {
                 return None;
             }
         };
-        let dyn_image = if path.to_ascii_lowercase().ends_with(".dds") {
-            dyn_image.flipv()
-        } else {
-            dyn_image
-        };
+        let dyn_image =
+            if self.options.flip_dds_vertically && path.to_ascii_lowercase().ends_with(".dds") {
+                dyn_image.flipv()
+            } else {
+                dyn_image
+            };
         let rgba = dyn_image.to_rgba8();
         let (w, h) = rgba.dimensions();
         let com_id = next_handle_com_id();

@@ -4906,7 +4906,11 @@ fn check_actor_alpha(
     if color_override && blend == BlendMode::AlphaTest {
         use crate::{
             math::Transform,
-            scene::{BspVisibility, Camera, CoreScene},
+            rendering::{
+                DefaultScenePreparer, DeferredEntityDecision, PreparedView, ScenePrepareContext,
+                ScenePreparer,
+            },
+            scene::Camera,
         };
 
         let mut camera = Camera::new();
@@ -4932,35 +4936,69 @@ fn check_actor_alpha(
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
-        let component = entity.get_rendering_component().unwrap();
-        let sphere = crate::math::BoundingSphere {
-            center: [4., 0., 0.],
-            radius: 1.,
+
+        struct TestDeferredPreparer {
+            visible: bool,
+            reverse_pass: bool,
+        }
+        impl ScenePreparer for TestDeferredPreparer {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                DefaultScenePreparer.prepare_view(ctx)
+            }
+            fn evaluate_deferred_entity(
+                &self,
+                entity: &crosscom::ComRc<crate::comdef::IEntity>,
+                _world: &Mat44,
+                _camera: &Camera,
+                _frustum: &crate::scene::Frustum,
+            ) -> Option<DeferredEntityDecision> {
+                let order = if entity.name() == "alpha GPU" {
+                    (0, 0)
+                } else {
+                    (0, 1)
+                };
+                Some(DeferredEntityDecision {
+                    visible: self.visible,
+                    order,
+                    distance_sq: 1.0,
+                    sort_token: order.1,
+                })
+            }
+            fn reorder_deferred_pass(&self, _pass: u8, entries: &mut [(f32, u64, usize)]) -> bool {
+                if !self.reverse_pass {
+                    return false;
+                }
+                entries.reverse();
+                true
+            }
+        }
+
+        let culled_preparer = TestDeferredPreparer {
+            visible: false,
+            reverse_pass: false,
         };
-        component.set_deferred_atomic((0, 0), sphere);
         scratch.bucketize_visible(
             &[entity.clone()],
             &camera,
             true,
             None,
-            None,
+            Some(&culled_preparer),
             1.0,
             full_scope,
         );
         assert!(scratch.cutout.is_empty());
         assert!(scratch.transparent_ordered.is_empty());
 
-        entity
-            .transform()
-            .borrow_mut()
-            .set_position(&Vec3::new(-4., 0., -2.));
-        entity.update_world_transform(&Transform::new());
+        let visible_preparer = TestDeferredPreparer {
+            visible: true,
+            reverse_pass: false,
+        };
         scratch.bucketize_visible(
             &[entity.clone()],
             &camera,
             true,
             None,
-            None,
+            Some(&visible_preparer),
             1.0,
             full_scope,
         );
@@ -4969,140 +5007,50 @@ fn check_actor_alpha(
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
 
-        let bsp = BspVisibility::Split {
-            axis: 0,
-            split: 0.,
-            left_max: 0.,
-            right_min: 0.,
-            left: Box::new(BspVisibility::Leaf {
-                min: [-3., -2., -4.],
-                max: [0., 2., -1.],
-            }),
-            right: Box::new(BspVisibility::Leaf {
-                min: [0., -2., -4.],
-                max: [3., 2., -1.],
-            }),
-        };
-        camera.set_aspect(1.);
-        camera.transform_mut().set_position(&Vec3::new(-1., 0., 0.));
-        entity
-            .transform()
-            .borrow_mut()
-            .set_position(&Vec3::new(-3., 0., -2.));
-        entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(
-            &[entity.clone()],
-            &camera,
-            true,
-            None,
-            None,
-            1.0,
-            full_scope,
-        );
-        assert_eq!(scratch.transparent_ordered.len(), 2);
-        scratch.bucketize_visible(
-            &[entity.clone()],
-            &camera,
-            true,
-            None,
-            Some(&bsp),
-            1.0,
-            full_scope,
-        );
-        assert!(scratch.transparent_ordered.is_empty());
-
-        camera
-            .transform_mut()
-            .set_position(&Vec3::new(-0.75, 0., 0.));
-        scratch.bucketize_visible(
-            &[entity.clone()],
-            &camera,
-            true,
-            None,
-            Some(&bsp),
-            1.0,
-            full_scope,
-        );
-        assert_eq!(scratch.transparent_ordered.len(), 2);
-        assert_eq!(scratch.transparent_entry_count(), 1);
-
         let other_draw = make_object(0.);
         let other = CoreEntity::create("second deferred atomic".into(), true);
-        let owner = Rc::new(());
         let mut other_component = RenderingComponent::new();
         other_component.push_render_object(RenderObjectHandle::from_vulkan(other_draw.clone()));
-        other_component.set_deferred_atomic((0, 1), sphere);
-        other_component.set_deferred_queue_owner(Some(&owner));
         other.set_rendering_component(Some(Rc::new(other_component)));
         other
             .transform()
             .borrow_mut()
-            .set_position(&Vec3::new(-3., 0., -2.));
+            .set_position(&Vec3::new(0., 0., -2.));
         other.update_world_transform(&Transform::new());
-        component.set_deferred_queue_owner(Some(&owner));
-
-        let scene = CoreScene::new();
-        for root in [&entity, &other] {
-            root.inner::<CoreEntity>()
-                .set_deferred_atomic_ordinal(Some(0));
-            scene.track_deferred_frame(root);
-            root.inner::<CoreEntity>().mark_deferred_frame();
-        }
-        scene.sync_deferred_frames();
         let entities = [entity.clone(), other.clone()];
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
+
+        scratch.bucketize_visible(
+            &entities,
+            &camera,
+            true,
+            None,
+            Some(&visible_preparer),
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &other_draw));
 
-        other.inner::<CoreEntity>().mark_deferred_frame();
-        scene.sync_deferred_frames();
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
+        let reversed_preparer = TestDeferredPreparer {
+            visible: true,
+            reverse_pass: true,
+        };
+        scratch.bucketize_visible(
+            &entities,
+            &camera,
+            true,
+            None,
+            Some(&reversed_preparer),
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
 
-        // The group order is independent of draw registration and individual writes.
-        scene.track_deferred_frame_group([&other, &entity].into_iter());
-        for root in [&other, &entity] {
-            root.inner::<CoreEntity>().mark_deferred_frame();
-            scene.sync_deferred_frames();
-            scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
-            assert_eq!(scratch.transparent_entry_count(), 2);
-            assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
-            assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
-            assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
-        }
-
-        let untracked = CoreEntity::create("untracked deferred atomic".into(), true);
-        let untracked_draw = make_object(0.);
-        let mut untracked_component = RenderingComponent::new();
-        untracked_component
-            .push_render_object(RenderObjectHandle::from_vulkan(untracked_draw.clone()));
-        untracked_component.set_deferred_atomic((0, 2), sphere);
-        untracked.set_rendering_component(Some(Rc::new(untracked_component)));
-        let entities = [entity.clone(), other.clone(), untracked.clone()];
-        untracked
-            .transform()
-            .borrow_mut()
-            .set_position(&Vec3::new(0., 0., -2.));
-        untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
-        assert_eq!(scratch.transparent_entry_count(), 2);
-        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
-
-        untracked
-            .transform()
-            .borrow_mut()
-            .set_position(&Vec3::new(-3., 0., -2.));
-        untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
-        assert_eq!(scratch.transparent_entry_count(), 3);
-        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
-        assert!(Rc::ptr_eq(&scratch.transparent_ordered[3], &untracked_draw));
-
-        component.clear_deferred_atomic();
         entity
             .transform()
             .borrow_mut()

@@ -253,7 +253,6 @@ pub enum UiCall {
 /// "Nothing is pressed" sentinel, mirroring `radiance_scripting.ui.NO_PRESS`.
 const NO_PRESS: i32 = -1;
 
-#[derive(Default)]
 pub struct RecordingUiHost {
     pub calls: RefCell<Vec<UiCall>>,
     pub button_results: RefCell<std::collections::HashMap<String, bool>>,
@@ -292,6 +291,33 @@ pub struct RecordingUiHost {
     /// so it survives across paint passes even when the script rebuilds its
     /// context every frame. Seeded to the scripts' `NO_PRESS` sentinel.
     pub press_latch: Cell<i32>,
+    rich_text_formatter: RefCell<Rc<dyn super::ui_host::RichTextFormatter>>,
+}
+
+impl Default for RecordingUiHost {
+    fn default() -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            button_results: RefCell::new(std::collections::HashMap::new()),
+            window_close_results: RefCell::new(std::collections::HashMap::new()),
+            tab_item_results: RefCell::new(std::collections::HashMap::new()),
+            tree_leaf_results: RefCell::new(std::collections::HashMap::new()),
+            tree_node_open_results: RefCell::new(std::collections::HashMap::new()),
+            menu_item_results: RefCell::new(std::collections::HashMap::new()),
+            display_size: RefCell::new((0, 0)),
+            char_size: RefCell::new((0.0, 0.0)),
+            item_hovered: RefCell::new(false),
+            mouse_is_down: RefCell::new(false),
+            mouse_pos: RefCell::new((0.0, 0.0)),
+            mouse_wheel_delta: Cell::new(0.0),
+            mouse_clicked_buttons: RefCell::new([false; 5]),
+            time_milliseconds: Cell::new(0),
+            image_batch_calls: Cell::new(0),
+            mouse_down_script: RefCell::new(std::collections::VecDeque::new()),
+            press_latch: Cell::new(NO_PRESS),
+            rich_text_formatter: RefCell::new(Rc::new(super::ui_host::DefaultRichTextFormatter)),
+        }
+    }
 }
 
 impl RecordingUiHost {
@@ -299,15 +325,31 @@ impl RecordingUiHost {
     /// keeps the `Rc<RecordingUiHost>` for assertions and seeds; the
     /// `ComRc<IUiHost>` is what gets interned into the script.
     pub fn create() -> (Rc<RecordingUiHost>, ComRc<IUiHost>) {
+        Self::create_with_formatter(Rc::new(super::ui_host::DefaultRichTextFormatter))
+    }
+
+    /// Build a fresh recorder using a custom [`super::ui_host::RichTextFormatter`]
+    /// so recorded output exercises the exact same text-layout and pixel-alignment
+    /// policy as the live [`super::ui_host::ImguiUiHost`].
+    pub fn create_with_formatter(
+        formatter: Rc<dyn super::ui_host::RichTextFormatter>,
+    ) -> (Rc<RecordingUiHost>, ComRc<IUiHost>) {
         let host = Rc::new(RecordingUiHost::default());
-        // `#[derive(Default)]` would leave the latch at 0, which is a
-        // *valid* widget key; seed the scripts' "nothing pressed" sentinel.
-        host.press_latch.set(NO_PRESS);
+        *host.rich_text_formatter.borrow_mut() = formatter;
         let facade = HostFacade {
             inner: host.clone(),
         };
         let com = ComRc::<IUiHost>::from_object(facade);
         (host, com)
+    }
+
+    /// Swap the [`super::ui_host::RichTextFormatter`] used by `text_at_native_sc`
+    /// and `pixel_aligned_native`.
+    pub fn set_rich_text_formatter(
+        &self,
+        formatter: Rc<dyn super::ui_host::RichTextFormatter>,
+    ) {
+        *self.rich_text_formatter.borrow_mut() = formatter;
     }
 
     /// Seed the logical viewport size reported to scripts.
@@ -987,7 +1029,8 @@ impl IUiHostImpl for HostFacade {
         s: &str,
     ) {
         let measured = self.inner.char_size.borrow().0;
-        let lines = super::ui_host::native_sc_text_runs(s, width, [r, g, b, a], |ch| {
+        let formatter = self.inner.rich_text_formatter.borrow().clone();
+        let lines = formatter.layout_runs(s, width, [r, g, b, a], &|ch| {
             if measured > 0. {
                 measured
             } else if ch.is_ascii() {
@@ -1018,7 +1061,7 @@ impl IUiHostImpl for HostFacade {
     }
 
     fn pixel_aligned_native(&self, value: f32) -> f32 {
-        super::ui_host::native_pixel_alignment(value, 1.)
+        self.inner.rich_text_formatter.borrow().align_pixel(value, 1.)
     }
 
     fn text_line_height_native(&self, _font_idx: i32, size: f32) -> f32 {

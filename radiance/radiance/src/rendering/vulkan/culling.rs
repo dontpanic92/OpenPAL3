@@ -13,9 +13,9 @@ use super::{
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
     components::billboard::{BillboardComponent, TreeWind},
-    math::{BoundingSphere, Mat44, Vec3, renderware_sqrt},
-    rendering::{BlendMode, DepthMode, RenderObject, ShaderProgram},
-    scene::{BspView, BspVisibility, Camera, Frustum},
+    math::{Mat44, Vec3},
+    rendering::{BlendMode, DepthMode, RenderObject, ScenePreparer, ShaderProgram},
+    scene::Camera,
 };
 
 type CasterCandidate = (
@@ -38,6 +38,7 @@ fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u32, u8, u8, u8, usize)
     )
 }
 
+#[derive(Clone, Copy)]
 struct TransparentDrawKey {
     depth_writing: bool,
     render_last: bool,
@@ -47,21 +48,10 @@ struct TransparentDrawKey {
     distance_sq: f32,
     entity: usize,
     object: usize,
-    native_atomic: Option<NativeAtomicOrder>,
+    deferred_sort_token: Option<u64>,
 }
 
-struct NativeAtomicOrder {
-    owner: Rc<()>,
-    sector: u64,
-    sync: (u64, u32, u32),
-}
-
-impl NativeAtomicOrder {
-    fn enqueue_key(&self) -> (u64, std::cmp::Reverse<(u64, u32, u32)>) {
-        (self.sector, std::cmp::Reverse(self.sync))
-    }
-}
-
+#[derive(Clone)]
 enum TransparentDraw {
     Single(Rc<VulkanRenderObject>),
     Atomic(Range<usize>),
@@ -72,7 +62,7 @@ impl TransparentDrawKey {
         order: (u8, u64),
         distance_sq: f32,
         entity: usize,
-        native_atomic: Option<NativeAtomicOrder>,
+        sort_token: u64,
     ) -> Self {
         Self {
             depth_writing: false,
@@ -83,7 +73,7 @@ impl TransparentDrawKey {
             distance_sq,
             entity,
             object: 0,
-            native_atomic,
+            deferred_sort_token: Some(sort_token),
         }
     }
 
@@ -133,209 +123,45 @@ impl TransparentDrawKey {
     }
 }
 
-fn order_transparent<T>(draws: &mut [(TransparentDrawKey, T)], blocked_passes: &[bool; 256]) {
+fn order_transparent<T: Clone>(
+    draws: &mut [(TransparentDrawKey, T)],
+    preparer: Option<&dyn ScenePreparer>,
+) {
     draws.sort_by(|a, b| a.0.compare(&b.0));
+    let Some(preparer) = preparer else {
+        return;
+    };
+    let mut entries = Vec::new();
     for queue in draws.chunk_by_mut(|a, b| a.0.pass() == b.0.pass()) {
         let Some(pass) = queue[0].0.order.map(|(pass, _)| pass) else {
             continue;
         };
-        let Some(first) = queue[0].0.native_atomic.as_ref() else {
-            continue;
-        };
-        if blocked_passes[pass as usize]
-            || queue.iter().any(|(key, _)| {
-                !key.distance_sq.is_finite()
-                    || key
-                        .native_atomic
-                        .as_ref()
-                        .is_none_or(|entry| !Rc::ptr_eq(&first.owner, &entry.owner))
-            })
+        if queue
+            .iter()
+            .any(|(key, _)| key.deferred_sort_token.is_none())
         {
             continue;
         }
-        queue.sort_by_key(|(key, _)| key.native_atomic.as_ref().unwrap().enqueue_key());
-        if queue.windows(2).any(|pair| {
-            pair[0].0.native_atomic.as_ref().unwrap().enqueue_key()
-                == pair[1].0.native_atomic.as_ref().unwrap().enqueue_key()
-        }) {
-            queue.sort_by(|a, b| a.0.compare(&b.0));
-            continue;
-        }
-        sort_native_deferred(queue);
-    }
-}
-
-/// Compare the deferred ordering of pre-material CPU rows with a single-owner control.
-/// Input must be in collector order and contain only admitted atomics from one pass.
-/// Returns input indices in production-metadata and control order, respectively.
-pub fn deferred_atomic_order_readback(
-    rows: &[(ComRc<IEntity>, Option<u64>, f32)],
-) -> [Vec<usize>; 2] {
-    let control_owner = Rc::new(());
-    [false, true].map(|control| {
-        let mut blocked = [false; 256];
-        let mut draws: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, (entity, sector, distance))| {
-                let rendering = entity
-                    .get_rendering_component()
-                    .expect("deferred row has no rendering component");
-                let (order, _) = rendering.deferred_atomic().expect("row is not deferred");
-                let owner = if control {
-                    Some(control_owner.clone())
-                } else {
-                    rendering.deferred_queue_owner()
-                };
-                let source = owner.zip(
-                    entity
-                        .inner::<crate::scene::CoreEntity>()
-                        .deferred_atomic_sync_key(),
-                );
-                if source.is_none() {
-                    blocked[order.0 as usize] = true;
-                }
-                let native = source
-                    .zip(*sector)
-                    .map(|((owner, sync), sector)| NativeAtomicOrder {
-                        owner,
-                        sector,
-                        sync,
-                    });
-                (
-                    TransparentDrawKey::deferred_atomic(order, *distance, index, native),
-                    index,
-                )
-            })
-            .collect();
-        order_transparent(&mut draws, &blocked);
-        draws.into_iter().map(|(_, index)| index).collect()
-    })
-}
-
-fn sort_native_deferred<T>(queue: &mut [(TransparentDrawKey, T)]) {
-    fn partition<T>(mut queue: &mut [(TransparentDrawKey, T)]) {
-        while queue.len() > 16 {
-            let mut candidates =
-                [0, queue.len() / 2, queue.len() - 1].map(|i| queue[i].0.distance_sq);
-            candidates.sort_by(f32::total_cmp);
-            let pivot = candidates[1];
-            let mut left = 0;
-            let mut right = queue.len();
-            loop {
-                while queue[left].0.distance_sq > pivot {
-                    left += 1;
-                }
-                right -= 1;
-                while pivot > queue[right].0.distance_sq {
-                    right -= 1;
-                }
-                if left >= right {
-                    break;
-                }
-                queue.swap(left, right);
-                left += 1;
-            }
-            let (lo, hi) = queue.split_at_mut(left);
-            if hi.len() <= lo.len() {
-                partition(hi);
-                queue = lo;
-            } else {
-                partition(lo);
-                queue = hi;
+        entries.clear();
+        entries.extend(queue.iter().enumerate().map(|(idx, (key, _))| {
+            (
+                key.distance_sq,
+                key.deferred_sort_token.unwrap_or(0),
+                idx,
+            )
+        }));
+        if preparer.reorder_deferred_pass(pass, &mut entries) && entries.len() == queue.len() {
+            let snapshot: Vec<_> = queue.to_vec();
+            for (dst, &(_, _, src)) in queue.iter_mut().zip(&entries) {
+                *dst = snapshot[src].clone();
             }
         }
-    }
-
-    partition(queue);
-    for i in 1..queue.len() {
-        let key = queue[i].0.distance_sq;
-        let mut j = i;
-        while j > 0 && key > queue[j - 1].0.distance_sq {
-            j -= 1;
-        }
-        queue[j..=i].rotate_right(1);
     }
 }
 
 fn world_point(world: &Mat44, local: [f32; 3]) -> [f32; 3] {
     let m = world.floats();
     [0, 1, 2].map(|i| m[i][0] * local[0] + m[i][1] * local[1] + m[i][2] * local[2] + m[i][3])
-}
-
-fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
-    let m = world.floats();
-    // RenderWare uses the length of the longest transformed basis axis.
-    let scale_sq = (0..3)
-        .map(|axis| m[0][axis].powi(2) + m[1][axis].powi(2) + m[2][axis].powi(2))
-        .fold(0.0, f32::max);
-    BoundingSphere {
-        center: world.transform_renderware_point(local.center),
-        radius: local.radius * renderware_sqrt(scale_sq),
-    }
-}
-
-fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -> bool {
-    let [x, y, z] = sphere.center;
-    frustum
-        .planes
-        .iter()
-        .all(|&[nx, ny, nz, d]| nx * x + ny * y + nz * z + d >= -sphere.radius)
-}
-
-fn deferred_world_sphere(world: &Mat44, local: BoundingSphere) -> Option<BoundingSphere> {
-    if !local.radius.is_finite() || local.radius < 0.0 {
-        return None;
-    }
-    let sphere = world_atomic_sphere(world, local);
-    (sphere.radius.is_finite() && sphere.center.iter().all(|v| v.is_finite())).then_some(sphere)
-}
-
-fn deferred_sphere_visibility<'a>(
-    sphere: BoundingSphere,
-    frustum: &Frustum,
-    bsp_view: Option<&BspView<'a>>,
-) -> (bool, Option<(&'a BspVisibility, Option<u64>)>) {
-    let sphere_visible = atomic_sphere_visible(sphere, frustum);
-    let tie = bsp_view
-        .filter(|_| sphere_visible)
-        .and_then(|view| view.first_visible_tie(sphere));
-    (sphere_visible && (bsp_view.is_none() || tie.is_some()), tie)
-}
-
-fn deferred_frame_in_range(world: &Mat44, eye: [f32; 3], clip_distance: Option<f32>) -> bool {
-    clip_distance.is_none_or(|limit| {
-        // The native callback measures the atomic frame origin at extended precision.
-        // The deferred sort still uses the separate bounding-sphere center.
-        let [dx, dy, dz] = [0, 1, 2].map(|i| f64::from(eye[i]) - f64::from(world[i][3]));
-        (dz * dz + dy * dy) + dx * dx <= f64::from(limit * limit)
-    })
-}
-
-/// CPU-side diagnostic for deferred atomic admission before material checks.
-pub fn deferred_atomic_geometry(
-    scene: &crate::scene::CoreScene,
-    camera: &Camera,
-    world: &Mat44,
-    local: BoundingSphere,
-    clip_distance: Option<f32>,
-) -> Option<(BoundingSphere, bool, bool, Option<u64>, f32)> {
-    let sphere = deferred_world_sphere(world, local)?;
-    let frustum = camera.frustum();
-    let tree = scene.bsp_visibility();
-    let view = tree
-        .as_ref()
-        .map(|tree| BspView::new(tree, camera, &frustum));
-    let (visible, tie) = deferred_sphere_visibility(sphere, &frustum, view.as_ref());
-    let eye = camera.transform().position();
-    let eye = [eye.x, eye.y, eye.z];
-    Some((
-        sphere,
-        visible,
-        deferred_frame_in_range(world, eye, clip_distance),
-        tie.and_then(|(_, path)| path),
-        distance_sq(sphere.center, eye),
-    ))
 }
 
 fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
@@ -417,7 +243,7 @@ impl FrameScratch {
         camera: &Camera,
         camera_distance_opt_enabled: bool,
         shadow_sun: Option<Vec3>,
-        bsp_visibility: Option<&BspVisibility>,
+        preparer: Option<&dyn ScenePreparer>,
         water_reflection_far_scale: f32,
         water_reflection_scope: crate::scene::WaterReflectionScope,
     ) {
@@ -434,8 +260,9 @@ impl FrameScratch {
         ];
         let mut nearest_water_dist_sq = f32::INFINITY;
         let frustum = camera.frustum();
-        let bsp_view = bsp_visibility.map(|tree| BspView::new(tree, camera, &frustum));
-        let mut blocked_passes = [false; 256];
+        if let Some(preparer) = preparer {
+            preparer.begin_view_culling(camera, &frustum);
+        }
 
         let mut culled_count: u64 = 0;
         let mut total_count: u64 = 0;
@@ -472,35 +299,11 @@ impl FrameScratch {
                 };
             let shadow_instance =
                 PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
-            let deferred = rendering.deferred_atomic();
-            let first_atomic_draw = self.deferred_atomic_draws.len();
-            let atomic_sphere =
-                deferred.and_then(|(_, sphere)| deferred_world_sphere(&world, sphere));
-            let geometry = atomic_sphere
-                .map(|sphere| deferred_sphere_visibility(sphere, &frustum, bsp_view.as_ref()));
-            let atomic_visible = if deferred.is_some()
-                && !deferred_frame_in_range(
-                    &world,
-                    camera_world,
-                    rendering.deferred_clip_distance(),
-                ) {
-                Some(false)
-            } else {
-                geometry.map(|(visible, _)| visible)
-            };
-            let tie = geometry.and_then(|(_, tie)| tie);
-            let native_source = rendering.deferred_queue_owner().and_then(|owner| {
-                entity
-                    .inner::<crate::scene::CoreEntity>()
-                    .deferred_atomic_sync_key()
-                    .map(|sync| (owner, sync))
+            let deferred = preparer.and_then(|p| {
+                p.evaluate_deferred_entity(entity, &world, camera, &frustum)
             });
-            if let Some(((pass, _), _)) = deferred
-                && atomic_visible != Some(false)
-                && (atomic_sphere.is_none() || native_source.is_none())
-            {
-                blocked_passes[pass as usize] = true;
-            }
+            let first_atomic_draw = self.deferred_atomic_draws.len();
+            let atomic_visible = deferred.map(|d| d.visible);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 if vro.pal5_prelit_opacity_culled() {
                     continue;
@@ -579,7 +382,7 @@ impl FrameScratch {
                                 distance_sq: 0.0,
                                 entity: entity_idx,
                                 object: ro_idx,
-                                native_atomic: None,
+                                deferred_sort_token: None,
                             },
                             TransparentDraw::Single(vro.clone()),
                         ));
@@ -668,32 +471,22 @@ impl FrameScratch {
                                 distance_sq: dist_sq,
                                 entity: entity_idx,
                                 object: ro_idx,
-                                native_atomic: None,
+                                deferred_sort_token: None,
                             },
                             TransparentDraw::Single(vro.clone()),
                         ));
                     }
                 }
             }
-            if let Some((order, sphere)) = deferred
+            if let Some(decision) = deferred
                 && first_atomic_draw != self.deferred_atomic_draws.len()
             {
-                let center = atomic_sphere.map_or_else(
-                    || world.transform_renderware_point(sphere.center),
-                    |sphere| sphere.center,
-                );
                 self.transparent.push((
                     TransparentDrawKey::deferred_atomic(
-                        order,
-                        distance_sq(center, camera_world),
+                        decision.order,
+                        decision.distance_sq,
                         entity_idx,
-                        native_source.zip(tie.and_then(|(_, path)| path)).map(
-                            |((owner, sync), sector)| NativeAtomicOrder {
-                                owner,
-                                sector,
-                                sync,
-                            },
-                        ),
+                        decision.sort_token,
                     ),
                     TransparentDraw::Atomic(first_atomic_draw..self.deferred_atomic_draws.len()),
                 ));
@@ -744,7 +537,7 @@ impl FrameScratch {
         self.opaque.sort_unstable_by_key(|o| material_sort_key(o));
         self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
 
-        order_transparent(&mut self.transparent, &blocked_passes);
+        order_transparent(&mut self.transparent, preparer);
         for (_, draw) in &self.transparent {
             match draw {
                 TransparentDraw::Single(ro) => self.transparent_ordered.push(ro.clone()),
@@ -931,72 +724,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deferred_clip_uses_frame_origin_and_includes_exact_distance() {
-        let mut world = Mat44::new_identity();
-        world[0][3] = 1200.0;
-        let local = BoundingSphere {
-            center: [-100.0, 0.0, 0.0],
-            radius: 5.0,
-        };
-        let eye = [0.0; 3];
-        assert!(deferred_frame_in_range(&world, eye, Some(1200.0)));
-        world[1][3] = 0.125;
-        assert!(distance_sq(world_atomic_sphere(&world, local).center, eye) < 1200.0_f32.powi(2));
-        assert!(!deferred_frame_in_range(&world, eye, Some(1200.0)));
-        assert!(deferred_frame_in_range(&world, eye, Some(1800.0)));
-        assert!(deferred_frame_in_range(&world, eye, None));
-    }
-
-    #[test]
-    fn clump_atomic_sphere_includes_tangency_with_nonuniform_scale() {
-        let mut world = Mat44::new_identity();
-        world[0][0] = 2.0;
-        world[1][1] = -3.0;
-        world[0][3] = 5.0;
-        let local = BoundingSphere {
-            center: [-1.0, 1.0, 0.0],
-            radius: 1.0,
-        };
-        let frustum = Frustum {
-            planes: [[-1.0, 0.0, 0.0, 0.0]; 6],
-        };
-        let tangent = world_atomic_sphere(&world, local);
-        assert_eq!(tangent.center, [3.0, -3.0, 0.0]);
-        assert!(atomic_sphere_visible(tangent, &frustum));
-        world[0][3] += 0.001;
-        assert!(!atomic_sphere_visible(
-            world_atomic_sphere(&world, local),
-            &frustum
-        ));
-    }
-
-    #[test]
-    fn clump_atomic_sphere_uses_renderware_scale_at_the_frustum_edge() {
-        let local = BoundingSphere {
-            center: [0.0; 3],
-            radius: 1.0,
-        };
-        let frustum = Frustum {
-            planes: [[-1.0, 0.0, 0.0, 0.0]; 6],
-        };
-        for (axis_scale, native_radius_bits) in [(1.05, 0x3f866702), (1.1, 0x3f8ccc38)] {
-            let mut world = Mat44::new_identity();
-            world[1][1] = axis_scale;
-            world[0][3] = f32::from_bits(native_radius_bits);
-            assert!(atomic_sphere_visible(
-                world_atomic_sphere(&world, local),
-                &frustum
-            ));
-
-            world[0][3] = f32::from_bits(native_radius_bits + 1);
-            assert!(!atomic_sphere_visible(
-                world_atomic_sphere(&world, local),
-                &frustum
-            ));
-        }
-    }
-
-    #[test]
     fn transparent_order_keeps_scene_depth_policies_and_interleaves_registered_draws() {
         let key = |entity, object, distance_sq, render_last, order| TransparentDrawKey {
             depth_writing: false,
@@ -1007,7 +734,7 @@ mod tests {
             after_water: false,
             order,
             distance_sorted_effect: false,
-            native_atomic: None,
+            deferred_sort_token: None,
         };
         let mut draws = [
             ("trail source", key(0, 0, 10.0, true, Some((255, 0)))),
@@ -1066,91 +793,6 @@ mod tests {
     }
 
     #[test]
-    fn clump_culling_and_distance_key_share_the_renderware_point_order() {
-        let mut frame = Mat44::new_identity();
-        frame[0] = [1.0, 1.0, 1.0, -16_777_216.0];
-        let sphere = world_atomic_sphere(
-            &frame,
-            BoundingSphere {
-                center: [16_777_216.0, 1.0, 1.0],
-                radius: 1.0,
-            },
-        );
-        assert_eq!(sphere.center, [2.0, 1.0, 1.0]);
-        assert_eq!(distance_sq(sphere.center, [0.0; 3]), 6.0);
-        assert!(atomic_sphere_visible(
-            sphere,
-            &Frustum {
-                planes: [[1.0, 0.0, 0.0, -2.0]; 6],
-            },
-        ));
-    }
-
-    #[test]
-    fn complete_owner_queue_rebuilds_bsp_enqueue_and_native_tie_permutation() {
-        let owner = Rc::new(());
-        let draws = |count: usize| {
-            (0..count)
-                .rev()
-                .map(|i| {
-                    let key = TransparentDrawKey {
-                        depth_writing: false,
-                        render_last: true,
-                        after_water: false,
-                        order: Some((8, i as u64)),
-                        distance_sorted_effect: true,
-                        distance_sq: (i % 3) as f32,
-                        entity: 0,
-                        object: 0,
-                        native_atomic: Some(NativeAtomicOrder {
-                            owner: owner.clone(),
-                            sector: (i / 9) as u64,
-                            sync: (1, 0, (8 - i % 9) as u32),
-                        }),
-                    };
-                    (key, i)
-                })
-                .collect::<Vec<_>>()
-        };
-        let blocked = [false; 256];
-        let indices = |entries: &[(TransparentDrawKey, usize)]| {
-            entries.iter().map(|(_, i)| *i).collect::<Vec<_>>()
-        };
-        let mut small = draws(16);
-        order_transparent(&mut small, &blocked);
-        assert_eq!(
-            indices(&small),
-            [2, 5, 8, 11, 14, 1, 4, 7, 10, 13, 0, 3, 6, 9, 12, 15]
-        );
-
-        let native = [14, 2, 11, 5, 8, 16, 13, 10, 7, 4, 1, 9, 6, 12, 3, 15, 0];
-        let fallback = [2, 5, 8, 11, 14, 1, 4, 7, 10, 13, 16, 0, 3, 6, 9, 12, 15];
-        let mut complete = draws(17);
-        order_transparent(&mut complete, &blocked);
-        assert_eq!(indices(&complete), native);
-
-        let mut transposed = draws(17);
-        let positions = [1, 12].map(|id| transposed.iter().position(|row| row.1 == id).unwrap());
-        let [a, b] = transposed.get_disjoint_mut(positions).unwrap();
-        std::mem::swap(&mut a.0.native_atomic, &mut b.0.native_atomic);
-        order_transparent(&mut transposed, &blocked);
-        // Both retail drains move row 5 ahead of row 11 without changing either row's input.
-        assert_eq!(
-            indices(&transposed),
-            [14, 2, 5, 11, 8, 16, 13, 1, 10, 7, 4, 9, 6, 3, 12, 15, 0]
-        );
-
-        let mut mixed = draws(17);
-        mixed[0].0.native_atomic.as_mut().unwrap().owner = Rc::new(());
-        order_transparent(&mut mixed, &blocked);
-        assert_eq!(indices(&mixed), fallback);
-        let mut blocked = blocked;
-        blocked[8] = true;
-        order_transparent(&mut complete, &blocked);
-        assert_eq!(indices(&complete), fallback);
-    }
-
-    #[test]
     fn distance_sorted_effect_draws_resort_with_the_camera_inside_their_pass() {
         let mut frame = Mat44::new_identity();
         frame[0][3] = 10.0;
@@ -1165,7 +807,7 @@ mod tests {
                     .map_or(0.0, |center| distance_sq(world_point(&frame, center), eye)),
                 entity: 0,
                 object: 0,
-                native_atomic: None,
+                deferred_sort_token: None,
             };
             let mut draws = [
                 ("near model", key(8, 0, Some([1.0, 0.0, 0.0]))),

@@ -4,6 +4,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use crosscom::ComRc;
 use fileformats::npc::NpcInfoFile;
 use fileformats::pal4::{
@@ -23,6 +24,8 @@ use radiance::{
     rendering::GradientYMaterialDef,
     scene::{CoreEntity, CoreScene, wrap_scene_camera},
 };
+
+use crate::compat::rw::animation::RenderWareArmatureExt;
 use radiance_scripting::services::InputService;
 
 use crate::scripting::angelscript::ScriptModule;
