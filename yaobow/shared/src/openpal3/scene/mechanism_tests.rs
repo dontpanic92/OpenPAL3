@@ -14,7 +14,8 @@ use radiance::{
     math::Vec3,
     rendering::{
         ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent,
-        ShaderProgram, Texture, TextureDef, VertexBuffer, VertexComponents, VideoPlayer,
+        TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, VertexBuffer, VertexComponents,
+        VideoPlayer,
     },
     scene::{CoreEntity, CoreScene},
 };
@@ -11852,7 +11853,7 @@ fn attach_bounds(entity: &crosscom::ComRc<radiance::comdef::IEntity>, min: Vec3,
         vec![Geometry {
             vertices,
             indices: vec![],
-            material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+            material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
         }],
         Rc::new(UnusedFactory),
     );

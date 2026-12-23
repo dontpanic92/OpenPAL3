@@ -30,8 +30,58 @@ fn main() {
     generate_comdef("shared_services.idl", "shared_services_comdef.rs");
 
     if cfg!(feature = "renderware") && radiance_shader_build::target_supports_vulkan() {
-        build_vulkan_shader("openpal4/pal4_effect.vert");
-        build_vulkan_shader("openpal4/pal4_effect.frag");
+        for shader in [
+            "openpal4/pal4_effect.vert",
+            "openpal4/pal4_effect.frag",
+            "openpal5/pal5_actor_lit.vert",
+            "openpal5/pal5_actor_lit.frag",
+            "openpal5/pal5_normal_lit.vert",
+            "openpal5/pal5_normal_lit.frag",
+            "openpal5/pal5_prelit_lit.vert",
+            "openpal5/pal5_prelit_lit.frag",
+            "openpal5/pal5_prelit_gloss.vert",
+            "openpal5/pal5_prelit_gloss.frag",
+        ] {
+            build_vulkan_shader(shader);
+        }
+    }
+    if cfg!(feature = "pal5-runtime") && radiance_shader_build::target_supports_vulkan() {
+        for shader in [
+            "openpal5/pal5_water.vert",
+            "openpal5/pal5_water.frag",
+            "openpal5/terrain_splat.vert",
+            "openpal5/terrain_splat.frag",
+            "openpal5/grass.vert",
+            "openpal5/grass.frag",
+        ] {
+            build_vulkan_shader(shader);
+        }
+    }
+    if cfg!(any(feature = "pal3-runtime", feature = "pal5-runtime"))
+        && radiance_shader_build::target_supports_vulkan()
+    {
+        build_vulkan_shader("openpal3/pal3_quad.vert");
+        build_vulkan_shader("openpal3/pal3_quad.frag");
+    }
+    if cfg!(feature = "pal3-runtime") && radiance_shader_build::target_supports_vulkan() {
+        for shader in [
+            "openpal3/pal3_actor.vert",
+            "openpal3/pal3_actor.frag",
+            "openpal3/pal3_geom.vert",
+            "openpal3/pal3_geom.frag",
+            "openpal3/pal3_lightmap.vert",
+            "openpal3/pal3_lightmap.frag",
+            "openpal3/pal3_prop.vert",
+            "openpal3/pal3_prop.frag",
+            "openpal3/pal3_particle.frag",
+            "openpal3/pal3a_shadow.vert",
+            "openpal3/pal3a_shadow.frag",
+            "openpal3/pal3_scene_sprite.vert",
+            "openpal3/pal3_scene_sprite.frag",
+            "openpal3/pal3_screen.frag",
+        ] {
+            build_vulkan_shader(shader);
+        }
     }
 
     pack_script_bundle();

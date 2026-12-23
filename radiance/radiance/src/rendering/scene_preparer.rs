@@ -6,10 +6,10 @@ use super::frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FullscreenEffect, LoadOp,
     RenderTargetId,
 };
-use super::{BlendMode, CullMode, DepthMode, ProgramKey};
+use super::{BlendMode, CullMode, CustomFullscreenEffect, DepthMode, ProgramKey};
 use crate::comdef::IEntity;
-use crate::math::{BoundingSphere, Mat44};
-use crate::scene::{Camera, Frustum, SceneLighting};
+use crate::math::{BoundingSphere, Mat44, Vec3};
+use crate::scene::{Camera, Frustum, SceneLightShading, SceneLighting};
 
 /// Why a view is being prepared. A single scene may be prepared for multiple
 /// purposes within one frame (e.g. main swapchain + offscreen preview or capture).
@@ -92,7 +92,7 @@ pub struct ScenePrepareContext<'a> {
     pub reflection_only_count: usize,
     pub primary_water: Option<(f32, bool)>,
     pub has_harbor_refraction: bool,
-    pub pal3_screen_effect: Option<u32>,
+    pub custom_fullscreen_effect: Option<CustomFullscreenEffect>,
     pub color_visibility_probe: Option<[f32; 2]>,
     pub shadow_tile_size: Option<u32>,
 }
@@ -150,6 +150,19 @@ pub trait ScenePreparer {
     /// Return `true` when `entries` was reordered and should be applied.
     fn reorder_deferred_pass(&self, _pass: u8, _entries: &mut [(f32, u64, usize)]) -> bool {
         false
+    }
+
+    /// Optional per-instance local light selection (up to 2 lights) for
+    /// custom shaders that opt into `ProgramDesc::uses_instance_lights`.
+    fn select_instance_lights(
+        &self,
+        _program: ProgramKey,
+        _blend: BlendMode,
+        _world_point: Vec3,
+        _lights: &[SceneLightShading],
+        _custom_flags: [f32; 4],
+    ) -> [Option<SceneLightShading>; 2] {
+        [None, None]
     }
 }
 
@@ -345,18 +358,18 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
 
     // Determine whether scene color renders into an intermediate target for
     // fullscreen post-processing or directly into PrimaryColor.
-    let pal3_bump = ctx
-        .pal3_screen_effect
+    let custom_post = ctx
+        .custom_fullscreen_effect
         .filter(|_| ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
     let bloom = ctx
         .lighting
         .bloom
-        .filter(|_| pal3_bump.is_none() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
+        .filter(|_| custom_post.is_none() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
     let scatter = ctx
         .lighting
         .light_scatter
         .filter(|_| ctx.camera.is_some() && ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main);
-    let uses_fullscreen_post = pal3_bump.is_some() || bloom.is_some() || scatter.is_some();
+    let uses_fullscreen_post = custom_post.is_some() || bloom.is_some() || scatter.is_some();
     let scene_target = if uses_fullscreen_post {
         RenderTargetId::SceneColor
     } else {
@@ -426,16 +439,16 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
         });
     }
 
-    // 7. Fullscreen post-processing (PAL3 screen bump takes precedence over bloom;
-    // radial light scatter can compose alongside bloom).
-    if let Some(seed) = pal3_bump {
+    // 7. Fullscreen post-processing (a custom fullscreen effect takes precedence
+    // over bloom; radial light scatter can compose alongside bloom).
+    if let Some(effect) = custom_post {
         plan.push(FramePass::Fullscreen {
-            label: "pal3-screen-bump",
+            label: effect.id,
             target: RenderTargetId::PrimaryColor,
             reads: vec![RenderTargetId::SceneColor],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::None,
-            effect: FullscreenEffect::Pal3ScreenBump { seed },
+            effect: FullscreenEffect::Custom(effect),
         });
     } else if bloom.is_some() && scatter.is_some() {
         plan.push(FramePass::Fullscreen {
@@ -504,14 +517,14 @@ impl ScenePreparer for DefaultScenePreparer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::ShaderProgram;
+    use crate::rendering::TEXTURED_NO_LIGHT_PROGRAM;
 
     fn sample_candidate(idx: usize, blend: BlendMode, dist: f32) -> RenderCandidate {
         RenderCandidate {
             candidate_index: idx,
             entity_index: idx,
             object_index: 0,
-            program: ProgramKey::Builtin(ShaderProgram::TexturedNoLight),
+            program: TEXTURED_NO_LIGHT_PROGRAM.key(),
             blend,
             depth: DepthMode::TestWriteLessEqual,
             cull: CullMode::Back,
@@ -572,7 +585,7 @@ mod tests {
                 reflection_only_count: 0,
                 primary_water: None,
                 has_harbor_refraction: false,
-                pal3_screen_effect: None,
+                custom_fullscreen_effect: None,
                 color_visibility_probe: None,
                 shadow_tile_size: Some(2048),
             };
@@ -677,7 +690,7 @@ mod tests {
                 reflection_only_count: 0,
                 primary_water: None,
                 has_harbor_refraction: false,
-                pal3_screen_effect: None,
+                custom_fullscreen_effect: None,
                 color_visibility_probe: None,
                 shadow_tile_size: None,
             };
@@ -696,5 +709,190 @@ mod tests {
             dropped.get(),
             "custom ScenePreparer must drop with its owning CoreScene (no COM cycle)"
         );
+    }
+
+    #[test]
+    fn multi_view_isolation_plain_scene_and_two_custom_previews_do_not_cross_contaminate() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct PreviewPreparer {
+            label: &'static str,
+            include_transparent: bool,
+            with_fullscreen: bool,
+            dropped: Rc<Cell<bool>>,
+        }
+
+        impl Drop for PreviewPreparer {
+            fn drop(&mut self) {
+                self.dropped.set(true);
+            }
+        }
+
+        impl ScenePreparer for PreviewPreparer {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                let indices: Vec<usize> = ctx
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        (self.include_transparent || c.blend != BlendMode::AlphaBlend).then_some(i)
+                    })
+                    .collect();
+                let bucketed = bucketize_candidates(ctx.candidates, &indices);
+                let mut plan = FramePlan::new();
+                plan.push(FramePass::DrawRange {
+                    label: self.label,
+                    target: RenderTargetId::PrimaryColor,
+                    reads: vec![],
+                    load_op: LoadOp::Clear,
+                    depth: DepthPolicy::Clear,
+                    list: DrawListKind::Main,
+                    range: 0..bucketed.draws.len(),
+                });
+                if self.with_fullscreen && ctx.capabilities.supports_fullscreen_effects {
+                    plan.push(FramePass::Fullscreen {
+                        label: "preview-fx",
+                        target: RenderTargetId::PrimaryColor,
+                        reads: vec![],
+                        load_op: LoadOp::Load,
+                        depth: DepthPolicy::None,
+                        effect: FullscreenEffect::CustomProgram(TEXTURED_NO_LIGHT_PROGRAM.key()),
+                    });
+                }
+                PreparedView {
+                    custom_draws: Some(bucketed.draws),
+                    secondary_views: vec![],
+                    plan,
+                }
+            }
+        }
+
+        let plain_scene = crate::scene::CoreScene::create();
+        let preview_a = crate::scene::CoreScene::create();
+        let preview_b = crate::scene::CoreScene::create();
+
+        let dropped_a = Rc::new(Cell::new(false));
+        let dropped_b = Rc::new(Cell::new(false));
+
+        {
+            let a = preview_a.inner::<crate::scene::CoreScene>();
+            a.set_scene_preparer(Rc::new(PreviewPreparer {
+                label: "preview-a",
+                include_transparent: false,
+                with_fullscreen: true,
+                dropped: dropped_a.clone(),
+            }));
+            let mut lighting = SceneLighting::default();
+            lighting.custom_frame_params[0] = [10.0, 20.0, 0.0, 1.0];
+            lighting.ambient = [0.2, 0.3, 0.4];
+            a.set_lighting(lighting);
+        }
+        {
+            let b = preview_b.inner::<crate::scene::CoreScene>();
+            b.set_scene_preparer(Rc::new(PreviewPreparer {
+                label: "preview-b",
+                include_transparent: true,
+                with_fullscreen: false,
+                dropped: dropped_b.clone(),
+            }));
+            let mut lighting = SceneLighting::default();
+            lighting.custom_frame_params[0] = [30.0, 40.0, 0.0, 1.0];
+            lighting.ambient = [0.8, 0.7, 0.6];
+            b.set_lighting(lighting);
+        }
+
+        let full_caps = BackendCapabilities {
+            supports_shadows: true,
+            supports_water_reflection: true,
+            supports_fullscreen_effects: true,
+            supports_pixel_readback: true,
+            max_shadow_cascades: 2,
+        };
+        let candidates = [
+            sample_candidate(0, BlendMode::Opaque, 12.0),
+            sample_candidate(1, BlendMode::AlphaBlend, 4.0),
+        ];
+
+        let prepare = |scene: &ComRc<crate::comdef::IScene>, purpose: ViewPurpose| {
+            let core = scene.inner::<crate::scene::CoreScene>();
+            let lighting = core.lighting().clone();
+            let preparer = core.scene_preparer();
+            let ctx = ScenePrepareContext {
+                view_purpose: purpose,
+                camera: None,
+                viewport_extent: (640, 480),
+                clocks: FrameClocks::default(),
+                capabilities: full_caps,
+                candidates: &candidates,
+                lighting: &lighting,
+                opaque_count: 1,
+                cutout_count: 0,
+                transparent_count: 1,
+                shadow_cascade_counts: &[],
+                reflection_sun_count: 0,
+                reflection_only_count: 0,
+                primary_water: None,
+                has_harbor_refraction: false,
+                custom_fullscreen_effect: None,
+                color_visibility_probe: None,
+                shadow_tile_size: None,
+            };
+            let view = preparer.prepare_view(&ctx);
+            (lighting, view)
+        };
+
+        // Interleave Main + Preview A + Preview B preparation in the same process.
+        let (plain_light, plain_view) = prepare(&plain_scene, ViewPurpose::Main);
+        let (light_a, view_a) = prepare(&preview_a, ViewPurpose::OffscreenTarget);
+        let (light_b, view_b) = prepare(&preview_b, ViewPurpose::Capture);
+
+        for (view, count) in [(&plain_view, 2usize), (&view_a, 1usize), (&view_b, 2usize)] {
+            assert_eq!(view.plan.validate(&full_caps, |_| count), Ok(()));
+        }
+
+        // Plain scene retains untouched defaults and uses DefaultScenePreparer.
+        assert_eq!(plain_light.custom_frame_params, [[0.0; 4]; 5]);
+        assert!(plain_view.custom_draws.is_none());
+        assert!(
+            !plain_view
+                .plan
+                .passes()
+                .iter()
+                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
+        );
+
+        // Preview A and Preview B stay strictly isolated from each other and from Plain.
+        assert_eq!(light_a.custom_frame_params[0], [10.0, 20.0, 0.0, 1.0]);
+        assert_eq!(view_a.custom_draws.as_ref().map(Vec::len), Some(1));
+        assert!(
+            view_a
+                .plan
+                .passes()
+                .iter()
+                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
+        );
+
+        assert_eq!(light_b.custom_frame_params[0], [30.0, 40.0, 0.0, 1.0]);
+        assert_eq!(view_b.custom_draws.as_ref().map(Vec::len), Some(2));
+        assert!(
+            !view_b
+                .plan
+                .passes()
+                .iter()
+                .any(|p| matches!(p, FramePass::Fullscreen { label: "preview-fx", .. }))
+        );
+
+        // Dropping Preview A releases only its preparer; Plain and Preview B stay live.
+        drop(preview_a);
+        assert!(dropped_a.get());
+        assert!(!dropped_b.get());
+
+        let (light_b_after, view_b_after) = prepare(&preview_b, ViewPurpose::OffscreenTarget);
+        assert_eq!(light_b_after.custom_frame_params[0], [30.0, 40.0, 0.0, 1.0]);
+        assert_eq!(view_b_after.custom_draws.as_ref().map(Vec::len), Some(2));
+
+        drop(preview_b);
+        assert!(dropped_b.get());
     }
 }

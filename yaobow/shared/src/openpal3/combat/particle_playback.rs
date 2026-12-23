@@ -12,7 +12,7 @@ use common::store_ext::StoreExt2;
 #[cfg(not(vita))]
 use fileformats::pal3::{csf::CsfFile, particle::ParticleFile};
 #[cfg(not(vita))]
-use radiance::rendering::Pal3QuadDraw;
+use radiance::rendering::ClipSpaceQuadDraw;
 
 #[cfg(not(vita))]
 use super::{
@@ -565,7 +565,7 @@ impl ParticlePlayback {
         projection: &QuadProjection,
         resources: &BTreeMap<String, QuadTextureResource>,
         quad_context: QuadRenderContext,
-        out: &mut Vec<Pal3QuadDraw>,
+        out: &mut Vec<ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if let Some(runtime) = &self.simple {
             return runtime.prepare_draws(

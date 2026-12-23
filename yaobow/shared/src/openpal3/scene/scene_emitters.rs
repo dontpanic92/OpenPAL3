@@ -4,7 +4,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
     math::{Mat44, Vec3},
-    rendering::{MipmapMode, Pal3QuadDraw, RenderingEngine},
+    rendering::{MipmapMode, ClipSpaceQuadDraw, RenderingEngine},
     scene::Camera,
 };
 
@@ -73,7 +73,7 @@ impl ProtagonistSmoke {
         &self,
         camera: &Camera,
         origin: [f32; 3],
-    ) -> anyhow::Result<Vec<Pal3QuadDraw>> {
+    ) -> anyhow::Result<Vec<ClipSpaceQuadDraw>> {
         let mut draws = Vec::new();
         self.particles
             .prepare_draws(

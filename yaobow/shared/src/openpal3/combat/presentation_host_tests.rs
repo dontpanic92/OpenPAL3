@@ -10573,15 +10573,15 @@ fn shipped_trial_enemy_spell_absorbs_into_money_shield_and_publishes_money_feedb
 #[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engine() {
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct QuadSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for QuadSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10647,7 +10647,7 @@ fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engin
     }
     assert!(
         submitted_draws > 0 && !sink.batches.is_empty(),
-        "live BattlePresentationHost must submit Pal3QuadDraw batches for shipped Quad effect {quad_effect_id} (group={group})"
+        "live BattlePresentationHost must submit ClipSpaceQuadDraw batches for shipped Quad effect {quad_effect_id} (group={group})"
     );
     host.arena.scene.unload();
 }
@@ -10656,15 +10656,15 @@ fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engin
 #[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_engine() {
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct ParticleSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for ParticleSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10729,7 +10729,7 @@ fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_e
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Particle)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
             .count();
         if particle_draws > 0 {
             break;
@@ -10746,15 +10746,15 @@ fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_e
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_engine() {
     use fileformats::pal3::effect::EffectKind;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct CylinderSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for CylinderSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10825,7 +10825,7 @@ fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_e
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .count();
         if cylinder_draws > 0 {
             break;
@@ -10842,15 +10842,15 @@ fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_e
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_shocks_to_rendering_engine() {
     use fileformats::pal3::effect::EffectKind;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct ShockSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for ShockSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10921,7 +10921,7 @@ fn shipped_battle_presentation_host_submits_live_effect_shocks_to_rendering_engi
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .count();
         if shock_draws > 0 {
             break;
@@ -10988,15 +10988,15 @@ fn shipped_battle_presentation_host_applies_live_effect_quake_to_camera() {
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_engine() {
     use fileformats::pal3::effect::EffectKind;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct ExplosiveSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for ExplosiveSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11067,7 +11067,7 @@ fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .count();
         if explosive_draws > 0 {
             break;
@@ -11084,15 +11084,15 @@ fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_meteors_to_rendering_engine() {
     use fileformats::pal3::effect::EffectKind;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct MeteorSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
 
     impl RenderingEngine for MeteorSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11163,7 +11163,7 @@ fn shipped_battle_presentation_host_submits_live_effect_meteors_to_rendering_eng
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .count();
         if meteor_draws > 0 {
             break;
@@ -11230,14 +11230,14 @@ fn shipped_battle_presentation_host_applies_live_effect_time_scale() {
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_battle_presentation_host_submits_live_effect_grids_to_rendering_engine() {
     use fileformats::pal3::effect::EffectKind;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+    use radiance::rendering::{ClipSpaceQuadDraw, RenderingEngine};
 
     #[derive(Default)]
     struct GridSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
+        batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
     impl RenderingEngine for GridSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11308,7 +11308,7 @@ fn shipped_battle_presentation_host_submits_live_effect_grids_to_rendering_engin
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .count();
         if grid_draws > 0 {
             break;
@@ -11417,7 +11417,7 @@ fn shipped_pal3a_pol_battle_effects_mount_with_authored_alpha_tracks() {
                     && pose.visible
                     && pose.blend_opacity.is_some_and(|alpha| alpha < 1.)
                 {
-                    let (_, _, model) =
+                    let (_, _, model, _) =
                         runtime.model_entities.get(&id).expect("shipped POL mounts");
                     assert!(
                         scene
@@ -11449,15 +11449,15 @@ fn shipped_pal3a_pol_battle_effects_mount_with_authored_alpha_tracks() {
 #[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_sparticle_layers_submit_and_retire() {
     use radiance::{
-        rendering::{BlendMode, Pal3QuadDraw, RenderingEngine, ShaderProgram},
+        rendering::{BlendMode, ClipSpaceQuadDraw, RenderingEngine},
         scene::Camera,
     };
 
     #[derive(Default)]
-    struct Sink(Vec<Pal3QuadDraw>);
+    struct Sink(Vec<ClipSpaceQuadDraw>);
 
     impl RenderingEngine for Sink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.0 = draws;
             Ok(())
         }
@@ -11506,7 +11506,7 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
     runtime.world.advance_to(0.1).unwrap();
     assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);
     for draw in &sink.0 {
-        assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
+        assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
         assert_eq!(draw.material().blend(), BlendMode::SourceDestinationAlpha);
         assert!(draw.material().params().fog_exempt);
         assert!(draw.vertices().count() > 0);
@@ -11769,8 +11769,8 @@ fn shipped_pal3a_wang_pengxu_activation_pulse_and_revert_artwork() {
             saw_cylinders |= texture
                 .to_ascii_lowercase()
                 .ends_with("/effect/guang12.tga");
-            saw_particles |=
-                expected.material().program() == radiance::rendering::ShaderProgram::Pal3Particle;
+            saw_particles |= expected.material().program_spec()
+                == &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM;
             assert_eq!(actual.material().textures()[0].name(), texture);
             assert_eq!(actual.vertices().data(), expected.vertices().data());
             assert_eq!(actual.local_to_clip(), expected.local_to_clip());
@@ -12759,15 +12759,15 @@ fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
 #[cfg(not(vita))]
 #[derive(Default)]
 struct QuadSink {
-    batches: Vec<Vec<radiance::rendering::Pal3QuadDraw>>,
+    batches: Vec<Vec<radiance::rendering::ClipSpaceQuadDraw>>,
 }
 
 #[cfg(not(vita))]
 impl radiance::rendering::RenderingEngine for QuadSink {
     fn submit_quads(
         &mut self,
-        draws: Vec<radiance::rendering::Pal3QuadDraw>,
-    ) -> Result<(), Vec<radiance::rendering::Pal3QuadDraw>> {
+        draws: Vec<radiance::rendering::ClipSpaceQuadDraw>,
+    ) -> Result<(), Vec<radiance::rendering::ClipSpaceQuadDraw>> {
         self.batches.push(draws);
         Ok(())
     }

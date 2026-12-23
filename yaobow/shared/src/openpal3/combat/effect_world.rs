@@ -1126,15 +1126,15 @@ mod tests {
     #[cfg(not(vita))]
     #[derive(Default)]
     struct Sink {
-        draws: Vec<radiance::rendering::Pal3QuadDraw>,
+        draws: Vec<radiance::rendering::ClipSpaceQuadDraw>,
     }
 
     #[cfg(not(vita))]
     impl radiance::rendering::RenderingEngine for Sink {
         fn submit_quads(
             &mut self,
-            draws: Vec<radiance::rendering::Pal3QuadDraw>,
-        ) -> Result<(), Vec<radiance::rendering::Pal3QuadDraw>> {
+            draws: Vec<radiance::rendering::ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<radiance::rendering::ClipSpaceQuadDraw>> {
             self.draws = draws;
             Ok(())
         }

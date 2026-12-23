@@ -279,7 +279,6 @@ mod tests {
     use radiance::{
         comdef::ISceneExt,
         math::{Transform, Vec3},
-        rendering::ShaderProgram,
         scene::CoreScene,
     };
     use std::rc::Rc;
@@ -506,7 +505,7 @@ mod tests {
             for node in &pair.nodes {
                 let mesh = node.get_component(IStaticMeshComponent::uuid()).unwrap();
                 for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
-                    assert_eq!(geometry.material.program(), ShaderProgram::Pal3Actor);
+                    assert_eq!(geometry.material.program(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
                     assert!(
                         geometry.material.textures()[0]
                             .name()

@@ -18,7 +18,6 @@ use std::rc::Rc;
 use ash::vk;
 
 use crate::math::{Mat44, Transform, Vec3};
-use crate::rendering::ShaderProgram;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
 
 use super::descriptor_managers::DescriptorManager;
@@ -108,7 +107,7 @@ pub struct ShadowMap {
     cutout_vert_module: vk::ShaderModule,
     cutout_frag_module: vk::ShaderModule,
     /// Depth pipelines keyed by caster vertex stride (one per distinct
-    /// `ShaderProgram` vertex layout; POSITION is always at offset 0).
+    /// program vertex layout; POSITION is always at offset 0).
     pipelines: RefCell<HashMap<u32, Rc<ShadowPipeline>>>,
     /// Cutout (alpha-tested) depth pipelines, keyed by shader program. These
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
@@ -213,7 +212,7 @@ impl ShadowMap {
     }
 
     /// Get (creating on first use) the depth pipeline for a caster
-    /// `ShaderProgram`. Opaque pipelines are keyed by vertex stride: every program
+    /// program. Opaque pipelines are keyed by vertex stride: every program
     /// keeps POSITION first at offset 0, so two programs with the same stride
     /// share a pipeline.
     pub fn pipeline_for(
@@ -280,31 +279,12 @@ impl ShadowMap {
         let layout = self.device.create_pipeline_layout(&layout_info).unwrap();
 
         let entry = std::ffi::CString::new("main").unwrap();
-        let grass = cutout && program.builtin() == Some(ShaderProgram::GrassWind);
+        let grass =
+            cutout && program.surface_role() == crate::rendering::SurfaceRole::GrassWind;
         // Some programs repurpose uv_xform (for example grass wind), or
         // sample their first texture without applying the transform.
-        let transform_uv = match program {
-            crate::rendering::ProgramSpec::Custom(desc) => {
-                desc.shadow_caster == crate::rendering::ShadowCasterPolicy::CutoutTransformUv
-            }
-            crate::rendering::ProgramSpec::Builtin(shader) => matches!(
-                shader,
-                ShaderProgram::TexturedNoLight
-                    | ShaderProgram::Pal3aShadow
-                    | ShaderProgram::Pal3SceneSprite
-                    | ShaderProgram::TexturedLightmap
-                    | ShaderProgram::TexturedDynamicLit
-                    | ShaderProgram::StaticVertexGloss
-                    | ShaderProgram::Pal5SkinLit
-                    | ShaderProgram::Pal5NormalLit
-                    | ShaderProgram::Pal5SkinNormalLit
-                    | ShaderProgram::Pal5PrelitGloss
-                    | ShaderProgram::Pal3Actor
-                    | ShaderProgram::Pal3Lightmap
-                    | ShaderProgram::Pal3Prop
-                    | ShaderProgram::Pal5PrelitLit
-            ),
-        };
+        let transform_uv =
+            program.desc().shadow_caster == crate::rendering::ShadowCasterPolicy::CutoutTransformUv;
         let mut cutout_values = [0; 8];
         cutout_values[..4].copy_from_slice(&u32::from(grass).to_ne_bytes());
         cutout_values[4..].copy_from_slice(&u32::from(transform_uv).to_ne_bytes());
@@ -481,75 +461,7 @@ impl Drop for ShadowMap {
 }
 
 fn program_components(program: crate::rendering::ProgramSpec) -> VertexComponents {
-    match program {
-        crate::rendering::ProgramSpec::Custom(desc) => desc.vertex_components,
-        crate::rendering::ProgramSpec::Builtin(shader) => match shader {
-            ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle => {
-                VertexComponents::POSITION
-                    | VertexComponents::DIFFUSE_ARGB
-                    | VertexComponents::TEXCOORD
-            }
-        ShaderProgram::Pal5PrelitLit => {
-            VertexComponents::POSITION
-                | VertexComponents::NORMAL
-                | VertexComponents::TEXCOORD
-                | VertexComponents::DIFFUSE_ARGB
-        }
-        ShaderProgram::TexturedNoLight
-        | ShaderProgram::Pal5Water
-        | ShaderProgram::Pal3aShadow
-        | ShaderProgram::Pal3SceneSprite => VertexComponents::POSITION | VertexComponents::TEXCOORD,
-        ShaderProgram::TexturedLightmap => {
-            VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2
-        }
-        ShaderProgram::TexturedDualUv | ShaderProgram::Pal3Lightmap => {
-            VertexComponents::POSITION
-                | VertexComponents::NORMAL
-                | VertexComponents::TEXCOORD
-                | VertexComponents::TEXCOORD2
-        }
-        ShaderProgram::GradientY => VertexComponents::POSITION | VertexComponents::TEXCOORD,
-        ShaderProgram::TexturedDynamicLit
-        | ShaderProgram::StaticVertexGloss
-        | ShaderProgram::Pal5SkinLit
-        | ShaderProgram::Pal5NormalLit
-        | ShaderProgram::Pal5SkinNormalLit
-        | ShaderProgram::Pal5RigidNormalLit => {
-            let mut components =
-                VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
-            if matches!(
-                shader,
-                ShaderProgram::Pal5NormalLit
-                    | ShaderProgram::Pal5SkinNormalLit
-                    | ShaderProgram::Pal5RigidNormalLit
-            ) {
-                components |= VertexComponents::TANGENT;
-            }
-            components
-        }
-        ShaderProgram::TerrainSplat | ShaderProgram::Pal5PrelitGloss => {
-            VertexComponents::POSITION
-                | VertexComponents::NORMAL
-                | VertexComponents::TEXCOORD
-                | VertexComponents::DIFFUSE_ARGB
-        }
-        ShaderProgram::GrassWind => {
-            VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2
-        }
-        ShaderProgram::Pal3Actor => {
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD
-        }
-        ShaderProgram::Pal3Geom => {
-            VertexComponents::POSITION
-                | VertexComponents::NORMAL
-                | VertexComponents::TEXCOORD
-                | VertexComponents::DIFFUSE_ARGB
-        }
-        ShaderProgram::Pal3Prop => {
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD
-        }
-    }
-    }
+    program.desc().vertex_components
 }
 
 fn create_shadow_render_pass(

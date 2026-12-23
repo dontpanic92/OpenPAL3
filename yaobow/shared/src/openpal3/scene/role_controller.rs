@@ -15,7 +15,8 @@ use radiance::components::mesh::{
     TexCoord,
 };
 use radiance::math::{Mat44, Transform, Vec3};
-use radiance::rendering::{ComponentFactory, MaterialDef, Pal3ActorMaterialDef};
+use crate::openpal3::presentation::Pal3ActorMaterialDef;
+use radiance::rendering::{ComponentFactory, MaterialDef};
 use radiance::scene::CoreEntity;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -2025,7 +2026,7 @@ impl RoleController {
             log::warn!("Missing PAL3 role texture {path}");
             return false;
         };
-        let material = radiance::rendering::Pal3ActorMaterialDef::create(&path, |_| Some(file));
+        let material = crate::openpal3::presentation::Pal3ActorMaterialDef::create(&path, |_| Some(file));
         let Some(texture) = material.textures().first().cloned() else {
             return false;
         };
@@ -2491,11 +2492,11 @@ pub(crate) fn create_mv3_animation_from_open_file(
             });
             let (diffuse, ambient, emissive) = authored.lighting_colors();
             let mut params = *material.params();
-            params.pal3_actor_diffuse = diffuse;
+            params.custom_diffuse = diffuse;
             params.tint[3] = diffuse[3];
             params.ambient = ambient;
             params.emissive = emissive;
-            params.pal3_light_sample = light_sample;
+            params.light_sample_point = light_sample;
             frames.push(create_geometry_frames(
                 model,
                 mesh_index,

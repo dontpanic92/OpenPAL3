@@ -117,6 +117,11 @@ impl Exhibit {
         let radius = Vec3::sub(&max, &center).norm();
         ensure!(radius.is_finite() && radius > 0., "invalid exhibit bounds");
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(std::rc::Rc::new(
+                crate::openpal3::presentation::Pal3ScenePreparer,
+            ));
         scene.set_lighting(SceneLighting::new([1.; 3], Vec::new()));
         scene.add_entity(model.clone());
         scene.load();
@@ -224,6 +229,11 @@ impl StudyGallery {
 
     fn new(models: [Option<ComRc<IEntity>>; STUDY_SLOTS.len()]) -> Self {
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(std::rc::Rc::new(
+                crate::openpal3::presentation::Pal3ScenePreparer,
+            ));
         scene.set_lighting(SceneLighting::new([1.; 3], Vec::new()));
         for model in models.iter().flatten() {
             scene.add_entity(model.clone());

@@ -414,7 +414,7 @@ impl Pal5Sun {
     pub fn update(&self, eye: Vec3) -> Vec3 {
         let center = self.placement.center(eye);
         let offset = Vec3::sub(&center, &eye);
-        let Some(matrix) = radiance::scene::pal5_sun_frame(center, eye, self.scale) else {
+        let Some(matrix) = radiance::scene::sun_billboard_frame(center, eye, self.scale) else {
             self.entity.set_visible(false);
             return offset;
         };

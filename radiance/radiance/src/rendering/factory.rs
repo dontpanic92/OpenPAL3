@@ -32,7 +32,7 @@ pub trait ComponentFactory {
         false
     }
 
-    fn supports_pal3_node_blend(&self) -> bool {
+    fn supports_custom_material_params(&self) -> bool {
         false
     }
 

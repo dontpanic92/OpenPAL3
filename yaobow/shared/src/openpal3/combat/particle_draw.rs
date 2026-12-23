@@ -79,7 +79,7 @@ impl ParticleMaterialContract {
         context: ParticleRenderContext,
     ) -> Result<radiance::rendering::MaterialDef, PlaybackError> {
         use radiance::rendering::{
-            BlendMode, CullMode, DepthMode, FilterMode, MaterialDef, MaterialParams, ShaderProgram,
+            BlendMode, CullMode, DepthMode, FilterMode, MaterialDef, MaterialParams,
         };
         let depth_test = self.depth_test.unwrap_or(context.depth_test);
         if (depth_test && context.depth_function != 2)
@@ -116,7 +116,7 @@ impl ParticleMaterialContract {
             }
             _ => return Err(PlaybackError::UnsupportedKind),
         };
-        Ok(MaterialDef::builder(ShaderProgram::Pal3Particle)
+        Ok(MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
             .debug_name(self.resource_name)
             .textures_with_samplers(vec![texture], vec![sampler])
             .blend(blend)
@@ -158,7 +158,7 @@ impl ParticleDrawPacket {
         projection: &super::quad_projection::QuadProjection,
         resource: &super::quad_material::QuadTextureResource,
         context: ParticleRenderContext,
-    ) -> Result<radiance::rendering::Pal3QuadDraw, PlaybackError> {
+    ) -> Result<radiance::rendering::ClipSpaceQuadDraw, PlaybackError> {
         if self.texture_name.as_ref().is_none_or(|name| {
             !name
                 .replace('\\', "/")
@@ -179,8 +179,8 @@ pub(super) fn gpu_draw(
     vertices: &[ParticleVertex],
     projection: &super::quad_projection::QuadProjection,
     material: radiance::rendering::MaterialDef,
-) -> Result<radiance::rendering::Pal3QuadDraw, PlaybackError> {
-    use radiance::rendering::{Pal3QuadDraw, VertexBuffer, VertexComponents};
+) -> Result<radiance::rendering::ClipSpaceQuadDraw, PlaybackError> {
+    use radiance::rendering::{ClipSpaceQuadDraw, VertexBuffer, VertexComponents};
     let size = vertices
         .len()
         .checked_mul(24)
@@ -199,7 +199,7 @@ pub(super) fn gpu_draw(
             bytes.extend(value.to_le_bytes());
         }
     }
-    Pal3QuadDraw::new(
+    ClipSpaceQuadDraw::new(
         VertexBuffer::new_with_data_blob(
             VertexComponents::POSITION
                 | VertexComponents::DIFFUSE_ARGB
@@ -448,7 +448,7 @@ mod tests {
     #[cfg(not(vita))]
     #[test]
     fn gpu_particles_copy_camera_space_packets_and_reject_mismatched_resources_or_state() {
-        use radiance::rendering::{BlendMode, ShaderProgram, TextureStore};
+        use radiance::rendering::{BlendMode, TextureStore};
         let file = definition();
         let mut packet =
             prepare_group("effect/fixture.par", &file, 0, &group(), &IDENTITY).unwrap();
@@ -463,7 +463,7 @@ mod tests {
                 .unwrap();
         let context = render_context();
         let draw = packet.gpu_draw(&projection, &resource, context).unwrap();
-        assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
+        assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
         assert_eq!(draw.material().blend(), BlendMode::Additive);
         assert_eq!(draw.material().params().alpha_ref, -1.);
         assert_eq!(

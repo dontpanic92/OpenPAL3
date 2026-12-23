@@ -297,6 +297,9 @@ fn load_companion(assets: &Rc<AssetManager>, model: &str, name: String) -> Optio
 impl CarouselScene {
     pub(crate) fn load(assets: &Rc<AssetManager>, carousel: &CarouselState) -> Result<Self> {
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(crate::openpal3::presentation::Pal3ScenePreparer));
         let mut lighting = SceneLighting::default();
         lighting.ambient = [0.8, 0.8, 0.8];
         scene.set_lighting(lighting);

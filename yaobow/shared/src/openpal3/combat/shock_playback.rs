@@ -1,5 +1,5 @@
 //! Clean-room PAL3/PAL3A `CEffShock` (`EffectKind::Shock`, `0x346f181e`) playback
-//! and GPU draw submission via the shared `Pal3QuadDraw` / `QuadSubmission` pipeline.
+//! and GPU draw submission via the shared `ClipSpaceQuadDraw` / `QuadSubmission` pipeline.
 //!
 //! Recovered from `PAL3unpacked.exe` (`CEffShock` vtable `0x56fadc`:
 //! `Init` `0x4d3a50`, `Create` `0x4d3ad0`, `Update` `0x4d3dc0`, `Render` `0x4d4110`,
@@ -460,7 +460,7 @@ impl ShockPlayback {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-        out: &mut Vec<radiance::rendering::Pal3QuadDraw>,
+        out: &mut Vec<radiance::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if self.finished || self.quads.is_empty() {
             return Ok(());
@@ -588,7 +588,7 @@ mod tests {
         #[cfg(not(vita))]
         {
             use super::super::{quad_material::QuadRenderContext, quad_projection::QuadProjection};
-            use radiance::rendering::{MipmapMode, ShaderProgram, TextureStore};
+            use radiance::rendering::{MipmapMode, TextureStore};
             let proj = QuadProjection::perspective(60., 800, 600, 1., 1000., 0).unwrap();
             let tex = TextureStore::get_or_update_straight("test::shock-draw", || {
                 Some(image::RgbaImage::from_pixel(
@@ -607,7 +607,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(draws.len(), 1);
-            assert_eq!(draws[0].material().shader(), ShaderProgram::Pal3Quad);
+            assert_eq!(draws[0].material().shader(), &crate::openpal3::presentation::PAL3_QUAD_PROGRAM);
             assert_eq!(draws[0].vertices().count(), 6 * 6);
         }
 

@@ -3,8 +3,7 @@ use std::{collections::BTreeMap, io, rc::Rc};
 use common::store_ext::StoreExt2;
 use fileformats::pal3::sparticle::{SParticleEmitter, SParticleFile, SParticleShape};
 use radiance::rendering::{
-    BlendMode, CullMode, DepthMode, FilterMode, MaterialDef, MaterialParams, Pal3QuadDraw,
-    ShaderProgram,
+    BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, FilterMode, MaterialDef, MaterialParams,
 };
 
 use super::{
@@ -149,7 +148,7 @@ impl SParticleRuntime {
         projection: &QuadProjection,
         resources: &BTreeMap<String, QuadTextureResource>,
         context: QuadRenderContext,
-        out: &mut Vec<Pal3QuadDraw>,
+        out: &mut Vec<ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         let (name, blend) = match self.asset.file.blend {
             1 => ("Particle1.gbf", BlendMode::SourceDestinationAlpha),
@@ -190,7 +189,7 @@ impl SParticleRuntime {
             if vertices.is_empty() {
                 continue;
             }
-            let material = MaterialDef::builder(ShaderProgram::Pal3Particle)
+            let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
                 .debug_name(name)
                 .textures_with_samplers(vec![resource.texture.clone()], vec![sampler])
                 .blend(blend)

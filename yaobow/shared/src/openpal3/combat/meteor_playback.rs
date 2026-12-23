@@ -1,6 +1,6 @@
 //! Clean-room PAL3/PAL3A `EffectKind::Meteor` (`0x4cdda041`, native `CEffMeteor`
 //! in `EffMeteor.cpp`) playback and GPU draw submission via the shared
-//! `Pal3QuadDraw` / `QuadSubmission` pipeline.
+//! `ClipSpaceQuadDraw` / `QuadSubmission` pipeline.
 //!
 //! Recovered from `PAL3unpacked.exe` (`0x56f978`: `Create` `0x4cb5e0`, `Init`
 //! `0x4cb800`, `Render` `0x4cbc50`, `Update` `0x4cbfc0`, `RunTask` `0x4cc4c0`,
@@ -579,7 +579,7 @@ impl MeteorPlayback {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-        out: &mut Vec<radiance::rendering::Pal3QuadDraw>,
+        out: &mut Vec<radiance::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if !self.visible {
             return Ok(());

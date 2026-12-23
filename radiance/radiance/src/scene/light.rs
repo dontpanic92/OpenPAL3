@@ -1,6 +1,6 @@
 use crate::math::{Mat44, Vec3};
 
-pub fn pal5_sun_frame(center: Vec3, eye: Vec3, scale: f32) -> Option<Mat44> {
+pub fn sun_billboard_frame(center: Vec3, eye: Vec3, scale: f32) -> Option<Mat44> {
     let mut at = Vec3::sub(&center, &eye);
     if at.norm2() <= f32::EPSILON {
         return None;
@@ -46,33 +46,8 @@ pub struct SceneLightShading {
     pub ambient: [f32; 3],
     /// Constant, linear and quadratic denominator coefficients.
     pub attenuation: [f32; 3],
-    /// Scene and arena LGT lights are excluded from the baked POL pass.
-    pub affects_pal3_lightmap: bool,
-}
-
-impl SceneLightShading {
-    /// PAL3 gbengine's GetEffectOnPoint ranks by attenuated diffuse intensity.
-    /// The clamp is for selection only; vertex shading uses the raw curve.
-    pub fn select_pal3(point: Vec3, lights: impl IntoIterator<Item = Self>) -> [Option<Self>; 2] {
-        let mut selected = [None; 2];
-        let mut scores = [0.; 2];
-        for light in lights {
-            let distance = Vec3::sub(&light.position, &point).norm();
-            let [a0, a1, a2] = light.attenuation;
-            let attenuation = (1. / (a0 + distance * (a1 + distance * a2))).min(1.);
-            let score = light.diffuse.iter().sum::<f32>() / 3. * attenuation;
-            if score > scores[0] {
-                selected[1] = selected[0];
-                scores[1] = scores[0];
-                selected[0] = Some(light);
-                scores[0] = score;
-            } else if score > scores[1] {
-                selected[1] = Some(light);
-                scores[1] = score;
-            }
-        }
-        selected
-    }
+    /// Whether this light is eligible to illuminate baked/lightmapped geometry.
+    pub affects_baked: bool,
 }
 
 impl SceneLight {
@@ -151,21 +126,6 @@ impl Fog {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Pal3Fog {
-    Height {
-        color: [f32; 3],
-        plane_offset: f32,
-        affects_vertex_color: bool,
-    },
-    Depth {
-        color: [f32; 3],
-        start: f32,
-        end: f32,
-        strength: f32,
-    },
-}
-
 /// Per-scene post-process bloom ("Glow"), modeled on PAL5's `glow.psh`
 /// pipeline: bright-pass `max(color - threshold, 0) / (1 - threshold)` into a
 /// 512×512 target, `blur_iterations` symmetric ping-pong bilinear 2×2 box-blur
@@ -190,43 +150,33 @@ impl Bloom {
     }
 }
 
-/// Lighting inputs for PAL5's unshadowed rigid gloss and attached-skin callbacks.
-#[derive(Debug, Clone, Copy)]
-pub struct Pal5UnshadowedLighting {
-    pub gloss_specular: f32,
-    pub skin_ambient_scale: f32,
-}
-
-/// Which world buckets PAL5Q's planar water reflection pass renders.
+/// Which world buckets a planar water reflection pass renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaterReflectionScope {
-    /// Sky only (`Reflection <= 1` in gameplay; `0x85d1d0`).
+    /// Sky only.
     SkyOnly,
-    /// Sky and terrain only (`Reflection == 2` in gameplay; `0x85d2fd`).
+    /// Sky and terrain only.
     TerrainOnly,
-    /// Full world: sky, terrain, props, effects, NPCs, players, and sun (`Reflection >= 3` or title state 4).
+    /// Full world: sky, terrain, props, effects, characters, and sun.
     #[default]
     Full,
 }
 
 /// Per-scene lighting environment consumed by the renderer when shading
-/// dynamically-lit objects (e.g. PAL3 actors and scenery).
+/// dynamically-lit objects.
 #[derive(Debug, Clone, Default)]
 pub struct SceneLighting {
     /// Flat ambient term added to every lit fragment.
     pub ambient: [f32; 3],
     /// Active point lights.
     pub lights: Vec<SceneLight>,
-    /// Scale of authored emissive RGB for PAL3 actor and baked-plus-light draws.
-    pub pal3_emissive_factor: f32,
+    /// Scale of authored emissive RGB for shaders that consume `timeParams.y`.
+    pub emissive_scale: f32,
     /// Optional directional sun light. When present, lit shaders add a
     /// Lambert term for it with no attenuation, on top of ambient and the
     /// point lights.
     pub sun: Option<DirectionalLight>,
     /// Whether the renderer should build cascaded shadow maps for `sun`.
-    /// Directional illumination and shadowing are independent: PAL5 uses a
-    /// sun but the original scene pass relies on its authored shadow
-    /// geometry, while other games may opt into renderer-generated CSM.
     pub sun_casts_shadows: bool,
     /// Optional direction toward the sun for shadow fitting and culling only.
     pub sun_shadow_direction: Option<Vec3>,
@@ -235,31 +185,29 @@ pub struct SceneLighting {
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// disables this general fog path.
     pub fog: Option<Fog>,
-    /// Shader-local fog for PAL5Q shadowed terrain and static gloss.
-    pub pal5_shadowed_world_fog: Option<Fog>,
-    pub pal3_fog: Option<Pal3Fog>,
+    /// Optional secondary linear fog forwarded in the secondary fog UBO slots.
+    pub secondary_fog: Option<Fog>,
+    /// Custom per-frame fog parameter vector forwarded to custom game shaders.
+    pub custom_fog_params: [f32; 4],
+    /// Custom per-frame fog color vector forwarded to custom game shaders.
+    pub custom_fog_color: [f32; 4],
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
     /// World position of the scatter source and its additive exposure.
     pub light_scatter: Option<(Vec3, f32)>,
-    /// Authored world position for a PAL5 sun clump that does not follow the eye.
-    pub pal5_fixed_sun_position: Option<Vec3>,
-    /// Far-plane multiplier for PAL5Q planar water reflections (`0.50` at quality 2, `0.75` at quality 3, `1.0` at quality 4+ or title).
-    pub pal5_water_reflection_far_scale: f32,
-    /// World buckets rendered into PAL5Q's planar water reflection pass.
-    pub pal5_water_reflection_scope: WaterReflectionScope,
+    /// Authored world position for a fixed sun billboard that does not follow the eye.
+    pub fixed_sun_position: Option<Vec3>,
+    /// Far-plane multiplier for planar water reflections.
+    pub water_reflection_far_scale: f32,
+    /// World buckets rendered into the planar water reflection pass.
+    pub water_reflection_scope: WaterReflectionScope,
     /// Scene-wide grass tint; absent means the atlas colors are unmodified.
     pub grass_color: Option<[f32; 3]>,
     /// Fraction of grass color retained in full shadow, defaulting to one.
     pub grass_shadow_ambient: Option<f32>,
-    /// Extra ambient for authored PAL5 static gloss, beyond the map-scaled value in `ambient`.
-    pub pal5_static_gloss_lift: Option<[f32; 3]>,
-    /// Blend weight for a PAL5 skin atomic's authored ambient override.
-    pub pal5_skin_ambient_mix: Option<f32>,
-    pub pal5_unshadowed: Option<Pal5UnshadowedLighting>,
-    /// Unscaled (ambient, sun) RGB for PAL5 fixed-function prelight, when
-    /// the scene's programmable lighting has separate map gains.
-    pub pal5_prelit_colors: Option<([f32; 3], [f32; 3])>,
+    /// Opaque per-frame extension `vec4` slots forwarded verbatim to custom
+    /// shaders starting at UBO byte offset 1024.
+    pub custom_frame_params: [[f32; 4]; 5],
 }
 
 impl SceneLighting {
@@ -267,25 +215,23 @@ impl SceneLighting {
         Self {
             ambient,
             lights,
-            pal3_emissive_factor: 0.0,
+            emissive_scale: 0.0,
             sun: None,
             sun_casts_shadows: true,
             sun_shadow_direction: None,
             projected_sun_shadows: None,
             fog: None,
-            pal3_fog: None,
+            secondary_fog: None,
+            custom_fog_params: [0.0; 4],
+            custom_fog_color: [0.0; 4],
             bloom: None,
             light_scatter: None,
-            pal5_fixed_sun_position: None,
-            pal5_water_reflection_far_scale: 1.0,
-            pal5_water_reflection_scope: WaterReflectionScope::Full,
+            fixed_sun_position: None,
+            water_reflection_far_scale: 1.0,
+            water_reflection_scope: WaterReflectionScope::Full,
             grass_color: None,
             grass_shadow_ambient: None,
-            pal5_static_gloss_lift: None,
-            pal5_skin_ambient_mix: None,
-            pal5_unshadowed: None,
-            pal5_prelit_colors: None,
-            pal5_shadowed_world_fog: None,
+            custom_frame_params: [[0.0; 4]; 5],
         }
     }
 
@@ -295,25 +241,23 @@ impl SceneLighting {
         Self {
             ambient,
             lights,
-            pal3_emissive_factor: 0.0,
+            emissive_scale: 0.0,
             sun: Some(sun),
             sun_casts_shadows: true,
             sun_shadow_direction: None,
             projected_sun_shadows: None,
             fog: None,
-            pal3_fog: None,
+            secondary_fog: None,
+            custom_fog_params: [0.0; 4],
+            custom_fog_color: [0.0; 4],
             bloom: None,
             light_scatter: None,
-            pal5_fixed_sun_position: None,
-            pal5_water_reflection_far_scale: 1.0,
-            pal5_water_reflection_scope: WaterReflectionScope::Full,
+            fixed_sun_position: None,
+            water_reflection_far_scale: 1.0,
+            water_reflection_scope: WaterReflectionScope::Full,
             grass_color: None,
             grass_shadow_ambient: None,
-            pal5_static_gloss_lift: None,
-            pal5_skin_ambient_mix: None,
-            pal5_unshadowed: None,
-            pal5_prelit_colors: None,
-            pal5_shadowed_world_fog: None,
+            custom_frame_params: [[0.0; 4]; 5],
         }
     }
 

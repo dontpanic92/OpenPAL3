@@ -11,8 +11,9 @@ use radiance::{
     comdef::{IAnimatedMeshComponent, IEntity, IEntityExt},
     components::mesh::{AnimatedMeshComponent, Geometry, MorphTarget, TexCoord},
     math::{Mat44, Quaternion, Vec3},
-    rendering::{ComponentFactory, Pal3ActorMaterialDef, VertexBuffer, VertexComponents},
+    rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
+use crate::openpal3::presentation::Pal3ActorMaterialDef;
 
 struct Skin {
     mesh: Mesh,
@@ -386,12 +387,12 @@ pub(crate) fn create_animation_from_msh(
                 |path| vfs.open(path).ok(),
             );
             let mut params = *definition.params();
-            params.pal3_actor_diffuse = material.diffuse;
+            params.custom_diffuse = material.diffuse;
             params.tint[3] = material.diffuse[3];
             params.ambient = material.ambient;
             params.emissive = material.emissive;
             // MSH initializes its mesh-level sample vector at +0xfc to zero.
-            params.pal3_light_sample = Some([0.; 3]);
+            params.light_sample_point = Some([0.; 3]);
             let mut positions = vec![];
             let mut normals = vec![];
             let mut uv = vec![];

@@ -6,7 +6,7 @@ use super::{device::Device, shader::VulkanShader, texture::VulkanTexture};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::{
     BlendMode, ColorOverridePolicy, DepthMode, MaterialDef, MaterialKey, MaterialParams,
-    ProgramHandle, ProgramSpec, ShaderProgram,
+    ProgramHandle, ProgramSpec,
 };
 use ash::vk;
 use std::cell::Cell;
@@ -105,15 +105,10 @@ impl VulkanMaterial {
             return false;
         }
         // An authored material alpha can itself determine the original blend key.
-        match program {
-            ProgramSpec::Builtin(ShaderProgram::Pal5PrelitLit) => true,
-            ProgramSpec::Builtin(
-                ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap,
-            ) => params.tint[3] == 1.,
-            ProgramSpec::Custom(desc) => {
-                desc.color_override == ColorOverridePolicy::PrelitTintFlag && params.tint[3] == 1.
-            }
-            ProgramSpec::Builtin(_) => false,
+        match program.color_override_policy() {
+            ColorOverridePolicy::PrelitMultiplyAlpha => true,
+            ColorOverridePolicy::PrelitTintFlag => params.tint[3] == 1.,
+            ColorOverridePolicy::Unsupported => false,
         }
     }
 
@@ -165,7 +160,7 @@ impl VulkanMaterial {
         color: [u8; 4],
         fade: Option<u8>,
     ) {
-        if self.key.program == ShaderProgram::Pal5PrelitLit {
+        if self.program_spec.color_override_policy() == ColorOverridePolicy::PrelitMultiplyAlpha {
             let authored_alpha = (params.tint[3] * 255.).round() as u16;
             let alpha = authored_alpha * u16::from(color[3]) / 255;
             params.tint = color.map(|channel| f32::from(channel) / 255.);
@@ -175,10 +170,7 @@ impl VulkanMaterial {
             return;
         }
         params.tint = color.map(|channel| channel as f32 / 255.);
-        if matches!(
-            self.program_spec,
-            ProgramSpec::Custom(desc) if desc.color_override == ColorOverridePolicy::PrelitTintFlag
-        ) {
+        if self.program_spec.color_override_policy() == ColorOverridePolicy::PrelitTintFlag {
             // Legacy prelit draws ignore material tint unless an instance overrides it.
             params.ambient[2] = 1.;
         }

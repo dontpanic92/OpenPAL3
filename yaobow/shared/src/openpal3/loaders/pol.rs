@@ -7,10 +7,10 @@ use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
 #[cfg(vulkan)]
-use radiance::rendering::{AlphaKind, ShaderProgram, TextureAnimation};
+use radiance::rendering::{AlphaKind, TextureAnimation};
+use crate::openpal3::presentation::{Pal3ActorMaterialDef, Pal3GeomMaterialDef};
 use radiance::rendering::{
-    BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3ActorMaterialDef,
-    Pal3GeomMaterialDef, SamplerDef, SimpleMaterialDef,
+    BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, SamplerDef, SimpleMaterialDef,
 };
 use radiance::scene::CoreEntity;
 use std::io::BufReader;
@@ -135,7 +135,7 @@ mod tests {
             let mut passes = [0; 3];
             for g in &geometry {
                 let material = &g.material;
-                if material.program() != ShaderProgram::Pal3Lightmap {
+                if material.program() != &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM {
                     continue;
                 }
                 assert_eq!(material.samplers()[0].address_u, AddressMode::Clamp);
@@ -182,7 +182,7 @@ mod tests {
             .iter()
             .find(|g| g.material.blend() == BlendMode::Screen)
             .expect("DN01 has an authored screen-blended subset");
-        assert_eq!(screen.material.program(), ShaderProgram::Pal3Lightmap);
+        assert_eq!(screen.material.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
         assert_eq!(
             screen.material.depth(),
             radiance::rendering::DepthMode::TestOnly
@@ -232,8 +232,8 @@ mod tests {
                         .vertices
                         .layout()
                         .get_offset(VertexComponents::DIFFUSE_ARGB);
-                    coverage.material.program() == ShaderProgram::Pal3Geom
-                        && coverage.material.params().pal3_vertex_color
+                    coverage.material.program() == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM
+                        && coverage.material.params().uses_vertex_color
                         && coverage.material.blend() == BlendMode::AlphaTest
                         && blended.material.blend() == BlendMode::AlphaBlend
                         && color.is_some_and(|offset| {
@@ -243,7 +243,7 @@ mod tests {
                 })
                 .expect("authored color survived loading into both transparency passes");
             let coverage = &passes[0].material;
-            assert_eq!(coverage.params().pal3_light_sample, Some([0.; 3]));
+            assert_eq!(coverage.params().light_sample_point, Some([0.; 3]));
             assert_eq!(coverage.params().alpha_ref, 245. / 255.);
             assert_eq!(coverage.depth(), DepthMode::TestWrite);
             assert_eq!(passes[1].material.depth(), DepthMode::TestOnly);
@@ -277,7 +277,7 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("{path} has authored animated POL diffuse textures"));
             let animation = material.texture_animation().unwrap();
-            assert_eq!(material.program(), ShaderProgram::Pal3Lightmap);
+            assert_eq!(material.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
             assert_eq!(animation.slot, 1);
             assert_eq!(animation.frame_ms.get(), 50);
             assert_eq!(animation.frames.len(), 29);
@@ -333,7 +333,7 @@ mod tests {
             TextureSource::new(&vfs, None),
             "/test/pol/model.pol",
         );
-        assert_eq!(baked.program(), ShaderProgram::Pal3Lightmap);
+        assert_eq!(baked.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
         assert_eq!(baked.blend(), BlendMode::Additive);
         assert_eq!(baked.depth(), radiance::rendering::DepthMode::TestOnly);
         assert_eq!(baked.params().tint, [0.1, 0.2, 0.3, 0.4]);
@@ -418,11 +418,9 @@ pub(in crate::openpal3) fn create_pol_entity_from_open_file(
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
     // The native multi-mesh POL root has no geometry. SetBlend (unlike
     // SetBlendRecursive) never changes its children.
-    let mesh_component = if mesh_count == 1 {
-        mesh_component.with_pal3_node_blend_target()
-    } else {
-        mesh_component
-    };
+    if mesh_count == 1 {
+        crate::openpal3::presentation::Pal3NodeBlend::mark_target(&entity);
+    }
     if let Some(bounds) = bounds {
         mesh_component.set_model_bounds(bounds);
     }
@@ -546,7 +544,7 @@ fn load_pol_model(
             let material_def = load_material(material, vertex_color, source, path);
             let normals = material.texture_count == 1;
             #[cfg(vulkan)]
-            let normals = normals || material_def.program() == ShaderProgram::Pal3Lightmap;
+            let normals = normals || material_def.program() == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM;
             let geometry =
                 create_geometry(&mesh.vertices, &material.triangles, material_def, normals);
 
@@ -565,13 +563,15 @@ fn load_pol_model(
 fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     let material = &coverage.material;
     let params = material.params();
-    let opaque_threshold = match material.builtin_program() {
-        Some(ShaderProgram::Pal3Lightmap) => 0.5,
-        Some(ShaderProgram::Pal3Geom) => params.alpha_ref,
+    let opaque_threshold = match material.program_spec() {
+        spec if spec == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM => 0.5,
+        spec if spec == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM => {
+            params.alpha_ref
+        }
         _ => return None,
     };
     if material.blend() != BlendMode::AlphaTest
-        || (!params.pal3_vertex_color
+        || (!params.uses_vertex_color
             && material.texture_animation().is_none()
             && params.tint[3] >= opaque_threshold
             && coverage
@@ -609,11 +609,11 @@ pub(in crate::openpal3) fn load_battle_weapon(
                 BlendMode::AlphaTest
             };
             let mut params = *material.params();
-            params.pal3_light_sample = Some([0.; 3]);
+            params.light_sample_point = Some([0.; 3]);
             params
-                .pal3_actor_diffuse
+                .custom_diffuse
                 .copy_from_slice(&info.unknown_68[..4]);
-            params.tint[3] = params.pal3_actor_diffuse[3];
+            params.tint[3] = params.custom_diffuse[3];
             params.ambient.copy_from_slice(&info.unknown_68[4..8]);
             params.emissive.copy_from_slice(&info.unknown_68[12..16]);
             geometries.push(create_geometry(
@@ -655,12 +655,12 @@ fn load_material<P: AsRef<Path>>(
     if let [atlas, diffuse] = textures.as_slice()
         && alpha <= 3
     {
-        let baked = LightMapMaterialDef::from_pal3_textures(
+        let baked = crate::openpal3::presentation::from_pal3_lightmap_textures(
             [atlas, diffuse]
                 .map(|texture| texture.load(source, TextureKind::Baked, false).unwrap()),
         );
         let mut params = *baked.params();
-        params.pal3_light_sample = Some([0.; 3]);
+        params.light_sample_point = Some([0.; 3]);
         // The serialized D3DMATERIAL9 prefix is diffuse, ambient, specular, emissive.
         params.tint.copy_from_slice(&material.unknown_68[..4]);
         params.ambient.copy_from_slice(&material.unknown_68[4..8]);
@@ -706,8 +706,8 @@ fn load_material<P: AsRef<Path>>(
             };
             let mut params = *geom.params();
             // Standard POL subsets retain their initialized local origin (+0x9c).
-            params.pal3_light_sample = Some([0.; 3]);
-            params.pal3_vertex_color = vertex_color;
+            params.light_sample_point = Some([0.; 3]);
+            params.uses_vertex_color = vertex_color;
             params.tint.copy_from_slice(&material.unknown_68[..4]);
             params.ambient.copy_from_slice(&material.unknown_68[4..8]);
             params
@@ -829,7 +829,7 @@ fn create_geometry(
     }
 
     #[cfg(vulkan)]
-    if material.program() == ShaderProgram::Pal3Geom {
+    if material.program() == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM {
         let normals = build_normals(all_vertices, &reversed_index, &vertices, &indices, false);
         let colors: Vec<_> = reversed_index
             .iter()

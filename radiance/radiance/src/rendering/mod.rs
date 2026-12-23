@@ -1,9 +1,9 @@
+#[cfg(not(vita))]
+mod clip_quad;
 mod engine;
 mod factory;
 mod frame_plan;
 mod material;
-#[cfg(not(vita))]
-mod pal3_quad;
 mod platform;
 mod program;
 mod render_object;
@@ -23,6 +23,8 @@ mod vulkan;
 #[cfg(vitagl)]
 mod vitagl;
 
+#[cfg(not(vita))]
+pub use clip_quad::ClipSpaceQuadDraw;
 pub use engine::{CapturedFrame, RenderingEngine};
 pub use factory::{ComponentFactory, UploadBatchGuard};
 pub use frame_plan::{
@@ -30,17 +32,15 @@ pub use frame_plan::{
     FullscreenEffect, LoadOp, RenderTargetId,
 };
 pub use material::{
-    BlendMode, CullMode, DepthMode, GradientYMaterialDef, GrassMaterialDef, LightMapMaterialDef,
+    decode_texture_data, BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef,
     LitMaterialDef, MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams,
-    Pal3ActorMaterialDef, Pal3GeomMaterialDef, Pal3PropMaterialDef, Pal5NormalLitMaterialDef,
-    SimpleMaterialDef, TerrainLayer, TerrainSplatMaterialDef, TextureAnimation,
+    SimpleMaterialDef, TextureAnimation,
 };
-#[cfg(not(vita))]
-pub use pal3_quad::Pal3QuadDraw;
 pub use platform::Window;
 pub use program::{
-    BlendAlphaPolicy, ColorOverridePolicy, ProgramDesc, ProgramHandle, ProgramKey, ProgramSpec,
-    ShadowCasterPolicy, VitaGlProgramArtifacts, VulkanProgramArtifacts,
+    BillboardMode, BlendAlphaPolicy, ColorOverridePolicy, CustomFullscreenEffect, ProgramDesc,
+    ProgramHandle, ProgramKey, ProgramSpec, ShadowCasterPolicy, SurfaceRole,
+    VitaGlProgramArtifacts, VulkanProgramArtifacts,
 };
 pub use render_object::{RenderObject, RenderObjectHandle};
 pub use render_target::RenderTarget;
@@ -52,7 +52,10 @@ pub use scene_preparer::{
     SecondaryViewRequest, ViewPurpose, bucketize_candidates, build_default_frame_plan,
     frustum_cull_candidates, plan_shadow_cascades,
 };
-pub use shader::{Shader, ShaderProgram};
+pub use shader::{
+    GRADIENT_Y_PROGRAM, Shader, TEXTURED_DUAL_UV_PROGRAM, TEXTURED_DYNAMIC_LIT_PROGRAM,
+    TEXTURED_LIGHTMAP_PROGRAM, TEXTURED_NO_LIGHT_PROGRAM,
+};
 pub use sprite::Sprite;
 pub use texture::{AlphaKind, ResolvedTexture, Texture, TextureDef, TextureStore};
 pub use vertex_buffer::{VertexBuffer, VertexComponents};

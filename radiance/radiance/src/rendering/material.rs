@@ -3,7 +3,8 @@ use image::ImageFormat;
 use crate::rendering::texture::TextureStore;
 
 use super::{
-    ProgramDesc, ProgramKey, ProgramSpec, ShaderProgram, sampler::SamplerDef, texture::TextureDef,
+    GRADIENT_Y_PROGRAM, ProgramDesc, ProgramKey, ProgramSpec, TEXTURED_DYNAMIC_LIT_PROGRAM,
+    TEXTURED_LIGHTMAP_PROGRAM, TEXTURED_NO_LIGHT_PROGRAM, sampler::SamplerDef, texture::TextureDef,
 };
 use std::{io::Read, sync::Arc};
 
@@ -95,10 +96,10 @@ pub struct MaterialParams {
     /// PAL5 rigid bump stores unshadowed scale/exponent in x/y, shadowed in z/w.
     /// PAL5 lit prelight uses z for the RenderWare material modulation flag.
     pub ambient: [f32; 4],
-    /// Authored ambient override for plain PAL5 skin, before the scene blend.
-    pub pal5_skin_ambient: Option<[f32; 3]>,
-    /// Eight-bit cutoff for plain PAL5 skin's consecutive inclusive alpha tests.
-    pub pal5_skin_alpha_split: Option<u8>,
+    /// Optional authored ambient override, packed into `emissive` with `w = -1.0`.
+    pub ambient_override: Option<[f32; 3]>,
+    /// Eight-bit cutoff for consecutive inclusive two-pass alpha split draws.
+    pub two_pass_alpha_split: Option<u8>,
     /// Material emissive RGB and its scene-dependent strength in the w lane.
     pub emissive: [f32; 4],
     /// PAL3 CVD's two selected lights; position.w marks an enabled entry.
@@ -106,14 +107,14 @@ pub struct MaterialParams {
     pub light_colors: [[f32; 4]; 2],
     pub light_ambient: [[f32; 4]; 2],
     pub light_attenuation: [[f32; 4]; 2],
-    /// PAL3 actor diffuse reflectance, independent of runtime RGB tint.
-    pub pal3_actor_diffuse: [f32; 4],
-    /// PAL3 mesh-wide local light selection point, when known.
-    pub pal3_light_sample: Option<[f32; 3]>,
-    /// POL's authored D3DCOLOR stream takes the place of point shading.
-    pub pal3_vertex_color: bool,
-    /// Node opacity supplied by PAL3's ordinary transparency override.
-    pub pal3_node_opacity: Option<f32>,
+    /// Per-material diffuse reflectance, independent of runtime RGB tint.
+    pub custom_diffuse: [f32; 4],
+    /// Optional mesh-wide local light selection point in local space.
+    pub light_sample_point: Option<[f32; 3]>,
+    /// Authored vertex color stream takes the place of dynamic point shading.
+    pub uses_vertex_color: bool,
+    /// Optional custom opacity override (carried in `custom_flags.y`).
+    pub custom_opacity: Option<f32>,
     /// PAL3 particles use strict GREATER; a negative reference disables testing.
     pub alpha_ref: f32,
     /// Per-material scalar uploaded to the fragment shader as
@@ -164,17 +165,17 @@ impl Default for MaterialParams {
         Self {
             tint: [1.0, 1.0, 1.0, 1.0],
             ambient: [1.; 4],
-            pal5_skin_ambient: None,
-            pal5_skin_alpha_split: None,
+            ambient_override: None,
+            two_pass_alpha_split: None,
             emissive: [0.; 4],
             light_positions: [[0.; 4]; 2],
             light_colors: [[0.; 4]; 2],
             light_ambient: [[0.; 4]; 2],
             light_attenuation: [[1., 0., 0., 0.]; 2],
-            pal3_actor_diffuse: [1.; 4],
-            pal3_light_sample: None,
-            pal3_vertex_color: false,
-            pal3_node_opacity: None,
+            custom_diffuse: [1.; 4],
+            light_sample_point: None,
+            uses_vertex_color: false,
+            custom_opacity: None,
             // Alpha-test punch-through threshold (half coverage). Texels
             // below 50% alpha are discarded; the rest are kept. This is how
             // RenderWare 3.x / Gamebox rendered hair, fur, and foliage —
@@ -280,12 +281,8 @@ impl MaterialDef {
         self.program
     }
 
-    pub fn builtin_program(&self) -> Option<ShaderProgram> {
-        self.program.builtin()
-    }
-
-    pub fn custom_program(&self) -> Option<&'static ProgramDesc> {
-        self.program.custom()
+    pub fn program_desc(&self) -> &'static ProgramDesc {
+        self.program.desc()
     }
 
     pub fn textures(&self) -> &[Arc<TextureDef>] {
@@ -581,7 +578,7 @@ pub struct SimpleMaterialDef;
 impl SimpleMaterialDef {
     pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             SamplerDef::default(),
@@ -604,7 +601,7 @@ impl SimpleMaterialDef {
             decode_texture_reader(get_reader(texture_name))
         });
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             sampler,
@@ -618,7 +615,7 @@ impl SimpleMaterialDef {
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, load_image);
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             sampler,
@@ -632,13 +629,13 @@ impl SimpleMaterialDef {
     /// Like [`SimpleMaterialDef::create2`], but loads the texture through
     /// [`TextureStore::get_or_update_opaque`] so its alpha channel is
     /// ignored (forced opaque) and its RGB is never premultiplied. Use for
-    /// textures whose alpha is not coverage data — e.g. PAL5 terrain
-    /// `.dds`, which would otherwise render dark.
+    /// textures whose alpha is not coverage data — e.g. terrain `.dds` files
+    /// that would otherwise render dark.
     pub fn create2_opaque(texture_name: &str, data: Option<Vec<u8>>) -> MaterialDef {
         let texture =
             TextureStore::get_or_update_opaque(texture_name, || decode_texture_data(data));
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             SamplerDef::default(),
@@ -652,7 +649,7 @@ impl SimpleMaterialDef {
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || decode_texture_data(data));
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             sampler,
@@ -677,7 +674,7 @@ impl SimpleMaterialDef {
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || image);
         single_texture_material(
-            ShaderProgram::TexturedNoLight,
+            &TEXTURED_NO_LIGHT_PROGRAM,
             "simple_material",
             texture,
             sampler,
@@ -694,7 +691,7 @@ fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
         .ok()
 }
 
-fn decode_texture_data(data: Option<Vec<u8>>) -> Option<image::RgbaImage> {
+pub fn decode_texture_data(data: Option<Vec<u8>>) -> Option<image::RgbaImage> {
     decode_texture_bytes(&data?)
 }
 
@@ -706,7 +703,7 @@ fn decode_texture_reader<R: Read>(reader: Option<R>) -> Option<image::RgbaImage>
 }
 
 fn single_texture_material(
-    shader: ShaderProgram,
+    shader: &'static ProgramDesc,
     debug_name: &str,
     texture: Arc<TextureDef>,
     sampler: SamplerDef,
@@ -717,208 +714,7 @@ fn single_texture_material(
         .build()
 }
 
-/// Builds a PAL5 grass-wind material ([`ShaderProgram::GrassWind`]). The vertex
-/// stage sways geometry where atlas V is below the cutoff, scaled by the
-/// second texcoord set (`inTexCoord2.x`) over the per-frame `time` uniform. `wind_strength` is
-/// the max tip displacement in world units and `wind_speed` the oscillation
-/// rate (radians/sec); both reach the vertex shader via
-/// `MaterialParams.uv_xform.xy`. The fragment stage applies the scene's grass
-/// lighting and material tint; `tint.a` controls coverage for blended grass.
-pub struct GrassMaterialDef;
-impl GrassMaterialDef {
-    /// Flat ground-grass patch material from raw `cao###` `.dds` bytes (radiance
-    /// decodes the DXT5; `image` 0.23 in `shared` cannot decode DDS, so the
-    /// bytes must be decoded here). Loaded **opaque** (`get_or_update_opaque`):
-    /// the `cao` alpha is non-coverage detail data, so coverage is driven
-    /// uniformly by `tint.a` (AlphaBlend) with the RGB providing tiling detail.
-    /// * `tint` — `[r, g, b, alpha_gain]`: grass colour + overall coverage gain.
-    pub fn create_with_data(
-        texture_name: &str,
-        data: Option<Vec<u8>>,
-        tint: [f32; 4],
-        wind_strength: f32,
-        wind_speed: f32,
-    ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update_opaque(texture_name, || decode_texture_data(data));
-        Self::build_material(
-            texture_name,
-            texture,
-            BlendMode::AlphaBlend,
-            tint,
-            wind_strength,
-            wind_speed,
-        )
-    }
-
-    /// Upright grass-blade billboard material from an already-decoded
-    /// `RgbaImage` (e.g. the procedural grass-tuft texture: green blades on a
-    /// transparent background). `blend` selects the cutout (`AlphaTest`) vs
-    /// translucent (`AlphaBlend`) variant; billboards use `AlphaTest` so blade
-    /// edges stay crisp and write depth. `tint` modulates colour/coverage.
-    pub fn create_with_image(
-        texture_name: &str,
-        image: Option<image::RgbaImage>,
-        blend: BlendMode,
-        tint: [f32; 4],
-        wind_strength: f32,
-        wind_speed: f32,
-    ) -> MaterialDef {
-        let texture = if blend == BlendMode::AlphaTest {
-            TextureStore::get_or_update_straight(texture_name, || image)
-        } else {
-            TextureStore::get_or_update(texture_name, || image)
-        };
-        Self::build_material(
-            texture_name,
-            texture,
-            blend,
-            tint,
-            wind_strength,
-            wind_speed,
-        )
-    }
-
-    fn build_material(
-        texture_name: &str,
-        texture: Arc<TextureDef>,
-        blend: BlendMode,
-        tint: [f32; 4],
-        wind_strength: f32,
-        wind_speed: f32,
-    ) -> MaterialDef {
-        let mut params = MaterialParams::default();
-        params.tint = tint;
-        params.uv_scale = [wind_strength, wind_speed];
-        if blend == BlendMode::AlphaTest {
-            params.alpha_ref = 100.0 / 255.0;
-            params.shadow_alpha_ref = 0.1;
-        }
-
-        MaterialDef::builder(ShaderProgram::GrassWind)
-            .debug_name(texture_name)
-            .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
-            // `blend()` resets alpha_ref/depth to the mode default, so it MUST
-            // precede `params()` (which restores our tint + wind tunables).
-            .blend(blend)
-            .cull(CullMode::None)
-            .params(params)
-            .build()
-    }
-}
-
-/// `name` plus its raw `.dds`/`.tga` bytes (decoded **raw** so RGB is never
-/// premultiplied and the `.dds` alpha channel — PAL5's per-texel specular
-/// gloss mask — survives intact).
-pub struct TerrainLayer {
-    pub name: String,
-    pub data: Option<Vec<u8>>,
-}
-
-/// Builds a PAL5 terrain multi-layer splat material
-/// ([`ShaderProgram::TerrainSplat`]). Blends up to four ground textures
-/// per-texel by a weight atlas, with dynamic Lambert + Phong specular lighting.
-pub struct TerrainSplatMaterialDef;
-impl TerrainSplatMaterialDef {
-    /// * `debug_name` — material/cache disambiguator (e.g. the block name).
-    /// * `layers` — the 4 terrain-texture slots, slot 0 first. Unused slots
-    ///   should be padded by the caller (e.g. repeat slot 0) so exactly 4
-    ///   are bound.
-    /// * `weight_atlas_name` / `weight_atlas` — the per-block weight atlas
-    ///   (RGBA = slots 0..3 weights), loaded **raw** so its channels are
-    ///   preserved verbatim.
-    /// * `active_layers` — number of layers that actually contribute (1..4).
-    /// * `tile_world` — world units per full repeat of each ground texture.
-    pub fn create(
-        debug_name: &str,
-        layers: [TerrainLayer; 4],
-        weight_atlas_name: &str,
-        weight_atlas: image::RgbaImage,
-        active_layers: u8,
-        tile_world: f32,
-    ) -> MaterialDef {
-        let mut textures: Vec<Arc<TextureDef>> = layers
-            .into_iter()
-            .map(|layer| {
-                // Terrain ground textures: raw load so RGB is never
-                // premultiplied and DXT5 alpha (PAL5's specular gloss mask)
-                // is preserved verbatim for `terrain_splat.frag`.
-                TextureStore::get_or_update_raw(&layer.name, || decode_texture_data(layer.data))
-            })
-            .collect();
-        // Weight atlas: raw load so R/G/B/A weights survive intact.
-        textures.push(TextureStore::get_or_update_raw(weight_atlas_name, || {
-            Some(weight_atlas)
-        }));
-
-        let samplers = vec![SamplerDef::default(); textures.len()];
-
-        let mut params = MaterialParams::default();
-        params.alpha_ref = active_layers as f32; // -> misc.x (layer count)
-        let inv_tile = if tile_world != 0.0 {
-            1.0 / tile_world
-        } else {
-            0.0
-        };
-        params.uv_scale = [inv_tile, inv_tile]; // -> uv_xform.xy (world->tile)
-
-        MaterialDef::builder(ShaderProgram::TerrainSplat)
-            .debug_name(debug_name)
-            .textures_with_samplers(textures, samplers)
-            // `blend()` resets `alpha_ref` (= our `misc.x` layer count) to the
-            // mode default, so it MUST come before `params()` or the shader
-            // sees a layer count of 0 and never blends the overlay layers
-            // (rendering `base * base_weight`, which darkens every
-            // overlay-weighted texel toward black).
-            .blend(BlendMode::Opaque)
-            .cull(CullMode::None)
-            .params(params)
-            .build()
-    }
-
-    /// Build a terrain splat material with lazy layer decoding and a shared
-    /// weight-atlas `TextureDef` (e.g. one `1024×1024` atlas shared across all
-    /// material groups of a terrain block). `load_layer` is invoked only on
-    /// `TextureStore` cache miss so repeated groups never re-read or re-decode
-    /// the same ground `.dds`.
-    pub fn create_lazy(
-        debug_name: &str,
-        layer_names: [&str; 4],
-        mut load_layer: impl FnMut(&str) -> Option<Vec<u8>>,
-        weight_atlas: Arc<TextureDef>,
-        active_layers: u8,
-        tile_world: f32,
-    ) -> MaterialDef {
-        let mut textures: Vec<Arc<TextureDef>> = layer_names
-            .into_iter()
-            .map(|name| {
-                TextureStore::get_or_update_raw(name, || decode_texture_data(load_layer(name)))
-            })
-            .collect();
-        textures.push(weight_atlas);
-
-        let samplers = vec![SamplerDef::default(); textures.len()];
-
-        let mut params = MaterialParams::default();
-        params.alpha_ref = active_layers as f32;
-        let inv_tile = if tile_world != 0.0 {
-            1.0 / tile_world
-        } else {
-            0.0
-        };
-        params.uv_scale = [inv_tile, inv_tile];
-
-        MaterialDef::builder(ShaderProgram::TerrainSplat)
-            .debug_name(debug_name)
-            .textures_with_samplers(textures, samplers)
-            .blend(BlendMode::Opaque)
-            .cull(CullMode::None)
-            .params(params)
-            .build()
-    }
-}
-
-/// Builds a dynamically-lit textured material ([`ShaderProgram::TexturedDynamicLit`]).
+/// Builds a dynamically-lit textured material ([`TEXTURED_DYNAMIC_LIT_PROGRAM`]).
 /// Same single-texture setup as [`SimpleMaterialDef`], but the fragment shader
 /// applies per-pixel Lambert lighting from the scene's lights. Intended for
 /// actors whose meshes provide vertex normals.
@@ -940,7 +736,7 @@ impl LitMaterialDef {
             decode_texture_reader(get_reader(texture_name))
         });
         single_texture_material(
-            ShaderProgram::TexturedDynamicLit,
+            &TEXTURED_DYNAMIC_LIT_PROGRAM,
             "lit_material",
             texture,
             sampler,
@@ -949,7 +745,7 @@ impl LitMaterialDef {
 
     /// Build a dynamically-lit material directly from an already-decoded
     /// `RgbaImage`. Mirrors [`SimpleMaterialDef::create_with_image_and_sampler`]
-    /// but uses [`ShaderProgram::TexturedDynamicLit`]; used by the DFF loader's
+    /// but uses [`TEXTURED_DYNAMIC_LIT_PROGRAM`]; used by the DFF loader's
     /// dynamic-lighting path for materials that synthesize a composite texture
     /// (RGB + separate alpha mask).
     pub fn create_with_image_and_sampler(
@@ -959,7 +755,7 @@ impl LitMaterialDef {
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || image);
         single_texture_material(
-            ShaderProgram::TexturedDynamicLit,
+            &TEXTURED_DYNAMIC_LIT_PROGRAM,
             "lit_material",
             texture,
             sampler,
@@ -973,7 +769,7 @@ impl LitMaterialDef {
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, load_image);
         single_texture_material(
-            ShaderProgram::TexturedDynamicLit,
+            &TEXTURED_DYNAMIC_LIT_PROGRAM,
             "lit_material",
             texture,
             sampler,
@@ -981,171 +777,8 @@ impl LitMaterialDef {
     }
 }
 
-/// Builds the diffuse + tangent-space-normal material used by PAL5.
-pub struct Pal5NormalLitMaterialDef;
-impl Pal5NormalLitMaterialDef {
-    pub fn create_with_images_and_sampler(
-        texture_name: &str,
-        normal_name: &str,
-        diffuse: Option<image::RgbaImage>,
-        normal: Option<image::RgbaImage>,
-        sampler: SamplerDef,
-    ) -> MaterialDef {
-        Self::create_lazy_with_sampler(texture_name, normal_name, || diffuse, || normal, sampler)
-    }
-
-    pub fn create_lazy_with_sampler(
-        texture_name: &str,
-        normal_name: &str,
-        load_diffuse: impl FnOnce() -> Option<image::RgbaImage>,
-        load_normal: impl FnOnce() -> Option<image::RgbaImage>,
-        sampler: SamplerDef,
-    ) -> MaterialDef {
-        Self::create_lazy_with_samplers(
-            texture_name,
-            normal_name,
-            load_diffuse,
-            load_normal,
-            [sampler.clone(), sampler],
-        )
-    }
-
-    pub fn create_lazy_with_samplers(
-        texture_name: &str,
-        normal_name: &str,
-        load_diffuse: impl FnOnce() -> Option<image::RgbaImage>,
-        load_normal: impl FnOnce() -> Option<image::RgbaImage>,
-        samplers: [SamplerDef; 2],
-    ) -> MaterialDef {
-        let diffuse = TextureStore::get_or_update(texture_name, load_diffuse);
-        let normal = TextureStore::get_or_update_straight(normal_name, load_normal);
-        MaterialDef::builder(ShaderProgram::Pal5NormalLit)
-            .debug_name("pal5_normal_lit_material")
-            .textures_with_samplers(vec![diffuse, normal], samplers.into())
-            .build()
-    }
-}
-
-/// Builds a PAL3 actor material ([`ShaderProgram::Pal3Actor`]). Same
-/// single-texture setup as [`LitMaterialDef`], but bound to the PAL3-specific
-/// Gouraud shader (up to two ranked point lights and authored material colors).
-/// Vulkan keeps textures straight until sampling, then premultiplies the output.
-pub struct Pal3ActorMaterialDef;
-impl Pal3ActorMaterialDef {
-    pub fn create<R: Read>(
-        texture_name: &str,
-        get_reader: impl FnOnce(&str) -> Option<R>,
-    ) -> MaterialDef {
-        Self::create_with_sampler(texture_name, get_reader, SamplerDef::default())
-    }
-
-    pub fn create_with_sampler<R: Read>(
-        texture_name: &str,
-        get_reader: impl FnOnce(&str) -> Option<R>,
-        sampler: SamplerDef,
-    ) -> MaterialDef {
-        let load = || decode_texture_reader(get_reader(texture_name));
-        #[cfg(vulkan)]
-        let texture = TextureStore::get_or_update_straight(texture_name, load);
-        #[cfg(not(vulkan))]
-        let texture = TextureStore::get_or_update(texture_name, load);
-
-        Self::from_texture_with_sampler(texture, sampler)
-    }
-
-    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
-        Self::from_texture_with_sampler(texture, SamplerDef::default())
-    }
-
-    fn from_texture_with_sampler(texture: Arc<TextureDef>, sampler: SamplerDef) -> MaterialDef {
-        single_texture_material(
-            ShaderProgram::Pal3Actor,
-            "pal3_actor_material",
-            texture,
-            sampler,
-        )
-    }
-}
-
-/// Builds a PAL3 static-geometry material ([`ShaderProgram::Pal3Geom`]) for
-/// single-texture POL scenery. Lightmapped POL surfaces use
-/// [`LightMapMaterialDef`] instead.
-pub struct Pal3GeomMaterialDef;
-impl Pal3GeomMaterialDef {
-    pub fn create<R: Read>(
-        texture_name: &str,
-        get_reader: impl FnOnce(&str) -> Option<R>,
-    ) -> MaterialDef {
-        let load = || decode_texture_reader(get_reader(texture_name));
-        #[cfg(vulkan)]
-        let texture = TextureStore::get_or_update_straight(texture_name, load);
-        #[cfg(not(vulkan))]
-        let texture = TextureStore::get_or_update(texture_name, load);
-        Self::from_texture(texture)
-    }
-
-    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
-        single_texture_material(
-            ShaderProgram::Pal3Geom,
-            "pal3_geom_material",
-            texture,
-            SamplerDef::default(),
-        )
-    }
-}
-
-/// Builds a PAL3 static prop material ([`ShaderProgram::Pal3Prop`]) for CVD
-/// geometry, using native material lighting and straight-alpha textures.
-pub struct Pal3PropMaterialDef;
-impl Pal3PropMaterialDef {
-    pub fn create<R: Read>(
-        texture_name: &str,
-        get_reader: impl FnOnce(&str) -> Option<R>,
-    ) -> MaterialDef {
-        let texture = TextureStore::get_or_update_straight(texture_name, || {
-            decode_texture_reader(get_reader(texture_name))
-        });
-        Self::from_texture(texture)
-    }
-
-    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
-        single_texture_material(
-            ShaderProgram::Pal3Prop,
-            "pal3_prop_material",
-            texture,
-            SamplerDef::default(),
-        )
-    }
-}
-
 pub struct LightMapMaterialDef;
 impl LightMapMaterialDef {
-    #[cfg(vulkan)]
-    pub fn create_pal3<R: Read>(
-        textures: [&str; 2],
-        get_reader: impl Fn(&str) -> Option<R>,
-    ) -> MaterialDef {
-        let textures = textures.map(|name| {
-            TextureStore::get_or_update_straight(name, || {
-                if let Some(reader) = get_reader(name) {
-                    decode_texture_reader(Some(reader))
-                } else {
-                    decode_texture_bytes(radiance_assets::TEXTURE_WHITE_TEXTURE_FILE)
-                }
-            })
-        });
-        Self::from_pal3_textures(textures)
-    }
-
-    #[cfg(vulkan)]
-    pub fn from_pal3_textures(textures: [Arc<TextureDef>; 2]) -> MaterialDef {
-        MaterialDef::builder(ShaderProgram::Pal3Lightmap)
-            .debug_name("pal3_lightmap_material")
-            .textures_with_samplers(textures.into(), vec![SamplerDef::UI, SamplerDef::DEFAULT])
-            .blend(BlendMode::Opaque)
-            .build()
-    }
-
     pub fn create<R: Read>(
         textures: Vec<&str>,
         get_reader: impl Fn(&str) -> Option<R>,
@@ -1192,7 +825,7 @@ impl LightMapMaterialDef {
     }
 
     pub fn from_textures(textures: Vec<Arc<TextureDef>>, samplers: Vec<SamplerDef>) -> MaterialDef {
-        MaterialDef::builder(ShaderProgram::TexturedLightmap)
+        MaterialDef::builder(&TEXTURED_LIGHTMAP_PROGRAM)
             .debug_name("lightmap_material")
             .textures_with_samplers(textures, samplers)
             .build()
@@ -1260,7 +893,7 @@ impl GradientYMaterialDef {
             ..Default::default()
         };
 
-        MaterialDef::builder(ShaderProgram::GradientY)
+        MaterialDef::builder(&GRADIENT_Y_PROGRAM)
             .debug_name("gradient_y_material")
             .textures(vec![dummy])
             // Order matters: `blend()` clobbers `alpha_ref`, so set the

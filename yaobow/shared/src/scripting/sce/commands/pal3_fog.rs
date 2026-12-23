@@ -1,7 +1,10 @@
-use crate::scripting::sce::{SceCommand, SceState};
+use crate::{
+    openpal3::presentation::Pal3Fog,
+    scripting::sce::{SceCommand, SceState},
+};
 use crosscom::ComRc;
 use imgui::Ui;
-use radiance::{comdef::ISceneManager, scene::Pal3Fog};
+use radiance::comdef::ISceneManager;
 
 #[derive(Debug, Clone)]
 pub struct SceCommandPal3Fog(Option<Pal3Fog>);

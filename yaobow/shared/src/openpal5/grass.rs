@@ -11,7 +11,8 @@ use radiance::comdef::{
 use radiance::components::distance_cull::DistanceCullComponent;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
-use radiance::rendering::{BlendMode, GrassMaterialDef, MaterialDef};
+use crate::programs::GrassMaterialDef;
+use radiance::rendering::{BlendMode, MaterialDef};
 use radiance::scene::CoreEntity;
 
 use super::asset_loader::{AssetLoader, MapBlock};

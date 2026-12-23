@@ -1,138 +1,179 @@
-use super::VertexComponents;
+use super::{
+    BillboardMode, BlendAlphaPolicy, ColorOverridePolicy, ProgramDesc, ShadowCasterPolicy,
+    SurfaceRole, VertexComponents, VitaGlProgramArtifacts, VulkanProgramArtifacts,
+};
 
 pub trait Shader {
     fn name(&self) -> &str;
 }
 
-#[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
-pub enum ShaderProgram {
-    TexturedNoLight,
-    /// PAL3A's straight-alpha blob with optional native depth fog.
+/// Built-in unlit textured program (`simple_triangle`).
+pub static TEXTURED_NO_LIGHT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "radiance.textured_no_light",
+    vertex_components: VertexComponents::POSITION.union(VertexComponents::TEXCOORD),
+    blend_alpha: BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
+    color_override: ColorOverridePolicy::PrelitTintFlag,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
     #[cfg(vulkan)]
-    Pal3aShadow,
-    /// Camera-aligned PAL3 scene flames and glows with straight-alpha additive blending.
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("vitagl/shaders/simple_triangle.vert"),
+        frag: include_bytes!("vitagl/shaders/simple_triangle.frag"),
+    },
+    #[cfg(not(vitagl))]
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
+
+/// Built-in dual-UV lightmap program (`lightmap_texture`).
+pub static TEXTURED_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "radiance.textured_lightmap",
+    vertex_components: VertexComponents::POSITION
+        .union(VertexComponents::TEXCOORD)
+        .union(VertexComponents::TEXCOORD2),
+    blend_alpha: BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
+    color_override: ColorOverridePolicy::PrelitTintFlag,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
     #[cfg(vulkan)]
-    Pal3SceneSprite,
-    TexturedLightmap,
-    /// Lit secondary UV texture, alpha-masked by the animated primary UV texture.
-    #[cfg(not(vita))]
-    TexturedDualUv,
-    /// Per-vertex Y-gradient. Used by the PAL4 nav-mesh floor/wall
-    /// debug visualization: the fragment color is `mix(low, high, t)`
-    /// where `t = (worldY - y_min) / (y_max - y_min)`. Parameters are
-    /// carried through the shared `MaterialParams` UBO via field-reuse
-    /// (see `GradientYMaterialDef`). Texture binding is a single 1×1
-    /// white dummy so the existing per-material descriptor-set plumbing
-    /// (which expects ≥ 1 texture) keeps working unchanged.
-    GradientY,
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/lightmap_texture.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/lightmap_texture.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("vitagl/shaders/lightmap_texture.vert"),
+        frag: include_bytes!("vitagl/shaders/lightmap_texture.frag"),
+    },
+    #[cfg(not(vitagl))]
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
 
-    /// Dynamically-lit textured shader: per-pixel Lambert diffuse summed
-    /// over the scene's omni point lights plus a flat ambient term. Used
-    /// by PAL3 actors (MV3 meshes carry per-frame vertex normals). Reads
-    /// the lighting environment from the per-frame UBO (set 0); requires
-    /// the `NORMAL` vertex component.
-    TexturedDynamicLit,
-    /// RenderWare static gloss with vertex lighting and optional directional shadows.
-    #[cfg(not(vita))]
-    StaticVertexGloss,
-    /// PAL5's plain gameplay skin: vertex Lambert and local lights, without gloss.
-    #[cfg(not(vita))]
-    Pal5SkinLit,
-    /// Regular RenderWare lighting with baked vertex emissive color.
-    #[cfg(not(vita))]
-    Pal5PrelitLit,
-
-    /// PAL5 normal-mapped actor/prop shader. The diffuse texture is paired
-    /// with the `<name>_N.dds` tangent-space normal map that PAL5's DFF
-    /// material convention supplies outside the RW texture fields. It uses
-    /// tangent stream generated from bind-pose position/UV triangles.
-    Pal5NormalLit,
-    /// PAL5 gameplay normal-mapped skin, with vertex local lighting.
-    #[cfg(not(vita))]
-    Pal5SkinNormalLit,
-    /// PAL5 rigid gloss with authored vertex RGBA for diffuse.
-    #[cfg(not(vita))]
-    Pal5PrelitGloss,
-    /// PAL5 rigid MatFX bump, with a light-aligned basis when shadows are disabled.
-    #[cfg(not(vita))]
-    Pal5RigidNormalLit,
-
-    /// PAL5 animated water plane shader (`Shader/waterX2.vsh` / `waterX2.psh`),
-    /// sampling `Shader/wavesbump.tga` across four scrolling world-XZ octaves.
-    Pal5Water,
-
-    /// PAL3 actor (skin) shader. Faithful reproduction of the original PAL3
-    /// `gfxscript/skin_lit*.cg` model: at most the two nearest omni point
-    /// lights, a hard N·L clamp at 0, ambient added flat, texture-modulated.
-    /// Requires `POSITION | NORMAL | TEXCOORD`. Distinct from
-    /// `TexturedDynamicLit` (which sums all lights with a wrap floor; used by
-    /// PAL5). Lives under `shaders/openpal3/`.
-    Pal3Actor,
-
-    /// PAL3 static geometry shader (POL/CVD). Same single-texture Lambert
-    /// model as `Pal3Actor` (`gfxscript/geom_1L/2L`) but for non-skinned
-    /// scenery; lightmapped POL surfaces use `TexturedLightmap` instead.
-    /// Requires `POSITION | NORMAL | TEXCOORD`. Lives under `shaders/openpal3/`.
-    Pal3Geom,
-
-    /// PAL3 baked POL geometry with native texture-stage modulation and coverage.
+/// Built-in lit secondary UV texture alpha-masked by an animated primary UV texture (`dual_uv`).
+pub static TEXTURED_DUAL_UV_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "radiance.textured_dual_uv",
+    vertex_components: VertexComponents::POSITION
+        .union(VertexComponents::NORMAL)
+        .union(VertexComponents::TEXCOORD)
+        .union(VertexComponents::TEXCOORD2),
+    blend_alpha: BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::None,
+    color_override: ColorOverridePolicy::Unsupported,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
     #[cfg(vulkan)]
-    Pal3Lightmap,
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/dual_uv.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/dual_uv.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
 
-    /// PAL3 static prop shader (CVD items) — ambient-only (`gfxscript/geom.gbf`
-    /// no-light pass): texture × scene ambient, no per-vertex directional term.
-    /// Keeps CVD props evenly dim instead of split bright/dark. Requires
-    /// `POSITION | NORMAL | TEXCOORD`. Lives under `shaders/openpal3/`.
-    Pal3Prop,
+/// Built-in per-vertex Y-gradient debug program (`gradient_y`).
+pub static GRADIENT_Y_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "radiance.gradient_y",
+    vertex_components: VertexComponents::POSITION.union(VertexComponents::TEXCOORD),
+    blend_alpha: BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::None,
+    color_override: ColorOverridePolicy::Unsupported,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
+    #[cfg(vulkan)]
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/gradient_y.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/gradient_y.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("vitagl/shaders/gradient_y.vert"),
+        frag: include_bytes!("vitagl/shaders/gradient_y.frag"),
+    },
+    #[cfg(not(vitagl))]
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
 
-    /// Native PAL3 quad stream: XYZ, packed ARGB, UV; straight texture*diffuse.
-    /// The instance matrix is the complete native local-to-D3D-clip transform,
-    /// not a world matrix. No camera view or depth remap is applied again.
-    #[cfg(not(vita))]
-    Pal3Quad,
+/// Built-in dynamically-lit textured program (`actor_lit`).
+pub static TEXTURED_DYNAMIC_LIT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "radiance.textured_dynamic_lit",
+    vertex_components: VertexComponents::POSITION
+        .union(VertexComponents::NORMAL)
+        .union(VertexComponents::TEXCOORD),
+    blend_alpha: BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
+    color_override: ColorOverridePolicy::Unsupported,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
+    #[cfg(vulkan)]
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    // VitaGL has no per-pixel lit shader yet; fall back to unlit textured while keeping NORMAL stride.
+    vitagl: VitaGlProgramArtifacts::FallbackTextured,
+};
 
-    /// Camera-space PAL3 particle triangles, with independent native blend
-    /// factors and an optional strict GREATER alpha comparison.
-    #[cfg(not(vita))]
-    Pal3Particle,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
 
-    /// PAL5 terrain multi-layer splat shader. Blends up to four terrain
-    /// textures (`texSampler[0..4]`) per-texel by a weight atlas
-    /// (`texSampler[4]`, RGBA = the four layers' weights), then applies the
-    /// same dynamic Lambert lighting as `TexturedDynamicLit`. Requires
-    /// `POSITION | NORMAL | TEXCOORD` (the texcoord carries the per-block
-    /// weight-atlas UV; terrain-texture tiling UV is derived from world
-    /// position). `MaterialParams.misc.x` carries the active layer count.
-    TerrainSplat,
-
-    /// PAL5 grass-wind shader. A single alpha-test textured billboard (like
-    /// [`ShaderProgram::TexturedNoLight`]) whose vertex stage sways blade tips
-    /// over time for a wind effect. Requires `POSITION | TEXCOORD`; reads the
-    /// per-frame `time` uniform and carries wind strength/speed in
-    /// `MaterialParams.uv_xform.xy`. The grass billboard texture (real
-    /// `cao###` color masked by a blade alpha) is baked CPU-side.
-    GrassWind,
-}
-
-pub(crate) struct ShaderProgramData {
-    pub(crate) name: &'static str,
-    pub(crate) vert_src: &'static [u8],
-    pub(crate) frag_src: &'static [u8],
-    pub(crate) components: VertexComponents,
-}
-
-impl ShaderProgramData {
-    pub(crate) fn new(
-        name: &'static str,
-        vert_src: &'static [u8],
-        frag_src: &'static [u8],
-        components: VertexComponents,
-    ) -> Self {
-        Self {
-            name,
-            vert_src,
-            frag_src,
-            components,
+    #[test]
+    fn builtin_programs_are_engine_scoped_and_unique() {
+        let builtins: [&ProgramDesc; 5] = [
+            &TEXTURED_NO_LIGHT_PROGRAM,
+            &TEXTURED_LIGHTMAP_PROGRAM,
+            &TEXTURED_DUAL_UV_PROGRAM,
+            &GRADIENT_Y_PROGRAM,
+            &TEXTURED_DYNAMIC_LIT_PROGRAM,
+        ];
+        let mut keys = HashSet::new();
+        for desc in builtins {
+            assert!(
+                desc.id.starts_with("radiance."),
+                "built-in program '{}' must stay under the radiance.* namespace",
+                desc.id
+            );
+            assert!(
+                keys.insert(desc.key()),
+                "duplicate built-in program key: '{}'",
+                desc.id
+            );
         }
     }
 }

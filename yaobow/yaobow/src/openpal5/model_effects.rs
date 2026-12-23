@@ -17,7 +17,7 @@ use radiance::{
         uv_anim::UvAnimationComponent,
     },
     math::{Mat44, Transform, Vec3},
-    rendering::{BlendMode, DepthMode, MaterialDef, ShaderProgram},
+    rendering::{BlendMode, DepthMode, MaterialDef},
     scene::CoreEntity,
 };
 use shared::{loaders::anm::load_anm, openpal5::asset_loader::AssetLoader};
@@ -721,7 +721,7 @@ fn deferred_effect_material(material: MaterialDef, additive: bool) -> Option<Mat
     // `SEModel` child `+0x48` sets or clears the additive-blend flag (`0x01000000`).
     let depth = material.depth();
     if !(material.program() == &shared::programs::PAL4_EFFECT_PROGRAM
-        || material.program() == ShaderProgram::Pal5PrelitLit)
+        || material.program() == &shared::programs::PAL5_PRELIT_LIT_PROGRAM)
         || !matches!(
             material.blend(),
             BlendMode::AlphaBlend | BlendMode::Additive
@@ -1111,13 +1111,13 @@ mod tests {
     fn deferred_regular_effect_uses_record_blend_and_authored_read_only_depth() {
         for (program, authored, additive, expected) in [
             (
-                radiance::rendering::ProgramSpec::Builtin(ShaderProgram::Pal5PrelitLit),
+                radiance::rendering::ProgramSpec::from(&shared::programs::PAL5_PRELIT_LIT_PROGRAM),
                 BlendMode::Additive,
                 false,
                 BlendMode::AlphaBlend,
             ),
             (
-                radiance::rendering::ProgramSpec::Custom(&shared::programs::PAL4_EFFECT_PROGRAM),
+                radiance::rendering::ProgramSpec::from(&shared::programs::PAL4_EFFECT_PROGRAM),
                 BlendMode::AlphaBlend,
                 true,
                 BlendMode::Additive,
@@ -1139,8 +1139,9 @@ mod tests {
 
         let mut shadow_params = radiance::rendering::MaterialParams::default();
         shadow_params.casts_shadow = true;
-        let opaque = MaterialDef::builder(ShaderProgram::TexturedDynamicLit)
-            .blend(BlendMode::Opaque)
+        let opaque =
+            MaterialDef::builder(&radiance::rendering::TEXTURED_DYNAMIC_LIT_PROGRAM)
+                .blend(BlendMode::Opaque)
             .params(shadow_params)
             .build();
         let non_deferred = effect_material_override(opaque, false).unwrap();

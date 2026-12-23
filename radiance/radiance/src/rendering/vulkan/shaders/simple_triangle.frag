@@ -12,8 +12,6 @@
 // pipeline (cutout) and `false` for every other mode, so opaque draws keep
 // early-Z (no `discard`).
 layout(constant_id = 0) const bool ALPHA_TEST = true;
-layout(constant_id = 3) const bool PAL3A_SHADOW = false;
-layout(constant_id = 4) const bool PAL3_SCENE_SPRITE = false;
 
 // Shared prefix of PerFrameUniformBuffer.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -29,9 +27,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;           // rgb = linear fog color
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
-    vec4 timeParams;
-    vec4 pal3FogParams;
-    vec4 pal3FogColor;
 } perFrameUbo;
 
 layout(set = 2, binding = 0) uniform sampler2D texSampler;
@@ -44,20 +39,10 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
-layout(location = 2) in float shadowVisibility;
 layout(location = 0) out vec4 outColor;
 
 void main() {
     vec4 sampled = texture(texSampler, fragTexCoord);
-    if (PAL3_SCENE_SPRITE) {
-        outColor = sampled * mat.tint;
-        return;
-    }
-    if (PAL3A_SHADOW) {
-        // D3D fog changes straight RGB before blending, not the texture alpha.
-        outColor = vec4(mix(perFrameUbo.pal3FogColor.rgb, sampled.rgb, shadowVisibility), sampled.a);
-        return;
-    }
     if ((ALPHA_TEST || mat.misc.x > 0.0) && sampled.a < mat.misc.x) {
         discard;
     }

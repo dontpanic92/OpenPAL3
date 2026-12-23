@@ -8,14 +8,14 @@ use std::sync::Mutex;
 #[repr(C)]
 pub struct PerInstanceUniformBuffer {
     model: Mat44,
-    pal3_light_pos: [[f32; 4]; 2],
-    pal3_light_diffuse: [[f32; 4]; 2],
-    pal3_light_ambient: [[f32; 4]; 2],
-    pal3_light_attenuation: [[f32; 4]; 2],
+    instance_light_pos: [[f32; 4]; 2],
+    instance_light_diffuse: [[f32; 4]; 2],
+    instance_light_ambient: [[f32; 4]; 2],
+    instance_light_attenuation: [[f32; 4]; 2],
     crown_direction: [f32; 4],
     tree_root_extent: [f32; 4],
     tree_wind: [f32; 4],
-    pal3_quad_eye_depth: [f32; 4],
+    quad_eye_depth: [f32; 4],
 }
 
 impl PerInstanceUniformBuffer {
@@ -26,10 +26,10 @@ impl PerInstanceUniformBuffer {
     pub fn with_crown(model: &Mat44, direction: Vec3, tree_lod: bool) -> Self {
         Self {
             model: *model,
-            pal3_light_pos: [[0.; 4]; 2],
-            pal3_light_diffuse: [[0.; 4]; 2],
-            pal3_light_ambient: [[0.; 4]; 2],
-            pal3_light_attenuation: [[0.; 4]; 2],
+            instance_light_pos: [[0.; 4]; 2],
+            instance_light_diffuse: [[0.; 4]; 2],
+            instance_light_ambient: [[0.; 4]; 2],
+            instance_light_attenuation: [[0.; 4]; 2],
             crown_direction: [
                 direction.x,
                 direction.y,
@@ -38,12 +38,12 @@ impl PerInstanceUniformBuffer {
             ],
             tree_root_extent: [0.; 4],
             tree_wind: [0.; 4],
-            pal3_quad_eye_depth: [0., 0., -1., 0.],
+            quad_eye_depth: [0., 0., -1., 0.],
         }
     }
 
-    pub(crate) fn with_pal3_quad_eye_depth(mut self, eye_depth: [f32; 4]) -> Self {
-        self.pal3_quad_eye_depth = eye_depth;
+    pub(crate) fn with_quad_eye_depth(mut self, eye_depth: [f32; 4]) -> Self {
+        self.quad_eye_depth = eye_depth;
         self
     }
 
@@ -64,16 +64,16 @@ impl PerInstanceUniformBuffer {
         &self.model
     }
 
-    pub fn with_pal3_lights(mut self, lights: [Option<SceneLightShading>; 2]) -> Self {
+    pub fn with_instance_lights(mut self, lights: [Option<SceneLightShading>; 2]) -> Self {
         for (slot, light) in lights.into_iter().enumerate() {
             let Some(light) = light else { continue };
             let [r, g, b] = light.diffuse;
             let [ar, ag, ab] = light.ambient;
             let [a0, a1, a2] = light.attenuation;
-            self.pal3_light_pos[slot] = [light.position.x, light.position.y, light.position.z, 1.];
-            self.pal3_light_diffuse[slot] = [r, g, b, 0.];
-            self.pal3_light_ambient[slot] = [ar, ag, ab, 0.];
-            self.pal3_light_attenuation[slot] = [a0, a1, a2, 0.];
+            self.instance_light_pos[slot] = [light.position.x, light.position.y, light.position.z, 1.];
+            self.instance_light_diffuse[slot] = [r, g, b, 0.];
+            self.instance_light_ambient[slot] = [ar, ag, ab, 0.];
+            self.instance_light_attenuation[slot] = [a0, a1, a2, 0.];
         }
         self
     }
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn material_params_gpu_packs_misc_uv_skin_and_pal3_flags() {
+    fn material_params_gpu_packs_misc_uv_skin_and_custom_flags() {
         let params = crate::rendering::MaterialParams {
             tint: [0.1, 0.2, 0.3, 0.4],
             alpha_ref: 0.25,
@@ -194,9 +194,9 @@ mod tests {
             uv_offset: [0.5, -0.5],
             ambient: [0.6, 0.7, 0.8, 0.9],
             emissive: [0.9, 0.8, 0.7, 0.6],
-            pal5_skin_ambient: Some([0.2, 0.4, 0.6]),
-            pal3_vertex_color: true,
-            pal3_node_opacity: Some(0.35),
+            ambient_override: Some([0.2, 0.4, 0.6]),
+            uses_vertex_color: true,
+            custom_opacity: Some(0.35),
             shadow_alpha_ref: 0.8,
             ..Default::default()
         };
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(gpu.uv_xform, [2.0, 3.0, 0.5, -0.5]);
         assert_eq!(gpu.ambient, [0.6, 0.7, 0.8, 0.9]);
         assert_eq!(gpu.emissive, [0.2, 0.4, 0.6, -1.0]);
-        assert_eq!(gpu.pal3_geom_flags, [1.0, 0.35, 0.0, 0.0]);
+        assert_eq!(gpu.custom_flags, [1.0, 0.35, 0.0, 0.0]);
         assert_eq!(gpu.shadow, [0.8, 0.0, 0.0, 0.0]);
     }
 }
@@ -256,15 +256,11 @@ pub struct PerFrameUniformBuffer {
     /// pre-existing field — which the lit/terrain/simple shaders declare up
     /// to `fogParams` — are unchanged.
     time_params: [f32; 4],
-    pal3_fog_params: [f32; 4],
-    pal3_fog_color: [f32; 4],
+    custom_fog_params: [f32; 4],
+    custom_fog_color: [f32; 4],
     grass_color: [f32; 4],
     water_time: [f32; 4],
-    pal5_static_gloss_lift: [f32; 4],
-    pal5_skin_lighting: [f32; 4],
-    pal5_prelit_ambient: [f32; 4],
-    pal5_prelit_sun: [f32; 4],
-    pal5_unshadowed: [f32; 4],
+    custom_params: [[f32; 4]; 5],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -310,46 +306,16 @@ impl PerFrameUniformBuffer {
             fog_color: [0.0; 4],
             fog_params: [0.0; 4],
             time_params: [0.0; 4],
-            pal3_fog_params: [0.0; 4],
-            pal3_fog_color: [0.0; 4],
+            custom_fog_params: [0.0; 4],
+            custom_fog_color: [0.0; 4],
             grass_color: [1.0; 4],
             water_time: [0.0; 4],
-            pal5_static_gloss_lift: [0.0; 4],
-            pal5_skin_lighting: [0.0; 4],
-            pal5_prelit_ambient: [0.0; 4],
-            pal5_prelit_sun: [0.0; 4],
-            pal5_unshadowed: [0.0; 4],
+            custom_params: [[0.0; 4]; 5],
         }
     }
 
-    pub(super) fn set_pal5_static_gloss_lift(&mut self, lift: Option<[f32; 3]>) {
-        self.pal5_static_gloss_lift = lift.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
-    }
-
-    pub(super) fn set_pal5_skin_ambient_mix(&mut self, mix: Option<f32>) {
-        self.pal5_skin_lighting = mix.map_or([0.0; 4], |mix| [mix, 1.0, 0.0, 0.0]);
-    }
-
-    pub(super) fn set_pal5_prelit_colors(&mut self, colors: Option<([f32; 3], [f32; 3])>) {
-        let (ambient, sun) = colors.map_or(([0.; 4], [0.; 4]), |([ar, ag, ab], [sr, sg, sb])| {
-            ([ar, ag, ab, 1.], [sr, sg, sb, 0.])
-        });
-        self.pal5_prelit_ambient = ambient;
-        self.pal5_prelit_sun = sun;
-    }
-
-    pub(super) fn set_pal5_unshadowed(
-        &mut self,
-        lighting: Option<crate::scene::Pal5UnshadowedLighting>,
-    ) {
-        self.pal5_unshadowed = lighting.map_or([0.0; 4], |lighting| {
-            [
-                lighting.gloss_specular,
-                lighting.skin_ambient_scale,
-                0.0,
-                1.0,
-            ]
-        });
+    pub(super) fn set_custom_params(&mut self, params: [[f32; 4]; 5]) {
+        self.custom_params = params;
     }
 
     /// Stamp the ambient term and up to [`MAX_SCENE_LIGHTS`] point lights
@@ -435,7 +401,7 @@ impl PerFrameUniformBuffer {
         }
     }
 
-    pub(super) fn set_pal5_shadowed_world_fog(&mut self, fog: crate::scene::Fog) {
+    pub(super) fn set_secondary_fog(&mut self, fog: crate::scene::Fog) {
         self.fog_color = [fog.color[0], fog.color[1], fog.color[2], 0.0];
         self.fog_params = [0.0, fog.start, fog.end, 1.0];
     }
@@ -452,36 +418,13 @@ impl PerFrameUniformBuffer {
         self.water_time[0] = seconds;
     }
 
-    pub fn set_pal3_emissive_factor(&mut self, factor: f32) {
-        self.time_params[1] = factor;
+    pub fn set_emissive_scale(&mut self, scale: f32) {
+        self.time_params[1] = scale;
     }
 
-    pub fn set_pal3_fog(&mut self, fog: Option<crate::scene::Pal3Fog>) {
-        use crate::scene::Pal3Fog;
-        let (params, color) = match fog {
-            Some(Pal3Fog::Height {
-                color,
-                plane_offset,
-                affects_vertex_color,
-            }) => (
-                [
-                    2.,
-                    plane_offset,
-                    100.,
-                    if affects_vertex_color { 1. } else { 0. },
-                ],
-                color,
-            ),
-            Some(Pal3Fog::Depth {
-                color,
-                start,
-                end,
-                strength,
-            }) => ([1., start, end, strength], color),
-            None => ([0.; 4], [0.; 3]),
-        };
-        self.pal3_fog_params = params;
-        self.pal3_fog_color = [color[0], color[1], color[2], 0.];
+    pub fn set_custom_fog(&mut self, params: [f32; 4], color: [f32; 4]) {
+        self.custom_fog_params = params;
+        self.custom_fog_color = color;
     }
 
     pub fn set_grass_lighting(&mut self, lighting: Option<([f32; 3], f32)>) {
@@ -516,8 +459,8 @@ pub struct MaterialParamsGpu {
     pub light_colors: [[f32; 4]; 2],
     pub light_ambient: [[f32; 4]; 2],
     pub light_attenuation: [[f32; 4]; 2],
-    pub pal3_actor_diffuse: [f32; 4],
-    pub pal3_geom_flags: [f32; 4],
+    pub custom_diffuse: [f32; 4],
+    pub custom_flags: [f32; 4],
     pub shadow: [f32; 4],
 }
 
@@ -534,16 +477,16 @@ impl MaterialParamsGpu {
             uv_xform: [p.uv_scale[0], p.uv_scale[1], p.uv_offset[0], p.uv_offset[1]],
             ambient: p.ambient,
             emissive: p
-                .pal5_skin_ambient
+                .ambient_override
                 .map_or(p.emissive, |[r, g, b]| [r, g, b, -1.0]),
             light_positions: p.light_positions,
             light_colors: p.light_colors,
             light_ambient: p.light_ambient,
             light_attenuation: p.light_attenuation,
-            pal3_actor_diffuse: p.pal3_actor_diffuse,
-            pal3_geom_flags: [
-                u32::from(p.pal3_vertex_color) as f32,
-                p.pal3_node_opacity.unwrap_or(-1.),
+            custom_diffuse: p.custom_diffuse,
+            custom_flags: [
+                u32::from(p.uses_vertex_color) as f32,
+                p.custom_opacity.unwrap_or(-1.),
                 0.,
                 0.,
             ],
@@ -560,8 +503,10 @@ mod spirv_abi_tests {
 
     #[test]
     fn compiled_spirv_ubo_offsets_match_rust_repr_c_structs() {
-        let spv = include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_lit.frag.spv"));
+        let spv = include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.frag.spv"));
         let blocks = inspect_uniform_blocks(spv).expect("valid SPIR-V");
+
+        assert_eq!(offset_of!(PerFrameUniformBuffer, custom_params), 1024);
 
         let frame = blocks
             .iter()
@@ -639,7 +584,7 @@ mod spirv_abi_tests {
             offset_of!(MaterialParamsGpu, uv_xform)
         );
         assert_eq!(
-            material.member("ambient").unwrap().offset as usize,
+            material.member("reflectance").unwrap().offset as usize,
             offset_of!(MaterialParamsGpu, ambient)
         );
     }

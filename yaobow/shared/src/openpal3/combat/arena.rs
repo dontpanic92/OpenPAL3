@@ -556,6 +556,11 @@ impl BattleArena {
         )
         .with_context(|| format!("Loading battle arena {}", selection.name))?;
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(std::rc::Rc::new(
+                crate::openpal3::presentation::Pal3ScenePreparer,
+            ));
         // Native arena construction loads the light table alongside the POL.
         scene.set_lighting(assets.load_battle_lighting(Path::new(&path)));
         *scene.camera_mut() = camera;
@@ -1750,7 +1755,7 @@ mod tests {
             assert!(lighting.lights.iter().all(|light| {
                 light
                     .shading
-                    .is_some_and(|shading| !shading.affects_pal3_lightmap)
+                    .is_some_and(|shading| !shading.affects_baked)
             }));
             assert_eq!(lighting.ambient, [0.2; 3]);
         }

@@ -7,6 +7,7 @@ pub mod grass;
 pub mod ground;
 mod lens_flare;
 mod particles;
+pub mod presentation;
 pub mod scene;
 pub mod script;
 pub mod terrain;

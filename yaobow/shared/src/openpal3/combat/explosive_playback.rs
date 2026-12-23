@@ -1,5 +1,5 @@
 //! Clean-room PAL3/PAL3A `CEffExplosive` (`EffectKind::Explosive`, `0xf8038d1f`)
-//! playback and GPU draw submission via the shared `Pal3QuadDraw` / `QuadSubmission` pipeline.
+//! playback and GPU draw submission via the shared `ClipSpaceQuadDraw` / `QuadSubmission` pipeline.
 //!
 //! Recovered from `PAL3unpacked.exe` (`CEffExplosive` vtable `0x56f878`:
 //! `Init` `0x4c6a70`, `Create` `0x4c6c10`, `Render` `0x4c6f20`, `Update` `0x4c7150`,
@@ -628,7 +628,7 @@ impl ExplosivePlayback {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-        out: &mut Vec<radiance::rendering::Pal3QuadDraw>,
+        out: &mut Vec<radiance::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if !self.visible || self.quads.is_empty() {
             return Ok(());

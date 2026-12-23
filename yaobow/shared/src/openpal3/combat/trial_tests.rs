@@ -431,7 +431,7 @@ fn run_trials(native_ui: bool) {
         let owned = case_index % 2 == 1;
         let emissive_factor = if owned { 0.7 } else { 0. };
         let mut world_lighting = adventure.lighting().clone();
-        world_lighting.pal3_emissive_factor = emissive_factor;
+        world_lighting.emissive_scale = emissive_factor;
         adventure.set_lighting(world_lighting);
         let enemies = if xue_trial {
             [0, 0, 0, 706, 706, 0]
@@ -459,7 +459,7 @@ fn run_trials(native_ui: bool) {
         assert!(!adventure.is_active());
         assert!(!std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
         assert_eq!(
-            scenes.scene().unwrap().lighting().pal3_emissive_factor,
+            scenes.scene().unwrap().lighting().emissive_scale,
             emissive_factor
         );
         let mut attacks = 0;

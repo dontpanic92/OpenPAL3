@@ -8,8 +8,9 @@ use crosscom::ComRc;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IComponentImpl, IEntity, IEntityExt};
 use radiance::math::{Mat44, Quaternion, Transform, Vec2, Vec3};
+use crate::openpal3::presentation::Pal3PropMaterialDef;
 use radiance::rendering::{
-    BlendMode, ComponentFactory, MaterialDef, Pal3PropMaterialDef, VertexBuffer, VertexComponents,
+    BlendMode, ComponentFactory, MaterialDef, VertexBuffer, VertexComponents,
 };
 use radiance::scene::CoreEntity;
 use radiance::scene::{SceneLightShading, SceneLighting};
@@ -241,7 +242,7 @@ impl CvdSceneLighting {
                         diffuse: l.color,
                         ambient: l.color,
                         attenuation: [1., 0., 0.],
-                        affects_pal3_lightmap: false,
+                        affects_baked: false,
                     })
                 })
                 .collect(),
@@ -253,7 +254,7 @@ impl CvdSceneLighting {
             emissive_factor: self.emissive_factor,
             ..Default::default()
         };
-        let selected = SceneLightShading::select_pal3(point, self.lights.iter().copied());
+        let selected = crate::openpal3::presentation::Pal3ScenePreparer::select_lights(point, self.lights.iter().copied());
         for (slot, light) in selected.into_iter().enumerate() {
             let Some(light) = light else { continue };
             let [a0, a1, a2] = light.attenuation;
@@ -799,7 +800,7 @@ mod animation_tests {
     use super::*;
     use crate::openpal3::loaders::cvd_loader::CvdTriangle;
     use crate::openpal3::loaders::cvd_loader::cvd_load_from_file;
-    use radiance::rendering::{DepthMode, ShaderProgram};
+    use radiance::rendering::DepthMode;
 
     #[test]
     fn loaded_native_box_keeps_raw_axes_flat_topology_and_model_lifetime() {
@@ -1228,7 +1229,7 @@ mod animation_tests {
                 triangle_count: 1,
                 triangles: Some(vec![CvdTriangle { indices: [2, 0, 2] }]),
             },
-            MaterialDef::builder(ShaderProgram::Pal3Prop).build(),
+            MaterialDef::builder(&crate::openpal3::presentation::PAL3_PROP_PROGRAM).build(),
         )
     }
 
@@ -1307,7 +1308,7 @@ mod animation_tests {
             diffuse: lamp.color,
             ambient: [0.; 3],
             attenuation: [0.01, 1. / 100., 0.],
-            affects_pal3_lightmap: false,
+            affects_baked: false,
         });
         let scene = SceneLighting::new(
             [0.1; 3],
@@ -1520,7 +1521,7 @@ mod animation_tests {
 
     #[test]
     fn native_material_modes_separate_opaque_and_two_pass_transparency() {
-        let base = MaterialDef::builder(ShaderProgram::Pal3Prop).build();
+        let base = MaterialDef::builder(&crate::openpal3::presentation::PAL3_PROP_PROGRAM).build();
         let opaque = material_passes(base.clone(), 0);
         assert_eq!(opaque.len(), 1);
         assert_eq!(opaque[0].blend(), BlendMode::Opaque);

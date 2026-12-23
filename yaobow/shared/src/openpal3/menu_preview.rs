@@ -148,6 +148,9 @@ impl FormationScene {
         use radiance::math::Transform;
 
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(crate::openpal3::presentation::Pal3ScenePreparer));
         scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
 
         let stage = create_menu_preview(
@@ -731,6 +734,9 @@ impl MenuPreview {
             }
         };
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(crate::openpal3::presentation::Pal3ScenePreparer));
         if matches!(
             selection,
             Selection::Page(_)

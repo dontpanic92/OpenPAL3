@@ -32,12 +32,12 @@ pub struct QuadVertex {
 /// Preparing may refresh CPU draw caches but cannot publish partial GPU draws.
 #[cfg(not(vita))]
 pub struct QuadRenderBatch {
-    draws: Vec<radiance::rendering::Pal3QuadDraw>,
+    draws: Vec<radiance::rendering::ClipSpaceQuadDraw>,
 }
 
 #[cfg(not(vita))]
 impl QuadRenderBatch {
-    pub(super) fn from_draws(draws: Vec<radiance::rendering::Pal3QuadDraw>) -> Self {
+    pub(super) fn from_draws(draws: Vec<radiance::rendering::ClipSpaceQuadDraw>) -> Self {
         Self { draws }
     }
 
@@ -105,12 +105,12 @@ impl QuadSubmission<'_> {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-    ) -> Result<radiance::rendering::Pal3QuadDraw, PlaybackError> {
+    ) -> Result<radiance::rendering::ClipSpaceQuadDraw, PlaybackError> {
         let transform = projection.clip_transform(self.transform)?;
         let material = super::quad_material::QuadMaterial::from_slot(self.material_slot)?
             .bind(texture, context)?;
         let eye_depth = std::array::from_fn(|row| -self.transform[row][2]);
-        radiance::rendering::Pal3QuadDraw::new(self.vertex_buffer()?, material, transform)
+        radiance::rendering::ClipSpaceQuadDraw::new(self.vertex_buffer()?, material, transform)
             .and_then(|draw| draw.with_eye_depth(eye_depth))
             .map_err(|_| PlaybackError::InvalidParameters)
     }
@@ -590,7 +590,7 @@ mod tests {
         };
         use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectTemplate};
         use radiance::{
-            rendering::{BlendMode, DepthMode, MipmapMode, Pal3QuadDraw},
+            rendering::{BlendMode, DepthMode, MipmapMode, ClipSpaceQuadDraw},
             scene::Camera,
         };
         use std::{io, rc::Rc, sync::Arc};
@@ -598,11 +598,11 @@ mod tests {
         #[derive(Default)]
         struct Sink {
             reject: bool,
-            batches: Vec<Vec<Pal3QuadDraw>>,
+            batches: Vec<Vec<ClipSpaceQuadDraw>>,
         }
 
         impl radiance::rendering::RenderingEngine for Sink {
-            fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
                 if self.reject {
                     Err(draws)
                 } else {

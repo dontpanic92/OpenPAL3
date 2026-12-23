@@ -36,7 +36,8 @@ use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
-use radiance::rendering::{MaterialDef, TerrainSplatMaterialDef, TextureDef, TextureStore};
+use crate::programs::TerrainSplatMaterialDef;
+use radiance::rendering::{MaterialDef, TextureDef, TextureStore};
 use radiance::scene::CoreEntity;
 
 use super::asset_loader::{AssetLoader, MapBlock};

@@ -13,7 +13,7 @@ impl SwapChain {
     /// per-cascade caster draw list (already opaque-then-cutout ordered). Set 0
     /// (per-frame UBO, carrying `lightViewProj`) is bound once; set 1
     /// (per-instance model matrix) is bound per draw with its dynamic offset.
-    /// Casters are grouped by `ShaderProgram` so each distinct vertex stride
+    /// Casters are grouped by program key so each distinct vertex stride
     /// gets its matching depth pipeline. No imgui / color work.
     pub(super) fn record_shadow_pass(
         &mut self,

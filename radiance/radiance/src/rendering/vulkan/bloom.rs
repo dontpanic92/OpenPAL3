@@ -31,7 +31,8 @@ static BLOOM_BRIGHT_FRAG: &[u8] =
 static BLOOM_BLUR_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom_blur.frag.spv"));
 static BLOOM_COMPOSITE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/bloom_composite.frag.spv"));
-static PAL3_SCREEN_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
+static SCENE_PRESENT_FRAG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/scene_present.frag.spv"));
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -85,7 +86,7 @@ pub(super) struct BloomPass {
     bright_frag_module: vk::ShaderModule,
     blur_frag_module: vk::ShaderModule,
     composite_frag_module: vk::ShaderModule,
-    pal3_frag_module: vk::ShaderModule,
+    present_frag_module: vk::ShaderModule,
 
     bright_pipeline_layout: vk::PipelineLayout,
     bright_pipeline: vk::Pipeline,
@@ -93,8 +94,13 @@ pub(super) struct BloomPass {
     blur_pipeline: vk::Pipeline,
     composite_pipeline_layout: vk::PipelineLayout,
     composite_pipeline: vk::Pipeline,
-    pal3_pipeline_layout: vk::PipelineLayout,
-    pal3_pipeline: vk::Pipeline,
+    present_pipeline_layout: vk::PipelineLayout,
+    present_pipeline: vk::Pipeline,
+    composite_render_pass: vk::RenderPass,
+    swapchain_extent: vk::Extent2D,
+    custom_effects: std::cell::RefCell<
+        std::collections::HashMap<&'static str, (vk::ShaderModule, vk::PipelineLayout, vk::Pipeline)>,
+    >,
 }
 
 impl BloomPass {
@@ -284,7 +290,7 @@ impl BloomPass {
         let bright_frag_module = Self::create_shader_module(&device, BLOOM_BRIGHT_FRAG)?;
         let blur_frag_module = Self::create_shader_module(&device, BLOOM_BLUR_FRAG)?;
         let composite_frag_module = Self::create_shader_module(&device, BLOOM_COMPOSITE_FRAG)?;
-        let pal3_frag_module = Self::create_shader_module(&device, PAL3_SCREEN_FRAG)?;
+        let present_frag_module = Self::create_shader_module(&device, SCENE_PRESENT_FRAG)?;
 
         let bloom_extent = vk::Extent2D {
             width: BLOOM_SIZE,
@@ -320,12 +326,12 @@ impl BloomPass {
             swapchain_extent,
             false,
         )?;
-        let (pal3_pipeline_layout, pal3_pipeline) = Self::create_fullscreen_pipeline(
+        let (present_pipeline_layout, present_pipeline) = Self::create_fullscreen_pipeline(
             &device,
             vert_module,
-            pal3_frag_module,
+            present_frag_module,
             single_tex_layout,
-            8,
+            0,
             composite_render_pass,
             swapchain_extent,
             false,
@@ -365,15 +371,18 @@ impl BloomPass {
             bright_frag_module,
             blur_frag_module,
             composite_frag_module,
-            pal3_frag_module,
+            present_frag_module,
             bright_pipeline_layout,
             bright_pipeline,
             blur_pipeline_layout,
             blur_pipeline,
             composite_pipeline_layout,
             composite_pipeline,
-            pal3_pipeline_layout,
-            pal3_pipeline,
+            present_pipeline_layout,
+            present_pipeline,
+            composite_render_pass,
+            swapchain_extent,
+            custom_effects: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -512,30 +521,88 @@ impl BloomPass {
         &self,
         command_buffer: vk::CommandBuffer,
         image_index: usize,
-        pal3_seed: Option<u32>,
+        custom_effect: Option<crate::rendering::CustomFullscreenEffect>,
     ) {
+        if let Some(effect) = custom_effect {
+            let mut cache = self.custom_effects.borrow_mut();
+            let entry = match cache.entry(effect.id) {
+                std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    match Self::create_shader_module(&self.device, effect.frag_spirv).and_then(
+                        |frag_module| {
+                            match Self::create_fullscreen_pipeline(
+                                &self.device,
+                                self.vert_module,
+                                frag_module,
+                                self.single_tex_layout,
+                                effect.push_constant_bytes as u32,
+                                self.composite_render_pass,
+                                self.swapchain_extent,
+                                false,
+                            ) {
+                                Ok((layout, pipeline)) => Ok((frag_module, layout, pipeline)),
+                                Err(err) => {
+                                    self.device.destroy_shader_module(frag_module);
+                                    Err(Box::new(err))
+                                }
+                            }
+                        },
+                    ) {
+                        Ok(created) => Some(*e.insert(created)),
+                        Err(err) => {
+                            log::warn!(
+                                "failed to compile custom fullscreen effect '{}': {:?}",
+                                effect.id,
+                                err
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some((_, layout, pipeline)) = entry {
+                self.device.cmd_bind_pipeline(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline,
+                );
+                self.device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    layout,
+                    0,
+                    &[self.scene_sets[image_index]],
+                    &[],
+                );
+                let byte_len = (effect.push_constant_bytes as usize).min(16);
+                if byte_len > 0 {
+                    let bytes = &as_bytes(&effect.push_constants)[..byte_len];
+                    self.device.cmd_push_constants(
+                        command_buffer,
+                        layout,
+                        vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytes,
+                    );
+                }
+                unsafe {
+                    self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);
+                }
+                return;
+            }
+        }
         self.device.cmd_bind_pipeline(
             command_buffer,
             vk::PipelineBindPoint::GRAPHICS,
-            self.pal3_pipeline,
+            self.present_pipeline,
         );
         self.device.cmd_bind_descriptor_sets(
             command_buffer,
             vk::PipelineBindPoint::GRAPHICS,
-            self.pal3_pipeline_layout,
+            self.present_pipeline_layout,
             0,
             &[self.scene_sets[image_index]],
             &[],
-        );
-        self.device.cmd_push_constants(
-            command_buffer,
-            self.pal3_pipeline_layout,
-            vk::ShaderStageFlags::FRAGMENT,
-            0,
-            as_bytes(&[
-                u32::from(pal3_seed.is_some()),
-                pal3_seed.unwrap_or_default(),
-            ]),
         );
         unsafe {
             self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);
@@ -827,16 +894,21 @@ impl Drop for BloomPass {
         self.device.destroy_pipeline(self.composite_pipeline);
         self.device
             .destroy_pipeline_layout(self.composite_pipeline_layout);
-        self.device.destroy_pipeline(self.pal3_pipeline);
+        for (_, (frag_module, layout, pipeline)) in self.custom_effects.borrow_mut().drain() {
+            self.device.destroy_pipeline(pipeline);
+            self.device.destroy_pipeline_layout(layout);
+            self.device.destroy_shader_module(frag_module);
+        }
+        self.device.destroy_pipeline(self.present_pipeline);
         self.device
-            .destroy_pipeline_layout(self.pal3_pipeline_layout);
+            .destroy_pipeline_layout(self.present_pipeline_layout);
 
         self.device.destroy_shader_module(self.vert_module);
         self.device.destroy_shader_module(self.bright_frag_module);
         self.device.destroy_shader_module(self.blur_frag_module);
         self.device
             .destroy_shader_module(self.composite_frag_module);
-        self.device.destroy_shader_module(self.pal3_frag_module);
+        self.device.destroy_shader_module(self.present_frag_module);
 
         self.device.destroy_descriptor_pool(self.descriptor_pool);
         self.device

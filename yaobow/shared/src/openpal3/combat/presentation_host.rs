@@ -128,8 +128,15 @@ pub(in crate::openpal3) struct EffectRuntime {
     #[cfg(not(vita))]
     sparticle_load_attempts: std::collections::BTreeSet<String>,
     #[cfg(not(vita))]
-    model_entities:
-        std::collections::BTreeMap<u64, (String, u32, crosscom::ComRc<radiance::comdef::IEntity>)>,
+    model_entities: std::collections::BTreeMap<
+        u64,
+        (
+            String,
+            u32,
+            crosscom::ComRc<radiance::comdef::IEntity>,
+            crate::openpal3::presentation::Pal3NodeBlend,
+        ),
+    >,
     #[cfg(not(vita))]
     camera_catalog: Option<fileformats::pal3::camera::CameraCatalog>,
     plans: std::collections::HashMap<i32, Result<std::rc::Rc<EffectPlan>, EffectWorldError>>,
@@ -181,6 +188,7 @@ impl EffectRuntime {
         use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
 
         let apply_pose = |entity: &crosscom::ComRc<radiance::comdef::IEntity>,
+                          node_blend: &mut crate::openpal3::presentation::Pal3NodeBlend,
                           pose: &super::model_playback::ModelPose| {
             entity.set_visible(pose.visible);
             entity
@@ -188,8 +196,7 @@ impl EffectRuntime {
                 .borrow_mut()
                 .set_matrix(pose.radiance_matrix());
             if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
-                mesh.inner::<StaticMeshComponent>()
-                    .set_pal3_node_blend(pose.blend_opacity);
+                node_blend.set_opacity(entity, mesh.inner::<StaticMeshComponent>(), pose.blend_opacity);
             }
         };
         let active = self.world.active_model_poses();
@@ -202,7 +209,7 @@ impl EffectRuntime {
             .filter(|id| !active_ids.contains(id))
             .collect();
         for id in stale {
-            if let Some((name, _, _)) = self.model_entities.remove(&id) {
+            if let Some((name, _, _, _)) = self.model_entities.remove(&id) {
                 scene.remove_entities_by_name(&name);
             }
         }
@@ -210,14 +217,14 @@ impl EffectRuntime {
             let needs_recreate = self
                 .model_entities
                 .get(&id)
-                .is_some_and(|(_, generation, _)| *generation != pose.reset_generation);
+                .is_some_and(|(_, generation, _, _)| *generation != pose.reset_generation);
             if needs_recreate {
-                if let Some((name, _, _)) = self.model_entities.remove(&id) {
+                if let Some((name, _, _, _)) = self.model_entities.remove(&id) {
                     scene.remove_entities_by_name(&name);
                 }
             }
-            if let Some((_, _, entity)) = self.model_entities.get(&id) {
-                apply_pose(entity, &pose);
+            if let Some((_, _, entity, node_blend)) = self.model_entities.get_mut(&id) {
+                apply_pose(entity, node_blend, &pose);
             } else {
                 let vfs_path = format!(
                     "/basedata/basedata/{}",
@@ -243,10 +250,13 @@ impl EffectRuntime {
                 };
                 match loaded {
                     Ok(entity) => {
-                        apply_pose(&entity, &pose);
+                        let mut node_blend = crate::openpal3::presentation::Pal3NodeBlend::default();
+                        apply_pose(&entity, &mut node_blend, &pose);
                         scene.add_entity(entity.clone());
-                        self.model_entities
-                            .insert(id, (entity_name, pose.reset_generation, entity));
+                        self.model_entities.insert(
+                            id,
+                            (entity_name, pose.reset_generation, entity, node_blend),
+                        );
                     }
                     Err(error) => {
                         log::warn!(

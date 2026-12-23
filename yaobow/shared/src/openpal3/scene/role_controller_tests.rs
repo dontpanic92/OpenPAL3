@@ -30,7 +30,7 @@ struct AlphaFactory(RefCell<Vec<Rc<AlphaObject>>>);
 
 impl ComponentFactory for AlphaFactory {
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
-        material.program() == radiance::rendering::ShaderProgram::Pal3Actor
+        material.program_spec() == &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM
     }
 
     fn create_texture(
@@ -86,7 +86,7 @@ impl ComponentFactory for AlphaFactory {
 fn alpha_clip(
     entity: ComRc<IEntity>,
     factory: Rc<dyn ComponentFactory>,
-    program: radiance::rendering::ShaderProgram,
+    program: impl Into<radiance::rendering::ProgramSpec>,
 ) -> ComRc<IAnimatedMeshComponent> {
     let component = AnimatedMeshComponent::new(entity, factory.clone());
     let geometry = Geometry::new(
@@ -109,14 +109,13 @@ fn alpha_clip(
 
 #[test]
 fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children() {
-    use radiance::rendering::ShaderProgram;
     let factory = Rc::new(AlphaFactory::default());
     let assets = Rc::new(AssetManager::new(
         factory.clone(),
         Rc::new(MiniFs::new(true)),
     ));
     let entity = CoreEntity::create("alpha actor".into(), true);
-    let idle = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+    let idle = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = RoleController::new_from_idle_animation(
         entity.clone(),
         assets,
@@ -131,7 +130,7 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
     let _shadow_clip = alpha_clip(
         shadow.clone(),
         factory.clone(),
-        ShaderProgram::TexturedNoLight,
+        &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
     );
     let shadow_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
     entity.attach(shadow);
@@ -147,7 +146,7 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
     assert!(shadow_objects.iter().all(|object| object.0.get().is_none()));
     assert!(!role.set_model_alpha(Some(f32::NAN)));
     assert_eq!(role.model_alpha(), Some(-0.25));
-    let other = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+    let other = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     role.play_anim_mesh("other".into(), other.clone(), RoleAnimationRepeatMode::Loop);
     let check_current = |expected| {
         let objects = factory.0.borrow();
@@ -167,7 +166,7 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
     let unsupported = alpha_clip(
         entity.clone(),
         factory.clone(),
-        ShaderProgram::TexturedNoLight,
+        &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
     );
     role.play_anim_mesh(
         "unsupported".into(),
@@ -187,17 +186,16 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
 
 #[test]
 fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
-    use radiance::rendering::ShaderProgram;
     let factory = Rc::new(AlphaFactory::default());
     let entity = CoreEntity::create("unsupported alpha".into(), true);
-    let clip = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+    let clip = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let component = clip.inner::<AnimatedMeshComponent>();
     let unsupported = Geometry::new(
         &[Vec3::new(0., 0., 0.)],
         None,
         &[],
         vec![0],
-        MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+        MaterialDef::builder(&radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM).build(),
     );
     component.set_morph_targets(
         vec![MorphTarget::new(
@@ -207,7 +205,7 @@ fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
                     None,
                     &[],
                     vec![0],
-                    MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+                    MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM).build(),
                 ),
                 unsupported,
             ],
@@ -229,14 +227,13 @@ fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
 
 #[test]
 fn model_alpha_includes_hidden_weapon_nodes_reloads_and_rolls_back_backend_failure() {
-    use radiance::rendering::ShaderProgram;
     let factory = Rc::new(AlphaFactory::default());
     let assets = Rc::new(AssetManager::new(
         factory.clone(),
         Rc::new(MiniFs::new(true)),
     ));
     let entity = CoreEntity::create("weapon alpha".into(), true);
-    let idle = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+    let idle = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role =
         RoleController::new_from_idle_animation(entity.clone(), assets, "test", "idle", idle);
     role.set_active(true);
@@ -252,7 +249,7 @@ fn model_alpha_includes_hidden_weapon_nodes_reloads_and_rolls_back_backend_failu
                 None,
                 &[],
                 vec![0],
-                MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+                MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM).build(),
             );
             ComRc::from_object(StaticMeshComponent::new(
                 node,
@@ -318,7 +315,7 @@ fn model_alpha_includes_hidden_weapon_nodes_reloads_and_rolls_back_backend_failu
 }
 
 fn blink_actor(
-    program: radiance::rendering::ShaderProgram,
+    program: impl Into<radiance::rendering::ProgramSpec> + Copy,
 ) -> (ComRc<IEntity>, ComRc<IRoleController>, Rc<AlphaFactory>) {
     let factory = Rc::new(AlphaFactory::default());
     let assets = Rc::new(AssetManager::new(
@@ -344,13 +341,14 @@ fn blink_actor(
 }
 
 pub(crate) fn blink_melee_fixture() -> (ComRc<IEntity>, ComRc<IRoleController>) {
-    let (entity, controller, factory) = blink_actor(radiance::rendering::ShaderProgram::Pal3Actor);
+    let (entity, controller, factory) =
+        blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     for name in ["z01", "z02", "z03", "z05", "z17", "z18", "z141", "z142"] {
         let clip = alpha_clip(
             entity.clone(),
             factory.clone(),
-            radiance::rendering::ShaderProgram::Pal3Actor,
+            &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
         );
         if name == "z02" {
             clip.inner::<AnimatedMeshComponent>()
@@ -378,8 +376,7 @@ struct WeaponAlphaFixture {
 }
 
 fn weapon_alpha_fixture() -> WeaponAlphaFixture {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     assert!(role.set_model_alpha(Some(0.2)));
     let mut meshes = Vec::new();
@@ -391,7 +388,7 @@ fn weapon_alpha_fixture() -> WeaponAlphaFixture {
             None,
             &[],
             vec![0],
-            MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+            MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM).build(),
         );
         let mesh: ComRc<IStaticMeshComponent> = ComRc::from_object(StaticMeshComponent::new(
             node.clone(),
@@ -412,7 +409,7 @@ fn weapon_alpha_fixture() -> WeaponAlphaFixture {
     let _shadow_clip = alpha_clip(
         shadow.clone(),
         factory.clone(),
-        ShaderProgram::TexturedNoLight,
+        &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
     );
     entity.attach(shadow.clone());
     WeaponAlphaFixture {
@@ -479,7 +476,7 @@ fn assert_status_opacity(invulnerable: bool, active: bool, expected: Option<f32>
 #[test]
 fn opaque_restore_does_not_require_alpha_backend_or_restart_animation() {
     use crate::openpal3::combat::status_opacity::ActorOpacityRestore;
-    let (entity, controller, _) = blink_actor(radiance::rendering::ShaderProgram::TexturedNoLight);
+    let (entity, controller, _) = blink_actor(&radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM);
     let role = controller.inner::<RoleController>();
     assert!(!role.supports_model_alpha());
     let playback = role.playback_id();
@@ -562,13 +559,12 @@ fn status_opacity_matches_native_condition23_helper() {
 
 #[test]
 fn actor_blink_applies_body_fade_teleport_and_rest_yaw_without_fading_shadow() {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let shadow = CoreEntity::create("blink shadow".into(), true);
     let _shadow_clip = alpha_clip(
         shadow.clone(),
         factory.clone(),
-        ShaderProgram::TexturedNoLight,
+        &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
     );
     let shadow_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
     entity.attach(shadow);
@@ -613,8 +609,7 @@ fn actor_blink_applies_body_fade_teleport_and_rest_yaw_without_fading_shadow() {
 
 #[test]
 fn actor_blink_rejects_stale_playback_and_reinitializes_from_current_model_state() {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, _) = blink_actor(ShaderProgram::Pal3Actor);
+    let (entity, controller, _) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     let mut travel =
         ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
@@ -660,8 +655,7 @@ fn actor_blink_rejects_stale_playback_and_reinitializes_from_current_model_state
 
 #[test]
 fn actor_blink_preflights_alpha_but_near_snap_does_not_require_a_fade_backend() {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, _) = blink_actor(ShaderProgram::TexturedNoLight);
+    let (entity, controller, _) = blink_actor(&radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM);
     let role = controller.inner::<RoleController>();
     let playback = role.playback_id();
     assert!(ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.,).is_err());
@@ -680,8 +674,7 @@ fn actor_blink_preflights_alpha_but_near_snap_does_not_require_a_fade_backend() 
 
 #[test]
 fn actor_blink_failed_alpha_does_not_advance_phase_and_disabled_cleanup_keeps_status_cap() {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     let mut travel =
         ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
@@ -711,11 +704,10 @@ fn actor_blink_failed_alpha_does_not_advance_phase_and_disabled_cleanup_keeps_st
 
 #[test]
 fn long_kui_reaction_callback_preserves_blink_alpha_until_its_group_owner_resets_it() {
-    use radiance::rendering::ShaderProgram;
-    let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     for name in ["z05", "z17", "z18", "z141", "z142"] {
-        let clip = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+        let clip = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
         role.play_anim_mesh(name.into(), clip, RoleAnimationRepeatMode::Repeat(1));
     }
     for (hp, defending, clip, idle) in [
@@ -1970,20 +1962,20 @@ fn role_texture_paths_are_model_scoped_and_reject_traversal() {
 
 #[test]
 fn role_texture_override_replaces_only_the_selected_material_binding() {
-    use radiance::rendering::{MaterialDef, ShaderProgram, TextureStore};
+    use radiance::rendering::{MaterialDef, TextureStore};
     let first = TextureStore::get_or_update_straight("test::role-texture-first", || {
         Some(image::RgbaImage::new(1, 1))
     });
     let second = TextureStore::get_or_update_straight("test::role-texture-second", || {
         Some(image::RgbaImage::new(1, 1))
     });
-    let material = MaterialDef::builder(ShaderProgram::Pal3Actor)
+    let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM)
         .textures(vec![first.clone(), second.clone()])
         .build();
     let changed = material.with_texture(0, second.clone());
     assert_eq!(changed.textures()[0].name(), second.name());
     assert_eq!(changed.textures()[1].name(), second.name());
-    assert_eq!(changed.program(), ShaderProgram::Pal3Actor);
+    assert_eq!(changed.program(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
 }
 
 #[test]

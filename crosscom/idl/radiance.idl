@@ -191,13 +191,8 @@ class FrameAnimationComponent: IFrameAnimationComponent {}
 // playback, self-ticking via `IComponent::on_updating`, so callers
 // only attach it once. The rich construction-time configuration lives
 // on the inherent Rust API; this interface exposes runtime controls.
-// `IBillboardComponent` rotates its owning entity every frame so a
-// flat "footprint" quad faces the active scene camera. PAL5 wind
-// foliage (`prt` tags `[W]`/`[w]`) ships each leaf cluster as a single
-// horizontal quad (local XZ plane, normal +Y) positioned at a canopy
-// point; the original engine erects it into a camera-facing card at
-// render time. Self-ticks via `IComponent::on_updating`, reading the
-// camera position fed once per frame by `CoreRadianceEngine::update`.
+// `IBillboardComponent` delegates per-frame tick and per-pass (color/shadow)
+// billboard orientation to a pluggable `BillboardPolicy`.
 [uuid(9daba808-6c33-4c93-b16a-c801b6fac55a)]
 interface IBillboardComponent: IComponent {
 }

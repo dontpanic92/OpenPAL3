@@ -79,9 +79,9 @@ impl QuadMaterial {
         context: QuadRenderContext,
     ) -> Result<radiance::rendering::MaterialDef, PlaybackError> {
         use radiance::rendering::{
-            BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram,
+            BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams,
         };
-        Ok(MaterialDef::builder(ShaderProgram::Pal3Quad)
+        Ok(MaterialDef::builder(&crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
             .debug_name(self.resource_name)
             .textures_with_samplers(vec![texture], vec![context.sampler])
             .blend(match self.destination_blend {
@@ -925,7 +925,7 @@ mod tests {
     #[test]
     fn gpu_binding_preserves_inherited_depth_sampler_and_fog() {
         use radiance::rendering::{
-            BlendMode, CullMode, DepthMode, MipmapMode, SamplerDef, ShaderProgram, TextureStore,
+            BlendMode, CullMode, DepthMode, MipmapMode, SamplerDef, TextureStore,
         };
         let texture = TextureStore::get_or_update_straight("test::quad-material-context", || {
             Some(RgbaImage::from_pixel(1, 1, image::Rgba([120, 80, 40, 64])))
@@ -948,7 +948,7 @@ mod tests {
                         },
                     )
                     .unwrap();
-                assert_eq!(bound.program(), ShaderProgram::Pal3Quad);
+                assert_eq!(bound.program(), &crate::openpal3::presentation::PAL3_QUAD_PROGRAM);
                 assert_eq!(bound.cull(), CullMode::None);
                 assert_eq!(
                     bound.blend(),

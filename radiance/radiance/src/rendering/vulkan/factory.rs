@@ -26,17 +26,17 @@ use std::sync::Arc;
 struct MaterialParamsBits {
     tint: [u32; 4],
     ambient: [u32; 4],
-    pal5_skin_ambient: Option<[u32; 3]>,
-    pal5_skin_alpha_split: Option<u8>,
+    ambient_override: Option<[u32; 3]>,
+    two_pass_alpha_split: Option<u8>,
     emissive: [u32; 4],
     light_positions: [[u32; 4]; 2],
     light_colors: [[u32; 4]; 2],
     light_ambient: [[u32; 4]; 2],
     light_attenuation: [[u32; 4]; 2],
-    pal3_actor_diffuse: [u32; 4],
-    pal3_light_sample: Option<[u32; 3]>,
-    pal3_vertex_color: bool,
-    pal3_node_opacity: Option<u32>,
+    custom_diffuse: [u32; 4],
+    light_sample_point: Option<[u32; 3]>,
+    uses_vertex_color: bool,
+    custom_opacity: Option<u32>,
     alpha_ref: u32,
     intensity: u32,
     ambient_floor: u32,
@@ -55,17 +55,17 @@ impl From<&MaterialParams> for MaterialParamsBits {
         let MaterialParams {
             tint,
             ambient,
-            pal5_skin_ambient,
-            pal5_skin_alpha_split,
+            ambient_override,
+            two_pass_alpha_split,
             emissive,
             light_positions,
             light_colors,
             light_ambient,
             light_attenuation,
-            pal3_actor_diffuse,
-            pal3_light_sample,
-            pal3_vertex_color,
-            pal3_node_opacity,
+            custom_diffuse,
+            light_sample_point,
+            uses_vertex_color,
+            custom_opacity,
             alpha_ref,
             intensity,
             ambient_floor,
@@ -81,17 +81,17 @@ impl From<&MaterialParams> for MaterialParamsBits {
         Self {
             tint: tint.map(f32::to_bits),
             ambient: ambient.map(f32::to_bits),
-            pal5_skin_ambient: pal5_skin_ambient.map(|rgb| rgb.map(f32::to_bits)),
-            pal5_skin_alpha_split,
+            ambient_override: ambient_override.map(|rgb| rgb.map(f32::to_bits)),
+            two_pass_alpha_split,
             emissive: emissive.map(f32::to_bits),
             light_positions: light_positions.map(|pos| pos.map(f32::to_bits)),
             light_colors: light_colors.map(|c| c.map(f32::to_bits)),
             light_ambient: light_ambient.map(|c| c.map(f32::to_bits)),
             light_attenuation: light_attenuation.map(|a| a.map(f32::to_bits)),
-            pal3_actor_diffuse: pal3_actor_diffuse.map(f32::to_bits),
-            pal3_light_sample: pal3_light_sample.map(|pos| pos.map(f32::to_bits)),
-            pal3_vertex_color,
-            pal3_node_opacity: pal3_node_opacity.map(f32::to_bits),
+            custom_diffuse: custom_diffuse.map(f32::to_bits),
+            light_sample_point: light_sample_point.map(|pos| pos.map(f32::to_bits)),
+            uses_vertex_color,
+            custom_opacity: custom_opacity.map(f32::to_bits),
             alpha_ref: alpha_ref.to_bits(),
             intensity: intensity.to_bits(),
             ambient_floor: ambient_floor.to_bits(),
@@ -188,10 +188,10 @@ impl ComponentFactory for VulkanComponentFactory {
     }
 
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
-        material.program() == crate::rendering::ShaderProgram::Pal3Actor
+        material.program_spec().supports_actor_alpha_tint()
     }
 
-    fn supports_pal3_node_blend(&self) -> bool {
+    fn supports_custom_material_params(&self) -> bool {
         true
     }
 

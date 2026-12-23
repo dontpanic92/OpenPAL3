@@ -25,6 +25,7 @@ pub(crate) mod menu_preview;
 pub mod menu_state;
 pub mod minigames;
 pub mod movie_gallery;
+pub mod presentation;
 pub(crate) mod row;
 pub mod save_slots;
 pub mod scene;

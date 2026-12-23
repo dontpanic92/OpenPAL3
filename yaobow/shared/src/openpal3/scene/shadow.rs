@@ -9,7 +9,7 @@ use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
 use radiance::rendering::{
-    BlendMode, ComponentFactory, MaterialDef, ShaderProgram, SimpleMaterialDef, TextureStore,
+    BlendMode, ComponentFactory, MaterialDef, SimpleMaterialDef, TextureStore,
 };
 #[cfg(vulkan)]
 use radiance::rendering::{CullMode, MaterialParams, RenderingComponent, UploadBatchGuard};
@@ -59,9 +59,9 @@ pub fn build_role_shadow(
     let material = if game == GameType::PAL3A {
         let texture = TextureStore::get_or_update_straight("pal3a_role_shadow", || Some(image));
         #[cfg(vulkan)]
-        let program = ShaderProgram::Pal3aShadow;
+        let program = &crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM;
         #[cfg(not(vulkan))]
-        let program = ShaderProgram::TexturedNoLight;
+        let program = &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM;
         MaterialDef::builder(program)
             .textures(vec![texture])
             .blend(BlendMode::InverseAlphaBlend)
@@ -131,7 +131,7 @@ impl Pal3aShadowFrames {
 
         let _batch = UploadBatchGuard::new(factory);
         let draws = std::array::from_fn(|frame| {
-            let material = MaterialDef::builder(ShaderProgram::Pal3aShadow)
+            let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM)
                 .textures(vec![textures[frame].clone()])
                 .blend(BlendMode::AlphaBlend)
                 .cull(CullMode::None)

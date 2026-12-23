@@ -5,7 +5,7 @@ use crate::math::{Mat44, Vec3};
 use crate::rendering::render_object::{CameraClipSample, camera_clip_sample};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
-use crate::rendering::{BlendMode, RenderObject, ShaderProgram, VertexBuffer};
+use crate::rendering::{BlendMode, RenderObject, TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer};
 use ash::vk;
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::error::Error;
@@ -27,7 +27,7 @@ pub struct VulkanRenderObject {
     actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
     grass_material: OnceCell<Rc<VulkanMaterial>>,
-    pal3_node_material: OnceCell<Rc<VulkanMaterial>>,
+    custom_param_material: OnceCell<Rc<VulkanMaterial>>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
     /// Second dynamic-UBO slot holding this object's *shadow* model matrix.
@@ -99,8 +99,7 @@ impl RenderObject for VulkanRenderObject {
             }
             return true;
         };
-        // Only the PAL3 actor shader's model-alpha composition is verified.
-        if !value.is_finite() || self.material.key().program != ShaderProgram::Pal3Actor {
+        if !value.is_finite() || !self.material.program_spec().supports_actor_alpha_tint() {
             return false;
         }
         let state = self.actor_override.get_or_init(|| ActorOverride {
@@ -113,18 +112,18 @@ impl RenderObject for VulkanRenderObject {
         true
     }
 
-    fn set_pal3_node_opacity(&self, opacity: f32) {
+    fn set_custom_material_flag_y(&self, value: f32) {
         let material = self
-            .pal3_node_material
+            .custom_param_material
             .get_or_init(|| Rc::new((*self.material).clone()));
         material.update_params(crate::rendering::MaterialParams {
-            pal3_node_opacity: Some(opacity),
+            custom_opacity: Some(value),
             ..self.material.params()
         });
     }
 
     fn set_grass_opacity(&self, opacity: f32) {
-        if self.material.key().program != ShaderProgram::GrassWind {
+        if self.material.program_spec().surface_role() != crate::rendering::SurfaceRole::GrassWind {
             return;
         }
         let material = self
@@ -141,7 +140,7 @@ impl RenderObject for VulkanRenderObject {
             return true;
         };
         if !rgb.iter().all(|c| c.is_finite())
-            || self.material.key().program != ShaderProgram::Pal3Actor
+            || !self.material.program_spec().supports_actor_alpha_tint()
         {
             return false;
         }
@@ -167,7 +166,7 @@ impl RenderObject for VulkanRenderObject {
         if !center.iter().all(|v| v.is_finite())
             || !distance.is_finite()
             || distance < 0.
-            || self.material.key().program != ShaderProgram::TexturedNoLight
+            || self.material.key().program != &TEXTURED_NO_LIGHT_PROGRAM
         {
             log::debug!(
                 "Camera clipping rejected for material {} ({:?})",
@@ -275,7 +274,7 @@ impl VulkanRenderObject {
             actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
             grass_material: OnceCell::new(),
-            pal3_node_material: OnceCell::new(),
+            custom_param_material: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
             dub_manager: dub_manager.clone(),
@@ -325,7 +324,7 @@ impl VulkanRenderObject {
         if let Some(material) = self.grass_material.get() {
             return material;
         }
-        if let Some(material) = self.pal3_node_material.get() {
+        if let Some(material) = self.custom_param_material.get() {
             return material;
         }
         let clip = self.camera_clip.get().filter(|clip| clip.enabled.get());
@@ -415,8 +414,9 @@ impl VulkanRenderObject {
         self.camera_clip.get().is_some_and(|clip| clip.culled.get())
     }
 
-    pub(super) fn pal5_prelit_opacity_culled(&self) -> bool {
-        self.material.key().program == ShaderProgram::Pal5PrelitLit
+    pub(super) fn prelit_opacity_culled(&self) -> bool {
+        self.material.program_spec().color_override_policy()
+            == crate::rendering::ColorOverridePolicy::PrelitMultiplyAlpha
             && self
                 .color_override
                 .get()

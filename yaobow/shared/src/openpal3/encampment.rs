@@ -590,6 +590,9 @@ impl Encampment {
             .scene()
             .ok_or_else(|| anyhow::anyhow!("No adventure scene to return to"))?;
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(crate::openpal3::presentation::Pal3ScenePreparer));
         let lighting = assets
             .load_battle_lighting(&std::path::Path::new("/basedata/basedata").join(ENCAMPMODEL));
         scene.set_lighting(lighting);

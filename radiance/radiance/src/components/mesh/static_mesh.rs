@@ -6,10 +6,7 @@ use crosscom::ComRc;
 use crate::{
     comdef::{IComponentImpl, IEntity},
     math::{BoundingSphere, Mat44, Vec3},
-    rendering::{
-        BlendMode, ComponentFactory, MaterialDef, RenderingComponent, ShaderProgram,
-        UploadBatchGuard,
-    },
+    rendering::{ComponentFactory, MaterialDef, RenderingComponent, UploadBatchGuard},
 };
 
 use super::Geometry;
@@ -26,9 +23,7 @@ pub struct StaticMeshComponent {
     alpha_override: Cell<Option<f32>>,
     tint_override: Cell<Option<[f32; 3]>>,
     color_override: Cell<Option<[u8; 4]>>,
-    pal3_node_blend_target: bool,
-    pal3_node_blend: Cell<Option<f32>>,
-    pal3_blend_draws: RefCell<Option<(Rc<RenderingComponent>, Rc<RenderingComponent>)>>,
+    authored_rendering: RefCell<Option<Rc<RenderingComponent>>>,
     component_factory: Rc<dyn ComponentFactory>,
 }
 
@@ -51,11 +46,13 @@ impl StaticMeshComponent {
             alpha_override: Cell::new(None),
             tint_override: Cell::new(None),
             color_override: Cell::new(None),
-            pal3_node_blend_target: false,
-            pal3_node_blend: Cell::new(None),
-            pal3_blend_draws: RefCell::new(None),
+            authored_rendering: RefCell::new(None),
             component_factory,
         }
+    }
+
+    pub fn component_factory(&self) -> &Rc<dyn ComponentFactory> {
+        &self.component_factory
     }
 
     /// Borrow the component's geometry list. Returns a `Ref` so callers
@@ -133,85 +130,24 @@ impl StaticMeshComponent {
         })
     }
 
-    /// PAL3 POL node blend: `None` restores authored modes, including screen
-    /// and additive. An explicit opacity of 1 still selects ordinary blending.
-    pub fn set_pal3_node_blend(&self, opacity: Option<f32>) -> bool {
-        if self.pal3_node_blend.get() == opacity {
-            return true;
-        }
-        if opacity.is_some_and(|value| {
-            !value.is_finite()
-                || !self.pal3_node_blend_target
-                || !self.component_factory.supports_pal3_node_blend()
-                || !self.geometries.borrow().iter().all(|geometry| {
-                    matches!(
-                        geometry.material.builtin_program(),
-                        Some(ShaderProgram::Pal3Geom | ShaderProgram::Pal3Lightmap)
-                    )
-                })
-        }) {
-            return false;
-        }
-        self.pal3_node_blend
-            .set(opacity.map(|value| value.clamp(0., 1.)));
-        self.apply_pal3_node_blend();
-        true
-    }
-
-    pub fn with_pal3_node_blend_target(mut self) -> Self {
-        self.pal3_node_blend_target = true;
-        self
-    }
-
-    fn apply_pal3_node_blend(&self) {
-        let Some(current) = self.entity.get_rendering_component() else {
-            return;
-        };
-        let mut draws = self.pal3_blend_draws.borrow_mut();
-        let Some(opacity) = self.pal3_node_blend.get() else {
-            if let Some((authored, _)) = draws.as_ref() {
-                self.entity.set_rendering_component(Some(authored.clone()));
-            }
-            return;
-        };
-        let (_, overridden) = draws.get_or_insert_with(|| {
-            let _batch = UploadBatchGuard::new(&self.component_factory);
-            let mut objects = vec![];
-            for geometry in self.geometries.borrow().iter() {
-                // In authored POL geometry AlphaBlend is already the second
-                // draw of the preceding subset, not a separate subset.
-                if geometry.indices.is_empty() || geometry.material.blend() == BlendMode::AlphaBlend
-                {
-                    continue;
-                }
-                for blend in [BlendMode::AlphaTest, BlendMode::AlphaBlend] {
-                    let mut material = geometry.material.clone().with_blend(blend);
-                    if blend == BlendMode::AlphaTest {
-                        let params = crate::rendering::MaterialParams {
-                            alpha_ref: 245. / 255.,
-                            ..*material.params()
-                        };
-                        material = material.with_params(params);
+    /// Temporarily swap the entity's rendering component for an alternate draw
+    /// set (`Some`), or restore the authored rendering component (`None`).
+    pub fn set_draw_override(&self, override_component: Option<Rc<RenderingComponent>>) {
+        let mut authored = self.authored_rendering.borrow_mut();
+        match override_component {
+            Some(overridden) => {
+                if authored.is_none() {
+                    if let Some(current) = self.entity.get_rendering_component() {
+                        *authored = Some(current);
                     }
-                    objects.push(self.component_factory.create_render_object(
-                        geometry.vertices.clone(),
-                        geometry.indices.clone(),
-                        &material,
-                        false,
-                    ));
+                }
+                self.entity.set_rendering_component(Some(overridden));
+            }
+            None => {
+                if let Some(original) = authored.take() {
+                    self.entity.set_rendering_component(Some(original));
                 }
             }
-            (
-                current.clone(),
-                Rc::new(self.component_factory.create_rendering_component(objects)),
-            )
-        });
-        for object in overridden.render_objects() {
-            object.as_dyn().set_pal3_node_opacity(opacity);
-        }
-        if !Rc::ptr_eq(&current, overridden) {
-            self.entity
-                .set_rendering_component(Some(overridden.clone()));
         }
     }
 
@@ -269,7 +205,7 @@ impl StaticMeshComponent {
             || !distance.is_finite()
             || distance < 0.
             || self.geometries.borrow().iter().any(|geometry| {
-                geometry.material.program() != crate::rendering::ShaderProgram::TexturedNoLight
+                geometry.material.program() != &crate::rendering::TEXTURED_NO_LIGHT_PROGRAM
             })
         {
             return false;
@@ -332,7 +268,7 @@ impl StaticMeshComponent {
 
 impl IComponentImpl for StaticMeshComponent {
     fn on_loading(&self) -> crosscom::Void {
-        self.pal3_blend_draws.borrow_mut().take();
+        self.authored_rendering.borrow_mut().take();
         let mut objects = vec![];
         let geometries = self.geometries.borrow();
         let mut drawable = geometries
@@ -373,11 +309,10 @@ impl IComponentImpl for StaticMeshComponent {
         let component = self.component_factory.create_rendering_component(objects);
         self.entity
             .set_rendering_component(Some(Rc::new(component)));
-        self.apply_pal3_node_blend();
     }
 
     fn on_unloading(&self) {
-        if let Some((authored, _)) = self.pal3_blend_draws.borrow_mut().take() {
+        if let Some(authored) = self.authored_rendering.borrow_mut().take() {
             self.entity.set_rendering_component(Some(authored));
         }
     }
@@ -389,8 +324,9 @@ impl IComponentImpl for StaticMeshComponent {
 mod tests {
     use super::*;
     use crate::rendering::{
-        RenderObject, RenderObjectHandle, RenderTarget, RenderingComponent, ShaderProgram, Texture,
-        TextureDef, VertexBuffer, VertexComponents, VideoPlayer,
+        BlendMode, RenderObject, RenderObjectHandle, RenderTarget, RenderingComponent,
+        TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, VertexBuffer, VertexComponents,
+        VideoPlayer,
     };
 
     type BlendCalls = Rc<RefCell<Vec<(BlendMode, f32)>>>;
@@ -414,7 +350,7 @@ mod tests {
             self.calls.borrow_mut().push(clip);
             true
         }
-        fn set_pal3_node_opacity(&self, opacity: f32) {
+        fn set_custom_material_flag_y(&self, opacity: f32) {
             self.blend_calls
                 .as_ref()
                 .unwrap()
@@ -433,7 +369,7 @@ mod tests {
         fn supports_camera_clip(&self) -> bool {
             true
         }
-        fn supports_pal3_node_blend(&self) -> bool {
+        fn supports_custom_material_params(&self) -> bool {
             self.blend_calls.is_some()
         }
         fn create_render_object(
@@ -492,7 +428,7 @@ mod tests {
         let geometry = |indices| Geometry {
             vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
             indices,
-            material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+            material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
         };
         StaticMeshComponent::new(entity.clone(), vec![geometry(vec![])], factory.clone())
             .on_loading();
@@ -527,7 +463,7 @@ mod tests {
             Geometry {
                 vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
                 indices: vec![0],
-                material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+                material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
             },
             armature.clone(),
             vec![[0; 4]],
@@ -566,7 +502,7 @@ mod tests {
         let geometry = Geometry {
             vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
             indices: vec![0],
-            material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+            material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
         };
         let mesh = StaticMeshComponent::new(
             entity.clone(),
@@ -603,57 +539,30 @@ mod tests {
     }
 
     #[test]
-    fn pal3_node_blend_replaces_each_subset_once_and_restores_authored_draws() {
-        let entity = crate::scene::CoreEntity::create("POL node".into(), true);
-        let calls = Rc::new(RefCell::new(Vec::new()));
-        let make_geometry = |blend| Geometry {
-            vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
-            indices: vec![0],
-            material: MaterialDef::builder(ShaderProgram::Pal3Lightmap)
-                .blend(blend)
-                .build(),
-        };
+    fn draw_override_replaces_and_restores_authored_draws() {
+        let entity = crate::scene::CoreEntity::create("mesh node".into(), true);
         let mesh = StaticMeshComponent::new(
             entity.clone(),
-            [
-                BlendMode::Screen,
-                BlendMode::Additive,
-                BlendMode::AlphaTest,
-                BlendMode::AlphaBlend,
-            ]
-            .map(make_geometry)
-            .into(),
-            Rc::new(ClipFactory {
-                blend_calls: Some(calls.clone()),
-                ..Default::default()
-            }),
-        )
-        .with_pal3_node_blend_target();
+            vec![Geometry {
+                vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+                indices: vec![0],
+                material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+                    .blend(BlendMode::Opaque)
+                    .build(),
+            }],
+            Rc::new(ClipFactory::default()),
+        );
         mesh.on_loading();
         let authored = entity.get_rendering_component().unwrap();
-        assert!(calls.borrow().is_empty());
-        assert!(mesh.set_pal3_node_blend(Some(1.)));
-        let overridden = entity.get_rendering_component().unwrap();
-        assert!(!Rc::ptr_eq(&authored, &overridden));
-        assert_eq!(
-            *calls.borrow(),
-            [(BlendMode::AlphaTest, 1.), (BlendMode::AlphaBlend, 1.)].repeat(3)
-        );
-        assert!(mesh.set_pal3_node_blend(Some(0.25)));
-        assert_eq!(calls.borrow().last(), Some(&(BlendMode::AlphaBlend, 0.25)));
+        let override_component = Rc::new(RenderingComponent::new());
+        mesh.set_draw_override(Some(override_component.clone()));
         assert!(Rc::ptr_eq(
-            &overridden,
+            &override_component,
             &entity.get_rendering_component().unwrap()
         ));
-        assert!(!mesh.set_pal3_node_blend(Some(f32::NAN)));
-        assert!(mesh.set_pal3_node_blend(None));
+        mesh.set_draw_override(None);
         assert!(Rc::ptr_eq(
             &authored,
-            &entity.get_rendering_component().unwrap()
-        ));
-        assert!(mesh.set_pal3_node_blend(Some(0.)));
-        assert!(Rc::ptr_eq(
-            &overridden,
             &entity.get_rendering_component().unwrap()
         ));
     }

@@ -1,7 +1,6 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
 
-layout(constant_id = 3) const bool PAL3A_SHADOW = false;
 layout(constant_id = 7) const bool SKYBOX = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -18,7 +17,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams;
-    vec4 pal3FogParams;
 } perFrameUbo;
 
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
@@ -27,7 +25,7 @@ layout(set = 1, binding = 0) uniform PerInstanceUbo {
 
 // Mirror of the per-material UBO from `simple_triangle.frag`. The vertex
 // shader consumes `uv_xform` to apply a per-frame UV affine
-// (`xy = scale`, `zw = offset`) so PAL4 water materials can animate their
+// (`xy = scale`, `zw = offset`) so animated water materials can shift their
 // surface UVs without per-vertex data. Default `MaterialParams` values
 // (`uv_scale = (1,1)`, `uv_offset = (0,0)`) make this an identity
 // transform — every existing non-animated material is bit-identical.
@@ -42,7 +40,6 @@ layout(location = 2) in vec2 inTexCoord;
 
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 fragWorldPos;
-layout(location = 2) out float shadowVisibility;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -57,10 +54,4 @@ void main() {
     }
     fragWorldPos = world.xyz;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
-    shadowVisibility = 1.0;
-    vec4 fog = perFrameUbo.pal3FogParams;
-    if (PAL3A_SHADOW && fog.x == 1.0 && mat.misc.w < 0.5) {
-        float depth = -(world * perFrameUbo.view).z;
-        shadowVisibility = clamp((fog.z - depth) / (fog.z - fog.y) * fog.w, 0.0, 1.0) * fog.w;
-    }
 }

@@ -2,8 +2,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 #[cfg(not(vita))]
 use radiance::rendering::{
-    BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, Pal3QuadDraw, ShaderProgram,
-    TextureDef, TextureStore, VertexBuffer, VertexComponents,
+    BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, MaterialParams, TextureDef, TextureStore, VertexBuffer, VertexComponents,
 };
 use radiance::{
     math::{Mat44, Vec3},
@@ -117,7 +116,7 @@ impl DropGroup {
     }
 
     #[cfg(not(vita))]
-    fn draw(&self, texture: Arc<TextureDef>, transform: [[f32; 4]; 4]) -> Option<Pal3QuadDraw> {
+    fn draw(&self, texture: Arc<TextureDef>, transform: [[f32; 4]; 4]) -> Option<ClipSpaceQuadDraw> {
         let mut bytes = Vec::new();
         let half = if self.snow { 0.25 } else { 0.04 };
         for unit in &self.units {
@@ -156,7 +155,7 @@ impl DropGroup {
             return None;
         }
         // Both retail draw routines use p_add.gbf (ONE/ONE, depth test only).
-        let material = MaterialDef::builder(ShaderProgram::Pal3Particle)
+        let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
             .debug_name(if self.snow { "PAL3 snow" } else { "PAL3 rain" })
             .textures(vec![texture])
             .blend(BlendMode::Additive)
@@ -167,7 +166,7 @@ impl DropGroup {
                 ..MaterialParams::default()
             })
             .build();
-        Pal3QuadDraw::new(
+        ClipSpaceQuadDraw::new(
             VertexBuffer::new_with_data_blob(
                 VertexComponents::POSITION
                     | VertexComponents::DIFFUSE_ARGB
@@ -223,7 +222,7 @@ impl WeatherOverlay {
         assets: &AssetManager,
         camera: &Camera,
         weather: Weather,
-    ) -> Vec<Pal3QuadDraw> {
+    ) -> Vec<ClipSpaceQuadDraw> {
         let projection =
             crate::openpal3::combat::quad_projection::QuadProjection::for_scene(camera);
         let Ok(transform) = projection.clip_transform(*Mat44::new_identity().floats()) else {
@@ -540,7 +539,7 @@ mod tests {
             };
             let draw = group.draw(texture.clone(), transform).unwrap();
             assert_eq!(draw.vertices().count(), 6);
-            assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
+            assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
             assert_eq!(draw.material().depth(), DepthMode::TestOnly);
             assert_eq!(draw.material().blend(), BlendMode::Additive);
             assert_eq!(draw.material().params().alpha_ref, -1.);

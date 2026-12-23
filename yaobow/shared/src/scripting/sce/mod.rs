@@ -13,7 +13,6 @@ use radiance::{
     input::{InputEngine, Key},
     math::{Mat44, Vec3},
     radiance::UiManager,
-    scene::Pal3Fog,
 };
 use radiance_scripting::UiManagerImmediateExt;
 use rand::Rng;
@@ -22,6 +21,7 @@ use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
+    presentation::{Pal3Fog, Pal3ScreenBump, apply_pal3_fog},
     hockshop_buy::{
         Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer,
         Transition as BuyTransition,
@@ -497,7 +497,7 @@ impl SceState {
     fn apply_pal3_fog(&self, manager: &ISceneManager) {
         if let Some(scene) = manager.scene() {
             let mut lighting = scene.lighting().clone();
-            lighting.pal3_fog = self.pal3_fog;
+            apply_pal3_fog(&mut lighting, self.pal3_fog);
             scene.set_lighting(lighting);
         }
     }
@@ -2389,7 +2389,7 @@ impl SceState {
         let effects = self.global_state.persistent_state().screen_effects();
         #[cfg(not(vita))]
         if let Some(engine) = self.global_state.rendering_engine() {
-            engine.borrow_mut().set_pal3_screen_effect(effects.effect);
+            Pal3ScreenBump::set_enabled(&mut *engine.borrow_mut(), effects.effect);
         }
         self.screen_frame
             .render(&self.ui, &self.asset_mgr, effects.frame);

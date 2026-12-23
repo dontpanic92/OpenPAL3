@@ -6,8 +6,14 @@ const SYNTHETIC_EFFECT_PROGRAM: crate::rendering::ProgramDesc = crate::rendering
         .union(crate::rendering::VertexComponents::DIFFUSE_ARGB)
         .union(crate::rendering::VertexComponents::TEXCOORD),
     blend_alpha: crate::rendering::BlendAlphaPolicy::StraightAlpha,
+    alpha_test_disables_blend: false,
+    billboard: crate::rendering::BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
     shadow_caster: crate::rendering::ShadowCasterPolicy::CutoutTransformUv,
     color_override: crate::rendering::ColorOverridePolicy::PrelitTintFlag,
+    surface_role: crate::rendering::SurfaceRole::Standard,
+    custom_spec_constants: &[],
     vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
         vert: &[],
         frag: &[],
@@ -20,13 +26,40 @@ const SYNTHETIC_PLAIN_PROGRAM: crate::rendering::ProgramDesc = crate::rendering:
     vertex_components: crate::rendering::VertexComponents::POSITION
         .union(crate::rendering::VertexComponents::TEXCOORD),
     blend_alpha: crate::rendering::BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: crate::rendering::BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
     shadow_caster: crate::rendering::ShadowCasterPolicy::Standard,
     color_override: crate::rendering::ColorOverridePolicy::Unsupported,
+    surface_role: crate::rendering::SurfaceRole::Standard,
+    custom_spec_constants: &[],
     vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
         vert: &[],
         frag: &[],
     },
     vitagl: crate::rendering::VitaGlProgramArtifacts::Unsupported,
+};
+
+const SYNTHETIC_ACTOR_PROGRAM: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
+    id: "test.synthetic_actor",
+    vertex_components: crate::rendering::VertexComponents::POSITION
+        .union(crate::rendering::VertexComponents::NORMAL)
+        .union(crate::rendering::VertexComponents::TEXCOORD),
+    blend_alpha: crate::rendering::BlendAlphaPolicy::Standard,
+    alpha_test_disables_blend: false,
+    billboard: crate::rendering::BillboardMode::None,
+    supports_actor_alpha_tint: true,
+    uses_instance_lights: true,
+    shadow_caster: crate::rendering::ShadowCasterPolicy::Standard,
+    color_override: crate::rendering::ColorOverridePolicy::Unsupported,
+    surface_role: crate::rendering::SurfaceRole::Standard,
+    custom_spec_constants: &[],
+    vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
+        vert: &[],
+        frag: &[],
+    },
+    vitagl: crate::rendering::VitaGlProgramArtifacts::FallbackTextured,
 };
 
 #[test]
@@ -67,13 +100,16 @@ fn synthetic_custom_programs_have_distinct_keys_and_identities() {
 
 #[test]
 fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() {
-    use crate::rendering::{BlendMode, MaterialParams, ProgramSpec, ShaderProgram};
+    use crate::rendering::{
+        BlendMode, MaterialParams, ProgramSpec, TEXTURED_LIGHTMAP_PROGRAM,
+        TEXTURED_NO_LIGHT_PROGRAM,
+    };
     for (program, supports_color) in [
-        (ProgramSpec::Builtin(ShaderProgram::TexturedNoLight), true),
-        (ProgramSpec::Builtin(ShaderProgram::TexturedLightmap), true),
-        (ProgramSpec::Builtin(ShaderProgram::Pal3Actor), false),
-        (ProgramSpec::Custom(&SYNTHETIC_EFFECT_PROGRAM), true),
-        (ProgramSpec::Custom(&SYNTHETIC_PLAIN_PROGRAM), false),
+        (ProgramSpec::from(&TEXTURED_NO_LIGHT_PROGRAM), true),
+        (ProgramSpec::from(&TEXTURED_LIGHTMAP_PROGRAM), true),
+        (ProgramSpec::from(&SYNTHETIC_ACTOR_PROGRAM), false),
+        (ProgramSpec::from(&SYNTHETIC_EFFECT_PROGRAM), true),
+        (ProgramSpec::from(&SYNTHETIC_PLAIN_PROGRAM), false),
     ] {
         for blend in [
             BlendMode::Opaque,
@@ -93,7 +129,7 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
             );
         }
     }
-    let material = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+    let material = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
         .params(MaterialParams {
             tint: [1., 1., 1., 0.5],
             ..Default::default()
@@ -108,13 +144,13 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
 
 #[test]
 fn material_cache_separates_inherited_quad_sampler_states() {
-    use crate::rendering::{MipmapMode, SamplerDef, ShaderProgram, TextureStore};
+    use crate::rendering::{MipmapMode, SamplerDef, TextureStore};
     let texture = TextureStore::get_or_update_straight("test::quad-sampler-cache", || {
         Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
     });
     let identity = |sampler| {
         MaterialIdentity::from(
-            &MaterialDef::builder(ShaderProgram::Pal3Quad)
+            &MaterialDef::builder(&SYNTHETIC_EFFECT_PROGRAM)
                 .textures_with_samplers(vec![texture.clone()], vec![sampler])
                 .build(),
         )
@@ -150,7 +186,7 @@ fn material_cache_separates_straight_and_premultiplied_textures() {
     let straight = TextureStore::get_or_update_straight(name, image);
     let premultiplied = TextureStore::get_or_update(name, image);
     let material = |texture| {
-        MaterialDef::builder(crate::rendering::ShaderProgram::Pal3Prop)
+        MaterialDef::builder(&SYNTHETIC_PLAIN_PROGRAM)
             .textures_with_samplers(vec![texture], vec![crate::rendering::SamplerDef::default()])
             .build()
     };
@@ -162,14 +198,14 @@ fn material_cache_separates_straight_and_premultiplied_textures() {
 
 #[test]
 fn material_cache_separates_pol_sequences_with_the_same_first_frame() {
-    use crate::rendering::{SamplerDef, ShaderProgram, TextureAnimation, TextureStore};
+    use crate::rendering::{SamplerDef, TextureAnimation, TextureStore};
 
     let texture =
         |name| TextureStore::get_or_update_straight(name, || Some(image::RgbaImage::new(1, 1)));
     let first = texture("test::pol-cache-first");
     let second = texture("test::pol-cache-second");
     let third = texture("test::pol-cache-third");
-    let base = MaterialDef::builder(ShaderProgram::Pal3Lightmap)
+    let base = MaterialDef::builder(&SYNTHETIC_PLAIN_PROGRAM)
         .textures_with_samplers(vec![first.clone(), first], vec![SamplerDef::DEFAULT; 2])
         .build();
     let animation = |slot, ms: u32, frames: Vec<_>| {
@@ -187,7 +223,7 @@ fn material_cache_separates_pol_sequences_with_the_same_first_frame() {
 }
 
 #[test]
-fn cvd_material_preserves_straight_color_for_native_two_pass_shader() {
+fn straight_texture_preserves_unpremultiplied_color() {
     let mut tga = vec![0u8; 18];
     tga[2] = 2;
     tga[12] = 1;
@@ -195,11 +231,15 @@ fn cvd_material_preserves_straight_color_for_native_two_pass_shader() {
     tga[16] = 32;
     tga[17] = 0x28;
     tga.extend([100, 150, 200, 128]);
-    let material =
-        crate::rendering::Pal3PropMaterialDef::create("test::cvd-material-straight", |_| {
-            Some(std::io::Cursor::new(tga))
-        });
-    material.textures()[0].with_image(|image| {
+    let texture = crate::rendering::TextureStore::get_or_update_straight(
+        "test::cvd-material-straight",
+        || {
+            image::load_from_memory_with_format(&tga, image::ImageFormat::Tga)
+                .ok()
+                .map(|img| img.to_rgba8())
+        },
+    );
+    texture.with_image(|image| {
         let rgba = image.unwrap().get_pixel(0, 0).0;
         assert_eq!(rgba, [200, 150, 100, 128]);
         let alpha = rgba[3] as f32 / 255.;
@@ -243,15 +283,15 @@ fn material_cache_separates_native_colors_emission_strength_and_selected_lights(
             ..base
         },
         MaterialParams {
-            pal3_actor_diffuse: [0.5, 0.8, 1., 1.],
+            custom_diffuse: [0.5, 0.8, 1., 1.],
             ..base
         },
         MaterialParams {
-            pal3_light_sample: Some([0.; 3]),
+            light_sample_point: Some([0.; 3]),
             ..base
         },
         MaterialParams {
-            pal3_vertex_color: true,
+            uses_vertex_color: true,
             ..base
         },
     ];
@@ -284,11 +324,11 @@ fn material_cache_does_not_share_leaf_shadow_policy() {
 
 #[test]
 fn material_identity_distinguishes_every_material_params_field() {
-    use crate::rendering::{GradientYMaterialDef, ShaderProgram};
+    use crate::rendering::{GradientYMaterialDef, TEXTURED_LIGHTMAP_PROGRAM};
 
     let base = MaterialParams::default();
     let baseline = MaterialIdentity::from(
-        &MaterialDef::builder(ShaderProgram::TexturedLightmap)
+        &MaterialDef::builder(&TEXTURED_LIGHTMAP_PROGRAM)
             .params(base)
             .build(),
     );
@@ -296,17 +336,17 @@ fn material_identity_distinguishes_every_material_params_field() {
     let variants: &[(&str, MaterialParams)] = &[
         ("tint", MaterialParams { tint: [0.5, 1., 1., 1.], ..base }),
         ("ambient", MaterialParams { ambient: [0.2; 4], ..base }),
-        ("pal5_skin_ambient", MaterialParams { pal5_skin_ambient: Some([0.3; 3]), ..base }),
-        ("pal5_skin_alpha_split", MaterialParams { pal5_skin_alpha_split: Some(128), ..base }),
+        ("ambient_override", MaterialParams { ambient_override: Some([0.3; 3]), ..base }),
+        ("two_pass_alpha_split", MaterialParams { two_pass_alpha_split: Some(128), ..base }),
         ("emissive", MaterialParams { emissive: [0.1, 0.2, 0.3, 1.0], ..base }),
         ("light_positions", MaterialParams { light_positions: [[1., 2., 3., 1.], [0.; 4]], ..base }),
         ("light_colors", MaterialParams { light_colors: [[0.5; 4], [0.; 4]], ..base }),
         ("light_ambient", MaterialParams { light_ambient: [[0.2; 4], [0.; 4]], ..base }),
         ("light_attenuation", MaterialParams { light_attenuation: [[0.5, 0.1, 0., 0.], [1., 0., 0., 0.]], ..base }),
-        ("pal3_actor_diffuse", MaterialParams { pal3_actor_diffuse: [0.8; 4], ..base }),
-        ("pal3_light_sample", MaterialParams { pal3_light_sample: Some([1., 2., 3.]), ..base }),
-        ("pal3_vertex_color", MaterialParams { pal3_vertex_color: true, ..base }),
-        ("pal3_node_opacity", MaterialParams { pal3_node_opacity: Some(0.5), ..base }),
+        ("custom_diffuse", MaterialParams { custom_diffuse: [0.8; 4], ..base }),
+        ("light_sample_point", MaterialParams { light_sample_point: Some([1., 2., 3.]), ..base }),
+        ("uses_vertex_color", MaterialParams { uses_vertex_color: true, ..base }),
+        ("custom_opacity", MaterialParams { custom_opacity: Some(0.5), ..base }),
         ("alpha_ref", MaterialParams { alpha_ref: 0.25, ..base }),
         ("intensity", MaterialParams { intensity: 1.5, ..base }),
         ("ambient_floor", MaterialParams { ambient_floor: 0.0, ..base }),
@@ -322,7 +362,7 @@ fn material_identity_distinguishes_every_material_params_field() {
 
     for (field, params) in variants {
         let identity = MaterialIdentity::from(
-            &MaterialDef::builder(ShaderProgram::TexturedLightmap)
+            &MaterialDef::builder(&TEXTURED_LIGHTMAP_PROGRAM)
                 .params(*params)
                 .build(),
         );

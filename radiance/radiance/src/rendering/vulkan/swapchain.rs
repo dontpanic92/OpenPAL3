@@ -72,7 +72,7 @@ pub struct SwapChain {
     bloom: Option<BloomPass>,
 
     /// Lazily-allocated 512×512 planar reflection pass for PAL5 water planes.
-    /// Stays `None` until a scene draws a `ShaderProgram::Pal5Water` object.
+    /// Stays `None` until a scene draws a reflective water plane.
     water_reflection: Option<WaterReflectionPass>,
     harbor_water: Option<HarborWaterPass>,
     harbor_water_unavailable: bool,
@@ -421,7 +421,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
-        pal3_screen_effect: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         water_reflection_ubo: Option<&super::water_reflection::ReflectionCameras>,
         reflection_sun: &[Rc<VulkanRenderObject>],
         reflection_only: &[Rc<VulkanRenderObject>],
@@ -444,7 +444,10 @@ impl SwapChain {
                 .contains(vk::ImageUsageFlags::TRANSFER_SRC);
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
-        let bloom = if bloom.is_some() || pal3_screen_effect.is_some() || scatter_needs_offscreen {
+        let bloom = if bloom.is_some()
+            || custom_fullscreen_effect.is_some()
+            || scatter_needs_offscreen
+        {
             if self.bloom.is_none() {
                 let composite_rp = self.imgui_render_pass();
                 let external_views = self
@@ -475,7 +478,8 @@ impl SwapChain {
         } else {
             None
         };
-        let pal3_screen_effect = pal3_screen_effect.filter(|_| self.bloom.is_some());
+        let custom_fullscreen_effect =
+            custom_fullscreen_effect.filter(|_| self.bloom.is_some());
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -653,7 +657,8 @@ impl SwapChain {
                     obj.material().key().depth == crate::rendering::DepthMode::Skybox
                 };
                 let is_terrain = |obj: &&Rc<VulkanRenderObject>| {
-                    obj.material().key().program == crate::rendering::ShaderProgram::TerrainSplat
+                    obj.material().program_spec().surface_role()
+                        == crate::rendering::SurfaceRole::Terrain
                 };
                 let deferred_skin = |obj: &&Rc<VulkanRenderObject>| {
                     super::water_reflection::is_harbor_deferred_skin(obj)
@@ -773,7 +778,7 @@ impl SwapChain {
         }
 
         let fullscreen_composite = bloom.is_some()
-            || pal3_screen_effect.is_some()
+            || custom_fullscreen_effect.is_some()
             || (scatter_needs_offscreen && self.bloom.is_some());
         let native_scatter = self.logical.is_none() && !fullscreen_composite;
         let scatter = scatter
@@ -892,7 +897,7 @@ impl SwapChain {
                 ui_frame,
                 &clear_values,
                 bloom,
-                pal3_screen_effect,
+                custom_fullscreen_effect,
                 scatter,
                 reflection_sun,
                 snapshot,
@@ -955,7 +960,7 @@ impl SwapChain {
                 &render_pass_begin_info,
                 vk::SubpassContents::INLINE,
             );
-            if let Some(bloom_cfg) = bloom.filter(|_| pal3_screen_effect.is_none()) {
+            if let Some(bloom_cfg) = bloom.filter(|_| custom_fullscreen_effect.is_none()) {
                 self.bloom.as_ref().unwrap().record_composite(
                     command_buffer,
                     image_index,
@@ -965,7 +970,7 @@ impl SwapChain {
                 self.bloom.as_ref().unwrap().record_scene_present(
                     command_buffer,
                     image_index,
-                    pal3_screen_effect,
+                    custom_fullscreen_effect,
                 );
             }
             self.composite_light_scatter(command_buffer, image_index, scatter.is_some());
@@ -1206,7 +1211,7 @@ impl SwapChain {
         let split = transparent
             .iter()
             .position(|obj| {
-                obj.material().key().program == crate::rendering::ShaderProgram::Pal5Water
+                obj.material().program_spec().surface_role() == crate::rendering::SurfaceRole::Water
             })
             .expect("harbor refraction requires a visible water surface");
         crate::perf::count("vulkan.harbor_refraction_snapshot", 1);
@@ -1314,7 +1319,8 @@ impl SwapChain {
                 .iter()
                 .chain(cutout)
                 .chain(transparent.iter().take_while(|obj| {
-                    obj.material().key().program != crate::rendering::ShaderProgram::Pal5Water
+                    obj.material().program_spec().surface_role()
+                        != crate::rendering::SurfaceRole::Water
                 })),
             draws,
         );
@@ -1351,7 +1357,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         clear_values: &[vk::ClearValue],
         bloom: Option<Bloom>,
-        pal3_screen_effect: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         scatter: Option<([f32; 8], PerFrameUniformBuffer)>,
         scatter_sun: &[Rc<VulkanRenderObject>],
         snapshot: Option<(usize, vk::DescriptorSet)>,
@@ -1406,7 +1412,7 @@ impl SwapChain {
             .base_array_layer(0)
             .layer_count(1);
 
-        if bloom.is_some() || pal3_screen_effect.is_some() {
+        if bloom.is_some() || custom_fullscreen_effect.is_some() {
             // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
             // bloom bright-pass and composite can sample it.
             let scene_to_read = vk::ImageMemoryBarrier::default()
@@ -1473,11 +1479,11 @@ impl SwapChain {
                 &imgui_begin,
                 vk::SubpassContents::INLINE,
             );
-            if let Some(seed) = pal3_screen_effect {
+            if let Some(effect) = custom_fullscreen_effect {
                 self.bloom.as_ref().unwrap().record_scene_present(
                     command_buffer,
                     image_index,
-                    Some(seed),
+                    Some(effect),
                 );
             } else if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_composite(

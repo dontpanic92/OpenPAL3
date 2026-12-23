@@ -18,18 +18,18 @@ pub struct CapturedFrame {
 }
 
 pub trait RenderingEngine {
-    /// Enable the PAL3-family fullscreen bump-map effect for the next frame.
-    fn set_pal3_screen_effect(&mut self, _enabled: bool) {}
+    /// Enable or clear a custom fullscreen post-process fragment pass for the next frame.
+    fn set_custom_fullscreen_effect(&mut self, _effect: Option<super::CustomFullscreenEffect>) {}
 
-    /// Enqueue owned packets for this frame's main scene pass. Unsupported
-    /// backends return the entire batch unchanged. Offscreen previews do not
-    /// consume it. Submit between `begin_frame` and `render`; callers must
-    /// resubmit each frame, including after surface-loss or resize skips.
+    /// Enqueue owned clip-space quad packets for this frame's main scene pass.
+    /// Unsupported backends return the entire batch unchanged. Offscreen
+    /// previews do not consume it. Submit between `begin_frame` and `render`;
+    /// callers must resubmit each frame, including after surface-loss or resize skips.
     #[cfg(not(vita))]
     fn submit_quads(
         &mut self,
-        draws: Vec<super::Pal3QuadDraw>,
-    ) -> Result<(), Vec<super::Pal3QuadDraw>> {
+        draws: Vec<super::ClipSpaceQuadDraw>,
+    ) -> Result<(), Vec<super::ClipSpaceQuadDraw>> {
         Err(draws)
     }
 

@@ -19,14 +19,6 @@ fn main() {
         build_vulkan_shader("gradient_y.frag");
         build_vulkan_shader("actor_lit.vert");
         build_vulkan_shader("actor_lit.frag");
-        build_vulkan_shader("pal5_normal_lit.vert");
-        build_vulkan_shader("pal5_normal_lit.frag");
-        build_vulkan_shader("pal5_water.vert");
-        build_vulkan_shader("pal5_water.frag");
-        build_vulkan_shader("terrain_splat.vert");
-        build_vulkan_shader("terrain_splat.frag");
-        build_vulkan_shader("grass.vert");
-        build_vulkan_shader("grass.frag");
         build_vulkan_shader("shadow_depth.vert");
         build_vulkan_shader("shadow_depth_cutout.vert");
         build_vulkan_shader("shadow_depth_cutout.frag");
@@ -35,22 +27,7 @@ fn main() {
         build_vulkan_shader("bloom_bright.frag");
         build_vulkan_shader("bloom_blur.frag");
         build_vulkan_shader("bloom_composite.frag");
-        build_vulkan_shader("pal3_screen.frag");
-        build_vulkan_shader("openpal3/pal3_actor.vert");
-        build_vulkan_shader("openpal3/pal3_actor.frag");
-        build_vulkan_shader("openpal3/pal3_geom.vert");
-        build_vulkan_shader("openpal3/pal3_geom.frag");
-        build_vulkan_shader("openpal3/pal3_lightmap.vert");
-        build_vulkan_shader("openpal3/pal3_lightmap.frag");
-        build_vulkan_shader("openpal3/pal3_prop.vert");
-        build_vulkan_shader("openpal3/pal3_prop.frag");
-        build_vulkan_shader("openpal3/pal3_quad.vert");
-        build_vulkan_shader("openpal3/pal3_quad.frag");
-        build_vulkan_shader("openpal3/pal3_particle.frag");
-        build_vulkan_shader("pal5_prelit_lit.vert");
-        build_vulkan_shader("pal5_prelit_lit.frag");
-        build_vulkan_shader("pal5_prelit_gloss.vert");
-        build_vulkan_shader("pal5_prelit_gloss.frag");
+        build_vulkan_shader("scene_present.frag");
     }
 }
 

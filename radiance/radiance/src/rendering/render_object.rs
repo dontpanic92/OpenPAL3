@@ -62,8 +62,8 @@ pub trait RenderObject {
     /// Scale the visible alpha gain of this grass patch without changing its caster cutoff.
     fn set_grass_opacity(&self, _opacity: f32) {}
 
-    /// Opacity for an instance-local PAL3 POL transparency pass.
-    fn set_pal3_node_opacity(&self, _opacity: f32) {}
+    /// Instance-local custom material scalar (lane `y` of `custom_flags`).
+    fn set_custom_material_flag_y(&self, _value: f32) {}
 
     /// Instance-local RGB tint multiplier for PAL3 actor materials; None restores
     /// the authored tint. Unsupported backends/materials reject without mutation.

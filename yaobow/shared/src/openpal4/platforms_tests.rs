@@ -227,7 +227,7 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
     use radiance::{
         comdef::{IEntityExt, IStaticMeshComponent},
         components::mesh::{Geometry, StaticMeshComponent},
-        rendering::{MaterialDef, ShaderProgram},
+        rendering::{MaterialDef, TEXTURED_NO_LIGHT_PROGRAM},
     };
     let mut state = Pal4PersistentState::new("OpenPAL4".into());
     assert_eq!(state.gameplay_setting(3), 1);
@@ -249,7 +249,7 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
             None,
             &[],
             vec![0, 1, 2],
-            MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+            MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
         );
         let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], factory.clone());
         mesh.set_model_sphere(radiance::math::BoundingSphere {

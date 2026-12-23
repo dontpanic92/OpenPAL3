@@ -14,7 +14,7 @@ use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
     components::billboard::{BillboardComponent, TreeWind},
     math::{Mat44, Vec3},
-    rendering::{BlendMode, DepthMode, RenderObject, ScenePreparer, ShaderProgram},
+    rendering::{BlendMode, DepthMode, RenderObject, ScenePreparer},
     scene::Camera,
 };
 
@@ -276,22 +276,19 @@ impl FrameScratch {
                     let transform = entity.transform();
                     let local = transform.borrow();
                     let billboard = billboard.inner::<BillboardComponent>();
-                    let crown = billboard
-                        .crown_direction(&world, local.matrix())
-                        .unwrap_or(Vec3::UP);
-                    let visible = billboard.view_matrix(&world, local.matrix(), camera_matrix);
-                    let shadow = shadow_basis.as_ref().map_or(world, |light| {
-                        billboard.shadow_matrix(&world, local.matrix(), light.matrix())
-                    });
+                    let pose = billboard.render_pose(
+                        &world,
+                        local.matrix(),
+                        camera_matrix,
+                        shadow_basis.as_ref().map(|light| light.matrix()),
+                    );
                     (
-                        visible,
-                        crown,
-                        billboard.static_lod(),
-                        billboard.vertex_wind(&world, local.matrix(), &visible),
-                        shadow,
-                        shadow_basis
-                            .as_ref()
-                            .and_then(|_| billboard.vertex_wind(&world, local.matrix(), &shadow)),
+                        pose.visible_world,
+                        pose.crown_direction,
+                        pose.static_lod,
+                        pose.visible_wind,
+                        pose.shadow_world,
+                        pose.shadow_wind,
                         true,
                     )
                 } else {
@@ -305,7 +302,7 @@ impl FrameScratch {
             let first_atomic_draw = self.deferred_atomic_draws.len();
             let atomic_visible = deferred.map(|d| d.visible);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
-                if vro.pal5_prelit_opacity_culled() {
+                if vro.prelit_opacity_culled() {
                     continue;
                 }
                 if vro.material().key().depth == DepthMode::Skybox {
@@ -316,7 +313,9 @@ impl FrameScratch {
                     total_count += 1;
                     continue;
                 }
-                let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
+                let world = if vro.material().program_spec().billboard_mode()
+                    == crate::rendering::BillboardMode::ViewAligned
+                {
                     // The native quad transforms only its anchor, then expands in view XY.
                     let mut billboard = *camera_matrix;
                     for row in 0..3 {
@@ -334,7 +333,9 @@ impl FrameScratch {
                 }
                 total_count += 1;
                 let material = vro.material();
-                let grass_wind = if material.key().program == ShaderProgram::GrassWind {
+                let grass_wind = if material.program_spec().surface_role()
+                    == crate::rendering::SurfaceRole::GrassWind
+                {
                     material.params().uv_scale[0].abs()
                 } else {
                     0.0
@@ -444,8 +445,8 @@ impl FrameScratch {
                         }
                         let center = world_point(&world, vro.local_centroid());
                         let dist_sq = distance_sq(center, camera_world);
-                        if vro.material().key().program
-                            == crate::rendering::ShaderProgram::Pal5Water
+                        if vro.material().program_spec().surface_role()
+                            == crate::rendering::SurfaceRole::Water
                             && dist_sq < nearest_water_dist_sq
                         {
                             nearest_water_dist_sq = dist_sq;
@@ -505,7 +506,8 @@ impl FrameScratch {
             };
             for (obj, bounds, instance) in self.reflection_candidates.drain(..) {
                 if water_reflection_scope == crate::scene::WaterReflectionScope::TerrainOnly
-                    && obj.material().key().program != crate::rendering::ShaderProgram::TerrainSplat
+                    && obj.material().program_spec().surface_role()
+                        != crate::rendering::SurfaceRole::Terrain
                 {
                     continue;
                 }

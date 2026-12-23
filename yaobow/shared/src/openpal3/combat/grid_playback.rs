@@ -1,5 +1,5 @@
 //! Clean-room PAL3/PAL3A `CEffGrid` (`EffectKind::Grid`, `0x67726964`)
-//! playback and GPU draw submission via the shared `Pal3QuadDraw` / `QuadSubmission` pipeline.
+//! playback and GPU draw submission via the shared `ClipSpaceQuadDraw` / `QuadSubmission` pipeline.
 //!
 //! Recovered from `PAL3unpacked.exe` (`CEffGrid` vtable `0x56f920`:
 //! `Create` `0x4c9750`, `Init` `0x4c98f0`, `Render` `0x4c9ca0`, `Update` `0x4c9ed0`,
@@ -498,7 +498,7 @@ impl GridPlayback {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-        out: &mut Vec<radiance::rendering::Pal3QuadDraw>,
+        out: &mut Vec<radiance::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if !self.visible || self.quads.is_empty() {
             return Ok(());

@@ -5,8 +5,8 @@ use super::super::{
 use super::*;
 use crate::math::Transform;
 use crate::rendering::{
-    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef, ShaderProgram,
-    TextureStore, VertexBuffer, VertexComponents,
+    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef,
+    TEXTURED_NO_LIGHT_PROGRAM, TextureStore, VertexBuffer, VertexComponents,
 };
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         let texture = TextureStore::get_or_update_opaque("test::frame-snapshot-texture", || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
         });
-        let def = MaterialDef::builder(ShaderProgram::Pal3Prop)
+        let def = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
             .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
             .build();
         let shaders = VulkanShaderCache::new(device.clone());
@@ -159,6 +159,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             )],
             &[],
             &[],
+            &crate::rendering::DefaultScenePreparer,
         );
         assert_eq!(
             frames[0]
@@ -249,7 +250,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 .unwrap()
                 .read_into_vec(12)
         );
-        let clip_def = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+        let clip_def = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
             .params(crate::rendering::MaterialParams {
                 tint: [0.2, 0.4, 0.6, 1.],
                 ..Default::default()
@@ -388,7 +389,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             crate::rendering::BlendMode::AlphaBlend,
             crate::rendering::BlendMode::Additive,
         ] {
-            let definition = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+            let definition = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
                 .blend(blend)
                 .build();
             let material = Rc::new(VulkanMaterial::new(
@@ -444,7 +445,25 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             weak.upgrade().is_none(),
             "retired submissions release the draw"
         );
-        let actor_def = MaterialDef::builder(ShaderProgram::Pal3Actor)
+        const TEST_ACTOR_PROGRAM: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
+            id: "test.draw_frame.actor",
+            vertex_components: VertexComponents::POSITION.union(VertexComponents::TEXCOORD),
+            blend_alpha: crate::rendering::BlendAlphaPolicy::Standard,
+            alpha_test_disables_blend: false,
+            billboard: crate::rendering::BillboardMode::None,
+            supports_actor_alpha_tint: true,
+            uses_instance_lights: false,
+            shadow_caster: crate::rendering::ShadowCasterPolicy::None,
+            color_override: crate::rendering::ColorOverridePolicy::Unsupported,
+            surface_role: crate::rendering::SurfaceRole::Standard,
+            custom_spec_constants: &[],
+            vulkan: crate::rendering::VulkanProgramArtifacts::Spirv {
+                vert: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.vert.spv")),
+                frag: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.frag.spv")),
+            },
+            vitagl: crate::rendering::VitaGlProgramArtifacts::Unsupported,
+        };
+        let actor_def = MaterialDef::builder(&TEST_ACTOR_PROGRAM)
             .params(crate::rendering::MaterialParams {
                 tint: [0.7, 0.8, 0.9, 0.8],
                 ..Default::default()

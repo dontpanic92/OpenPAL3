@@ -55,9 +55,9 @@ fn shader_time_seconds(elapsed: std::time::Duration) -> f32 {
 /// consumes: flat ambient color, point lights as
 /// `(position, color, [inner, outer])`, an optional directional sun as
 /// `(direction-toward-sun, color)`, and optional linear fog as
-/// `(color, start, end)` (view-space depths). Authored PAL3 lights are kept
+/// `(color, start, end)` (view-space depths). Authored per-instance lights are kept
 /// separately, without the per-frame UBO cap, for per-draw selection, followed
-/// by the scene's PAL3 emissive factor.
+/// by the scene's emissive scale and custom fog parameters.
 type SceneLightsSnapshot = (
     [f32; 3],
     Vec<([f32; 3], [f32; 3], [f32; 2])>,
@@ -67,7 +67,7 @@ type SceneLightsSnapshot = (
     Option<crate::scene::Bloom>,
     Vec<SceneLightShading>,
     f32,
-    Option<crate::scene::Pal3Fog>,
+    ([f32; 4], [f32; 4]),
     Option<([f32; 3], f32)>,
     Option<crate::scene::ProjectedSunShadows>,
     Option<(Vec3, f32)>,
@@ -92,10 +92,9 @@ pub struct VulkanRenderingEngine {
     descriptor_manager: Option<Rc<DescriptorManager>>,
     dub_manager: Option<Arc<DynamicUniformBufferManager>>,
     draw_frames: Vec<super::draw_frame::DrawFrame>,
-    pending_quads: Vec<crate::rendering::Pal3QuadDraw>,
+    pending_quads: Vec<crate::rendering::ClipSpaceQuadDraw>,
     pending_color_visibility: Option<super::color_visibility::ColorVisibilityRequest>,
-    pal3_screen_effect: bool,
-    pal3_screen_seed: u32,
+    custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
     adhoc_command_runner: Rc<AdhocCommandRunner>,
 
     /// Directional shadow map, allocated once and shared with the swapchain.
@@ -147,14 +146,17 @@ pub struct VulkanRenderingEngine {
 }
 
 impl RenderingEngine for VulkanRenderingEngine {
-    fn set_pal3_screen_effect(&mut self, enabled: bool) {
-        self.pal3_screen_effect = enabled;
+    fn set_custom_fullscreen_effect(
+        &mut self,
+        effect: Option<crate::rendering::CustomFullscreenEffect>,
+    ) {
+        self.custom_fullscreen_effect = effect;
     }
 
     fn submit_quads(
         &mut self,
-        draws: Vec<crate::rendering::Pal3QuadDraw>,
-    ) -> Result<(), Vec<crate::rendering::Pal3QuadDraw>> {
+        draws: Vec<crate::rendering::ClipSpaceQuadDraw>,
+    ) -> Result<(), Vec<crate::rendering::ClipSpaceQuadDraw>> {
         self.pending_quads.extend(draws);
         Ok(())
     }
@@ -218,12 +220,11 @@ impl RenderingEngine for VulkanRenderingEngine {
         let water_time = scene
             .as_ref()
             .and_then(|s| s.inner::<CoreScene>().water_time());
-        let pal5_static_gloss_lift = scene
+        let custom_frame_params = scene
             .as_ref()
-            .and_then(|s| s.lighting().pal5_static_gloss_lift);
-        let pal5_shadowed_world_fog = scene
-            .as_ref()
-            .and_then(|s| s.lighting().pal5_shadowed_world_fog);
+            .map(|s| s.lighting().custom_frame_params)
+            .unwrap_or([[0.0; 4]; 5]);
+        let secondary_fog = scene.as_ref().and_then(|s| s.lighting().secondary_fog);
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
         crate::perf::gauge(
@@ -240,8 +241,8 @@ impl RenderingEngine for VulkanRenderingEngine {
                 entities,
                 lighting,
                 water_time,
-                pal5_static_gloss_lift,
-                pal5_shadowed_world_fog,
+                custom_frame_params,
+                secondary_fog,
                 scene.as_ref().map(|s| s.inner::<CoreScene>()),
                 viewport,
                 ui_frame,
@@ -437,7 +438,7 @@ impl VulkanRenderingEngine {
         clocks: crate::rendering::FrameClocks,
         capabilities: crate::rendering::BackendCapabilities,
         shadow_tile_size: Option<u32>,
-        pal3_screen_effect: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
     ) -> crate::rendering::PreparedView {
         use crate::rendering::{DefaultScenePreparer, DrawListKind, ScenePrepareContext, ScenePreparer};
@@ -475,7 +476,7 @@ impl VulkanRenderingEngine {
             reflection_only_count: self.scratch.reflection_only.len(),
             primary_water: self.scratch.primary_water,
             has_harbor_refraction,
-            pal3_screen_effect,
+            custom_fullscreen_effect,
             color_visibility_probe,
             shadow_tile_size,
         };
@@ -547,8 +548,8 @@ impl VulkanRenderingEngine {
             scene.camera_distance_opt_enabled(),
             None,
             Some(preparer.as_ref()),
-            scene.lighting().pal5_water_reflection_far_scale,
-            scene.lighting().pal5_water_reflection_scope,
+            scene.lighting().water_reflection_far_scale,
+            scene.lighting().water_reflection_scope,
         );
         let (
             ambient,
@@ -557,9 +558,9 @@ impl VulkanRenderingEngine {
             fog,
             _,
             _,
-            pal3_lights,
-            pal3_emissive_factor,
-            pal3_fog,
+            scene_lights,
+            emissive_scale,
+            custom_fog,
             grass_lighting,
             _,
             _,
@@ -572,18 +573,18 @@ impl VulkanRenderingEngine {
             &self.scratch.visible_for_prepare,
             &[],
             &[],
-            &pal3_lights,
+            &scene_lights,
+            preparer.as_ref(),
         );
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
-        ubo.set_pal5_prelit_colors(scene.lighting().pal5_prelit_colors);
-        ubo.set_pal5_unshadowed(scene.lighting().pal5_unshadowed);
+        ubo.set_custom_params(scene.lighting().custom_frame_params);
         ubo.set_fog(fog);
-        ubo.set_pal3_fog(pal3_fog);
-        ubo.set_pal3_emissive_factor(pal3_emissive_factor);
+        ubo.set_custom_fog(custom_fog.0, custom_fog.1);
+        ubo.set_emissive_scale(emissive_scale);
         ubo.set_time(shader_time_seconds(elapsed));
         ubo.set_grass_lighting(grass_lighting);
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
@@ -905,12 +906,7 @@ impl VulkanRenderingEngine {
             draw_frames,
             pending_quads: Vec::new(),
             pending_color_visibility: None,
-            pal3_screen_effect: false,
-            // Both originals seed the bump map once with WinMM timeGetTime at graphics init.
-            pal3_screen_seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_else(|error| error.duration())
-                .as_millis() as u32,
+            custom_fullscreen_effect: None,
             adhoc_command_runner,
             shadow_map,
             component_factory,
@@ -1056,8 +1052,8 @@ impl VulkanRenderingEngine {
                 .iter()
                 .filter_map(|light| light.shading)
                 .collect(),
-            lighting.pal3_emissive_factor,
-            lighting.pal3_fog,
+            lighting.emissive_scale,
+            (lighting.custom_fog_params, lighting.custom_fog_color),
             lighting
                 .grass_color
                 .map(|rgb| (rgb, lighting.grass_shadow_ambient.unwrap_or(1.0))),
@@ -1073,8 +1069,8 @@ impl VulkanRenderingEngine {
         entities: Vec<ComRc<IEntity>>,
         lighting: SceneLightsSnapshot,
         water_time: Option<f32>,
-        pal5_static_gloss_lift: Option<[f32; 3]>,
-        pal5_shadowed_world_fog: Option<crate::scene::Fog>,
+        custom_frame_params: [[f32; 4]; 5],
+        secondary_fog: Option<crate::scene::Fog>,
         scene: Option<&CoreScene>,
         viewport: Viewport,
         ui_frame: ImguiFrame,
@@ -1084,9 +1080,6 @@ impl VulkanRenderingEngine {
                 self.swapchain.as_mut().unwrap()
             };
         }
-        let pal5_skin_ambient_mix = scene.and_then(|s| s.lighting().pal5_skin_ambient_mix);
-        let pal5_prelit_colors = scene.and_then(|s| s.lighting().pal5_prelit_colors);
-        let pal5_unshadowed = scene.and_then(|s| s.lighting().pal5_unshadowed);
 
         // Block until this frame's slot is free on the GPU. The fence
         // is created signaled, so frame 0 returns immediately.
@@ -1113,10 +1106,10 @@ impl VulkanRenderingEngine {
         // UBOs so off-screen geometry skips matrix uploads and material/object
         // bookkeeping entirely.
         let water_reflection_far_scale = scene
-            .map(|s| s.lighting().pal5_water_reflection_far_scale)
+            .map(|s| s.lighting().water_reflection_far_scale)
             .unwrap_or(1.0);
         let water_reflection_scope = scene
-            .map(|s| s.lighting().pal5_water_reflection_scope)
+            .map(|s| s.lighting().water_reflection_scope)
             .unwrap_or_default();
         if let Some(cam) = camera {
             let preparer = scene.map(CoreScene::scene_preparer);
@@ -1177,11 +1170,15 @@ impl VulkanRenderingEngine {
         let elapsed = engine_elapsed();
         self.draw_frames[frame].set_elapsed_ms(elapsed.as_millis() as u64);
         let updated_vros = crate::perf::time("vulkan.render.ubo_update_total_ns", || {
+            let main_preparer = scene
+                .map(CoreScene::scene_preparer)
+                .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
             self.draw_frames[frame].prepare_visible_with_quads(
                 &self.scratch.visible_for_prepare,
                 &self.scratch.shadow_for_prepare,
                 &quads,
                 &lighting.6,
+                main_preparer.as_ref(),
             )
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
@@ -1237,21 +1234,18 @@ impl VulkanRenderingEngine {
                 let mut ubo = PerFrameUniformBuffer::new(&view, proj);
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
-                ubo.set_pal5_prelit_colors(pal5_prelit_colors);
-                ubo.set_pal5_unshadowed(pal5_unshadowed);
+                ubo.set_custom_params(custom_frame_params);
                 ubo.set_fog(lighting.3);
-                if let Some(fog) = pal5_shadowed_world_fog {
-                    ubo.set_pal5_shadowed_world_fog(fog);
+                if let Some(fog) = secondary_fog {
+                    ubo.set_secondary_fog(fog);
                 }
-                ubo.set_pal3_fog(lighting.8);
-                ubo.set_pal3_emissive_factor(lighting.7);
+                ubo.set_custom_fog(lighting.8.0, lighting.8.1);
+                ubo.set_emissive_scale(lighting.7);
                 ubo.set_time(time_s);
                 if let Some(seconds) = water_time {
                     ubo.set_water_time(seconds);
                 }
                 ubo.set_grass_lighting(lighting.9);
-                ubo.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
-                ubo.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
                     if projected.is_some() {
@@ -1269,19 +1263,16 @@ impl VulkanRenderingEngine {
                     let mut r = PerFrameUniformBuffer::new(&refl_view, &refl_proj);
                     r.set_lighting(lighting.0, &lighting.1);
                     r.set_sun(lighting.2);
-                    r.set_pal5_prelit_colors(pal5_prelit_colors);
-                    r.set_pal5_unshadowed(pal5_unshadowed);
+                    r.set_custom_params(custom_frame_params);
                     r.set_fog(lighting.3);
-                    if let Some(fog) = pal5_shadowed_world_fog {
-                        r.set_pal5_shadowed_world_fog(fog);
+                    if let Some(fog) = secondary_fog {
+                        r.set_secondary_fog(fog);
                     }
-                    r.set_pal3_fog(lighting.8);
-                    r.set_pal3_emissive_factor(lighting.7);
+                    r.set_custom_fog(lighting.8.0, lighting.8.1);
+                    r.set_emissive_scale(lighting.7);
                     r.set_time(time_s);
                     r.set_grass_lighting(lighting.9);
-                    r.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
-                    r.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
-                    // The Prequel harbor reflection runs before retail publishes the shadow atlas.
+                    // The harbor reflection runs before the shadow atlas is published.
                     if !harbor && let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
                         if projected.is_some() {
@@ -1309,7 +1300,7 @@ impl VulkanRenderingEngine {
                             &refl_view,
                             cam.transform().position(),
                             water_y,
-                            scene.and_then(|s| s.lighting().pal5_fixed_sun_position),
+                            scene.and_then(|s| s.lighting().fixed_sun_position),
                         )
                         .map(|view| PerFrameUniformBuffer::new(&view, &refl_proj))
                     } else {
@@ -1344,7 +1335,7 @@ impl VulkanRenderingEngine {
             },
             Self::main_backend_capabilities(),
             shadow_data.map(|_| tile_size),
-            self.pal3_screen_effect.then_some(self.pal3_screen_seed),
+            self.custom_fullscreen_effect,
             color_visibility.as_ref().map(|probe| probe.center),
         );
         let plan_shadow_tile_size = prepared.plan.has_shadow_pass().then_some(tile_size);
@@ -1353,11 +1344,11 @@ impl VulkanRenderingEngine {
                 .plan
                 .has_fullscreen_effect(|e| matches!(e, crate::rendering::FullscreenEffect::Bloom))
         });
-        let plan_pal3_screen_effect = prepared.plan.passes().iter().find_map(|p| match p {
+        let plan_custom_fullscreen = prepared.plan.passes().iter().find_map(|p| match p {
             crate::rendering::FramePass::Fullscreen {
-                effect: crate::rendering::FullscreenEffect::Pal3ScreenBump { seed },
+                effect: crate::rendering::FullscreenEffect::Custom(effect),
                 ..
-            } => Some(*seed),
+            } => Some(*effect),
             _ => None,
         });
         let plan_water_reflection = water_reflection_ubo
@@ -1422,7 +1413,7 @@ impl VulkanRenderingEngine {
                 ui_frame,
                 plan_shadow_tile_size,
                 plan_bloom,
-                plan_pal3_screen_effect,
+                plan_custom_fullscreen,
                 plan_water_reflection,
                 &self.scratch.reflection_sun,
                 &self.scratch.reflection_only,

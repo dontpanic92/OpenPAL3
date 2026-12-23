@@ -10,7 +10,7 @@ use super::uniform_buffers::{
 #[cfg(test)]
 use crate::comdef::{IEntity, IEntityExt};
 use crate::math::{Mat44, Vec3};
-use crate::rendering::{BlendMode, Pal3QuadDraw, RenderObject, ShaderProgram};
+use crate::rendering::{ClipSpaceQuadDraw, RenderObject, ScenePreparer};
 use crate::scene::SceneLightShading;
 use ash::vk;
 #[cfg(test)]
@@ -167,8 +167,9 @@ impl DrawFrame {
         &mut self,
         visible: &[(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)],
         shadow_casters: &[(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)],
-        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
-        pal3_lights: &[SceneLightShading],
+        quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
+        scene_lights: &[SceneLightShading],
+        preparer: &dyn ScenePreparer,
     ) -> u64 {
         self.used_objects.clear();
         self.used_materials.clear();
@@ -179,20 +180,14 @@ impl DrawFrame {
             let mut instance = *instance;
             let key = object.material().key();
             let params = object.material().params();
-            let baked = key.program == ShaderProgram::Pal3Lightmap
-                && matches!(
-                    key.blend,
-                    BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
-                );
-            if !pal3_lights.is_empty()
-                && !params.pal3_vertex_color
-                && (baked
-                    ||                     key.program == ShaderProgram::Pal3Actor
-                        || key.program == ShaderProgram::Pal3Geom)
+            let program_spec = object.material().program_spec();
+            if !scene_lights.is_empty()
+                && !params.uses_vertex_color
+                && program_spec.uses_instance_lights()
             {
                 let world = instance.model();
                 let center = params
-                    .pal3_light_sample
+                    .light_sample_point
                     .unwrap_or_else(|| object.local_centroid());
                 let point = Vec3::new(
                     world[0][0] * center[0]
@@ -208,15 +203,21 @@ impl DrawFrame {
                         + world[2][2] * center[2]
                         + world[2][3],
                 );
-                let lights = pal3_lights
-                    .iter()
-                    .copied()
-                    .filter(|light| !baked || light.affects_pal3_lightmap);
-                let mut selected = SceneLightShading::select_pal3(point, lights);
-                if baked {
-                    selected[1] = None;
-                }
-                instance = instance.with_pal3_lights(selected);
+                let params = object.material().params();
+                let custom_flags = [
+                    if params.uses_vertex_color { 1.0 } else { 0.0 },
+                    params.custom_opacity.unwrap_or(1.0),
+                    0.0,
+                    0.0,
+                ];
+                let selected = preparer.select_instance_lights(
+                    program_spec.key(),
+                    key.blend,
+                    point,
+                    scene_lights,
+                    custom_flags,
+                );
+                instance = instance.with_instance_lights(selected);
             }
             self.instances.push((object.dub_index(), instance));
             count += 1;
@@ -236,7 +237,7 @@ impl DrawFrame {
     pub fn prepare_with_quads(
         &mut self,
         entities: &[ComRc<IEntity>],
-        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+        quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
     ) -> u64 {
         self.used_objects.clear();
         self.used_materials.clear();
@@ -276,7 +277,7 @@ impl DrawFrame {
     fn finalize_prepare(
         &mut self,
         count: u64,
-        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+        quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
     ) -> u64 {
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
@@ -318,7 +319,7 @@ impl DrawFrame {
     fn try_prepare_quads(
         &mut self,
         required: usize,
-        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+        quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
     ) -> Result<(), Box<dyn Error>> {
         let model_count = required
             .checked_add(quads.len())
@@ -351,16 +352,11 @@ impl DrawFrame {
             let model_slot = required + index;
             self.instances.push((
                 model_slot,
-                PerInstanceUniformBuffer::_new(&matrix).with_pal3_quad_eye_depth(draw.eye_depth),
+                PerInstanceUniformBuffer::_new(&matrix).with_quad_eye_depth(draw.eye_depth),
             ));
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
-            if matches!(
-                material.program_spec().builtin(),
-                Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad)
-            ) {
-                self.try_prepare_material(material)?;
-            }
+            self.try_prepare_material(material)?;
             self.quads.push(FrameQuad {
                 material: material.clone(),
                 descriptor_set: self
@@ -537,19 +533,14 @@ impl DrawFrame {
                 &[self.descriptor_set, quad.descriptor_set],
                 &[self.get_offset(quad.model_slot) as u32],
             );
-            if matches!(
-                quad.material.program_spec().builtin(),
-                Some(ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad)
-            ) {
-                device.cmd_bind_descriptor_sets(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    pipeline.pipeline_layout().vk_pipeline_layout(),
-                    3,
-                    &[self.material_descriptor_set(&quad.material)],
-                    &[],
-                );
-            }
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                3,
+                &[self.material_descriptor_set(&quad.material)],
+                &[],
+            );
             unsafe {
                 let query = self.visibility_query.as_ref().filter(|_| {
                     self.visibility

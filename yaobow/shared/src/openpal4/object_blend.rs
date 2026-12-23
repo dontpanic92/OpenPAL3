@@ -332,9 +332,10 @@ pub(super) mod tests {
         comdef::{IComponent, IComponentImpl},
         components::mesh::Geometry,
         rendering::{
-            BlendMode, ComponentFactory, MaterialDef, RenderObject, RenderObjectHandle,
-            RenderTarget, RenderingComponent, ShaderProgram, Texture, TextureDef, VertexBuffer,
-            VertexComponents, VideoPlayer,
+            BlendMode, ComponentFactory, GRADIENT_Y_PROGRAM, MaterialDef, RenderObject,
+            RenderObjectHandle, RenderTarget, RenderingComponent, TEXTURED_LIGHTMAP_PROGRAM,
+            TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, VertexBuffer, VertexComponents,
+            VideoPlayer,
         },
         scene::CoreEntity,
     };
@@ -414,10 +415,9 @@ pub(super) mod tests {
         }
 
         fn supports_color_override(&self, material: &MaterialDef) -> bool {
-            matches!(
-                material.builtin_program(),
-                Some(ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap)
-            ) && matches!(
+            (material.program() == &TEXTURED_NO_LIGHT_PROGRAM
+                || material.program() == &TEXTURED_LIGHTMAP_PROGRAM)
+                && matches!(
                 material.blend(),
                 BlendMode::Opaque
                     | BlendMode::AlphaTest
@@ -508,7 +508,7 @@ pub(super) mod tests {
     }
 
     fn material() -> MaterialDef {
-        MaterialDef::builder(ShaderProgram::TexturedNoLight).build()
+        MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build()
     }
 
     #[test]
@@ -590,7 +590,7 @@ pub(super) mod tests {
         let first = mesh(&root, material(), &factory);
         mesh(
             &root,
-            MaterialDef::builder(ShaderProgram::GradientY).build(),
+            MaterialDef::builder(&GRADIENT_Y_PROGRAM).build(),
             &factory,
         );
         assert!(ObjectBlend::new(root, 1., false).is_none());

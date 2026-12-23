@@ -1,23 +1,11 @@
 use std::hash::{Hash, Hasher};
 
-use super::{ShaderProgram, VertexComponents};
+use super::VertexComponents;
 
 /// Stable identity key for a shader program across `MaterialKey` and
 /// per-device shader caches.
-///
-/// Built-in engine programs carry [`ProgramKey::Builtin`]; external/game
-/// programs carry [`ProgramKey::Custom`] with their static descriptor ID.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
-pub enum ProgramKey {
-    Builtin(ShaderProgram),
-    Custom(&'static str),
-}
-
-impl From<ShaderProgram> for ProgramKey {
-    fn from(program: ShaderProgram) -> Self {
-        Self::Builtin(program)
-    }
-}
+pub struct ProgramKey(pub &'static str);
 
 impl From<&'static ProgramDesc> for ProgramKey {
     fn from(desc: &'static ProgramDesc) -> Self {
@@ -25,27 +13,15 @@ impl From<&'static ProgramDesc> for ProgramKey {
     }
 }
 
-impl PartialEq<ShaderProgram> for ProgramKey {
-    fn eq(&self, other: &ShaderProgram) -> bool {
-        matches!(self, ProgramKey::Builtin(p) if p == other)
-    }
-}
-
-impl PartialEq<ProgramKey> for ShaderProgram {
-    fn eq(&self, other: &ProgramKey) -> bool {
-        other == self
-    }
-}
-
 impl PartialEq<ProgramDesc> for ProgramKey {
     fn eq(&self, other: &ProgramDesc) -> bool {
-        matches!(self, ProgramKey::Custom(id) if *id == other.id)
+        self.0 == other.id
     }
 }
 
 impl PartialEq<&ProgramDesc> for ProgramKey {
     fn eq(&self, other: &&ProgramDesc) -> bool {
-        *self == **other
+        self.0 == other.id
     }
 }
 
@@ -64,6 +40,22 @@ pub enum BlendAlphaPolicy {
     /// Straight-RGBA output: use `SRC_ALPHA` for both color and alpha source
     /// blend factors on `AlphaBlend` and `Additive`.
     StraightAlpha,
+    /// Straight-RGBA on `AlphaBlend` (`SRC_ALPHA`), standard on `Additive`.
+    StraightAlphaOnly,
+    /// Straight-RGBA on `AlphaBlend` (`SRC_ALPHA`), `ONE` on `Additive`.
+    StraightAlphaAdditiveOne,
+    /// Standard on `AlphaBlend`, `ONE` on `Additive`.
+    AdditiveOne,
+}
+
+/// Optional camera-alignment billboard mode applied during view culling.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug, Default)]
+pub enum BillboardMode {
+    #[default]
+    None,
+    /// Replace the entity's world rotation with the camera's rotation while
+    /// preserving its world translation.
+    ViewAligned,
 }
 
 /// How a program participates in directional shadow-map rendering.
@@ -88,6 +80,25 @@ pub enum ColorOverridePolicy {
     /// when `params.tint[3] == 1.0`, setting `params.ambient[2] = 1.0` to flag
     /// tint multiplication in the fragment shader.
     PrelitTintFlag,
+    /// Supports color override regardless of authored alpha, multiplying
+    /// authored alpha by the override alpha, setting `params.ambient[2] = 1.0`,
+    /// and culling draws when override alpha drops below 3/255.
+    PrelitMultiplyAlpha,
+}
+
+/// Pass-routing role of a surface program inside the engine renderer.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug, Default)]
+pub enum SurfaceRole {
+    #[default]
+    Standard,
+    /// Planar water surface (drives reflection/refraction passes and is skipped inside them).
+    Water,
+    /// Terrain surface (eligible for `TerrainOnly` reflection scope and terrain bucketing).
+    Terrain,
+    /// Wind-swayed grass card (applies grass-wind AABB inflation, cutout shadow wind, and fade).
+    GrassWind,
+    /// Alpha-blended skin surface deferred after the water refraction snapshot.
+    DeferredSkin,
 }
 
 /// Vulkan-backend shader bytecode for a [`ProgramDesc`].
@@ -107,7 +118,23 @@ pub enum VitaGlProgramArtifacts {
         vert: &'static [u8],
         frag: &'static [u8],
     },
+    /// Fall back to VitaGL's built-in unlit textured shader while preserving
+    /// the program's declared vertex stride/components.
+    FallbackTextured,
     Unsupported,
+}
+
+/// Generic fullscreen post-process fragment pass executed over `SceneColor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomFullscreenEffect {
+    /// Stable cache key for the compiled fullscreen pipeline.
+    pub id: &'static str,
+    /// Vulkan SPIR-V fragment shader sampling `set = 0, binding = 0` (`uScene`).
+    pub frag_spirv: &'static [u8],
+    /// Up to 16 bytes of push constants forwarded to the fragment stage.
+    pub push_constants: [u32; 4],
+    /// Exact byte size of the shader's push-constant block (0..=16).
+    pub push_constant_bytes: u8,
 }
 
 /// Self-describing static shader program descriptor.
@@ -124,10 +151,24 @@ pub struct ProgramDesc {
     pub vertex_components: VertexComponents,
     /// Alpha blending policy for `AlphaBlend` / `Additive`.
     pub blend_alpha: BlendAlphaPolicy,
+    /// When true, `BlendMode::AlphaTest` keeps color blending disabled.
+    pub alpha_test_disables_blend: bool,
+    /// Optional view-aligned billboard transform override during culling.
+    pub billboard: BillboardMode,
+    /// Whether runtime actor alpha/tint overrides (`set_alpha_override` /
+    /// `set_tint_override`) are supported.
+    pub supports_actor_alpha_tint: bool,
+    /// Whether this program consumes per-instance local lights selected via
+    /// [`super::ScenePreparer::select_instance_lights`].
+    pub uses_instance_lights: bool,
     /// Shadow-map depth pass policy.
     pub shadow_caster: ShadowCasterPolicy,
     /// Runtime color-override policy.
     pub color_override: ColorOverridePolicy,
+    /// Pass-routing role inside the engine renderer.
+    pub surface_role: SurfaceRole,
+    /// Optional custom Vulkan specialization constants (`(constant_id, value)`).
+    pub custom_spec_constants: &'static [(u32, u32)],
     /// Vulkan SPIR-V vertex/fragment binaries.
     pub vulkan: VulkanProgramArtifacts,
     /// VitaGL Cg vertex/fragment sources.
@@ -136,45 +177,73 @@ pub struct ProgramDesc {
 
 impl ProgramDesc {
     pub const fn key(&self) -> ProgramKey {
-        ProgramKey::Custom(self.id)
+        ProgramKey(self.id)
     }
 }
 
 /// Program specification carried by [`super::MaterialDef`] and backend
-/// materials. Accepts either a built-in [`ShaderProgram`] or a static
-/// [`ProgramDesc`].
+/// materials, wrapping a static [`ProgramDesc`].
 #[derive(Clone, Copy, Debug)]
-pub enum ProgramSpec {
-    Builtin(ShaderProgram),
-    Custom(&'static ProgramDesc),
-}
+pub struct ProgramSpec(pub &'static ProgramDesc);
 
 impl ProgramSpec {
+    pub const fn desc(&self) -> &'static ProgramDesc {
+        self.0
+    }
+
     pub const fn key(&self) -> ProgramKey {
-        match self {
-            ProgramSpec::Builtin(p) => ProgramKey::Builtin(*p),
-            ProgramSpec::Custom(desc) => desc.key(),
-        }
+        self.0.key()
     }
 
-    pub const fn builtin(&self) -> Option<ShaderProgram> {
-        match self {
-            ProgramSpec::Builtin(p) => Some(*p),
-            ProgramSpec::Custom(_) => None,
-        }
+    pub const fn blend_alpha_policy(&self) -> BlendAlphaPolicy {
+        self.0.blend_alpha
     }
 
-    pub const fn custom(&self) -> Option<&'static ProgramDesc> {
-        match self {
-            ProgramSpec::Builtin(_) => None,
-            ProgramSpec::Custom(desc) => Some(desc),
+    pub const fn surface_role(&self) -> SurfaceRole {
+        self.0.surface_role
+    }
+
+    pub const fn color_override_policy(&self) -> ColorOverridePolicy {
+        self.0.color_override
+    }
+
+    pub const fn custom_spec_constant(&self, id: u32) -> u32 {
+        let mut i = 0;
+        while i < self.0.custom_spec_constants.len() {
+            if self.0.custom_spec_constants[i].0 == id {
+                return self.0.custom_spec_constants[i].1;
+            }
+            i += 1;
         }
+        0
+    }
+
+    pub const fn alpha_test_disables_blend(&self) -> bool {
+        self.0.alpha_test_disables_blend
+    }
+
+    pub const fn billboard_mode(&self) -> BillboardMode {
+        self.0.billboard
+    }
+
+    pub const fn supports_actor_alpha_tint(&self) -> bool {
+        self.0.supports_actor_alpha_tint
+    }
+
+    pub const fn uses_instance_lights(&self) -> bool {
+        self.0.uses_instance_lights
     }
 }
 
 impl PartialEq for ProgramSpec {
     fn eq(&self, other: &Self) -> bool {
         self.key() == other.key()
+    }
+}
+
+impl PartialEq<&ProgramDesc> for ProgramSpec {
+    fn eq(&self, other: &&ProgramDesc) -> bool {
+        self.0.id == other.id
     }
 }
 
@@ -186,14 +255,8 @@ impl Hash for ProgramSpec {
     }
 }
 
-impl From<ShaderProgram> for ProgramSpec {
-    fn from(program: ShaderProgram) -> Self {
-        Self::Builtin(program)
-    }
-}
-
 impl From<&'static ProgramDesc> for ProgramSpec {
     fn from(desc: &'static ProgramDesc) -> Self {
-        Self::Custom(desc)
+        Self(desc)
     }
 }

@@ -148,7 +148,7 @@ impl FogController {
             None
         };
         if self.prequel_shadowed {
-            lighting.pal5_shadowed_world_fog = prequel_shadowed_world_fog(
+            lighting.secondary_fog = prequel_shadowed_world_fog(
                 [color[0], color[1], color[2], 1.0],
                 self.start_frac,
                 self.end_frac,
@@ -325,25 +325,33 @@ impl Pal5Scene {
                     && map_lighting.as_ref().is_none_or(|map| map.use_shadows);
                 let mut lighting = radiance::scene::SceneLighting::with_sun(ambient, vec![], sun)
                     .with_sun_shadows(sun_shadows);
-                lighting.pal5_prelit_colors =
-                    prequel_lighting.map(|_| (env.ambient, env.sun_color));
-                lighting.pal5_skin_ambient_mix = Some(initial_skin_ambient_mix);
-                lighting.pal5_static_gloss_lift = prequel_lighting
-                    .map(|map| prequel_static_gloss_lift(env.ambient, map.ambient_scale));
+                super::presentation::set_prelit_colors(
+                    &mut lighting,
+                    prequel_lighting.map(|_| (env.ambient, env.sun_color)),
+                );
+                super::presentation::set_skin_ambient_mix(
+                    &mut lighting,
+                    Some(initial_skin_ambient_mix),
+                );
+                super::presentation::set_static_gloss_lift(
+                    &mut lighting,
+                    prequel_lighting
+                        .map(|map| prequel_static_gloss_lift(env.ambient, map.ambient_scale)),
+                );
                 lighting.sun_shadow_direction =
                     env.shadow_direction().map(|[x, y, z]| Vec3::new(x, y, z));
                 lighting.projected_sun_shadows =
                     sun_shadows.then(|| asset_loader.projected_sun_shadows());
                 let full_water_pass =
                     asset_loader.prequel_full_water_pass(options.force_full_water);
-                lighting.pal5_fixed_sun_position = map_lighting
+                lighting.fixed_sun_position = map_lighting
                     .as_ref()
                     .and_then(|map| map.position)
                     .map(|[x, y, z]| Vec3::new(x, y, z));
-                lighting.pal5_water_reflection_far_scale = full_water_pass
+                lighting.water_reflection_far_scale = full_water_pass
                     .as_ref()
                     .map_or(1.0, |pass| pass.reflection_far_scale);
-                lighting.pal5_water_reflection_scope = full_water_pass
+                lighting.water_reflection_scope = full_water_pass
                     .as_ref()
                     .map_or(radiance::scene::WaterReflectionScope::Full, |pass| {
                         pass.reflection_scope
@@ -353,7 +361,7 @@ impl Pal5Scene {
                     // Retail PAL5Q enables D3D9 linear fog for shadowed terrain and
                     // static gloss whenever `fog_param_b > 0.01`, independent of
                     // `MapInfo.ini` `UseFog`.
-                    lighting.pal5_shadowed_world_fog = prequel_shadowed_world_fog(
+                    lighting.secondary_fog = prequel_shadowed_world_fog(
                         env.fog_color,
                         env.fog_param_a,
                         env.fog_param_b,
@@ -680,10 +688,13 @@ impl Pal5Scene {
             let sun = radiance::scene::DirectionalLight::new(dir, env.sun_color);
             let mut lighting = radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
                 .with_sun_shadows(false);
-            lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
-                gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
-                skin_ambient_scale: 0.8,
-            });
+            super::presentation::set_unshadowed_lighting(
+                &mut lighting,
+                Some(super::presentation::Pal5UnshadowedLighting {
+                    gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
+                    skin_ambient_scale: 0.8,
+                }),
+            );
             let fog_start = env.fog_param_a * fog_far;
             let fog_end = env.fog_param_b * fog_far;
             if fog_end > fog_start {
@@ -723,10 +734,13 @@ impl Pal5Scene {
             );
             let mut lighting = radiance::scene::SceneLighting::with_sun([0.470588; 3], vec![], sun)
                 .with_sun_shadows(false);
-            lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
-                gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
-                skin_ambient_scale: 0.8,
-            });
+            super::presentation::set_unshadowed_lighting(
+                &mut lighting,
+                Some(super::presentation::Pal5UnshadowedLighting {
+                    gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
+                    skin_ambient_scale: 0.8,
+                }),
+            );
             if asset_loader.glow_enabled() {
                 lighting.bloom = Some(radiance::scene::Bloom::new([0.12549; 3], [0.05098; 3], 1));
             }
@@ -908,10 +922,11 @@ fn apply_ambient_color(
     let raw = rgb.map(|channel| channel as f32 / 255.0);
     if let Some((ambient_scale, _)) = prequel_light_scales {
         lighting.ambient = raw.map(|channel| channel * ambient_scale);
-        if let Some((prelit_ambient, _)) = lighting.pal5_prelit_colors.as_mut() {
-            *prelit_ambient = raw;
-        }
-        lighting.pal5_static_gloss_lift = Some(prequel_static_gloss_lift(raw, ambient_scale));
+        super::presentation::update_prelit_ambient(lighting, raw);
+        super::presentation::set_static_gloss_lift(
+            lighting,
+            Some(prequel_static_gloss_lift(raw, ambient_scale)),
+        );
     } else {
         lighting.ambient = raw;
     }
@@ -928,10 +943,8 @@ fn apply_directional_color(
     if let Some(sun) = lighting.sun.as_mut() {
         sun.color = scaled;
     }
-    if prequel_light_scales.is_some()
-        && let Some((_, prelit_sun)) = lighting.pal5_prelit_colors.as_mut()
-    {
-        *prelit_sun = raw;
+    if prequel_light_scales.is_some() {
+        super::presentation::update_prelit_sun(lighting, raw);
     }
 }
 
@@ -940,7 +953,10 @@ fn apply_enable_prelight(
     enabled: bool,
     enabled_mix: f32,
 ) {
-    lighting.pal5_skin_ambient_mix = Some(if enabled { enabled_mix } else { 0.0 });
+    super::presentation::set_skin_ambient_mix(
+        lighting,
+        Some(if enabled { enabled_mix } else { 0.0 }),
+    );
 }
 
 fn prequel_shadowed_world_fog(
@@ -1157,7 +1173,7 @@ mod tests {
         prequel.apply_to_lighting(&mut lighting);
         assert!(lighting.fog.is_none());
         let shadowed = lighting
-            .pal5_shadowed_world_fog
+            .secondary_fog
             .expect("prequel shadowed fog updated");
         assert!((shadowed.start - 0.05 * 5000.0).abs() < 1e-3);
         assert!((shadowed.end - 0.35 * 5000.0).abs() < 1e-3);
@@ -1206,16 +1222,22 @@ mod tests {
         assert!((updated_sun.color[0] - 69.0 / 255.0).abs() < 1e-6);
         assert!((updated_sun.color[1] - 50.0 / 255.0).abs() < 1e-6);
         assert!((updated_sun.color[2] - 1.0).abs() < 1e-6);
-        assert!(lighting.pal5_prelit_colors.is_none());
-        assert!(lighting.pal5_static_gloss_lift.is_none());
+        assert!(crate::openpal5::presentation::prelit_colors(&lighting).is_none());
+        assert!(crate::openpal5::presentation::static_gloss_lift(&lighting).is_none());
     }
 
     #[test]
     fn ambient_and_directional_color_setters_preserve_prequel_scales_and_prelit_colors() {
         let sun = radiance::scene::DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [0.5, 0.5, 0.5]);
         let mut lighting = radiance::scene::SceneLighting::with_sun([0.4, 0.4, 0.4], vec![], sun);
-        lighting.pal5_prelit_colors = Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]));
-        lighting.pal5_static_gloss_lift = Some(prequel_static_gloss_lift([0.5, 0.5, 0.5], 0.8));
+        crate::openpal5::presentation::set_prelit_colors(
+            &mut lighting,
+            Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0])),
+        );
+        crate::openpal5::presentation::set_static_gloss_lift(
+            &mut lighting,
+            Some(prequel_static_gloss_lift([0.5, 0.5, 0.5], 0.8)),
+        );
 
         apply_ambient_color(&mut lighting, [80, 155, 255], Some((0.8, 0.6)));
         apply_directional_color(&mut lighting, [216, 80, 0], Some((0.8, 0.6)));
@@ -1223,15 +1245,18 @@ mod tests {
         assert!((lighting.ambient[0] - (80.0 / 255.0) * 0.8).abs() < 1e-6);
         assert!((lighting.ambient[1] - (155.0 / 255.0) * 0.8).abs() < 1e-6);
         assert!((lighting.ambient[2] - 0.8).abs() < 1e-6);
+
         let updated_sun = lighting.sun.expect("sun light present");
         assert!((updated_sun.color[0] - (216.0 / 255.0) * 0.6).abs() < 1e-6);
         assert!((updated_sun.color[1] - (80.0 / 255.0) * 0.6).abs() < 1e-6);
         assert!((updated_sun.color[2] - 0.0).abs() < 1e-6);
 
-        let (prelit_amb, prelit_sun) = lighting.pal5_prelit_colors.expect("prelit colors present");
+        let (prelit_amb, prelit_sun) =
+            crate::openpal5::presentation::prelit_colors(&lighting).expect("prelit colors present");
         assert!((prelit_amb[0] - 80.0 / 255.0).abs() < 1e-6);
         assert!((prelit_sun[0] - 216.0 / 255.0).abs() < 1e-6);
-        let gloss_lift = lighting.pal5_static_gloss_lift.expect("gloss lift present");
+        let gloss_lift = crate::openpal5::presentation::static_gloss_lift(&lighting)
+            .expect("gloss lift present");
         assert!((gloss_lift[0] - (80.0 / 255.0) * 0.2).abs() < 1e-6);
     }
 
@@ -1239,18 +1264,27 @@ mod tests {
     fn enable_prelight_toggles_between_zero_and_map_mix_without_touching_fog_or_prelit_colors() {
         let sun = radiance::scene::DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [0.5, 0.5, 0.5]);
         let mut lighting = radiance::scene::SceneLighting::with_sun([0.4, 0.4, 0.4], vec![], sun);
-        lighting.pal5_prelit_colors = Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]));
+        crate::openpal5::presentation::set_prelit_colors(
+            &mut lighting,
+            Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0])),
+        );
         lighting.fog = Some(radiance::scene::Fog::new([0.1, 0.2, 0.3], 100.0, 500.0));
-        lighting.pal5_skin_ambient_mix = Some(49.0);
+        crate::openpal5::presentation::set_skin_ambient_mix(&mut lighting, Some(49.0));
 
         apply_enable_prelight(&mut lighting, false, 0.65);
-        assert_eq!(lighting.pal5_skin_ambient_mix, Some(0.0));
+        assert_eq!(
+            crate::openpal5::presentation::skin_ambient_mix(&lighting),
+            Some(0.0)
+        );
 
         apply_enable_prelight(&mut lighting, true, 0.65);
-        assert_eq!(lighting.pal5_skin_ambient_mix, Some(0.65));
+        assert_eq!(
+            crate::openpal5::presentation::skin_ambient_mix(&lighting),
+            Some(0.65)
+        );
 
         assert_eq!(
-            lighting.pal5_prelit_colors,
+            crate::openpal5::presentation::prelit_colors(&lighting),
             Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]))
         );
         assert!(lighting.fog.is_some());

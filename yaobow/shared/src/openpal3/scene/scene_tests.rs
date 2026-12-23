@@ -181,13 +181,13 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
 mod emitter_tests {
     use super::*;
     pub(super) use crate::openpal3::comdef::IScnSceneComponent;
-    use radiance::rendering::{ComponentFactory, Pal3QuadDraw, RenderTarget, RenderingEngine};
+    use radiance::rendering::{ComponentFactory, ClipSpaceQuadDraw, RenderTarget, RenderingEngine};
 
     #[derive(Default)]
     pub(super) struct Sink(pub usize);
 
     impl RenderingEngine for Sink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.0 += draws.len();
             Ok(())
         }

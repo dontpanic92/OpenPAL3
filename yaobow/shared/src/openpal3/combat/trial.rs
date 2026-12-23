@@ -270,7 +270,7 @@ impl ActiveTrial {
         // The native arena replaces the light table without resetting the
         // graphics manager's adventure-scene emissive factor.
         let mut lighting = arena.scene.lighting().clone();
-        lighting.pal3_emissive_factor = adventure.lighting().pal3_emissive_factor;
+        lighting.emissive_scale = adventure.lighting().emissive_scale;
         arena.scene.set_lighting(lighting);
         let mut names = std::array::from_fn(|_| String::new());
         for (slot, name) in names.iter_mut().enumerate() {

@@ -6,8 +6,8 @@ use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     math::{Vec2, Vec3},
     rendering::{
-        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, Pal3QuadDraw, RenderingEngine,
-        SamplerDef, TextureStore, VertexBuffer, VertexComponents,
+        BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, MaterialParams,
+        RenderingEngine, SamplerDef, TextureStore, VertexBuffer, VertexComponents,
     },
     scene::{Camera, CoreEntity, Viewport},
 };
@@ -157,7 +157,12 @@ impl LensFlare {
                 }
             };
             let z = ((projection[2][2] * offset.z + projection[2][3]) / -offset.z + 1.0) * 0.5;
-            let draw = Pal3QuadDraw::visibility_probe(Vec3::new(x, y, z), viewport, probe.clone())?;
+            let draw = ClipSpaceQuadDraw::visibility_probe(
+                &crate::programs::PAL3_QUAD_PROGRAM,
+                Vec3::new(x, y, z),
+                viewport,
+                probe.clone(),
+            )?;
             if engine.submit_quads(vec![draw]).is_err() {
                 probe.set(Some(true));
             }

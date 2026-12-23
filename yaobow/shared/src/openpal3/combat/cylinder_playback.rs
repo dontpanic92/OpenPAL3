@@ -662,7 +662,7 @@ impl CylinderPlayback {
         projection: &super::quad_projection::QuadProjection,
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: super::quad_material::QuadRenderContext,
-        out: &mut Vec<radiance::rendering::Pal3QuadDraw>,
+        out: &mut Vec<radiance::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), PlaybackError> {
         if self.finished || !self.visible || self.quads.is_empty() {
             return Ok(());
@@ -805,7 +805,7 @@ mod tests {
         #[cfg(not(vita))]
         {
             use super::super::{quad_material::QuadRenderContext, quad_projection::QuadProjection};
-            use radiance::rendering::{MipmapMode, ShaderProgram, TextureStore};
+            use radiance::rendering::{MipmapMode, TextureStore};
             let proj = QuadProjection::perspective(60., 800, 600, 1., 1000., 0).unwrap();
             let tex = TextureStore::get_or_update_straight("test::cyl-draw", || {
                 Some(image::RgbaImage::from_pixel(
@@ -824,7 +824,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(draws.len(), 1);
-            assert_eq!(draws[0].material().program(), ShaderProgram::Pal3Quad);
+            assert_eq!(draws[0].material().program(), &crate::openpal3::presentation::PAL3_QUAD_PROGRAM);
             assert_eq!(draws[0].vertices().count(), 6 * 6);
         }
 

@@ -76,7 +76,7 @@ impl PipelineManager {
         if self.water_mask || self.scatter_source {
             return None;
         }
-        material.params().pal5_skin_alpha_split
+        material.params().two_pass_alpha_split
     }
 
     pub(super) fn pipeline_key(

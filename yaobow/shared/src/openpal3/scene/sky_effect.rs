@@ -10,8 +10,8 @@ use radiance::{
     },
     math::Vec3,
     rendering::{
-        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureDef,
-        TextureStore,
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, TEXTURED_NO_LIGHT_PROGRAM,
+        TextureDef, TextureStore,
     },
     scene::CoreEntity,
 };
@@ -156,7 +156,7 @@ impl SceneSkyEffects {
         let [u, v] = atlas.dimensions.map(|d| 0.5 / d as f32);
         let name = format!("PAL3A_SKY_EFFECT_{}", self.effects.len());
         let uv_scale = atlas.grid.map(|d| 1. / d as f32);
-        let material = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+        let material = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
             .debug_name(name.clone())
             .textures(vec![atlas.texture.clone()])
             .blend(BlendMode::AlphaBlend)

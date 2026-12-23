@@ -152,7 +152,7 @@ impl SkinnedMeshComponent {
             || !distance.is_finite()
             || distance < 0.
             || self.geometries.iter().any(|geometry| {
-                geometry.material.program() != crate::rendering::ShaderProgram::TexturedNoLight
+                geometry.material.program() != &crate::rendering::TEXTURED_NO_LIGHT_PROGRAM
             })
         {
             return false;

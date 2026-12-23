@@ -11,7 +11,7 @@ use radiance::{
     },
     math::Vec3,
     rendering::{
-        BlendMode, ComponentFactory, CullMode, MaterialDef, MaterialParams, ShaderProgram,
+        BlendMode, ComponentFactory, CullMode, MaterialDef, MaterialParams,
         TextureStore,
     },
     scene::CoreEntity,
@@ -240,12 +240,12 @@ fn build_sprite(
     ];
     #[cfg(vulkan)]
     let (program, texture) = (
-        ShaderProgram::Pal3SceneSprite,
+        &crate::openpal3::presentation::PAL3_SCENE_SPRITE_PROGRAM,
         TextureStore::get_or_update_straight(texture_name, || Some(image)),
     );
     #[cfg(not(vulkan))]
     let (program, texture) = (
-        ShaderProgram::TexturedNoLight,
+        &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
         TextureStore::get_or_update(texture_name, || Some(image)),
     );
     let mut material = MaterialDef::builder(program)

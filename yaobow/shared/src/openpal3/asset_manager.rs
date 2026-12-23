@@ -355,6 +355,9 @@ impl AssetManager {
         nav_file: NavFile,
     ) -> ComRc<IScene> {
         let scene = CoreScene::create();
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(crate::openpal3::presentation::Pal3ScenePreparer));
         scene.set_lighting(self.load_lgt(cpk_name, &scn_file.scn_base_name, scn_file.is_night));
         let component = ScnScene::new(scene.clone(), &self, cpk_name, scn_name, scn_file, nav_file);
         scene.add_component(IScnSceneComponent::uuid(), ComRc::from_object(component));
@@ -383,7 +386,7 @@ impl AssetManager {
         let path = folder.join(scn_base_name).with_extension("lgt");
         let lights = self.read_lgt_lights(&path).unwrap_or_default();
         let mut lighting = SceneLighting::new(PAL3_SCENE_AMBIENT, lights);
-        lighting.pal3_emissive_factor = world_emissive_factor(cpk_name, is_night);
+        lighting.emissive_scale = world_emissive_factor(cpk_name, is_night);
         log::info!(
             "PAL3 .lgt loaded from {}: {} lights, ambient {:?}",
             path.display(),
@@ -424,7 +427,7 @@ impl AssetManager {
                         diffuse: l.diffuse_color(),
                         ambient: l.ambient_color(),
                         attenuation: l.attenuation(),
-                        affects_pal3_lightmap: false,
+                        affects_baked: false,
                     });
                     light
                 })
@@ -849,7 +852,7 @@ mod tests {
             assert!(!assets.load_lgt("q01", day, false).lights.is_empty());
             let lighting = assets.load_lgt("q01", day, true);
             assert_eq!(!lighting.lights.is_empty(), has_night_lights);
-            assert_eq!(lighting.pal3_emissive_factor, 0.);
+            assert_eq!(lighting.emissive_scale, 0.);
         }
     }
 

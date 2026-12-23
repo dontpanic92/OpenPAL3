@@ -17,6 +17,8 @@ pub mod bsp;
 pub mod cegui;
 #[cfg(feature = "renderware")]
 pub mod dff;
+#[cfg(feature = "renderware")]
+pub mod foliage_billboard;
 #[cfg(feature = "pal4")]
 pub mod smp;
 #[cfg(any(feature = "pal4", feature = "pal5-runtime"))]

@@ -3,7 +3,7 @@
 //! Renders opaque and cutout geometry from a camera mirrored across the water
 //! plane (`y = water_y`) into a `SHADER_READ_ONLY_OPTIMAL` color target bound
 //! at `set = 0, binding = 2` (`waterReflectionMap`). Only allocated when a
-//! scene actually draws a `ShaderProgram::Pal5Water` object, so non-water
+//! scene actually draws a reflective water plane, so non-water
 //! scenes and other games pay zero memory and zero GPU cost.
 
 use std::rc::Rc;
@@ -165,13 +165,13 @@ pub(super) fn writes_water_refraction_mask(
 }
 
 pub(super) fn is_harbor_deferred_skin(object: &super::render_object::VulkanRenderObject) -> bool {
-    let key = object.material().key();
-    key.program == crate::rendering::ShaderProgram::Pal5SkinLit
-        && key.blend == crate::rendering::BlendMode::AlphaBlend
+    object.material().program_spec().surface_role()
+        == crate::rendering::SurfaceRole::DeferredSkin
+        && object.material().key().blend == crate::rendering::BlendMode::AlphaBlend
 }
 
 pub(super) fn is_harbor_water(material: &super::material::VulkanMaterial) -> bool {
-    material.key().program == crate::rendering::ShaderProgram::Pal5Water
+    material.program_spec().surface_role() == crate::rendering::SurfaceRole::Water
         && material.params().emissive[3] > 2.5
 }
 
@@ -540,8 +540,8 @@ pub(super) fn water_sun_reflection_view(
 ) -> Option<Mat44> {
     let reflected_eye = Vec3::new(eye.x, 2.0 * water_y - eye.y, eye.z);
     if let Some(position) = fixed_position {
-        let main = crate::scene::pal5_sun_frame(position, eye, 1.0)?;
-        let reflected = crate::scene::pal5_sun_frame(position, reflected_eye, 1.0)?;
+        let main = crate::scene::sun_billboard_frame(position, eye, 1.0)?;
+        let reflected = crate::scene::sun_billboard_frame(position, reflected_eye, 1.0)?;
         // The submitted instance still has its main-view frame. Replace only
         // that frame's placement and facing for this reflected draw.
         let correction = Mat44::multiplied(&reflected, &Mat44::inversed(&main));
@@ -603,9 +603,9 @@ mod tests {
         let mirrored_eye = Vec3::new(40.0, -90.0, -70.0);
         let view = Mat44::new_identity();
         let correction = water_sun_reflection_view(&view, eye, 10.0, Some(position)).unwrap();
-        let main = crate::scene::pal5_sun_frame(position, eye, 1.0).unwrap();
+        let main = crate::scene::sun_billboard_frame(position, eye, 1.0).unwrap();
         let actual = Mat44::multiplied(&correction, &main);
-        let expected = crate::scene::pal5_sun_frame(position, mirrored_eye, 1.0).unwrap();
+        let expected = crate::scene::sun_billboard_frame(position, mirrored_eye, 1.0).unwrap();
         for row in 0..3 {
             for col in 0..4 {
                 assert!((actual[row][col] - expected[row][col]).abs() < 1e-4);

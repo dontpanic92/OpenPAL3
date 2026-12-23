@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use super::ProgramKey;
+use super::{CustomFullscreenEffect, ProgramKey};
 
 /// Logical render target referenced by a [`FramePlan`]. Backends own the
 /// underlying GPU images, transient target pooling, resize, and barriers.
@@ -59,7 +59,7 @@ pub enum DrawListKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullscreenEffect {
     Bloom,
-    Pal3ScreenBump { seed: u32 },
+    Custom(CustomFullscreenEffect),
     LightScatter,
     CustomProgram(ProgramKey),
 }

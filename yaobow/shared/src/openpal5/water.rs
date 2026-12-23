@@ -14,7 +14,7 @@ use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
 use radiance::rendering::{
     AddressMode, BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, MipmapMode,
-    SamplerDef, ShaderProgram, TextureDef, TextureStore,
+    SamplerDef, TextureDef, TextureStore,
 };
 use radiance::scene::CoreEntity;
 use std::sync::Arc;
@@ -245,7 +245,7 @@ pub(super) fn build_water_entities(
             ..MaterialParams::default()
         };
 
-        let material = MaterialDef::builder(ShaderProgram::Pal5Water)
+        let material = MaterialDef::builder(&crate::programs::PAL5_WATER_PROGRAM)
             .debug_name(format!("pal5_water_{}_{}", idx, w.id))
             .textures_with_samplers(
                 vec![bump_tex.clone(), mask.unwrap_or(bump_tex)],
