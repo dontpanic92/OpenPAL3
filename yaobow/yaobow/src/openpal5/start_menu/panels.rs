@@ -2,19 +2,15 @@ use super::*;
 use crate::openpal5::dialogs::ask_box::{AskBoxDialog, AskBoxResult};
 use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{ControlKind, UiEvent, UiNode, UiNodeId, UiTarget, UiTree};
-use crate::openpal5::ui::widgets::{
-    Pointer as GenericPointer, ScrollState, ScrollTarget, caption_pixel_size, caption_scroll_range,
-    draw_panel_text, draw_panel_text_lines, panel_text_height, render_scrollbar, wrap_caption,
-};
+use crate::openpal5::ui::tree::{ControlKind, PointerInput, UiEvent, UiNode, UiNodeId, UiTree};
+use crate::openpal5::ui::widgets::ScrollTextMetrics;
 use encoding::{DecoderTrap, Encoding};
-use layout::{MenuPanel, PictureStates, Scrollbar};
+use layout::{MenuPanel, PictureStates};
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
 
 const DEFAULT_DLC_PAGE_SIZE: usize = 3;
-const SAVE_ROWS: usize = 10;
 const LOCKED_CG_PICTURE: u32 = 2822;
 pub(super) const PREQUEL_CG_FRAME: u32 = 2654;
 
@@ -112,19 +108,8 @@ pub(super) fn picture_ids(
         )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    Load(i32),
-    ScrollBy(i32),
-    ScrollPage(i32),
-    ScrollThumb,
-    Ui(UiTarget),
-}
-
 #[derive(Default)]
 pub(super) struct PanelState {
-    pressed: Option<Target>,
-    scroll: ScrollState,
     panel_tree: Option<(usize, UiTree)>,
     save_load: Option<(usize, SaveLoadDialog)>,
     ask_box: Option<(usize, AskBoxDialog)>,
@@ -133,38 +118,11 @@ pub(super) struct PanelState {
     confirming_slot: Option<i32>,
 }
 
-type Pointer = GenericPointer<Target>;
-
-fn map_scroll_target(target: ScrollTarget) -> Target {
-    match target {
-        ScrollTarget::Thumb => Target::ScrollThumb,
-        ScrollTarget::Step(direction) => Target::ScrollBy(direction),
-        ScrollTarget::Page(direction) => Target::ScrollPage(direction),
-    }
-}
-
-fn is_scrollbar_target(target: Target) -> bool {
-    matches!(
-        target,
-        Target::ScrollThumb
-            | Target::ScrollBy(_)
-            | Target::ScrollPage(_)
-            | Target::Ui(UiTarget::Scroll(_, _))
-    )
-}
-
-fn first_scrollbar(node: &UiNode) -> Option<(UiNodeId, Scrollbar, u32)> {
-    if let ControlKind::ScrollBar { style, .. } = node.kind {
-        return Some((node.id, style, node.down_sound));
-    }
-    node.children.iter().find_map(first_scrollbar)
-}
-
-fn first_caption_node(node: &UiNode) -> Option<UiNodeId> {
-    if node.caption.is_some() {
+fn first_scroll_text_node(node: &UiNode) -> Option<UiNodeId> {
+    if matches!(node.kind, ControlKind::ScrollText { .. }) {
         return Some(node.id);
     }
-    node.children.iter().find_map(first_caption_node)
+    node.children.iter().find_map(first_scroll_text_node)
 }
 
 fn walk_nodes(node: &UiNode, visit: &mut impl FnMut(&UiNode)) {
@@ -188,7 +146,12 @@ impl Pal5StartMenuDirector {
         let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
         let mut state = self.panel_state.borrow_mut();
         let confirming = state.confirming_slot.is_some();
-        let mut pointer = Pointer::new(ui, state.pressed);
+        let live_pointer = PointerInput::from_host(ui);
+        let panel_pointer = if confirming {
+            PointerInput::disabled()
+        } else {
+            live_pointer
+        };
         let input = self.input.borrow();
         let back = input.get_key_state(Key::GamePadEast).pressed();
         let accept = input.get_key_state(Key::GamePadSouth).pressed();
@@ -209,19 +172,6 @@ impl Pal5StartMenuDirector {
         let cg_confirm = key(Key::GamePadSouth)
             || (self.game != GameType::PAL5Q && (key(Key::Enter) || key(Key::Space)));
         drop(input);
-        let mut confirmation_pointer = confirming.then(|| {
-            std::mem::replace(
-                &mut pointer,
-                Pointer {
-                    x: f32::NEG_INFINITY,
-                    y: f32::NEG_INFINITY,
-                    clicked: false,
-                    down: false,
-                    pressed: None,
-                    activated: None,
-                },
-            )
-        });
         let cg_available = self.cg_available.get();
 
         let mut keyboard_movie = None;
@@ -239,7 +189,7 @@ impl Pal5StartMenuDirector {
             {
                 state.cg_focus = next_movie(&cg_available, state.cg_focus, step);
             }
-            if pointer.clicked {
+            if panel_pointer.clicked {
                 state.cg_focus = None;
             }
             if cg_confirm && let Some(movie) = state.cg_focus {
@@ -265,10 +215,15 @@ impl Pal5StartMenuDirector {
                 }
             }
             if matches!(panel.kind, PanelKind::History | PanelKind::Info)
-                && let Some(edit_id) = first_caption_node(tree.root())
+                && let Some(edit_id) = first_scroll_text_node(tree.root())
                 && let Some(edit) = tree.node_mut(edit_id)
             {
-                edit.set_caption(None);
+                let metrics = match panel.kind {
+                    PanelKind::History => ScrollTextMetrics::Hinted17,
+                    PanelKind::Info => ScrollTextMetrics::Hinted19,
+                    _ => ScrollTextMetrics::Default,
+                };
+                edit.set_scroll_text_metrics(metrics);
             }
             if panel.kind == PanelKind::Load
                 && let Some(content) = tree.find_mut("ButtonLoadContent")
@@ -286,75 +241,25 @@ impl Pal5StartMenuDirector {
             .unwrap_or_default();
         let mut keyboard_dlc_step = None;
 
-        // Prepare scrolled text layout for History / Info before rendering VScroll inside UiTree.
-        let text_node_id = matches!(panel.kind, PanelKind::History | PanelKind::Info)
-            .then(|| first_caption_node(panel.tree.root()))
-            .flatten();
-        let scroll_node_id = matches!(panel.kind, PanelKind::History | PanelKind::Info)
-            .then(|| first_scrollbar(panel.tree.root()).map(|(id, _, _)| id))
-            .flatten();
-        let mut text_render = None;
-        if let Some(edit_id) = text_node_id
-            && let Some(template_edit) = panel.tree.node(edit_id)
-            && let Some(text) = template_edit.caption.as_deref()
-            && let Some(rect) = panel.tree.node_rect(edit_id, origin, scale)
+        // Forward keyboard / wheel scroll input to History / Info ScrollText controls.
+        if matches!(panel.kind, PanelKind::History | PanelKind::Info)
+            && let Some(edit_id) = first_scroll_text_node(panel.tree.root())
+            && let Some((_, tree)) = state.panel_tree.as_mut()
+            && let Some(edit) = tree.node_mut(edit_id)
         {
-            let prequel_caption = self.game == GameType::PAL5Q
-                && matches!(panel.kind, PanelKind::History | PanelKind::Info);
-            let size = template_edit.caption_style.font_size * scale;
-            let size = if prequel_caption {
-                caption_pixel_size(size, self.ui.dpi_scale())
+            let steps = if self.game == GameType::PAL5Q {
+                (i32::from(pad_down) - i32::from(pad_up)) as f32
             } else {
-                size
-            };
-            let (lines, max, step, page, steps) = if prequel_caption {
-                let lines = self.prequel_caption_lines(text, rect.width, size, panel.kind);
-                let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
-                (
-                    lines,
-                    max as f32,
-                    1.0,
-                    page as f32,
-                    (i32::from(pad_down) - i32::from(pad_up)) as f32,
-                )
-            } else {
-                let lines: Vec<_> = text.split('\n').collect();
-                let height = self.panel_text_height(&lines, rect.width, size);
-                let wheel = if pointer.over(panel_rect) {
+                let wheel = if panel_pointer.over(panel_rect) {
                     ui.mouse_wheel()
                 } else {
                     0.0
                 };
-                (
-                    lines,
-                    (height - rect.height).max(0.0),
-                    size,
-                    rect.height,
-                    i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel,
-                )
+                i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel
             };
-            let scroll_value = (state.scroll.scroll + steps * step).clamp(0.0, max);
-            state.scroll.scroll = scroll_value;
-            if let Some(vscroll_id) = scroll_node_id
-                && let Some((_, tree)) = state.panel_tree.as_mut()
-                && let Some(vscroll) = tree.node_mut(vscroll_id)
-            {
-                vscroll.set_scroll(scroll_value, max, [step, page]);
+            if steps != 0.0 {
+                edit.nudge_scroll_text(steps);
             }
-            let color = if self.game == GameType::PAL5Q {
-                template_edit.caption_style.color
-            } else {
-                None
-            };
-            text_render = Some((
-                rect,
-                lines,
-                size,
-                page,
-                prequel_caption,
-                template_edit.caption_style.centered,
-                color,
-            ));
         }
 
         // Bind dynamic state onto the cached UiTree for this panel.
@@ -445,95 +350,46 @@ impl Pal5StartMenuDirector {
         );
 
         let events = if let Some((_, tree)) = state.panel_tree.as_mut() {
-            tree.render_with_pointer(
-                &canvas,
-                origin,
-                scale,
-                &mut pointer,
-                Target::Ui,
-                is_scrollbar_target,
-            )
+            tree.render(&canvas, origin, scale, panel_pointer)
         } else {
             Vec::new()
         };
 
-        // Sync VScroll value back into PanelState and draw scrolled Edit0 caption.
-        if let Some(vscroll_id) = scroll_node_id
-            && let Some((_, tree)) = state.panel_tree.as_ref()
-            && let Some(vscroll) = tree.node(vscroll_id)
-            && let Some(value) = vscroll.scroll_value()
-        {
-            state.scroll.scroll = value;
-        }
-        if let Some((rect, lines, size, page, prequel_caption, centered, color)) = text_render {
-            if prequel_caption {
-                self.draw_prequel_caption(
-                    rect,
-                    lines
-                        .into_iter()
-                        .skip(state.scroll.scroll as usize)
-                        .take(page as usize),
-                    size,
-                    panel.kind,
-                    centered,
-                    color,
-                );
-            } else {
-                self.draw_panel_text_lines(
-                    rect,
-                    lines,
-                    size,
-                    centered,
-                    state.scroll.scroll,
-                    color,
-                    rect.width,
-                );
-            }
-        }
-
         // Render embedded save-slot list inside ButtonLoadContent.
+        let mut activated_load_slot = None;
         if panel.kind == PanelKind::Load
+            && let Some(template) = save_load_template
             && let Some(content) = panel.tree.find("ButtonLoadContent")
             && let Some(rect) = panel.tree.node_rect(content.id, origin, scale)
         {
-            if let Some(template) = save_load_template {
-                let slots = self.save_slots.borrow();
-                let entries: Vec<SaveCardEntry<'_>> = slots
-                    .iter()
-                    .map(|entry| SaveCardEntry {
-                        slot: entry.slot,
-                        summary: &entry.summary,
-                        play_time_seconds: entry.play_time_seconds,
-                        portraits: entry.portraits,
-                        thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
-                    })
-                    .collect();
-                let key = template as *const SaveLoadDialog as usize;
-                if !matches!(state.save_load, Some((saved_key, _)) if saved_key == key) {
-                    state.save_load = Some((key, template.clone()));
-                }
-                if let Some((_, dialog)) = state.save_load.as_mut()
-                    && let Some(slot) = dialog.render(
-                        &canvas,
-                        rect,
-                        &entries,
-                        scale,
-                        &mut pointer,
-                        i32::from(pad_down) - i32::from(pad_up),
-                        Target::Ui,
-                        is_scrollbar_target,
-                    )
-                {
-                    pointer.activated = Some((Target::Load(slot), 0));
-                }
-            } else {
-                self.render_load_slots(ui, rect, scale, &mut pointer, &mut state, up, down);
+            let slots = self.save_slots.borrow();
+            let entries: Vec<SaveCardEntry<'_>> = slots
+                .iter()
+                .map(|entry| SaveCardEntry {
+                    slot: entry.slot,
+                    summary: &entry.summary,
+                    play_time_seconds: entry.play_time_seconds,
+                    portraits: entry.portraits,
+                    thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
+                })
+                .collect();
+            let key = template as *const SaveLoadDialog as usize;
+            if !matches!(state.save_load, Some((saved_key, _)) if saved_key == key) {
+                state.save_load = Some((key, template.clone()));
+            }
+            if let Some((_, dialog)) = state.save_load.as_mut() {
+                activated_load_slot = dialog.render(
+                    &canvas,
+                    rect,
+                    &entries,
+                    scale,
+                    panel_pointer,
+                    i32::from(pad_down) - i32::from(pad_up),
+                );
             }
         }
 
-        if let Some(pointer) = confirmation_pointer.as_mut()
-            && let Some(template) = ask_box_template
-        {
+        if confirming && let Some(template) = ask_box_template {
             let prompt = self
                 .music_gallery
                 .as_ref()
@@ -543,30 +399,23 @@ impl Pal5StartMenuDirector {
             if !matches!(state.ask_box, Some((saved_key, _)) if saved_key == key) {
                 state.ask_box = Some((key, template.clone()));
             }
-            let result = state.ask_box.as_mut().and_then(|(_, dialog)| {
-                dialog.render(
-                    &canvas,
-                    prompt,
-                    fit,
-                    scale,
-                    pointer,
-                    Target::Ui,
-                    is_scrollbar_target,
-                )
-            });
+            let result = state
+                .ask_box
+                .as_mut()
+                .and_then(|(_, dialog)| dialog.render(&canvas, prompt, fit, scale, live_pointer));
             if back || result == Some(AskBoxResult::Cancel) {
                 state.confirming_slot = None;
-                state.pressed = None;
+                if let Some((_, dialog)) = state.ask_box.as_mut() {
+                    dialog.reset_pointer();
+                }
             } else if accept || result == Some(AskBoxResult::Confirm) {
                 self.pending_load_slot.set(state.confirming_slot.take());
-                state.pressed = None;
-            } else {
-                state.pressed = if pointer.down { pointer.pressed } else { None };
+                if let Some((_, dialog)) = state.ask_box.as_mut() {
+                    dialog.reset_pointer();
+                }
             }
             return;
         }
-
-        state.pressed = if pointer.down { pointer.pressed } else { None };
 
         if let Some(movie) = keyboard_movie {
             self.audio.play_sound(1001);
@@ -584,19 +433,12 @@ impl Pal5StartMenuDirector {
             }
         }
 
-        if let Some((target, sound)) = pointer.activated {
-            if sound != 0 {
-                self.audio.play_sound(sound);
-            }
-            if let Target::Load(slot) = target {
-                if self.game == GameType::PAL5Q {
-                    if ask_box_template.is_some() {
-                        state.confirming_slot = Some(slot);
-                        self.audio.play_sound(1003);
-                    }
-                } else {
-                    self.pending_load_slot.set(Some(slot));
-                }
+        if let Some(slot) = activated_load_slot {
+            if ask_box_template.is_some() {
+                state.confirming_slot = Some(slot);
+                self.audio.play_sound(1003);
+            } else {
+                self.pending_load_slot.set(Some(slot));
             }
         }
 
@@ -623,273 +465,6 @@ impl Pal5StartMenuDirector {
                 }
             }
         }
-    }
-
-    fn render_load_slots(
-        &self,
-        ui: &ComRc<IUiHost>,
-        rect: Rect,
-        scale: f32,
-        pointer: &mut Pointer,
-        state: &mut PanelState,
-        up: bool,
-        down: bool,
-    ) {
-        let row_height = rect.height / SAVE_ROWS as f32;
-        let wheel = if pointer.over(rect) {
-            ui.mouse_wheel()
-        } else {
-            0.0
-        };
-        let max = (100 - SAVE_ROWS) as f32;
-        state.scroll.scroll =
-            (state.scroll.scroll + i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel)
-                .clamp(0.0, max);
-        let bar_rect = Rect {
-            x: rect.x + rect.width - 35.0 * scale,
-            y: rect.y,
-            width: 30.0 * scale,
-            height: rect.height,
-        };
-        // The title Load backdrop includes a track; use the title's shared scroll buttons.
-        if let Some((_, bar, sound)) = self
-            .widescreen_layout
-            .panels
-            .iter()
-            .find_map(|panel| first_scrollbar(panel.tree.root()))
-        {
-            self.panel_scrollbar(
-                ui,
-                bar_rect,
-                bar,
-                scale,
-                state,
-                pointer,
-                max,
-                [1.0, SAVE_ROWS as f32],
-                sound,
-            );
-        }
-        let first = state.scroll.scroll.round() as i32 + 1;
-        let slots = self.save_slots.borrow();
-        for (row, slot) in (first..first + SAVE_ROWS as i32).enumerate() {
-            let entry = slots.iter().find(|entry| entry.slot == slot);
-            let label = if let Some(entry) = entry {
-                format!("存档 {slot:02}  {}", entry.summary)
-            } else {
-                format!("存档 {slot:02}  （空）")
-            };
-            let rect = Rect {
-                x: rect.x + 10.0 * scale,
-                y: rect.y + row as f32 * row_height,
-                width: bar_rect.x - rect.x - 20.0 * scale,
-                height: row_height,
-            };
-            let hovered = pointer.button(rect, Target::Load(slot), entry.is_some(), 1001);
-            let size = 20.0 * scale;
-            self.draw_panel_text(
-                Rect {
-                    y: rect.y + (row_height - size) * 0.5,
-                    ..rect
-                },
-                &label,
-                size,
-                false,
-                0.0,
-                Some(if hovered {
-                    [0.19, 0.37, 0.22, 1.0]
-                } else if entry.is_some() {
-                    [0.06, 0.13, 0.09, 1.0]
-                } else {
-                    [0.24, 0.31, 0.27, 1.0]
-                }),
-            );
-        }
-    }
-
-    fn panel_scrollbar(
-        &self,
-        ui: &ComRc<IUiHost>,
-        rect: Rect,
-        bar: Scrollbar,
-        scale: f32,
-        state: &mut PanelState,
-        pointer: &mut Pointer,
-        max: f32,
-        steps: [f32; 2],
-        sound: u32,
-    ) {
-        let draw_sprite = |id: u32, rect: Rect| {
-            self.draw_sprite_id(ui, id, rect);
-        };
-        let play_sound = |id: u32| self.audio.play_sound(id);
-        let canvas = UiCanvas::new(
-            ui,
-            &self.ui,
-            self.game == GameType::PAL5Q,
-            &draw_sprite,
-            &play_sound,
-        );
-        render_scrollbar(
-            &canvas,
-            rect,
-            bar,
-            scale,
-            &mut state.scroll,
-            pointer,
-            max,
-            steps,
-            sound,
-            map_scroll_target,
-            is_scrollbar_target,
-        );
-    }
-
-    fn panel_text_height(&self, lines: &[&str], width: f32, size: f32) -> f32 {
-        panel_text_height(&self.ui, lines, width, size)
-    }
-
-    fn prequel_caption_lines<'a>(
-        &self,
-        text: &'a str,
-        width: f32,
-        size: f32,
-        kind: PanelKind,
-    ) -> Vec<&'a str> {
-        let raw = self.ui.ui();
-        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-        let font = unsafe { imgui::sys::igGetFont() };
-        let dpi = self.ui.dpi_scale();
-        let size = size * dpi;
-        let advance = caption_advances(font, size, kind);
-        wrap_caption(text, caption_wrap_width(width * dpi, size, kind), advance)
-    }
-
-    fn draw_prequel_caption<'a>(
-        &self,
-        rect: Rect,
-        lines: impl Iterator<Item = &'a str>,
-        size: f32,
-        kind: PanelKind,
-        centered: bool,
-        color: Option<[f32; 4]>,
-    ) {
-        let raw = self.ui.ui();
-        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-        let font = unsafe { imgui::sys::igGetFont() };
-        let dpi = self.ui.dpi_scale();
-        let size = size * dpi;
-        let advance = caption_advances(font, size, kind);
-        let x = rect.x * dpi;
-        let clip = imgui::sys::ImVec4 {
-            x,
-            y: rect.y * dpi,
-            z: x + caption_wrap_width(rect.width * dpi, size, kind),
-            w: (rect.y + rect.height) * dpi,
-        };
-        let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
-        let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
-        let draw = unsafe { imgui::sys::igGetBackgroundDrawList_Nil() };
-        for (row, line) in lines.enumerate() {
-            let y = clip.y + row as f32 * size;
-            let mut x = clip.x;
-            if centered {
-                let width: f32 = line.chars().map(&advance).sum();
-                x += ((clip.z - clip.x - width) * 0.5).max(0.0);
-            }
-            for (start, ch) in line.char_indices() {
-                if !ch.is_whitespace() {
-                    unsafe {
-                        imgui::sys::ImDrawList_AddText_FontPtr(
-                            draw,
-                            font,
-                            size,
-                            imgui::sys::ImVec2 { x, y },
-                            color,
-                            line.as_ptr().add(start).cast(),
-                            line.as_ptr().add(start + ch.len_utf8()).cast(),
-                            0.0,
-                            &clip,
-                        );
-                    }
-                }
-                x += advance(ch);
-            }
-        }
-    }
-
-    fn draw_panel_text(
-        &self,
-        rect: Rect,
-        text: &str,
-        size: f32,
-        centered: bool,
-        scroll: f32,
-        color: Option<[f32; 4]>,
-    ) {
-        draw_panel_text(&self.ui, rect, text, size, centered, scroll, color);
-    }
-
-    fn draw_panel_text_lines<'a>(
-        &self,
-        rect: Rect,
-        lines: impl IntoIterator<Item = &'a str>,
-        size: f32,
-        centered: bool,
-        scroll: f32,
-        color: Option<[f32; 4]>,
-        wrap_width: f32,
-    ) {
-        draw_panel_text_lines(
-            &self.ui, rect, lines, size, centered, scroll, color, wrap_width,
-        );
-    }
-}
-
-fn uses_measured_history_metrics(size: f32, kind: PanelKind) -> bool {
-    kind == PanelKind::History
-        && size.round() == 17.0
-        && radiance::imgui::native_game_font().is_some()
-}
-
-fn caption_wrap_width(width: f32, size: f32, kind: PanelKind) -> f32 {
-    if uses_measured_history_metrics(size, kind) {
-        // The 720p retail control wraps at 532 px instead of the scaled 531.2 px.
-        width.ceil()
-    } else {
-        width
-    }
-}
-
-fn caption_advances(
-    font: *mut imgui::sys::ImFont,
-    size: f32,
-    kind: PanelKind,
-) -> impl Fn(char) -> f32 {
-    let scale = size / unsafe { (*font).FontSize };
-    let hinted_info = kind == PanelKind::Info
-        && size.round() == 19.0
-        && radiance::imgui::native_game_font().is_some();
-    let hinted_history = uses_measured_history_metrics(size, kind);
-    move |ch| {
-        if hinted_history {
-            match ch {
-                ' ' => return 7.0,
-                '1' | '7' => return 9.0,
-                _ => {}
-            }
-        }
-        if hinted_info {
-            // Retail Info's 19 px advances, including tracking, at the differing breaks.
-            match ch {
-                'i' => return 7.0,
-                'o' => return 11.0,
-                _ => {}
-            }
-        }
-        let atlas_advance = unsafe { imgui::sys::ImFont_GetCharAdvance(font, ch.into()) };
-        // Approximate the original hinted advance, then apply its one-pixel tracking.
-        (atlas_advance * scale).round() + 1.0
     }
 }
 
@@ -939,210 +514,6 @@ fn next_movie(available: &[bool; 10], focus: Option<i32>, step: i32) -> Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openpal5::ui::widgets::scrollbar_picture;
-
-    #[test]
-    fn prequel_scrollbar_keeps_pressed_art_until_capture_is_released() {
-        let art = PictureStates {
-            normal: 1,
-            hover: 2,
-            down: 3,
-            disabled: 4,
-        };
-        let arrow = Target::ScrollBy(1);
-        let thumb = Target::ScrollThumb;
-        let mut pointer = Pointer {
-            x: 0.0,
-            y: 0.0,
-            clicked: false,
-            down: true,
-            pressed: Some(thumb),
-            activated: None,
-        };
-        assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, thumb, true, true),
-            art.down
-        );
-        assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, true, true),
-            art.normal
-        );
-        assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, true, false),
-            art.hover
-        );
-        pointer.pressed = Some(arrow);
-        assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, arrow, true, true),
-            art.down
-        );
-        pointer.down = false;
-        assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, thumb, true, true),
-            art.hover
-        );
-    }
-
-    #[test]
-    fn prequel_scroll_arrow_steps_on_press_and_repeats_until_release() {
-        let rect = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 20.0,
-            height: 20.0,
-        };
-        let target = Target::ScrollBy(1);
-        let mut state = ScrollState::default();
-        let mut pointer = Pointer {
-            x: 10.0,
-            y: 10.0,
-            clicked: true,
-            down: true,
-            pressed: None,
-            activated: None,
-        };
-        let mut update = |pointer: &mut Pointer, delta| {
-            state.scroll_control(pointer, rect, target, true, false, true, 1210, Some(delta))
-        };
-        assert_eq!(update(&mut pointer, 0.016), (true, true));
-        assert!(matches!(
-            pointer.activated.take(),
-            Some((Target::ScrollBy(1), 1210))
-        ));
-        pointer.clicked = false;
-        pointer.x = 40.0;
-        assert_eq!(update(&mut pointer, 0.29), (false, false));
-        assert_eq!(update(&mut pointer, 0.02), (false, true));
-        assert_eq!(update(&mut pointer, 0.08), (false, false));
-        assert_eq!(update(&mut pointer, 0.02), (false, true));
-        assert!(pointer.activated.is_none());
-        pointer.down = false;
-        pointer.x = 10.0;
-        assert_eq!(update(&mut pointer, 0.2), (true, false));
-        assert!(pointer.activated.is_none());
-    }
-
-    #[test]
-    fn prequel_track_stops_paging_when_the_thumb_reaches_the_pointer() {
-        let mut track_below_thumb = Rect {
-            x: 0.0,
-            y: 30.0,
-            width: 20.0,
-            height: 100.0,
-        };
-        let target = Target::ScrollPage(1);
-        let mut state = ScrollState::default();
-        let mut pointer = Pointer {
-            x: 10.0,
-            y: 45.0,
-            clicked: true,
-            down: true,
-            pressed: None,
-            activated: None,
-        };
-        assert_eq!(
-            state.scroll_control(
-                &mut pointer,
-                track_below_thumb,
-                target,
-                false,
-                true,
-                true,
-                1210,
-                Some(0.016)
-            ),
-            (true, true)
-        );
-        assert!(pointer.activated.is_none(), "bare track presses are silent");
-        pointer.clicked = false;
-        assert_eq!(
-            state.scroll_control(
-                &mut pointer,
-                track_below_thumb,
-                target,
-                false,
-                true,
-                true,
-                0,
-                Some(0.32)
-            ),
-            (true, true)
-        );
-        track_below_thumb.y = 50.0;
-        assert_eq!(
-            state.scroll_control(
-                &mut pointer,
-                track_below_thumb,
-                target,
-                false,
-                true,
-                true,
-                0,
-                Some(0.5)
-            ),
-            (false, false)
-        );
-        assert!(pointer.activated.is_none());
-    }
-
-    #[test]
-    fn prequel_caption_scroll_ends_at_the_start_of_the_last_page() {
-        let history = caption_pixel_size(22.0 * 720.0 / 900.0, 1.0);
-        let info = caption_pixel_size(24.0 * 720.0 / 900.0, 1.0);
-        assert_eq!((history, info), (17.0, 19.0));
-        assert_eq!(caption_scroll_range(35, 230.0, history), (13, 22));
-        assert_eq!(caption_scroll_range(369, 230.0, info), (12, 357));
-        assert_eq!(caption_scroll_range(2, 230.0, info), (12, 0));
-        assert_eq!(caption_scroll_range(35, 221.0, history), (13, 22));
-        assert_eq!(caption_scroll_range(35, 220.0, history), (12, 23));
-        assert_eq!(caption_scroll_range(35, 16.0, history), (0, 35));
-    }
-
-    #[test]
-    fn prequel_caption_wrap_preserves_paragraph_indent_and_blank_lines() {
-        assert_eq!(
-            wrap_caption("  仙剑传奇\n\n  仙剑", 5.0, |ch| if ch == ' ' {
-                1.0
-            } else {
-                2.0
-            }),
-            ["  仙", "剑传", "奇", "", "  仙", "剑"]
-        );
-    }
-
-    #[test]
-    fn cg_release_survives_other_controls_but_does_not_activate_them() {
-        let first = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 10.0,
-            height: 10.0,
-        };
-        let second = Rect { x: 20.0, ..first };
-        let mut pointer = Pointer {
-            x: 25.0,
-            y: 5.0,
-            clicked: true,
-            down: true,
-            pressed: None,
-            activated: None,
-        };
-        let target0 = Target::Ui(UiTarget::Node(UiNodeId(0)));
-        let target6 = Target::Ui(UiTarget::Node(UiNodeId(6)));
-        pointer.button(second, target6, true, 1001);
-        pointer.clicked = false;
-        pointer.down = false;
-        pointer.button(first, target0, true, 1001);
-        assert!(pointer.activated.is_none());
-        pointer.button(second, target6, true, 1001);
-        assert!(matches!(pointer.activated, Some((t, 1001)) if t == target6));
-
-        pointer.activated = None;
-        pointer.x = 5.0;
-        pointer.button(first, target0, true, 1001);
-        pointer.button(second, target6, true, 1001);
-        assert!(pointer.activated.is_none());
-    }
 
     #[test]
     fn dlc_pages_are_bounded_by_available_cards() {

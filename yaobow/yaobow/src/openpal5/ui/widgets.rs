@@ -499,3 +499,347 @@ pub fn draw_panel_text_lines<'a>(
         y += height;
     }
 }
+
+/// Optional retail hinted-metric profiles for PAL5Q `cEdit` scrolled text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollTextMetrics {
+    #[default]
+    Default,
+    /// PAL5Q History panel 17px raster metrics.
+    Hinted17,
+    /// PAL5Q Info panel 19px raster metrics.
+    Hinted19,
+}
+
+fn uses_measured_history_metrics(size: f32, metrics: ScrollTextMetrics) -> bool {
+    metrics == ScrollTextMetrics::Hinted17
+        && size.round() == 17.0
+        && radiance::imgui::native_game_font().is_some()
+}
+
+fn caption_wrap_width(width: f32, size: f32, metrics: ScrollTextMetrics) -> f32 {
+    if uses_measured_history_metrics(size, metrics) {
+        // The 720p retail control wraps at 532 px instead of the scaled 531.2 px.
+        width.ceil()
+    } else {
+        width
+    }
+}
+
+fn caption_advances(
+    font: *mut imgui::sys::ImFont,
+    size: f32,
+    metrics: ScrollTextMetrics,
+) -> impl Fn(char) -> f32 {
+    let scale = size / unsafe { (*font).FontSize };
+    let hinted_info = metrics == ScrollTextMetrics::Hinted19
+        && size.round() == 19.0
+        && radiance::imgui::native_game_font().is_some();
+    let hinted_history = uses_measured_history_metrics(size, metrics);
+    move |ch| {
+        if hinted_history {
+            match ch {
+                ' ' => return 7.0,
+                '1' | '7' => return 9.0,
+                _ => {}
+            }
+        }
+        if hinted_info {
+            // Retail Info's 19 px advances, including tracking, at the differing breaks.
+            match ch {
+                'i' => return 7.0,
+                'o' => return 11.0,
+                _ => {}
+            }
+        }
+        let atlas_advance = unsafe { imgui::sys::ImFont_GetCharAdvance(font, ch.into()) };
+        // Approximate the original hinted advance, then apply its one-pixel tracking.
+        (atlas_advance * scale).round() + 1.0
+    }
+}
+
+pub fn prequel_caption_lines<'a>(
+    ui: &UiManager,
+    text: &'a str,
+    width: f32,
+    size: f32,
+    metrics: ScrollTextMetrics,
+) -> Vec<&'a str> {
+    let raw = ui.ui();
+    let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
+    let font = unsafe { imgui::sys::igGetFont() };
+    let dpi = ui.dpi_scale();
+    let size = size * dpi;
+    let advance = caption_advances(font, size, metrics);
+    wrap_caption(
+        text,
+        caption_wrap_width(width * dpi, size, metrics),
+        advance,
+    )
+}
+
+pub fn draw_prequel_caption<'a>(
+    ui: &UiManager,
+    rect: Rect,
+    lines: impl Iterator<Item = &'a str>,
+    size: f32,
+    metrics: ScrollTextMetrics,
+    centered: bool,
+    color: Option<[f32; 4]>,
+) {
+    let raw = ui.ui();
+    let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
+    let font = unsafe { imgui::sys::igGetFont() };
+    let dpi = ui.dpi_scale();
+    let size = size * dpi;
+    let advance = caption_advances(font, size, metrics);
+    let x = rect.x * dpi;
+    let clip = imgui::sys::ImVec4 {
+        x,
+        y: rect.y * dpi,
+        z: x + caption_wrap_width(rect.width * dpi, size, metrics),
+        w: (rect.y + rect.height) * dpi,
+    };
+    let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
+    let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
+    let draw = unsafe { imgui::sys::igGetBackgroundDrawList_Nil() };
+    for (row, line) in lines.enumerate() {
+        let y = clip.y + row as f32 * size;
+        let mut x = clip.x;
+        if centered {
+            let width: f32 = line.chars().map(&advance).sum();
+            x += ((clip.z - clip.x - width) * 0.5).max(0.0);
+        }
+        for (start, ch) in line.char_indices() {
+            if !ch.is_whitespace() {
+                unsafe {
+                    imgui::sys::ImDrawList_AddText_FontPtr(
+                        draw,
+                        font,
+                        size,
+                        imgui::sys::ImVec2 { x, y },
+                        color,
+                        line.as_ptr().add(start).cast(),
+                        line.as_ptr().add(start + ch.len_utf8()).cast(),
+                        0.0,
+                        &clip,
+                    );
+                }
+            }
+            x += advance(ch);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TestTarget {
+        ScrollBy(i32),
+        ScrollPage(i32),
+        ScrollThumb,
+    }
+
+    #[test]
+    fn prequel_scrollbar_keeps_pressed_art_until_capture_is_released() {
+        let art = PictureStates {
+            normal: 1,
+            hover: 2,
+            down: 3,
+            disabled: 4,
+        };
+        let arrow = TestTarget::ScrollBy(1);
+        let thumb = TestTarget::ScrollThumb;
+        let mut pointer = Pointer {
+            x: 0.0,
+            y: 0.0,
+            clicked: false,
+            down: true,
+            pressed: Some(thumb),
+            activated: None,
+        };
+        assert_eq!(
+            scrollbar_picture(&pointer, art, true, false, thumb, true, true),
+            art.down
+        );
+        assert_eq!(
+            scrollbar_picture(&pointer, art, true, true, arrow, true, true),
+            art.normal
+        );
+        assert_eq!(
+            scrollbar_picture(&pointer, art, true, true, arrow, true, false),
+            art.hover
+        );
+        pointer.pressed = Some(arrow);
+        assert_eq!(
+            scrollbar_picture(&pointer, art, true, false, arrow, true, true),
+            art.down
+        );
+        pointer.down = false;
+        assert_eq!(
+            scrollbar_picture(&pointer, art, true, true, thumb, true, true),
+            art.hover
+        );
+    }
+
+    #[test]
+    fn prequel_scroll_arrow_steps_on_press_and_repeats_until_release() {
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        };
+        let target = TestTarget::ScrollBy(1);
+        let mut state = ScrollState::default();
+        let mut pointer = Pointer {
+            x: 10.0,
+            y: 10.0,
+            clicked: true,
+            down: true,
+            pressed: None,
+            activated: None,
+        };
+        let mut update = |pointer: &mut Pointer<TestTarget>, delta| {
+            state.scroll_control(pointer, rect, target, true, false, true, 1210, Some(delta))
+        };
+        assert_eq!(update(&mut pointer, 0.016), (true, true));
+        assert!(matches!(
+            pointer.activated.take(),
+            Some((TestTarget::ScrollBy(1), 1210))
+        ));
+        pointer.clicked = false;
+        pointer.x = 40.0;
+        assert_eq!(update(&mut pointer, 0.29), (false, false));
+        assert_eq!(update(&mut pointer, 0.02), (false, true));
+        assert_eq!(update(&mut pointer, 0.08), (false, false));
+        assert_eq!(update(&mut pointer, 0.02), (false, true));
+        assert!(pointer.activated.is_none());
+        pointer.down = false;
+        pointer.x = 10.0;
+        assert_eq!(update(&mut pointer, 0.2), (true, false));
+        assert!(pointer.activated.is_none());
+    }
+
+    #[test]
+    fn prequel_track_stops_paging_when_the_thumb_reaches_the_pointer() {
+        let mut track_below_thumb = Rect {
+            x: 0.0,
+            y: 30.0,
+            width: 20.0,
+            height: 100.0,
+        };
+        let target = TestTarget::ScrollPage(1);
+        let mut state = ScrollState::default();
+        let mut pointer = Pointer {
+            x: 10.0,
+            y: 45.0,
+            clicked: true,
+            down: true,
+            pressed: None,
+            activated: None,
+        };
+        assert_eq!(
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                false,
+                true,
+                true,
+                1210,
+                Some(0.016)
+            ),
+            (true, true)
+        );
+        assert!(pointer.activated.is_none(), "bare track presses are silent");
+        pointer.clicked = false;
+        assert_eq!(
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                false,
+                true,
+                true,
+                0,
+                Some(0.32)
+            ),
+            (true, true)
+        );
+        track_below_thumb.y = 50.0;
+        assert_eq!(
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                false,
+                true,
+                true,
+                0,
+                Some(0.5)
+            ),
+            (false, false)
+        );
+        assert!(pointer.activated.is_none());
+    }
+
+    #[test]
+    fn prequel_caption_scroll_ends_at_the_start_of_the_last_page() {
+        let history = caption_pixel_size(22.0 * 720.0 / 900.0, 1.0);
+        let info = caption_pixel_size(24.0 * 720.0 / 900.0, 1.0);
+        assert_eq!((history, info), (17.0, 19.0));
+        assert_eq!(caption_scroll_range(35, 230.0, history), (13, 22));
+        assert_eq!(caption_scroll_range(369, 230.0, info), (12, 357));
+        assert_eq!(caption_scroll_range(2, 230.0, info), (12, 0));
+        assert_eq!(caption_scroll_range(35, 221.0, history), (13, 22));
+        assert_eq!(caption_scroll_range(35, 220.0, history), (12, 23));
+        assert_eq!(caption_scroll_range(35, 16.0, history), (0, 35));
+    }
+
+    #[test]
+    fn prequel_caption_wrap_preserves_paragraph_indent_and_blank_lines() {
+        assert_eq!(
+            wrap_caption("  仙剑传奇\n\n  仙剑", 5.0, |ch| if ch == ' ' {
+                1.0
+            } else {
+                2.0
+            }),
+            ["  仙", "剑传", "奇", "", "  仙", "剑"]
+        );
+    }
+
+    #[test]
+    fn button_release_survives_other_controls_without_activating_them() {
+        let first = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let second = Rect { x: 20.0, ..first };
+        let mut pointer = Pointer {
+            x: 25.0,
+            y: 5.0,
+            clicked: true,
+            down: true,
+            pressed: None,
+            activated: None,
+        };
+        pointer.button(second, 6usize, true, 1001);
+        pointer.clicked = false;
+        pointer.down = false;
+        pointer.button(first, 0usize, true, 1001);
+        assert!(pointer.activated.is_none());
+        pointer.button(second, 6usize, true, 1001);
+        assert_eq!(pointer.activated, Some((6usize, 1001)));
+
+        pointer.activated = None;
+        pointer.x = 5.0;
+        pointer.button(first, 0usize, true, 1001);
+        pointer.button(second, 6usize, true, 1001);
+        assert!(pointer.activated.is_none());
+    }
+}

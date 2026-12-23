@@ -9,8 +9,7 @@
 use anyhow::{anyhow, bail};
 
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{ControlKind, UiEvent, UiNodeId, UiTarget, UiTree};
-use crate::openpal5::ui::widgets::Pointer;
+use crate::openpal5::ui::tree::{ControlKind, PointerInput, UiEvent, UiNodeId, UiTree};
 use crate::openpal5::ui::xml::{PictureStates, Rect};
 
 /// View data for a single occupied save slot rendered in `PlaneSLContent`.
@@ -259,27 +258,17 @@ impl SaveLoadDialog {
 
     /// Synchronizes save-slot data, renders the generic [`UiTree`], and
     /// returns the slot number if the user activated an occupied save card.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render<T: Copy + PartialEq>(
+    pub fn render(
         &mut self,
         canvas: &UiCanvas,
         rect: Rect,
         entries: &[SaveCardEntry<'_>],
         scale: f32,
-        pointer: &mut Pointer<T>,
+        input: PointerInput,
         controller_step: i32,
-        map_target: impl Fn(UiTarget) -> T + Copy,
-        is_scrollbar_target: impl Fn(T) -> bool + Copy,
     ) -> Option<i32> {
         self.sync(entries, controller_step);
-        let events = self.tree.render_with_pointer(
-            canvas,
-            [rect.x, rect.y],
-            scale,
-            pointer,
-            map_target,
-            is_scrollbar_target,
-        );
+        let events = self.tree.render(canvas, [rect.x, rect.y], scale, input);
 
         let last = last_slot(entries);
         let row_count = self.rows.len() as i32;

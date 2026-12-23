@@ -4,8 +4,7 @@
 use anyhow::{anyhow, bail};
 
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{UiEvent, UiNodeId, UiTarget, UiTree};
-use crate::openpal5::ui::widgets::Pointer;
+use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiNodeId, UiTree};
 use crate::openpal5::ui::xml::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,29 +58,25 @@ impl AskBoxDialog {
         self.tree.picture_ids()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn render<T: Copy + PartialEq>(
+    pub fn reset_pointer(&mut self) {
+        self.tree.reset_pointer();
+    }
+
+    pub fn render(
         &mut self,
         canvas: &UiCanvas,
         prompt: &str,
         fit: impl Fn(Rect) -> Rect,
         scale: f32,
-        pointer: &mut Pointer<T>,
-        map_target: impl Fn(UiTarget) -> T + Copy,
-        is_scrollbar_target: impl Fn(T) -> bool + Copy,
+        input: PointerInput,
     ) -> Option<AskBoxResult> {
         if let Some(node) = self.tree.node_mut(self.label) {
             node.set_caption(Some(prompt.to_string()));
         }
         let root_rect = fit(self.tree.root().local_rect);
-        let events = self.tree.render_with_pointer(
-            canvas,
-            [root_rect.x, root_rect.y],
-            scale,
-            pointer,
-            map_target,
-            is_scrollbar_target,
-        );
+        let events = self
+            .tree
+            .render(canvas, [root_rect.x, root_rect.y], scale, input);
         events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id, .. } if id == self.ok => Some(AskBoxResult::Confirm),
             UiEvent::Clicked { id, .. } if id == self.cancel => Some(AskBoxResult::Cancel),

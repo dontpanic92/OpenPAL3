@@ -333,13 +333,14 @@ impl Pal5StartMenuDirector {
             panels::load_dlc(&vfs)
         };
         let music_gallery = (game == GameType::PAL5Q).then(|| music::MusicGallery::load(&vfs));
-        let save_portraits = if game == GameType::PAL5Q {
-            load_save_portraits(&vfs)
-                .map_err(|error| log::warn!("PAL5Q save cards: cannot read portraits: {error:#}"))
-                .unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        let save_portraits = load_save_portraits(&vfs)
+            .map_err(|error| {
+                log::warn!(
+                    "{} save cards: cannot read portraits: {error:#}",
+                    game.app_name()
+                )
+            })
+            .unwrap_or_default();
         let save_thumbnail_uploader = texture_cache
             .as_ref()
             .filter(|_| game == GameType::PAL5Q)
@@ -1411,28 +1412,34 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         );
         synthetic_layout(widescreen)
     });
+    match vfs
+        .read_to_end("/UI/AskBox.xml")
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| crate::openpal5::dialogs::ask_box::AskBoxDialog::parse(&bytes))
+    {
+        Ok(ask_box) => menu.ask_box = Some(ask_box),
+        Err(error) => log::warn!(
+            "{} start menu: load confirmation unavailable: {error}",
+            game.app_name()
+        ),
+    }
+    let option_path = layout::option_layout_path(variant);
+    match vfs
+        .read_to_end(option_path)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| crate::openpal5::dialogs::save_load::SaveLoadDialog::parse(&bytes))
+    {
+        Ok(save_load) => menu.save_load = Some(save_load),
+        Err(error) => log::warn!(
+            "{} start menu: {option_path} unavailable: {error}",
+            game.app_name()
+        ),
+    }
     if game == GameType::PAL5Q {
         // Pal5QDLC.ini directs players to the in-game DLC button, not the title menu.
         menu.buttons
             .retain(|button| button.action != MenuAction::Dlc);
         menu.panels.retain(|panel| panel.kind != PanelKind::Dlc);
-        match vfs
-            .read_to_end("/UI/AskBox.xml")
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| crate::openpal5::dialogs::ask_box::AskBoxDialog::parse(&bytes))
-        {
-            Ok(ask_box) => menu.ask_box = Some(ask_box),
-            Err(error) => log::warn!("PAL5Q start menu: load confirmation unavailable: {error}"),
-        }
-        let option_path = layout::option_layout_path(variant);
-        match vfs
-            .read_to_end(option_path)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| crate::openpal5::dialogs::save_load::SaveLoadDialog::parse(&bytes))
-        {
-            Ok(save_load) => menu.save_load = Some(save_load),
-            Err(error) => log::warn!("PAL5Q start menu: {option_path} unavailable: {error}"),
-        }
         let music_path = layout::music_layout_path(variant);
         match vfs
             .read_to_end(music_path)

@@ -6,6 +6,7 @@ use imgui::MouseButton;
 use super::Pal5ScriptContext;
 pub(super) use crate::openpal5::dialogs::difficulty::{Difficulty, DifficultyDialog as Picker};
 use crate::openpal5::ui::UiCanvas;
+use crate::openpal5::ui::tree::PointerInput;
 use crate::openpal5::ui::xml::Rect;
 
 impl Pal5ScriptContext {
@@ -75,7 +76,11 @@ impl Pal5ScriptContext {
             };
             let play_sound = |id: u32| sound.set(Some(id));
             let canvas = UiCanvas::without_host(&self.ui, true, &draw_sprite, &play_sound);
-            picker.render(&canvas, display, mouse_pos, left_down, left_clicked)
+            picker.render(
+                &canvas,
+                display,
+                PointerInput::new(mouse_pos, left_down, left_clicked),
+            )
         };
 
         if let Some(picture) = missing.get() {

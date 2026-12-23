@@ -3,9 +3,7 @@ use anyhow::{anyhow, bail};
 use crate::openpal5::dialogs::ask_box::AskBoxDialog;
 use crate::openpal5::dialogs::save_load::SaveLoadDialog;
 use crate::openpal5::ui::tree::UiTree;
-pub use crate::openpal5::ui::xml::{
-    LayoutVariant, PictureStates, Rect, Scrollbar, panel_picture_id,
-};
+pub use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, panel_picture_id};
 use crate::openpal5::ui::xml::{decode_gbk_xml, required_f32, required_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,8 +3,7 @@ use std::collections::BTreeSet;
 
 use crate::openpal5::profile;
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{ControlKind, UiEvent, UiTarget, UiTree};
-use crate::openpal5::ui::widgets::Pointer as GenericPointer;
+use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiTree};
 
 // (First music ID, first system-string ID, track count), in native tab order.
 const TABS: [(u32, u32, usize); 5] = [
@@ -15,7 +14,6 @@ const TABS: [(u32, u32, usize); 5] = [
     (221, 321, 4),
 ];
 const TRACKS_PER_COLUMN: usize = 6;
-const DEFAULT_VISIBLE_ROWS: usize = 5;
 const ROW_PITCH: f32 = 46.25;
 pub(super) const LIST_BACKING: u32 = 2801;
 
@@ -23,37 +21,28 @@ pub(super) const LIST_BACKING: u32 = 2801;
 struct State {
     tab: usize,
     selected: Option<u32>,
-    pressed: Option<UiTarget>,
     tree: Option<(usize, UiTree)>,
     unlocked: BTreeSet<u32>,
     playable: BTreeSet<u32>,
-    first_rows: [usize; 2],
 }
 
 impl State {
     fn select_tab(&mut self, tab: usize) {
         self.tab = tab;
         self.selected = None;
-        self.first_rows = [0; 2];
+        if let Some((_, tree)) = self.tree.as_mut() {
+            for list_name in ["ListBoxlLeft", "ListBoxlRight"] {
+                if let Some(list) = tree.find_mut(list_name) {
+                    list.reset_list_scroll();
+                }
+            }
+        }
     }
 
-    fn visible_tracks(&self, column: usize, visible_rows: usize) -> std::ops::Range<usize> {
-        let start = column * TRACKS_PER_COLUMN + self.first_rows[column];
-        start
-            ..(start + visible_rows)
-                .min(self.column_end(column))
-                .max(start)
-    }
-
-    fn column_end(&self, column: usize) -> usize {
-        TABS[self.tab].2.min((column + 1) * TRACKS_PER_COLUMN)
-    }
-
-    fn reveal_track(&mut self, index: usize, visible_rows: usize) {
-        let column = index / TRACKS_PER_COLUMN;
-        let row = index % TRACKS_PER_COLUMN;
-        let first = &mut self.first_rows[column];
-        *first = (*first).clamp((row + 1).saturating_sub(visible_rows), row);
+    fn column_tracks(&self, column: usize) -> std::ops::Range<usize> {
+        let start = column * TRACKS_PER_COLUMN;
+        let end = TABS[self.tab].2.min((column + 1) * TRACKS_PER_COLUMN);
+        start..end.max(start)
     }
 }
 
@@ -117,7 +106,7 @@ impl MusicGallery {
         scale: f32,
     ) {
         let mut state = self.state.borrow_mut();
-        let mut pointer = GenericPointer::new(ui, state.pressed);
+        let pointer = PointerInput::from_host(ui);
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();
         let back = key(Key::GamePadEast);
@@ -133,16 +122,8 @@ impl MusicGallery {
                 .rem_euclid(TABS.len() as isize) as usize;
             state.select_tab(tab);
         }
-        let visible_rows = panel
-            .tree
-            .find("ListBoxlLeft")
-            .or_else(|| panel.tree.find("ListBoxlRight"))
-            .and_then(|node| match &node.kind {
-                ControlKind::ListBox { style, .. } => Some(style.visible_rows),
-                _ => None,
-            })
-            .unwrap_or(DEFAULT_VISIBLE_ROWS);
         let (first, first_label, count) = TABS[state.tab];
+        let mut reveal_track = None;
         if next || previous {
             let tracks = (first..first + count as u32)
                 .filter(|id| state.playable.contains(id))
@@ -156,7 +137,7 @@ impl MusicGallery {
                     (None, false) => tracks.len() - 1,
                 };
                 state.selected = Some(tracks[index]);
-                state.reveal_track((tracks[index] - first) as usize, visible_rows);
+                reveal_track = Some((tracks[index] - first) as usize);
             }
         }
 
@@ -215,11 +196,11 @@ impl MusicGallery {
 
         let playable_selection = state.selected.filter(|id| state.playable.contains(id));
         let left_tracks: Vec<(u32, String)> = state
-            .visible_tracks(0, visible_rows)
+            .column_tracks(0)
             .map(|index| self.track_label(first, first_label, index, &state.unlocked))
             .collect();
         let right_tracks: Vec<(u32, String)> = state
-            .visible_tracks(1, visible_rows)
+            .column_tracks(1)
             .map(|index| self.track_label(first, first_label, index, &state.unlocked))
             .collect();
         let active_tab = state.tab;
@@ -238,16 +219,24 @@ impl MusicGallery {
         );
 
         let events = if let Some((_, tree)) = state.tree.as_mut() {
-            for (name, tracks) in [
+            for (column, (name, tracks)) in [
                 ("ListBoxlLeft", &left_tracks),
                 ("ListBoxlRight", &right_tracks),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 if let Some(list) = tree.find_mut(name) {
                     let selected_row = tracks.iter().position(|(id, _)| selected_id == Some(*id));
                     list.set_list_items(
                         tracks.iter().map(|(_, label)| label.clone()).collect(),
                         selected_row,
                     );
+                    if let Some(index) = reveal_track
+                        && index / TRACKS_PER_COLUMN == column
+                    {
+                        list.ensure_list_row_visible(index % TRACKS_PER_COLUMN);
+                    }
                 }
             }
             for tab in 0..TABS.len() {
@@ -258,24 +247,10 @@ impl MusicGallery {
             if let Some(play) = tree.find_mut("ButtonPlay") {
                 play.set_enabled(playable_selection.is_some());
             }
-            tree.render_with_pointer(
-                &canvas,
-                origin,
-                scale,
-                &mut pointer,
-                |target| target,
-                |target| matches!(target, UiTarget::Scroll(_, _)),
-            )
+            tree.render(&canvas, origin, scale, pointer)
         } else {
             Vec::new()
         };
-
-        state.pressed = pointer.down.then_some(pointer.pressed).flatten();
-        if let Some((_, sound)) = pointer.activated
-            && sound != 0
-        {
-            menu.audio.play_sound(sound);
-        }
 
         if back {
             menu.audio.play_sound(1205);
@@ -291,8 +266,9 @@ impl MusicGallery {
             match event {
                 UiEvent::ListActivated { name, row, .. } => {
                     let column = usize::from(name == "ListBoxlRight");
-                    let index = column * TRACKS_PER_COLUMN + state.first_rows[column] + row;
-                    if index < state.column_end(column) {
+                    let tracks = state.column_tracks(column);
+                    let index = tracks.start + row;
+                    if index < tracks.end {
                         state.selected = Some(first + index as u32);
                     }
                 }
@@ -352,21 +328,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn five_row_viewports_preserve_the_six_track_column_split() {
+    fn tabs_preserve_the_six_track_column_split() {
         let mut state = State::default();
-        for (tab, bounds) in [[5, 11], [5, 8], [5, 11], [5, 8], [4, 6]]
+        for (tab, bounds) in [[6, 12], [6, 8], [6, 11], [6, 8], [4, 6]]
             .into_iter()
             .enumerate()
         {
             state.select_tab(tab);
-            assert_eq!(state.visible_tracks(0, DEFAULT_VISIBLE_ROWS), 0..bounds[0]);
-            assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 6..bounds[1]);
+            assert_eq!(state.column_tracks(0), 0..bounds[0]);
+            assert_eq!(state.column_tracks(1), 6..bounds[1]);
         }
-        state.select_tab(0);
-        state.reveal_track(11, DEFAULT_VISIBLE_ROWS);
-        assert_eq!(state.visible_tracks(0, DEFAULT_VISIBLE_ROWS), 0..5);
-        assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 7..12);
-        state.reveal_track(6, DEFAULT_VISIBLE_ROWS);
-        assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 6..11);
     }
 }

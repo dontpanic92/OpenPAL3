@@ -4,8 +4,7 @@
 use anyhow::{anyhow, ensure};
 
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::tree::{UiEvent, UiNodeId, UiTarget, UiTree};
-use crate::openpal5::ui::widgets::Pointer;
+use crate::openpal5::ui::tree::{PointerInput, UiEvent, UiNodeId, UiTree};
 use crate::openpal5::ui::xml::LayoutVariant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,7 +29,6 @@ pub struct DifficultyDialog {
     mode_buttons: [(Difficulty, UiNodeId); 3],
     start_button: UiNodeId,
     selected: Difficulty,
-    pressed: Option<UiTarget>,
 }
 
 impl DifficultyDialog {
@@ -76,7 +74,6 @@ impl DifficultyDialog {
             mode_buttons,
             start_button,
             selected: Difficulty::default(),
-            pressed: None,
         };
         dialog.sync_selection();
         Ok(dialog)
@@ -98,9 +95,7 @@ impl DifficultyDialog {
         &mut self,
         canvas: &UiCanvas,
         display: [f32; 2],
-        mouse_pos: [f32; 2],
-        left_down: bool,
-        left_clicked: bool,
+        input: PointerInput,
     ) -> Option<Difficulty> {
         let root_rect = self.tree.root().local_rect;
         let scale = (display[0] / root_rect.width).min(display[1] / root_rect.height);
@@ -110,23 +105,7 @@ impl DifficultyDialog {
         ];
         self.sync_selection();
 
-        let mut pointer = Pointer {
-            x: mouse_pos[0],
-            y: mouse_pos[1],
-            down: left_down,
-            clicked: left_clicked,
-            pressed: self.pressed,
-            activated: None,
-        };
-        let events = self.tree.render_with_pointer(
-            canvas,
-            origin,
-            scale,
-            &mut pointer,
-            |target| target,
-            |target| matches!(target, UiTarget::Scroll(_, _)),
-        );
-        self.pressed = if pointer.down { pointer.pressed } else { None };
+        let events = self.tree.render(canvas, origin, scale, input);
 
         for event in events {
             let UiEvent::Clicked { id, .. } = event else {

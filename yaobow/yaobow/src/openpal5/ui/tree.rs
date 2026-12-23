@@ -6,16 +6,59 @@
 //! game-side dialog controllers only mutate named nodes and handle `UiEvent`s.
 
 use anyhow::{anyhow, bail};
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
 
 use super::UiCanvas;
 use super::widgets::{
-    ListBoxRow, Pointer, ScrollState, ScrollTarget, caption_pixel_size, draw_colored_prompt,
-    render_list_box, render_scrollbar,
+    ListBoxRow, Pointer, ScrollState, ScrollTarget, ScrollTextMetrics, caption_pixel_size,
+    caption_scroll_range, draw_colored_prompt, draw_panel_text_lines, draw_prequel_caption,
+    panel_text_height, prequel_caption_lines, render_list_box, render_scrollbar,
 };
 use super::xml::{
     ListBoxStyle, PictureStates, Rect, Scrollbar, argb_color, decode_gbk_xml, local_rect,
     panel_pictures, parse_list_box_style, parse_scrollbar,
 };
+
+/// Per-frame pointer input snapshot passed into [`UiTree::render`].
+///
+/// Cross-frame pointer capture (`pressed`) is owned by [`UiTree`] itself,
+/// matching OIRAMLOOK's retained UI runtime.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerInput {
+    pub pos: [f32; 2],
+    pub down: bool,
+    pub clicked: bool,
+}
+
+impl PointerInput {
+    pub fn new(pos: [f32; 2], down: bool, clicked: bool) -> Self {
+        Self { pos, down, clicked }
+    }
+
+    pub fn from_host(ui: &ComRc<IUiHost>) -> Self {
+        Self {
+            pos: [ui.mouse_pos_x(), ui.mouse_pos_y()],
+            down: ui.mouse_down(0),
+            clicked: ui.mouse_clicked(0),
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            pos: [-1.0, -1.0],
+            down: false,
+            clicked: false,
+        }
+    }
+
+    pub fn over(self, rect: Rect) -> bool {
+        self.pos[0] >= rect.x
+            && self.pos[0] < rect.x + rect.width
+            && self.pos[1] >= rect.y
+            && self.pos[1] < rect.y + rect.height
+    }
+}
 
 /// Stable handle identifying a node within a [`UiTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,7 +132,13 @@ pub enum ControlKind {
         style: ListBoxStyle,
         rows: Vec<String>,
         selected: Option<usize>,
+        first_row: usize,
         row_pitch: Option<f32>,
+    },
+    ScrollText {
+        scroll: f32,
+        pending_step: f32,
+        metrics: ScrollTextMetrics,
     },
 }
 
@@ -161,19 +210,63 @@ impl UiNode {
 
     pub fn set_list_items(&mut self, items: Vec<String>, selected: Option<usize>) {
         if let ControlKind::ListBox {
+            style,
             rows,
             selected: current,
+            first_row,
             ..
         } = &mut self.kind
         {
+            let visible = style.visible_rows.max(1);
             *rows = items;
             *current = selected;
+            *first_row = (*first_row).min(rows.len().saturating_sub(visible));
+        }
+    }
+
+    pub fn reset_list_scroll(&mut self) {
+        if let ControlKind::ListBox { first_row, .. } = &mut self.kind {
+            *first_row = 0;
+        }
+    }
+
+    pub fn ensure_list_row_visible(&mut self, row: usize) {
+        if let ControlKind::ListBox {
+            style,
+            rows,
+            first_row,
+            ..
+        } = &mut self.kind
+        {
+            let visible = style.visible_rows.max(1);
+            let max_first = rows.len().saturating_sub(visible);
+            let min_first = (row + 1).saturating_sub(visible);
+            *first_row = (*first_row).clamp(min_first, row).min(max_first);
+        }
+    }
+
+    pub fn list_first_row(&self) -> Option<usize> {
+        match &self.kind {
+            ControlKind::ListBox { first_row, .. } => Some(*first_row),
+            _ => None,
         }
     }
 
     pub fn set_list_row_pitch(&mut self, pitch: Option<f32>) {
         if let ControlKind::ListBox { row_pitch, .. } = &mut self.kind {
             *row_pitch = pitch;
+        }
+    }
+
+    pub fn set_scroll_text_metrics(&mut self, new_metrics: ScrollTextMetrics) {
+        if let ControlKind::ScrollText { metrics, .. } = &mut self.kind {
+            *metrics = new_metrics;
+        }
+    }
+
+    pub fn nudge_scroll_text(&mut self, steps: f32) {
+        if let ControlKind::ScrollText { pending_step, .. } = &mut self.kind {
+            *pending_step += steps;
         }
     }
 
@@ -264,7 +357,10 @@ impl UiNode {
                 }
             }
             ControlKind::ListBox { style, .. } => out.push(style.highlight),
-            ControlKind::Panel | ControlKind::Label | ControlKind::Button { .. } => {}
+            ControlKind::Panel
+            | ControlKind::Label
+            | ControlKind::Button { .. }
+            | ControlKind::ScrollText { .. } => {}
         }
         for child in &self.children {
             child.collect_picture_ids(out);
@@ -302,6 +398,7 @@ impl UiNode {
 #[derive(Clone)]
 pub struct UiTree {
     root: UiNode,
+    pressed: Option<UiTarget>,
 }
 
 impl UiTree {
@@ -321,7 +418,10 @@ impl UiTree {
     pub fn from_xml_node(root_xml: roxmltree::Node) -> anyhow::Result<Self> {
         let mut next_id = 0usize;
         let root = parse_node(root_xml, &mut next_id)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            pressed: None,
+        })
     }
 
     pub fn node_rect(&self, id: UiNodeId, origin: [f32; 2], scale: f32) -> Option<Rect> {
@@ -358,19 +458,29 @@ impl UiTree {
         ids
     }
 
+    /// Clears any in-flight pointer capture held by this tree.
+    pub fn reset_pointer(&mut self) {
+        self.pressed = None;
+    }
+
     /// Renders the visible tree rooted at screen `origin` with uniform `scale`,
-    /// sharing `pointer` with any surrounding dialog host and returning
-    /// semantic [`UiEvent`]s triggered this frame.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_with_pointer<T: Copy + PartialEq>(
+    /// tracking pointer capture internally and returning semantic [`UiEvent`]s
+    /// triggered this frame.
+    pub fn render(
         &mut self,
         canvas: &UiCanvas,
         origin: [f32; 2],
         scale: f32,
-        pointer: &mut Pointer<T>,
-        map_target: impl Fn(UiTarget) -> T + Copy,
-        is_scrollbar_target: impl Fn(T) -> bool + Copy,
+        input: PointerInput,
     ) -> Vec<UiEvent> {
+        let mut pointer = Pointer {
+            x: input.pos[0],
+            y: input.pos[1],
+            down: input.down,
+            clicked: input.clicked,
+            pressed: self.pressed,
+            activated: None,
+        };
         let mut events = Vec::new();
         render_node(
             &mut self.root,
@@ -378,11 +488,15 @@ impl UiTree {
             origin,
             true,
             scale,
-            pointer,
-            map_target,
-            is_scrollbar_target,
+            &mut pointer,
+            |target| target,
+            |target| matches!(target, UiTarget::Scroll(_, _)),
             &mut events,
         );
+        self.pressed = if pointer.down { pointer.pressed } else { None };
+        if let Some((_, sound)) = pointer.activated {
+            canvas.play_sound(sound);
+        }
         events
     }
 }
@@ -409,6 +523,7 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             style: parse_list_box_style(&node)?,
             rows: Vec::new(),
             selected: None,
+            first_row: 0,
             row_pitch: None,
         }
     } else if name.starts_with("Button")
@@ -470,6 +585,20 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             children.push(parse_node(child, next_id)?);
         }
     }
+
+    let kind = if caption.is_some()
+        && children
+            .iter()
+            .any(|child| matches!(child.kind, ControlKind::ScrollBar { .. }))
+    {
+        ControlKind::ScrollText {
+            scroll: 0.0,
+            pending_step: 0.0,
+            metrics: ScrollTextMetrics::Default,
+        }
+    } else {
+        kind
+    };
 
     if rect.width < 0.0 || rect.height < 0.0 {
         bail!("<{name}> has negative dimensions");
@@ -608,15 +737,24 @@ fn render_node<T: Copy + PartialEq>(
             style,
             rows,
             selected,
+            first_row,
             row_pitch,
         } => {
+            let visible = style.visible_rows.max(1);
+            *first_row = (*first_row).min(rows.len().saturating_sub(visible));
             let row_height = row_pitch
                 .map(|pitch| pitch * scale)
-                .unwrap_or_else(|| rect.height / style.visible_rows.max(1) as f32);
-            let mut list_rows = Vec::with_capacity(rows.len());
-            for (index, label) in rows.iter().enumerate() {
+                .unwrap_or_else(|| rect.height / visible as f32);
+            let mut list_rows = Vec::with_capacity(visible.min(rows.len()));
+            for (visual_row, (index, label)) in rows
+                .iter()
+                .enumerate()
+                .skip(*first_row)
+                .take(visible)
+                .enumerate()
+            {
                 let row_rect = Rect {
-                    y: rect.y + row_height * index as f32,
+                    y: rect.y + row_height * visual_row as f32,
                     height: row_height,
                     ..rect
                 };
@@ -647,6 +785,92 @@ fn render_node<T: Copy + PartialEq>(
                 scale,
                 list_rows,
             );
+        }
+        ControlKind::ScrollText {
+            scroll,
+            pending_step,
+            metrics,
+        } => {
+            if let Some(pictures) = node.pictures {
+                let id = if node.enabled {
+                    pictures.normal
+                } else {
+                    pictures.disabled
+                };
+                canvas.draw_sprite(id, rect);
+            }
+            let text = node.caption.as_deref().unwrap_or_default();
+            let prequel_caption = canvas.sound_on_press;
+            let raw_size = node.caption_style.font_size * scale;
+            let size = if prequel_caption {
+                caption_pixel_size(raw_size, canvas.dpi_scale())
+            } else {
+                raw_size
+            };
+            let (lines, max, step, page) = if prequel_caption {
+                let lines = prequel_caption_lines(canvas.manager, text, rect.width, size, *metrics);
+                let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
+                (lines, max as f32, 1.0, page as f32)
+            } else {
+                let lines: Vec<_> = text.split('\n').collect();
+                let height = panel_text_height(canvas.manager, &lines, rect.width, size);
+                (lines, (height - rect.height).max(0.0), size, rect.height)
+            };
+            let steps = std::mem::take(pending_step);
+            *scroll = (*scroll + steps * step).clamp(0.0, max);
+
+            for child in &mut node.children {
+                if matches!(child.kind, ControlKind::ScrollBar { .. }) {
+                    child.set_scroll(*scroll, max, [step, page]);
+                }
+            }
+            for child in &mut node.children {
+                render_node(
+                    child,
+                    canvas,
+                    [rect.x, rect.y],
+                    false,
+                    scale,
+                    pointer,
+                    map_target,
+                    is_scrollbar_target,
+                    events,
+                );
+            }
+            for child in &node.children {
+                if let Some(value) = child.scroll_value() {
+                    *scroll = value;
+                    break;
+                }
+            }
+            let color = if prequel_caption {
+                node.caption_style.color
+            } else {
+                None
+            };
+            if prequel_caption {
+                draw_prequel_caption(
+                    canvas.manager,
+                    rect,
+                    lines.into_iter().skip(*scroll as usize).take(page as usize),
+                    size,
+                    *metrics,
+                    node.caption_style.centered,
+                    color,
+                );
+            } else {
+                draw_panel_text_lines(
+                    canvas.manager,
+                    rect,
+                    lines,
+                    size,
+                    node.caption_style.centered,
+                    *scroll,
+                    color,
+                    rect.width,
+                );
+            }
+            return;
         }
     }
 
@@ -761,6 +985,34 @@ mod tests {
         assert_eq!(bar.down_sound, 1210);
         bar.set_scroll(3.0, 96.0, [1.0, 4.0]);
         assert_eq!(bar.scroll_value(), Some(3.0));
+    }
+
+    #[test]
+    fn list_box_tracks_viewport_scroll_and_resets_cleanly() {
+        let xml = r#"
+        <Head><Plane Left="0" Top="0" Width="400" Height="300">
+          <ListBoxlLeft Left="10" Top="10" Width="200" Height="200"
+            InBPic="100" NormalCapFontFColor="-1" MouseInCapFontFColor="-256"
+            MouseDownSound="1001" ItemShowCount="5" CapFontSize="18" />
+        </Plane></Head>
+        "#;
+        let mut tree = UiTree::parse_subtree(xml.as_bytes(), "Plane").unwrap();
+        let list = tree.find_mut("ListBoxlLeft").unwrap();
+        list.set_list_items((0..6).map(|i| format!("Track {i}")).collect(), None);
+        assert_eq!(list.list_first_row(), Some(0));
+
+        list.ensure_list_row_visible(5);
+        assert_eq!(list.list_first_row(), Some(1));
+        list.ensure_list_row_visible(0);
+        assert_eq!(list.list_first_row(), Some(0));
+
+        list.ensure_list_row_visible(5);
+        list.reset_list_scroll();
+        assert_eq!(list.list_first_row(), Some(0));
+
+        list.ensure_list_row_visible(5);
+        list.set_list_items((0..3).map(|i| format!("Short {i}")).collect(), None);
+        assert_eq!(list.list_first_row(), Some(0));
     }
 
     #[test]
