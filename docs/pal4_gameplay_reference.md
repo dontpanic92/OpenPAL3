@@ -6722,15 +6722,21 @@ and 90. No detach, leader overlap, or positive-thrust damage occurs
 in this window. These are requests at an adapted EFT boundary, not
 proof of live effect ownership, drain, or cache reuse.
 
-The port prepares the controller at load but rejects every target's
-linked program because both opcode-0 move legs carry `H_187`. The
-stock production probe left that check intact: all 13 targets stayed
-idle, with no lava effect roots. Although the port can visit non-SOUND
-object handlers before ready, the probe showed no registered object
-moving or changing enabled or visible state with the story lock set.
-Through the first `giTalk` (`0x0636`), `func2001` hides the monster and
-the separate `save1` effect (`0x02b4`); it does not explicitly start or
-retarget the tracked SOUND or lava GOBs. No runtime gate was widened.
+The port prepares the controller at load and now admits the verified
+M14 lava programs (`lava_scan`, opcode-0 move legs carrying `H_187`
+with duration `-1` and no move sound) into production. Alongside the
+scene EFT gate, `tick_world_gobs` now returns early while
+`waiting_for_arena_ready` is true, matching retail's `0x0058e128`
+arena-ready gate before `0x00519930` (GOB traversal) and `0x005199a8`
+(EFT manager). In the production M14/1 plot-`100200` run, `lava01`
+stays idle before `giArenaReady`; after `giArenaReady`, `autoLava`
+touches all 13 targets (`lava01`–`lava10`, `lava12`–`lava14`),
+spawns live `H_187` move roots in the shared field EFT player, and
+preserves the `462` monster-bottom drain on admitted scan 47 and
+zero-CRT-draw cache reuse on re-show. Both M14/1 (`autoLava`, 1,918
+scans) and M14/3 (`antoLava` with transitive `lava04`/`lava07`, 1,898
+scans) joined lava + ambient + `H_187` replays pass natively without
+any test-only admission bypass.
 
 This comparison does not execute the full native story script or
 unrelated GOB callbacks. It stops at the EFT entry, so it establishes

@@ -2228,17 +2228,12 @@ impl ScriptVm<Pal4VmContext> {
         let app = self.vm_context();
         let (objects, module) = {
             let scene = app.scene.borrow();
-            (
-                scene
-                    .world_gobs
-                    .values()
-                    .filter(|object| {
-                        !scene.waiting_for_arena_ready || !matches!(object, WorldGob::Sound(..))
-                    })
-                    .cloned()
-                    .collect(),
-                scene.module.clone(),
-            )
+            // Retail tests arena ready (0x0058e128) before entering the GOB traversal
+            // (0x00519930) and EFT manager (0x005199a8).
+            if scene.waiting_for_arena_ready {
+                return;
+            }
+            (scene.world_gobs.values().cloned().collect(), scene.module.clone())
         };
         let leader = app.session_handle().borrow().state().leader();
 

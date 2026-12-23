@@ -4552,6 +4552,20 @@ mod tests {
                         _ => {}
                     }
                 }
+                if ready_scan.is_none() {
+                    let lava01 = scene.get_object("lava01").unwrap();
+                    let lava01_comp = object_component(&lava01).unwrap();
+                    assert!(
+                        !lava01_comp
+                            .inner::<Pal4ObjectComponent>()
+                            .obstacle
+                            .as_ref()
+                            .unwrap()
+                            .borrow()
+                            .running(),
+                        "lava01 must stay idle before giArenaReady (scan {scan})",
+                    );
+                }
                 if detach_scan.is_some() {
                     assert_eq!(
                         loader.released_effect_roots.borrow().available("462"),
@@ -4561,6 +4575,34 @@ mod tests {
                 }
                 if calls.iter().any(|name| name == "giTalk") {
                     assert!(ready_scan.is_some() && !ctx.camera_running());
+                    for lava_name in [
+                        "lava01", "lava02", "lava03", "lava04", "lava05", "lava06", "lava07",
+                        "lava08", "lava09", "lava10", "lava12", "lava13", "lava14",
+                    ] {
+                        let entity = scene.get_object(lava_name).unwrap();
+                        let comp = object_component(&entity).unwrap();
+                        assert!(
+                            comp.inner::<Pal4ObjectComponent>()
+                                .obstacle
+                                .as_ref()
+                                .unwrap()
+                                .borrow()
+                                .running(),
+                            "{lava_name} should be running in production after giArenaReady",
+                        );
+                    }
+                    assert!(
+                        scene
+                            .field_effects
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|group| {
+                                group.player.borrow().test_root_registrations().any(|(_, tag)| {
+                                    tag.is_some_and(|tag| tag.starts_with("obstacle-move:lava01:"))
+                                })
+                            }),
+                        "lava01 H_187 move effects should be active in shared field EFT player",
+                    );
                     let target = session.borrow().state().camera_target().unwrap();
                     assert_eq!(
                         [target.x, target.y, target.z],
@@ -6026,7 +6068,7 @@ mod tests {
                 .links
                 .as_ref()
                 .unwrap();
-            assert!(!links.borrow().targets_supported(&scene.scene));
+            assert!(links.borrow().targets_supported(&scene.scene));
 
             let mut lava = BTreeMap::new();
             for gob in scene.world_gobs.values() {
@@ -6034,40 +6076,9 @@ mod tests {
                     && entity.name().starts_with("lava")
                 {
                     let component = object_component(entity).unwrap();
-                    if block == "1" || !matches!(entity.name().as_str(), "lava04" | "lava07") {
-                        component
-                            .inner::<Pal4ObjectComponent>()
-                            .obstacle
-                            .as_ref()
-                            .unwrap()
-                            .borrow_mut()
-                            .admit_lava_replay();
-                    }
                     lava.insert(entity.name(), (entity.clone(), component));
                 }
             }
-            if block == "3" {
-                let children = if force_stops {
-                    ["lava07", "lava04"]
-                } else {
-                    ["lava04", "lava07"]
-                };
-                for child in children {
-                    assert!(
-                        !links.borrow().targets_supported(&scene.scene),
-                        "M14/{block} should not start with {child} still ineligible"
-                    );
-                    lava[child]
-                        .1
-                        .inner::<Pal4ObjectComponent>()
-                        .obstacle
-                        .as_ref()
-                        .unwrap()
-                        .borrow_mut()
-                        .admit_lava_replay();
-                }
-            }
-            assert!(links.borrow().targets_supported(&scene.scene));
             if mixed_entry {
                 scene.start_initial_field_effects();
                 if block == "1" {
@@ -9187,7 +9198,7 @@ mod tests {
             .as_ref()
             .unwrap();
         let target_eligible = |scene: &Pal4Scene| links.borrow().targets_supported(&scene.scene);
-        assert!(!target_eligible(&scene));
+        assert!(target_eligible(&scene));
         let trigger = loader
             .load_gob("M14", "1")
             .unwrap()
@@ -9240,7 +9251,7 @@ mod tests {
         shot.apply_to_view(scene.scene.camera_mut().transform_mut());
         scene.advance_field_effects(1. / 30., &session);
         assert_eq!(*random.state(), 751_005_638);
-        assert!(!target_eligible(&scene));
+        assert!(target_eligible(&scene));
     }
 
     #[cfg(target_os = "windows")]

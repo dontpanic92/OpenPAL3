@@ -914,15 +914,39 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             target_scene.scene.add_entity(entity);
             assert_eq!(
                 links.targets_supported(&target_scene.scene),
-                name == "autoexe" && target_idx == last_index,
+                matches!(name, "autoexe" | "autoLava") && target_idx == last_index,
                 "{scene}/{block}/{name}: all dependencies must be present and supported"
             );
         }
-        if name != "autoexe" {
-            links.render_ready = true;
-            if scene == "M14" {
-                links.prepare_loader_start();
+        if name == "antoLava" {
+            for (child_idx, child) in ["lava04", "lava07"].into_iter().enumerate() {
+                let index = gob
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name.to_string().unwrap() == child)
+                    .unwrap();
+                let entry = &gob.entries[index];
+                let entity = CoreEntity::create(child.to_owned(), true);
+                let component = Pal4ObjectComponent::create(
+                    entry.clone(),
+                    gob.header.object_types[index],
+                    Mat44::new_identity(),
+                );
+                entity.add_component(
+                    IPal4ObjectComponent::uuid(),
+                    component.query_interface::<IComponent>().unwrap(),
+                );
+                entity.add_tag(TAG_OBJECT);
+                target_scene.scene.add_entity(entity);
+                assert_eq!(
+                    links.targets_supported(&target_scene.scene),
+                    child_idx == 1,
+                    "M14/3/antoLava requires transitive lava04 and lava07"
+                );
             }
+        }
+        if scene == "M17" && name != "autoexe" {
+            links.render_ready = true;
             let prepared = serde_json::to_value(&links.clocks).unwrap();
             for _ in 0..40 {
                 assert!(
@@ -932,6 +956,27 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                 );
             }
             assert_eq!(serde_json::to_value(&links.clocks).unwrap(), prepared);
+            continue;
+        }
+        if scene == "M14" {
+            links.render_ready = true;
+            links.prepare_loader_start();
+            let mut dispatched = Vec::new();
+            for tick in 0..40 {
+                for target in links.advance_supported(&target_scene.scene, 0.125) {
+                    dispatched.push((tick, target));
+                }
+            }
+            assert_eq!(
+                dispatched,
+                links
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (target, _))| (1 + i * 2, target.clone()))
+                    .collect::<Vec<_>>(),
+                "{scene}/{block}/{name}: loader-prepared dispatch order"
+            );
             continue;
         }
         assert_eq!(links.targets.len(), 3);

@@ -536,13 +536,14 @@ impl ObjectObstacle {
                         tasks.push(ObstacleTask::Wait { min_sec, max_sec });
                     }
                     0 => {
-                        // The isolated lava runner does not admit these programs into the scene.
-                        task_program_supported &= [Task::MOVE_EFFECT_NAME, Task::MOVE_SOUND_NAME]
-                            .into_iter()
-                            .all(|name| {
-                                task.get_property(name)
-                                    .is_none_or(|property| property.value_string() == Some(""))
-                            });
+                        let move_sound_empty = task
+                            .get_property(Task::MOVE_SOUND_NAME)
+                            .is_none_or(|property| property.value_string() == Some(""));
+                        let move_effect_empty = task
+                            .get_property(Task::MOVE_EFFECT_NAME)
+                            .is_none_or(|property| property.value_string() == Some(""));
+                        task_program_supported &= move_sound_empty && move_effect_empty;
+                        lava_timing_supported &= move_sound_empty;
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         tasks.push(ObstacleTask::Move {
                             lava_effect: task
@@ -648,6 +649,9 @@ impl ObjectObstacle {
         };
         let lava_scan = (lava_timing_supported && lava_shape)
             .then(|| LavaScan::new(tasks.len(), lava_rollback_group_relative));
+        if lava_scan.is_some() {
+            task_program_supported = true;
+        }
 
         Some(RefCell::new(Self {
             self_visible,
@@ -727,12 +731,6 @@ impl ObjectObstacle {
             }
             _ => None,
         })
-    }
-
-    #[cfg(all(test, target_os = "windows"))]
-    pub(super) fn admit_lava_replay(&mut self) {
-        assert!(self.lava_scan.is_some());
-        self.task_program_supported = true;
     }
 
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
@@ -2751,10 +2749,9 @@ mod tests {
         entity.set_enabled(true);
         entity.set_visible(false);
         let mut effects = EftCombatPlayer::new_field(scene.clone());
-        let random = Pal4CrtRandom::new();
         assert!(
-            !obstacle.start(&entity, &random),
-            "the full program is still gated"
+            obstacle.linked_task_program_supported(),
+            "M14 lava program is natively admitted"
         );
 
         let moves: Vec<_> = obstacle
@@ -2996,8 +2993,7 @@ mod tests {
         let edge = Vec3::new(player.x + 60., player.y, player.z);
         let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
-        assert!(!lava.start(&parent_entity, &random));
-        assert!(lava.start_program(&parent_entity, &random));
+        assert!(lava.start(&parent_entity, &random));
         assert!((1.0..=2.0).contains(&lava.sampled_waits[1]));
         assert!((1.0..=2.0).contains(&lava.sampled_waits[5]));
         // Set distinct, exactly representable samples to check both strict expiry boundaries.
@@ -3184,8 +3180,7 @@ mod tests {
                 .unwrap();
             let mut lava = obstacle(entry);
             let entity = CoreEntity::create(name.into(), true);
-            assert!(!lava.start(&entity, &random));
-            assert!(lava.start_program(&entity, &random));
+            assert!(lava.start(&entity, &random));
             for _ in 0..15 {
                 lava.advance_tasks(&entity, 2.5, &random);
                 let scan = lava.lava_scan.as_ref().unwrap();
@@ -3226,7 +3221,7 @@ mod tests {
         let mut single_projectiles = 0;
         let mut compound_by_block = [0; 2];
         let mut saw_cookie_launcher = false;
-        let mut gated_lava = Vec::new();
+        let mut admitted_lava = Vec::new();
         let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
         for (scene, block) in blocks {
@@ -3292,18 +3287,10 @@ mod tests {
                         "{name}"
                     );
                     let entity = CoreEntity::create(name.clone(), true);
-                    let rng_before = *random.state();
-                    let pose_before = *entity.transform().borrow().matrix();
-                    assert!(!obstacle.start(&entity, &random), "{name}");
-                    obstacle.set_active(&entity, true);
-                    assert!(obstacle.advance_tasks(&entity, 60., &random).is_empty());
-                    assert!(!obstacle.running());
-                    assert_eq!(*random.state(), rng_before);
-                    assert_eq!(
-                        entity.transform().borrow().matrix().floats(),
-                        pose_before.floats()
-                    );
-                    gated_lava.push(name.clone());
+                    assert!(obstacle.linked_task_program_supported(), "{name}");
+                    assert!(obstacle.start(&entity, &random), "{name}");
+                    assert!(obstacle.running(), "{name}");
+                    admitted_lava.push(name.clone());
                 }
                 if scene == "M17" && block == "1" && name == "cookie01_1" {
                     saw_cookie_launcher = true;
@@ -3323,9 +3310,9 @@ mod tests {
                 total += 1;
             }
         }
-        gated_lava.sort_unstable();
+        admitted_lava.sort_unstable();
         assert_eq!(
-            gated_lava,
+            admitted_lava,
             [
                 "lava01", "lava02", "lava03", "lava04", "lava05", "lava06", "lava07", "lava08"
             ]
