@@ -1645,6 +1645,7 @@ AttackRange $1.75&
 END
 ";
     let cfg = parse_monster_scene_config(sample);
+    assert_eq!(cfg.npc_walk_speed, 100.);
     assert_eq!(cfg.walk_range, [110., 220., 330.]);
     assert_eq!(cfg.walk_speed, [40., 60., 80.]);
     assert_eq!(cfg.find_radius_l, 260.);
@@ -1652,6 +1653,70 @@ END
     assert_eq!(cfg.attack_range, 1.75);
     assert_eq!(cfg.walk_range(0), 0.);
     assert_eq!(cfg.walk_range(2), 220.);
+}
+
+#[test]
+fn patrol_ping_pongs_with_four_second_endpoint_pauses() {
+    use super::super::role_controller::{PatrolPhase, RoleState};
+
+    let (scene, instances) = fixture(crate::GameType::PAL3);
+    let (entity, rc) = &instances[0];
+    let role = rc.inner::<RoleController>();
+    let path = vec![
+        Vec3::new(0., 0., 0.),
+        Vec3::new(0., 0., 10.),
+        Vec3::new(0., 0., 20.),
+    ];
+    entity
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 0., 0.));
+    role.set_patrol(path, 0, 10.);
+
+    // State 0: pauses 4.0s at start in Idle without moving.
+    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
+    scene.step_patrols(3.9);
+    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
+    assert_eq!(role.state(), RoleState::Idle);
+    assert_eq!(entity.transform().borrow().position().z, 0.);
+
+    // Crossing 4.0s begins State 1 (WalkForward toward waypoint 1).
+    scene.step_patrols(0.2);
+    assert_eq!(role.patrol_phase(), PatrolPhase::WalkForward);
+    assert_eq!(role.state(), RoleState::Walking);
+    assert!(entity.transform().borrow().position().z > 0.);
+
+    // Walk forward through waypoints 1 -> 2 until State 2 (PauseAtEnd).
+    for _ in 0..40 {
+        if role.patrol_phase() == PatrolPhase::PauseAtEnd {
+            break;
+        }
+        scene.step_patrols(0.1);
+    }
+    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtEnd);
+    assert_eq!(role.state(), RoleState::Idle);
+    assert!((entity.transform().borrow().position().z - 20.).abs() <= 1.5);
+
+    // State 2: pauses 4.0s at end in Idle.
+    scene.step_patrols(3.9);
+    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtEnd);
+    assert_eq!(role.state(), RoleState::Idle);
+
+    // Crossing 4.0s begins State 3 (WalkBackward toward waypoint 1, not wrapping to 0).
+    scene.step_patrols(0.2);
+    assert_eq!(role.patrol_phase(), PatrolPhase::WalkBackward);
+    assert_eq!(role.state(), RoleState::Walking);
+    assert_eq!(role.patrol_target().unwrap().z, 10.);
+
+    // Walk backward to waypoint 0 -> returns to State 0 (PauseAtStart).
+    for _ in 0..40 {
+        if role.patrol_phase() == PatrolPhase::PauseAtStart {
+            break;
+        }
+        scene.step_patrols(0.1);
+    }
+    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
+    assert_eq!(role.state(), RoleState::Idle);
 }
 
 #[test]

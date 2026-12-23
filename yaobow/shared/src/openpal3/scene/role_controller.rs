@@ -179,6 +179,16 @@ pub enum MonsterAiState {
     Paused = 3,
 }
 
+/// Native `Role::UpdateNormal` (`0x417d60`) 4-state patrol machine (`[esi + 0x4d0]`):
+/// Pause 4.0s at start -> walk forward -> pause 4.0s at end -> walk backward -> repeat.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PatrolPhase {
+    PauseAtStart,
+    WalkForward,
+    PauseAtEnd,
+    WalkBackward,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct MonsterAiConfig {
     pub home: [f32; 2],
@@ -214,10 +224,13 @@ pub struct RoleController {
     patrol_path: RefCell<Vec<Vec3>>,
     patrol_index: RefCell<usize>,
     patrol_forward: RefCell<bool>,
+    patrol_phase: Cell<PatrolPhase>,
+    patrol_timer: Cell<f32>,
     patrol_mode: RefCell<u32>,
     patrol_speed: RefCell<f32>,
     wander_home: Cell<Option<Vec3>>,
     wander_target: Cell<Option<Vec3>>,
+    wander_returning: Cell<bool>,
     wander_wait: Cell<f32>,
     wander_seed: Cell<u32>,
     monster_ai: RefCell<Option<(MonsterAiConfig, MonsterAiState)>>,
@@ -331,9 +344,9 @@ impl RoleController {
         }
 
         let walking_anim =
-            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c02", "z3"]);
+            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c02", "z4", "z3"]);
         let running_anim =
-            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c03", "c02", "z3"]);
+            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c03", "c02", "z4", "z3"]);
 
         let walking_anim_name = walking_anim
             .map(|(name, _)| name)
@@ -368,10 +381,13 @@ impl RoleController {
             patrol_path: RefCell::new(vec![]),
             patrol_index: RefCell::new(0),
             patrol_forward: RefCell::new(true),
+            patrol_phase: Cell::new(PatrolPhase::PauseAtStart),
+            patrol_timer: Cell::new(0.),
             patrol_mode: RefCell::new(0),
             patrol_speed: RefCell::new(0.),
             wander_home: Cell::new(None),
             wander_target: Cell::new(None),
+            wander_returning: Cell::new(false),
             wander_wait: Cell::new(0.),
             wander_seed: Cell::new(0x9e37_79b9),
             monster_ai: RefCell::new(None),
@@ -2102,8 +2118,8 @@ impl RoleController {
         *self.nav_layer.borrow_mut() = layer;
     }
 
-    /// Install a patrol path (scene `.scn` role fields). `mode` is the raw 0x80
-    /// path-mode value; its low byte selects loop (0) vs ping-pong (non-zero).
+    /// Install a patrol path (scene `.scn` role fields). Retail `Role::UpdateNormal`
+    /// (`0x417d60`) always ping-pongs along the path with 4.0s idle pauses at both ends.
     /// A path with fewer than two waypoints is ignored.
     pub fn set_patrol(&self, path: Vec<Vec3>, mode: u32, speed: f32) {
         if path.len() < 2 {
@@ -2112,6 +2128,8 @@ impl RoleController {
         *self.patrol_path.borrow_mut() = path;
         *self.patrol_index.borrow_mut() = 0;
         *self.patrol_forward.borrow_mut() = true;
+        self.patrol_phase.set(PatrolPhase::PauseAtStart);
+        self.patrol_timer.set(0.);
         *self.patrol_mode.borrow_mut() = mode;
         *self.patrol_speed.borrow_mut() = speed;
     }
@@ -2120,10 +2138,57 @@ impl RoleController {
         self.patrol_path.borrow().len() >= 2
     }
 
+    pub fn patrol_phase(&self) -> PatrolPhase {
+        self.patrol_phase.get()
+    }
+
+    pub fn patrol_timer(&self) -> f32 {
+        self.patrol_timer.get()
+    }
+
+    pub fn set_patrol_timer(&self, timer: f32) {
+        self.patrol_timer.set(timer);
+    }
+
+    /// Begin walking a forward (`0 -> len - 1`) or backward (`len - 1 -> 0`)
+    /// patrol leg after a 4.0s endpoint pause.
+    pub fn start_patrol_leg(&self, forward: bool, current_pos: Vec3) {
+        let path = self.patrol_path.borrow();
+        let len = path.len();
+        if len < 2 {
+            return;
+        }
+        let target_idx = if forward {
+            let p0 = path[0];
+            let dx = p0.x - current_pos.x;
+            let dz = p0.z - current_pos.z;
+            if dx * dx + dz * dz <= 4.0 { 1 } else { 0 }
+        } else {
+            let pn = path[len - 1];
+            let dx = pn.x - current_pos.x;
+            let dz = pn.z - current_pos.z;
+            if dx * dx + dz * dz <= 4.0 {
+                len - 2
+            } else {
+                len - 1
+            }
+        };
+        drop(path);
+        *self.patrol_index.borrow_mut() = target_idx;
+        *self.patrol_forward.borrow_mut() = forward;
+        self.patrol_phase.set(if forward {
+            PatrolPhase::WalkForward
+        } else {
+            PatrolPhase::WalkBackward
+        });
+        self.patrol_timer.set(0.);
+    }
+
     pub fn set_wander(&self, home: Vec3, speed: f32, seed: u32) {
         self.wander_home.set(Some(home));
         self.wander_target.set(None);
-        self.wander_wait.set(0.);
+        self.wander_returning.set(false);
+        self.wander_wait.set(8.0);
         self.wander_seed.set(seed.wrapping_mul(2654435761) | 1);
         *self.patrol_speed.borrow_mut() = speed;
     }
@@ -2142,6 +2207,14 @@ impl RoleController {
 
     pub fn set_wander_target(&self, target: Option<Vec3>) {
         self.wander_target.set(target);
+    }
+
+    pub fn wander_returning(&self) -> bool {
+        self.wander_returning.get()
+    }
+
+    pub fn set_wander_returning(&self, returning: bool) {
+        self.wander_returning.set(returning);
     }
 
     pub fn wander_wait(&self) -> f32 {
@@ -2190,36 +2263,40 @@ impl RoleController {
         path.get(*self.patrol_index.borrow()).copied()
     }
 
-    /// Whether the patrol loops (`true`) or ping-pongs (`false`). Loop when the
-    /// path-mode low byte is zero.
-    fn patrol_loops(&self) -> bool {
-        (*self.patrol_mode.borrow() & 0xff) == 0
-    }
-
-    /// Advance to the next patrol waypoint, honoring loop vs ping-pong.
-    pub fn advance_patrol(&self) {
+    /// Advance to the next patrol waypoint. Returns `true` when the role has
+    /// reached an endpoint and transitioned into a 4.0s idle pause (`0x417d60`).
+    pub fn advance_patrol(&self) -> bool {
         let len = self.patrol_path.borrow().len();
         if len < 2 {
-            return;
+            return true;
         }
         let mut index = self.patrol_index.borrow_mut();
-        if self.patrol_loops() {
-            *index = (*index + 1) % len;
-        } else {
-            let mut forward = self.patrol_forward.borrow_mut();
-            if *forward {
-                if *index + 1 >= len - 1 {
-                    *index = len - 1;
-                    *forward = false;
-                } else {
+        match self.patrol_phase.get() {
+            PatrolPhase::WalkForward => {
+                if *index + 1 < len {
                     *index += 1;
+                    false
+                } else {
+                    *index = len - 1;
+                    *self.patrol_forward.borrow_mut() = false;
+                    self.patrol_phase.set(PatrolPhase::PauseAtEnd);
+                    self.patrol_timer.set(0.);
+                    true
                 }
-            } else if *index <= 1 {
-                *index = 0;
-                *forward = true;
-            } else {
-                *index -= 1;
             }
+            PatrolPhase::WalkBackward => {
+                if *index > 0 {
+                    *index -= 1;
+                    false
+                } else {
+                    *index = 0;
+                    *self.patrol_forward.borrow_mut() = true;
+                    self.patrol_phase.set(PatrolPhase::PauseAtStart);
+                    self.patrol_timer.set(0.);
+                    true
+                }
+            }
+            PatrolPhase::PauseAtStart | PatrolPhase::PauseAtEnd => true,
         }
     }
 

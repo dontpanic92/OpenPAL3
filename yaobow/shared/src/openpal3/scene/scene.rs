@@ -5480,12 +5480,20 @@ impl ScnScene {
     }
 
     /// Advance ambient NPC patrols (`dw58 == 2`) and random wanders (`dw58 == 1`)
-    /// by `delta_sec`. Movement is ground-snapped via the role's nav layer and
-    /// pauses while talking or under script control.
+    /// by `delta_sec`, matching native `Role::UpdateNormal` (`0x417c50`):
+    /// - `dw58 == 2` (patrol, `0x417d60`): 4-state ping-pong with 4.0s idle pauses at both ends
+    ///   (`PauseAtStart` -> `WalkForward` -> `PauseAtEnd` -> `WalkBackward`).
+    /// - `dw58 == 1` (wander, `0x417ef7`): 8.0s timer; when standing, 50% chance to wander
+    ///   within 100 units of spawn at `0.5 * WalkSpeed` (or return to spawn at `1.0 * WalkSpeed`
+    ///   if >= 100 units away); when walking, stops to stand (`idle()`).
     pub fn step_patrols(&self, delta_sec: f32) {
-        // Default walk speed when the role record carries no per-role speed
-        // (0x150 is zero for most patrol roles).
+        use super::role_controller::PatrolPhase;
+
         const DEFAULT_PATROL_SPEED: f32 = 60.;
+        const PATROL_PAUSE_SECS: f32 = 4.0;
+        const WANDER_DECISION_SECS: f32 = 8.0;
+        const WANDER_RADIUS: f32 = 100.0;
+
         for entity in self.role_entities() {
             let rc = match RoleController::get_role_controller(entity.clone()) {
                 Some(rc) => rc,
@@ -5506,60 +5514,7 @@ impl ScnScene {
             }
             let layer = controller.nav_layer();
             let position = entity.transform().borrow().position();
-            let target = if has_patrol {
-                match controller.patrol_target() {
-                    Some(t) => t,
-                    None => continue,
-                }
-            } else {
-                let wait = controller.wander_wait();
-                if wait > 0. {
-                    controller.set_wander_wait((wait - delta_sec).max(0.));
-                    controller.idle();
-                    continue;
-                }
-                match controller.wander_target() {
-                    Some(t) => t,
-                    None => {
-                        let Some(home) = controller.wander_home() else {
-                            continue;
-                        };
-                        let mut chosen = None;
-                        for _ in 0..8 {
-                            let angle = controller.next_wander_rand() * std::f32::consts::TAU;
-                            let radius = 30. + controller.next_wander_rand() * 90.;
-                            let cand = Vec3::new(
-                                home.x + angle.cos() * radius,
-                                home.y,
-                                home.z + angle.sin() * radius,
-                            );
-                            let walkable = if self.nav.native {
-                                self.nav
-                                    .role_cell(layer, &cand)
-                                    .and_then(|(x, z)| self.nav.get(layer, x, z))
-                                    .is_some_and(|p| p.distance_to_border >= 2)
-                            } else {
-                                true
-                            };
-                            if walkable {
-                                chosen = Some(cand);
-                                break;
-                            }
-                        }
-                        if let Some(t) = chosen {
-                            controller.set_wander_target(Some(t));
-                            t
-                        } else {
-                            controller.set_wander_wait(2.0);
-                            controller.idle();
-                            continue;
-                        }
-                    }
-                }
-            };
-            let to = Vec3::new(target.x - position.x, 0., target.z - position.z);
-            let dist = (to.x * to.x + to.z * to.z).sqrt();
-            let speed = {
+            let base_speed = {
                 let s = controller.patrol_speed();
                 if s > f32::EPSILON {
                     s
@@ -5567,14 +5522,126 @@ impl ScnScene {
                     DEFAULT_PATROL_SPEED
                 }
             };
+
+            let (target, speed) = if has_patrol {
+                match controller.patrol_phase() {
+                    PatrolPhase::PauseAtStart => {
+                        let t = controller.patrol_timer() + delta_sec;
+                        if t <= PATROL_PAUSE_SECS {
+                            controller.set_patrol_timer(t);
+                            controller.idle();
+                            continue;
+                        }
+                        controller.start_patrol_leg(true, position);
+                        controller.walk();
+                        match controller.patrol_target() {
+                            Some(target) => (target, base_speed),
+                            None => continue,
+                        }
+                    }
+                    PatrolPhase::PauseAtEnd => {
+                        let t = controller.patrol_timer() + delta_sec;
+                        if t <= PATROL_PAUSE_SECS {
+                            controller.set_patrol_timer(t);
+                            controller.idle();
+                            continue;
+                        }
+                        controller.start_patrol_leg(false, position);
+                        controller.walk();
+                        match controller.patrol_target() {
+                            Some(target) => (target, base_speed),
+                            None => continue,
+                        }
+                    }
+                    PatrolPhase::WalkForward | PatrolPhase::WalkBackward => {
+                        match controller.patrol_target() {
+                            Some(target) => (target, base_speed),
+                            None => continue,
+                        }
+                    }
+                }
+            } else {
+                let t = controller.wander_wait() + delta_sec;
+                if t > WANDER_DECISION_SECS {
+                    controller.set_wander_wait(0.);
+                    if controller.wander_target().is_some() {
+                        // Retail 0x417fcc: timer fired while walking -> stop and stand.
+                        controller.set_wander_target(None);
+                        controller.set_wander_returning(false);
+                        controller.idle();
+                        continue;
+                    } else if controller.next_wander_rand() < 0.5
+                        && let Some(home) = controller.wander_home()
+                    {
+                        let dx = position.x - home.x;
+                        let dz = position.z - home.z;
+                        let dist_home = (dx * dx + dz * dz).sqrt();
+                        if dist_home >= WANDER_RADIUS {
+                            // Retail 0x417fa0: >= 100 units from spawn -> walk back to spawn.
+                            controller.set_wander_target(Some(home));
+                            controller.set_wander_returning(true);
+                        } else {
+                            // Retail 0x417f97 -> 0x412a50: wander within 100 units at 0.5 * speed.
+                            let mut chosen = None;
+                            for _ in 0..8 {
+                                let angle = controller.next_wander_rand() * std::f32::consts::TAU;
+                                let radius = 30. + controller.next_wander_rand() * 70.;
+                                let cand = Vec3::new(
+                                    home.x + angle.cos() * radius,
+                                    home.y,
+                                    home.z + angle.sin() * radius,
+                                );
+                                let walkable = if self.nav.native {
+                                    self.nav
+                                        .role_cell(layer, &cand)
+                                        .and_then(|(x, z)| self.nav.get(layer, x, z))
+                                        .is_some_and(|p| p.distance_to_border >= 2)
+                                } else {
+                                    true
+                                };
+                                if walkable {
+                                    chosen = Some(cand);
+                                    break;
+                                }
+                            }
+                            if let Some(cand) = chosen {
+                                controller.set_wander_target(Some(cand));
+                                controller.set_wander_returning(false);
+                            }
+                        }
+                    }
+                } else {
+                    controller.set_wander_wait(t);
+                }
+
+                match controller.wander_target() {
+                    Some(target) => {
+                        let s = if controller.wander_returning() {
+                            base_speed
+                        } else {
+                            base_speed * 0.5
+                        };
+                        (target, s)
+                    }
+                    None => {
+                        controller.idle();
+                        continue;
+                    }
+                }
+            };
+
+            let to = Vec3::new(target.x - position.x, 0., target.z - position.z);
+            let dist = (to.x * to.x + to.z * to.z).sqrt();
             let step = speed * delta_sec;
 
             if dist <= step.max(1.0) {
                 if has_patrol {
-                    controller.advance_patrol();
+                    if controller.advance_patrol() {
+                        controller.idle();
+                    }
                 } else {
                     controller.set_wander_target(None);
-                    controller.set_wander_wait(1.5 + controller.next_wander_rand() * 2.0);
+                    controller.set_wander_returning(false);
                     controller.idle();
                 }
                 continue;
@@ -5591,7 +5658,7 @@ impl ScnScene {
                         .is_some_and(|p| p.distance_to_border >= 2)
                 {
                     controller.set_wander_target(None);
-                    controller.set_wander_wait(1.5 + controller.next_wander_rand() * 2.0);
+                    controller.set_wander_returning(false);
                     controller.idle();
                     continue;
                 }
@@ -5605,12 +5672,8 @@ impl ScnScene {
                 new_position.y = self.get_height(layer, nav_coord);
             }
 
-            let look_at = Vec3::new(target.x, new_position.y, target.z);
-            entity
-                .transform()
-                .borrow_mut()
-                .look_at(&look_at)
-                .set_position(&new_position);
+            entity.transform().borrow_mut().set_position(&new_position);
+            controller.set_native_yaw(dir.x.atan2(dir.z).to_degrees());
             controller.walk();
         }
     }
@@ -6726,21 +6789,22 @@ impl ScnScene {
                 // Native Role::Init (0x4171f0) dispatches on ScnRole::dw58:
                 // 0 = stand, 1 = random wander, 2 = patrol path (even when
                 // sce_proc_id != 0), 3 = fixed height idle.
+                let scene_cfg = load_monster_scene_config(&self.asset_mgr);
+                let npc_speed = if role.move_speed != 0 {
+                    role.move_speed as f32
+                } else {
+                    scene_cfg.npc_walk_speed
+                };
                 if role.dw58 == 2 && role.patrol_path.len() >= 2 {
-                    rc.set_patrol(
-                        role.patrol_path.clone(),
-                        role.path_mode,
-                        role.move_speed as f32,
-                    );
+                    rc.set_patrol(role.patrol_path.clone(), role.path_mode, npc_speed);
                 } else if role.dw58 == 1 {
                     rc.set_wander(
                         Vec3::new(role.position_x, height, role.position_z),
-                        role.move_speed as f32,
+                        npc_speed,
                         u32::from(role.index) ^ (role.position_x.to_bits()),
                     );
                 }
                 if role.b1 == 2 {
-                    let scene_cfg = load_monster_scene_config(&self.asset_mgr);
                     let stats = self.asset_mgr.stats_data();
                     let role_def = stats.combat_role(role.dw74);
                     let range_class = role_def.map(|d| d.walk_range_class).unwrap_or(1);
@@ -6791,6 +6855,7 @@ impl ScnScene {
 
 #[derive(Debug, Clone, Copy)]
 struct MonsterSceneConfig {
+    npc_walk_speed: f32,
     walk_range: [f32; 3],
     walk_speed: [f32; 3],
     find_radius_l: f32,
@@ -6801,6 +6866,7 @@ struct MonsterSceneConfig {
 impl Default for MonsterSceneConfig {
     fn default() -> Self {
         Self {
+            npc_walk_speed: 60.,
             walk_range: [120., 240., 360.],
             walk_speed: [45., 65., 85.],
             find_radius_l: 240.,
@@ -6841,6 +6907,7 @@ impl MonsterSceneConfig {
 
 fn parse_monster_scene_config(text: &str) -> MonsterSceneConfig {
     let mut cfg = MonsterSceneConfig::default();
+    let mut in_role = false;
     let mut in_monster = false;
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -6848,14 +6915,23 @@ fn parse_monster_scene_config(text: &str) -> MonsterSceneConfig {
             continue;
         }
         let upper = line.to_ascii_uppercase();
+        if upper.starts_with("BEGIN") && upper.contains("ROLE") {
+            in_role = true;
+            continue;
+        }
         if upper.starts_with("BEGIN") && upper.contains("MONSTER") {
+            in_role = false;
             in_monster = true;
             continue;
         }
-        if in_monster && upper.starts_with("END") {
-            break;
+        if upper.starts_with("END") {
+            if in_monster {
+                break;
+            }
+            in_role = false;
+            continue;
         }
-        if !in_monster {
+        if !in_role && !in_monster {
             continue;
         }
         let mut parts = line.split_whitespace();
@@ -6868,6 +6944,12 @@ fn parse_monster_scene_config(text: &str) -> MonsterSceneConfig {
         let Ok(val) = val_str.trim_matches(&['$', '&'][..]).parse::<f32>() else {
             continue;
         };
+        if in_role {
+            if key == "WalkSpeed" {
+                cfg.npc_walk_speed = val;
+            }
+            continue;
+        }
         match key {
             "WalkRangeS" => cfg.walk_range[0] = val,
             "WalkRangeM" => cfg.walk_range[1] = val,
