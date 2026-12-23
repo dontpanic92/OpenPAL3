@@ -171,6 +171,14 @@ fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
 }
 
 /// Per-frame scratch storage hoisted onto `VulkanRenderingEngine` so each pass
+/// Validated output of [`FrameScratch::prepare_view`], pairing the
+/// authoritative [`crate::rendering::PreparedView`] with the resolved
+/// `DrawListKind::Main` render-object slice.
+pub(super) struct PreparedViewExecution {
+    pub prepared: crate::rendering::PreparedView,
+    pub main_draws: Vec<Rc<VulkanRenderObject>>,
+}
+
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
 /// frame.
 pub(super) struct FrameScratch {
@@ -642,6 +650,268 @@ impl FrameScratch {
             "vulkan.render.transparent_draws",
             self.transparent_ordered.len() as u64,
         );
+    }
+
+    /// Look up the [`VulkanRenderObject`] corresponding to a flat candidate index
+    /// across `opaque`, `cutout`, and `transparent_ordered`.
+    pub(super) fn candidate_object(&self, index: usize) -> &Rc<VulkanRenderObject> {
+        let opaque_len = self.opaque.len();
+        if index < opaque_len {
+            return &self.opaque[index];
+        }
+        let cutout_idx = index - opaque_len;
+        let cutout_len = self.cutout.len();
+        if cutout_idx < cutout_len {
+            return &self.cutout[cutout_idx];
+        }
+        &self.transparent_ordered[cutout_idx - cutout_len]
+    }
+
+    /// Build read-only [`crate::rendering::RenderCandidate`] metadata from the
+    /// current view's bucketized draws.
+    pub(super) fn build_render_candidates(&self) -> Vec<crate::rendering::RenderCandidate> {
+        let mut candidates = Vec::with_capacity(
+            self.opaque.len() + self.cutout.len() + self.transparent_ordered.len(),
+        );
+        for (idx, (obj, meta)) in self
+            .opaque
+            .iter()
+            .zip(self.opaque_meta.iter())
+            .chain(self.cutout.iter().zip(self.cutout_meta.iter()))
+            .chain(
+                self.transparent_ordered
+                    .iter()
+                    .zip(self.transparent_meta.iter()),
+            )
+            .enumerate()
+        {
+            let mat = obj.material();
+            let key = mat.key();
+            candidates.push(crate::rendering::RenderCandidate {
+                candidate_index: idx,
+                entity_index: meta.entity_index,
+                object_index: meta.object_index,
+                program: key.program,
+                blend: key.blend,
+                depth: key.depth,
+                cull: key.cull,
+                casts_shadow: mat.params().casts_shadow,
+                world_bounds: meta.world_bounds.map(|(min, max)| {
+                    let center = [
+                        0.5 * (min[0] + max[0]),
+                        0.5 * (min[1] + max[1]),
+                        0.5 * (min[2] + max[2]),
+                    ];
+                    let dx = max[0] - center[0];
+                    let dy = max[1] - center[1];
+                    let dz = max[2] - center[2];
+                    crate::math::BoundingSphere {
+                        center,
+                        radius: (dx * dx + dy * dy + dz * dz).sqrt(),
+                    }
+                }),
+                camera_distance_sq: meta.camera_distance_sq,
+            });
+        }
+        candidates
+    }
+
+    /// Run a scene's [`ScenePreparer`], validate the returned [`crate::rendering::PreparedView`],
+    /// and resolve the final ordered `main_draws` list. Shared by main swapchain,
+    /// offscreen render target, and headless GPU test rendering.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_view(
+        &self,
+        scene: Option<&crate::scene::CoreScene>,
+        view_purpose: crate::rendering::ViewPurpose,
+        camera: Option<&Camera>,
+        viewport_extent: (u32, u32),
+        clocks: crate::rendering::FrameClocks,
+        capabilities: crate::rendering::BackendCapabilities,
+        shadow_tile_size: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
+        color_visibility_probe: Option<[f32; 2]>,
+    ) -> Result<PreparedViewExecution, crate::rendering::FramePlanError> {
+        use crate::rendering::{DefaultScenePreparer, DrawListKind, ScenePrepareContext};
+
+        let default_lighting = crate::scene::SceneLighting::default();
+        let lighting_ref = scene.map(|s| s.lighting());
+        let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
+        let candidates = self.build_render_candidates();
+        let shadow_cascade_counts: Vec<usize> = if capabilities.supports_shadows {
+            self.shadow_casters.iter().map(Vec::len).collect()
+        } else {
+            Vec::new()
+        };
+        let has_harbor_refraction = capabilities.supports_water_reflection
+            && self.primary_water.is_some()
+            && self
+                .transparent_ordered
+                .iter()
+                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
+
+        let ctx = ScenePrepareContext {
+            view_purpose,
+            camera,
+            viewport_extent,
+            clocks,
+            capabilities,
+            candidates: &candidates,
+            lighting,
+            opaque_count: self.opaque.len(),
+            cutout_count: self.cutout.len(),
+            transparent_count: self.transparent_ordered.len(),
+            shadow_cascade_counts: &shadow_cascade_counts,
+            reflection_sun_count: if capabilities.supports_water_reflection {
+                self.reflection_sun.len()
+            } else {
+                0
+            },
+            reflection_only_count: if capabilities.supports_water_reflection {
+                self.reflection_only.len()
+            } else {
+                0
+            },
+            primary_water: self.primary_water,
+            has_harbor_refraction,
+            custom_fullscreen_effect,
+            color_visibility_probe,
+            shadow_tile_size,
+        };
+
+        let preparer = scene
+            .map(crate::scene::CoreScene::scene_preparer)
+            .unwrap_or_else(|| Rc::new(DefaultScenePreparer));
+        let prepared = preparer.prepare_view(&ctx);
+
+        let main_len = prepared
+            .custom_draws
+            .as_ref()
+            .map_or(candidates.len(), Vec::len);
+        let validate_list_len = |list: DrawListKind| match list {
+            DrawListKind::Main => main_len,
+            DrawListKind::ShadowCascade(c) => {
+                shadow_cascade_counts.get(c as usize).copied().unwrap_or(0)
+            }
+            DrawListKind::Reflection => {
+                if capabilities.supports_water_reflection {
+                    self.opaque.len()
+                } else {
+                    0
+                }
+            }
+            DrawListKind::ReflectionSun => {
+                if capabilities.supports_water_reflection {
+                    self.reflection_sun.len()
+                } else {
+                    0
+                }
+            }
+            DrawListKind::ReflectionOnly => {
+                if capabilities.supports_water_reflection {
+                    self.reflection_only.len()
+                } else {
+                    0
+                }
+            }
+        };
+
+        prepared.validate(&capabilities, candidates.len(), validate_list_len)?;
+
+        let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
+        Ok(PreparedViewExecution {
+            prepared,
+            main_draws,
+        })
+    }
+
+    /// Fallback preparation using [`crate::rendering::DefaultScenePreparer`]
+    /// when a production view's custom preparer returns an invalid plan.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_default_view(
+        &self,
+        scene: Option<&crate::scene::CoreScene>,
+        view_purpose: crate::rendering::ViewPurpose,
+        camera: Option<&Camera>,
+        viewport_extent: (u32, u32),
+        clocks: crate::rendering::FrameClocks,
+        capabilities: crate::rendering::BackendCapabilities,
+        shadow_tile_size: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
+        color_visibility_probe: Option<[f32; 2]>,
+    ) -> PreparedViewExecution {
+        use crate::rendering::{DefaultScenePreparer, ScenePrepareContext};
+
+        let default_lighting = crate::scene::SceneLighting::default();
+        let lighting_ref = scene.map(|s| s.lighting());
+        let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
+        let candidates = self.build_render_candidates();
+        let shadow_cascade_counts: Vec<usize> = if capabilities.supports_shadows {
+            self.shadow_casters.iter().map(Vec::len).collect()
+        } else {
+            Vec::new()
+        };
+        let has_harbor_refraction = capabilities.supports_water_reflection
+            && self.primary_water.is_some()
+            && self
+                .transparent_ordered
+                .iter()
+                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
+
+        let ctx = ScenePrepareContext {
+            view_purpose,
+            camera,
+            viewport_extent,
+            clocks,
+            capabilities,
+            candidates: &candidates,
+            lighting,
+            opaque_count: self.opaque.len(),
+            cutout_count: self.cutout.len(),
+            transparent_count: self.transparent_ordered.len(),
+            shadow_cascade_counts: &shadow_cascade_counts,
+            reflection_sun_count: if capabilities.supports_water_reflection {
+                self.reflection_sun.len()
+            } else {
+                0
+            },
+            reflection_only_count: if capabilities.supports_water_reflection {
+                self.reflection_only.len()
+            } else {
+                0
+            },
+            primary_water: self.primary_water,
+            has_harbor_refraction,
+            custom_fullscreen_effect,
+            color_visibility_probe,
+            shadow_tile_size,
+        };
+        let prepared = DefaultScenePreparer.prepare_view(&ctx);
+        let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
+        PreparedViewExecution {
+            prepared,
+            main_draws,
+        }
+    }
+
+    fn resolve_main_draws(
+        &self,
+        custom_draws: Option<&[crate::rendering::PreparedDraw]>,
+    ) -> Vec<Rc<VulkanRenderObject>> {
+        if let Some(custom) = custom_draws {
+            custom
+                .iter()
+                .map(|draw| self.candidate_object(draw.candidate_index).clone())
+                .collect()
+        } else {
+            let mut draws = Vec::with_capacity(
+                self.opaque.len() + self.cutout.len() + self.transparent_ordered.len(),
+            );
+            draws.extend(self.opaque.iter().cloned());
+            draws.extend(self.cutout.iter().cloned());
+            draws.extend(self.transparent_ordered.iter().cloned());
+            draws
+        }
     }
 
     /// Build the per-cascade shadow-caster draw lists by culling the candidate

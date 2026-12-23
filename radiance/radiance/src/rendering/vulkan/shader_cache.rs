@@ -19,10 +19,7 @@ pub struct VulkanShaderCache {
 fn descriptors_match(a: ProgramSpec, b: ProgramSpec) -> bool {
     let da = a.desc();
     let db = b.desc();
-    std::ptr::eq(da, db)
-        || (da.id == db.id
-            && da.vulkan == db.vulkan
-            && da.custom_spec_constants == db.custom_spec_constants)
+    std::ptr::eq(da, db) || da == db
 }
 
 impl VulkanShaderCache {
@@ -69,17 +66,60 @@ mod tests {
 
     #[test]
     fn descriptors_match_detects_conflicting_descriptors_with_same_key() {
-        static CONFLICTING: ProgramDesc = ProgramDesc {
+        use crate::rendering::{
+            BillboardMode, BlendAlphaPolicy, ShadowCasterPolicy, SurfaceRole, VertexComponents,
+        };
+        static CONFLICTING_SPEC: ProgramDesc = ProgramDesc {
             custom_spec_constants: &[(42, 1)],
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static CONFLICTING_BLEND: ProgramDesc = ProgramDesc {
+            blend_alpha: BlendAlphaPolicy::StraightAlpha,
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static CONFLICTING_SHADOW: ProgramDesc = ProgramDesc {
+            shadow_caster: ShadowCasterPolicy::None,
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static CONFLICTING_BILLBOARD: ProgramDesc = ProgramDesc {
+            billboard: BillboardMode::ViewAligned,
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static CONFLICTING_SURFACE: ProgramDesc = ProgramDesc {
+            surface_role: SurfaceRole::Water,
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static CONFLICTING_LAYOUT: ProgramDesc = ProgramDesc {
+            vertex_components: VertexComponents::POSITION,
+            ..TEXTURED_LIGHTMAP_PROGRAM
+        };
+        static IDENTICAL_COPY: ProgramDesc = ProgramDesc {
             ..TEXTURED_LIGHTMAP_PROGRAM
         };
         assert!(descriptors_match(
             ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM),
             ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM)
         ));
-        assert!(!descriptors_match(
+        assert!(descriptors_match(
             ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM),
-            ProgramSpec(&CONFLICTING)
+            ProgramSpec(&IDENTICAL_COPY)
         ));
+        for conflict in [
+            &CONFLICTING_SPEC,
+            &CONFLICTING_BLEND,
+            &CONFLICTING_SHADOW,
+            &CONFLICTING_BILLBOARD,
+            &CONFLICTING_SURFACE,
+            &CONFLICTING_LAYOUT,
+        ] {
+            assert!(
+                !descriptors_match(
+                    ProgramSpec(&TEXTURED_LIGHTMAP_PROGRAM),
+                    ProgramSpec(conflict)
+                ),
+                "expected conflict detection for {:?}",
+                conflict
+            );
+        }
     }
 }

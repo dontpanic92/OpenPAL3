@@ -17,11 +17,41 @@ struct UploadBatch {
     depth: usize,
 }
 
-pub struct AdhocCommandRunner {
+/// RAII owner for a Vulkan command pool shared by every dependent
+/// [`AdhocCommandRunner`] (and transitively [`super::factory::VulkanComponentFactory`]).
+/// Ensures the command pool is destroyed only after the final dependent reference
+/// is released, even if the parent renderer has already been dropped.
+pub struct OwnedCommandPool {
+    pool: vk::CommandPool,
     device: Rc<Device>,
-    command_pool: vk::CommandPool,
-    queue: vk::Queue,
+}
+
+impl OwnedCommandPool {
+    pub fn new(device: Rc<Device>, queue_family_index: u32) -> VkResult<Self> {
+        let pool = device.create_command_pool(
+            &vk::CommandPoolCreateInfo::default().queue_family_index(queue_family_index),
+        )?;
+        Ok(Self { pool, device })
+    }
+
+    pub fn vk_command_pool(&self) -> vk::CommandPool {
+        self.pool
+    }
+}
+
+impl Drop for OwnedCommandPool {
+    fn drop(&mut self) {
+        self.device.wait_idle();
+        self.device.destroy_command_pool(self.pool);
+    }
+}
+
+pub struct AdhocCommandRunner {
     batch: RefCell<Option<UploadBatch>>,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    _owned_pool: Option<Rc<OwnedCommandPool>>,
+    device: Rc<Device>,
 }
 
 impl AdhocCommandRunner {
@@ -29,6 +59,22 @@ impl AdhocCommandRunner {
         Self {
             device,
             command_pool,
+            _owned_pool: None,
+            queue,
+            batch: RefCell::new(None),
+        }
+    }
+
+    pub fn new_with_owned_pool(
+        device: Rc<Device>,
+        owned_pool: Rc<OwnedCommandPool>,
+        queue: vk::Queue,
+    ) -> Self {
+        let command_pool = owned_pool.vk_command_pool();
+        Self {
+            device,
+            command_pool,
+            _owned_pool: Some(owned_pool),
             queue,
             batch: RefCell::new(None),
         }

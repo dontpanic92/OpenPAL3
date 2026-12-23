@@ -154,17 +154,21 @@ impl MaterialIdentity {
 }
 
 pub struct VulkanComponentFactory {
-    instance: Rc<super::instance::Instance>,
-    physical_device: ash::vk::PhysicalDevice,
-    device: Rc<Device>,
-    allocator: Rc<vk_mem::Allocator>,
+    // Field drop order is significant: GPU objects allocated from `allocator`
+    // and command-pool users must drop before `allocator`, `device`, and
+    // `instance` so a factory retained past its parent renderer shuts down
+    // cleanly.
+    material_cache: RefCell<HashMap<MaterialIdentity, Rc<VulkanMaterial>>>,
+    texture_store: RefCell<VulkanTextureStore>,
+    shader_cache: Rc<VulkanShaderCache>,
+    imgui: Option<Rc<RefCell<ImguiRenderer>>>,
     descriptor_manager: Rc<DescriptorManager>,
     dub_manager: Arc<DynamicUniformBufferManager>,
     command_runner: Rc<AdhocCommandRunner>,
-    texture_store: RefCell<VulkanTextureStore>,
-    shader_cache: Rc<VulkanShaderCache>,
-    material_cache: RefCell<HashMap<MaterialIdentity, Rc<VulkanMaterial>>>,
-    imgui: Option<Rc<RefCell<ImguiRenderer>>>,
+    allocator: Rc<vk_mem::Allocator>,
+    device: Rc<Device>,
+    physical_device: ash::vk::PhysicalDevice,
+    instance: Rc<super::instance::Instance>,
 }
 
 impl ComponentFactory for VulkanComponentFactory {
@@ -398,6 +402,12 @@ impl VulkanComponentFactory {
     }
 
     pub(super) fn get_or_create_material(&self, def: &MaterialDef) -> Rc<VulkanMaterial> {
+        // Always validate the full ProgramDesc against the device-local shader
+        // cache BEFORE consulting `material_cache`, since `MaterialIdentity`
+        // keys only on `ProgramKey` and would otherwise mask conflicting
+        // descriptors registered under the same key.
+        let _ = self.shader_cache.get_or_create(def.program_spec());
+
         let identity = MaterialIdentity::from(def);
         if let Some(existing) = self.material_cache.borrow().get(&identity) {
             return existing.clone();

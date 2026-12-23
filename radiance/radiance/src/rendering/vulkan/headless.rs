@@ -12,14 +12,13 @@ use ash::vk;
 use crosscom::ComRc;
 
 use crate::comdef::IScene;
-use crate::math::{BoundingSphere, Rect};
+use crate::math::Rect;
 use crate::rendering::{
-    BackendCapabilities, ComponentFactory, DefaultScenePreparer, DrawListKind, FrameClocks,
-    FramePass, RenderCandidate, ScenePrepareContext, ScenePreparer, ViewPurpose,
+    BackendCapabilities, ComponentFactory, FrameClocks, FramePlanError, ViewPurpose,
 };
 use crate::scene::{CoreScene, ISceneExt, SceneLighting};
 
-use super::adhoc_command_runner::AdhocCommandRunner;
+use super::adhoc_command_runner::{AdhocCommandRunner, OwnedCommandPool};
 use super::buffer::{Buffer, BufferType};
 use super::creation_helpers;
 use super::culling::FrameScratch;
@@ -36,8 +35,8 @@ use super::uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer}
 use super::vulkan_engine::VulkanRenderingEngine;
 
 /// Headless Vulkan offscreen renderer that renders any [`IScene`] through its
-/// installed [`ScenePreparer`] and [`crate::rendering::FramePlan`] and reads
-/// back RGBA8 pixels.
+/// installed [`crate::rendering::ScenePreparer`] and [`crate::rendering::FramePlan`]
+/// and reads back RGBA8 pixels.
 pub struct HeadlessSceneRenderer {
     extent: vk::Extent2D,
     factory: Rc<VulkanComponentFactory>,
@@ -55,7 +54,6 @@ pub struct HeadlessSceneRenderer {
     _depth: Image,
     readback: Buffer,
     runner: Rc<AdhocCommandRunner>,
-    command_pool: vk::CommandPool,
     _allocator: Rc<vk_mem::Allocator>,
     device: Rc<Device>,
     _instance: Rc<Instance>,
@@ -86,10 +84,8 @@ impl HeadlessSceneRenderer {
             ))
             .ok()?
         });
-        let command_pool = device
-            .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
-            .ok()?;
-        let runner = Rc::new(AdhocCommandRunner::new(
+        let command_pool = Rc::new(OwnedCommandPool::new(device.clone(), family).ok()?);
+        let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
             device.clone(),
             command_pool,
             device.get_device_queue(family, 0),
@@ -186,7 +182,6 @@ impl HeadlessSceneRenderer {
             _depth: depth,
             readback,
             runner,
-            command_pool,
             device,
             _allocator: allocator,
             _instance: instance,
@@ -198,9 +193,24 @@ impl HeadlessSceneRenderer {
         self.factory.as_component_factory()
     }
 
-    /// Renders `scene` once using its installed [`ScenePreparer`] and returns
-    /// the tight RGBA8 pixel buffer (`width * height * 4` bytes).
+    /// Renders `scene` once using its installed [`crate::rendering::ScenePreparer`]
+    /// and returns the tight RGBA8 pixel buffer (`width * height * 4` bytes).
+    /// Panics if the preparer returns an invalid [`crate::rendering::PreparedView`];
+    /// use [`Self::try_render_scene_rgba`] to assert on validation errors.
     pub fn render_scene_rgba(&mut self, scene: &ComRc<IScene>, clear_color: [f32; 4]) -> Vec<u8> {
+        self.try_render_scene_rgba(scene, clear_color)
+            .expect("headless scene preparation produced an invalid FramePlan")
+    }
+
+    /// Renders `scene` once through the shared [`FrameScratch::prepare_view`] and
+    /// [`super::swapchain::SwapChain::record_plan_main_draws`] execution path,
+    /// returning `Err(FramePlanError)` instead of falling back when the scene's
+    /// preparer emits an invalid plan.
+    pub fn try_render_scene_rgba(
+        &mut self,
+        scene: &ComRc<IScene>,
+        clear_color: [f32; 4],
+    ) -> Result<Vec<u8>, FramePlanError> {
         let core_scene = scene.inner::<CoreScene>();
         let preparer = core_scene.scene_preparer();
         let entities = scene.visible_entities();
@@ -210,11 +220,11 @@ impl HeadlessSceneRenderer {
             self.scratch.bucketize_visible(
                 &entities,
                 &camera,
-                false,
+                scene.camera_distance_opt_enabled(),
                 None,
                 Some(preparer.as_ref()),
-                1.0,
-                crate::scene::WaterReflectionScope::Full,
+                scene.lighting().water_reflection_far_scale,
+                scene.lighting().water_reflection_scope,
             );
             (
                 crate::math::Mat44::inversed(camera.transform().matrix()),
@@ -257,111 +267,26 @@ impl HeadlessSceneRenderer {
         ubo.set_grass_lighting(grass_lighting);
         self.ubo.copy_memory_from(&[ubo]);
 
-        let candidates: Vec<RenderCandidate> = self
-            .scratch
-            .opaque
-            .iter()
-            .zip(self.scratch.opaque_meta.iter())
-            .chain(
-                self.scratch
-                    .cutout
-                    .iter()
-                    .zip(self.scratch.cutout_meta.iter()),
-            )
-            .chain(
-                self.scratch
-                    .transparent_ordered
-                    .iter()
-                    .zip(self.scratch.transparent_meta.iter()),
-            )
-            .enumerate()
-            .map(|(idx, (obj, meta))| {
-                let mat = obj.material();
-                let key = mat.key();
-                RenderCandidate {
-                    candidate_index: idx,
-                    entity_index: meta.entity_index,
-                    object_index: meta.object_index,
-                    program: key.program,
-                    blend: key.blend,
-                    depth: key.depth,
-                    cull: key.cull,
-                    casts_shadow: mat.params().casts_shadow,
-                    world_bounds: meta.world_bounds.map(|(min, max)| {
-                        let center = [
-                            0.5 * (min[0] + max[0]),
-                            0.5 * (min[1] + max[1]),
-                            0.5 * (min[2] + max[2]),
-                        ];
-                        let dx = max[0] - center[0];
-                        let dy = max[1] - center[1];
-                        let dz = max[2] - center[2];
-                        BoundingSphere {
-                            center,
-                            radius: (dx * dx + dy * dy + dz * dz).sqrt(),
-                        }
-                    }),
-                    camera_distance_sq: meta.camera_distance_sq,
-                }
-            })
-            .collect();
-
-        let prepared = {
+        let execution = {
             let camera = scene.camera();
-            let ctx = ScenePrepareContext {
-                view_purpose: ViewPurpose::Capture,
-                camera: Some(&camera),
-                viewport_extent: (self.extent.width, self.extent.height),
-                clocks: FrameClocks::default(),
-                capabilities: BackendCapabilities::BASIC_OFFSCREEN,
-                candidates: &candidates,
-                lighting,
-                opaque_count: self.scratch.opaque.len(),
-                cutout_count: self.scratch.cutout.len(),
-                transparent_count: self.scratch.transparent_ordered.len(),
-                shadow_cascade_counts: &[],
-                reflection_sun_count: 0,
-                reflection_only_count: 0,
-                primary_water: self.scratch.primary_water,
-                has_harbor_refraction: false,
-                custom_fullscreen_effect: None,
-                color_visibility_probe: None,
-                shadow_tile_size: None,
-            };
-            let candidate_view = preparer.prepare_view(&ctx);
-            let main_len = candidate_view
-                .custom_draws
-                .as_ref()
-                .map_or(candidates.len(), Vec::len);
-            let validate_len = |list: DrawListKind| match list {
-                DrawListKind::Main => main_len,
-                _ => 0,
-            };
-            match candidate_view.validate(
-                &BackendCapabilities::BASIC_OFFSCREEN,
-                candidates.len(),
-                validate_len,
-            ) {
-                Ok(()) => candidate_view,
-                Err(_) => DefaultScenePreparer.prepare_view(&ctx),
-            }
+            self.scratch.prepare_view(
+                Some(core_scene),
+                ViewPurpose::Capture,
+                Some(&camera),
+                (self.extent.width, self.extent.height),
+                FrameClocks {
+                    elapsed_seconds: 0.0,
+                    elapsed_ms: 0,
+                    water_time: core_scene.water_time(),
+                },
+                BackendCapabilities::BASIC_OFFSCREEN,
+                None,
+                None,
+                None,
+            )?
         };
-
-        let default_draws: Vec<_> = self
-            .scratch
-            .opaque
-            .iter()
-            .chain(self.scratch.cutout.iter())
-            .chain(self.scratch.transparent_ordered.iter())
-            .cloned()
-            .collect();
-        let draw_list: Vec<_> = match prepared.custom_draws.as_ref() {
-            Some(custom) => custom
-                .iter()
-                .map(|draw| default_draws[draw.candidate_index].clone())
-                .collect(),
-            None => default_draws,
-        };
+        let draw_list = execution.main_draws;
+        let prepared = execution.prepared;
 
         let clear_values = [
             vk::ClearValue {
@@ -404,22 +329,14 @@ impl HeadlessSceneRenderer {
                     frame_set,
                     [&draw_list, &[], &[]],
                 );
-                for pass in prepared.plan.passes() {
-                    if let FramePass::DrawRange {
-                        list: DrawListKind::Main,
-                        range,
-                        ..
-                    } = pass
-                    {
-                        super::swapchain::SwapChain::draw_bucket(
-                            device,
-                            &mut self.pipelines,
-                            *cb,
-                            draw_list[range.clone()].iter(),
-                            &self.draw_frame,
-                        );
-                    }
-                }
+                super::swapchain::SwapChain::record_plan_main_draws(
+                    device,
+                    &mut self.pipelines,
+                    *cb,
+                    &prepared.plan,
+                    &draw_list,
+                    &self.draw_frame,
+                );
                 device.cmd_end_render_pass(*cb);
 
                 device.cmd_pipeline_barrier(
@@ -455,8 +372,9 @@ impl HeadlessSceneRenderer {
             })
             .expect("headless scene draw failed");
 
-        self.readback
-            .read_into_vec((extent.width * extent.height * 4) as usize)
+        Ok(self
+            .readback
+            .read_into_vec((extent.width * extent.height * 4) as usize))
     }
 }
 
@@ -466,6 +384,5 @@ impl Drop for HeadlessSceneRenderer {
         self.descriptors
             .free_per_frame_descriptor_sets(&self.frame_sets);
         self.device.destroy_framebuffer(self.framebuffer);
-        self.device.destroy_command_pool(self.command_pool);
     }
 }

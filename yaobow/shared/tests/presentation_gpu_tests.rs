@@ -147,15 +147,33 @@ fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
         }
     }
 
-    struct SkipFirstPreparer;
-    impl ScenePreparer for SkipFirstPreparer {
+    struct OmitIndexPreparer {
+        skip_index: usize,
+    }
+    impl ScenePreparer for OmitIndexPreparer {
         fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
-            let mut view = DefaultScenePreparer.prepare_view(ctx);
-            let draws: Vec<PreparedDraw> = (1..ctx.candidates.len())
+            use radiance::rendering::{
+                DepthPolicy, DrawListKind, FramePass, FramePlan, LoadOp, RenderTargetId,
+            };
+            let draws: Vec<PreparedDraw> = (0..ctx.candidates.len())
+                .filter(|&idx| idx != self.skip_index)
                 .map(|candidate_index| PreparedDraw { candidate_index })
                 .collect();
-            view.custom_draws = Some(draws);
-            view
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "main_omitted",
+                target: RenderTargetId::PrimaryColor,
+                reads: Vec::new(),
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..draws.len(),
+            });
+            PreparedView {
+                custom_draws: Some(draws),
+                secondary_views: Vec::new(),
+                plan,
+            }
         }
     }
 
@@ -180,7 +198,7 @@ fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
         scene
     };
 
-    // 1. Default order draws one of the two coplanar quads last (red or blue).
+    // 1. Default order draws candidate 0 then candidate 1, so candidate 1 wins.
     let scene_default = make_two_quad_scene(&renderer);
     let px_default = center_pixel(
         &renderer.render_scene_rgba(&scene_default, [0.0, 0.0, 0.0, 1.0]),
@@ -203,30 +221,229 @@ fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
         64,
         64,
     );
-    if default_is_blue {
-        assert!(
-            px_rev[0] > 200 && px_rev[2] < 30,
-            "reversed FramePlan order should flip blue -> red, got {px_rev:?}"
-        );
-    } else {
-        assert!(
-            px_rev[2] > 200 && px_rev[0] < 30,
-            "reversed FramePlan order should flip red -> blue, got {px_rev:?}"
-        );
-    }
+    assert_ne!(
+        px_rev, px_default,
+        "reversed FramePlan order must flip the winning quad color"
+    );
 
-    // 3. Omitting candidate 0 leaves only candidate 1 (which drew last in default order).
+    // 3. Omitting candidate 1 (the default winner) with an updated 0..1 DrawRange
+    //    must flip the rendered pixel to candidate 0's color (matching `px_rev`).
     scene_default
         .inner::<CoreScene>()
-        .set_scene_preparer(Rc::new(SkipFirstPreparer));
-    let px_skip = center_pixel(
+        .set_scene_preparer(Rc::new(OmitIndexPreparer { skip_index: 1 }));
+    let px_omit_winner = center_pixel(
         &renderer.render_scene_rgba(&scene_default, [0.0, 0.0, 0.0, 1.0]),
         64,
         64,
     );
     assert_eq!(
-        px_skip, px_default,
-        "omitting candidate 0 should leave candidate 1 (matching default winner)"
+        px_omit_winner, px_rev,
+        "omitting the winning candidate must reveal candidate 0's color"
+    );
+    assert_ne!(
+        px_omit_winner, px_default,
+        "omitting the winning candidate must change the rendered pixel"
+    );
+
+    // 4. Omitting candidate 0 (the default loser) with an updated 0..1 DrawRange
+    //    must preserve candidate 1's color (`px_default`).
+    scene_default
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(OmitIndexPreparer { skip_index: 0 }));
+    let px_omit_loser = center_pixel(
+        &renderer.render_scene_rgba(&scene_default, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    assert_eq!(
+        px_omit_loser, px_default,
+        "omitting candidate 0 must leave candidate 1's color"
+    );
+}
+
+#[test]
+#[ignore]
+fn gpu_invalid_frame_plan_is_rejected() {
+    use radiance::rendering::{
+        DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError, LoadOp, RenderTargetId,
+    };
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    let (vb1, idx1) = make_quad_pos_norm_uv(0.0);
+    let mat_red = SimpleMaterialDef::create_with_image("inv_red", Some(solid_rgba(255, 0, 0, 255)))
+        .with_blend(BlendMode::Opaque)
+        .with_depth(DepthMode::Disabled)
+        .with_cull(CullMode::None);
+    attach_quad(&renderer, &scene, "q1", vb1, idx1, &mat_red);
+    let (vb2, idx2) = make_quad_pos_norm_uv(0.0);
+    let mat_blue =
+        SimpleMaterialDef::create_with_image("inv_blue", Some(solid_rgba(0, 0, 255, 255)))
+            .with_blend(BlendMode::Opaque)
+            .with_depth(DepthMode::Disabled)
+            .with_cull(CullMode::None);
+    attach_quad(&renderer, &scene, "q2", vb2, idx2, &mat_blue);
+
+    // 1. Stale 0..2 range with only 1 custom draw -> OutOfBoundsDrawRange.
+    struct StaleRangePreparer;
+    impl ScenePreparer for StaleRangePreparer {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut view = DefaultScenePreparer.prepare_view(ctx);
+            view.custom_draws = Some(vec![PreparedDraw { candidate_index: 0 }]);
+            view
+        }
+    }
+    scene
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(StaleRangePreparer));
+    let err = renderer
+        .try_render_scene_rgba(&scene, [0.0, 0.0, 0.0, 1.0])
+        .expect_err("stale 0..2 range over 1 custom draw must fail validation");
+    assert!(
+        matches!(
+            err,
+            FramePlanError::OutOfBoundsDrawRange {
+                end: 2,
+                available: 1,
+                ..
+            }
+        ),
+        "expected OutOfBoundsDrawRange {{ end: 2, available: 1 }}, got {err:?}"
+    );
+
+    // 2. Out-of-bounds candidate_index -> InvalidCandidateIndex.
+    struct BadCandidatePreparer;
+    impl ScenePreparer for BadCandidatePreparer {
+        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "bad_cand",
+                target: RenderTargetId::PrimaryColor,
+                reads: Vec::new(),
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..1,
+            });
+            PreparedView {
+                custom_draws: Some(vec![PreparedDraw {
+                    candidate_index: 99,
+                }]),
+                secondary_views: Vec::new(),
+                plan,
+            }
+        }
+    }
+    scene
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(BadCandidatePreparer));
+    let err = renderer
+        .try_render_scene_rgba(&scene, [0.0, 0.0, 0.0, 1.0])
+        .expect_err("candidate_index 99 must fail validation");
+    assert!(
+        matches!(
+            err,
+            FramePlanError::InvalidCandidateIndex {
+                candidate_index: 99,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "expected InvalidCandidateIndex, got {err:?}"
+    );
+
+    // 3. Unsupported shadow pass on BASIC_OFFSCREEN -> UnsupportedOperation.
+    struct ShadowOnOffscreenPreparer;
+    impl ScenePreparer for ShadowOnOffscreenPreparer {
+        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "shadow",
+                target: RenderTargetId::ShadowMap,
+                reads: Vec::new(),
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(0),
+                range: 0..0,
+            });
+            PreparedView {
+                custom_draws: None,
+                secondary_views: Vec::new(),
+                plan,
+            }
+        }
+    }
+    scene
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(ShadowOnOffscreenPreparer));
+    let err = renderer
+        .try_render_scene_rgba(&scene, [0.0, 0.0, 0.0, 1.0])
+        .expect_err("shadow pass on BASIC_OFFSCREEN must fail validation");
+    assert!(
+        matches!(err, FramePlanError::UnsupportedOperation { .. }),
+        "expected UnsupportedOperation, got {err:?}"
+    );
+}
+
+#[test]
+#[ignore]
+fn gpu_headless_factory_outlives_renderer_safely() {
+    let factory = {
+        let renderer = HeadlessSceneRenderer::try_new(64, 64)
+            .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+        renderer.factory()
+    };
+    // Renderer is dropped here; factory's OwnedCommandPool + Device + Allocator
+    // must remain valid for subsequent upload batches and resource creation.
+    factory.begin_upload_batch();
+    let (vb, idx) = make_quad_pos_norm_uv(0.0);
+    let mat =
+        SimpleMaterialDef::create_with_image("post_drop_mat", Some(solid_rgba(12, 34, 56, 255)));
+    let _ro = factory.create_render_object(vb, idx, &mat, false);
+    factory.end_upload_batch();
+}
+
+#[test]
+#[ignore]
+fn gpu_conflicting_program_descriptor_panics_before_material_cache_hit() {
+    use radiance::rendering::{
+        BlendAlphaPolicy, MaterialDef, ProgramDesc, TEXTURED_LIGHTMAP_PROGRAM,
+    };
+
+    static CONFLICTING_PROGRAM: ProgramDesc = ProgramDesc {
+        blend_alpha: BlendAlphaPolicy::StraightAlpha,
+        ..TEXTURED_LIGHTMAP_PROGRAM
+    };
+
+    let renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let factory = renderer.factory();
+    let (vb1, idx1) = make_quad_pos_norm_uv(0.0);
+    let mat1 = MaterialDef::builder(&TEXTURED_LIGHTMAP_PROGRAM)
+        .blend(BlendMode::Opaque)
+        .depth(DepthMode::Disabled)
+        .cull(CullMode::None)
+        .build();
+    let _ro1 = factory.create_render_object(vb1, idx1, &mat1, false);
+
+    // Same MaterialIdentity (same ProgramKey id, same blend/depth/cull, empty textures),
+    // but a conflicting ProgramDesc on that ProgramKey must panic even though
+    // `material_cache` already holds an entry for that identity.
+    let (vb2, idx2) = make_quad_pos_norm_uv(0.0);
+    let mat2 = MaterialDef::builder(&CONFLICTING_PROGRAM)
+        .blend(BlendMode::Opaque)
+        .depth(DepthMode::Disabled)
+        .cull(CullMode::None)
+        .build();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ro2 = factory.create_render_object(vb2, idx2, &mat2, false);
+    }));
+    assert!(
+        result.is_err(),
+        "conflicting ProgramDesc with same ProgramKey must panic before material_cache hit"
     );
 }
 

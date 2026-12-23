@@ -112,7 +112,7 @@ pub enum VulkanProgramArtifacts {
 }
 
 /// VitaGL-backend shader source for a [`ProgramDesc`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VitaGlProgramArtifacts {
     Cg {
         vert: &'static [u8],
@@ -143,7 +143,7 @@ pub struct CustomFullscreenEffect {
 /// and pass `&MY_PROGRAM` to [`super::MaterialDef::builder`] and
 /// [`super::ComponentFactory::supports_program`]. The engine never needs to know
 /// about game-specific programs at compile time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgramDesc {
     /// Stable unique identifier (e.g. `"openpal4.effect"`).
     pub id: &'static str,

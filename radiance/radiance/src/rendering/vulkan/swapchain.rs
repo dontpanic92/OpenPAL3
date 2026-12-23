@@ -423,7 +423,6 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
-        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         water_reflection_ubo: Option<&super::water_reflection::ReflectionCameras>,
         reflection_sun: &[Rc<VulkanRenderObject>],
         reflection_only: &[Rc<VulkanRenderObject>],
@@ -431,8 +430,27 @@ impl SwapChain {
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
         scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
+        let shadow_tile_size = shadow_tile_size.filter(|_| plan.has_shadow_pass());
+        let bloom = bloom.filter(|_| {
+            plan.has_fullscreen_effect(|e| matches!(e, crate::rendering::FullscreenEffect::Bloom))
+        });
+        let custom_fullscreen_effect = plan.passes().iter().find_map(|p| match p {
+            crate::rendering::FramePass::Fullscreen {
+                effect: crate::rendering::FullscreenEffect::Custom(effect),
+                ..
+            } => Some(*effect),
+            _ => None,
+        });
+        let water_reflection_ubo = water_reflection_ubo.filter(|_| plan.has_water_reflection());
+        let color_visibility = color_visibility.filter(|_| plan.has_pixel_readback());
+        let scatter = scatter.filter(|_| {
+            plan.has_fullscreen_effect(|e| {
+                matches!(e, crate::rendering::FullscreenEffect::LightScatter)
+            })
+        });
+
         let harbor_requested = water_reflection_ubo.is_some()
-            && transparent_objects
+            && Self::collect_plan_main_draws(plan, main_draw_list)
                 .iter()
                 .any(|obj| uses_harbor_refraction(obj));
         // Keep the offscreen path when the swapchain cannot supply the refraction blit.
@@ -577,204 +595,222 @@ impl SwapChain {
             },
         ];
 
-        // Directional shadow depth pass — recorded before the main scene pass
-        // (and before the offscreen pass in Logical mode) so the depth map is
-        // available for sampling. Only runs when the scene has a sun.
-        if let Some(tile_size) = shadow_tile_size {
-            self.record_shadow_pass(
-                command_buffer,
-                per_frame_descriptor_set,
-                shadow_casters,
-                dub_manager,
-                tile_size,
-            );
-        }
-
-        if let Some(cameras) = water_reflection_ubo {
-            let (sky_ds, sun_ds) = if harbor_active {
-                self.harbor_water.as_mut().map_or((None, None), |pass| {
-                    (
-                        Some(pass.sky_camera_frames.write(image_index, &cameras.sky)),
-                        cameras
-                            .sun
-                            .as_ref()
-                            .map(|ubo| pass.sun_camera_frames.write(image_index, ubo)),
-                    )
-                })
-            } else {
-                (None, None)
-            };
-            let reflection = if harbor_active {
-                self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
-            } else {
-                self.water_reflection.as_mut()
-            };
-            if let Some(refl) = reflection {
-                let refl_ds = refl.update_ubo(image_index, &cameras.world);
-                let refl_rp = refl.render_pass();
-                let refl_fb = refl.framebuffer(image_index);
-                let refl_extent = refl.extent;
-                let harbor_clear = [
-                    vk::ClearValue {
-                        color: vk::ClearColorValue {
-                            float32: [0.0, 128.0 / 255.0, 200.0 / 255.0, 1.0],
-                        },
-                    },
-                    clear_values[1],
-                ];
-                let refl_begin = vk::RenderPassBeginInfo::default()
-                    .render_pass(refl_rp)
-                    .framebuffer(refl_fb)
-                    .render_area(
-                        vk::Rect2D::default()
-                            .offset(vk::Offset2D::default().x(0).y(0))
-                            .extent(refl_extent),
-                    )
-                    .clear_values(if harbor_active {
-                        &harbor_clear
-                    } else {
-                        &clear_values
-                    });
-                self.device.cmd_begin_render_pass(
-                    command_buffer,
-                    &refl_begin,
-                    vk::SubpassContents::INLINE,
-                );
-                self.device.cmd_set_viewport(
-                    command_buffer,
-                    crate::math::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: refl_extent.width as f32,
-                        height: refl_extent.height as f32,
-                    },
-                );
-                let pipelines = if harbor_active {
-                    &mut self.harbor_water.as_mut().unwrap().scene_pipelines
-                } else {
-                    &mut self.pipeline_manager
-                };
-                let is_sky = |obj: &&Rc<VulkanRenderObject>| {
-                    obj.material().key().depth == crate::rendering::DepthMode::Skybox
-                };
-                let is_terrain = |obj: &&Rc<VulkanRenderObject>| {
-                    obj.material().program_spec().surface_role()
-                        == crate::rendering::SurfaceRole::Terrain
-                };
-                let deferred_skin = |obj: &&Rc<VulkanRenderObject>| {
-                    super::water_reflection::is_harbor_deferred_skin(obj)
-                };
-                if let Some(sky_ds) = sky_ds {
-                    Self::bind_scene_set(
-                        &self.device,
-                        pipelines,
-                        command_buffer,
-                        sky_ds,
-                        [opaque_objects, cutout_objects, &[]],
-                    );
-                    Self::draw_bucket(
-                        &self.device,
-                        pipelines,
-                        command_buffer,
-                        opaque_objects.iter().filter(is_sky),
-                        dub_manager,
-                    );
-                }
-                match cameras.scope {
-                    crate::scene::WaterReflectionScope::SkyOnly => {}
-                    crate::scene::WaterReflectionScope::TerrainOnly => {
-                        Self::bind_scene_set(
-                            &self.device,
-                            pipelines,
+        // Execute pre-scene passes (directional shadow map and water reflection)
+        // in the exact order declared by `plan.passes()`.
+        let mut shadow_recorded = false;
+        let mut reflection_recorded = false;
+        for pass in plan.passes() {
+            match pass {
+                crate::rendering::FramePass::DrawRange {
+                    target: crate::rendering::RenderTargetId::ShadowMap,
+                    ..
+                } if !shadow_recorded => {
+                    shadow_recorded = true;
+                    if let Some(tile_size) = shadow_tile_size {
+                        self.record_shadow_pass(
                             command_buffer,
-                            refl_ds,
-                            [
-                                opaque_objects,
-                                &[],
-                                if harbor_active { reflection_only } else { &[] },
-                            ],
-                        );
-                        Self::draw_bucket(
-                            &self.device,
-                            pipelines,
-                            command_buffer,
-                            opaque_objects.iter().filter(is_terrain).chain(
-                                reflection_only
-                                    .iter()
-                                    .filter(|obj| harbor_active && is_terrain(obj)),
-                            ),
+                            per_frame_descriptor_set,
+                            shadow_casters,
                             dub_manager,
+                            tile_size,
                         );
                     }
-                    crate::scene::WaterReflectionScope::Full => {
-                        Self::bind_scene_set(
-                            &self.device,
-                            pipelines,
-                            command_buffer,
-                            refl_ds,
-                            [
-                                opaque_objects,
-                                cutout_objects,
-                                if harbor_active { reflection_only } else { &[] },
-                            ],
-                        );
-                        Self::draw_bucket(
-                            &self.device,
-                            pipelines,
-                            command_buffer,
-                            opaque_objects
-                                .iter()
-                                .filter(|obj| sky_ds.is_none() || !is_sky(obj))
-                                .chain(cutout_objects)
-                                .chain(
-                                    reflection_only
-                                        .iter()
-                                        .filter(|obj| harbor_active && !deferred_skin(obj)),
-                                ),
-                            dub_manager,
-                        );
-                        if let Some(sun_ds) = sun_ds {
-                            Self::bind_scene_set(
-                                &self.device,
-                                pipelines,
+                }
+                crate::rendering::FramePass::DrawRange {
+                    target: crate::rendering::RenderTargetId::WaterReflection,
+                    ..
+                } if !reflection_recorded => {
+                    reflection_recorded = true;
+                    if let Some(cameras) = water_reflection_ubo {
+                        let (sky_ds, sun_ds) = if harbor_active {
+                            self.harbor_water.as_mut().map_or((None, None), |pass| {
+                                (
+                                    Some(pass.sky_camera_frames.write(image_index, &cameras.sky)),
+                                    cameras
+                                        .sun
+                                        .as_ref()
+                                        .map(|ubo| pass.sun_camera_frames.write(image_index, ubo)),
+                                )
+                            })
+                        } else {
+                            (None, None)
+                        };
+                        let reflection = if harbor_active {
+                            self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
+                        } else {
+                            self.water_reflection.as_mut()
+                        };
+                        if let Some(refl) = reflection {
+                            let refl_ds = refl.update_ubo(image_index, &cameras.world);
+                            let refl_rp = refl.render_pass();
+                            let refl_fb = refl.framebuffer(image_index);
+                            let refl_extent = refl.extent;
+                            let harbor_clear = [
+                                vk::ClearValue {
+                                    color: vk::ClearColorValue {
+                                        float32: [0.0, 128.0 / 255.0, 200.0 / 255.0, 1.0],
+                                    },
+                                },
+                                clear_values[1],
+                            ];
+                            let refl_begin = vk::RenderPassBeginInfo::default()
+                                .render_pass(refl_rp)
+                                .framebuffer(refl_fb)
+                                .render_area(
+                                    vk::Rect2D::default()
+                                        .offset(vk::Offset2D::default().x(0).y(0))
+                                        .extent(refl_extent),
+                                )
+                                .clear_values(if harbor_active {
+                                    &harbor_clear
+                                } else {
+                                    &clear_values
+                                });
+                            self.device.cmd_begin_render_pass(
                                 command_buffer,
-                                sun_ds,
-                                [&[], &[], reflection_sun],
+                                &refl_begin,
+                                vk::SubpassContents::INLINE,
                             );
-                            Self::draw_bucket(
-                                &self.device,
-                                pipelines,
+                            self.device.cmd_set_viewport(
                                 command_buffer,
-                                reflection_sun.iter(),
-                                dub_manager,
+                                crate::math::Rect {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    width: refl_extent.width as f32,
+                                    height: refl_extent.height as f32,
+                                },
                             );
-                        }
-                        if harbor_active {
-                            let mut skin = transparent_objects
-                                .iter()
-                                .chain(reflection_only)
-                                .filter(deferred_skin);
-                            if let Some(first) = skin.next() {
+                            let pipelines = if harbor_active {
+                                &mut self.harbor_water.as_mut().unwrap().scene_pipelines
+                            } else {
+                                &mut self.pipeline_manager
+                            };
+                            let is_sky = |obj: &&Rc<VulkanRenderObject>| {
+                                obj.material().key().depth == crate::rendering::DepthMode::Skybox
+                            };
+                            let is_terrain = |obj: &&Rc<VulkanRenderObject>| {
+                                obj.material().program_spec().surface_role()
+                                    == crate::rendering::SurfaceRole::Terrain
+                            };
+                            let deferred_skin = |obj: &&Rc<VulkanRenderObject>| {
+                                super::water_reflection::is_harbor_deferred_skin(obj)
+                            };
+                            if let Some(sky_ds) = sky_ds {
                                 Self::bind_scene_set(
                                     &self.device,
                                     pipelines,
                                     command_buffer,
-                                    refl_ds,
-                                    [&[], &[], std::slice::from_ref(first)],
+                                    sky_ds,
+                                    [opaque_objects, cutout_objects, &[]],
                                 );
                                 Self::draw_bucket(
                                     &self.device,
                                     pipelines,
                                     command_buffer,
-                                    std::iter::once(first).chain(skin),
+                                    opaque_objects.iter().filter(is_sky),
                                     dub_manager,
                                 );
-                                crate::perf::count("vulkan.harbor_reflection_blended_skin", 1);
                             }
+                            match cameras.scope {
+                                crate::scene::WaterReflectionScope::SkyOnly => {}
+                                crate::scene::WaterReflectionScope::TerrainOnly => {
+                                    Self::bind_scene_set(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        refl_ds,
+                                        [
+                                            opaque_objects,
+                                            &[],
+                                            if harbor_active { reflection_only } else { &[] },
+                                        ],
+                                    );
+                                    Self::draw_bucket(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        opaque_objects.iter().filter(is_terrain).chain(
+                                            reflection_only
+                                                .iter()
+                                                .filter(|obj| harbor_active && is_terrain(obj)),
+                                        ),
+                                        dub_manager,
+                                    );
+                                }
+                                crate::scene::WaterReflectionScope::Full => {
+                                    Self::bind_scene_set(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        refl_ds,
+                                        [
+                                            opaque_objects,
+                                            cutout_objects,
+                                            if harbor_active { reflection_only } else { &[] },
+                                        ],
+                                    );
+                                    Self::draw_bucket(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        opaque_objects
+                                            .iter()
+                                            .filter(|obj| sky_ds.is_none() || !is_sky(obj))
+                                            .chain(cutout_objects)
+                                            .chain(reflection_only.iter().filter(|obj| {
+                                                harbor_active && !deferred_skin(obj)
+                                            })),
+                                        dub_manager,
+                                    );
+                                    if let Some(sun_ds) = sun_ds {
+                                        Self::bind_scene_set(
+                                            &self.device,
+                                            pipelines,
+                                            command_buffer,
+                                            sun_ds,
+                                            [&[], &[], reflection_sun],
+                                        );
+                                        Self::draw_bucket(
+                                            &self.device,
+                                            pipelines,
+                                            command_buffer,
+                                            reflection_sun.iter(),
+                                            dub_manager,
+                                        );
+                                    }
+                                    if harbor_active {
+                                        let mut skin = transparent_objects
+                                            .iter()
+                                            .chain(reflection_only)
+                                            .filter(deferred_skin);
+                                        if let Some(first) = skin.next() {
+                                            Self::bind_scene_set(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                refl_ds,
+                                                [&[], &[], std::slice::from_ref(first)],
+                                            );
+                                            Self::draw_bucket(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                std::iter::once(first).chain(skin),
+                                                dub_manager,
+                                            );
+                                            crate::perf::count(
+                                                "vulkan.harbor_reflection_blended_skin",
+                                                1,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            self.device.cmd_end_render_pass(command_buffer);
                         }
                     }
                 }
-                self.device.cmd_end_render_pass(command_buffer);
+                _ => {}
             }
         }
 
@@ -863,9 +899,8 @@ impl SwapChain {
                 command_buffer,
                 image_index,
                 main_ubo,
-                opaque_objects,
-                cutout_objects,
-                transparent_objects,
+                main_draw_list,
+                plan,
                 dub_manager,
                 &clear_values,
             );
@@ -1176,7 +1211,7 @@ impl SwapChain {
         viewport: Viewport,
         clear_values: &[vk::ClearValue],
         frame_set: vk::DescriptorSet,
-        [opaque, cutout, transparent]: [&[Rc<VulkanRenderObject>]; 3],
+        _buckets: [&[Rc<VulkanRenderObject>]; 3],
         main_draw_list: &[Rc<VulkanRenderObject>],
         plan: &crate::rendering::FramePlan,
         draws: &DrawFrame,
@@ -1211,36 +1246,19 @@ impl SwapChain {
                 frame_set,
                 [main_draw_list, &[], &[]],
             );
-            for pass in plan.passes() {
-                if let crate::rendering::FramePass::DrawRange {
-                    target:
-                        crate::rendering::RenderTargetId::PrimaryColor
-                        | crate::rendering::RenderTargetId::SceneColor,
-                    list: crate::rendering::DrawListKind::Main,
-                    range,
-                    ..
-                } = pass
-                {
-                    Self::draw_bucket(
-                        device,
-                        pipelines,
-                        command,
-                        main_draw_list[range.clone()].iter(),
-                        draws,
-                    );
-                }
-            }
+            Self::record_plan_main_draws(device, pipelines, command, plan, main_draw_list, draws);
             draws.record_quads(device, command, pipelines);
             return;
         };
-        let split = transparent
-            .iter()
-            .position(|obj| {
-                obj.material().program_spec().surface_role() == crate::rendering::SurfaceRole::Water
-            })
-            .expect("harbor refraction requires a visible water surface");
+        let ordered = Self::collect_plan_main_draws(plan, main_draw_list);
+        let split = ordered.iter().position(|obj| {
+            obj.material().program_spec().surface_role() == crate::rendering::SurfaceRole::Water
+        });
+        let (before_water, after_water) = match split {
+            Some(pos) => ordered.split_at(pos),
+            None => (ordered.as_slice(), &[][..]),
+        };
         crate::perf::count("vulkan.harbor_refraction_snapshot", 1);
-        let (before_water, after_water) = transparent.split_at(split);
         let harbor = self.harbor_water.as_mut().unwrap();
         let capture = &mut harbor.snapshots[index];
         begin_scene(capture.scene.render_pass().vk_render_pass(), clear_values);
@@ -1249,13 +1267,13 @@ impl SwapChain {
             &mut capture.scene,
             command,
             frame_set,
-            [opaque, cutout, before_water],
+            [main_draw_list, &[], &[]],
         );
         Self::draw_bucket(
             device,
             &mut capture.scene,
             command,
-            opaque.iter().chain(cutout).chain(before_water),
+            before_water.iter().copied(),
             draws,
         );
         Self::bind_scene_set(
@@ -1263,7 +1281,7 @@ impl SwapChain {
             &mut capture.mask,
             command,
             mask_set,
-            [&[], &[], after_water],
+            [main_draw_list, &[], &[]],
         );
         Self::draw_bucket(
             device,
@@ -1271,6 +1289,7 @@ impl SwapChain {
             command,
             after_water
                 .iter()
+                .copied()
                 .filter(|obj| writes_water_refraction_mask(obj)),
             draws,
         );
@@ -1285,16 +1304,71 @@ impl SwapChain {
             &mut capture.scene,
             command,
             frame_set,
-            [&[], &[], after_water],
+            [main_draw_list, &[], &[]],
         );
         Self::draw_bucket(
             device,
             &mut capture.scene,
             command,
-            after_water.iter(),
+            after_water.iter().copied(),
             draws,
         );
         draws.record_quads(device, command, &mut capture.scene);
+    }
+
+    /// Collect the ordered `DrawListKind::Main` render objects emitted by
+    /// `plan.passes()` for `PrimaryColor` / `SceneColor` passes.
+    pub(super) fn collect_plan_main_draws<'a>(
+        plan: &crate::rendering::FramePlan,
+        main_draw_list: &'a [Rc<VulkanRenderObject>],
+    ) -> Vec<&'a Rc<VulkanRenderObject>> {
+        let mut ordered = Vec::new();
+        for pass in plan.passes() {
+            if let crate::rendering::FramePass::DrawRange {
+                target:
+                    crate::rendering::RenderTargetId::PrimaryColor
+                    | crate::rendering::RenderTargetId::SceneColor,
+                list: crate::rendering::DrawListKind::Main,
+                range,
+                ..
+            } = pass
+            {
+                ordered.extend(main_draw_list[range.clone()].iter());
+            }
+        }
+        ordered
+    }
+
+    /// Shared authoritative executor for `DrawListKind::Main` passes in a
+    /// [`crate::rendering::FramePlan`]. Used by swapchain scene color,
+    /// offscreen render targets, and [`super::headless::HeadlessSceneRenderer`].
+    pub(super) fn record_plan_main_draws(
+        device: &Device,
+        pipelines: &mut PipelineManager,
+        command: vk::CommandBuffer,
+        plan: &crate::rendering::FramePlan,
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        draws: &DrawFrame,
+    ) {
+        for pass in plan.passes() {
+            if let crate::rendering::FramePass::DrawRange {
+                target:
+                    crate::rendering::RenderTargetId::PrimaryColor
+                    | crate::rendering::RenderTargetId::SceneColor,
+                list: crate::rendering::DrawListKind::Main,
+                range,
+                ..
+            } = pass
+            {
+                Self::draw_bucket(
+                    device,
+                    pipelines,
+                    command,
+                    main_draw_list[range.clone()].iter(),
+                    draws,
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1303,9 +1377,8 @@ impl SwapChain {
         command: vk::CommandBuffer,
         image: usize,
         ubo: &PerFrameUniformBuffer,
-        opaque: &[Rc<VulkanRenderObject>],
-        cutout: &[Rc<VulkanRenderObject>],
-        transparent: &[Rc<VulkanRenderObject>],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        plan: &crate::rendering::FramePlan,
         draws: &DrawFrame,
         clear_values: &[vk::ClearValue],
     ) {
@@ -1329,32 +1402,35 @@ impl SwapChain {
                 height: extent.height as f32,
             },
         );
+        let ordered = Self::collect_plan_main_draws(plan, main_draw_list);
+        let split = ordered.iter().position(|obj| {
+            obj.material().program_spec().surface_role() == crate::rendering::SurfaceRole::Water
+        });
+        let (before_water, after_water) = match split {
+            Some(pos) => ordered.split_at(pos),
+            None => (ordered.as_slice(), &[][..]),
+        };
         Self::bind_scene_set(
             &self.device,
             &mut pass.scene_pipelines,
             command,
             per_frame,
-            [opaque, cutout, transparent],
+            [main_draw_list, &[], &[]],
         );
         Self::draw_bucket(
             &self.device,
             &mut pass.scene_pipelines,
             command,
-            opaque
-                .iter()
-                .chain(cutout)
-                .chain(transparent.iter().take_while(|obj| {
-                    obj.material().program_spec().surface_role()
-                        != crate::rendering::SurfaceRole::Water
-                })),
+            before_water.iter().copied(),
             draws,
         );
         Self::draw_bucket(
             &self.device,
             &mut pass.mask_pipelines,
             command,
-            transparent
+            after_water
                 .iter()
+                .copied()
                 .filter(|obj| writes_water_refraction_mask(obj)),
             draws,
         );
@@ -1716,22 +1792,14 @@ impl SwapChain {
             per_frame_descriptor_set,
             [draw_list, &[], &[]],
         );
-        for pass in plan.passes() {
-            if let crate::rendering::FramePass::DrawRange {
-                list: crate::rendering::DrawListKind::Main,
-                range,
-                ..
-            } = pass
-            {
-                Self::draw_bucket(
-                    &self.device,
-                    pipelines,
-                    command_buffer,
-                    draw_list[range.clone()].iter(),
-                    dub_manager,
-                );
-            }
-        }
+        Self::record_plan_main_draws(
+            &self.device,
+            pipelines,
+            command_buffer,
+            plan,
+            draw_list,
+            dub_manager,
+        );
 
         self.device.cmd_end_render_pass(command_buffer);
         self.device.end_command_buffer(command_buffer)?;

@@ -397,62 +397,6 @@ impl VulkanRenderingEngine {
         }
     }
 
-    fn build_render_candidates(&self) -> Vec<crate::rendering::RenderCandidate> {
-        let mut candidates = Vec::with_capacity(
-            self.scratch.opaque.len()
-                + self.scratch.cutout.len()
-                + self.scratch.transparent_ordered.len(),
-        );
-        for (idx, (obj, meta)) in self
-            .scratch
-            .opaque
-            .iter()
-            .zip(self.scratch.opaque_meta.iter())
-            .chain(
-                self.scratch
-                    .cutout
-                    .iter()
-                    .zip(self.scratch.cutout_meta.iter()),
-            )
-            .chain(
-                self.scratch
-                    .transparent_ordered
-                    .iter()
-                    .zip(self.scratch.transparent_meta.iter()),
-            )
-            .enumerate()
-        {
-            let mat = obj.material();
-            let key = mat.key();
-            candidates.push(crate::rendering::RenderCandidate {
-                candidate_index: idx,
-                entity_index: meta.entity_index,
-                object_index: meta.object_index,
-                program: key.program,
-                blend: key.blend,
-                depth: key.depth,
-                cull: key.cull,
-                casts_shadow: mat.params().casts_shadow,
-                world_bounds: meta.world_bounds.map(|(min, max)| {
-                    let center = [
-                        0.5 * (min[0] + max[0]),
-                        0.5 * (min[1] + max[1]),
-                        0.5 * (min[2] + max[2]),
-                    ];
-                    let dx = max[0] - center[0];
-                    let dy = max[1] - center[1];
-                    let dz = max[2] - center[2];
-                    crate::math::BoundingSphere {
-                        center,
-                        radius: (dx * dx + dy * dy + dz * dz).sqrt(),
-                    }
-                }),
-                camera_distance_sq: meta.camera_distance_sq,
-            });
-        }
-        candidates
-    }
-
     fn prepare_view_plan(
         &self,
         scene: Option<&CoreScene>,
@@ -464,71 +408,36 @@ impl VulkanRenderingEngine {
         shadow_tile_size: Option<u32>,
         custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
-    ) -> crate::rendering::PreparedView {
-        use crate::rendering::{
-            DefaultScenePreparer, DrawListKind, ScenePrepareContext, ScenePreparer,
-        };
-
-        let default_lighting = crate::scene::SceneLighting::default();
-        let lighting_ref = scene.map(|s| s.lighting());
-        let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
-        let candidates = self.build_render_candidates();
-        let shadow_cascade_counts: Vec<usize> =
-            self.scratch.shadow_casters.iter().map(Vec::len).collect();
-        let has_harbor_refraction = self.scratch.primary_water.is_some()
-            && self
-                .scratch
-                .transparent_ordered
-                .iter()
-                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
-
-        let ctx = ScenePrepareContext {
+    ) -> super::culling::PreparedViewExecution {
+        match self.scratch.prepare_view(
+            scene,
             view_purpose,
             camera,
             viewport_extent,
             clocks,
             capabilities,
-            candidates: &candidates,
-            lighting,
-            opaque_count: self.scratch.opaque.len(),
-            cutout_count: self.scratch.cutout.len(),
-            transparent_count: self.scratch.transparent_ordered.len(),
-            shadow_cascade_counts: &shadow_cascade_counts,
-            reflection_sun_count: self.scratch.reflection_sun.len(),
-            reflection_only_count: self.scratch.reflection_only.len(),
-            primary_water: self.scratch.primary_water,
-            has_harbor_refraction,
+            shadow_tile_size,
             custom_fullscreen_effect,
             color_visibility_probe,
-            shadow_tile_size,
-        };
-
-        let preparer = scene
-            .map(CoreScene::scene_preparer)
-            .unwrap_or_else(|| Rc::new(DefaultScenePreparer));
-        let prepared = preparer.prepare_view(&ctx);
-
-        let main_len = prepared
-            .custom_draws
-            .as_ref()
-            .map_or(candidates.len(), Vec::len);
-        let validate_list_len = |list: DrawListKind| match list {
-            DrawListKind::Main => main_len,
-            DrawListKind::ShadowCascade(c) => {
-                shadow_cascade_counts.get(c as usize).copied().unwrap_or(0)
+        ) {
+            Ok(exec) => exec,
+            Err(err) => {
+                log::error!(
+                    "ScenePreparer emitted invalid PreparedView for {view_purpose:?}: {err}; falling back to DefaultScenePreparer"
+                );
+                self.scratch.prepare_default_view(
+                    scene,
+                    view_purpose,
+                    camera,
+                    viewport_extent,
+                    clocks,
+                    capabilities,
+                    shadow_tile_size,
+                    custom_fullscreen_effect,
+                    color_visibility_probe,
+                )
             }
-            DrawListKind::Reflection => self.scratch.opaque.len(),
-            DrawListKind::ReflectionSun => self.scratch.reflection_sun.len(),
-            DrawListKind::ReflectionOnly => self.scratch.reflection_only.len(),
-        };
-
-        if let Err(err) = prepared.validate(&capabilities, candidates.len(), validate_list_len) {
-            log::error!(
-                "ScenePreparer emitted invalid PreparedView for {view_purpose:?}: {err}; falling back to DefaultScenePreparer"
-            );
-            return DefaultScenePreparer.prepare_view(&ctx);
         }
-        prepared
     }
 
     fn submit_offscreen(
@@ -618,7 +527,7 @@ impl VulkanRenderingEngine {
             elapsed_ms: elapsed.as_millis() as u64,
             water_time: scene.inner::<CoreScene>().water_time(),
         };
-        let prepared = {
+        let execution = {
             let camera = scene.camera();
             self.prepare_view_plan(
                 Some(scene.inner::<CoreScene>()),
@@ -632,21 +541,8 @@ impl VulkanRenderingEngine {
                 None,
             )
         };
-        let default_draws: Vec<_> = self
-            .scratch
-            .opaque
-            .iter()
-            .chain(self.scratch.cutout.iter())
-            .chain(self.scratch.transparent_ordered.iter())
-            .cloned()
-            .collect();
-        let resolved_draws: Vec<_> = match prepared.custom_draws.as_ref() {
-            Some(custom) => custom
-                .iter()
-                .map(|draw| default_draws[draw.candidate_index].clone())
-                .collect(),
-            None => default_draws,
-        };
+        let resolved_draws = execution.main_draws;
+        let prepared = execution.prepared;
 
         // Record + submit the offscreen pass.
         let target_cmd = target.vk_command_buffer();
@@ -1345,7 +1241,7 @@ impl VulkanRenderingEngine {
         };
 
         let scene_extent = swapchain!().scene_extent();
-        let prepared = self.prepare_view_plan(
+        let execution = self.prepare_view_plan(
             scene,
             crate::rendering::ViewPurpose::Main,
             camera,
@@ -1360,47 +1256,6 @@ impl VulkanRenderingEngine {
             self.custom_fullscreen_effect,
             color_visibility.as_ref().map(|probe| probe.center),
         );
-        let plan_shadow_tile_size = prepared.plan.has_shadow_pass().then_some(tile_size);
-        let plan_bloom = lighting.5.filter(|_| {
-            prepared
-                .plan
-                .has_fullscreen_effect(|e| matches!(e, crate::rendering::FullscreenEffect::Bloom))
-        });
-        let plan_custom_fullscreen = prepared.plan.passes().iter().find_map(|p| match p {
-            crate::rendering::FramePass::Fullscreen {
-                effect: crate::rendering::FullscreenEffect::Custom(effect),
-                ..
-            } => Some(*effect),
-            _ => None,
-        });
-        let plan_water_reflection = water_reflection_ubo
-            .as_ref()
-            .filter(|_| prepared.plan.has_water_reflection());
-        let plan_color_visibility = color_visibility
-            .as_ref()
-            .filter(|_| prepared.plan.has_pixel_readback());
-        let plan_scatter = camera.zip(lighting.11).filter(|_| {
-            prepared.plan.has_fullscreen_effect(|e| {
-                matches!(e, crate::rendering::FullscreenEffect::LightScatter)
-            })
-        });
-
-        let default_draws: Vec<_> = self
-            .scratch
-            .opaque
-            .iter()
-            .chain(self.scratch.cutout.iter())
-            .chain(self.scratch.transparent_ordered.iter())
-            .cloned()
-            .collect();
-        let main_draw_list: Vec<_> = if let Some(custom) = prepared.custom_draws.as_ref() {
-            custom
-                .iter()
-                .map(|draw| default_draws[draw.candidate_index].clone())
-                .collect()
-        } else {
-            default_draws
-        };
 
         let command_buffer = swapchain!()
             .record_command_buffers(
@@ -1408,21 +1263,20 @@ impl VulkanRenderingEngine {
                 &self.scratch.opaque,
                 &self.scratch.cutout,
                 &self.scratch.transparent_ordered,
-                &main_draw_list,
-                &prepared.plan,
+                &execution.main_draws,
+                &execution.prepared.plan,
                 &self.scratch.shadow_casters,
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
-                plan_shadow_tile_size,
-                plan_bloom,
-                plan_custom_fullscreen,
-                plan_water_reflection,
+                shadow_data.map(|_| tile_size),
+                lighting.5,
+                water_reflection_ubo.as_ref(),
                 &self.scratch.reflection_sun,
                 &self.scratch.reflection_only,
                 &ubo,
-                plan_color_visibility,
-                plan_scatter,
+                color_visibility.as_ref(),
+                camera.zip(lighting.11),
             )
             .unwrap();
 
