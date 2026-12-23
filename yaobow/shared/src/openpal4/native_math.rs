@@ -2,7 +2,10 @@ use radiance::math::Vec3;
 
 pub(super) fn vector_length(vector: Vec3) -> f32 {
     let (x, y, z) = (f64::from(vector.x), f64::from(vector.y), f64::from(vector.z));
-    let squared = (x * x + y * y + z * z) as f32;
+    sqrt_lookup((x * x + y * y + z * z) as f32)
+}
+
+pub(super) fn sqrt_lookup(squared: f32) -> f32 {
     if squared == 0. || !squared.is_finite() {
         return squared;
     }

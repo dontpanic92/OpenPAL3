@@ -7423,6 +7423,31 @@ does not change navigation or movement-event queries. BSP candidate
 selection uses sector bounds rather than the retail collision tree, and
 the older collision plugin format is not supported.
 
+An offline Q05 control ran the native optimizer, pose rebuild and
+RenderWare queries in both retail builds against the stock BSP and ten
+class-4 clumps. The harness bound the world and camera-only clump list
+directly and supplied empty atomic plugin extensions in place of the
+omitted EVF payloads; it did not replay scene startup or player input.
+At aim `(-700, 200, 2060)`, upward with desired radius 150, the right
+probe hits `camWall04` before the BSP. The first update leaves the eye
+at Y=350 and stores radius `0x4281f03e`; the second publishes Y=264.96924.
+With that panel disabled, the up probe's BSP hit sets radius
+`0x4287bff5`. This is also the stored radius when testing the BSP from
+full distance, where the first eye publication again stays at Y=350.
+Moving the aim to Y=1000 clears both sources and publishes radius
+`0x429d213d` after a 100 ms update. The port matches the cached hit
+positions and radius bits on this path. Its camera-only length calculation
+now rounds each square and addition before the lookup, as the native
+`0x006677a0` call does at RenderWare's `0x007f` control word. Wide
+precision returned `0x4287bff6` for the same BSP hit. Other callers of
+the lookup and the two-direction NPC BSP query are unchanged.
+
+A separate `camWall01` replay at `(-1300, 80, -525)` holds the shortened
+radius after disabling its clump, despite four fresh misses, until the
+aim moves to Y=1000. The port regression checks this hold and release
+within 0.00002 units; it does not assert bit-exact fractions or the
+winning probe for the panel's nearly equal hits.
+
 The M17/2 agent replay isolated the camera updates with 50 ms steps. At
 the obstruction, the first update still published radius 469.042; the
 next published 19.000. Returning to clear space published 24.345 on the

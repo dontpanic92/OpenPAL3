@@ -2,7 +2,7 @@ use anyhow::{Context, ensure};
 use fileformats::{pal4::evf::EvfAtomicMesh, rwbs::sector::Sector};
 use radiance::math::{Mat44, Vec3};
 
-use super::native_math::vector_length;
+use super::native_math::sqrt_lookup;
 
 const PROBE_OFFSET: f32 = 14.96;
 const PRIMARY_MIN: f32 = 19.;
@@ -470,7 +470,9 @@ impl FollowCameraCollision {
             }
         }
         if let Some(point) = primary {
-            let radius = vector_length(Vec3::sub(&point, &axes.target)).max(PRIMARY_MIN);
+            let Vec3 { x, y, z } = Vec3::sub(&point, &axes.target);
+            // The field camera runs at RenderWare's 24-bit x87 precision.
+            let radius = sqrt_lookup(x * x + y * y + z * z).max(PRIMARY_MIN);
             self.hit = Some(Hit { point, radius });
             self.radius = radius.min(desired);
         } else if recovering {
@@ -540,6 +542,108 @@ mod tests {
         assert!(occluders.cast(origin, normal, 20.).is_none());
         occluders.set_occluder_enabled(event_ids[0], true);
         assert!((occluders.cast(origin, normal, 20.).unwrap() - 10.).abs() < 0.01);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q05_follow_camera_collision_and_recovery() {
+        use std::io::Cursor;
+
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::evf::EvfFile, rwbs::read_bsp};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bsp = vfs
+            .read_to_end("/gamedata/PALWorld/Q05/Q05/Q05.bsp")
+            .unwrap();
+        let evf = vfs
+            .read_to_end("/gamedata/scenedata/Q05/Q05/Q05.evf")
+            .unwrap();
+        let mut geometry = CameraCollision::default();
+        geometry
+            .add_bsp(&read_bsp(&bsp).unwrap()[0].sector)
+            .unwrap();
+        let mut cam_wall = [None; 2];
+        for (index, event) in EvfFile::read(&mut Cursor::new(evf))
+            .unwrap()
+            .events
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(mesh) = event.camera_occluder().unwrap() {
+                match event.name.to_string().unwrap().as_str() {
+                    "camWall01" => cam_wall[0] = Some(index),
+                    "camWall04" => cam_wall[1] = Some(index),
+                    _ => {}
+                }
+                geometry.add_occluder(index, mesh).unwrap();
+            }
+        }
+        let [cache_wall, nearer_wall] = cam_wall.map(Option::unwrap);
+        let mut axes = CameraAxes {
+            target: Vec3::new(-700., 200., 2060.),
+            away: Vec3::UP,
+            right: Vec3::EAST,
+            up: Vec3::BACK,
+        };
+        let [up, down, _, _] = axes.probes(150.);
+        let assert_navigation = |geometry: &CameraCollision| {
+            assert!(!geometry.npc_bsp_clear(up[0], up[1]));
+            assert!(geometry.npc_bsp_clear(down[0], down[1]));
+        };
+        assert_navigation(&geometry);
+
+        let dt = 0.1;
+        let orbit = (0, 150.);
+        let hit_point = |state: &FollowCameraCollision| {
+            let point = state.hit.as_ref().unwrap().point;
+            [point.x, point.y, point.z]
+        };
+        let mut state = FollowCameraCollision::default();
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(axes.eye(radius).y, 350.);
+        assert_eq!(state.radius.to_bits(), 0x4281_f03e);
+        assert_eq!(hit_point(&state), [-685.04, 263.22607, 2060.]);
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(axes.eye(radius).y, 264.96924);
+
+        geometry.set_occluder_enabled(nearer_wall, false);
+        assert_navigation(&geometry);
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(hit_point(&state), [-700., 266.206, 2074.96]);
+        assert_eq!(radius.to_bits(), 0x4287_bff5);
+        assert_eq!(axes.eye(radius).y, 267.8749);
+
+        let mut bsp_only = FollowCameraCollision::default();
+        let radius = bsp_only.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(axes.eye(radius).y, 350.);
+        assert_eq!(bsp_only.radius.to_bits(), 0x4287_bff5);
+        let radius = bsp_only.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(axes.eye(radius).y, 267.8749);
+
+        axes.target.y = 1000.;
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(radius.to_bits(), 0x429d_213d);
+        assert_eq!(axes.eye(radius).y, 1078.565);
+
+        axes.target = Vec3::new(-1300., 80., -525.);
+        let mut state = FollowCameraCollision::default();
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert_eq!(axes.eye(radius).y, 230.);
+        let shortened = state.update(&geometry, &axes, orbit, true, dt);
+        assert!((shortened - 56.418068).abs() <= 0.00002);
+
+        geometry.set_occluder_enabled(cache_wall, false);
+        assert!(
+            axes.probes(150.)
+                .into_iter()
+                .all(|[a, b]| geometry.cast_segment(a, Vec3::sub(&b, &a)).is_none())
+        );
+        assert_eq!(state.update(&geometry, &axes, orbit, true, dt), shortened);
+        axes.target.y = 1000.;
+        let radius = state.update(&geometry, &axes, orbit, true, dt);
+        assert!((radius - 67.10807).abs() <= 0.00002);
     }
 
     #[test]
