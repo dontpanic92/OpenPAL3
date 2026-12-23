@@ -17371,8 +17371,122 @@ The composed launch publishes the matching camera target
 `(1243.006958, 497.665802, -796.374512)`. Both dumps agree over
 5,468 admitted updates, ending with all four party actors active,
 both named NPCs hidden, 75 active roots, and no detached tails.
-This stops after the launch update, before executing the first
-shot's field, actor, and effect draw queues.
+This update replay stops just before draw; the separate draw probe
+restores its exact tick-5484 memory in each dump.
+
+The restored camera begins with eye `(2036.93579, 698.88281,
+-1311.95801)` and clips `5/11278.1767578125`. Both dumps complete
+the camera begin, arena draw, and camera end with the same ordered
+CPU trace: BSP (162 of 227 leaves and 688 atomic callbacks), 83 GOB
+draw callbacks, party primary, NPC primary, three arena drains,
+party secondary, NPC secondary, EFT, and party tail. Each actor
+scan calls four party slots or 30 NPCs in the same order within
+that roster. Neither hidden NPC (`MN001` or `MN002`) is called.
+These are admitted callbacks, not a count of individual GPU draws.
+
+The draw starts and ends with all four queues empty. The three
+arena drains (`+0x10c`, `+0x12c`, `+0x11c`) are empty when visited;
+the EFT drain (`runtime+0x34`) takes 80 rows from five 16-atomic
+Clumps enqueued during BSP traversal. It invokes 80 saved callbacks
+in sorted order, then makes 168 separate procedural pipeline calls.
+Both dumps make 984 atomic sphere tests during traversal. All 688
+accepted atomics enter the same distance wrapper (`0x0063c1e0`);
+only 80 proceed to enqueue. The wrapper measures squared 3D distance
+from the active RenderWare camera frame to the atomic frame's world
+translation, not the sphere center (`0x0063c24f`–`0x0063c2a9`).
+The limit is inclusive: at Q09Y all 688 comparisons use `1200²`,
+and the 80 frame-origin accepts reproduce the exact enqueue sequence
+without using the sphere distances. Replaying only the distance limit
+at 1800 units leaves all 688 BSP accepts intact and admits 94 queue
+entries in both dumps. The sphere center still supplies the
+independent queue sort key. Starting `H_008` with the authored GOB
+clip flag forced off still installs the atomic wrapper in both dumps,
+including on the detached tail. OpenPAL4 applies the hard cutoff
+to GOB-bound EFT Clump atomics independently of the procedural clip
+flag; it does not fade them or change the effect clocks.
+
+The EFT queue's five equal-distance pairs include three pairs whose
+order would differ under a stable descending distance sort. Given
+the captured rows in native enqueue order and their exact `f32`
+keys, OpenPAL4's `sort_native_deferred` reproduces all 80 callback
+positions. The port's stock `MC001/001` pose calculation also
+produces the captured target and matches the eye within 0.01
+world units, independently of the previous eye. These comparisons
+do not establish that OpenPAL4's collector generates those same
+inputs from its inherited scene.
+The trace ends at CPU submission: unresolved skinned pipeline bodies
+and graphics-device operations are adapted, so it does not establish
+retail GPU output or pixel parity.
+
+The effects-enabled OpenPAL4 headless replay starts the stock script
+at the same post-load PC and advances real field, actor, and effect
+updates, with three-poll dialog and 3,098-poll movie adapters. It reaches
+the movie at tick 1990 and shot `001` at 5128, both 356 ticks earlier
+than the retail fixture. The elapsed movie-start-to-shot interval is
+the same; the earlier pre-movie divergence is not localized here.
+At the shot, the viewport half-window, clips, four visible party slots
+and exact 30-NPC roster match the native capture. The 1,065 visible port
+Clump atomics yield 688 BSP/frustum accepts, a one-to-one sphere match
+to the native callbacks within 0.001 units. Without the frame-origin
+cutoff, the port's geometry would admit all 688 to the deferred path.
+With the cutoff it admits exactly the same 80 atomics as both dumps,
+with no extras. Of their sort keys, 67 are bit-exact and the rest differ
+by at most eight `f32` ULPs.
+
+The Q09Y GOB-bound Clumps still lack a native queue owner in the port:
+their current eligibility guard selects the distance fallback.
+Both retail camera begins execute 2,529 atomic sync callbacks through
+`0x006b4c30`, including all 1,065 effect Clump atomics, before arena
+traversal. All 984 sphere-probed atomics match the port's inherited
+relative sync order, and all 80 queue members carry BSP paths and
+sync keys in the port. No queue member carries a live native owner.
+The headless replay feeds its admitted rows through the renderer's
+actual Rust key construction and `order_transparent`. With live
+metadata the result matches 74 of 80 retail callback positions. Only
+three equal-key pairs are reversed: positions 27–28, 42–43, and 59–60
+(one-based). Supplying one shared owner to the readback only, with the
+same port BSP paths, sync keys, and sphere distances, reproduces the
+native enqueue order and all 80 draw positions. Thus the missing owner
+selects the fallback; neither the inherited sync order nor admission
+causes the mismatch at this shot.
+
+The GOB eligibility guard remains unchanged. This one frame does not
+establish that the port tracks the first dirty write across later GOB
+reparenting, restart, or detach. The readback stops before Vulkan
+material checks and GPU submission; it also does not compare the
+original arena's GOB draw traversal or procedural output.
+
+An offline control in both retail builds activated stock `effect092`
+(`H_008`) and captured the camera-begin sync, BSP enqueue, and saved
+callback sequences. Binding its existing handle (`0x00639710` →
+`0x00628070`) to another frame with the same world pose queued all
+16 atomics for sync without changing their callback registration or
+EFT queue. Rebinding to a frame eight units farther along X produced
+the same 16 sync ordinals on the same queue. Calling GOB activation
+again (`0x0059bc00`, with an existing handle) gave it a new handle and
+left no detached old group. Calling smooth stop (`0x00639b60`)
+instead detached the group at its previous world pose and queued a
+fresh 16 syncs with unchanged callback registration.
+
+Starting again before that tail retired put two distinct Clumps on the
+same runtime queue. On the first draw after the new root's update,
+camera begin synced all 16 old atomics before the 16 new ones; the BSP
+enqueued the new Clump before the old one, each in reverse sync order.
+The saved callbacks interleaved them on the shared queue by distance,
+including equal-key pairs. After the detached countdown expired only
+the new Clump's 16 rows remained. Both builds agreed on the complete
+CPU sequences.
+
+In the port, `GobFrame` samples the GOB pose rather than attaching the
+modeled frame group to the GOB's frame. `begin_instance_drain` freezes
+that pose but does not publish an explicit deferred-frame detach
+write. With an unchanged matrix and no independent object write or
+animation, the object update cannot reconstruct the native same-pose
+sync. Thus the retail callback lifetime is established for this stock
+case, but the port cannot use that lifetime alone to select native
+sorting: it would also need explicit external frame writes in native
+order. The guard remains in place for active roots and no ownership
+change is made for detached tails.
 
 The stock NPC factory gives both actors a nonzero `actor+0x18`.
 Their Show callback therefore skips the direct BSP Clump add at

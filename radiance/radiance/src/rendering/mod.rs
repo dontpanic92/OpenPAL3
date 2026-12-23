@@ -44,7 +44,7 @@ pub use video_player::VideoPlayer;
 #[cfg(vitagl)]
 pub use vitagl::VitaGLRenderingEngine;
 #[cfg(vulkan)]
-pub use vulkan::VulkanRenderingEngine;
+pub use vulkan::{VulkanRenderingEngine, deferred_atomic_geometry, deferred_atomic_order_readback};
 
 /// Engine-side mirror of the user-facing `SceneScaleMode` flag. Lives
 /// here (rather than in the downstream `shared` crate) so the radiance

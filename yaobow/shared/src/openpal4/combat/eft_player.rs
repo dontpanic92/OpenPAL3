@@ -926,6 +926,7 @@ struct EftUpdateOutputs<'a> {
     next_camera_order: &'a mut u64,
     next_draw_order: &'a Cell<u64>,
     deferred_queue_owner: &'a Rc<()>,
+    clip_distance: &'a Rc<Cell<f32>>,
     next_particle_order: &'a Cell<u64>,
     wobble_ticks: fn() -> u32,
     battle_time_scale: Option<&'a mut f32>,
@@ -1135,7 +1136,7 @@ pub struct EftCombatPlayer {
     deferred_queue_owner: Rc<()>,
     next_particle_order: Rc<Cell<u64>>,
     shared_field_order: bool,
-    clip_distance: f32,
+    clip_distance: Rc<Cell<f32>>,
     active: Vec<ActiveEftInstance>,
     next_poll_order: u64,
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
@@ -1170,7 +1171,7 @@ impl Default for EftCombatPlayer {
             deferred_queue_owner: Rc::new(()),
             next_particle_order: Rc::new(Cell::new(0)),
             shared_field_order: false,
-            clip_distance: 1200.0,
+            clip_distance: Rc::new(Cell::new(1200.0)),
             active: Vec::new(),
             next_poll_order: 0,
             live_amf_stop_tags: HashSet::new(),
@@ -2990,7 +2991,7 @@ impl EftCombatPlayer {
     }
 
     pub(in crate::openpal4) fn set_clip_distance(&mut self, distance: f32) {
-        self.clip_distance = distance;
+        self.clip_distance.set(distance);
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -3083,6 +3084,7 @@ impl EftCombatPlayer {
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &self.next_draw_order,
             deferred_queue_owner: &self.deferred_queue_owner,
+            clip_distance: &self.clip_distance,
             next_particle_order: &self.next_particle_order,
             wobble_ticks,
             battle_time_scale: battle_clock.then_some(&mut self.time_scale),
@@ -3482,10 +3484,11 @@ impl EftCombatPlayer {
     }
 
     pub(in crate::openpal4) fn prepare_effect_draws(&mut self, eye: Vec3) {
+        let clip_distance = self.clip_distance.get();
         let mut draws = Vec::new();
         for instance in &mut self.active {
             let frame = root_effect_frame(instance);
-            prepare_instance_draws(instance, &frame, eye, self.clip_distance, &mut draws);
+            prepare_instance_draws(instance, &frame, eye, clip_distance, &mut draws);
         }
         if draws.is_empty() {
             return;
@@ -3497,8 +3500,8 @@ impl EftCombatPlayer {
             .unwrap_or(&mut self.task_random_seed);
         for draw in draws {
             let object = draw.object;
-            let visible = object.visible
-                && effect_within_clip(draw.clip, draw.source, eye, self.clip_distance);
+            let visible =
+                object.visible && effect_within_clip(draw.clip, draw.source, eye, clip_distance);
             if visible && thunder_refresh_due(object.thunder_timer) {
                 rebuild_thunder_bolt_points(
                     &mut object.thunder_points,
@@ -3533,7 +3536,7 @@ impl EftCombatPlayer {
     }
 
     pub(super) fn collect_overlay_sprites(&self, eye: Vec3) -> Vec<EftParticleSprite> {
-        self.collect_sprites_with_view(Some((eye, self.clip_distance)))
+        self.collect_sprites_with_view(Some((eye, self.clip_distance.get())))
     }
 
     fn collect_sprites_with_view(&self, view: Option<(Vec3, f32)>) -> Vec<EftParticleSprite> {
@@ -4502,6 +4505,12 @@ fn update_instance_tasks(
             )
         ))
     .then_some(out.deferred_queue_owner);
+    // GOB Clumps use the field distance wrapper even when procedural clipping is disabled.
+    let clump_clip_distance = matches!(
+        inst.root_orientation,
+        Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::GobPosition(_))
+    )
+    .then_some(out.clip_distance);
     let socket_modeling = match &inst.attachment_socket {
         Some((Some(_), offset)) if parent_frame.is_none() => Some(place_socket_effect_frame(
             Transform::new(),
@@ -4599,6 +4608,7 @@ fn update_instance_tasks(
                                 entity,
                                 take_eft_draw_order(out.next_draw_order),
                                 deferred_owner,
+                                clump_clip_distance,
                             );
                         }
                         obj_rt.clump_frame_written = true;
@@ -6828,7 +6838,7 @@ impl EftRumpTrail {
         for copy in self.clumps.iter().take(count) {
             // Unfilled clones are detached and shown before their first capture.
             if copy.prepare(authored_frame, color) {
-                set_clump_draw_order(&copy.entity, take_eft_draw_order(order), owner);
+                set_clump_draw_order(&copy.entity, take_eft_draw_order(order), owner, None);
                 copy.entity.set_visible(true);
             }
         }
@@ -6990,8 +7000,26 @@ fn take_eft_draw_order(next_order: &Cell<u64>) -> u64 {
     order
 }
 
-fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64, owner: Option<&Rc<()>>) {
-    update_clump_draw_order(entity, Some((order, owner)));
+struct ClumpDrawRegistration<'a> {
+    order: u64,
+    owner: Option<&'a Rc<()>>,
+    clip_distance: Option<&'a Rc<Cell<f32>>>,
+}
+
+fn set_clump_draw_order(
+    entity: &ComRc<IEntity>,
+    order: u64,
+    owner: Option<&Rc<()>>,
+    clip_distance: Option<&Rc<Cell<f32>>>,
+) {
+    update_clump_draw_order(
+        entity,
+        Some(&ClumpDrawRegistration {
+            order,
+            owner,
+            clip_distance,
+        }),
+    );
 }
 
 fn mark_clump_frame(entity: Option<&ComRc<IEntity>>) {
@@ -7000,9 +7028,12 @@ fn mark_clump_frame(entity: Option<&ComRc<IEntity>>) {
     }
 }
 
-fn update_clump_draw_order(entity: &ComRc<IEntity>, registration: Option<(u64, Option<&Rc<()>>)>) {
+fn update_clump_draw_order(
+    entity: &ComRc<IEntity>,
+    registration: Option<&ClumpDrawRegistration<'_>>,
+) {
     if let Some(rendering) = entity.get_rendering_component() {
-        if let Some((order, owner)) = registration {
+        if let Some(registration) = registration {
             let sphere = entity
                 .get_component(IStaticMeshComponent::uuid())
                 .and_then(|component| component.inner::<StaticMeshComponent>().model_sphere())
@@ -7013,10 +7044,11 @@ fn update_clump_draw_order(entity: &ComRc<IEntity>, registration: Option<(u64, O
                             component.inner::<SkinnedMeshComponent>().model_sphere()
                         })
                 });
-            let key = (WORLD_CLUMP_PASS, order);
+            let key = (WORLD_CLUMP_PASS, registration.order);
             if let Some(sphere) = sphere {
                 rendering.set_deferred_atomic(key, sphere);
-                rendering.set_deferred_queue_owner(owner);
+                rendering.set_deferred_queue_owner(registration.owner);
+                rendering.set_deferred_clip_distance(registration.clip_distance);
             } else {
                 rendering.clear_deferred_atomic();
                 for index in 0..rendering.render_objects().len() {
@@ -17559,15 +17591,10 @@ mod tests {
                 .set_position(&Vec3::from(entry.position));
             let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
             let repeats = int(Effect::TIMES).unwrap();
-            assert!(player.play_gob_effect(
-                &name,
-                effect,
-                repeats,
-                int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0,
-                &owner,
-                &scene,
-                &loader,
-            ));
+            let clipped = int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0;
+            assert!(
+                player.play_gob_effect(&name, effect, repeats, clipped, &owner, &scene, &loader,)
+            );
             if repeats == 1 {
                 count_one_tags.push(name.clone());
             }
@@ -17584,7 +17611,18 @@ mod tests {
         }));
         player.update(0.0);
 
-        fn check_mx(inst: &ActiveEftInstance, atomics: usize) {
+        fn check_mx(inst: &ActiveEftInstance, atomics: usize, clip: f32) {
+            fn check_clip(entity: &ComRc<IEntity>, clip: f32) {
+                if let Some(component) = entity.get_rendering_component()
+                    && component.deferred_atomic().is_some()
+                {
+                    assert_eq!(component.deferred_clip_distance(), Some(clip));
+                }
+                for child in entity.children() {
+                    check_clip(&child, clip);
+                }
+            }
+
             let tag = inst.tag.as_deref().unwrap();
             let i = inst
                 .effect
@@ -17602,14 +17640,16 @@ mod tests {
                     .has_color(Some([255, 255, 255, 254]))
             );
             assert_eq!(deferred_atomic_counts(entity), (atomics, 0), "{tag}");
+            check_clip(entity, clip);
         }
 
         assert_eq!(player.active.len(), expected_atomics.len());
+        player.set_clip_distance(1800.0); // Registered atomics read the current setting.
         for inst in &player.active {
             let atomics = expected_atomics
                 .remove(inst.tag.as_deref().unwrap())
                 .unwrap();
-            check_mx(inst, atomics);
+            check_mx(inst, atomics, 1800.0);
         }
         assert!(expected_atomics.is_empty());
 
@@ -17625,7 +17665,7 @@ mod tests {
                     .find(|inst| inst.tag.as_deref() == Some(tag.as_str()))
                     .unwrap_or_else(|| panic!("{tag} retired with an indefinite Show"));
                 assert_eq!(inst.script_repeats, Some(1), "{tag}");
-                check_mx(inst, 16);
+                check_mx(inst, 16, 1800.0);
             }
         }
     }

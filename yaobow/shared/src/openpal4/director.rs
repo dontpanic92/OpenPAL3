@@ -1252,6 +1252,267 @@ impl IDirectorImpl for OpenPAL4Director {
     }
 }
 
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use crate::openpal4::object_blend::tests::Factory;
+    use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
+    use radiance::{
+        application::Platform,
+        audio::SoftwareAudioEngine,
+        input::CoreInputEngine,
+        scene::{CoreEntity, DefaultSceneManager},
+    };
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q09y_headless_story_reaches_the_night_shot() {
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let mut field =
+            Pal4Scene::load(&loader, input.clone(), "Q09", "Q09Y", "Q09Y", None).unwrap();
+        field.waiting_for_arena_ready = true;
+        super::super::scene::FieldCameraClip::default().project(&field);
+        field.scene.camera_mut().set_aspect(4. / 3.);
+        let module = field.module.clone().unwrap();
+        let scene_manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        scene_manager.push_scene(field.scene.clone());
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session
+            .borrow_mut()
+            .state_mut()
+            .set_scene("Q09".into(), "Q09Y".into());
+        let director = OpenPAL4Director::new(
+            factory,
+            loader,
+            scene_manager.clone(),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(TaskManager::new()),
+            session,
+        );
+        *director.scene.borrow_mut() = field;
+        let after_movie = Rc::new(Cell::new(false));
+        let launched = Rc::new(Cell::new(false));
+        let frame = Rc::new(Cell::new(0));
+        let movie_start = Rc::new(Cell::new(None));
+
+        fn string(vm: &ScriptVm<Pal4VmContext>, handle: u32) -> String {
+            vm.get_object(vm.resolve_object_index(handle).unwrap())
+                .unwrap()
+                .clone()
+        }
+
+        {
+            let mut vm = director.vm.borrow_mut();
+            let mut globals = vm.g.borrow_mut();
+            for binding in &mut globals.functions {
+                match binding.name.as_str() {
+                    "giTalk" => {
+                        binding.func = Box::new(|_, vm| {
+                            let text = vm.stack_pop::<u32>();
+                            assert!(!string(vm, text).is_empty());
+                            if vm.stack_peek::<u32>().is_some_and(|handle| {
+                                vm.get_object(handle as usize)
+                                    .is_some_and(|name| name.len() == 5 && name.starts_with('4'))
+                            }) {
+                                vm.stack_pop::<u32>();
+                            }
+                            let mut polls = 0;
+                            GlobalFunctionState::Yield(Box::new(move |_, _| {
+                                polls += 1;
+                                if polls == 3 {
+                                    ContinuationState::Completed
+                                } else {
+                                    ContinuationState::Loop
+                                }
+                            }))
+                        });
+                    }
+                    "giPlayMovie" => {
+                        let after_movie = after_movie.clone();
+                        let frame = frame.clone();
+                        let movie_start = movie_start.clone();
+                        binding.func = Box::new(move |_, vm| {
+                            let movie = vm.stack_pop::<u32>();
+                            assert_eq!(string(vm, movie).to_ascii_lowercase(), "9k.bik");
+                            movie_start.set(Some(frame.get()));
+                            let mut polls = 0;
+                            let after_movie = after_movie.clone();
+                            GlobalFunctionState::Yield(Box::new(move |_, _| {
+                                polls += 1;
+                                if polls == 3098 {
+                                    after_movie.set(true);
+                                    ContinuationState::Completed
+                                } else {
+                                    ContinuationState::Loop
+                                }
+                            }))
+                        });
+                    }
+                    "giCameraRunSingle" => {
+                        let after_movie = after_movie.clone();
+                        let launched = launched.clone();
+                        let original =
+                            std::mem::replace(&mut binding.func, Box::new(|_, _| unreachable!()));
+                        binding.func = Box::new(move |name, vm| {
+                            if after_movie.get()
+                                && vm
+                                    .stack_peek::<u32>()
+                                    .is_some_and(|id| string(vm, id) == "001")
+                            {
+                                launched.set(true);
+                            }
+                            original(name, vm)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            drop(globals);
+            vm.set_function_by_name2(module, "func2005");
+            // Same post-arena-load entry and operand-stack depth as the retail trace.
+            vm.set_test_pc(0x22);
+            for _ in 0..3 {
+                vm.stack_push(0u32);
+            }
+        }
+
+        let dt = 1. / 60.;
+        let mut launch_tick = None;
+        for tick in 1..=12_000 {
+            frame.set(tick);
+            director.tick_moving_entities(dt);
+            director.tick_rotating_entities(dt);
+            let mut vm = director.vm.borrow_mut();
+            vm.queue_pending_scene_events();
+            assert!(
+                vm.execute_script_tick(dt),
+                "script ended before shot 001 at tick {tick}"
+            );
+            director.scene.borrow().advance_world_mechanisms(dt);
+            vm.update_world(dt, dt, true);
+            scene_manager.update(dt);
+            if launched.get() {
+                launch_tick = Some(tick);
+                break;
+            }
+        }
+        let tick = launch_tick.expect("Q09Y did not reach shot 001");
+        let field = director.scene.borrow();
+        let eye = director.vm.borrow().vm_context.camera_position();
+        assert!(Vec3::sub(&eye, &Vec3::new(2036.9358, 698.8828, -1311.958)).norm() < 0.01);
+        for name in ["MN001", "MN002"] {
+            assert!(!field.get_npc(name).unwrap().visible(), "{name}");
+        }
+        for slot in 0..4 {
+            assert!(field.get_player(slot).visible(), "party slot {slot}");
+        }
+        let mut npcs: Vec<_> = field
+            .npcs()
+            .into_iter()
+            .filter(|npc| npc.visible())
+            .map(|npc| npc.name())
+            .collect();
+        npcs.sort();
+        let scene = &field.scene;
+        let camera = scene.camera();
+        assert_eq!(camera.near_clip(), 5.);
+        assert!((camera.far_clip() - 11278.177).abs() < 0.01);
+        let core = scene.inner::<CoreScene>();
+        let projection = camera.projection_matrix();
+        assert!((projection[0][0].recip() - 0.5).abs() < 1e-6);
+        assert!((projection[1][1].recip() - 0.375).abs() < 1e-6);
+        core.sync_deferred_frames();
+        let trace_atomics = std::env::var_os("PAL4_TRACE_Q09Y_ATOMICS").is_some();
+        let mut atomics = 0;
+        let mut geometric = 0;
+        let mut admitted = 0;
+        let mut keyed = 0;
+        let mut groups = std::collections::BTreeMap::new();
+        let mut queue = Vec::new();
+        for entity in core.visible_entities() {
+            let Some(rendering) = entity.get_rendering_component() else {
+                continue;
+            };
+            let Some(((pass, order), local)) = rendering.deferred_atomic() else {
+                continue;
+            };
+            atomics += 1;
+            let world = entity.world_transform();
+            let (sphere, in_frustum, in_range, sector, distance) =
+                radiance::rendering::deferred_atomic_geometry(
+                    core,
+                    &camera,
+                    world.matrix(),
+                    local,
+                    rendering.deferred_clip_distance(),
+                )
+                .expect("invalid world atomic sphere");
+            let visible = in_frustum && in_range;
+            geometric += usize::from(in_frustum);
+            let sync = entity.inner::<CoreEntity>().deferred_atomic_sync_key();
+            if trace_atomics {
+                eprintln!(
+                    "Q09Y atomic {pass} {order} {visible} {sector:?} {sync:?} {:08x} {:?} {} {:?}",
+                    distance.to_bits(),
+                    sphere.center,
+                    sphere.radius,
+                    entity.name()
+                );
+            }
+            if visible {
+                admitted += 1;
+                if sector.is_some() && sync.is_some() && rendering.deferred_queue_owner().is_some()
+                {
+                    keyed += 1;
+                }
+                *groups.entry(pass).or_insert(0) += 1;
+                queue.push((entity, sector, distance));
+            }
+        }
+        assert_eq!((atomics, geometric, admitted), (1065, 688, 80));
+        assert_eq!(
+            npcs,
+            [
+                "4001", "4006", "4008", "4009", "4010", "4013", "4014", "40161", "4018", "4019",
+                "4021", "4022", "4023", "4024", "4027", "4031", "4032", "4033", "4034", "4035",
+                "4036", "4100", "4101", "4102", "4103", "4104", "4105", "5001", "5002", "5004",
+            ]
+        );
+        assert_eq!(groups.len(), 1);
+        assert!(queue.iter().all(|(entity, sector, _)| {
+            sector.is_some()
+                && entity
+                    .inner::<CoreEntity>()
+                    .deferred_atomic_sync_key()
+                    .is_some()
+        }));
+        let [live, control] = radiance::rendering::deferred_atomic_order_readback(&queue);
+        assert_eq!(keyed, 0);
+        assert_eq!(live.iter().zip(&control).filter(|(a, b)| a != b).count(), 6);
+        if trace_atomics {
+            eprintln!("Q09Y live order {live:?}");
+            eprintln!("Q09Y control order {control:?}");
+        }
+        eprintln!(
+            "Q09Y port movie start {:?}, shot tick {tick}, clips {:?}, visible NPCs {npcs:?}, deferred atomics {atomics}, BSP/frustum {geometric}, including distance gate {admitted}, native-keyed {keyed}, by pass {groups:?}",
+            movie_start.get(),
+            (camera.near_clip(), camera.far_clip())
+        );
+    }
+}
+
 impl IUiLayerImpl for OpenPAL4Director {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
         self.can_capture_frame.set(self.rendered_clean_frame.get());

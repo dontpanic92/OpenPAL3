@@ -5237,6 +5237,33 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q09y_instant_camera_matches_the_launch_draw_pose() {
+        use super::instant_camera_frame;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let file = CameraDataFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/Q09/Q09Y/MC001.cam")
+                .unwrap(),
+        ))
+        .unwrap();
+        let pose = file.get_camera_data("001").unwrap().instant_pose().unwrap();
+        assert!(pose.keep_target);
+        let expected_eye = Vec3::new(2036.9358, 698.8828, -1311.958);
+        for previous_eye in [Vec3::new_zeros(), Vec3::new(-500., 120., 900.)] {
+            let (matrix, target) = instant_camera_frame(previous_eye, pose);
+            let eye = Vec3::new(matrix[0][3], matrix[1][3], matrix[2][3]);
+            assert!(Vec3::sub(&eye, &expected_eye).norm() < 0.01);
+            assert_eq!(
+                [target.x, target.y, target.z],
+                [1151033401u32, 1140380985, 3292993528].map(f32::from_bits)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_camera_distance_deltas_preserve_the_selected_anchor_and_saved_orbit() {
         use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
         use common::store_ext::StoreExt2;
