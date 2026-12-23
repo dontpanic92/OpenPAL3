@@ -141,27 +141,37 @@ impl Pal3StartMenuDirector {
                     s.credits.open();
                 }
             }
-            1 | 4 => {
+            1 => {
                 let Some(atlas) = &self.atlas else {
                     return;
                 };
-                let root = if wid == 1 { "qcym" } else { "bbty" };
+                let supported = if atlas.has_sprite(PAL3_BUTTON) {
+                    atlas.sprite("ui/menu/qcym/background.tga").is_some()
+                } else {
+                    atlas.has_sprite("ui/menu/background.tga")
+                        && atlas.has_sprite("ui/menu/qcym/dt.tga")
+                };
+                if !supported {
+                    return;
+                }
+                if let Some(snapshot) = self.service.movie_gallery(&self.asset_path) {
+                    s.movies.begin(Snapshot::Movies(snapshot));
+                    s.mode = Mode::Dream;
+                    if let Some(bgm) = &self.bgm {
+                        bgm.pause();
+                    }
+                }
+            }
+            4 => {
+                let Some(atlas) = &self.atlas else {
+                    return;
+                };
                 if !atlas.has_sprite(PAL3_BUTTON)
-                    || atlas
-                        .sprite(&format!("ui/menu/{root}/background.tga"))
-                        .is_none()
+                    || atlas.sprite("ui/menu/bbty/background.tga").is_none()
                 {
                     return;
                 }
-                if wid == 1 {
-                    if let Some(snapshot) = self.service.movie_gallery(&self.asset_path) {
-                        s.movies.begin(Snapshot::Movies(snapshot));
-                        s.mode = Mode::Dream;
-                        if let Some(bgm) = &self.bgm {
-                            bgm.pause();
-                        }
-                    }
-                } else if let Some(snapshot) = self.service.minigame_gallery(&self.asset_path) {
+                if let Some(snapshot) = self.service.minigame_gallery(&self.asset_path) {
                     s.minigames.begin(Snapshot::Minigames(snapshot));
                     s.mode = Mode::Bbty;
                 }

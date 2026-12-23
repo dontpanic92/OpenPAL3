@@ -37,7 +37,7 @@ use shared::openpal3::comdef::{
 };
 use shared::openpal3::dialog::Pal3DialogRenderer;
 use shared::openpal3::directors::AdventureDirector;
-use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, record_movie};
+use shared::openpal3::movie_gallery::{MovieUnlocks, Pal3MovieGallery, record_movie};
 use shared::openpal3::save_slots::{Pal3SaveSlots, record_loaded_slot, slot_count_for};
 use shared::openpal3::states::persistent_state::PersistentState;
 use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer, SaveBrowserSound, SaveFont};
@@ -224,7 +224,14 @@ impl Pal3Service {
             Pal3UiAtlas::manifest_path(kind),
         )
         .ok()?;
-        Some(Pal3UiAtlas::create(sprites, &manifest, kind))
+        let positions = Pal3UiAtlas::positions_path(kind)
+            .and_then(|path| common::store_ext::StoreExt2::read_to_end(asset_mgr.vfs(), path).ok());
+        Some(Pal3UiAtlas::create_with_positions(
+            sprites,
+            &manifest,
+            positions.as_deref(),
+            kind,
+        ))
     }
 
     /// Returns the cached `AssetManager` for `asset_path`, mounting
@@ -755,7 +762,14 @@ impl IPal3ServiceImpl for Pal3Service {
             Pal3UiAtlas::manifest_path(kind),
         )
         .ok()?;
-        Some(Pal3UiAtlas::create(sprites, &manifest, kind))
+        let positions = Pal3UiAtlas::positions_path(kind)
+            .and_then(|path| common::store_ext::StoreExt2::read_to_end(asset_mgr.vfs(), path).ok());
+        Some(Pal3UiAtlas::create_with_positions(
+            sprites,
+            &manifest,
+            positions.as_deref(),
+            kind,
+        ))
     }
 
     fn exit_app(&self) {
@@ -766,8 +780,10 @@ impl IPal3ServiceImpl for Pal3Service {
         &self,
         asset_path: &str,
     ) -> Option<ComRc<shared::openpal3::comdef::IPal3MovieGallery>> {
-        (self.last_game.get() == GameType::PAL3)
-            .then(|| Pal3MovieGallery::snapshot(self.asset_manager_for(asset_path).vfs()))
+        let game = self.last_game.get();
+        matches!(game, GameType::PAL3 | GameType::PAL3A).then(|| {
+            Pal3MovieGallery::snapshot_for_game(game, self.asset_manager_for(asset_path).vfs())
+        })
     }
 
     fn minigame_gallery(
@@ -844,20 +860,22 @@ impl IPal3ServiceImpl for Pal3Service {
     }
 
     fn replay_movie(&self, asset_path: &str, index: i32) -> Option<ComRc<IVideoHandle>> {
-        if self.last_game.get() != GameType::PAL3
-            || !MovieUnlocks::load(&MovieUnlocks::path())
+        let game = self.last_game.get();
+        let catalog = shared::openpal3::movie_gallery::movies_for_game(game);
+        if catalog.is_empty()
+            || !MovieUnlocks::load(&MovieUnlocks::path_for_game(game))
                 .ok()?
-                .unlocked(index)
+                .unlocked_in(index, catalog.len())
         {
             return None;
         }
-        let movie = MOVIES.get(usize::try_from(index).ok()?)?;
+        let movie = catalog.get(usize::try_from(index).ok()?)?;
         let cache = self.texture_cache.borrow().clone()?;
         let asset_mgr = self.asset_manager_for(asset_path);
         let reader = asset_mgr
             .try_load_movie_data(movie)
             .map_err(|error| {
-                log::warn!("Cannot replay PAL3 movie {movie}: {error}");
+                log::warn!("Cannot replay {} movie {movie}: {error}", game.app_name());
             })
             .ok()?;
         let engine_rc = self.app.engine();

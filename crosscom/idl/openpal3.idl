@@ -163,6 +163,11 @@ interface IPal3UiAtlas: IUnknown {
     // atlas page (loaded + cached on first use). Callers cache the
     // result; null when the name is unknown or its page failed to load.
     ISprite? sprite(&str name);
+    // PAL3A `UIPos.pos` screen coordinates (top-left on 800x600 canvas),
+    // resolved by sprite name via `UIArtist.plug`'s name-hash table.
+    bool has_position(&str name);
+    int pos_x(&str name);
+    int pos_y(&str name);
     int native_width();
     int native_height();
 }

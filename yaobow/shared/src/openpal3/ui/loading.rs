@@ -75,11 +75,9 @@ impl LoadingScreen {
         if pixels > 0. {
             Self::blit(&c, &self.fill, [210., 529., 210. + pixels, 542.]);
         }
-        Self::blit(
-            &c,
-            &self.fairies[self.fairy],
-            [166. + pixels, 483., 254. + pixels, 547.],
-        );
+        let fairy = &self.fairies[self.fairy];
+        let fairy_height = fairy.as_ref().map_or(64, |s| s.height());
+        Self::blit(&c, fairy, loading_fairy_rect(pixels, fairy_height));
         self.width >= 354. * target
     }
 
@@ -91,16 +89,34 @@ impl LoadingScreen {
                 f64::from(s.u1()),
                 f64::from(s.v1()),
             );
+            let u_frac = ((x1 - x0 + 0.5) / f64::from(s.width())).min(1.);
+            let v_frac = ((y1 - y0 + 0.5) / f64::from(s.height())).min(1.);
             c.sprite_uv(
                 s,
                 [x0, y0, x1, y1],
-                [
-                    u0,
-                    v0,
-                    u0 + (u1 - u0) * (x1 - x0 + 0.5) / f64::from(s.width()),
-                    v0 + (v1 - v0) * (y1 - y0 + 0.5) / f64::from(s.height()),
-                ],
+                [u0, v0, u0 + (u1 - u0) * u_frac, v0 + (v1 - v0) * v_frac],
             );
         }
+    }
+}
+
+pub(crate) fn loading_fairy_rect(pixels: f64, sprite_height: i32) -> [f64; 4] {
+    if sprite_height >= 103 {
+        // PAL3A SetDecorSize(128, 103), offset_y = -17 on 128x128 loading_{3,5}.tga.
+        [146. + pixels, 467., 274. + pixels, 570.]
+    } else {
+        // PAL3 SetDecorSize(88, 64), offset_y = -20.
+        [166. + pixels, 483., 254. + pixels, 547.]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loading_fairy_rect;
+
+    #[test]
+    fn loading_fairy_rect_matches_pal3_and_pal3a_decor_dimensions() {
+        assert_eq!(loading_fairy_rect(10., 64), [176., 483., 264., 547.]);
+        assert_eq!(loading_fairy_rect(10., 128), [156., 467., 284., 570.]);
     }
 }

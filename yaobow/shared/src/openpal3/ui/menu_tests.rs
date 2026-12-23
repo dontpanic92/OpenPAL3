@@ -5224,6 +5224,95 @@ fn shipped_pal3a_q02_opens_the_standalone_handbook_with_native_artwork() {
 }
 
 #[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_outside_menu_ui_sprites_and_positions() {
+    use common::store_ext::StoreExt2;
+
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+    let bytes = vfs
+        .read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
+            crate::openpal3::ui_atlas::AtlasManifest::Plug,
+        ))
+        .unwrap();
+    let manifest = crate::openpal3::loaders::pos::parse(&bytes);
+    let positions = vfs.read_to_end("/basedata/basedata/ui/UIPos.pos").unwrap();
+    let plug = String::from_utf8_lossy(&bytes);
+
+    let pos_for = |path: &str| -> Option<(i32, i32)> {
+        let native_path = path.replace('/', "\\");
+        let hash: u32 = plug
+            .lines()
+            .skip_while(|line| !line.trim().eq_ignore_ascii_case(&native_path))
+            .nth(1)?
+            .trim()
+            .parse()
+            .ok()?;
+        positions[4..].chunks_exact(12).find_map(|entry| {
+            let h = u32::from_le_bytes(entry[0..4].try_into().unwrap());
+            (h == hash).then(|| {
+                (
+                    i32::from_le_bytes(entry[4..8].try_into().unwrap()),
+                    i32::from_le_bytes(entry[8..12].try_into().unwrap()),
+                )
+            })
+        })
+    };
+
+    for (path, expected_size, expected_pos) in [
+        ("UI/Menu/JDHY/wz_jdhy.tga", (188, 47), Some((522, 7))),
+        ("UI/Menu/QCYM/wz_qcym.tga", (188, 47), Some((522, 7))),
+        ("UI/Menu/QCYM/dt.tga", (104, 77), None),
+        ("UI/Menu/QCYM/smk.tga", (457, 59), None),
+        ("UI/Menu/QCYM/A0.tga", (104, 77), None),
+        ("UI/Menu/QCYM/E5.tga", (104, 78), None),
+        ("UI/GameMainUI/System/1zc.tga", (64, 64), Some((35, 75))),
+        ("UI/GameMainUI/System/1dk.tga", (64, 64), Some((35, 75))),
+        ("UI/GameMainUI/System/5zc.tga", (64, 64), Some((35, 75))),
+        ("UI/GameMainUI/System/5dk.tga", (64, 64), Some((35, 75))),
+        ("UI/GameMainUI/System/jt.tga", (47, 64), None),
+        ("UI/GameMainUI/System/jtdk.tga", (47, 64), None),
+    ] {
+        let sprite = manifest.get(path).unwrap_or_else(|| panic!("missing {path}"));
+        assert_eq!((sprite.w, sprite.h), expected_size, "{path}");
+        assert_eq!(pos_for(path), expected_pos, "{path}");
+    }
+    for row in ['A', 'B', 'C', 'D', 'E'] {
+        for col in 0..6 {
+            let path = format!("UI/Menu/QCYM/{row}{col}.tga");
+            assert!(manifest.get(&path).is_some(), "missing {path}");
+        }
+    }
+    let positions_map = crate::openpal3::loaders::pos::parse_positions(&bytes, &positions);
+    assert_eq!(
+        positions_map.get("ui/menu/jdhy/wz_jdhy.tga"),
+        Some(&(522, 7))
+    );
+    assert_eq!(
+        positions_map.get("ui/menu/qcym/wz_qcym.tga"),
+        Some(&(522, 7))
+    );
+    assert_eq!(
+        positions_map.get("ui/gamemainui/communal/timemoney.tga"),
+        Some(&(597, 0))
+    );
+    assert_eq!(
+        positions_map.get("ui/menu/sub_exit0.tga"),
+        Some(&(745, 539))
+    );
+    let loading3 = vfs
+        .read_to_end("/basedata/basedata/ui/Loading/loading_3.tga")
+        .unwrap();
+    let img = image::load_from_memory_with_format(&loading3, image::ImageFormat::Tga).unwrap();
+    assert_eq!(image::GenericImageView::dimensions(&img), (128, 128));
+    let snapshot = crate::openpal3::movie_gallery::Pal3MovieGallery::snapshot_for_game(
+        crate::GameType::PAL3A,
+        &vfs,
+    );
+    assert_eq!(snapshot.title(0), "片头动画");
+    assert_eq!(snapshot.title(29), "制作群");
+}
+
+#[test]
 fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
     let data = Rc::new(
         menu_data_with_items(&[(7000, "PAL3A cloth", 7)])
@@ -6576,6 +6665,15 @@ impl IPal3UiAtlasImpl for TestAtlas {
     }
     fn sprite(&self, name: &str) -> Option<ComRc<ISprite>> {
         Some(ComRc::from_object(TestSprite(sprite_id(name))))
+    }
+    fn has_position(&self, _: &str) -> bool {
+        false
+    }
+    fn pos_x(&self, _: &str) -> i32 {
+        0
+    }
+    fn pos_y(&self, _: &str) -> i32 {
+        0
     }
     fn native_width(&self) -> i32 {
         800

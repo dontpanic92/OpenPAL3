@@ -49,6 +49,35 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Resolve a sprite's `(x, y)` from PAL3A's `UIPos.pos` when available,
+    /// falling back to `fallback` when absent (e.g. PAL3 or synthetic tests).
+    pub fn pos(&self, name: &str, fallback: (f64, f64)) -> (f64, f64) {
+        self.atlas
+            .filter(|atlas| atlas.has_position(name))
+            .map(|atlas| (f64::from(atlas.pos_x(name)), f64::from(atlas.pos_y(name))))
+            .unwrap_or(fallback)
+    }
+
+    /// Blit a sprite at its `UIPos.pos` coordinates (and natural atlas size
+    /// when `UIPos.pos` is present), falling back to `fallback = [x, y, w, h]`.
+    pub fn blit_pos(&self, name: &str, fallback: [f64; 4]) {
+        if let Some(atlas) = self.atlas {
+            if let Some(sprite) = atlas.sprite(name) {
+                let (x, y, w, h) = if atlas.has_position(name) {
+                    (
+                        f64::from(atlas.pos_x(name)),
+                        f64::from(atlas.pos_y(name)),
+                        f64::from(sprite.width()),
+                        f64::from(sprite.height()),
+                    )
+                } else {
+                    (fallback[0], fallback[1], fallback[2], fallback[3])
+                };
+                self.sprite(Some(&sprite), [x, y, x + w, y + h]);
+            }
+        }
+    }
+
     pub fn sprite(&self, sprite: Option<&ComRc<ISprite>>, rect: [f64; 4]) {
         if let Some(sprite) = sprite {
             self.sprite_uv(

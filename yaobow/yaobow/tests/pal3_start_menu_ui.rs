@@ -205,6 +205,30 @@ fn credits_load_eagerly_outside_manifest_only_for_pal3() {
     }
 }
 
+#[test]
+fn pal3a_atlas_exposes_uipos_coordinates_when_loaded() {
+    use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
+
+    let plug = b"0\r\nui\\menu\\jdhy\\wz_jdhy.tga\r\n123456\r\n0\r\n0\r\n188\r\n47\r\n1024\r\n1024\r\n1.tga\r\n1024\r\n1024\r\n0\r\n";
+    let mut pos = 1u32.to_le_bytes().to_vec();
+    pos.extend_from_slice(&123456u32.to_le_bytes());
+    pos.extend_from_slice(&522i32.to_le_bytes());
+    pos.extend_from_slice(&7i32.to_le_bytes());
+    let atlas = Pal3UiAtlas::create_with_positions(
+        ComRc::from_object(CreditsLoader {
+            loads: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            available: false,
+        }),
+        plug,
+        Some(&pos),
+        AtlasManifest::Plug,
+    );
+    assert!(atlas.has_position("UI\\Menu\\JDHY\\wz_jdhy.tga"));
+    assert_eq!(atlas.pos_x("ui/menu/jdhy/wz_jdhy.tga"), 522);
+    assert_eq!(atlas.pos_y("ui/menu/jdhy/wz_jdhy.tga"), 7);
+    assert!(!atlas.has_position("ui/menu/missing.tga"));
+}
+
 struct TestMovies;
 shared::ComObject_Pal3MovieGallery!(crate::TestMovies);
 impl shared::openpal3::comdef::IPal3MovieGalleryImpl for TestMovies {
@@ -473,6 +497,15 @@ impl IPal3UiAtlasImpl for CoverAtlas {
             return None;
         }
         Some(ComRc::from_object(CoverSprite(name)))
+    }
+    fn has_position(&self, _: &str) -> bool {
+        false
+    }
+    fn pos_x(&self, _: &str) -> i32 {
+        0
+    }
+    fn pos_y(&self, _: &str) -> i32 {
+        0
     }
     fn native_width(&self) -> i32 {
         800
@@ -1097,5 +1130,91 @@ fn native_cover_galleries_playback_capture_and_deferred_minigames() {
     cover_click(&native, 560., 300.);
     assert!(cover_update(&native));
     assert_eq!(*native.calls.minigames.borrow(), [1, 2]);
+    native.director.deactivate();
+}
+
+#[test]
+fn pal3a_save_load_uses_native_portraits_and_banner_and_qcym_movie_gallery() {
+    use radiance::input::Key;
+
+    let native = CoverHarness::new(Some(CoverKind::Pal3a), false);
+    native.recorder.set_display_size(1600, 900);
+
+    // Standalone Save/Load (JDHY): banner + PAL3A 1dk portrait on slot 1, PAL3 jtdk only on slot 99.
+    cover_click(&native, 450., 40.);
+    native.frame(0., 0., false, 0.016);
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/Menu/JDHY/wz_jdhy.tga")
+        )),
+        "PAL3A standalone JDHY must blit its wz_jdhy.tga header banner"
+    );
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/GameMainUI/System/1dk.tga")
+        )),
+        "PAL3A slots 1..=98 must use 1dk/1zc..5dk/5zc portraits"
+    );
+    assert!(
+        !native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/GameMainUI/System/jtdk.tga")
+        )),
+        "PAL3 jt..cq portraits must not be used for PAL3A slot 1"
+    );
+    // Navigate to group 9, slot 99 (PAL3 completion save) and verify jtdk.tga is used there.
+    for _ in 0..9 {
+        cover_key(&native, Key::Right);
+    }
+    for _ in 0..8 {
+        cover_key(&native, Key::Down);
+    }
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/GameMainUI/System/jtdk.tga")
+        )),
+        "PAL3A slot 99 (PAL3 completion save) must use PAL3 jtdk/jt portraits"
+    );
+    cover_key(&native, Key::Escape);
+    native.frame(0., 0., false, 0.016);
+
+    // Open PAL3A QCYM movie gallery (btn_qctm at cover x = 100, y = 300).
+    cover_click(&native, 100., 300.);
+    native.frame(0., 0., false, 0.016);
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/menu/qcym/wz_qcym.tga")
+        )),
+        "PAL3A QCYM must blit wz_qcym.tga"
+    );
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/menu/qcym/A0.tga")
+        )),
+        "PAL3A QCYM must blit unlocked A0.tga"
+    );
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/menu/qcym/dt.tga")
+        )),
+        "PAL3A QCYM must blit dt.tga for locked slots"
+    );
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/menu/qcym/smk.tga")
+        )),
+        "PAL3A QCYM must blit smk.tga description frame"
+    );
+    // Click unlocked slot 0 (x = 50..153, y = 59..135) and confirm replay dispatch.
+    cover_click(&native, 100., 95.);
+    assert!(!cover_update(&native));
+    assert_eq!(*native.calls.requests.borrow(), [0]);
     native.director.deactivate();
 }

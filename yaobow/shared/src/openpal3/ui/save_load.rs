@@ -286,6 +286,7 @@ impl Browser {
         let dy = if standalone { 0. } else { -18. };
         if standalone {
             c.blit("ui/Menu/background.tga", 0., 0., 800., 600.);
+            c.blit_pos("ui/Menu/JDHY/wz_jdhy.tga", [522., 7., 188., 47.]);
         }
         c.blit(&format!("{ROOT}TopBar.tga"), 92. + dx, 47. + dy, 619., 32.);
         c.blit(
@@ -386,17 +387,20 @@ impl Browser {
                             continue;
                         }
                         let x = 106. + dx + f64::from(member) * 64.;
-                        c.blit(
-                            &format!(
+                        let portrait = if slot == 99 {
+                            format!(
                                 "{ROOT}{}{}.tga",
                                 ["jt", "xj", "lk", "zx", "cq"][role as usize],
                                 if selected { "dk" } else { "" }
-                            ),
-                            x,
-                            y + 14.,
-                            64.,
-                            64.,
-                        );
+                            )
+                        } else {
+                            format!(
+                                "{ROOT}{}{}.tga",
+                                role + 1,
+                                if selected { "dk" } else { "zc" }
+                            )
+                        };
+                        c.blit(&portrait, x, y + 14., 64., 64.);
                         self.row_text(c, x, y + 64., &slots.role_level(slot, role).to_string());
                         member += 1;
                     }
@@ -448,13 +452,11 @@ impl Browser {
             }
         }
         if standalone {
-            let back = interactive && p.over(745., 537., 56., 63.);
-            c.blit(
+            let (ex, ey) = c.pos("ui/Menu/Sub_Exit0.tga", (745., 539.));
+            let back = interactive && p.over(ex, ey, 56., 62.);
+            c.blit_pos(
                 &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
-                745.,
-                537.,
-                56.,
-                64.,
+                [ex, ey, 56., 62.],
             );
             if interactive && p.button(&mut self.held, 104, back) {
                 action = -1;

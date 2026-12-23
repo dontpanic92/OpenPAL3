@@ -26,6 +26,8 @@ const NATIVE_HEIGHT: i32 = 600;
 const TLI_PATH: &str = "/basedata/basedata/ui/UILib/UI_opt.tli";
 /// PAL3A's atlas-index manifest (`UIArtist.plug`), replacing UI_opt.tli.
 const PLUG_PATH: &str = "/basedata/basedata/ui/UIArtist.plug";
+/// PAL3A's binary screen-position table (`UIPos.pos`).
+const POS_PATH: &str = "/basedata/basedata/ui/UIPos.pos";
 /// Directory the manifest's atlas-page references resolve against.
 const UILIB_DIR: &str = "/basedata/basedata/ui/UILib/";
 const CREDITS_SPRITE: &str = "ui/uilib/zzq.tga";
@@ -41,6 +43,7 @@ pub enum AtlasManifest {
 pub struct Pal3UiAtlas {
     credits: Option<ComRc<ISprite>>,
     tli: TliDict,
+    positions: HashMap<String, (i32, i32)>,
     /// `lib name (lowercase) -> loaded atlas page` (None once a load
     /// attempt has failed, so we don't retry every lookup).
     pages: RefCell<HashMap<String, Option<ComRc<IAtlasPage>>>>,
@@ -49,23 +52,34 @@ pub struct Pal3UiAtlas {
 ComObject_Pal3UiAtlas!(super::Pal3UiAtlas);
 
 impl Pal3UiAtlas {
-    /// Build an atlas adapter by parsing `UI_opt.tli` from the PAL3 vfs
-    /// reachable through `sprites`, **eagerly loading every distinct
-    /// atlas page up front**. Eager loading is essential: the page
-    /// upload borrows the shared `ImguiTextureCache`, which the imgui
-    /// pump holds borrowed for the whole frame during `render` — so a
-    /// lazy load triggered by a per-frame `sprite(name)` call would
-    /// panic with "RefCell already borrowed". `create` runs outside any
-    /// frame (during director construction), so the uploads are safe
-    /// here and per-frame `sprite` lookups never touch the cache.
+    /// Build an atlas adapter by parsing `UI_opt.tli` or `UIArtist.plug`
+    /// (without `UIPos.pos`).
     pub fn create(
         sprites: ComRc<ISpriteService>,
         manifest_bytes: &[u8],
         kind: AtlasManifest,
     ) -> ComRc<IPal3UiAtlas> {
+        Self::create_with_positions(sprites, manifest_bytes, None, kind)
+    }
+
+    /// Build an atlas adapter, optionally loading PAL3A's `UIPos.pos`
+    /// screen-position table alongside `UIArtist.plug`, **eagerly loading
+    /// every distinct atlas page up front**. Eager loading is essential:
+    /// the page upload borrows the shared `ImguiTextureCache`, which the
+    /// imgui pump holds borrowed for the whole frame during `render`.
+    pub fn create_with_positions(
+        sprites: ComRc<ISpriteService>,
+        manifest_bytes: &[u8],
+        pos_bytes: Option<&[u8]>,
+        kind: AtlasManifest,
+    ) -> ComRc<IPal3UiAtlas> {
         let tli = match kind {
             AtlasManifest::Tli => TliDict::parse(manifest_bytes),
             AtlasManifest::Plug => pos::parse(manifest_bytes),
+        };
+        let positions = match (kind, pos_bytes) {
+            (AtlasManifest::Plug, Some(bytes)) => pos::parse_positions(manifest_bytes, bytes),
+            _ => HashMap::new(),
         };
         let mut pages: HashMap<String, Option<ComRc<IAtlasPage>>> = HashMap::new();
         for (lib, _lw, _lh) in tli.distinct_libs() {
@@ -84,13 +98,15 @@ impl Pal3UiAtlas {
             })
             .flatten();
         log::info!(
-            "Pal3UiAtlas: loaded atlas manifest ({} entries, {} atlases)",
+            "Pal3UiAtlas: loaded atlas manifest ({} entries, {} atlases, {} UIPos entries)",
             tli.len(),
-            pages.len()
+            pages.len(),
+            positions.len()
         );
         ComRc::from_object(Self {
             credits,
             tli,
+            positions,
             pages: RefCell::new(pages),
         })
     }
@@ -100,6 +116,14 @@ impl Pal3UiAtlas {
         match kind {
             AtlasManifest::Tli => TLI_PATH,
             AtlasManifest::Plug => PLUG_PATH,
+        }
+    }
+
+    /// The vfs path of PAL3A's `UIPos.pos` layout table, if applicable.
+    pub fn positions_path(kind: AtlasManifest) -> Option<&'static str> {
+        match kind {
+            AtlasManifest::Tli => None,
+            AtlasManifest::Plug => Some(POS_PATH),
         }
     }
 
@@ -156,6 +180,22 @@ impl IPal3UiAtlasImpl for Pal3UiAtlas {
             entry.w as i32,
             entry.h as i32,
         ))
+    }
+
+    fn has_position(&self, name: &str) -> bool {
+        self.positions.contains_key(&pos::normalize_key(name))
+    }
+
+    fn pos_x(&self, name: &str) -> i32 {
+        self.positions
+            .get(&pos::normalize_key(name))
+            .map_or(0, |&(x, _)| x)
+    }
+
+    fn pos_y(&self, name: &str) -> i32 {
+        self.positions
+            .get(&pos::normalize_key(name))
+            .map_or(0, |&(_, y)| y)
     }
 
     fn native_width(&self) -> i32 {

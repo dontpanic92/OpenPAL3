@@ -547,8 +547,9 @@ impl GlobalState {
     }
 
     pub fn play_movie(&mut self, name: &str) -> Option<(u32, u32)> {
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
-            crate::openpal3::movie_gallery::record_movie(name);
+        let game = self.asset_mgr.game();
+        if matches!(game, crate::GameType::PAL3 | crate::GameType::PAL3A) {
+            crate::openpal3::movie_gallery::record_movie_for_game(game, name);
         }
         let reader = self.asset_mgr.load_movie_data(name);
         let factory = self.asset_mgr.component_factory();

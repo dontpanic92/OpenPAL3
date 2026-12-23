@@ -890,7 +890,8 @@ impl Menu {
         };
         for (position, &(i, name)) in tabs.iter().enumerate() {
             let x = if pal3a {
-                [39., 137., 235., 333., 431., 529., 626.][position]
+                let fallback = [39., 137., 235., 333., 431., 529., 626.][position];
+                c.pos(&format!("{TOOLBAR}{name}1.tga"), (fallback, 547.)).0
             } else {
                 38. + i as f64 * 88.
             };
@@ -2696,7 +2697,7 @@ fn paint_page_preview(c: &Canvas, game: &ComRc<IPal3MenuState>, page: i32) {
 
 fn paint_time_money(c: &Canvas, game: &ComRc<IPal3MenuState>, pal3a: bool) {
     if pal3a {
-        c.blit(&format!("{COMMON}TimeMoney.tga"), 597., 0., 203., 41.);
+        c.blit_pos(&format!("{COMMON}TimeMoney.tga"), [597., 0., 203., 41.]);
     } else {
         c.blit(&format!("{COMMON}TimeMoney.tga"), 596., 0., 203., 64.);
     }
