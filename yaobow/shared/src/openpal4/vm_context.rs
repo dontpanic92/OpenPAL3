@@ -382,6 +382,7 @@ impl ScriptVm<Pal4VmContext> {
         let world_dt = app.begin_world_update(delta_sec);
         if let Some(world_dt) = world_dt {
             self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
+            self.vm_context_mut().tick_scripted_npc_walks(world_dt);
         }
         let app = self.vm_context_mut();
         app.finish_world_update(delta_sec, world_dt.is_some());
@@ -703,10 +704,6 @@ impl Pal4VmContext {
             self.rotating_entities.borrow().len() as u64,
         );
         self.actdrop.advance(delta_sec);
-        // Motion / rotation tweens are ticked by `OpenPAL4Director::update`
-        // (it owns the authoritative `Rc<RefCell<_>>` cells and can call
-        // back into `Pal4VmContext` for the `*_play_animation` completion
-        // hooks).
     }
 
     fn tick_world_effects(&mut self, delta_sec: f32) {
@@ -1276,6 +1273,7 @@ impl Pal4VmContext {
             entity,
             target: target.clone(),
             run,
+            npc_walk: None,
         };
 
         let animation = if run {
@@ -1352,16 +1350,17 @@ impl Pal4VmContext {
             .retain(|blend| blend.entity.ptr_value() != npc.ptr_value());
     }
 
-    pub fn npc_to(&mut self, name: &str, target: &Vec3, run: bool) {
-        let entity = self.scene.borrow().get_npc(name);
-        if entity.is_none() {
+    pub(super) fn npc_to(&mut self, name: &str, target: &Vec3, motion: ScriptNpcMotion) {
+        let Some(entity) = self.scene.borrow().get_npc(name) else {
             return;
-        }
+        };
+        let run = matches!(motion, ScriptNpcMotion::Run);
 
         let moving_entity = MovingEntity {
-            entity: entity.unwrap(),
+            entity,
             target: target.clone(),
             run,
+            npc_walk: matches!(motion, ScriptNpcMotion::Walk).then_some(NpcWalkPhase::Queued),
         };
 
         let animation = if run {
@@ -1374,6 +1373,33 @@ impl Pal4VmContext {
         self.moving_entities
             .borrow_mut()
             .insert(ActorId::Npc(name.to_string()), moving_entity);
+    }
+
+    fn tick_scripted_npc_walks(&mut self, dt: f32) {
+        let mut finished = Vec::new();
+        self.moving_entities.borrow_mut().retain(|actor, movement| {
+            let (ActorId::Npc(name), Some(phase)) = (actor, movement.npc_walk) else {
+                return true;
+            };
+            if !movement.entity.enabled() {
+                return true;
+            }
+            // The route's first update selects its waypoint; a later update
+            // clears the active flag after the destination has been published.
+            movement.npc_walk = Some(match phase {
+                NpcWalkPhase::Queued => NpcWalkPhase::Moving,
+                NpcWalkPhase::Moving if dt > 0. && movement.step(45. * dt) => NpcWalkPhase::Arrived,
+                NpcWalkPhase::Moving => NpcWalkPhase::Moving,
+                NpcWalkPhase::Arrived => {
+                    finished.push(name.clone());
+                    return false;
+                }
+            });
+            true
+        });
+        for npc in finished {
+            self.npc_play_animation(&npc, Pal4ActorAnimation::Idle);
+        }
     }
 
     pub fn npc_moving(&mut self, name: &str) -> bool {
@@ -3273,10 +3299,46 @@ pub enum ActorId {
     Npc(String),
 }
 
+pub(super) enum ScriptNpcMotion {
+    Walk,
+    Run,
+    Back,
+}
+
+#[derive(Clone, Copy)]
+enum NpcWalkPhase {
+    Queued,
+    Moving,
+    Arrived,
+}
+
 pub struct MovingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) target: Vec3,
     pub(crate) run: bool,
+    npc_walk: Option<NpcWalkPhase>,
+}
+
+impl MovingEntity {
+    pub(super) fn is_scripted_npc_walk(&self) -> bool {
+        self.npc_walk.is_some()
+    }
+
+    pub(super) fn step(&self, moving_distance: f32) -> bool {
+        let transform = self.entity.transform();
+        let mut transform = transform.borrow_mut();
+        let pos = transform.position();
+        let diff = Vec3::sub(&self.target, &pos);
+        if diff.norm() < moving_distance {
+            transform.set_position(&self.target);
+            return true;
+        }
+        let direction = Vec3::normalized(&diff);
+        let new_pos = Vec3::add(&pos, &Vec3::scalar_mul(moving_distance, &direction));
+        let look_at = Vec3::new(pos.x, new_pos.y, pos.z);
+        transform.set_position(&new_pos).look_at(&look_at);
+        false
+    }
 }
 
 pub struct RotatingEntity {

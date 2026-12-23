@@ -280,26 +280,13 @@ impl OpenPAL4Director {
         let mut entities = std::mem::take(&mut *self.moving_entities.borrow_mut());
         let mut to_remove = Vec::new();
         for (id, entity) in entities.iter() {
-            let pos = entity.entity.transform().borrow().position();
-            let target = entity.target;
+            if entity.is_scripted_npc_walk() {
+                continue;
+            }
             let speed = if entity.run { RUN_SPEED } else { WALK_SPEED };
 
-            let moving_distance = speed * delta_sec;
-            let diff = Vec3::sub(&target, &pos);
-            let distance = diff.norm();
-            if distance < moving_distance {
-                entity.entity.transform().borrow_mut().set_position(&target);
+            if entity.step(speed * delta_sec) {
                 to_remove.push(id.clone());
-            } else {
-                let direction = Vec3::normalized(&diff);
-                let new_pos = Vec3::add(&pos, &Vec3::scalar_mul(moving_distance, &direction));
-                let look_at = Vec3::new(pos.x, new_pos.y, pos.z);
-                entity
-                    .entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&new_pos)
-                    .look_at(&look_at);
             }
         }
 
@@ -1391,8 +1378,12 @@ mod tests {
         let dt = 1. / 60.;
         let mut launch_tick = None;
         let trace_prefix = std::env::var_os("PAL4_TRACE_Q09Y_PREFIX").is_some();
+        let trace_walk = std::env::var_os("PAL4_TRACE_Q09Y_WALK").is_some();
         let mut previous_pc = None;
         let mut npc_end_action_ticks = [0_u32; 2];
+        let mut walk_wait_start = None;
+        let mut walk_arrival = None;
+        let mut walk_wait_end = None;
         for tick in 1..=12_000 {
             frame.set(tick);
             director.tick_moving_entities(dt);
@@ -1417,6 +1408,23 @@ mod tests {
             }
             director.scene.borrow().advance_world_mechanisms(dt);
             vm.update_world(dt, dt, true);
+            if pc == Some(0x0578) {
+                walk_wait_start.get_or_insert(tick);
+            } else if pc == Some(0x058a) {
+                walk_wait_end.get_or_insert(tick);
+            }
+            if (trace_walk && (17..=230).contains(&tick))
+                || (walk_wait_start.is_some() && walk_arrival.is_none())
+            {
+                let npc = director.scene.borrow().get_npc("MN001").unwrap();
+                let pos = npc.transform().borrow().position();
+                if trace_walk {
+                    eprintln!("Q09Y WALK {tick} {pc:?} {pos:?}");
+                }
+                if pos.x == -49.6717 && pos.z == -1424.1523 {
+                    walk_arrival.get_or_insert(tick);
+                }
+            }
             scene_manager.update(dt);
             if launched.get() {
                 launch_tick = Some(tick);
@@ -1424,6 +1432,12 @@ mod tests {
             }
         }
         let tick = launch_tick.expect("Q09Y did not reach shot 001");
+        let walk_wait = walk_wait_end.unwrap() - walk_wait_start.unwrap();
+        assert!(
+            (186..=187).contains(&walk_wait),
+            "MN001 walk wait: {walk_wait}"
+        );
+        assert_eq!(walk_wait_end.unwrap() - walk_arrival.unwrap(), 2);
         for (port, retail) in npc_end_action_ticks.into_iter().zip([170, 113]) {
             assert!(
                 port.abs_diff(retail) <= 1,

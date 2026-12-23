@@ -16775,9 +16775,9 @@ common destination contains nine points. Both initial routes pass
 through `(37.048, 267.612, -1396.639)` before turning toward their
 individual goals. For the second pair the control seeds the completed
 first goals as origins, not measured script-time transforms.
-`giNpcWalkTo` sets the route controller speed to 45; OpenPAL4's
-script walk tween uses 75 and no intermediate waypoints. Projecting
-only the final height would leave these two discrepancies intact.
+`giNpcWalkTo` sets the route controller speed to 45, not the port's
+former 75-unit default. The port now uses 45 for this NPC command, but
+still does not build the intermediate waypoint list.
 
 With optional actor callbacks unset, stepping `0x006039f0` at 60 Hz
 and speed 45 reaches all four goals in both dumps. Each route first
@@ -16803,6 +16803,33 @@ completion tick does not publish position again. The replay still
 substitutes animation and RenderWare setter work and does not interleave
 the `func2005` waits, so these are actor update ticks, not hide-frame
 timestamps.
+
+In the composed post-load replay, `MN001` receives its first walk on
+tick 20, first moves on 21, publishes the destination on 211, makes
+the route inactive on 212, and releases saved PC `0x0578` on 213.
+The inactive transition runs after script polling. The 187-tick
+wait therefore includes the final publication and one further update.
+OpenPAL4 now advances `giNpcWalkTo` in its post-script NPC phase:
+the first update arms the step without displacement, and the update
+after arrival clears the wait condition. The headless port reaches
+the raw destination on tick 210 and releases on 212, giving a
+186-tick wait instead of 108. It reaches the movie at 2352 and shot
+`001` at 5490, six ticks later than retail; the residual includes
+different synchronous NPC-turn and immediate-section timing.
+
+The five-point route does not mean five positional legs:
+the native controller selects the final node before the first
+displacement. It normalizes the remaining **3D** vector and uses
+the static navigation polygons to resolve the proposed XZ step and
+its Y. A separate offline calculation on the shipped floor found
+that a 45-unit direct step with per-step floor projection reproduces
+the composed `MN001` samples to within 0.00013 world units and lands
+on tick 211. At 45 without projection it lands on 210 and can be
+2.293 units off midwalk, despite reaching the same XZ. That direct
+control does not reproduce the polygon continuity, blocked-edge or
+slide rules of `0x00602f60`, or choose a route around an obstruction.
+The port retains its direct position tween rather than substituting a
+generic height ray for those unmodeled navigation rules.
 
 The adventure update's third argument is not the movie-playing flag.
 The normal window dispatcher (`0x00409190`) passes zero to the render
@@ -17430,12 +17457,11 @@ tick instead of waiting 170 and 113 retail ticks. Both retail handlers
 and install a waiter. The poll (`0x005df780`) checks completion, then
 selects `C01`, falling back to `Z01`, before resuming the script. The
 port now waits for the current action and resumes idle when it ends.
-In the headless replay the two waits now last 170 and 114 ticks, and
-the movie starts at 2272 and shot `001` at 5410, both 74 ticks early.
-The other large timing difference starts at `0x0578`: the first
-`MN001` walk wait holds 187 retail ticks versus 108 in the port, which
-still uses a faster direct tween rather than the native route and
-grounding controller.
+In the headless replay the two waits now last 170 and 114 ticks.
+With that fix alone the movie started at 2272 and shot `001` at
+5410, both 74 ticks early. The other large timing difference was at
+`0x0578`, where the first `MN001` walk wait held 187 retail ticks
+versus 108 with the port's former 75-unit direct tween.
 At the shot, the viewport half-window, clips, four visible party slots
 and exact 30-NPC roster match the native capture. The 1,065 visible port
 Clump atomics yield 688 BSP/frustum accepts, a one-to-one sphere match

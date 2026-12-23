@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, get_str};
-use crate::openpal4::vm_context::Pal4VmContext;
+use crate::openpal4::vm_context::{Pal4VmContext, ScriptNpcMotion};
 
 pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, leader_id: i32);
@@ -659,7 +659,8 @@ pub(super) fn npc_walk_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
     let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-    vm.vm_context.npc_to(&npc_name, &Vec3::new(x, y, z), false);
+    vm.vm_context
+        .npc_to(&npc_name, &Vec3::new(x, y, z), ScriptNpcMotion::Walk);
     wait_npc_move(vm, npc_name, sync)
 }
 
@@ -667,7 +668,8 @@ pub(super) fn npc_run_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
     let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-    vm.vm_context.npc_to(&npc_name, &Vec3::new(x, y, z), true);
+    vm.vm_context
+        .npc_to(&npc_name, &Vec3::new(x, y, z), ScriptNpcMotion::Run);
     wait_npc_move(vm, npc_name, sync)
 }
 
@@ -675,7 +677,8 @@ pub(super) fn npc_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
     let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-    vm.vm_context.npc_to(&npc_name, &Vec3::new(x, y, z), false);
+    vm.vm_context
+        .npc_to(&npc_name, &Vec3::new(x, y, z), ScriptNpcMotion::Back);
     wait_npc_move(vm, npc_name, sync)
 }
 
