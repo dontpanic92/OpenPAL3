@@ -17726,7 +17726,31 @@ All four party positions are within 0.000057 world units. The same
 on all 62 sampled port ticks (1–20 and 5443–5484). Their ages are
 zero before ready, start advancing on tick 17, and reach the retail
 direct-root elapsed value `0x42b646d2` at launch. This compares the
-root update budget, not the port's individual child task clocks.
+root update budget. A separate stock-asset clock fixture drives the
+same EFT manager for 5,468 admitted updates at 60 Hz with one `H_008`
+and one `H_069` root. Their four- and three-task root groups represent
+the 60 and 15 native groups, respectively. All 75 native children have
+the same ordered ten-task program and launch clocks; the fixture
+checks the matching program in both assets, including the two
+predecessor-gated Scale tasks and two Color tasks delayed by one second.
+
+The cold-start trace and a further 150 updates from both saved retail
+launch snapshots establish the child cycle. Counting the first child
+visit as update 1, the Show tasks finish on 2 and the delayed Color
+tasks start on 61. The initial Scale and Color legs finish on 74;
+the dependent Scale legs start on 75. The last Color and Scale legs
+finish on 134 and 148, respectively. The completed rows are still
+visited on 149; there are no child task visits on 150, and the next
+cycle starts on 151. The fixture checks those clock transitions
+through launch, which falls on child cycle update 68. The direct
+root age and running time match bits `0x42b646d2` and `0x42b63e49`.
+For both children, unfinished total elapsed matches the group age
+`0x3f91110e`; immediate and delayed running times match `0x3f8eeeec`
+and `0x3deeeeef`. The completed Show tasks retain running time
+`0x3c888889` and completion time `0x3d088889`, and the two second
+Scale legs are still waiting. The port does not store a separate
+native waiting counter, so that field is not compared. No scheduler
+change was needed for these clock observations.
 
 The restored camera begins with eye `(2036.93579, 698.88281,
 -1311.95801)` and clips `5/11278.1767578125`. Both dumps complete

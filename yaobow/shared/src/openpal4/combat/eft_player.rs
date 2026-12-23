@@ -17671,6 +17671,184 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original H_008/H_069 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_child_task_clocks_at_night_shot() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&data)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        for (name, repeats, show_count) in [("H_008", 1, 3), ("H_069", -1, 2)] {
+            let owner = CoreEntity::create(name.into(), true);
+            assert!(player.play_gob_effect(name, name, repeats, true, &owner, &scene, &loader));
+            let tasks = &player.active.last().unwrap().effect.tasks;
+            assert_eq!(tasks.len(), show_count + 1, "{name}");
+            for (i, task) in tasks.iter().enumerate() {
+                assert_eq!((task.wait_time, task.expect_time), (0.0, -1.0), "{name}");
+                assert!(
+                    if i < show_count {
+                        matches!(task.kind, EftTaskKind::ShowObj)
+                    } else {
+                        matches!(task.kind, EftTaskKind::PlayEffect { .. })
+                    },
+                    "{name}: root task {i}",
+                );
+            }
+        }
+
+        let bits = |clock: &EftTaskClock| {
+            (
+                clock.elapsed.map(f32::to_bits),
+                clock.finished_at.map(f32::to_bits),
+            )
+        };
+        let started = (Some(0), None);
+        let waiting = (None, None);
+        let show_done = (Some(0x3c888889), Some(0x3d088889));
+        for tick in 1..=5468 {
+            let cycle = (tick - 1) % 150 + 1;
+            player.update(1.0 / 60.0);
+            assert_eq!(player.active.len(), 2, "update {tick}");
+            for root in &player.active {
+                let tag = root.tag.as_deref().unwrap();
+                let wrapper = root
+                    .objects
+                    .iter()
+                    .find(|obj| obj.sub_instance.is_some())
+                    .unwrap();
+                let child = wrapper.sub_instance.as_ref().unwrap();
+                assert!(wrapper.sub_playing, "{tag} update {tick}");
+                if tick == 1 {
+                    let authored = [
+                        (0, "show", 2, 0.0, 0.0),
+                        (0, "scale", 2, 0.0, 1.2),
+                        (0, "scale", 1, 0.0, 1.2),
+                        (0, "color", 2, 0.0, 1.2),
+                        (1, "show", 2, 0.0, 0.0),
+                        (1, "color", 2, 0.0, 1.2),
+                        (1, "scale", 2, 0.0, 1.2),
+                        (1, "scale", 1, 0.0, 1.2),
+                        (1, "color", 2, 1.0, 1.2),
+                        (0, "color", 2, 1.0, 1.2),
+                    ];
+                    assert_eq!(child.effect.tasks.len(), authored.len(), "{tag}");
+                    for (task, expected) in child.effect.tasks.iter().zip(authored) {
+                        let kind = match task.kind {
+                            EftTaskKind::ShowObj => "show",
+                            EftTaskKind::Scale { .. } => "scale",
+                            EftTaskKind::ChangeColor { .. } => "color",
+                            _ => panic!("{tag}: unexpected child task {:?}", task.kind),
+                        };
+                        assert_eq!(
+                            (
+                                task.object_index,
+                                kind,
+                                task.wait_mode,
+                                task.wait_time,
+                                task.expect_time
+                            ),
+                            expected,
+                            "{tag}",
+                        );
+                    }
+                }
+                let check = |i: usize, expected| {
+                    assert_eq!(
+                        bits(&child.task_clocks[i]),
+                        expected,
+                        "{tag} update {tick} task {i}"
+                    );
+                };
+                match cycle {
+                    1 => {
+                        assert_eq!(child.age.to_bits(), 0x3c888889, "{tag} update {tick}");
+                        for i in 0..10 {
+                            check(
+                                i,
+                                if [2, 7, 8, 9].contains(&i) {
+                                    waiting
+                                } else {
+                                    started
+                                },
+                            );
+                        }
+                    }
+                    2 => {
+                        check(0, show_done);
+                        check(4, show_done);
+                    }
+                    60 | 61 => {
+                        for i in [8, 9] {
+                            check(i, if cycle == 60 { waiting } else { started });
+                        }
+                    }
+                    64 | 68 => {
+                        let (age, immediate, delayed) = if cycle == 64 {
+                            (0x3f888886, 0x3f866664, 0x3d4cccce)
+                        } else {
+                            (0x3f91110e, 0x3f8eeeec, 0x3deeeeef)
+                        };
+                        assert_eq!(child.age.to_bits(), age, "{tag} update {tick}");
+                        for i in 0..10 {
+                            check(
+                                i,
+                                match i {
+                                    0 | 4 => show_done,
+                                    2 | 7 => waiting,
+                                    8 | 9 => (Some(delayed), None),
+                                    _ => (Some(immediate), None),
+                                },
+                            );
+                        }
+                    }
+                    74 | 75 | 134 | 148 | 149 => {
+                        for (indices, finish_tick, completed_at) in [
+                            ([1, 3], 74, 0x3f9dddda),
+                            ([5, 6], 74, 0x3f9dddda),
+                            ([8, 9], 134, 0x400eeee9),
+                            ([2, 7], 148, 0x401dddd7),
+                        ] {
+                            if cycle >= finish_tick {
+                                for i in indices {
+                                    check(i, (Some(0x3f9bbbb8), Some(completed_at)));
+                                }
+                            }
+                        }
+                        if cycle <= 75 {
+                            for i in [2, 7] {
+                                check(i, if cycle == 74 { waiting } else { started });
+                            }
+                        }
+                        assert_eq!(
+                            task_group_finished(child),
+                            cycle >= 148,
+                            "{tag} update {tick}"
+                        );
+                    }
+                    150 => {
+                        assert_eq!(child.age, 0.0, "{tag} update {tick}");
+                        assert!(child.task_clocks.iter().all(|clock| bits(clock) == waiting));
+                    }
+                    _ => {}
+                }
+                if tick == 5468 {
+                    assert_eq!(root.age.to_bits(), 0x42b646d2, "{tag}");
+                    assert!(
+                        root.task_clocks
+                            .iter()
+                            .all(|clock| bits(clock) == (Some(0x42b63e49), None))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original H_008.eft and hd2.dff; set PAL4_ASSET_ROOT"]
     fn eft_q09y_gob_frame_lifecycle_replays_retail_write_order() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
