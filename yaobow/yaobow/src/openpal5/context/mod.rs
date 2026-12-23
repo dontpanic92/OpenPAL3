@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use imgui::TextureId;
-use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec as AudioCodec};
+use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState};
 use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
@@ -1146,13 +1146,12 @@ impl Pal5ScriptContext {
         }
         self.music_fade_remaining = None;
         match self.asset_loader.load_music(id) {
-            Ok(data) => {
-                let codec = self.audio_codec_for_music(id);
+            Ok((data, codec)) => {
                 self.bgm.set_data(data, codec);
                 self.bgm.set_gain(1.0);
                 self.bgm.play(true);
+                self.scripted_music_id = Some(id);
                 if self.game == shared::GameType::PAL5Q {
-                    self.scripted_music_id = Some(id);
                     super::profile::unlock_soundtrack(id as u32);
                 }
             }
@@ -1230,14 +1229,6 @@ impl Pal5ScriptContext {
                 }
             }
             Err(e) => log::error!("PAL5: PlayCg({cg_id}) failed: {e}"),
-        }
-    }
-
-    fn audio_codec_for_music(&self, music_id: i32) -> AudioCodec {
-        if (201..=210).contains(&music_id) {
-            AudioCodec::Wav
-        } else {
-            AudioCodec::Mp3
         }
     }
 

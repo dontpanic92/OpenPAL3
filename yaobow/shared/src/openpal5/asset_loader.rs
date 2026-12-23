@@ -462,12 +462,16 @@ impl AssetLoader {
         )))
     }
 
-    pub fn load_music(&self, music_id: i32) -> anyhow::Result<Vec<u8>> {
+    pub fn load_music(&self, music_id: i32) -> anyhow::Result<(Vec<u8>, Codec)> {
         let path = self
             .music_paths
             .get(&music_id)
             .ok_or_else(|| anyhow::anyhow!("PAL5 music id {music_id} is unknown"))?;
-        Ok(self.vfs.read_to_end(format!("/Music/{path}"))?)
+        let codec = match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("wav") => Codec::Wav,
+            _ => Codec::Mp3,
+        };
+        Ok((self.vfs.read_to_end(format!("/Music/{path}"))?, codec))
     }
 
     pub fn load_sound(&self, sound_id: i32) -> anyhow::Result<Option<(Vec<u8>, Codec)>> {
