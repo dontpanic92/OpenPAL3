@@ -460,6 +460,45 @@ impl Pal3MenuState {
         std::mem::take(&mut *self.sounds.borrow_mut())
     }
 
+    pub(crate) fn equip_stat_deltas(&self, role: i32, slot: i32, candidate: i32) -> [i32; 4] {
+        let Some(data) = self.data.as_deref() else {
+            return [0; 4];
+        };
+        let Ok(slot) = usize::try_from(slot) else {
+            return [0; 4];
+        };
+        let state = self.state.borrow();
+        let Some(current) = state.stats().attributes(role, data) else {
+            return [0; 4];
+        };
+        let replacement = (candidate > 0).then_some(candidate as u32);
+        let Some(projected) =
+            state
+                .stats()
+                .attributes_with_equipment(role, slot, replacement, data)
+        else {
+            return [0; 4];
+        };
+        [
+            projected.attack - current.attack,
+            projected.defense - current.defense,
+            projected.speed - current.speed,
+            projected.luck - current.luck,
+        ]
+    }
+
+    pub(crate) fn item_func_sort_key(&self, id: i32) -> (i32, i32) {
+        let Some(item) = self
+            .data
+            .as_deref()
+            .and_then(|data| data.item(id as u32))
+        else {
+            return (0, id);
+        };
+        let magnitude: i32 = item.amounts.iter().map(|&v| i32::from(v)).sum();
+        (magnitude, id)
+    }
+
     fn save_audio_settings(&self) -> bool {
         let (mut config, path) = match &self.audio_persistence {
             AudioPersistence::Disabled => return false,

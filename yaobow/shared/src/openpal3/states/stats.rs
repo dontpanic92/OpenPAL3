@@ -357,7 +357,9 @@ impl StatsState {
         let mut armor = 0;
         let mut armor_defense = 0;
         for &(id, quantity) in stock {
-            let item = data.item(id).expect("Sword stock was admitted from the GDB");
+            let item = data
+                .item(id)
+                .expect("Sword stock was admitted from the GDB");
             let attack = i32::from(item.amounts[3]) * quantity;
             let defense = i32::from(item.amounts[4]) * quantity;
             match item.category {
@@ -630,6 +632,21 @@ impl StatsState {
             .map(|character| character.attributes(data, &self.magic_sword))
     }
 
+    pub fn attributes_with_equipment(
+        &self,
+        role_id: i32,
+        slot: usize,
+        candidate: Option<u32>,
+        data: &StatsData,
+    ) -> Option<Attributes> {
+        let mut preview = self.character(role_id)?.clone();
+        if slot >= preview.equipment.len() {
+            return None;
+        }
+        preview.equipment[slot] = candidate;
+        Some(preview.attributes(data, &self.magic_sword))
+    }
+
     pub(crate) fn set_jingtian_weapon(&mut self, id: u32, data: &StatsData) {
         self.characters[0].equipment[5] = Some(id);
         self.characters[0].clamp_resources(data, &self.magic_sword);
@@ -864,7 +881,11 @@ fn native_round(value: f64) -> i32 {
 }
 
 pub(crate) fn kill_flyer_cost(hp: i32) -> i32 {
-    if hp <= 0 { 0 } else { native_round(f64::from(hp) * 0.01).max(1) }
+    if hp <= 0 {
+        0
+    } else {
+        native_round(f64::from(hp) * 0.01).max(1)
+    }
 }
 
 pub(crate) fn kill_flyer_remaining_hp(hp: i32, cost: i32) -> i32 {
@@ -895,15 +916,40 @@ mod tests {
         let mut stats = StatsState::default();
         for character in &mut stats.characters {
             character.base = Attributes::from_values([100; 12]);
-            character.current = Resources { hp: 20, qi: 30, mp: 40 };
+            character.current = Resources {
+                hp: 20,
+                qi: 30,
+                mp: 40,
+            };
             character.equipment = [None; 6];
         }
         stats.encampment_reward(1, 50, &data);
-        assert_eq!(stats.character(1).unwrap().current(), Resources { hp: 70, qi: 30, mp: 40 });
+        assert_eq!(
+            stats.character(1).unwrap().current(),
+            Resources {
+                hp: 70,
+                qi: 30,
+                mp: 40
+            }
+        );
         stats.encampment_reward(2, 100, &data);
-        assert_eq!(stats.character(2).unwrap().current(), Resources { hp: 100, qi: 30, mp: 40 });
+        assert_eq!(
+            stats.character(2).unwrap().current(),
+            Resources {
+                hp: 100,
+                qi: 30,
+                mp: 40
+            }
+        );
         stats.encampment_reward(3, 50, &data);
-        assert_eq!(stats.character(3).unwrap().current(), Resources { hp: 70, qi: 30, mp: 40 });
+        assert_eq!(
+            stats.character(3).unwrap().current(),
+            Resources {
+                hp: 70,
+                qi: 30,
+                mp: 40
+            }
+        );
     }
 
     #[test]
