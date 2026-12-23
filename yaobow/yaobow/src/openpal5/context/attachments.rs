@@ -78,7 +78,6 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: invalid npc.CreateScaledSE scale {scale_percent}");
             return;
         };
-        let defer_translucent = self.game == shared::GameType::PAL5Q && self.passive_scene;
         let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
             log::warn!("PAL5: npc.CreateSE({handle}, {id}) has no NPC");
             return;
@@ -93,14 +92,7 @@ impl Pal5ScriptContext {
                 }
             },
         };
-        match MountedModelEffect::load_scaled(
-            &self.asset_loader,
-            &npc.entity,
-            defer_translucent,
-            table,
-            id,
-            scale,
-        ) {
+        match MountedModelEffect::load_scaled(&self.asset_loader, &npc.entity, table, id, scale) {
             Ok(effect) => {
                 npc.effects.push(effect);
                 sync_npc_visibility(npc);
@@ -132,7 +124,6 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: global.CreateSE({id}) called without an active scene");
             return;
         };
-        let defer_translucent = self.game == shared::GameType::PAL5Q && self.passive_scene;
         if self.npc_effect_table.is_none() {
             match self.asset_loader.vfs().read_to_end("/Config/SETable.tb") {
                 Ok(table) => self.npc_effect_table = Some(table),
@@ -146,14 +137,7 @@ impl Pal5ScriptContext {
         let anchor = CoreEntity::create(format!("pal5-world-se-{id}"), true);
         *anchor.transform().borrow_mut() = transform;
         scene.add_entity(anchor.clone());
-        match MountedModelEffect::load_scaled(
-            &self.asset_loader,
-            &anchor,
-            defer_translucent,
-            table,
-            id,
-            1.,
-        ) {
+        match MountedModelEffect::load_scaled(&self.asset_loader, &anchor, table, id, 1.) {
             Ok(effect) => self.world_effects.push(WorldEffect { anchor, effect }),
             Err(error) => {
                 scene.remove_entity(&anchor);
@@ -186,7 +170,6 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: player.CreateSE({role_id}, {id}) has no player entity");
             return;
         };
-        let defer_translucent = self.game == shared::GameType::PAL5Q && self.passive_scene;
         if self.npc_effect_table.is_none() {
             match self.asset_loader.vfs().read_to_end("/Config/SETable.tb") {
                 Ok(table) => self.npc_effect_table = Some(table),
@@ -197,14 +180,7 @@ impl Pal5ScriptContext {
             }
         }
         let table = self.npc_effect_table.as_deref().unwrap();
-        match MountedModelEffect::load_scaled(
-            &self.asset_loader,
-            &player,
-            defer_translucent,
-            table,
-            id,
-            1.,
-        ) {
+        match MountedModelEffect::load_scaled(&self.asset_loader, &player, table, id, 1.) {
             Ok(effect) => {
                 self.player_effects.entry(role_id).or_default().push(effect);
             }

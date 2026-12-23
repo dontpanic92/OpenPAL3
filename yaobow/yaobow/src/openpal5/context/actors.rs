@@ -28,7 +28,7 @@ const HEAD_BONE_ID: u32 = 115;
 enum NpcPlacement {
     Ground,
     Explicit(f32),
-    Heightfield,
+    Monster,
 }
 
 pub(super) struct HeadTurn {
@@ -738,10 +738,7 @@ impl Pal5ScriptContext {
         let entity = self.scene.as_ref().and_then(|scene| {
             let y = match &placement {
                 NpcPlacement::Explicit(y) => *y,
-                NpcPlacement::Heightfield if !self.passive_scene => {
-                    scene.height_at(x, z).unwrap_or(0.0)
-                }
-                _ => scene.npc_placement_height(x, z),
+                NpcPlacement::Ground | NpcPlacement::Monster => scene.npc_placement_height(x, z),
             };
             self.spawn_model(model_id, Vec3::new(x, y, z))
         });
@@ -781,7 +778,7 @@ impl Pal5ScriptContext {
                     follow: None,
                 },
             );
-            let default = if matches!(placement, NpcPlacement::Heightfield) {
+            let default = if matches!(placement, NpcPlacement::Monster) {
                 None
             } else {
                 self.asset_loader.npc_default_animation(npc_id)
@@ -918,8 +915,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_create_monster(&mut self, monster_id: f64, handle: f64, x: f64, z: f64) {
-        // Native monster placement has a separate ray and server-map precheck.
-        self.create_npc(monster_id, handle, x, z, NpcPlacement::Heightfield);
+        self.create_npc(monster_id, handle, x, z, NpcPlacement::Monster);
     }
 
     pub fn npc_create_object(&mut self, obj_id: f64, handle: f64, x: f64, z: f64, script_id: f64) {

@@ -314,7 +314,6 @@ pub struct Pal5ScriptContext {
     opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
-    passive_scene: bool,
     npc_effect_table: Option<Vec<u8>>,
     script_schedule: WorldScriptSchedule,
     needs_vm_reset: bool,
@@ -425,7 +424,6 @@ impl Pal5ScriptContext {
             opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
-            passive_scene: false,
             npc_effect_table: None,
             script_schedule: WorldScriptSchedule::default(),
             needs_vm_reset: false,
@@ -531,7 +529,6 @@ impl Pal5ScriptContext {
         self.current_map_id = Some(map_id);
         self.play_time_seconds = None;
         self.script_active = false;
-        self.passive_scene = true;
     }
 
     pub(super) fn sync_camera_view(&mut self, dt: f32) {
