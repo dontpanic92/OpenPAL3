@@ -839,3 +839,121 @@ fn gpu_pal4_effect_and_multi_game_isolation_on_shared_renderer() {
         "plain scene after PAL4 scene should be pure yellow with zero state leak, got {px_plain:?}"
     );
 }
+
+#[test]
+#[ignore]
+fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
+    use radiance::rendering::{
+        DepthPolicy, DrawListKind, FramePass, FramePlan, LoadOp, PreparedDraw, PreparedView,
+        RenderTargetId, ScenePrepareContext, ScenePreparer,
+    };
+
+    struct SubsetPreviewPreparer {
+        keep_index: usize,
+    }
+
+    impl ScenePreparer for SubsetPreviewPreparer {
+        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "preview-only-one",
+                target: RenderTargetId::PrimaryColor,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..1,
+            });
+            PreparedView {
+                plan,
+                custom_draws: Some(vec![PreparedDraw {
+                    candidate_index: self.keep_index,
+                }]),
+                secondary_views: vec![],
+            }
+        }
+    }
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+
+    let make_two_quad_scene = |renderer: &HeadlessSceneRenderer, tag: &str| {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        let (vb0, idx0) = make_quad_pos_norm_uv(0.0);
+        let mat0 = SimpleMaterialDef::create_with_image(
+            &format!("{tag}_red"),
+            Some(solid_rgba(240, 20, 20, 255)),
+        )
+        .with_blend(BlendMode::Opaque)
+        .with_depth(DepthMode::Disabled)
+        .with_cull(CullMode::None);
+        attach_quad(renderer, &scene, &format!("{tag}_q0"), vb0, idx0, &mat0);
+
+        let (vb1, idx1) = make_quad_pos_norm_uv(0.0);
+        let mat1 = SimpleMaterialDef::create_with_image(
+            &format!("{tag}_green"),
+            Some(solid_rgba(20, 240, 20, 255)),
+        )
+        .with_blend(BlendMode::Opaque)
+        .with_depth(DepthMode::Disabled)
+        .with_cull(CullMode::None);
+        attach_quad(renderer, &scene, &format!("{tag}_q1"), vb1, idx1, &mat1);
+        scene
+    };
+
+    // Plain scene (default preparer renders both quads -> second quad green wins on top).
+    let plain_scene = make_two_quad_scene(&renderer, "plain_mv");
+    // Preview A: keeps only candidate 0 (red).
+    let preview_a = make_two_quad_scene(&renderer, "prev_a_mv");
+    preview_a
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(SubsetPreviewPreparer { keep_index: 0 }));
+    // Preview B: keeps only candidate 1 (green) and carries distinct custom_frame_params.
+    let preview_b = make_two_quad_scene(&renderer, "prev_b_mv");
+    let mut light_b = SceneLighting::default();
+    light_b.custom_frame_params[0] = [1.0, 2.0, 3.0, 4.0];
+    preview_b.inner::<CoreScene>().set_lighting(light_b);
+    preview_b
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(SubsetPreviewPreparer { keep_index: 1 }));
+
+    // Interleave renders: plain -> preview_a -> preview_b -> plain.
+    let px_plain_1 = center_pixel(
+        &renderer.render_scene_rgba(&plain_scene, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    let px_a = center_pixel(
+        &renderer.render_scene_rgba(&preview_a, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    let px_b = center_pixel(
+        &renderer.render_scene_rgba(&preview_b, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    let px_plain_2 = center_pixel(
+        &renderer.render_scene_rgba(&plain_scene, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+
+    assert!(
+        px_plain_1[1] > 200 && px_plain_1[0] < 50,
+        "plain 1 expected green, got {px_plain_1:?}"
+    );
+    assert!(
+        px_a[0] > 200 && px_a[1] < 50,
+        "preview A expected red, got {px_a:?}"
+    );
+    assert!(
+        px_b[1] > 200 && px_b[0] < 50,
+        "preview B expected green, got {px_b:?}"
+    );
+    assert_eq!(
+        px_plain_1, px_plain_2,
+        "plain scene output must not drift after custom previews"
+    );
+}
