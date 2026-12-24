@@ -28,7 +28,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 cascadeSplits;      // xyz = view-space far depth of cascades 0..2
     vec4 shadowParams;       // x = enabled, y = bias, z = 1/size, w = pcf radius
     vec4 fogColor;           // rgb = linear fog color
-    vec4 fogParams;          // x = enabled, y = start depth, z = end depth, w = static gloss only
+    vec4 fogParams;          // x = general fog, y = start depth, z = end depth, w = secondary fog
     vec4 timeParams;
     vec4 pal3FogParams;
     vec4 pal3FogColor;
@@ -197,9 +197,12 @@ void main() {
     // the (premultiplied) output toward the fog color by view-space depth so
     // distant geometry fades out; `fogColor * outColor.a` keeps the result
     // premultiplied. Matches PAL5's D3D9 linear eye-space fog.
-    bool glossFog = VERTEX_GLOSS && perFrameUbo.shadowParams.x > 0.5 &&
-        perFrameUbo.fogParams.w > 0.5;
-    if ((perFrameUbo.fogParams.x > 0.5 || glossFog) && mat.misc.w < 0.5) {
+    // Retail plain skin takes shader-local fog in the three-region projected pass.
+    bool projectedSkinFog = PAL5_SKIN && perFrameUbo.cascadeSplits.w == 0.0 &&
+        perFrameUbo.cascadeSplits.z == 3.0;
+    bool secondaryFog = (VERTEX_GLOSS || projectedSkinFog) &&
+        perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.fogParams.w > 0.5;
+    if ((perFrameUbo.fogParams.x > 0.5 || secondaryFog) && mat.misc.w < 0.5) {
         float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;

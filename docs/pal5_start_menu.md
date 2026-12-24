@@ -204,6 +204,20 @@ The first-cycle dock worker (455) follows all seven authored patrol entries, inc
 
 The docked ship (527) follows the `mz_stime`/`mz_stimes` timer: 18 seconds on animation 0, then 168 seconds on animation 1, repeating independently of the skippable logo clock. Retail `global.CallScript` (`0x8b7ee0`) queues its invocation through the same command path as the preceding `flag.SetValue`, so the re-arming script reads the newly selected phase. Both ships use NPC row 3149, which names role 13581 and default action 0. `npc.CreateFloat` takes the common NPC construction path (`0x8ae76b` → `0x8129c0` → `0x80f370`); spawn selects the NPC's default action or clip 0 (`0x80f4bd`–`0x80f51c`). `npc.SetAnim` passes the default-repeat sentinel (`0x737637`–`0x737650`), so the clip record word at `+0x20` determines repeats (`0x50ac78`, `0x5020a5`): clip 0 has zero (unbounded), and clip 1 has one (play 156.2 seconds and hold the final pose). Ship 528 immediately selects clip 1 in Lua. At each phase change, `mz_stimes.lua` queues the new animation, stops all effects on ship 527, then recreates the wake (3922 docked, 3921 sailing) and the cast-dependent passenger effect (3944 for the first cycle). These are type-3 `SETable.tb` model effects, not `Particle.tb` sprite IDs: 3922 references role 13580, 3921 references 13570, and 3944 references 13593 and 13594.
 
+The departing hull blends into distance fog rather than fading its opacity.
+Retail draw `9002214` matches the first strip of `EXW_BTHM_chuan03.dff`'s
+large skinned geometry (1266 vertices, 2059 strip primitives). Its preceding
+uploads include opaque vertex tint and a fog ramp of 1100–5000 in vertex
+`c22` (`9002186`), and the environment fog RGB
+`(0.47824, 0.30576, 0.42336)` in pixel `c4` (`9002194`).
+The three-region plain-skin callback reads the active D3D fog state
+(`0x6ada5b`, `0x6adadd`–`0x6adbda`, `0x6b344a`–`0x6b34ca`);
+`skin_attach_sm_2.vsh` and `sm.psh` apply the depth ramp to RGB, not alpha.
+Yaobow feeds the existing Prequel secondary fog to plain skin in the
+three-region projected shadow pass. General fog remains off for the title
+map, and the atlas-free harbor reflection, wake, and other skin programs
+are unchanged by this change.
+
 The retail NPC factory loads the hull through the common role loader, which supplies the DFF and texture directory from the role record (PAL5Q `0x539cfc`–`0x539d1d`, `0x559d26`; PAL5 `0x5395b5`–`0x5395d6`). Role 13581's DFF is in `Effect\LHuiling`, but all 17 referenced maps resolve in its authored `Texture\BuildingP5W\jianzhu` directory. Yaobow uses the same role-aware actor loader for the hull, pedestrians, and gameplay actors. The hull's two textured atomics are untagged; its six tagged atomics are untextured socket boxes. The shared loader skips those helper meshes without removing their attachment frames.
 
 Ordinary NPC startup and `npc.SetAnim` do not depend on running under the menu. PAL5Q requests the NPC row's default action, or clip 0 when it is zero (`0x80f4bd`–`0x80f525`). PAL5 requests a nonzero default first, then separately requests clip 0 (`0x7e512d`–`0x7e51b8`). Yaobow keeps that order and falls back to looping the role's bound idle clip 200 only if no startup request starts an animation. For example, Prequel's opening NPCs 104 and 154 default to 0 but their roles bind only clip 200 for idle, with no clip 0. Lua `npc.SetAnim` explicitly requests playback even when the clip ID is unchanged (PAL5Q `0x8b106f` → `0x7375dd`; PAL5 `0x8740f4` → `0x735b8d`). Both pass the sentinel that selects the clip's authored repeat count (`0x50ac78` and `0x50a588`). Lua and internal locomotion requests do not use the startup fallback.
