@@ -1578,6 +1578,13 @@ orbit state as ordinary follow. `CameraFree` controls whether follow
 runs, and `CameraDefault` reselects the leader and enables follow.
 PAL3A's map-load preset (`0x4235ca`) leaves the follow flag unchanged,
 so a cutscene that disables follow before loading a map keeps it disabled.
+Adventure loads initialize the camera before the entry procedure runs.
+The preset comes from the authored SCN scene type: type 1 uses the town
+orbit and other types ordinarily use the field orbit. In PAL3A only,
+type-2 M19 blocks `5a`–`5h`, `6a`–`6n`, `7`, and `8` select the close
+mirrored preset 2 (`0x423603`). The preset first computes the entry eye,
+then the loader stores the resulting forward XZ as an override for later
+updates. Other PAL3A blocks clear the override after computing the entry eye.
 
 PAL3 Q01/yn09a procedure 1002 uses `CameraSet` followed by a three-second
 cosine `CameraPush` from radius 688 to 498. It continues to Q01/yn09 after

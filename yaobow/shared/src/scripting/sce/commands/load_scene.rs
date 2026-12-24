@@ -15,6 +15,7 @@ pub struct SceCommandLoadScene {
     started: bool,
     cpk_changed: bool,
     camera_follow_disabled: bool,
+    previous_camera_direction: Option<(f32, f32)>,
 }
 
 impl SceCommand for SceCommandLoadScene {
@@ -43,9 +44,11 @@ impl SceCommand for SceCommandLoadScene {
             let last_scene = scene_manager.scn_scene();
             if let Some(scene) = &last_scene {
                 let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
-                // PAL3A 4235ca resets the scene preset, not the global follow flag.
-                self.camera_follow_disabled =
-                    state.asset_mgr().game() == crate::GameType::PAL3A && !scene.camera_following();
+                if state.asset_mgr().game() == crate::GameType::PAL3A {
+                    // The preset reads the old horizontal override and leaves follow alone.
+                    self.camera_follow_disabled = !scene.camera_following();
+                    self.previous_camera_direction = scene.camera_horizontal_direction();
+                }
                 let mut persistent = state.global_state_mut().persistent_state_mut();
                 scene.snapshot_mechanisms(&mut persistent);
                 scene.snapshot_monster_presence(&mut persistent);
@@ -104,8 +107,12 @@ impl SceCommand for SceCommandLoadScene {
                 scene.apply_hy_mode(mode, state.global_state().persistent_state().hy_work());
             }
             scene.bind_role_presence(&mut state.global_state_mut().persistent_state_mut());
-            if self.camera_follow_disabled {
-                scene.set_camera_following(e.transform().borrow().position(), false);
+            if staged {
+                scene.initialize_scene_camera(
+                    e.transform().borrow().position(),
+                    !self.camera_follow_disabled,
+                    self.previous_camera_direction,
+                );
             }
         }
         if self.cpk_changed
@@ -134,6 +141,7 @@ impl SceCommandLoadScene {
             started: false,
             cpk_changed: false,
             camera_follow_disabled: false,
+            previous_camera_direction: None,
         }
     }
 }

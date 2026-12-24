@@ -88,6 +88,31 @@ impl AdventureCamera {
         self.following = following;
     }
 
+    pub(super) fn apply_scene_entry(
+        &mut self,
+        camera: &mut Camera,
+        mirrored: bool,
+        previous_direction: Option<(f32, f32)>,
+    ) {
+        if mirrored {
+            self.pose = AdventureCameraPose::preset(self.anchor_position, 2).unwrap();
+        }
+        // PAL3A 423603..4236a5 publishes the preset with the old override still in
+        // effect, then copies the computed forward XZ for M19 or clears the override.
+        self.pose.horizontal_direction = previous_direction;
+        self.apply(camera);
+        self.pose.horizontal_direction = if mirrored {
+            let forward = self.pose.offset(-1.);
+            Some((forward.x, forward.z))
+        } else {
+            None
+        };
+    }
+
+    pub(super) fn horizontal_direction(&self) -> Option<(f32, f32)> {
+        self.pose.horizontal_direction
+    }
+
     pub(super) fn distance(&self) -> f32 {
         self.pose.distance
     }

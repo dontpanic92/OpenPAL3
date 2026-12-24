@@ -2535,10 +2535,11 @@ impl AdventureDirectorProps {
                     .min(scn.nav().layer_count().saturating_sub(1)),
             );
         }
-        role_entity
-            .transform()
-            .borrow_mut()
-            .set_position(&global_state.persistent_state_mut().position());
+        let position = global_state.persistent_state_mut().position();
+        role_entity.transform().borrow_mut().set_position(&position);
+        if global_state.asset_mgr().game().is_pal3_family() {
+            scn.initialize_player_camera(position);
+        }
         global_state.play_default_bgm();
     }
 

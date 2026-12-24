@@ -3279,13 +3279,39 @@ impl ScnScene {
     }
 
     pub(crate) fn initialize_player_camera(&self, position: Vec3) {
+        self.initialize_scene_camera(position, true, None);
+    }
+
+    pub(crate) fn initialize_scene_camera(
+        &self,
+        position: Vec3,
+        following: bool,
+        previous_direction: Option<(f32, f32)>,
+    ) {
         let mut follow = self.adventure_camera.borrow_mut();
         if follow.is_none() {
-            let camera =
-                super::adventure_camera::AdventureCamera::new(position, self.scene_type() == 1);
-            camera.apply(&mut self.scene.camera_mut());
+            let scene_type = self.scene_type();
+            let mut camera =
+                super::adventure_camera::AdventureCamera::new(position, scene_type == 1);
+            // PAL3A's 24-entry table at 0x581074 is only used for type-2 scenes.
+            let mirrored = self.asset_mgr.game() == crate::GameType::PAL3A
+                && scene_type == 2
+                && self.name().eq_ignore_ascii_case("m19")
+                && matches!(
+                    self.sub_name().to_ascii_lowercase().as_bytes(),
+                    [b'5', b'a'..=b'h'] | [b'6', b'a'..=b'n'] | b"7" | b"8"
+                );
+            camera.set_following(following);
+            camera.apply_scene_entry(&mut self.scene.camera_mut(), mirrored, previous_direction);
             *follow = Some(camera);
         }
+    }
+
+    pub(crate) fn camera_horizontal_direction(&self) -> Option<(f32, f32)> {
+        self.adventure_camera
+            .borrow()
+            .as_ref()
+            .and_then(super::adventure_camera::AdventureCamera::horizontal_direction)
     }
 
     pub(crate) fn update_locked_camera(&self, position: Vec3, delta_sec: f32) {

@@ -6,6 +6,102 @@ use radiance::{
     scene::{CoreEntity, CoreScene},
 };
 
+fn camera_entry_scene(game: crate::GameType, map: &str, block: &str, scene_type: u32) -> ScnScene {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(mini_fs::MiniFs::new(true)),
+        game,
+    ));
+    ScnScene::new(
+        CoreScene::create(),
+        &assets,
+        map,
+        block,
+        ScnFile {
+            cpk_name: map.into(),
+            scn_name: block.into(),
+            scn_base_name: block.into(),
+            scene_type,
+            is_night: false,
+            skybox_id: 0,
+            roles: vec![],
+            nodes: vec![],
+        },
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+    )
+}
+
+#[test]
+fn map_entry_camera_applies_mirrored_orbit_only_to_the_retail_m19_blocks() {
+    use crate::GameType::{PAL3, PAL3A};
+
+    let player = Vec3::new(130., 21., -35.);
+    for (game, map, block, kind, preset) in [
+        (PAL3A, "M19", "5A", 2, 2),
+        (PAL3A, "m19", "5h", 2, 2),
+        (PAL3A, "m19", "6a", 2, 2),
+        (PAL3A, "m19", "6n", 2, 2),
+        (PAL3A, "m19", "7", 2, 2),
+        (PAL3A, "m19", "8", 2, 2),
+        (PAL3A, "m19", "5i", 2, 0),
+        (PAL3A, "m19", "6o", 2, 0),
+        (PAL3A, "m19", "6aa", 2, 0),
+        (PAL3A, "m19", "4", 2, 0),
+        (PAL3A, "m19", "5", 1, 1),
+        (PAL3A, "m19", "5a", 1, 1),
+        (PAL3A, "m19", "5a", 0, 0),
+        (PAL3A, "m18", "5a", 2, 0),
+        (PAL3, "m19", "5a", 2, 0),
+    ] {
+        let scene = camera_entry_scene(game, map, block, kind);
+        let eye = || scene.scene.camera().transform().position();
+        scene.initialize_scene_camera(player, false, None);
+        let expected = match preset {
+            2 => Vec3::new(355.5, 229.4, 542.5),
+            1 => Vec3::new(-355.5, 261.4, 542.5),
+            _ => Vec3::new(784.7, 578.3, 598.8),
+        };
+        assert!(
+            Vec3::sub(&Vec3::sub(&eye(), &player), &expected).norm() < 0.15,
+            "{game:?} {map}/{block}: {:?}",
+            Vec3::sub(&eye(), &player)
+        );
+        assert_eq!(scene.camera_horizontal_direction().is_some(), preset == 2);
+
+        let entry_eye = eye();
+        let moved = Vec3::new(300., 200., 100.);
+        scene.update_player_camera(moved, 0.25, 1.);
+        assert_eq!(Vec3::sub(&eye(), &entry_eye).norm(), 0.);
+    }
+}
+
+#[test]
+fn map_entry_camera_copies_the_published_forward_then_clears_it_on_exit() {
+    let player = Vec3::new(120., 50., -200.);
+    let scene = camera_entry_scene(crate::GameType::PAL3A, "m19", "8", 2);
+    scene.initialize_scene_camera(player, true, Some((1., 0.)));
+    let eye = || scene.scene.camera().transform().position();
+    let entry = eye();
+    assert!(entry.x < player.x && (entry.z - player.z).abs() < 0.001);
+    let (x, z) = scene.camera_horizontal_direction().unwrap();
+    assert!((x - (player.x - entry.x) / 688.).abs() < 0.0001);
+    assert_eq!(z, 0.);
+    scene.update_player_camera(player, 0.25, 1.);
+    assert!((eye().z - player.z).abs() < 0.001);
+
+    let next = camera_entry_scene(crate::GameType::PAL3A, "m19", "4", 2);
+    let next_eye = || next.scene.camera().transform().position();
+    next.initialize_scene_camera(player, true, scene.camera_horizontal_direction());
+    assert!((next_eye().z - player.z).abs() < 0.001);
+    assert!(next.camera_horizontal_direction().is_none());
+    next.update_player_camera(player, 0.25, 0.);
+    assert!((next_eye().z - player.z - 598.8).abs() < 0.15);
+}
+
 #[test]
 #[ignore = "requires local retail PAL3 and PAL3A assets; CPU scenes only"]
 fn shipped_town_patrol_positions_reach_the_render_transform() {
