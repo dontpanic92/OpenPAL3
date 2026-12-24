@@ -206,7 +206,7 @@ The docked ship (527) follows the `mz_stime`/`mz_stimes` timer: 18 seconds on an
 
 The retail NPC factory loads the hull through the common role loader, which supplies the DFF and texture directory from the role record (PAL5Q `0x539cfc`–`0x539d1d`, `0x559d26`; PAL5 `0x5395b5`–`0x5395d6`). Role 13581's DFF is in `Effect\LHuiling`, but all 17 referenced maps resolve in its authored `Texture\BuildingP5W\jianzhu` directory. Yaobow uses the same role-aware actor loader for the hull, pedestrians, and gameplay actors. The hull's two textured atomics are untagged; its six tagged atomics are untextured socket boxes. The shared loader skips those helper meshes without removing their attachment frames.
 
-Ordinary NPC startup and `npc.SetAnim` do not depend on running under the menu. PAL5Q requests the NPC row's default action, or clip 0 when it is zero (`0x80f4bd`–`0x80f525`). PAL5 requests a nonzero default first, then separately requests clip 0 (`0x7e512d`–`0x7e51b8`). Yaobow plays the bound role clips in that order; it does not substitute clip 200 for a missing authored startup clip. Lua `npc.SetAnim` explicitly requests playback even when the clip ID is unchanged (PAL5Q `0x8b106f` → `0x7375dd`; PAL5 `0x8740f4` → `0x735b8d`). Both pass the sentinel that selects the clip's authored repeat count (`0x50ac78` and `0x50a588`). Internal locomotion requests retain their explicit repeat overrides.
+Ordinary NPC startup and `npc.SetAnim` do not depend on running under the menu. PAL5Q requests the NPC row's default action, or clip 0 when it is zero (`0x80f4bd`–`0x80f525`). PAL5 requests a nonzero default first, then separately requests clip 0 (`0x7e512d`–`0x7e51b8`). Yaobow keeps that order and falls back to looping the role's bound idle clip 200 only if no startup request starts an animation. For example, Prequel's opening NPCs 104 and 154 default to 0 but their roles bind only clip 200 for idle, with no clip 0. Lua `npc.SetAnim` explicitly requests playback even when the clip ID is unchanged (PAL5Q `0x8b106f` → `0x7375dd`; PAL5 `0x8740f4` → `0x735b8d`). Both pass the sentinel that selects the clip's authored repeat count (`0x50ac78` and `0x50a588`). Lua and internal locomotion requests do not use the startup fallback.
 
 In PAL5Q, `MapInfo.ini`'s `Shadow=0` sets a shared disable flag during title scene initialization (`0x730cff`, `0x85578b`–`0x8557b5`). The directional shadow-map shader path checks that flag (`0x6a86a0`–`0x6a86e3`, `0x69e377`–`0x69e3cb`). Neither title's `jiemian` map overrides the default.
 
@@ -646,6 +646,25 @@ In two closely matched Yaobow bank captures, this raised the sampled
 decorative wall inset by mean RGB `(4.0, 3.1, 2.8)` and the sampled floor
 tiles by `(5.2, 3.5, 2.8)` on the 0–255 scale. This is a partial
 correction, not a match for the entire retail interior.
+
+A Yaobow diagnostic forced full sun visibility only in the shadowed
+baked-gloss shader, leaving the atlas and other shaders unchanged. In a
+near-matched close-up, this raised mean RGB by roughly `(8, 5, 4)` on the
+carved wall, `(19, 15, 12)` on the inset, and `(35, 25, 16)` on the floor,
+on the 0–255 scale. The override was removed. This measures the effect of
+Yaobow's shadow term, not retail visibility at those pixels. The three
+retail projection depth axes uploaded immediately before wall draw
+`103294057` agree on a shadow-light elevation of 76 degrees, matching the
+bank environment's authored shadow angle.
+
+Prequel's rigid caster admission is not limited to mode bit `2`: mode bit
+`1` has its own rigid branch (`0x506e5f`–`0x506f41`). It selects collection
+`+0x44` if populated, otherwise `+0x28`, and filters the atomic flag word
+and a separate per-atomic plugin pointer before submitting to `0x6beed0`.
+This establishes a second route to the caster draw, not which bank
+atomics reached the cached atlas. Compare atlas depth and receiver
+visibility at the same wall and floor positions before changing caster
+admission or the atlas refresh rules.
 
 Opening dialogue wraps directly onto the next row instead of inserting a
 blank row after every wrap. The retail multiline label checks against its

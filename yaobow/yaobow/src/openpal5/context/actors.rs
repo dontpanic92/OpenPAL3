@@ -783,15 +783,9 @@ impl Pal5ScriptContext {
             } else {
                 self.asset_loader.npc_default_animation(npc_id)
             };
-            if let Some(default) = default {
-                for clip in npc_startup_clips(self.game, default).into_iter().flatten() {
-                    if self.asset_loader.role_animation(model_id, clip).is_some() {
-                        self.play_npc_anim_with_repeat(handle as i32, clip, None);
-                    }
-                }
-            } else if self.asset_loader.animation_path(model_id, IDLE).is_some() {
-                self.play_npc_anim(handle as i32, IDLE, true);
-            }
+            play_npc_startup_clips(self.game, default, |clip, repeat_override| {
+                self.play_npc_anim_with_repeat(handle as i32, clip, repeat_override)
+            });
         } else {
             log::warn!(
                 "PAL5: npc.Create({npc_id}, {}) could not load model {model_id}",
@@ -1317,16 +1311,16 @@ impl Pal5ScriptContext {
         handle: i32,
         animation_id: i32,
         repeat_override: Option<u32>,
-    ) {
+    ) -> bool {
         let Some(npc) = self.npcs.get_mut(&handle) else {
-            return;
+            return false;
         };
         let Some(clip) = self.asset_loader.role_animation(npc.model_id, animation_id) else {
             log::debug!(
                 "PAL5: model {} has no animation {animation_id}",
                 npc.model_id
             );
-            return;
+            return false;
         };
         let path = &clip.path;
         let repeat_count = repeat_override.unwrap_or(clip.repeat_count);
@@ -1340,12 +1334,14 @@ impl Pal5ScriptContext {
                     armature.play();
                     npc.animation = Some(animation_id);
                     npc.next_animation = None;
+                    return true;
                 } else {
                     log::warn!("PAL5: npc {handle} has no armature for animation {animation_id}");
                 }
             }
             Err(e) => log::warn!("PAL5: animation {animation_id} ('{path}') failed: {e}"),
         }
+        false
     }
 
     fn start_npc_move(
@@ -1667,12 +1663,22 @@ fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
         .and_then(|component| component.query_interface::<IArmatureComponent>())
 }
 
-fn npc_startup_clips(game: shared::GameType, default: i32) -> [Option<i32>; 2] {
-    // PAL5 issues a separate zero request after its optional default.
-    [
-        Some(default),
-        (game == shared::GameType::PAL5 && default != 0).then_some(0),
-    ]
+fn play_npc_startup_clips(
+    game: shared::GameType,
+    default: Option<i32>,
+    mut play: impl FnMut(i32, Option<u32>) -> bool,
+) {
+    let mut started = false;
+    if let Some(default) = default {
+        started = play(default, None);
+        // PAL5 issues a separate zero request after its optional default.
+        if game == shared::GameType::PAL5 && default != 0 {
+            started |= play(0, None);
+        }
+    }
+    if !started {
+        play(IDLE, Some(0));
+    }
 }
 
 #[cfg(test)]
@@ -1681,19 +1687,30 @@ mod tests {
     use radiance::scene::CoreEntity;
 
     #[test]
-    fn npc_startup_keeps_the_retail_factory_request_order() {
-        assert_eq!(
-            npc_startup_clips(shared::GameType::PAL5, 219),
-            [Some(219), Some(0)]
-        );
-        assert_eq!(
-            npc_startup_clips(shared::GameType::PAL5Q, 219),
-            [Some(219), None]
-        );
-        assert_eq!(
-            npc_startup_clips(shared::GameType::PAL5Q, 0),
-            [Some(0), None]
-        );
+    fn npc_startup_falls_back_to_looping_idle_when_no_factory_clip_starts() {
+        use shared::GameType::{PAL5, PAL5Q};
+
+        for (game, default, started_clip, expected) in [
+            (PAL5Q, Some(0), IDLE, vec![(0, None), (IDLE, Some(0))]),
+            (
+                PAL5,
+                Some(219),
+                IDLE,
+                vec![(219, None), (0, None), (IDLE, Some(0))],
+            ),
+            (PAL5, Some(219), 219, vec![(219, None), (0, None)]),
+            (PAL5, Some(219), 0, vec![(219, None), (0, None)]),
+            (PAL5Q, Some(219), 219, vec![(219, None)]),
+            (PAL5Q, Some(0), 0, vec![(0, None)]),
+            (PAL5Q, None, IDLE, vec![(IDLE, Some(0))]),
+        ] {
+            let mut requests = Vec::new();
+            play_npc_startup_clips(game, default, |clip, repeat| {
+                requests.push((clip, repeat));
+                clip == started_clip
+            });
+            assert_eq!(requests, expected, "{game:?} default {default:?}");
+        }
     }
 
     #[test]
