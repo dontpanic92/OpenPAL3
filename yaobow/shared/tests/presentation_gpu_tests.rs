@@ -848,12 +848,19 @@ fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
         RenderTargetId, ScenePrepareContext, ScenePreparer,
     };
 
+    /// Custom preparer that selects a single entity by `entity_index` (not raw
+    /// candidate position, which depends on opaque material sort order).
     struct SubsetPreviewPreparer {
-        keep_index: usize,
+        keep_entity_index: usize,
     }
 
     impl ScenePreparer for SubsetPreviewPreparer {
-        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let chosen = ctx
+                .candidates
+                .iter()
+                .find(|c| c.entity_index == self.keep_entity_index)
+                .expect("expected candidate for keep_entity_index");
             let mut plan = FramePlan::new();
             plan.push(FramePass::DrawRange {
                 label: "preview-only-one",
@@ -867,7 +874,7 @@ fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
             PreparedView {
                 plan,
                 custom_draws: Some(vec![PreparedDraw {
-                    candidate_index: self.keep_index,
+                    candidate_index: chosen.candidate_index,
                 }]),
                 secondary_views: vec![],
             }
@@ -877,48 +884,96 @@ fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
     let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
         .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
 
+    // Each scene has two depth-separated entities (camera is at z = +20 looking toward z = 0):
+    // - Entity 0 (z = +2.0, closer): uses `PAL5_PRELIT_LIT_PROGRAM`, which reads
+    //   `SceneLighting::custom_frame_params` to tint its white vertex/albedo color.
+    // - Entity 1 (z = -2.0, farther): unlit solid blue quad.
     let make_two_quad_scene = |renderer: &HeadlessSceneRenderer, tag: &str| {
         let scene = CoreScene::create();
         setup_camera(&scene);
-        let (vb0, idx0) = make_quad_pos_norm_uv(0.0);
+
+        let (vb0, idx0) = make_quad_pos_diffuse_uv(2.0, [0, 0, 0, 255], true);
         let mat0 = SimpleMaterialDef::create_with_image(
-            &format!("{tag}_red"),
-            Some(solid_rgba(240, 20, 20, 255)),
+            &format!("{tag}_prelit"),
+            Some(solid_rgba(255, 255, 255, 255)),
         )
+        .with_program(&shared::programs::PAL5_PRELIT_LIT_PROGRAM)
         .with_blend(BlendMode::Opaque)
-        .with_depth(DepthMode::Disabled)
+        .with_depth(DepthMode::TestWriteLessEqual)
         .with_cull(CullMode::None);
         attach_quad(renderer, &scene, &format!("{tag}_q0"), vb0, idx0, &mat0);
 
-        let (vb1, idx1) = make_quad_pos_norm_uv(0.0);
+        let (vb1, idx1) = make_quad_pos_norm_uv(-2.0);
         let mat1 = SimpleMaterialDef::create_with_image(
-            &format!("{tag}_green"),
-            Some(solid_rgba(20, 240, 20, 255)),
+            &format!("{tag}_blue"),
+            Some(solid_rgba(20, 20, 240, 255)),
         )
         .with_blend(BlendMode::Opaque)
-        .with_depth(DepthMode::Disabled)
+        .with_depth(DepthMode::TestWriteLessEqual)
         .with_cull(CullMode::None);
         attach_quad(renderer, &scene, &format!("{tag}_q1"), vb1, idx1, &mat1);
         scene
     };
 
-    // Plain scene (default preparer renders both quads -> second quad green wins on top).
+    // Plain scene: default preparer draws both entities; entity 0 (closer) wins
+    // with yellow `custom_frame_params`.
     let plain_scene = make_two_quad_scene(&renderer, "plain_mv");
-    // Preview A: keeps only candidate 0 (red).
+    let mut light_plain = SceneLighting::default();
+    light_plain.ambient = [0.0, 0.0, 0.0];
+    shared::openpal5::presentation::set_prelit_colors(
+        &mut light_plain,
+        Some(([0.9, 0.9, 0.0], [0.0, 0.0, 0.0])),
+    );
+    plain_scene.set_lighting(light_plain);
+
+    // Preview A: custom preparer keeps only entity 0 and drives it RED via `custom_frame_params`.
     let preview_a = make_two_quad_scene(&renderer, "prev_a_mv");
+    let mut light_a = SceneLighting::default();
+    light_a.ambient = [0.0, 0.0, 0.0];
+    shared::openpal5::presentation::set_prelit_colors(
+        &mut light_a,
+        Some(([0.9, 0.0, 0.0], [0.0, 0.0, 0.0])),
+    );
+    preview_a.set_lighting(light_a);
     preview_a
         .inner::<CoreScene>()
-        .set_scene_preparer(Rc::new(SubsetPreviewPreparer { keep_index: 0 }));
-    // Preview B: keeps only candidate 1 (green) and carries distinct custom_frame_params.
+        .set_scene_preparer(Rc::new(SubsetPreviewPreparer {
+            keep_entity_index: 0,
+        }));
+
+    // Preview B: custom preparer keeps only entity 1 (solid blue, occluded in plain scene)
+    // and carries distinct GREEN `custom_frame_params`.
     let preview_b = make_two_quad_scene(&renderer, "prev_b_mv");
     let mut light_b = SceneLighting::default();
-    light_b.custom_frame_params[0] = [1.0, 2.0, 3.0, 4.0];
-    preview_b.inner::<CoreScene>().set_lighting(light_b);
+    light_b.ambient = [0.0, 0.0, 0.0];
+    shared::openpal5::presentation::set_prelit_colors(
+        &mut light_b,
+        Some(([0.0, 0.9, 0.0], [0.0, 0.0, 0.0])),
+    );
+    preview_b.set_lighting(light_b);
     preview_b
         .inner::<CoreScene>()
-        .set_scene_preparer(Rc::new(SubsetPreviewPreparer { keep_index: 1 }));
+        .set_scene_preparer(Rc::new(SubsetPreviewPreparer {
+            keep_entity_index: 1,
+        }));
 
-    // Interleave renders: plain -> preview_a -> preview_b -> plain.
+    // Preview C: custom preparer keeps entity 0 and drives it GREEN via `custom_frame_params`,
+    // proving uniform isolation on the same shader & renderer right after Preview A (RED).
+    let preview_c = make_two_quad_scene(&renderer, "prev_c_mv");
+    let mut light_c = SceneLighting::default();
+    light_c.ambient = [0.0, 0.0, 0.0];
+    shared::openpal5::presentation::set_prelit_colors(
+        &mut light_c,
+        Some(([0.0, 0.9, 0.0], [0.0, 0.0, 0.0])),
+    );
+    preview_c.set_lighting(light_c);
+    preview_c
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(SubsetPreviewPreparer {
+            keep_entity_index: 0,
+        }));
+
+    // Interleave renders: plain -> preview_a -> preview_c -> preview_b -> plain.
     let px_plain_1 = center_pixel(
         &renderer.render_scene_rgba(&plain_scene, [0.0, 0.0, 0.0, 1.0]),
         64,
@@ -926,6 +981,11 @@ fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
     );
     let px_a = center_pixel(
         &renderer.render_scene_rgba(&preview_a, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    let px_c = center_pixel(
+        &renderer.render_scene_rgba(&preview_c, [0.0, 0.0, 0.0, 1.0]),
         64,
         64,
     );
@@ -941,16 +1001,20 @@ fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
     );
 
     assert!(
-        px_plain_1[1] > 200 && px_plain_1[0] < 50,
-        "plain 1 expected green, got {px_plain_1:?}"
+        px_plain_1[0] > 100 && px_plain_1[1] > 100 && px_plain_1[2] < 50,
+        "plain baseline expected yellow from custom_frame_params, got {px_plain_1:?}"
     );
     assert!(
-        px_a[0] > 200 && px_a[1] < 50,
-        "preview A expected red, got {px_a:?}"
+        px_a[0] > 100 && px_a[1] < 50 && px_a[2] < 50,
+        "preview A expected red from custom_frame_params, got {px_a:?}"
     );
     assert!(
-        px_b[1] > 200 && px_b[0] < 50,
-        "preview B expected green, got {px_b:?}"
+        px_c[1] > 100 && px_c[0] < 50 && px_c[2] < 50,
+        "preview C expected green from custom_frame_params, got {px_c:?}"
+    );
+    assert!(
+        px_b[2] > 200 && px_b[0] < 50 && px_b[1] < 50,
+        "preview B expected blue (entity 1 selected by entity_index), got {px_b:?}"
     );
     assert_eq!(
         px_plain_1, px_plain_2,

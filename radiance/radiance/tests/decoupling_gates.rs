@@ -87,6 +87,173 @@ fn radiance_has_zero_game_shader_inputs() {
     }
 }
 
+/// Returns `(1-based line_no, code_without_comments)` for all production lines,
+/// skipping only individual items annotated with `#[cfg(test)]` (such as
+/// test-only `use` imports, helper structs/functions, or `mod tests { ... }`)
+/// rather than truncating the file at the first `#[cfg(test)]`.
+fn production_code_lines(source: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut in_block_comment = false;
+    let mut pending_cfg_test = false;
+    let mut skipping_item = false;
+    let mut brace_depth: usize = 0;
+    let mut saw_open_brace = false;
+
+    for (idx, raw_line) in source.lines().enumerate() {
+        let mut code = String::with_capacity(raw_line.len());
+        let bytes = raw_line.as_bytes();
+        let mut i = 0;
+        let mut in_string = false;
+        let mut in_char = false;
+
+        while i < bytes.len() {
+            if in_block_comment {
+                if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_char {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    in_char = false;
+                }
+                i += 1;
+                continue;
+            }
+
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                // Distinguish char literals (`'a'`, `'\n'`) from lifetimes (`'a`).
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    i += 4;
+                    continue;
+                }
+            }
+
+            code.push(bytes[i] as char);
+            i += 1;
+        }
+
+        let trimmed = code.trim();
+        if !skipping_item && !pending_cfg_test {
+            if trimmed == "#[cfg(test)]"
+                || (trimmed.starts_with("#[cfg(") && trimmed.contains("test"))
+            {
+                pending_cfg_test = true;
+                continue;
+            }
+            if !trimmed.is_empty() {
+                out.push((idx + 1, code));
+            }
+            continue;
+        }
+
+        if pending_cfg_test {
+            if trimmed.is_empty() || trimmed.starts_with("#[") {
+                continue;
+            }
+            pending_cfg_test = false;
+            skipping_item = true;
+            brace_depth = 0;
+            saw_open_brace = false;
+        }
+
+        if skipping_item {
+            for ch in code.chars() {
+                match ch {
+                    '{' => {
+                        brace_depth += 1;
+                        saw_open_brace = true;
+                    }
+                    '}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                        if saw_open_brace && brace_depth == 0 {
+                            skipping_item = false;
+                            break;
+                        }
+                    }
+                    ';' if !saw_open_brace && brace_depth == 0 => {
+                        skipping_item = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[test]
+fn production_code_lines_preserves_code_after_early_cfg_test_import() {
+    let sample = r#"
+#[cfg(test)]
+use crate::test_only::pal5_helper;
+
+pub fn real_production_fn() {
+    let x = 1;
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct TestOnly {
+    pal3_field: u32,
+}
+
+pub fn after_test_struct() {}
+
+#[cfg(test)]
+mod tests {
+    fn pal4_test_case() {}
+}
+"#;
+    let lines: Vec<String> = production_code_lines(sample)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    let joined = lines.join("\n");
+    assert!(joined.contains("real_production_fn"));
+    assert!(joined.contains("after_test_struct"));
+    assert!(!joined.contains("pal5_helper"));
+    assert!(!joined.contains("pal3_field"));
+    assert!(!joined.contains("pal4_test_case"));
+}
+
 #[test]
 fn radiance_has_no_shader_program_enum_or_game_prefixed_symbols() {
     let src_dir = radiance_manifest_dir().join("src");
@@ -108,22 +275,13 @@ fn radiance_has_no_shader_program_enum_or_game_prefixed_symbols() {
         }
 
         let content = std::fs::read_to_string(&path).expect("read rs source");
-        for (line_no, raw_line) in content.lines().enumerate() {
-            let trimmed = raw_line.trim();
-            // Stop scanning a file once its inline unit-test module begins.
-            if trimmed == "#[cfg(test)]" {
-                break;
-            }
-            // Strip line comments so explanatory doc comments are not flagged.
-            let code = match raw_line.split_once("//") {
-                Some((before, _)) => before,
-                None => raw_line,
-            };
+        for (line_no, code) in production_code_lines(&content) {
+            let trimmed = code.trim();
             assert!(
                 !code.contains("enum ShaderProgram"),
                 "legacy `enum ShaderProgram` found in {}:{}",
                 path.display(),
-                line_no + 1
+                line_no
             );
             for ident in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
                 if ident.is_empty() {
@@ -135,7 +293,7 @@ fn radiance_has_no_shader_program_enum_or_game_prefixed_symbols() {
                         !lower.starts_with(prefix),
                         "game-prefixed symbol `{ident}` found in {}:{}: {}",
                         path.display(),
-                        line_no + 1,
+                        line_no,
                         trimmed
                     );
                 }
