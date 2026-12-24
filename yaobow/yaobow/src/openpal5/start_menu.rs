@@ -61,7 +61,7 @@ impl RootButtonFade {
     }
 }
 
-const PREQUEL_TITLE_TRACK: u32 = 109;
+const PREQUEL_TITLE_TRACK: u32 = 299;
 const TITLE_MAP_ID: i32 = 9999;
 
 const TITLE_LOGO_ID: u32 = 10474;
