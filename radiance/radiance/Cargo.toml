@@ -34,6 +34,7 @@ uuid = "0.8"
 [dev-dependencies]
 radiance-shader-build = { path = "../shader-build" }
 serde_json = "1.0"
+syn = { version = "2", features = ["full", "visit"] }
 
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded"] }

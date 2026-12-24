@@ -4223,6 +4223,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+ "syn 2.0.119",
  "toml 0.7.8",
  "ttf-parser",
  "uuid 0.8.2",

@@ -87,171 +87,231 @@ fn radiance_has_zero_game_shader_inputs() {
     }
 }
 
-/// Returns `(1-based line_no, code_without_comments)` for all production lines,
-/// skipping only individual items annotated with `#[cfg(test)]` (such as
-/// test-only `use` imports, helper structs/functions, or `mod tests { ... }`)
-/// rather than truncating the file at the first `#[cfg(test)]`.
-fn production_code_lines(source: &str) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    let mut in_block_comment = false;
-    let mut pending_cfg_test = false;
-    let mut skipping_item = false;
-    let mut brace_depth: usize = 0;
-    let mut saw_open_brace = false;
+const FORBIDDEN_SYMBOL_PREFIXES: &[&str] =
+    &["pal3_", "pal4_", "pal5_", "swd5_", "gujian_", "openpal"];
 
-    for (idx, raw_line) in source.lines().enumerate() {
-        let mut code = String::with_capacity(raw_line.len());
-        let bytes = raw_line.as_bytes();
-        let mut i = 0;
-        let mut in_string = false;
-        let mut in_char = false;
-
-        while i < bytes.len() {
-            if in_block_comment {
-                if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    in_block_comment = false;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if in_char {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'\'' {
-                    in_char = false;
-                }
-                i += 1;
-                continue;
-            }
-
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                break;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                in_block_comment = true;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                i += 1;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                // Distinguish char literals (`'a'`, `'\n'`) from lifetimes (`'a`).
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
-                    i += 3;
-                    continue;
-                }
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    i += 4;
-                    continue;
-                }
-            }
-
-            code.push(bytes[i] as char);
-            i += 1;
-        }
-
-        let trimmed = code.trim();
-        if !skipping_item && !pending_cfg_test {
-            if trimmed == "#[cfg(test)]"
-                || (trimmed.starts_with("#[cfg(") && trimmed.contains("test"))
-            {
-                pending_cfg_test = true;
-                continue;
-            }
-            if !trimmed.is_empty() {
-                out.push((idx + 1, code));
-            }
-            continue;
-        }
-
-        if pending_cfg_test {
-            if trimmed.is_empty() || trimmed.starts_with("#[") {
-                continue;
-            }
-            pending_cfg_test = false;
-            skipping_item = true;
-            brace_depth = 0;
-            saw_open_brace = false;
-        }
-
-        if skipping_item {
-            for ch in code.chars() {
-                match ch {
-                    '{' => {
-                        brace_depth += 1;
-                        saw_open_brace = true;
-                    }
-                    '}' => {
-                        brace_depth = brace_depth.saturating_sub(1);
-                        if saw_open_brace && brace_depth == 0 {
-                            skipping_item = false;
-                            break;
+/// Returns true iff `meta` is a `#[cfg(...)]` predicate that can ONLY be true
+/// under `cfg(test)` (e.g. `#[cfg(test)]` or `#[cfg(all(test, ...))]`).
+/// Returns false for `#[cfg(not(test))]` and `#[cfg(any(test, ...))]` because
+/// those items compile in production builds.
+fn cfg_predicate_requires_test(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") => {
+            let mut requires_test = false;
+            let _ = list.parse_nested_meta(|nested| {
+                if nested.path.is_ident("test") {
+                    requires_test = true;
+                } else if nested.path.is_ident("all") {
+                    nested.parse_nested_meta(|inner| {
+                        if inner.path.is_ident("test") {
+                            requires_test = true;
                         }
-                    }
-                    ';' if !saw_open_brace && brace_depth == 0 => {
-                        skipping_item = false;
-                        break;
-                    }
-                    _ => {}
+                        Ok(())
+                    })?;
                 }
+                Ok(())
+            });
+            requires_test
+        }
+        // `not(test)`, `any(test, ...)`, key-value `feature = ...`, etc.
+        // all compile in non-test builds, so they must still be scanned.
+        _ => false,
+    }
+}
+
+fn has_cfg_test_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        attr.parse_args::<syn::Meta>()
+            .map(|meta| cfg_predicate_requires_test(&meta))
+            .unwrap_or(false)
+    })
+}
+
+struct ProductionSymbolScanner {
+    violations: Vec<String>,
+}
+
+impl ProductionSymbolScanner {
+    fn scan(source: &str) -> Vec<String> {
+        let file = syn::parse_file(source).expect("parse Rust source with syn");
+        let mut scanner = Self {
+            violations: Vec::new(),
+        };
+        syn::visit::visit_file(&mut scanner, &file);
+        scanner.violations
+    }
+
+    fn check_ident(&mut self, ident: &syn::Ident) {
+        let name = ident.to_string();
+        let lower = name.to_ascii_lowercase();
+        for prefix in FORBIDDEN_SYMBOL_PREFIXES {
+            if lower.starts_with(prefix) {
+                self.violations
+                    .push(format!("game-prefixed symbol `{name}`"));
             }
         }
     }
+}
 
-    out
+impl<'ast> syn::visit::Visit<'ast> for ProductionSymbolScanner {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        let attrs: &[syn::Attribute] = match node {
+            syn::Item::Const(i) => &i.attrs,
+            syn::Item::Enum(i) => &i.attrs,
+            syn::Item::ExternCrate(i) => &i.attrs,
+            syn::Item::Fn(i) => &i.attrs,
+            syn::Item::ForeignMod(i) => &i.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Macro(i) => &i.attrs,
+            syn::Item::Mod(i) => &i.attrs,
+            syn::Item::Static(i) => &i.attrs,
+            syn::Item::Struct(i) => &i.attrs,
+            syn::Item::Trait(i) => &i.attrs,
+            syn::Item::TraitAlias(i) => &i.attrs,
+            syn::Item::Type(i) => &i.attrs,
+            syn::Item::Union(i) => &i.attrs,
+            syn::Item::Use(i) => &i.attrs,
+            _ => &[],
+        };
+        if has_cfg_test_attr(attrs) {
+            return;
+        }
+        syn::visit::visit_item(self, node);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        if node.ident == "ShaderProgram" {
+            self.violations
+                .push("legacy `enum ShaderProgram`".to_string());
+        }
+        syn::visit::visit_item_enum(self, node);
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        let attrs: &[syn::Attribute] = match node {
+            syn::ImplItem::Const(i) => &i.attrs,
+            syn::ImplItem::Fn(i) => &i.attrs,
+            syn::ImplItem::Type(i) => &i.attrs,
+            syn::ImplItem::Macro(i) => &i.attrs,
+            _ => &[],
+        };
+        if has_cfg_test_attr(attrs) {
+            return;
+        }
+        syn::visit::visit_impl_item(self, node);
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
+        let attrs: &[syn::Attribute] = match node {
+            syn::TraitItem::Const(i) => &i.attrs,
+            syn::TraitItem::Fn(i) => &i.attrs,
+            syn::TraitItem::Type(i) => &i.attrs,
+            syn::TraitItem::Macro(i) => &i.attrs,
+            _ => &[],
+        };
+        if has_cfg_test_attr(attrs) {
+            return;
+        }
+        syn::visit::visit_trait_item(self, node);
+    }
+
+    fn visit_field(&mut self, node: &'ast syn::Field) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        syn::visit::visit_field(self, node);
+    }
+
+    fn visit_variant(&mut self, node: &'ast syn::Variant) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        syn::visit::visit_variant(self, node);
+    }
+
+    fn visit_arm(&mut self, node: &'ast syn::Arm) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        syn::visit::visit_arm(self, node);
+    }
+
+    fn visit_stmt(&mut self, node: &'ast syn::Stmt) {
+        if let syn::Stmt::Local(local) = node {
+            if has_cfg_test_attr(&local.attrs) {
+                return;
+            }
+        }
+        syn::visit::visit_stmt(self, node);
+    }
+
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        self.check_ident(ident);
+    }
 }
 
 #[test]
-fn production_code_lines_preserves_code_after_early_cfg_test_import() {
-    let sample = r#"
+fn syn_scanner_handles_cfg_test_fields_imports_and_cfg_not_test() {
+    // 1. Test-only imports, struct fields, and mod tests are skipped while
+    //    subsequent production impl blocks are still scanned.
+    let clean_sample = r#"
 #[cfg(test)]
 use crate::test_only::pal5_helper;
 
-pub fn real_production_fn() {
-    let x = 1;
+struct DrawFrame {
+    pub live: u32,
+    #[cfg(test)]
+    pub pal3_test_field: Option<u32>,
 }
 
-#[cfg(test)]
-#[derive(Debug)]
-struct TestOnly {
-    pal3_field: u32,
+impl DrawFrame {
+    fn render(&self) {}
 }
-
-pub fn after_test_struct() {}
 
 #[cfg(test)]
 mod tests {
     fn pal4_test_case() {}
 }
 "#;
-    let lines: Vec<String> = production_code_lines(sample)
-        .into_iter()
-        .map(|(_, s)| s)
-        .collect();
-    let joined = lines.join("\n");
-    assert!(joined.contains("real_production_fn"));
-    assert!(joined.contains("after_test_struct"));
-    assert!(!joined.contains("pal5_helper"));
-    assert!(!joined.contains("pal3_field"));
-    assert!(!joined.contains("pal4_test_case"));
+    assert!(ProductionSymbolScanner::scan(clean_sample).is_empty());
+
+    // 2. A forbidden symbol in the impl block right after a #[cfg(test)] struct
+    //    field MUST be caught (regression for comma-terminated field skipping).
+    let leaked_after_field = r#"
+struct DrawFrame {
+    #[cfg(test)]
+    pub quad_failure: Option<u32>,
+}
+
+impl DrawFrame {
+    fn pal5_leaked_method(&self) {}
+}
+"#;
+    assert!(
+        ProductionSymbolScanner::scan(leaked_after_field)
+            .iter()
+            .any(|v| v.contains("pal5_leaked_method")),
+        "impl block after #[cfg(test)] struct field must be scanned"
+    );
+
+    // 3. #[cfg(not(test))] compiles in production builds and MUST be scanned.
+    let cfg_not_test_leak = r#"
+#[cfg(not(test))]
+fn pal3_prod_only() {}
+"#;
+    assert!(
+        ProductionSymbolScanner::scan(cfg_not_test_leak)
+            .iter()
+            .any(|v| v.contains("pal3_prod_only")),
+        "#[cfg(not(test))] must not be skipped"
+    );
 }
 
 #[test]
@@ -259,8 +319,6 @@ fn radiance_has_no_shader_program_enum_or_game_prefixed_symbols() {
     let src_dir = radiance_manifest_dir().join("src");
     let mut files = Vec::new();
     collect_files(&src_dir, &mut files);
-
-    let forbidden_prefixes = ["pal3_", "pal4_", "pal5_", "swd5_", "gujian_", "openpal"];
 
     for path in files {
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
@@ -275,30 +333,13 @@ fn radiance_has_no_shader_program_enum_or_game_prefixed_symbols() {
         }
 
         let content = std::fs::read_to_string(&path).expect("read rs source");
-        for (line_no, code) in production_code_lines(&content) {
-            let trimmed = code.trim();
-            assert!(
-                !code.contains("enum ShaderProgram"),
-                "legacy `enum ShaderProgram` found in {}:{}",
-                path.display(),
-                line_no
-            );
-            for ident in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                if ident.is_empty() {
-                    continue;
-                }
-                let lower = ident.to_ascii_lowercase();
-                for prefix in forbidden_prefixes {
-                    assert!(
-                        !lower.starts_with(prefix),
-                        "game-prefixed symbol `{ident}` found in {}:{}: {}",
-                        path.display(),
-                        line_no,
-                        trimmed
-                    );
-                }
-            }
-        }
+        let violations = ProductionSymbolScanner::scan(&content);
+        assert!(
+            violations.is_empty(),
+            "forbidden production symbols in {}: {:?}",
+            path.display(),
+            violations
+        );
     }
 }
 
