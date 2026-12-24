@@ -187,9 +187,13 @@ impl TrialResultUi {
             bail!("Invalid result UI clock");
         }
         let input = EndingUiInput {
-            pressed: ui.is_mouse_clicked(imgui::MouseButton::Left)
-                || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                || ui.is_key_pressed_no_repeat(imgui::Key::Space),
+            pressed: if matches!(self.group, Some(ResultGroup::Defeat(_))) {
+                super::ending_ui::defeat_input_pressed(ui)
+            } else {
+                ui.is_mouse_clicked(imgui::MouseButton::Left)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Space)
+            },
             ..Default::default()
         };
         let group = self.group.as_mut().context("Result UI has not started")?;

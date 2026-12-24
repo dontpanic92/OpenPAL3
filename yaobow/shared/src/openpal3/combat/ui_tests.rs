@@ -670,6 +670,7 @@ fn speech_bubble_fades_and_expires_after_native_duration() {
 
     ui.now = 12.5;
     let mut imgui = imgui::Context::create();
+    imgui.set_ini_filename(None);
     imgui.io_mut().display_size = [800., 600.];
     let _ = imgui.fonts().build_rgba32_texture();
     let frame = imgui.new_frame();
@@ -1396,6 +1397,12 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
         panel.draw(context.frame(), &commands, &names);
         let draw = context.render();
         if panel.skin.is_some() && panel.spell_hover[3].is_some() {
+            assert!(draw.draw_lists().any(|list| {
+                let vertices = list.vtx_buffer();
+                let last_enabled_glyph = vertices.iter().rposition(|v| v.col == [5, 5, 0, 255]);
+                let selection = vertices.iter().position(|v| v.col == [168, 168, 168, 200]);
+                matches!((last_enabled_glyph, selection), (Some(glyph), Some(sel)) if glyph < sel)
+            }), "selection must be drawn over the spell row text");
             for (rect, uv, color) in [
                 (
                     [45.5, 101., 223.5, 118.],

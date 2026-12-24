@@ -1376,14 +1376,24 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         .size([256.0, 256.0], imgui::Condition::Always)
         .build(|| {
             skin.skill_panel(ui, 1.0);
-            skin.skill_selection(ui, 1.0, 0);
+            skin.list_selection(
+                ui,
+                1.0,
+                super::super::spell_selection::skill_list_for_game(skin.game),
+                0,
+            );
         });
     ui.window("PAL3A items check")
         .position([6.0, 278.0], imgui::Condition::Always)
         .size([249.0, 206.0], imgui::Condition::Always)
         .build(|| {
             skin.item_panel(ui, 1.0, 0);
-            skin.spell_selection(ui, 1.0, 0);
+            skin.list_selection(
+                ui,
+                1.0,
+                super::super::spell_selection::item_list_for_game(skin.game),
+                0,
+            );
         });
     // Exercise PAL3A native combat modal windows, timeline, enemy status strip, and dialog bubble.
     assert_eq!(

@@ -1450,9 +1450,12 @@ impl AdventureDirectorProps {
         if self.combat_trial.is_game_over() {
             if !was_game_over {
                 self.sce_vm.state().status_renderer().set_game_over(true);
+            } else {
+                self.sce_vm.global_state_mut().update(delta_sec);
             }
-            self.sce_vm.global_state_mut().update(delta_sec);
-            self.sce_vm.state().render_game_over(delta_sec);
+            self.sce_vm
+                .state()
+                .render_game_over(if was_game_over { delta_sec } else { 0. });
         }
         if owns_control && let Some(scene) = scene {
             scene

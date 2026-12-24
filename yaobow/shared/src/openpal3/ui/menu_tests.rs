@@ -4449,7 +4449,7 @@ fn switch_rs_pal3_sword_selects_the_enabled_page_and_status_returns_to_status() 
 }
 
 #[test]
-fn switch_rs_pal3_game_over_fades_and_returns_to_status_after_native_delay() {
+fn switch_rs_pal3_game_over_fades_and_returns_to_title_after_native_delay() {
     use crate::scripting::sce::commands::SceCommandSwitchRs;
     let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
     native.recorder.set_display_size(800, 600);
@@ -4473,24 +4473,34 @@ fn switch_rs_pal3_game_over_fades_and_returns_to_status_after_native_delay() {
             .iter()
             .any(|call| matches!(call,
         UiCall::FillRect { r, g, b, a, .. }
-            if [*r, *g, *b, *a] == [243. / 255., 245. / 255., 253. / 255., 0.8]))
+            if [*r, *g, *b, *a] == [1., 1., 1., 0.8]))
     );
+    native.recorder.calls.borrow_mut().clear();
     native
         .renderer
         .render_status(native.ui.clone(), 0.5, native.game.clone(), 0xffffff);
+    assert!(native.renderer.is_game_over());
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::FillRect { r, g, b, a, .. }
+            if [*r, *g, *b, *a] == [243. / 255., 245. / 255., 253. / 255., 229. / 255.]
+    )));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
+    native
+        .renderer
+        .render_status(native.ui.clone(), 0., native.game.clone(), 0xffffff);
+    assert!(native.renderer.is_game_over());
+    native.recorder.mouse_clicked_buttons.borrow_mut()[1] = true;
+    native
+        .renderer
+        .render_status(native.ui.clone(), 0., native.game.clone(), 0xffffff);
     assert!(!native.renderer.is_game_over());
-    assert!(native.renderer.is_menu_open());
-    native.frame(0., 0., false, 0);
-    native.frame(0., 0., false, 16);
+    assert!(!native.renderer.is_menu_open());
     assert!(
         native
-            .recorder
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| matches!(call,
-        UiCall::ImageRect { texture_com_id, .. }
-            if *texture_com_id == sprite_id("ui/GameMainUI/State/Frame.tga")))
+            .game
+            .inner::<Pal3MenuState>()
+            .take_requested_return_to_menu()
     );
 }
 
@@ -4518,14 +4528,24 @@ fn switch_rs_pal3a_game_over_centers_native_height() {
         UiCall::TintedImageRect { texture_com_id, rect, color, .. }
             if *texture_com_id == sprite_id("/basedata/basedata/ui/GameOver/di.tga")
                 && *rect == [272., 100., 528., 700.]
-                && color[3] == 0.2))
+                && *color == [243. / 255., 245. / 255., 253. / 255., 0.2]))
     );
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     native
         .renderer
         .render_status(native.ui.clone(), 3.5, native.game.clone(), 0xffffff);
+    assert!(native.renderer.is_game_over());
+    native
+        .renderer
+        .render_status(native.ui.clone(), 0., native.game.clone(), 0xffffff);
     assert!(!native.renderer.is_game_over());
-    assert!(native.renderer.is_menu_open());
+    assert!(!native.renderer.is_menu_open());
+    assert!(
+        native
+            .game
+            .inner::<Pal3MenuState>()
+            .take_requested_return_to_menu()
+    );
 }
 
 #[test]

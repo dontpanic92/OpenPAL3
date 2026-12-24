@@ -437,8 +437,8 @@ impl ActiveTrial {
             .take_battle_return(self.id)
             .map_err(|error| anyhow::anyhow!("Cannot return from battle: {error:?}"))?
             .context("Battle return already consumed")?;
+        scenes.pop_scene();
         if matches!(action, BattleReturn::ContinueStory { .. }) {
-            scenes.pop_scene();
             self.adventure.set_active(self.adventure_active);
             if self.restore_scene_music {
                 // The named PAL3A battle track returns to the scene music selector.
@@ -783,9 +783,13 @@ impl ActiveTrial {
     ) -> Result<bool> {
         scene.set_active(true);
         let input = EndingUiInput {
-            pressed: ui.is_mouse_clicked(imgui::MouseButton::Left)
-                || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                || ui.is_key_pressed_no_repeat(imgui::Key::Space),
+            pressed: if self.terminal.phase() == TerminalPhase::Defeat {
+                super::ending_ui::defeat_input_pressed(ui)
+            } else {
+                ui.is_mouse_clicked(imgui::MouseButton::Left)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Space)
+            },
             ..Default::default()
         };
         let step = self

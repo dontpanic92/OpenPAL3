@@ -2679,14 +2679,20 @@ impl SceState {
         self.dialog_renderer.clear_avatar();
     }
 
-    /// Render only the native `UIGameOver` overlay (fade + `ui\GameOver\di.tga`)
-    /// while combat defeat holds control over the frozen arena scene.
+    /// Render the fatal defeat screen without revealing the previous scene.
     pub fn render_game_over(&self, delta_sec: f32) {
         let renderer = self.status_renderer.clone();
         if !renderer.is_game_over() {
             return;
         }
         self.ui.with_ui_host(|ui_host| {
+            let [width, height] = self.ui.ui().io().display_size;
+            self.ui
+                .ui()
+                .get_background_draw_list()
+                .add_rect([0., 0.], [width, height], [0., 0., 0., 1.])
+                .filled(true)
+                .build();
             renderer.render_status(
                 ui_host.clone(),
                 delta_sec,

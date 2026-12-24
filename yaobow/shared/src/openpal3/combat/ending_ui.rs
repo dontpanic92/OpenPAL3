@@ -10,6 +10,23 @@ use crate::openpal3::{asset_manager::AssetManager, states::global_state::GlobalS
 
 use super::{audio_playback::AudioCue, camera::Ending};
 
+pub(super) fn defeat_input_pressed(ui: &imgui::Ui) -> bool {
+    // Both originals scan the physical input records, not just menu bindings.
+    imgui::Key::VARIANTS
+        .into_iter()
+        .take_while(|&key| key != imgui::Key::GamepadStart)
+        .any(|key| ui.is_key_pressed_no_repeat(key))
+        || [
+            imgui::MouseButton::Left,
+            imgui::MouseButton::Right,
+            imgui::MouseButton::Middle,
+            imgui::MouseButton::Extra1,
+            imgui::MouseButton::Extra2,
+        ]
+        .into_iter()
+        .any(|button| ui.is_mouse_clicked(button))
+}
+
 /// Native 0x540210 crops standalone bitmaps with a half-texel bias.
 /// Decoding bottom-origin TGAs reverses the native V interval.
 pub(in crate::openpal3) fn bitmap_uv(texture: [i32; 2], size: [f32; 2]) -> [f32; 4] {
@@ -151,6 +168,7 @@ impl EndingUiTask {
         } else {
             elapsed > f64::from(self.duration)
         };
+
         self.finished = input.cancelled || input.pressed || timed_out;
         match self.kind {
             EndingUiKind::Banner(ending) if self.finished => {
@@ -283,6 +301,26 @@ impl EndingOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defeat_skip_accepts_fresh_keyboard_and_mouse_input() {
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+
+        context.io_mut().add_key_event(imgui::Key::A, true);
+        assert!(defeat_input_pressed(context.frame()));
+        context.render();
+        assert!(!defeat_input_pressed(context.frame()));
+        context.render();
+
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Right, true);
+        assert!(defeat_input_pressed(context.frame()));
+        context.render();
+    }
 
     #[test]
     fn bitmap_crops_padding_without_scaling_and_keeps_native_half_texel_bias() {

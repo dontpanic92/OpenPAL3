@@ -281,16 +281,22 @@ fn pal3a_captured_encounter_owner_settles_and_restores_input() {
 #[test]
 #[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
 fn shipped_trial_fights_settles_once_and_restores_the_original_scene() {
-    run_trials(false);
+    run_trials(false, false);
 }
 
 #[test]
 #[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
 fn shipped_native_result_groups_preserve_paused_battle_and_settle_once_on_completion() {
-    run_trials(true);
+    run_trials(true, false);
 }
 
-fn run_trials(native_ui: bool) {
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_native_defeat_releases_arena_with_or_without_story_resume() {
+    run_trials(true, true);
+}
+
+fn run_trials(native_ui: bool, defeat_only: bool) {
     let assets = Rc::new(AssetManager::new(
         Rc::new(UnusedFactory),
         Rc::new(packfs::init_virtual_fs(
@@ -388,6 +394,9 @@ fn run_trials(native_ui: bool) {
     .into_iter()
     .enumerate()
     {
+        if defeat_only && (outcome != BattleOutcome::Defeat || enemy != 7301) {
+            continue;
+        }
         let xue_trial = cast_stage == Some("xue_jian");
         let cast_stage = cast_stage.filter(|stage| *stage != "xue_jian");
         let enemy_slot = if xue_trial { 8 } else { 5 };
@@ -871,10 +880,7 @@ fn run_trials(native_ui: bool) {
         );
         assert!(owner_roles[0].1.inner::<RoleController>().is_active());
         assert!(owner_roles[2].1.inner::<RoleController>().is_active());
-        assert_eq!(
-            std::ptr::eq(&*scenes.scene().unwrap(), &*adventure),
-            returned
-        );
+        assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
         assert_eq!(adventure.is_active(), returned);
         assert_eq!(state.adv_input_enabled(), restore_input && returned);
         assert_eq!(state.story_battle().suspended(), !returned);

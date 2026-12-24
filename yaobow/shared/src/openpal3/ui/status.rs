@@ -84,7 +84,7 @@ pub struct Pal3StatusRenderer {
     sprites: ComRc<ISpriteService>,
     background: Option<ComRc<ISprite>>,
     game_over: RefCell<Option<ComRc<ISprite>>>,
-    game_over_elapsed: Cell<Option<f32>>,
+    game_over_fade: Cell<Option<(f32, bool)>>,
     hp: Option<ComRc<ISprite>>,
     mp: Option<ComRc<ISprite>>,
     notes: [Option<ComRc<ISprite>>; 9],
@@ -523,7 +523,7 @@ impl Pal3StatusRenderer {
             sprites: sprites.clone(),
             background: sprites.load_sprite(&format!("{face}bk.tga")),
             game_over: RefCell::new(None),
-            game_over_elapsed: Cell::new(None),
+            game_over_fade: Cell::new(None),
             hp: sprites.load_sprite(&format!("{face}mp.tga")),
             mp: sprites.load_sprite(&format!("{face}hp.tga")),
             notes: std::array::from_fn(|i| {
@@ -1028,20 +1028,23 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if lw <= 0. || lh <= 0. {
             return;
         }
-        if let Some(elapsed) = self.game_over_elapsed.get() {
+        if let Some((elapsed, has_drawn)) = self.game_over_fade.get() {
+            if elapsed >= 4.5 && (ui.mouse_clicked(0) || ui.mouse_clicked(1)) {
+                self.set_game_over(false);
+                if !game.request_return_to_menu() {
+                    self.set_menu_page(0);
+                }
+                self.prev_down.set(ui.mouse_down(0));
+                return;
+            }
             let elapsed = elapsed + dt.max(0.);
-            self.game_over_elapsed.set(Some(elapsed));
-            let alpha = (elapsed * 0.2).clamp(0., 1.);
-            ui.fill_rect(
-                0.,
-                0.,
-                lw as f32,
-                lh as f32,
-                243. / 255.,
-                245. / 255.,
-                253. / 255.,
-                alpha,
-            );
+            self.game_over_fade.set(Some((elapsed, true)));
+            let alpha =
+                f32::from((f64::from(elapsed) * f64::from(0.2_f32) * 255.).min(255.) as u8) / 255.;
+            let [r, g, b] = [243. / 255., 245. / 255., 253. / 255.];
+            // The first background submission uses the constructor's white.
+            let [bg_r, bg_g, bg_b] = if has_drawn { [r, g, b] } else { [1.; 3] };
+            ui.fill_rect(0., 0., lw as f32, lh as f32, bg_r, bg_g, bg_b, alpha);
             if let Some(sprite) = self.game_over.borrow().as_ref() {
                 let x = ((lw - 256.) * 0.5) as f32;
                 let y = if game.is_pal3a() {
@@ -1060,17 +1063,11 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                     sprite.v0(),
                     sprite.u1(),
                     sprite.v1(),
-                    1.,
-                    1.,
-                    1.,
+                    r,
+                    g,
+                    b,
                     alpha,
                 );
-            }
-            if elapsed >= 4.5 && (ui.mouse_clicked(0) || ui.mouse_clicked(1)) {
-                self.set_game_over(false);
-                if !game.request_return_to_menu() {
-                    self.set_menu_page(0);
-                }
             }
             self.prev_down.set(ui.mouse_down(0));
             return;
@@ -1307,19 +1304,19 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn set_game_over(&self, open: bool) {
         if open {
             self.set_menu_open(false);
-            self.game_over_elapsed.set(Some(0.));
+            self.game_over_fade.set(Some((0., false)));
             if self.game_over.borrow().is_none() {
                 *self.game_over.borrow_mut() = self
                     .sprites
                     .load_sprite("/basedata/basedata/ui/GameOver/di.tga");
             }
         } else {
-            self.game_over_elapsed.set(None);
+            self.game_over_fade.set(None);
         }
     }
 
     fn is_game_over(&self) -> bool {
-        self.game_over_elapsed.get().is_some()
+        self.game_over_fade.get().is_some()
     }
 
     fn is_menu_open(&self) -> bool {

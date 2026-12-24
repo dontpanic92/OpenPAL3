@@ -765,9 +765,11 @@ or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 returns to adventure by closing the status menu; mode 4 opens that menu in
 PAL3, while mode 3 opens it in PAL3A. PAL3 mode 5 selects the Sword tab when
 its native menu feature is enabled. Mode 15 shows the native Game Over artwork
-in both titles with a five-second fade; input after 4.5 seconds returns to the
-status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
-600-pixel height. PAL3A mode 17 opens the standalone JusticeBook without the
+in both titles with a five-second, byte-quantized fade. A fresh click returns
+to the title menu only if 4.5 seconds had already elapsed before that frame.
+The first background draw is white; subsequent draws and the artwork use
+RGB `[243,245,253]`. PAL3 stretches the artwork vertically; PAL3A centers its
+native 600-pixel height. PAL3A mode 17 opens the standalone JusticeBook without the
 status toolbar. It pauses field music and loops `P58`. Click the cover to open
 the first category and record, or select a category tab directly. Page turns use
 the shipped CVD animations. Its `UI/Menu/Sub_Exit` button returns to adventure
@@ -2050,7 +2052,11 @@ selection and footer against original mailbox callbacks. Bounds-checked
 owned click admission intentionally excludes native out-of-list quirks.
 Three original `0x43e8a0`/`0x540c60` selection-image packets establish the
 row rectangle and full-width texture sampling; the original `selpic.tga`
-overlay now uses its native gray/alpha tint. Four-viewport real-art tests
+overlay uses its native gray/alpha tint. Both retail list controls submit
+row text, then the selection overlay, then the scrollbar child (PAL3
+`0x43e910`–`0x43eb66`, PAL3A `0x446818`–`0x44692c`). The spell, skill,
+and item panels follow that order, using each panel's own list rectangle
+for the scrollbar. Four-viewport real-art tests
 check selection/scrollbar vertex UVs, wheel scope, arrow clicks, per-tab
 position retention, scrolled spell activation, and deferred MP costs.
 OS cursor/rectangle and renderer leaves are controlled in these probes.
@@ -5885,6 +5891,12 @@ settlement callback; result4 is still not admitted to real settlement. Both
 original-asset CPU battle
 trial suites alternate explicitly supplied owners with scripted requests,
 covering victory, nonfatal defeat, game over and native result-UI completion.
+Fatal defeat drops the finished arena without reactivating the adventure
+and starts Game Over at zero elapsed over black. Acknowledgement returns to
+the title without resuming the story. The retail acknowledgement calls enter
+PAL3 mode 4 (`0x45020a` → title setup `0x44c120`) and PAL3A mode 3
+(`0x456636` → title setup `0x451581`), as identified by the shipped `Menu`
+assets they load. Nonfatal defeat still restores the original scene.
 No world-contact caller submits owned requests yet. Only role presence is bound
 to file checkpoints; full role-state restoration and native opening handoff
 remain unbound, so ordinary admission stays disabled.

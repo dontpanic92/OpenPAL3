@@ -1238,9 +1238,14 @@ impl BattleUiSkin {
         }
     }
 
-    pub(super) fn spell_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
+    pub(super) fn list_scroll(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        list: [f32; 4],
+        pieces: &[(usize, [i32; 4])],
+    ) {
         let origin = ui.window_pos();
-        let list = super::spell_selection::list_for_game(self.game);
         for &(image, rect) in pieces {
             self.image(
                 ui,
@@ -1257,17 +1262,8 @@ impl BattleUiSkin {
         }
     }
 
-    pub(super) fn spell_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
-        let list = super::spell_selection::list_for_game(self.game);
-        self.list_selection(ui, scale, list, row);
-    }
-
-    pub(super) fn item_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
-        let list = super::spell_selection::item_list_for_game(self.game);
-        self.list_selection(ui, scale, list, row);
-    }
-
-    fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
+    pub(super) fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
+        // Retail draws SelPic over the glyphs, immediately before the scrollbar child.
         let origin = ui.window_pos();
         let rect = super::spell_selection::selection_rect_for_list(list, row);
         self.image_uv(
@@ -1336,30 +1332,6 @@ impl BattleUiSkin {
                 u32::MAX,
             );
         }
-    }
-
-    pub(super) fn skill_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
-        let origin = ui.window_pos();
-        let list = super::spell_selection::skill_list_for_game(self.game);
-        for &(image, rect) in pieces {
-            self.image(
-                ui,
-                &self.spells.scroll[image],
-                [
-                    origin[0] + (list[0] + rect[0] as f32) * scale,
-                    origin[1] + (list[1] + rect[1] as f32) * scale,
-                    origin[0] + (list[0] + rect[2] as f32) * scale,
-                    origin[1] + (list[1] + rect[3] as f32) * scale,
-                ],
-                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
-                u32::MAX,
-            );
-        }
-    }
-
-    pub(super) fn skill_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
-        let list = super::spell_selection::skill_list_for_game(self.game);
-        self.list_selection(ui, scale, list, row);
     }
 
     pub(super) fn validate_timeline_models(
