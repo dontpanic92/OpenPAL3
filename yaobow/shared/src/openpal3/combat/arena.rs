@@ -1752,11 +1752,12 @@ mod tests {
             .unwrap();
             let lighting = arena.scene.lighting();
             assert_eq!(lighting.lights.len(), count, "{name}");
-            assert!(lighting.lights.iter().all(|light| {
-                light
-                    .shading
-                    .is_some_and(|shading| !shading.affects_baked)
-            }));
+            assert!(
+                lighting
+                    .lights
+                    .iter()
+                    .all(|light| { light.shading.is_some_and(|shading| !shading.affects_baked) })
+            );
             assert_eq!(lighting.ambient, [0.2; 3]);
         }
     }

@@ -2234,7 +2234,10 @@ impl ScriptVm<Pal4VmContext> {
             if scene.waiting_for_arena_ready {
                 return;
             }
-            (scene.world_gobs.values().cloned().collect(), scene.module.clone())
+            (
+                scene.world_gobs.values().cloned().collect(),
+                scene.module.clone(),
+            )
         };
         let leader = app.session_handle().borrow().state().leader();
 

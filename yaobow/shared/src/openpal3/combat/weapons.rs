@@ -505,7 +505,10 @@ mod tests {
             for node in &pair.nodes {
                 let mesh = node.get_component(IStaticMeshComponent::uuid()).unwrap();
                 for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
-                    assert_eq!(geometry.material.program(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+                    assert_eq!(
+                        geometry.material.program(),
+                        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM
+                    );
                     assert!(
                         geometry.material.textures()[0]
                             .name()

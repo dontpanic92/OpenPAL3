@@ -373,7 +373,10 @@ mod tests {
 
     #[test]
     fn register_theme_adds_host_theme() {
-        register_theme("test_custom_theme", "alpha = 0.9\nmenuItemPadding = [8.0, 2.0]\n");
+        register_theme(
+            "test_custom_theme",
+            "alpha = 0.9\nmenuItemPadding = [8.0, 2.0]\n",
+        );
         assert!(available_themes().any(|n| n == "test_custom_theme"));
         assert_eq!(resolve_theme_name("test_custom_theme"), "test_custom_theme");
     }

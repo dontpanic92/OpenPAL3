@@ -1,5 +1,6 @@
 use std::{collections::HashMap, io::Read, path::Path, rc::Rc};
 
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::rwbs::{
@@ -11,7 +12,6 @@ use fileformats::rwbs::{
     material::Material,
     read_dff,
 };
-use crate::compat::rw::deferred::RwDeferredEntityExt;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{
@@ -1829,14 +1829,14 @@ pub(crate) fn create_geometry_internal(
                             TextureStore::get_or_update_straight(&texture.name, || {
                                 decode_texture(vfs, path, &texture.name, texture_resolver)
                             });
-                        let program: radiance::rendering::ProgramSpec = if prelit_gloss && has_normals
-                        {
-                            (&crate::programs::PAL5_PRELIT_GLOSS_PROGRAM).into()
-                        } else if lit_prelight && has_normals {
-                            (&crate::programs::PAL5_PRELIT_LIT_PROGRAM).into()
-                        } else {
-                            (&crate::programs::PAL4_EFFECT_PROGRAM).into()
-                        };
+                        let program: radiance::rendering::ProgramSpec =
+                            if prelit_gloss && has_normals {
+                                (&crate::programs::PAL5_PRELIT_GLOSS_PROGRAM).into()
+                            } else if lit_prelight && has_normals {
+                                (&crate::programs::PAL5_PRELIT_LIT_PROGRAM).into()
+                            } else {
+                                (&crate::programs::PAL4_EFFECT_PROGRAM).into()
+                            };
                         let mut params = radiance::rendering::MaterialParams::default();
                         if program.key() == &crate::programs::PAL5_PRELIT_LIT_PROGRAM {
                             params.tint = material
@@ -3201,8 +3201,8 @@ mod harbor_skin_tests {
         assert_eq!(plain.params().two_pass_alpha_split, Some(250));
         assert_eq!(plain.params().alpha_ref, dollar.params().alpha_ref);
         assert_eq!(plain.depth(), DepthMode::TestOnlyLessEqual);
-        let bump =
-            tagged.apply_single_pass(base.with_program(&crate::programs::PAL5_SKIN_NORMAL_LIT_PROGRAM));
+        let bump = tagged
+            .apply_single_pass(base.with_program(&crate::programs::PAL5_SKIN_NORMAL_LIT_PROGRAM));
         assert_eq!(bump.params().two_pass_alpha_split, None);
         assert_eq!(bump.params().alpha_ref, dollar.params().alpha_ref);
     }

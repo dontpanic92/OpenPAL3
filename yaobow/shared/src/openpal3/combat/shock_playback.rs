@@ -607,7 +607,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(draws.len(), 1);
-            assert_eq!(draws[0].material().shader(), &crate::openpal3::presentation::PAL3_QUAD_PROGRAM);
+            assert_eq!(
+                draws[0].material().shader(),
+                &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            );
             assert_eq!(draws[0].vertices().count(), 6 * 6);
         }
 

@@ -21,3 +21,20 @@
 1. [Projects 页面](https://github.com/dontpanic92/OpenPAL3/projects) 里有一些创建好的工作任务。找到想做的工作后，提交一个新的 Issue 来跟踪这项工作的进展
    - 如果您有自己想实现的功能、或是想修的 Bug，请直接提交新的 Issue
 1. 代码完成后，提交一个新的 Pull Request
+
+### Rust 代码格式
+
+在仓库根目录使用 stable 工具链格式化（如未安装 rustfmt，先运行
+`rustup component add rustfmt --toolchain stable`）：
+
+```sh
+cargo +stable fmt --all -- --config-path rustfmt.toml
+cargo +stable fmt --all -- --config-path rustfmt.toml --check
+```
+
+请保留 `--config-path`：`--all` 也会处理本地路径依赖，显式指定配置可让整个工作区
+统一使用根配置。CI 在 Windows、Linux 和 macOS 上使用同一份根配置检查。
+根配置和 `.gitattributes` 让本仓库的 Rust 源文件在格式化和 Git 检出时都使用 LF。
+`.gitattributes` 不影响子模块。Windows 上若启用了 `core.autocrlf=true`，
+请使用 `git -c core.autocrlf=false clone --recursive <仓库地址>` 克隆，
+或在首次初始化子模块时运行 `git -c core.autocrlf=false submodule update --init --recursive`。

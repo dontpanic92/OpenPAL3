@@ -39,8 +39,8 @@ mod widgets;
 pub use frame::{
     ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, with_imgui_frame, with_ui_host,
 };
-pub use text::{DefaultRichTextFormatter, RichTextFormatter, RichTextRun};
 pub(crate) use text::native_text_lines;
+pub use text::{DefaultRichTextFormatter, RichTextFormatter, RichTextRun};
 
 use text::TextBufferRegistry;
 
@@ -83,9 +83,7 @@ impl ImguiUiHost {
         Self::create_with_formatter(Rc::new(DefaultRichTextFormatter))
     }
 
-    pub fn create_with_formatter(
-        rich_text_formatter: Rc<dyn RichTextFormatter>,
-    ) -> ComRc<IUiHost> {
+    pub fn create_with_formatter(rich_text_formatter: Rc<dyn RichTextFormatter>) -> ComRc<IUiHost> {
         ComRc::<IUiHost>::from_object(ImguiUiHost {
             dock_layouts_built: RefCell::new(HashSet::new()),
             text_buffers: RefCell::new(TextBufferRegistry::default()),

@@ -92,8 +92,7 @@ impl ReducedActionChannel {
             self.armed_press = false;
             self.mode = 0;
             if self.release_pulse || self.chain_active {
-                self.elapsed_since_release_ms =
-                    self.elapsed_since_release_ms.saturating_add(dt_ms);
+                self.elapsed_since_release_ms = self.elapsed_since_release_ms.saturating_add(dt_ms);
                 if self.elapsed_since_release_ms > PAL4_INPUT_WINDOW_MS {
                     self.release_pulse = false;
                     self.chain_active = false;

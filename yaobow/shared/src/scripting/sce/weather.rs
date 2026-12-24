@@ -2,7 +2,8 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 #[cfg(not(vita))]
 use radiance::rendering::{
-    BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, MaterialParams, TextureDef, TextureStore, VertexBuffer, VertexComponents,
+    BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, MaterialParams, TextureDef,
+    TextureStore, VertexBuffer, VertexComponents,
 };
 use radiance::{
     math::{Mat44, Vec3},
@@ -116,7 +117,11 @@ impl DropGroup {
     }
 
     #[cfg(not(vita))]
-    fn draw(&self, texture: Arc<TextureDef>, transform: [[f32; 4]; 4]) -> Option<ClipSpaceQuadDraw> {
+    fn draw(
+        &self,
+        texture: Arc<TextureDef>,
+        transform: [[f32; 4]; 4],
+    ) -> Option<ClipSpaceQuadDraw> {
         let mut bytes = Vec::new();
         let half = if self.snow { 0.25 } else { 0.04 };
         for unit in &self.units {
@@ -539,7 +544,10 @@ mod tests {
             };
             let draw = group.draw(texture.clone(), transform).unwrap();
             assert_eq!(draw.vertices().count(), 6);
-            assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
+            assert_eq!(
+                draw.material().program(),
+                &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM
+            );
             assert_eq!(draw.material().depth(), DepthMode::TestOnly);
             assert_eq!(draw.material().blend(), BlendMode::Additive);
             assert_eq!(draw.material().params().alpha_ref, -1.);

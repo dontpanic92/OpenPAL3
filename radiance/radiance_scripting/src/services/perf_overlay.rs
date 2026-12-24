@@ -47,9 +47,7 @@ pub fn env_flag_enabled(var_name: &str) -> bool {
 /// state before UI initialization. Hosts can use this to honor
 /// application-specific env var aliases.
 pub fn configure(title: &'static str, enabled: bool) -> bool {
-    OVERLAY_CONFIG
-        .set(OverlayConfig { title, enabled })
-        .is_ok()
+    OVERLAY_CONFIG.set(OverlayConfig { title, enabled }).is_ok()
 }
 
 pub struct PerfOverlay {
@@ -68,10 +66,13 @@ impl Default for PerfOverlay {
 
 impl PerfOverlay {
     pub fn new() -> Self {
-        let cfg = OVERLAY_CONFIG.get().copied().unwrap_or_else(|| OverlayConfig {
-            title: DEFAULT_TITLE,
-            enabled: env_flag_enabled(DEFAULT_ENV_FLAG),
-        });
+        let cfg = OVERLAY_CONFIG
+            .get()
+            .copied()
+            .unwrap_or_else(|| OverlayConfig {
+                title: DEFAULT_TITLE,
+                enabled: env_flag_enabled(DEFAULT_ENV_FLAG),
+            });
         Self {
             title: cfg.title,
             enabled: cfg.enabled,

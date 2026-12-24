@@ -370,13 +370,10 @@ impl Pal3StatusRenderer {
                         self.sprites
                             .load_sprite("/basedata/basedata/ui/GameMainUI/Communal/Bar_2.tga")
                     });
-                let fill = self
-                    .atlas
-                    .sprite("SubGame/Row/ship_hp.tga")
-                    .or_else(|| {
-                        self.sprites
-                            .load_sprite("/basedata/basedata/SubGame/Row/ship_hp.tga")
-                    });
+                let fill = self.atlas.sprite("SubGame/Row/ship_hp.tga").or_else(|| {
+                    self.sprites
+                        .load_sprite("/basedata/basedata/SubGame/Row/ship_hp.tga")
+                });
                 (bk, fill)
             });
             if let Some(bk) = bar_bk.as_ref() {
@@ -821,7 +818,13 @@ impl Pal3StatusRenderer {
             };
             c.sprite_cropped(Some(&art[state]), HOCKSHOP_EXIT_RECT);
         }
-        c.text(x0 + 18., y0 + 5., 15., [0.06, 0.14, 0.12, 1.], HOCKSHOP_EXIT_LABEL);
+        c.text(
+            x0 + 18.,
+            y0 + 5.,
+            15.,
+            [0.06, 0.14, 0.12, 1.],
+            HOCKSHOP_EXIT_LABEL,
+        );
         if exit {
             return HOCKSHOP_EXIT;
         }

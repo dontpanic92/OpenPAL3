@@ -10,10 +10,7 @@ use radiance::{
         mesh::{Geometry, StaticMeshComponent, TexCoord},
     },
     math::Vec3,
-    rendering::{
-        BlendMode, ComponentFactory, CullMode, MaterialDef, MaterialParams,
-        TextureStore,
-    },
+    rendering::{BlendMode, ComponentFactory, CullMode, MaterialDef, MaterialParams, TextureStore},
     scene::CoreEntity,
 };
 

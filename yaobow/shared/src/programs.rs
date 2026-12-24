@@ -1,7 +1,11 @@
 //! Game-owned shader program descriptors compiled into `yaobow/shared` and
 //! passed to `radiance` via [`radiance::rendering::ProgramDesc`].
 
-#[cfg(any(feature = "renderware", feature = "pal3-runtime", feature = "pal5-runtime"))]
+#[cfg(any(
+    feature = "renderware",
+    feature = "pal3-runtime",
+    feature = "pal5-runtime"
+))]
 use radiance::rendering::{
     BillboardMode, BlendAlphaPolicy, ColorOverridePolicy, ProgramDesc, ShadowCasterPolicy,
     SurfaceRole, VertexComponents, VitaGlProgramArtifacts, VulkanProgramArtifacts,
@@ -491,7 +495,10 @@ impl GrassMaterialDef {
 
         radiance::rendering::MaterialDef::builder(&GRASS_WIND_PROGRAM)
             .debug_name(texture_name)
-            .textures_with_samplers(vec![texture], vec![radiance::rendering::SamplerDef::default()])
+            .textures_with_samplers(
+                vec![texture],
+                vec![radiance::rendering::SamplerDef::default()],
+            )
             .blend(blend)
             .cull(radiance::rendering::CullMode::None)
             .params(params)

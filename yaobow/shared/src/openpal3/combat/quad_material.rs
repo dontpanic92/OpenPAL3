@@ -78,27 +78,27 @@ impl QuadMaterial {
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: QuadRenderContext,
     ) -> Result<radiance::rendering::MaterialDef, PlaybackError> {
-        use radiance::rendering::{
-            BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams,
-        };
-        Ok(MaterialDef::builder(&crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
-            .debug_name(self.resource_name)
-            .textures_with_samplers(vec![texture], vec![context.sampler])
-            .blend(match self.destination_blend {
-                QuadDestinationBlend::One => BlendMode::Additive,
-                QuadDestinationBlend::InverseSourceAlpha => BlendMode::AlphaBlend,
-            })
-            .depth(if self.depth_test.unwrap_or(context.depth_test) {
-                DepthMode::TestOnly
-            } else {
-                DepthMode::Disabled
-            })
-            .cull(CullMode::None)
-            .params(MaterialParams {
-                fog_exempt: !context.fog_enabled,
-                ..MaterialParams::default()
-            })
-            .build())
+        use radiance::rendering::{BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams};
+        Ok(
+            MaterialDef::builder(&crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+                .debug_name(self.resource_name)
+                .textures_with_samplers(vec![texture], vec![context.sampler])
+                .blend(match self.destination_blend {
+                    QuadDestinationBlend::One => BlendMode::Additive,
+                    QuadDestinationBlend::InverseSourceAlpha => BlendMode::AlphaBlend,
+                })
+                .depth(if self.depth_test.unwrap_or(context.depth_test) {
+                    DepthMode::TestOnly
+                } else {
+                    DepthMode::Disabled
+                })
+                .cull(CullMode::None)
+                .params(MaterialParams {
+                    fog_exempt: !context.fog_enabled,
+                    ..MaterialParams::default()
+                })
+                .build(),
+        )
     }
 }
 
@@ -948,7 +948,10 @@ mod tests {
                         },
                     )
                     .unwrap();
-                assert_eq!(bound.program(), &crate::openpal3::presentation::PAL3_QUAD_PROGRAM);
+                assert_eq!(
+                    bound.program(),
+                    &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+                );
                 assert_eq!(bound.cull(), CullMode::None);
                 assert_eq!(
                     bound.blend(),

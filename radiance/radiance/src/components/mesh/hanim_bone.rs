@@ -138,7 +138,10 @@ impl HAnimBoneProps {
             self.last_time = self.max_time;
         }
 
-        if let Some(mut matrix) = self.interpolator.sample_matrix(&self.frames, self.last_time) {
+        if let Some(mut matrix) = self
+            .interpolator
+            .sample_matrix(&self.frames, self.last_time)
+        {
             if let Some(offset) = &self.local_rotation_offset {
                 matrix.multiply(offset);
             }

@@ -345,10 +345,7 @@ impl RecordingUiHost {
 
     /// Swap the [`super::ui_host::RichTextFormatter`] used by `text_at_native_sc`
     /// and `pixel_aligned_native`.
-    pub fn set_rich_text_formatter(
-        &self,
-        formatter: Rc<dyn super::ui_host::RichTextFormatter>,
-    ) {
+    pub fn set_rich_text_formatter(&self, formatter: Rc<dyn super::ui_host::RichTextFormatter>) {
         *self.rich_text_formatter.borrow_mut() = formatter;
     }
 
@@ -1061,7 +1058,10 @@ impl IUiHostImpl for HostFacade {
     }
 
     fn pixel_aligned_native(&self, value: f32) -> f32 {
-        self.inner.rich_text_formatter.borrow().align_pixel(value, 1.)
+        self.inner
+            .rich_text_formatter
+            .borrow()
+            .align_pixel(value, 1.)
     }
 
     fn text_line_height_native(&self, _font_idx: i32, size: f32) -> f32 {

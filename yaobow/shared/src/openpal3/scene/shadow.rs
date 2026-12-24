@@ -131,15 +131,16 @@ impl Pal3aShadowFrames {
 
         let _batch = UploadBatchGuard::new(factory);
         let draws = std::array::from_fn(|frame| {
-            let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM)
-                .textures(vec![textures[frame].clone()])
-                .blend(BlendMode::AlphaBlend)
-                .cull(CullMode::None)
-                .params(MaterialParams {
-                    fog_exempt: true,
-                    ..Default::default()
-                })
-                .build();
+            let material =
+                MaterialDef::builder(&crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM)
+                    .textures(vec![textures[frame].clone()])
+                    .blend(BlendMode::AlphaBlend)
+                    .cull(CullMode::None)
+                    .params(MaterialParams {
+                        fog_exempt: true,
+                        ..Default::default()
+                    })
+                    .build();
             let object = factory.create_render_object(
                 quad.vertices.clone(),
                 indices.to_vec(),

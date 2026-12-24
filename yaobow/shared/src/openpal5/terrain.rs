@@ -29,6 +29,7 @@
 
 use std::sync::Arc;
 
+use crate::programs::TerrainSplatMaterialDef;
 use crosscom::ComRc;
 use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
 use fileformats::pal5::mp::{CELL_WORLD_SIZE, PATCH_EDGE, PATCH_WORLD_SIZE};
@@ -36,7 +37,6 @@ use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
-use crate::programs::TerrainSplatMaterialDef;
 use radiance::rendering::{MaterialDef, TextureDef, TextureStore};
 use radiance::scene::CoreEntity;
 

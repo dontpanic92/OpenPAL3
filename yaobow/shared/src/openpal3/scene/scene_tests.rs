@@ -246,13 +246,16 @@ fn authored_patrol_crosses_blocked_nav_and_preserves_overshoot() {
 mod emitter_tests {
     use super::*;
     pub(super) use crate::openpal3::comdef::IScnSceneComponent;
-    use radiance::rendering::{ComponentFactory, ClipSpaceQuadDraw, RenderTarget, RenderingEngine};
+    use radiance::rendering::{ClipSpaceQuadDraw, ComponentFactory, RenderTarget, RenderingEngine};
 
     #[derive(Default)]
     pub(super) struct Sink(pub usize);
 
     impl RenderingEngine for Sink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.0 += draws.len();
             Ok(())
         }

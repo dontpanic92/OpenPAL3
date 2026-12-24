@@ -28,7 +28,11 @@ impl BoneInterpolator for RenderWareTypeOneInterpolator {
             from -= 1;
             weight = 1.0;
         }
-        Some(renderware_type_one_matrix(&frames[from], &frames[to], weight))
+        Some(renderware_type_one_matrix(
+            &frames[from],
+            &frames[to],
+            weight,
+        ))
     }
 }
 

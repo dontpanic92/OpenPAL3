@@ -301,7 +301,11 @@ impl CoreEntity {
     pub fn user_data<T: 'static>(&self) -> Option<Rc<T>> {
         let tid = TypeId::of::<T>();
         let props = self.props();
-        let (_, slot) = props.user_data.as_ref()?.iter().find(|(id, _)| *id == tid)?;
+        let (_, slot) = props
+            .user_data
+            .as_ref()?
+            .iter()
+            .find(|(id, _)| *id == tid)?;
         Rc::downcast::<T>(slot.clone()).ok()
     }
 

@@ -10,13 +10,12 @@ pub mod comdef {
     pub use radiance_scripting::comdef::services;
 }
 pub mod config_service;
-pub mod game_registry;
 #[cfg(feature = "tools")]
 pub mod exporters;
+pub mod game_registry;
 #[cfg(feature = "tools")]
 pub mod importers;
 pub mod loaders;
-pub mod programs;
 #[cfg(feature = "pal3-runtime")]
 pub mod openpal3;
 #[cfg(feature = "pal4")]
@@ -25,6 +24,7 @@ pub mod openpal4;
 pub mod openpal5;
 #[cfg(feature = "swd5-runtime")]
 pub mod openswd5;
+pub mod programs;
 pub mod scripting;
 pub mod theme_runtime;
 /// Auto-generated script bridges from `[protosept(scriptable)]` IDLs.

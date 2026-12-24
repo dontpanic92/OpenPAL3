@@ -725,7 +725,8 @@ fn deferred_effect_material(material: MaterialDef, additive: bool) -> Option<Mat
         || !matches!(
             material.blend(),
             BlendMode::AlphaBlend | BlendMode::Additive
-        ) || depth != DepthMode::TestOnlyLessEqual
+        )
+        || depth != DepthMode::TestOnlyLessEqual
     {
         return None;
     }
@@ -1139,9 +1140,8 @@ mod tests {
 
         let mut shadow_params = radiance::rendering::MaterialParams::default();
         shadow_params.casts_shadow = true;
-        let opaque =
-            MaterialDef::builder(&radiance::rendering::TEXTURED_DYNAMIC_LIT_PROGRAM)
-                .blend(BlendMode::Opaque)
+        let opaque = MaterialDef::builder(&radiance::rendering::TEXTURED_DYNAMIC_LIT_PROGRAM)
+            .blend(BlendMode::Opaque)
             .params(shadow_params)
             .build();
         let non_deferred = effect_material_override(opaque, false).unwrap();

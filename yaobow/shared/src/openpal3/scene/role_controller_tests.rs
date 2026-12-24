@@ -115,7 +115,11 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
         Rc::new(MiniFs::new(true)),
     ));
     let entity = CoreEntity::create("alpha actor".into(), true);
-    let idle = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let idle = alpha_clip(
+        entity.clone(),
+        factory.clone(),
+        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
+    );
     let role = RoleController::new_from_idle_animation(
         entity.clone(),
         assets,
@@ -146,7 +150,11 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
     assert!(shadow_objects.iter().all(|object| object.0.get().is_none()));
     assert!(!role.set_model_alpha(Some(f32::NAN)));
     assert_eq!(role.model_alpha(), Some(-0.25));
-    let other = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let other = alpha_clip(
+        entity.clone(),
+        factory.clone(),
+        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
+    );
     role.play_anim_mesh("other".into(), other.clone(), RoleAnimationRepeatMode::Loop);
     let check_current = |expected| {
         let objects = factory.0.borrow();
@@ -188,7 +196,11 @@ fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children(
 fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
     let factory = Rc::new(AlphaFactory::default());
     let entity = CoreEntity::create("unsupported alpha".into(), true);
-    let clip = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let clip = alpha_clip(
+        entity.clone(),
+        factory.clone(),
+        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
+    );
     let component = clip.inner::<AnimatedMeshComponent>();
     let unsupported = Geometry::new(
         &[Vec3::new(0., 0., 0.)],
@@ -205,7 +217,8 @@ fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
                     None,
                     &[],
                     vec![0],
-                    MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM).build(),
+                    MaterialDef::builder(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM)
+                        .build(),
                 ),
                 unsupported,
             ],
@@ -233,7 +246,11 @@ fn model_alpha_includes_hidden_weapon_nodes_reloads_and_rolls_back_backend_failu
         Rc::new(MiniFs::new(true)),
     ));
     let entity = CoreEntity::create("weapon alpha".into(), true);
-    let idle = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let idle = alpha_clip(
+        entity.clone(),
+        factory.clone(),
+        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
+    );
     let role =
         RoleController::new_from_idle_animation(entity.clone(), assets, "test", "idle", idle);
     role.set_active(true);
@@ -376,7 +393,8 @@ struct WeaponAlphaFixture {
 }
 
 fn weapon_alpha_fixture() -> WeaponAlphaFixture {
-    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let (entity, controller, factory) =
+        blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     assert!(role.set_model_alpha(Some(0.2)));
     let mut meshes = Vec::new();
@@ -559,7 +577,8 @@ fn status_opacity_matches_native_condition23_helper() {
 
 #[test]
 fn actor_blink_applies_body_fade_teleport_and_rest_yaw_without_fading_shadow() {
-    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let (entity, controller, factory) =
+        blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let shadow = CoreEntity::create("blink shadow".into(), true);
     let _shadow_clip = alpha_clip(
         shadow.clone(),
@@ -674,7 +693,8 @@ fn actor_blink_preflights_alpha_but_near_snap_does_not_require_a_fade_backend() 
 
 #[test]
 fn actor_blink_failed_alpha_does_not_advance_phase_and_disabled_cleanup_keeps_status_cap() {
-    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let (entity, controller, factory) =
+        blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     let mut travel =
         ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
@@ -704,10 +724,15 @@ fn actor_blink_failed_alpha_does_not_advance_phase_and_disabled_cleanup_keeps_st
 
 #[test]
 fn long_kui_reaction_callback_preserves_blink_alpha_until_its_group_owner_resets_it() {
-    let (entity, controller, factory) = blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    let (entity, controller, factory) =
+        blink_actor(&crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
     let role = controller.inner::<RoleController>();
     for name in ["z05", "z17", "z18", "z141", "z142"] {
-        let clip = alpha_clip(entity.clone(), factory.clone(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+        let clip = alpha_clip(
+            entity.clone(),
+            factory.clone(),
+            &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM,
+        );
         role.play_anim_mesh(name.into(), clip, RoleAnimationRepeatMode::Repeat(1));
     }
     for (hp, defending, clip, idle) in [
@@ -1975,7 +2000,10 @@ fn role_texture_override_replaces_only_the_selected_material_binding() {
     let changed = material.with_texture(0, second.clone());
     assert_eq!(changed.textures()[0].name(), second.name());
     assert_eq!(changed.textures()[1].name(), second.name());
-    assert_eq!(changed.program(), &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM);
+    assert_eq!(
+        changed.program(),
+        &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM
+    );
 }
 
 #[test]

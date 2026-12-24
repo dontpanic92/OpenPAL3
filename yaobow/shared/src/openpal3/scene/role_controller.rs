@@ -1,5 +1,6 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::comdef::IRoleController;
+use crate::openpal3::presentation::Pal3ActorMaterialDef;
 use crosscom::ComRc;
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
@@ -15,7 +16,6 @@ use radiance::components::mesh::{
     TexCoord,
 };
 use radiance::math::{Mat44, Transform, Vec3};
-use crate::openpal3::presentation::Pal3ActorMaterialDef;
 use radiance::rendering::{ComponentFactory, MaterialDef};
 use radiance::scene::CoreEntity;
 use std::cell::{Cell, RefCell};
@@ -2046,7 +2046,8 @@ impl RoleController {
             log::warn!("Missing PAL3 role texture {path}");
             return false;
         };
-        let material = crate::openpal3::presentation::Pal3ActorMaterialDef::create(&path, |_| Some(file));
+        let material =
+            crate::openpal3::presentation::Pal3ActorMaterialDef::create(&path, |_| Some(file));
         let Some(texture) = material.textures().first().cloned() else {
             return false;
         };

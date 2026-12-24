@@ -590,7 +590,7 @@ mod tests {
         };
         use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectTemplate};
         use radiance::{
-            rendering::{BlendMode, DepthMode, MipmapMode, ClipSpaceQuadDraw},
+            rendering::{BlendMode, ClipSpaceQuadDraw, DepthMode, MipmapMode},
             scene::Camera,
         };
         use std::{io, rc::Rc, sync::Arc};
@@ -602,7 +602,10 @@ mod tests {
         }
 
         impl radiance::rendering::RenderingEngine for Sink {
-            fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+            fn submit_quads(
+                &mut self,
+                draws: Vec<ClipSpaceQuadDraw>,
+            ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
                 if self.reject {
                     Err(draws)
                 } else {

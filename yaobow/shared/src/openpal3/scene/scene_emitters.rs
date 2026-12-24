@@ -4,7 +4,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
     math::{Mat44, Vec3},
-    rendering::{MipmapMode, ClipSpaceQuadDraw, RenderingEngine},
+    rendering::{ClipSpaceQuadDraw, MipmapMode, RenderingEngine},
     scene::Camera,
 };
 

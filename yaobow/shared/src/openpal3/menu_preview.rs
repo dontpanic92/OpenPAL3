@@ -172,24 +172,30 @@ impl FormationScene {
             };
             let entity = assets
                 .load_role(model, "c01", format!("menu_lineup_role_{idx}"), true)
-                .or_else(|| assets.load_role(model, "stand", format!("menu_lineup_role_{idx}"), true));
+                .or_else(|| {
+                    assets.load_role(model, "stand", format!("menu_lineup_role_{idx}"), true)
+                });
             if let Some(role_entity) = entity {
                 scene.add_entity(role_entity.clone());
                 roles[idx] = Some(role_entity);
             }
         }
 
-        let pointer = assets.vfs().open(LINEUP_POINTER_PATH).ok().and_then(|file| {
-            super::scene::create_cvd_entity_from_open_file(
-                assets.component_factory(),
-                assets.texture_source(),
-                std::path::Path::new(LINEUP_POINTER_PATH),
-                file,
-                "menu_lineup_pointer".into(),
-                true,
-            )
+        let pointer = assets
+            .vfs()
+            .open(LINEUP_POINTER_PATH)
             .ok()
-        });
+            .and_then(|file| {
+                super::scene::create_cvd_entity_from_open_file(
+                    assets.component_factory(),
+                    assets.texture_source(),
+                    std::path::Path::new(LINEUP_POINTER_PATH),
+                    file,
+                    "menu_lineup_pointer".into(),
+                    true,
+                )
+                .ok()
+            });
         if let Some(ptr) = &pointer {
             scene.add_entity(ptr.clone());
         }
@@ -226,9 +232,7 @@ impl FormationScene {
             .and_then(formation_slot_front_yaw_deg)
             .unwrap_or(0.);
 
-        let mut target = assets
-            .component_factory()
-            .create_render_target(800, 600);
+        let mut target = assets.component_factory().create_render_target(800, 600);
         target.set_clear_color([0., 0., 0., 0.]);
         let (texture, target) = ScriptedRenderTarget::create(target, cache.clone());
 
@@ -510,10 +514,8 @@ impl MenuPreview {
             if let Some(scene) = &mut self.formation {
                 scene.sync(state, dt);
                 scene.scene.update(dt.clamp(0., 0.1));
-                engine.render_scene_to_target(
-                    scene.scene.clone(),
-                    &mut **scene.target.borrow_mut(),
-                );
+                engine
+                    .render_scene_to_target(scene.scene.clone(), &mut **scene.target.borrow_mut());
             }
         } else {
             self.formation = None;

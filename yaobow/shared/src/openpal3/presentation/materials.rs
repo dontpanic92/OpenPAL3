@@ -65,12 +65,7 @@ impl Pal3ActorMaterialDef {
     }
 
     fn from_texture_with_sampler(texture: Arc<TextureDef>, sampler: SamplerDef) -> MaterialDef {
-        single_texture_material(
-            &PAL3_ACTOR_PROGRAM,
-            "pal3_actor_material",
-            texture,
-            sampler,
-        )
+        single_texture_material(&PAL3_ACTOR_PROGRAM, "pal3_actor_material", texture, sampler)
     }
 }
 

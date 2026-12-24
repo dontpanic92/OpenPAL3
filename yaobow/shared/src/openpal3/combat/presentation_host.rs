@@ -196,7 +196,11 @@ impl EffectRuntime {
                 .borrow_mut()
                 .set_matrix(pose.radiance_matrix());
             if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
-                node_blend.set_opacity(entity, mesh.inner::<StaticMeshComponent>(), pose.blend_opacity);
+                node_blend.set_opacity(
+                    entity,
+                    mesh.inner::<StaticMeshComponent>(),
+                    pose.blend_opacity,
+                );
             }
         };
         let active = self.world.active_model_poses();
@@ -250,13 +254,12 @@ impl EffectRuntime {
                 };
                 match loaded {
                     Ok(entity) => {
-                        let mut node_blend = crate::openpal3::presentation::Pal3NodeBlend::default();
+                        let mut node_blend =
+                            crate::openpal3::presentation::Pal3NodeBlend::default();
                         apply_pose(&entity, &mut node_blend, &pose);
                         scene.add_entity(entity.clone());
-                        self.model_entities.insert(
-                            id,
-                            (entity_name, pose.reset_generation, entity, node_blend),
-                        );
+                        self.model_entities
+                            .insert(id, (entity_name, pose.reset_generation, entity, node_blend));
                     }
                     Err(error) => {
                         log::warn!(

@@ -102,7 +102,6 @@ impl Pal3NodeBlend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use radiance::{
         components::mesh::Geometry,
         rendering::{
@@ -111,6 +110,7 @@ mod tests {
         },
         scene::CoreEntity,
     };
+    use std::cell::RefCell;
 
     type BlendCalls = Rc<RefCell<Vec<(BlendMode, f32)>>>;
 
@@ -146,7 +146,10 @@ mod tests {
                 blend_calls: self.blend_calls.clone(),
             }))
         }
-        fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent {
+        fn create_rendering_component(
+            &self,
+            objects: Vec<RenderObjectHandle>,
+        ) -> RenderingComponent {
             let mut component = RenderingComponent::new();
             for object in objects {
                 component.push_render_object(object);

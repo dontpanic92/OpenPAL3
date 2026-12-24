@@ -21,7 +21,6 @@ use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
-    presentation::{Pal3Fog, Pal3ScreenBump, apply_pal3_fog},
     hockshop_buy::{
         Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer,
         Transition as BuyTransition,
@@ -31,6 +30,7 @@ use crate::openpal3::{
         Transition as SaleTransition,
     },
     loaders::sce_loader::SceFile,
+    presentation::{Pal3Fog, Pal3ScreenBump, apply_pal3_fog},
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
     states::global_state::{FopState, GlobalState},
     ui::{
@@ -2687,7 +2687,12 @@ impl SceState {
             return;
         }
         self.ui.with_ui_host(|ui_host| {
-            renderer.render_status(ui_host.clone(), delta_sec, self.menu_state.clone(), 0xffffff);
+            renderer.render_status(
+                ui_host.clone(),
+                delta_sec,
+                self.menu_state.clone(),
+                0xffffff,
+            );
         });
     }
 

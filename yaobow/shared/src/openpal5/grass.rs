@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::programs::GrassMaterialDef;
 use crosscom::ComRc;
 use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpPatch, PATCH_EDGE};
 use ini::{Ini, Properties};
@@ -11,7 +12,6 @@ use radiance::comdef::{
 use radiance::components::distance_cull::DistanceCullComponent;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
-use crate::programs::GrassMaterialDef;
 use radiance::rendering::{BlendMode, MaterialDef};
 use radiance::scene::CoreEntity;
 

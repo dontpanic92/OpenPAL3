@@ -10581,7 +10581,10 @@ fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engin
     }
 
     impl RenderingEngine for QuadSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10664,7 +10667,10 @@ fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_e
     }
 
     impl RenderingEngine for ParticleSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10729,7 +10735,9 @@ fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_e
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM
+            })
             .count();
         if particle_draws > 0 {
             break;
@@ -10754,7 +10762,10 @@ fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_e
     }
 
     impl RenderingEngine for CylinderSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10825,7 +10836,9 @@ fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_e
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            })
             .count();
         if cylinder_draws > 0 {
             break;
@@ -10850,7 +10863,10 @@ fn shipped_battle_presentation_host_submits_live_effect_shocks_to_rendering_engi
     }
 
     impl RenderingEngine for ShockSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -10921,7 +10937,9 @@ fn shipped_battle_presentation_host_submits_live_effect_shocks_to_rendering_engi
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            })
             .count();
         if shock_draws > 0 {
             break;
@@ -10996,7 +11014,10 @@ fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_
     }
 
     impl RenderingEngine for ExplosiveSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11067,7 +11088,9 @@ fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            })
             .count();
         if explosive_draws > 0 {
             break;
@@ -11092,7 +11115,10 @@ fn shipped_battle_presentation_host_submits_live_effect_meteors_to_rendering_eng
     }
 
     impl RenderingEngine for MeteorSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11163,7 +11189,9 @@ fn shipped_battle_presentation_host_submits_live_effect_meteors_to_rendering_eng
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            })
             .count();
         if meteor_draws > 0 {
             break;
@@ -11237,7 +11265,10 @@ fn shipped_battle_presentation_host_submits_live_effect_grids_to_rendering_engin
         batches: Vec<Vec<ClipSpaceQuadDraw>>,
     }
     impl RenderingEngine for GridSink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.batches.push(draws);
             Ok(())
         }
@@ -11308,7 +11339,9 @@ fn shipped_battle_presentation_host_submits_live_effect_grids_to_rendering_engin
             .last()
             .into_iter()
             .flatten()
-            .filter(|draw| draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM)
+            .filter(|draw| {
+                draw.material().shader() == &crate::openpal3::presentation::PAL3_QUAD_PROGRAM
+            })
             .count();
         if grid_draws > 0 {
             break;
@@ -11457,7 +11490,10 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
     struct Sink(Vec<ClipSpaceQuadDraw>);
 
     impl RenderingEngine for Sink {
-        fn submit_quads(&mut self, draws: Vec<ClipSpaceQuadDraw>) -> Result<(), Vec<ClipSpaceQuadDraw>> {
+        fn submit_quads(
+            &mut self,
+            draws: Vec<ClipSpaceQuadDraw>,
+        ) -> Result<(), Vec<ClipSpaceQuadDraw>> {
             self.0 = draws;
             Ok(())
         }
@@ -11506,7 +11542,10 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
     runtime.world.advance_to(0.1).unwrap();
     assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);
     for draw in &sink.0 {
-        assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
+        assert_eq!(
+            draw.material().program(),
+            &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM
+        );
         assert_eq!(draw.material().blend(), BlendMode::SourceDestinationAlpha);
         assert!(draw.material().params().fog_exempt);
         assert!(draw.vertices().count() > 0);

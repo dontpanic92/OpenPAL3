@@ -211,7 +211,10 @@ fn load_row_dialog_copy(assets: &Rc<AssetManager>) -> (String, String) {
         .vfs()
         .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
     else {
-        return (ROW_INTRO_FALLBACK.to_string(), ROW_RETRY_FALLBACK.to_string());
+        return (
+            ROW_INTRO_FALLBACK.to_string(),
+            ROW_RETRY_FALLBACK.to_string(),
+        );
     };
     // Native Row_UI::Create / SetDamage (0x536437..0x536881):
     // intro dialog uses Lang378; ship-sunk retry dialog formats "       %s\n       %s"

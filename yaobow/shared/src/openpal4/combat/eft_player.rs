@@ -18344,12 +18344,10 @@ mod tests {
 
     fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
         let core = entity.inner::<CoreEntity>();
-        let own_counts = core
-            .deferred_atomic()
-            .map_or((0, 0), |((pass, _), _)| {
-                assert_eq!(pass, WORLD_CLUMP_PASS);
-                (1, usize::from(core.deferred_queue_owner().is_some()))
-            });
+        let own_counts = core.deferred_atomic().map_or((0, 0), |((pass, _), _)| {
+            assert_eq!(pass, WORLD_CLUMP_PASS);
+            (1, usize::from(core.deferred_queue_owner().is_some()))
+        });
         entity.children().iter().map(deferred_atomic_counts).fold(
             own_counts,
             |(total, native), (child_total, child_native)| {

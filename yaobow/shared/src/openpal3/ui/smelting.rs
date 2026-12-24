@@ -87,8 +87,16 @@ impl SmeltingWindow {
         };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         if phase == Phase::Parent {
-            draw_art("ui/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.], false);
-            draw_art("ui/Assistant/Deal/FlagB.tga", [360., 244., 428., 255.], false);
+            draw_art(
+                "ui/Assistant/Deal/FlagT.tga",
+                [360., 136., 428., 168.],
+                false,
+            );
+            draw_art(
+                "ui/Assistant/Deal/FlagB.tga",
+                [360., 244., 428., 255.],
+                false,
+            );
             let mut action = None;
             for (y, id, label, choice, enabled) in [
                 (168., 181, "冶炼", Action::OpenList, true),
@@ -101,7 +109,11 @@ impl SmeltingWindow {
                 } else {
                     "unrawbtn".into()
                 };
-                draw_art("ui/Assistant/Deal/FlagM.tga", [350., y, 440., y + 26.], false);
+                draw_art(
+                    "ui/Assistant/Deal/FlagM.tga",
+                    [350., y, 440., y + 26.],
+                    false,
+                );
                 if draw_art(
                     &format!("SubGame/HockShop/Control/{style}.tga"),
                     [350., y, 440., y + 26.],

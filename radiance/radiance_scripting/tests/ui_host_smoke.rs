@@ -593,7 +593,10 @@ fn rich_text_formatter_plugin_controls_both_recorded_and_live_hosts() {
             _ => None,
         })
         .collect();
-    assert_eq!(custom_texts, vec![(14.0, [1.0, 0.25, 0.0], "HELLO".to_string())]);
+    assert_eq!(
+        custom_texts,
+        vec![(14.0, [1.0, 0.25, 0.0], "HELLO".to_string())]
+    );
     assert_eq!(custom_ui.pixel_aligned_native(2.9), 2.0);
 }
 

@@ -189,22 +189,23 @@ impl SParticleRuntime {
             if vertices.is_empty() {
                 continue;
             }
-            let material = MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
-                .debug_name(name)
-                .textures_with_samplers(vec![resource.texture.clone()], vec![sampler])
-                .blend(blend)
-                .depth(if context.depth_test {
-                    DepthMode::TestOnly
-                } else {
-                    DepthMode::Disabled
-                })
-                .cull(CullMode::Back)
-                .params(MaterialParams {
-                    alpha_ref: -1.,
-                    fog_exempt: !context.fog_enabled,
-                    ..MaterialParams::default()
-                })
-                .build();
+            let material =
+                MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
+                    .debug_name(name)
+                    .textures_with_samplers(vec![resource.texture.clone()], vec![sampler])
+                    .blend(blend)
+                    .depth(if context.depth_test {
+                        DepthMode::TestOnly
+                    } else {
+                        DepthMode::Disabled
+                    })
+                    .cull(CullMode::Back)
+                    .params(MaterialParams {
+                        alpha_ref: -1.,
+                        fog_exempt: !context.fog_enabled,
+                        ..MaterialParams::default()
+                    })
+                    .build();
             out.push(gpu_draw(&vertices, projection, material)?);
         }
         Ok(())

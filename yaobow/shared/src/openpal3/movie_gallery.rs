@@ -123,10 +123,11 @@ impl Pal3MovieGallery {
 
     pub fn snapshot_for_game(game: crate::GameType, vfs: &MiniFs) -> ComRc<IPal3MovieGallery> {
         let catalog = movies_for_game(game);
-        let unlocks = MovieUnlocks::load(&MovieUnlocks::path_for_game(game)).unwrap_or_else(|error| {
-            log::warn!("Cannot read {} movie collection: {error}", game.app_name());
-            MovieUnlocks::default()
-        });
+        let unlocks =
+            MovieUnlocks::load(&MovieUnlocks::path_for_game(game)).unwrap_or_else(|error| {
+                log::warn!("Cannot read {} movie collection: {error}", game.app_name());
+                MovieUnlocks::default()
+            });
         let titles = vfs
             .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map(|text| movie_titles(&text, catalog))
@@ -238,7 +239,10 @@ mod tests {
         assert!(progress.unlocked_in(29, PAL3A_MOVIES.len()));
         assert!(!progress.unlocked_in(1, PAL3A_MOVIES.len()));
         assert!(!progress.unlocked_in(30, PAL3A_MOVIES.len()));
-        let titles = movie_titles("Lang290 $opening&\nLang319 $credits&\nLang320 $ignored&", &PAL3A_MOVIES);
+        let titles = movie_titles(
+            "Lang290 $opening&\nLang319 $credits&\nLang320 $ignored&",
+            &PAL3A_MOVIES,
+        );
         assert_eq!(titles.len(), 30);
         assert_eq!(titles[0], "opening");
         assert_eq!(titles[29], "credits");

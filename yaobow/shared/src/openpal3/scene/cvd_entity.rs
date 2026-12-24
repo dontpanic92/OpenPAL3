@@ -4,11 +4,11 @@ use crate::openpal3::loaders::cvd_loader::{
     CvdVertex, cvd_load_from_open_file,
 };
 use crate::openpal3::loaders::texture::{TextureKind, TextureRequest, TextureSource};
+use crate::openpal3::presentation::Pal3PropMaterialDef;
 use crosscom::ComRc;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IComponentImpl, IEntity, IEntityExt};
 use radiance::math::{Mat44, Quaternion, Transform, Vec2, Vec3};
-use crate::openpal3::presentation::Pal3PropMaterialDef;
 use radiance::rendering::{
     BlendMode, ComponentFactory, MaterialDef, VertexBuffer, VertexComponents,
 };
@@ -254,7 +254,10 @@ impl CvdSceneLighting {
             emissive_factor: self.emissive_factor,
             ..Default::default()
         };
-        let selected = crate::openpal3::presentation::Pal3ScenePreparer::select_lights(point, self.lights.iter().copied());
+        let selected = crate::openpal3::presentation::Pal3ScenePreparer::select_lights(
+            point,
+            self.lights.iter().copied(),
+        );
         for (slot, light) in selected.into_iter().enumerate() {
             let Some(light) = light else { continue };
             let [a0, a1, a2] = light.attenuation;

@@ -36,7 +36,7 @@ glue.
   `cargo check -p <crate> --all-targets` — much faster than a full build. Useful crates to scope changes to: `radiance`, `radiance_scripting`, `shared`, `yaobow_editor`, `yaobow_lib`, `agent_server`, `fileformats`, `crosscom-protosept`.
 * **Run all tests in a crate:** `cargo test -p <crate>`
 * **Run a single test:** `cargo test -p <crate> <test_fn_or_substring>` (e.g. `cargo test -p crosscom-protosept proto_ccw_e2e`). Tests live in each crate's `tests/` directory and in `#[cfg(test)]` modules.
-* **Format:** `cargo fmt --all` (project pins `newline_style = "Unix"` in `rustfmt.toml`).
+* **Format:** `cargo +stable fmt --all -- --config-path rustfmt.toml` from the repository root. Add `--check` after `rustfmt.toml` to verify formatting. The explicit root config applies the same LF policy to local path dependencies.
 * **No project-wide clippy gate.** Don't introduce one as part of a feature change.
 * **PSVita:** requires Rust nightly + `cargo-make`; build via `cd yaobow/yaobow && cargo make vpk`. Don't touch the Vita target from a non-Vita workstation unless the task explicitly requires it.
 

@@ -1,3 +1,4 @@
+use crate::openpal3::presentation::{Pal3ActorMaterialDef, Pal3GeomMaterialDef};
 use crate::openpal3::scene::{ScriptMeshBounds, ScriptPathBox};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -8,7 +9,6 @@ use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
 #[cfg(vulkan)]
 use radiance::rendering::{AlphaKind, TextureAnimation};
-use crate::openpal3::presentation::{Pal3ActorMaterialDef, Pal3GeomMaterialDef};
 use radiance::rendering::{
     BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, SamplerDef, SimpleMaterialDef,
 };
@@ -182,7 +182,10 @@ mod tests {
             .iter()
             .find(|g| g.material.blend() == BlendMode::Screen)
             .expect("DN01 has an authored screen-blended subset");
-        assert_eq!(screen.material.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
+        assert_eq!(
+            screen.material.program(),
+            &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM
+        );
         assert_eq!(
             screen.material.depth(),
             radiance::rendering::DepthMode::TestOnly
@@ -277,7 +280,10 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("{path} has authored animated POL diffuse textures"));
             let animation = material.texture_animation().unwrap();
-            assert_eq!(material.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
+            assert_eq!(
+                material.program(),
+                &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM
+            );
             assert_eq!(animation.slot, 1);
             assert_eq!(animation.frame_ms.get(), 50);
             assert_eq!(animation.frames.len(), 29);
@@ -333,7 +339,10 @@ mod tests {
             TextureSource::new(&vfs, None),
             "/test/pol/model.pol",
         );
-        assert_eq!(baked.program(), &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM);
+        assert_eq!(
+            baked.program(),
+            &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM
+        );
         assert_eq!(baked.blend(), BlendMode::Additive);
         assert_eq!(baked.depth(), radiance::rendering::DepthMode::TestOnly);
         assert_eq!(baked.params().tint, [0.1, 0.2, 0.3, 0.4]);
@@ -544,7 +553,8 @@ fn load_pol_model(
             let material_def = load_material(material, vertex_color, source, path);
             let normals = material.texture_count == 1;
             #[cfg(vulkan)]
-            let normals = normals || material_def.program() == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM;
+            let normals = normals
+                || material_def.program() == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM;
             let geometry =
                 create_geometry(&mesh.vertices, &material.triangles, material_def, normals);
 
@@ -565,9 +575,7 @@ fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     let params = material.params();
     let opaque_threshold = match material.program_spec() {
         spec if spec == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM => 0.5,
-        spec if spec == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM => {
-            params.alpha_ref
-        }
+        spec if spec == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM => params.alpha_ref,
         _ => return None,
     };
     if material.blend() != BlendMode::AlphaTest
@@ -610,9 +618,7 @@ pub(in crate::openpal3) fn load_battle_weapon(
             };
             let mut params = *material.params();
             params.light_sample_point = Some([0.; 3]);
-            params
-                .custom_diffuse
-                .copy_from_slice(&info.unknown_68[..4]);
+            params.custom_diffuse.copy_from_slice(&info.unknown_68[..4]);
             params.tint[3] = params.custom_diffuse[3];
             params.ambient.copy_from_slice(&info.unknown_68[4..8]);
             params.emissive.copy_from_slice(&info.unknown_68[12..16]);

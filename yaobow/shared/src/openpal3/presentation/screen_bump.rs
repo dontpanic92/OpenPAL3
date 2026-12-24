@@ -5,8 +5,7 @@ use std::sync::OnceLock;
 use radiance::rendering::{CustomFullscreenEffect, RenderingEngine};
 
 #[cfg(vulkan)]
-static PAL3_SCREEN_FRAG: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
+static PAL3_SCREEN_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
 #[cfg(not(vulkan))]
 static PAL3_SCREEN_FRAG: &[u8] = &[];
 

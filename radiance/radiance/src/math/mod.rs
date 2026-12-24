@@ -17,4 +17,3 @@ pub struct BoundingSphere {
     pub center: [f32; 3],
     pub radius: f32,
 }
-

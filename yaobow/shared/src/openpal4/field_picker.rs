@@ -452,9 +452,7 @@ impl FieldClaimDecision {
     pub fn consumes_tick(&self) -> bool {
         matches!(
             self,
-            Self::ConsumedCached { .. }
-                | Self::ConsumedGobAdmissionRejected
-                | Self::Claimed(_)
+            Self::ConsumedCached { .. } | Self::ConsumedGobAdmissionRejected | Self::Claimed(_)
         )
     }
 }
@@ -592,9 +590,7 @@ impl Pal4FieldClaimState {
                 if gob.admitted {
                     self.cached_owner = Some(CursorClaimOwner::Gob(gob.entity.clone()));
                     self.finish_special_claim();
-                    return FieldClaimDecision::Claimed(ClaimedAction::Gob {
-                        entity: gob.entity,
-                    });
+                    return FieldClaimDecision::Claimed(ClaimedAction::Gob { entity: gob.entity });
                 }
                 // Post-range admission failure consumes WITHOUT cache write
                 // and WITHOUT attempting EVF.
@@ -875,8 +871,9 @@ mod tests {
         assert!((t - 0.1).abs() < 1e-5, "t={t}");
 
         let unit_dir = seg.unit_direction().unwrap();
-        let d = intersect_triangle_ray_distance(&seg.start, &unit_dir, &verts[0], &verts[1], &verts[2])
-            .unwrap();
+        let d =
+            intersect_triangle_ray_distance(&seg.start, &unit_dir, &verts[0], &verts[1], &verts[2])
+                .unwrap();
         assert!((d - 99.5).abs() < 1e-4, "d={d}");
 
         // Out-of-range actor falls through to GOB, and suppresses examine proximity actor.

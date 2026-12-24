@@ -418,12 +418,13 @@ pub(super) mod tests {
             (material.program() == &TEXTURED_NO_LIGHT_PROGRAM
                 || material.program() == &TEXTURED_LIGHTMAP_PROGRAM)
                 && matches!(
-                material.blend(),
-                BlendMode::Opaque
-                    | BlendMode::AlphaTest
-                    | BlendMode::AlphaBlend
-                    | BlendMode::Additive
-            ) && material.params().tint[3] == 1.
+                    material.blend(),
+                    BlendMode::Opaque
+                        | BlendMode::AlphaTest
+                        | BlendMode::AlphaBlend
+                        | BlendMode::Additive
+                )
+                && material.params().tint[3] == 1.
         }
         fn create_render_object(
             &self,

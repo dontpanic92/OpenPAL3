@@ -9,8 +9,8 @@ use std::cell::Cell;
 use crosscom::ComRc;
 use radiance::comdef::{IBillboardComponent, IEntity, IEntityExt};
 use radiance::components::billboard::{
-    affine_inverse, billboard_shadow_matrix, camera_position, BillboardComponent, BillboardPolicy,
-    BillboardRenderPose, TreeWind,
+    BillboardComponent, BillboardPolicy, BillboardRenderPose, TreeWind, affine_inverse,
+    billboard_shadow_matrix, camera_position,
 };
 use radiance::math::{Mat44, Vec3};
 
@@ -209,12 +209,8 @@ pub fn create_pal5_foliage_billboard(
     static_lod: bool,
     placement_height_scale: Option<f32>,
 ) -> ComRc<IBillboardComponent> {
-    let policy = Pal5FoliageBillboardPolicy::new(
-        scale_pct,
-        crown,
-        static_lod,
-        placement_height_scale,
-    );
+    let policy =
+        Pal5FoliageBillboardPolicy::new(scale_pct, crown, static_lod, placement_height_scale);
     BillboardComponent::with_policy(entity, Box::new(policy))
 }
 
