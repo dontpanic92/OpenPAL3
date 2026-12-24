@@ -105,6 +105,14 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         self.inner.prepare_view(ctx)
     }
 
+    fn begin_view_culling(
+        &self,
+        camera: &radiance::scene::Camera,
+        frustum: &radiance::scene::Frustum,
+    ) {
+        self.inner.begin_view_culling(camera, frustum)
+    }
+
     fn evaluate_deferred_entity(
         &self,
         entity: &crosscom::ComRc<radiance::comdef::IEntity>,
@@ -114,6 +122,10 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
     ) -> Option<radiance::rendering::DeferredEntityDecision> {
         self.inner
             .evaluate_deferred_entity(entity, world, camera, frustum)
+    }
+
+    fn reorder_deferred_pass(&self, pass: u8, entries: &mut [(f32, u64, usize)]) -> bool {
+        self.inner.reorder_deferred_pass(pass, entries)
     }
 
     fn select_instance_lights(

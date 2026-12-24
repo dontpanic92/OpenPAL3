@@ -903,17 +903,21 @@ impl FrameScratch {
                 .iter()
                 .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
 
-        let refl_sun_enabled = capabilities.supports_water_reflection
-            && self.primary_water.is_some_and(|(water_y, is_harbor)| {
-                preparer
-                    .water_reflection_camera_policy(
-                        water_y,
-                        is_harbor,
-                        lighting.water_reflection_far_scale,
-                        lighting.water_reflection_scope,
-                    )
-                    .use_sun_camera
-            });
+        let refl_policy = if capabilities.supports_water_reflection {
+            self.primary_water.map(|(water_y, is_harbor)| {
+                preparer.water_reflection_camera_policy(
+                    water_y,
+                    is_harbor,
+                    lighting.water_reflection_far_scale,
+                    lighting.water_reflection_scope,
+                )
+            })
+        } else {
+            None
+        };
+        let harbor_water_enabled = refl_policy.is_some_and(|p| p.use_harbor_target);
+        let refl_sun_enabled =
+            harbor_water_enabled && refl_policy.is_some_and(|p| p.use_sun_camera);
         let ctx = ScenePrepareContext {
             view_purpose,
             camera,
@@ -946,12 +950,12 @@ impl FrameScratch {
             } else {
                 0
             },
-            reflection_only_count: if capabilities.supports_water_reflection {
+            reflection_only_count: if harbor_water_enabled {
                 self.reflection_only.len()
             } else {
                 0
             },
-            reflection_deferred_skin_count: if capabilities.supports_water_reflection {
+            reflection_deferred_skin_count: if harbor_water_enabled {
                 self.reflection_deferred_skin.len()
             } else {
                 0
@@ -996,21 +1000,21 @@ impl FrameScratch {
                 }
             }
             DrawListKind::ReflectionSun => {
-                if capabilities.supports_water_reflection {
+                if refl_sun_enabled {
                     self.reflection_sun.len()
                 } else {
                     0
                 }
             }
             DrawListKind::ReflectionOnly => {
-                if capabilities.supports_water_reflection {
+                if harbor_water_enabled {
                     self.reflection_only.len()
                 } else {
                     0
                 }
             }
             DrawListKind::ReflectionDeferredSkin => {
-                if capabilities.supports_water_reflection {
+                if harbor_water_enabled {
                     self.reflection_deferred_skin.len()
                 } else {
                     0
@@ -1031,7 +1035,7 @@ impl FrameScratch {
                 && view_purpose == crate::rendering::ViewPurpose::Main
                 && self.primary_water.is_some(),
             harbor_water_available: view_purpose == crate::rendering::ViewPurpose::Main
-                && has_harbor_refraction,
+                && harbor_water_enabled,
             bloom_available: capabilities.supports_fullscreen_effects
                 && view_purpose == crate::rendering::ViewPurpose::Main
                 && lighting.bloom.is_some(),

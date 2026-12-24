@@ -105,6 +105,7 @@ impl CompiledFramePlan {
         let mut pre_scene_ops: Vec<CompiledPreSceneOp> = Vec::new();
         let mut shadow_cascade_mask: u8 = 0;
         let mut last_shadow_pass: Option<(usize, &'static str)> = None;
+        let mut has_water_reflection = false;
         let mut water_reflection_shadows_ready = false;
         let mut main_target: Option<RenderTargetId> = None;
         let mut main_before_refraction: Vec<CompiledMainOp> = Vec::new();
@@ -228,6 +229,13 @@ impl CompiledFramePlan {
                     };
                     match (*load_op, *depth) {
                         (LoadOp::Clear | LoadOp::DontCare, DepthPolicy::Clear) => {
+                            if has_water_reflection {
+                                return Err(FramePlanError::UnsupportedOperation {
+                                    pass_index,
+                                    label,
+                                    reason: "multiple independent WaterReflection passes are not supported",
+                                });
+                            }
                             if shadow_cascade_mask != 0 && shadow_cascade_mask != full_shadow_mask {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
@@ -235,6 +243,7 @@ impl CompiledFramePlan {
                                     reason: "WaterReflection cannot run between partial shadow cascades",
                                 });
                             }
+                            has_water_reflection = true;
                             water_reflection_shadows_ready =
                                 full_shadow_mask != 0 && shadow_cascade_mask == full_shadow_mask;
                             pre_scene_ops.push(CompiledPreSceneOp::WaterReflection(
@@ -738,6 +747,72 @@ mod tests {
         assert!(matches!(
             CompiledFramePlan::compile(&with_depth, FULL_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_multiple_independent_water_reflection_passes() {
+        let mut plan = FramePlan::new();
+        plan.push(FramePass::DrawRange {
+            label: "refl-a",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "shadow-0",
+            target: RenderTargetId::ShadowMap,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::ShadowCascade(0),
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "shadow-1",
+            target: RenderTargetId::ShadowMap,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::ShadowCascade(1),
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "shadow-2",
+            target: RenderTargetId::ShadowMap,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::ShadowCascade(2),
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "refl-b",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![RenderTargetId::ShadowMap],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "main",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::ShadowMap, RenderTargetId::WaterReflection],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        assert!(matches!(
+            CompiledFramePlan::compile(&plan, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation {
+                label: "refl-b",
+                ..
+            })
         ));
     }
 
