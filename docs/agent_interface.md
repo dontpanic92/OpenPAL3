@@ -1314,6 +1314,29 @@ and unoccupied cells with live clearance of at least 2 whose raw floor differs
 from the current logical Y by more than 28 units. Exactly 28 is accepted.
 This extra check does not apply to PAL3 or replace the later height guard.
 
+Actor overlap is a separate pass in both titles (PAL3 `0x422f10` /
+`0x416220`, PAL3A `0x422ed1` / `0x413c85`). It compares physical positions
+and layer, respects the `RoleOverlap` flag, and attempts to move the chosen
+actor to 110% of the combined radii. OpenPAL3 uses the live NAV/object
+passability check for this push where available. Party-to-NPC separation moves
+the party actor, not whichever actor happens to be walking.
+
+Authored patrols advance independently of the player's input lock. A role
+with active script-owned movement or animation still yields to that work,
+but a retired movement slot does not suppress patrol. PAL3 `0x417d60` and
+PAL3A `0x416171` change legs after a strict four-second pause, then move on
+subsequent ticks through their non-wall-checked movement branch. Both games
+flatten authored waypoint heights and traverse the same ordered polyline
+in both directions. The patrol steering routines (PAL3 `0x413420`, PAL3A
+`0x4117d2`) predict 36 units along the actor's current heading. They keep
+that heading only when the prediction is less than six units off the route
+and its segment tangent has a signed dot product greater than 0.5. Otherwise
+they aim 36 units ahead of the physical position's projection along the
+route, or test the terminal segment when that look-ahead leaves the route.
+Arrival does not snap to the endpoint, so a role can pause past it. Movement
+caps each 3D displacement at 18 units, bypasses wall checks, and updates
+facing from velocity even on a zero-delta walking tick.
+
 Live frame-stepped runs in PAL3 M01/1 and PAL3A M18/2 matched the expected
 planar displacement at 1/120, 1/60, and 1/30 seconds. Opposing arrows
 resolved to Right and Up, a fresh diagonal kept run speed, and a 125 ms

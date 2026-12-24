@@ -200,7 +200,7 @@ impl IComponentImpl for ScnScene {
     }
 
     fn on_updating(&self, _delta_sec: f32) {
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
+        if self.asset_mgr.game().is_pal3_family() {
             self.step_role_overlap();
         }
     }
@@ -5415,85 +5415,89 @@ impl ScnScene {
         if !self.nav.native {
             return;
         }
-        let entities = self.role_entities();
-        for (index, entity) in entities.iter().enumerate() {
-            let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
-                continue;
-            };
-            let role = owner.inner::<RoleController>();
-            if !role.is_active() || role.script_overlap().is_some_and(|value| value != 0) {
-                continue;
+        let nav = self.script_mutable_navigation().ok();
+        let roles: Vec<_> = self
+            .role_entities()
+            .into_iter()
+            .filter_map(RoleController::get_role_controller)
+            .filter(|owner| {
+                let role = owner.inner::<RoleController>();
+                role.is_active() && role.script_overlap().is_none_or(|value| value == 0)
+            })
+            .collect();
+        let separate = |role: &RoleController, other: &RoleController| {
+            let layer = role.nav_layer();
+            if layer != other.nav_layer() {
+                return;
             }
-            for other in &entities[index + 1..] {
-                let Some(other_owner) = RoleController::get_role_controller(other.clone()) else {
-                    continue;
-                };
-                let other_role = other_owner.inner::<RoleController>();
-                if !other_role.is_active()
-                    || other_role.script_overlap().is_some_and(|value| value != 0)
-                {
-                    continue;
-                }
-                let layer = role.nav_layer();
-                if layer != other_role.nav_layer() {
-                    continue;
-                }
-                let position = entity.transform().borrow().position();
-                let other_position = other.transform().borrow().position();
-                let role_moving = matches!(role.state(), RoleState::Walking | RoleState::Running);
-                let other_moving =
-                    matches!(other_role.state(), RoleState::Walking | RoleState::Running);
-                // Prefer pushing the moving role (e.g. player walking into a
-                // stationary shopkeeper) rather than sliding stationary NPCs.
-                let push_other = other_moving && !role_moving;
-                let (pushed_role, pushed_pos, anchor_pos, r_pushed, r_anchor) = if push_other {
-                    (
-                        other_role,
-                        other_position,
-                        position,
-                        other_role.encounter_radius(),
-                        role.encounter_radius(),
-                    )
+            let Some(target) = role_overlap_target(
+                role.physical_position(),
+                other.physical_position(),
+                role.encounter_radius(),
+                other.encounter_radius(),
+            ) else {
+                return;
+            };
+            if self.nav.role_cell(layer, &target).is_some_and(|(x, z)| {
+                if let Some(nav) = &nav {
+                    nav.cell(layer, x, z).is_some_and(|point| point.walkable)
                 } else {
-                    (
-                        role,
-                        position,
-                        other_position,
-                        role.encounter_radius(),
-                        other_role.encounter_radius(),
-                    )
-                };
-                let Some(target) = role_overlap_target(pushed_pos, anchor_pos, r_pushed, r_anchor)
-                else {
-                    continue;
-                };
-                if self
-                    .nav
-                    .role_cell(layer, &target)
-                    .and_then(|(x, z)| self.nav.get(layer, x, z))
-                    .is_some_and(|point| point.distance_to_border >= 2)
-                {
-                    pushed_role.place_script_position(target);
+                    self.nav
+                        .get(layer, x, z)
+                        .is_some_and(|point| point.distance_to_border >= 2)
+                }
+            }) {
+                role.place_overlap_position(target);
+            }
+        };
+        for (index, owner) in roles.iter().enumerate() {
+            let role = owner.inner::<RoleController>();
+            if !role.is_field_party_member() {
+                // Both retail NPC scans visit later source roles in descending order.
+                for other in roles[index + 1..].iter().rev() {
+                    let other = other.inner::<RoleController>();
+                    if !other.is_field_party_member() {
+                        separate(role, other);
+                    }
+                }
+            }
+        }
+        for (index, owner) in roles.iter().enumerate() {
+            let role = owner.inner::<RoleController>();
+            if role.is_field_party_member() {
+                for (other_index, other) in roles.iter().enumerate() {
+                    let other = other.inner::<RoleController>();
+                    if !other.is_field_party_member() || other_index > index {
+                        separate(role, other);
+                    }
                 }
             }
         }
     }
 
-    /// Advance ambient NPC patrols (`dw58 == 2`) and random wanders (`dw58 == 1`)
+    pub(crate) fn step_ambient_patrols(&self, delta_sec: f32) {
+        self.step_patrols(delta_sec, false);
+    }
+
+    pub(crate) fn step_monster_patrols(&self, delta_sec: f32) {
+        self.step_patrols(delta_sec, true);
+    }
+
+    /// Advance ambient patrols (`dw58 == 2`) and random wanders (`dw58 == 1`)
     /// by `delta_sec`, matching native `Role::UpdateNormal` (`0x417c50`):
     /// - `dw58 == 2` (patrol, `0x417d60`): 4-state ping-pong with 4.0s idle pauses at both ends
     ///   (`PauseAtStart` -> `WalkForward` -> `PauseAtEnd` -> `WalkBackward`).
     /// - `dw58 == 1` (wander, `0x417ef7`): 8.0s timer; when standing, 50% chance to wander
     ///   within 100 units of spawn at `0.5 * WalkSpeed` (or return to spawn at `1.0 * WalkSpeed`
     ///   if >= 100 units away); when walking, stops to stand (`idle()`).
-    pub fn step_patrols(&self, delta_sec: f32) {
-        use super::role_controller::PatrolPhase;
-
+    fn step_patrols(&self, delta_sec: f32, monsters: bool) {
         const DEFAULT_PATROL_SPEED: f32 = 60.;
-        const PATROL_PAUSE_SECS: f32 = 4.0;
         const WANDER_DECISION_SECS: f32 = 8.0;
         const WANDER_RADIUS: f32 = 100.0;
 
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            return;
+        }
         for entity in self.role_entities() {
             let rc = match RoleController::get_role_controller(entity.clone()) {
                 Some(rc) => rc,
@@ -5502,14 +5506,20 @@ impl ScnScene {
             let controller = rc.inner::<RoleController>();
             let has_patrol = controller.has_patrol();
             let has_wander = controller.has_wander();
+            let monster = controller.monster_ai();
             if (!has_patrol && !has_wander)
+                || monster.is_some() != monsters
                 || controller.interaction_pauses_patrol()
                 || controller.has_active_script_movement()
                 || (self.nav.native && !controller.is_active())
-                || controller
-                    .monster_ai()
-                    .is_some_and(|(_, state)| state != MonsterAiState::Patrol)
+                || monster.is_some_and(|(_, state)| state != MonsterAiState::Patrol)
             {
+                continue;
+            }
+            if has_patrol {
+                if let Err(error) = controller.step_authored_patrol(delta_sec) {
+                    log::warn!("Failed to advance PAL3 patrol: {error:#}");
+                }
                 continue;
             }
             let layer = controller.nav_layer();
@@ -5523,44 +5533,7 @@ impl ScnScene {
                 }
             };
 
-            let (target, speed) = if has_patrol {
-                match controller.patrol_phase() {
-                    PatrolPhase::PauseAtStart => {
-                        let t = controller.patrol_timer() + delta_sec;
-                        if t <= PATROL_PAUSE_SECS {
-                            controller.set_patrol_timer(t);
-                            controller.idle();
-                            continue;
-                        }
-                        controller.start_patrol_leg(true, position);
-                        controller.walk();
-                        match controller.patrol_target() {
-                            Some(target) => (target, base_speed),
-                            None => continue,
-                        }
-                    }
-                    PatrolPhase::PauseAtEnd => {
-                        let t = controller.patrol_timer() + delta_sec;
-                        if t <= PATROL_PAUSE_SECS {
-                            controller.set_patrol_timer(t);
-                            controller.idle();
-                            continue;
-                        }
-                        controller.start_patrol_leg(false, position);
-                        controller.walk();
-                        match controller.patrol_target() {
-                            Some(target) => (target, base_speed),
-                            None => continue,
-                        }
-                    }
-                    PatrolPhase::WalkForward | PatrolPhase::WalkBackward => {
-                        match controller.patrol_target() {
-                            Some(target) => (target, base_speed),
-                            None => continue,
-                        }
-                    }
-                }
-            } else {
+            let (target, speed) = {
                 let t = controller.wander_wait() + delta_sec;
                 if t > WANDER_DECISION_SECS {
                     controller.set_wander_wait(0.);
@@ -5633,29 +5606,20 @@ impl ScnScene {
             let to = Vec3::new(target.x - position.x, 0., target.z - position.z);
             let dist = (to.x * to.x + to.z * to.z).sqrt();
             let step = speed * delta_sec;
-
-            if dist <= step.max(1.0) {
-                if has_patrol {
-                    if controller.advance_patrol() {
-                        controller.idle();
-                    }
-                } else {
-                    controller.set_wander_target(None);
-                    controller.set_wander_returning(false);
-                    controller.idle();
-                }
+            if dist <= step.max(1.) {
+                controller.set_wander_target(None);
+                controller.set_wander_returning(false);
+                controller.idle();
                 continue;
             }
 
-            let dir = Vec3::new(to.x / dist, 0., to.z / dist);
-            let mut new_position = Vec3::add(&position, &Vec3::scalar_mul(step, &dir));
+            let mut new_position = Vec3::add(&position, &Vec3::scalar_mul(step / dist, &to));
             if self.nav.native {
-                if !has_patrol
-                    && !self
-                        .nav
-                        .role_cell(layer, &new_position)
-                        .and_then(|(x, z)| self.nav.get(layer, x, z))
-                        .is_some_and(|p| p.distance_to_border >= 2)
+                if !self
+                    .nav
+                    .role_cell(layer, &new_position)
+                    .and_then(|(x, z)| self.nav.get(layer, x, z))
+                    .is_some_and(|p| p.distance_to_border >= 2)
                 {
                     controller.set_wander_target(None);
                     controller.set_wander_returning(false);
@@ -5673,7 +5637,9 @@ impl ScnScene {
             }
 
             entity.transform().borrow_mut().set_position(&new_position);
-            controller.set_native_yaw(dir.x.atan2(dir.z).to_degrees());
+            if dist > 0. {
+                controller.set_native_yaw(to.x.atan2(to.z).to_degrees());
+            }
             controller.walk();
         }
     }
@@ -6795,16 +6761,14 @@ impl ScnScene {
                 } else {
                     scene_cfg.npc_walk_speed
                 };
-                if role.dw58 == 2 && role.patrol_path.len() >= 2 {
-                    rc.set_patrol(role.patrol_path.clone(), role.path_mode, npc_speed);
-                } else if role.dw58 == 1 {
+                if role.dw58 == 1 {
                     rc.set_wander(
                         Vec3::new(role.position_x, height, role.position_z),
                         npc_speed,
                         u32::from(role.index) ^ (role.position_x.to_bits()),
                     );
                 }
-                if role.b1 == 2 {
+                let patrol_speed = if role.b1 == 2 {
                     let stats = self.asset_mgr.stats_data();
                     let role_def = stats.combat_role(role.dw74);
                     let range_class = role_def.map(|d| d.walk_range_class).unwrap_or(1);
@@ -6818,6 +6782,21 @@ impl ScnScene {
                         walk_speed: scene_cfg.walk_speed(walk_class),
                         chase_speed: scene_cfg.attack_speed(chase_class),
                     });
+                    match walk_class {
+                        0 => 0.,
+                        class => scene_cfg.walk_speed(class.min(3)),
+                    }
+                } else {
+                    npc_speed
+                };
+                if role.dw58 == 2
+                    && role.patrol_path.len() >= 2
+                    && let Err(error) = rc.set_patrol(role.patrol_path.clone(), patrol_speed)
+                {
+                    log::warn!(
+                        "Invalid PAL3 patrol for scene role {}: {error:#}",
+                        role.index
+                    );
                 }
                 if role.sce_proc_id != 0 {
                     rc.set_proc_id(role.sce_proc_id as i32);

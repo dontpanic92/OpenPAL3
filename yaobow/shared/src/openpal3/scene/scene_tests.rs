@@ -136,6 +136,7 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             0.,
             0,
         ));
+        scene.finish_script_initial_navigation();
         for (entity, owner) in &actors {
             let role = owner.inner::<RoleController>();
             role.set_script_height_navigation(scene.nav.clone());
@@ -147,13 +148,17 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
         }
         let (first, owner) = &actors[0];
         let role = owner.inner::<RoleController>();
+        role.set_script_movement_source(0xff, 0);
+        actors[1].1.inner::<RoleController>().walk();
+        actors[2].1.inner::<RoleController>().set_native_presence(0);
         actors[1]
             .0
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(65., 1., 60.));
-        scene.step_role_overlap();
+        scene.on_updating(0.);
         assert!(first.transform().borrow().position().x < 60.);
+        assert_eq!(actors[1].0.transform().borrow().position().x, 65.);
         first
             .transform()
             .borrow_mut()
@@ -164,7 +169,7 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             .borrow_mut()
             .set_position(&Vec3::new(65., 1., 60.));
         role.set_script_overlap(1);
-        scene.step_role_overlap();
+        scene.on_updating(0.);
         assert_eq!(first.transform().borrow().position().x, 60.);
         actors[1]
             .0
@@ -172,8 +177,68 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             .borrow_mut()
             .set_position(&Vec3::new(65., 1., 60.));
         role.set_script_overlap(0);
-        scene.step_role_overlap();
+        let set_live_clearance = |clearance| {
+            scene
+                .script_mutable_navigation_mut()
+                .unwrap()
+                .sync_layer_clearances(0, &vec![clearance; 256]);
+        };
+        set_live_clearance(0);
+        scene.on_updating(0.);
+        assert_eq!(first.transform().borrow().position().x, 60.);
+        set_live_clearance(2);
+        scene.on_updating(0.);
         assert!(first.transform().borrow().position().x < 60.);
+    }
+}
+
+#[test]
+fn authored_patrol_crosses_blocked_nav_and_preserves_overshoot() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &vec![0; 256]);
+        let (entity, owner) = &actors[0];
+        let role = owner.inner::<RoleController>();
+        role.set_native_presence(1);
+        role.set_script_height_navigation(scene.nav.clone());
+        let start = Vec3::new(30., 0., 30.);
+        role.place_script_position(start).unwrap();
+        role.set_patrol(vec![start, Vec3::new(55., 0., 30.)], 60.)
+            .unwrap();
+
+        scene.step_ambient_patrols(4.125);
+        assert_eq!(entity.transform().borrow().position().x, 30.);
+        scene.step_ambient_patrols(1.);
+        assert_eq!(entity.transform().borrow().position().x, 48.);
+        scene.step_ambient_patrols(1.);
+        let position = entity.transform().borrow().position();
+        assert_eq!([position.x, position.y, position.z], [66., 1., 30.]);
+        scene.step_ambient_patrols(1.);
+        assert_eq!(entity.transform().borrow().position().x, 66.);
+
+        role.set_patrol(vec![start, Vec3::new(130., 75., 30.)], 60.)
+            .unwrap();
+        role.place_script_position(start).unwrap();
+        role.set_script_height(12.);
+        role.set_native_yaw(0.);
+        scene.step_ambient_patrols(4.125);
+        scene.step_ambient_patrols(0.);
+        assert_eq!(role.physical_position().y, 12.);
+        assert!(role.horizontal_facing().x > 0.999);
+        scene.step_ambient_patrols(0.125);
+        assert!((role.physical_position().y - 9.628292).abs() < 0.00001);
+        assert_eq!(entity.transform().borrow().position().y, 1.);
     }
 }
 
@@ -726,7 +791,8 @@ fn encounter_owner_return_targets_source_slot_and_preserves_inactive_work() {
     let role = controller.inner::<RoleController>();
     role.set_proc_id(321);
     role.set_nav_layer(1);
-    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 0, 20.);
+    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 20.)
+        .unwrap();
     role.walk();
     role.start_script_back_step(75.);
     let playback = role.playback_id();
@@ -753,10 +819,13 @@ fn encounter_owner_return_targets_source_slot_and_preserves_inactive_work() {
     assert_eq!(role.proc_id(), 321);
     assert_eq!(role.nav_layer(), 1);
     assert_eq!(role.playback_id(), playback);
-    scene.step_patrols(10.);
+    scene.step_ambient_patrols(10.);
     role.on_updating(10.);
     assert_eq!(entity.transform().borrow().position().z, 0.);
-    assert_eq!(role.patrol_target().unwrap().z, 0.);
+    assert_eq!(
+        role.patrol_phase(),
+        super::super::role_controller::PatrolPhase::PauseAtStart
+    );
     role.set_active(true);
     assert!(role.script_task_active());
     role.on_updating(0.125);
@@ -780,10 +849,14 @@ fn captured_encounter_owner_cannot_retarget_a_reloaded_scene() {
     let (pal3a, instances) = fixture(crate::GameType::PAL3A);
     let owner = pal3a.capture_encounter_owner(2).unwrap();
     let role = instances[1].1.inner::<RoleController>();
-    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 0, 20.);
+    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 20.)
+        .unwrap();
     role.set_active(false);
-    pal3a.step_patrols(0.);
-    assert_eq!(role.patrol_target().unwrap().z, 0.);
+    pal3a.step_ambient_patrols(0.);
+    assert_eq!(
+        role.patrol_phase(),
+        super::super::role_controller::PatrolPhase::PauseAtStart
+    );
     role.set_native_presence(256);
     owner.finish(BattleReturn::ContinueStory {
         restore_input: true,
@@ -1451,14 +1524,14 @@ fn original_role_fixed_height_matches_loaded_npc_presentation() {
                 game.config_key(),
             );
             if case["movement"] == 3 {
-                assert!(role.patrol_target().is_none());
+                assert!(!role.has_patrol());
                 scene.scene.add_entity(entity.clone());
-                scene.step_patrols(10.);
+                scene.step_ambient_patrols(10.);
                 let position = entity.transform().borrow().position();
                 assert_eq!([position.x, position.y, position.z], [10., expected_y, 30.]);
             } else if role.has_patrol() {
                 scene.scene.add_entity(entity.clone());
-                scene.step_patrols(0.125);
+                scene.step_ambient_patrols(0.125);
                 assert_eq!(entity.transform().borrow().position().y, logical_ground);
                 role.place_script_position(Vec3::new(10., 0., 30.)).unwrap();
             }
@@ -1671,52 +1744,60 @@ fn patrol_ping_pongs_with_four_second_endpoint_pauses() {
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 0., 0.));
-    role.set_patrol(path, 0, 10.);
+    role.set_patrol(path, 10.).unwrap();
+    role.set_native_yaw(180.);
+    role.idle();
 
-    // State 0: pauses 4.0s at start in Idle without moving.
-    assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
-    scene.step_patrols(3.9);
+    // A same-cell SCE request may leave an inactive movement slot allocated.
+    role.start_script_grid_move(Vec3::new_zeros(), (0, 0), 0);
+    assert!(!role.has_active_script_movement());
+    scene.step_ambient_patrols(4.);
     assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
     assert_eq!(role.state(), RoleState::Idle);
     assert_eq!(entity.transform().borrow().position().z, 0.);
 
-    // Crossing 4.0s begins State 1 (WalkForward toward waypoint 1).
-    scene.step_patrols(0.2);
+    // Crossing 4.0s begins the leg, but steering waits for the next tick.
+    scene.step_ambient_patrols(0.125);
     assert_eq!(role.patrol_phase(), PatrolPhase::WalkForward);
     assert_eq!(role.state(), RoleState::Walking);
-    assert!(entity.transform().borrow().position().z > 0.);
+    assert_eq!(entity.transform().borrow().position().z, 0.);
 
-    // Walk forward through waypoints 1 -> 2 until State 2 (PauseAtEnd).
+    // A zero-delta walking tick updates heading from velocity, without translation.
+    scene.step_ambient_patrols(0.);
+    assert!(role.horizontal_facing().z > 0.999);
+    assert_eq!(entity.transform().borrow().position().z, 0.);
+
+    // Travel past the endpoint and stop on the next evaluation without snapping.
     for _ in 0..40 {
         if role.patrol_phase() == PatrolPhase::PauseAtEnd {
             break;
         }
-        scene.step_patrols(0.1);
+        scene.step_ambient_patrols(0.375);
     }
     assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtEnd);
     assert_eq!(role.state(), RoleState::Idle);
-    assert!((entity.transform().borrow().position().z - 20.).abs() <= 1.5);
+    assert_eq!(entity.transform().borrow().position().z, 22.5);
 
     // State 2: pauses 4.0s at end in Idle.
-    scene.step_patrols(3.9);
+    scene.step_ambient_patrols(4.);
     assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtEnd);
     assert_eq!(role.state(), RoleState::Idle);
 
-    // Crossing 4.0s begins State 3 (WalkBackward toward waypoint 1, not wrapping to 0).
-    scene.step_patrols(0.2);
+    // The reverse leg also waits one tick and does not snap to the start.
+    scene.step_ambient_patrols(0.125);
     assert_eq!(role.patrol_phase(), PatrolPhase::WalkBackward);
     assert_eq!(role.state(), RoleState::Walking);
-    assert_eq!(role.patrol_target().unwrap().z, 10.);
+    assert_eq!(entity.transform().borrow().position().z, 22.5);
 
-    // Walk backward to waypoint 0 -> returns to State 0 (PauseAtStart).
     for _ in 0..40 {
         if role.patrol_phase() == PatrolPhase::PauseAtStart {
             break;
         }
-        scene.step_patrols(0.1);
+        scene.step_ambient_patrols(0.5);
     }
     assert_eq!(role.patrol_phase(), PatrolPhase::PauseAtStart);
     assert_eq!(role.state(), RoleState::Idle);
+    assert_eq!(entity.transform().borrow().position().z, -2.5);
 }
 
 #[test]

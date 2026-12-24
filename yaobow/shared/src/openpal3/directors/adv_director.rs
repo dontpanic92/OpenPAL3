@@ -3050,6 +3050,8 @@ impl AdventureDirectorProps {
                 }
             }
             let mechanism_locked = scene.mechanism_input_locked();
+            // Ambient roles keep ticking when only player input is locked.
+            scene.step_ambient_patrols(delta_sec);
             if self.update_npc_interaction(delta_sec, mechanism_locked) {
                 if let Some((entity, _)) = &player
                     && self.sce_vm.has_active_script()
@@ -3126,13 +3128,13 @@ impl AdventureDirectorProps {
                 .step_monsters_with_helpers(delta_sec, &player, role_input_counter, helpers);
         }
 
-        // Advance ambient NPC patrols and patrolling monsters after monster AI state
+        // Advance patrolling monsters after monster AI state
         // transitions (so locked-input Patrol -> Paused prevents a 1-frame patrol step).
         {
             let scene_rc = self.scene_manager.scn_scene().unwrap();
             scene_rc
                 .inner::<crate::openpal3::scene::ScnScene>()
-                .step_patrols(delta_sec);
+                .step_monster_patrols(delta_sec);
         }
 
         if helpers.sight

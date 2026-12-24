@@ -12,6 +12,7 @@ pub struct ScriptRoute {
     points: Vec<Vec3>,
     segments: Vec<Segment>,
     total: f32,
+    pal3a_patrol: bool,
 }
 
 #[derive(Debug)]
@@ -111,12 +112,46 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
         + f64::from(a.x) * f64::from(b.x)
 }
 
+pub(super) fn native_normalized(v: Vec3) -> Vec3 {
+    let magnitude = length(v);
+    if magnitude < f64::from(0.005_f32) {
+        Vec3::UP
+    } else {
+        Vec3::new(
+            (f64::from(v.x) / magnitude) as f32,
+            (f64::from(v.y) / magnitude) as f32,
+            (f64::from(v.z) / magnitude) as f32,
+        )
+    }
+}
+
+fn passed_route_end(start: Vec3, end: Vec3, position: Vec3) -> bool {
+    let segment = Vec3::sub(&end, &start);
+    let unspilled_length = length(segment);
+    let stored_length = f64::from(unspilled_length as f32);
+    unspilled_length < f64::from(0.00005_f32) || {
+        let projection = dot(segment, Vec3::sub(&position, &start)) / stored_length;
+        projection >= 0. && projection - stored_length > f64::from(-0.1_f32)
+    }
+}
+
 impl ScriptRoute {
     pub fn points(&self) -> &[Vec3] {
         &self.points
     }
 
     pub fn new(points: &[Vec3]) -> Result<Self> {
+        Self::build(points, false, false)
+    }
+
+    pub(super) fn new_patrol(mut points: Vec<Vec3>, pal3a: bool) -> Result<Self> {
+        for point in &mut points {
+            point.y = 0.;
+        }
+        Self::build(&points, true, pal3a)
+    }
+
+    fn build(points: &[Vec3], patrol: bool, pal3a_patrol: bool) -> Result<Self> {
         ensure!(
             (2..=256).contains(&points.len()) && points.iter().copied().all(finite),
             "PAL3 routes require 2..256 finite points"
@@ -128,10 +163,11 @@ impl ScriptRoute {
             let distance = length(delta);
             let stored_length = distance as f32;
             ensure!(
-                finite(delta) && stored_length.is_finite() && stored_length > 0.,
+                finite(delta) && stored_length.is_finite() && (patrol || stored_length > 0.),
                 "Unsupported degenerate PAL3 route segment"
             );
-            let scale = 1. / distance;
+            // Retail projects a zero-length segment onto its start with no usable tangent.
+            let scale = if distance == 0. { 0. } else { 1. / distance };
             segments.push(Segment {
                 length: stored_length,
                 direction: Vec3::new(
@@ -147,6 +183,7 @@ impl ScriptRoute {
             points: points.to_vec(),
             segments,
             total,
+            pal3a_patrol,
         })
     }
 
@@ -158,11 +195,16 @@ impl ScriptRoute {
         let mut minimum = f32::from_bits(0x7f7ffffd);
         let mut traveled = 0.;
         for (pair, segment) in self.points.windows(2).zip(&self.segments) {
-            // Native 408190 does not spill the differences before this dot product.
-            let projection = (f64::from(position.z) - f64::from(pair[0].z))
-                * f64::from(segment.direction.z)
-                + (f64::from(position.y) - f64::from(pair[0].y)) * f64::from(segment.direction.y)
-                + (f64::from(position.x) - f64::from(pair[0].x)) * f64::from(segment.direction.x);
+            let projection = if self.pal3a_patrol {
+                dot(segment.direction, Vec3::sub(&position, &pair[0]))
+            } else {
+                // PAL3 408190 does not spill the differences before the dot product.
+                (f64::from(position.z) - f64::from(pair[0].z)) * f64::from(segment.direction.z)
+                    + (f64::from(position.y) - f64::from(pair[0].y))
+                        * f64::from(segment.direction.y)
+                    + (f64::from(position.x) - f64::from(pair[0].x))
+                        * f64::from(segment.direction.x)
+            };
             let (point, along) = if projection < 0. {
                 (pair[0], 0.)
             } else if projection > f64::from(segment.length) {
@@ -201,7 +243,15 @@ impl ScriptRoute {
                 remaining -= f64::from(segment.length);
                 continue;
             }
+            if segment.length == 0. {
+                return Some(pair[0]);
+            }
             let fraction = remaining / f64::from(segment.length);
+            let fraction = if self.pal3a_patrol {
+                f64::from(fraction as f32)
+            } else {
+                fraction
+            };
             let component =
                 |a: f32, b: f32| ((f64::from(b) - f64::from(a)) * fraction + f64::from(a)) as f32;
             return Some(Vec3::new(
@@ -211,6 +261,50 @@ impl ScriptRoute {
             ));
         }
         None
+    }
+
+    /// PAL3 413420 / PAL3A 4117d2: authored work9 follows one polyline in
+    /// both directions. Unlike ordinary work2, arrival does not snap.
+    pub(super) fn patrol_velocity(
+        &self,
+        position: Vec3,
+        forward: Vec3,
+        speed: f32,
+        backward: bool,
+    ) -> Result<Option<Vec3>> {
+        let direction = if backward { -1. } else { 1. };
+        let ahead = self
+            .project(look_ahead(position, forward))
+            .context("PAL3 patrol prediction has no finite projection")?;
+        if ahead.distance < 6. && dot(ahead.direction, forward) * direction > 0.5 {
+            return Ok(Some(Vec3::scalar_mul(speed, &forward)));
+        }
+        let current = self
+            .project(position)
+            .context("PAL3 patrol position has no finite projection")?;
+        let distance = f64::from(current.along) + direction * 36.;
+        let target =
+            if (backward && distance > 0.) || (!backward && distance < f64::from(self.total)) {
+                // The native sampler leaves the zero-initialized target untouched if
+                // the rounded input exceeds the sum of the segment lengths.
+                self.point_at(distance as f32)
+                    .unwrap_or_else(Vec3::new_zeros)
+            } else {
+                let last = self.points.len() - 1;
+                let (start, end) = if backward {
+                    (self.points[1], self.points[0])
+                } else {
+                    (self.points[last - 1], self.points[last])
+                };
+                if passed_route_end(start, end, position) {
+                    return Ok(None);
+                }
+                end
+            };
+        Ok(Some(Vec3::scalar_mul(
+            speed,
+            &native_normalized(Vec3::sub(&target, &position)),
+        )))
     }
 
     /// Ordinary native work2; position installation remains external.
@@ -280,14 +374,8 @@ impl ScriptRoute {
             finite(position) && finite(forward) && speed.is_finite(),
             "Nonfinite PAL3 route steering input"
         );
-        // Native 4138ea uses 12 * 3, with only the X product retained until addition.
-        let prediction = Vec3::new(
-            (f64::from(forward.x) * 36. + f64::from(position.x)) as f32,
-            forward.y * 36. + position.y,
-            forward.z * 36. + position.z,
-        );
         let ahead = self
-            .project(prediction)
+            .project(look_ahead(position, forward))
             .context("PAL3 route prediction has no finite projection")?;
         if ahead.distance < 6. && dot(ahead.direction, forward) > 0.5 {
             return Ok(ScriptFollowSteering::Movement(
@@ -306,36 +394,29 @@ impl ScriptRoute {
             }
             let end = self.points[self.points.len() - 1];
             let start = self.points[self.points.len() - 2];
-            let segment = Vec3::sub(&end, &start);
-            let unspilled_length = length(segment);
-            let stored_length = unspilled_length as f32;
-            let reached = unspilled_length < f64::from(0.00005_f32) || {
-                let projection =
-                    dot(segment, Vec3::sub(&position, &start)) / f64::from(stored_length);
-                projection >= 0. && projection - f64::from(stored_length) > f64::from(-0.1_f32)
-            };
-            if reached {
+            if passed_route_end(start, end, position) {
                 return Ok(ScriptFollowSteering::Movement(
                     ScriptRouteSteering::Finished(Some(end)),
                 ));
             }
             end
         };
-        let delta = Vec3::sub(&target, &position);
-        let magnitude = length(delta);
-        let direction = if magnitude.abs() < f64::from(0.005_f32) {
-            Vec3::UP
-        } else {
-            Vec3::new(
-                (f64::from(delta.x) / magnitude) as f32,
-                (f64::from(delta.y) / magnitude) as f32,
-                (f64::from(delta.z) / magnitude) as f32,
-            )
-        };
         Ok(ScriptFollowSteering::Movement(
-            ScriptRouteSteering::Velocity(Vec3::scalar_mul(speed, &direction)),
+            ScriptRouteSteering::Velocity(Vec3::scalar_mul(
+                speed,
+                &native_normalized(Vec3::sub(&target, &position)),
+            )),
         ))
     }
+}
+
+fn look_ahead(position: Vec3, forward: Vec3) -> Vec3 {
+    // Both originals retain only the X product at extended precision until addition.
+    Vec3::new(
+        (f64::from(forward.x) * 36. + f64::from(position.x)) as f32,
+        forward.y * 36. + position.y,
+        forward.z * 36. + position.z,
+    )
 }
 
 #[cfg(test)]
@@ -896,6 +977,92 @@ mod tests {
             };
             assert_eq!(velocity.x == 0., inside);
             assert!(velocity.z > 0.);
+        }
+    }
+
+    #[test]
+    fn authored_patrol_matches_retail_replay_in_both_directions() {
+        let line = [Vec3::new_zeros(), Vec3::new(0., 0., 100.)];
+        let elbow = [
+            Vec3::new(0., 100., 0.),
+            Vec3::new(0., -60., 60.),
+            Vec3::new(60., 20., 60.),
+        ];
+        let cases = [
+            (
+                &elbow[..],
+                Vec3::new(0., 0., 40.),
+                Vec3::BACK,
+                false,
+                Some([37.481705, 0., 46.85213]),
+            ),
+            (
+                &elbow[..],
+                Vec3::new(20., 0., 60.),
+                Vec3::new(-1., 0., 0.),
+                true,
+                Some([-46.85213, 0., -37.481705]),
+            ),
+            (
+                &line[..],
+                Vec3::new(6., 0., 40.),
+                Vec3::BACK,
+                false,
+                Some([-9.863939, 0., 59.183636]),
+            ),
+            (
+                &line[..],
+                Vec3::new(5.99, 0., 40.),
+                Vec3::BACK,
+                false,
+                Some([0., 0., 60.]),
+            ),
+            (
+                &line[..],
+                Vec3::new(-18., 0., 40.),
+                Vec3::new(0.5, 0., 0.5),
+                false,
+                Some([26.832815, 0., 53.66563]),
+            ),
+            (&line[..], Vec3::new(10., 0., 103.), Vec3::BACK, false, None),
+        ];
+        for pal3a in [false, true] {
+            for (points, position, forward, backward, expected) in cases {
+                let route = ScriptRoute::new_patrol(points.to_vec(), pal3a).unwrap();
+                let actual = route
+                    .patrol_velocity(position, forward, 60., backward)
+                    .unwrap();
+                match (actual, expected) {
+                    (Some(actual), Some(expected)) => {
+                        for (a, e) in [actual.x, actual.y, actual.z].into_iter().zip(expected) {
+                            assert!((a - e).abs() < 0.00001, "{actual:?} vs {expected:?}");
+                        }
+                    }
+                    (None, None) => {}
+                    other => panic!("unexpected patrol steering: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn authored_patrol_preserves_duplicate_terminal_segments() {
+        let start = Vec3::new_zeros();
+        let end = Vec3::new(0., 0., 100.);
+        for pal3a in [false, true] {
+            let route = ScriptRoute::new_patrol(vec![start, start, end], pal3a).unwrap();
+            assert!(
+                route
+                    .patrol_velocity(start, Vec3::new(0., 0., -1.), 60., true)
+                    .unwrap()
+                    .is_none()
+            );
+            let route = ScriptRoute::new_patrol(vec![start, end, end], pal3a).unwrap();
+            let velocity = route
+                .patrol_velocity(Vec3::new(0., 0., 19.), Vec3::BACK, 60., false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bits(velocity), bits(Vec3::new(0., 0., 60.)));
         }
     }
 

@@ -161,15 +161,18 @@ impl ScriptVelocity {
         let squared = f64::from(self.current.x).powi(2)
             + f64::from(self.current.y).powi(2)
             + f64::from(self.current.z).powi(2);
-        (squared > f64::from(0.005_f32)).then(|| {
-            let mut step = Vec3::scalar_mul(delta_sec, &self.current);
-            let magnitude = length(&step);
-            if magnitude > 18. {
-                step = scaled(&step, 18. / magnitude);
-            }
-            Vec3::add(&position, &step)
-        })
+        (squared > f64::from(0.005_f32))
+            .then(|| integrate_capped_step(position, self.current, delta_sec))
     }
+}
+
+pub(super) fn integrate_capped_step(position: Vec3, velocity: Vec3, delta_sec: f32) -> Vec3 {
+    let mut step = Vec3::scalar_mul(delta_sec, &velocity);
+    let magnitude = length(&step);
+    if magnitude > 18. {
+        step = scaled(&step, 18. / magnitude);
+    }
+    Vec3::add(&position, &step)
 }
 
 /// PAL3 414350 / PAL3A 412150: four ordered probes, then one full-length retry.

@@ -222,12 +222,10 @@ pub struct RoleController {
     // Patrol path loaded from the .scn role record (0x84/0x88 path, 0x80 mode,
     // 0x150 speed). Empty when the role has no path. Driven by the ADV director,
     // which has scene/nav access for ground-snapping.
-    patrol_path: RefCell<Vec<Vec3>>,
-    patrol_index: RefCell<usize>,
-    patrol_forward: RefCell<bool>,
+    patrol_route: RefCell<Option<ScriptRoute>>,
+    patrol_heading: Cell<Option<(Vec3, f32)>>,
     patrol_phase: Cell<PatrolPhase>,
     patrol_timer: Cell<f32>,
-    patrol_mode: RefCell<u32>,
     patrol_speed: RefCell<f32>,
     wander_home: Cell<Option<Vec3>>,
     wander_target: Cell<Option<Vec3>>,
@@ -379,12 +377,10 @@ impl RoleController {
             auto_play_idle: RefCell::new(true),
             nav_layer: RefCell::new(0),
             proc_id: RefCell::new(0),
-            patrol_path: RefCell::new(vec![]),
-            patrol_index: RefCell::new(0),
-            patrol_forward: RefCell::new(true),
+            patrol_route: RefCell::new(None),
+            patrol_heading: Cell::new(None),
             patrol_phase: Cell::new(PatrolPhase::PauseAtStart),
             patrol_timer: Cell::new(0.),
-            patrol_mode: RefCell::new(0),
             patrol_speed: RefCell::new(0.),
             wander_home: Cell::new(None),
             wander_target: Cell::new(None),
@@ -859,6 +855,7 @@ impl RoleController {
     }
 
     pub(crate) fn set_native_yaw(&self, yaw_deg: f32) {
+        self.patrol_heading.set(None);
         let pos = self.entity.transform().borrow().position();
         let mut transform = Transform::new();
         transform
@@ -1530,6 +1527,18 @@ impl RoleController {
         self.script_pose.get().map(|pose| pose.logical.y)
     }
 
+    pub(super) fn physical_position(&self) -> Vec3 {
+        let mut position = self.entity.transform().borrow().position();
+        if let Some(pose) = self.script_pose.get() {
+            position.y = pose.physical.y;
+        }
+        position
+    }
+
+    pub(super) fn is_field_party_member(&self) -> bool {
+        self.script_kind.get() == 0xff
+    }
+
     pub(crate) fn set_script_height(&self, height: f32) {
         if let Some(mut pose) = self.script_pose.get() {
             pose.physical.y = height;
@@ -1602,6 +1611,14 @@ impl RoleController {
     }
 
     pub(super) fn place_script_position(&self, target: Vec3) -> Option<Vec3> {
+        self.place_script_position_with_height(target, false)
+    }
+
+    pub(super) fn place_overlap_position(&self, target: Vec3) {
+        self.place_script_position_with_height(target, true);
+    }
+
+    fn place_script_position_with_height(&self, target: Vec3, use_target_y: bool) -> Option<Vec3> {
         let navigation = self.script_height_navigation.borrow();
         let nav = navigation.as_ref()?;
         let logical = self.entity.transform().borrow().position();
@@ -1611,6 +1628,9 @@ impl RoleController {
             logical,
             previous: Vec3::new_zeros(),
         });
+        if use_target_y {
+            pose.physical.y = target.y;
+        }
         pose.place(target, false, |position| {
             nav.role_ground_height(self.nav_layer(), position)
         });
@@ -2119,70 +2139,87 @@ impl RoleController {
         *self.nav_layer.borrow_mut() = layer;
     }
 
-    /// Install a patrol path (scene `.scn` role fields). Retail `Role::UpdateNormal`
-    /// (`0x417d60`) always ping-pongs along the path with 4.0s idle pauses at both ends.
-    /// A path with fewer than two waypoints is ignored.
-    pub fn set_patrol(&self, path: Vec<Vec3>, mode: u32, speed: f32) {
-        if path.len() < 2 {
-            return;
-        }
-        *self.patrol_path.borrow_mut() = path;
-        *self.patrol_index.borrow_mut() = 0;
-        *self.patrol_forward.borrow_mut() = true;
+    pub(super) fn set_patrol(&self, path: Vec<Vec3>, speed: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            speed.is_finite() && speed >= 0.,
+            "invalid walk speed {speed}"
+        );
+        *self.patrol_route.borrow_mut() = Some(ScriptRoute::new_patrol(
+            path,
+            self.asset_mgr.game() == crate::GameType::PAL3A,
+        )?);
+        self.patrol_heading.set(None);
         self.patrol_phase.set(PatrolPhase::PauseAtStart);
         self.patrol_timer.set(0.);
-        *self.patrol_mode.borrow_mut() = mode;
         *self.patrol_speed.borrow_mut() = speed;
+        Ok(())
     }
 
     pub fn has_patrol(&self) -> bool {
-        self.patrol_path.borrow().len() >= 2
+        self.patrol_route.borrow().is_some()
     }
 
-    pub fn patrol_phase(&self) -> PatrolPhase {
+    #[cfg(test)]
+    pub(super) fn patrol_phase(&self) -> PatrolPhase {
         self.patrol_phase.get()
     }
 
-    pub fn patrol_timer(&self) -> f32 {
-        self.patrol_timer.get()
-    }
-
-    pub fn set_patrol_timer(&self, timer: f32) {
-        self.patrol_timer.set(timer);
-    }
-
-    /// Begin walking a forward (`0 -> len - 1`) or backward (`len - 1 -> 0`)
-    /// patrol leg after a 4.0s endpoint pause.
-    pub fn start_patrol_leg(&self, forward: bool, current_pos: Vec3) {
-        let path = self.patrol_path.borrow();
-        let len = path.len();
-        if len < 2 {
-            return;
-        }
-        let target_idx = if forward {
-            let p0 = path[0];
-            let dx = p0.x - current_pos.x;
-            let dz = p0.z - current_pos.z;
-            if dx * dx + dz * dz <= 4.0 { 1 } else { 0 }
-        } else {
-            let pn = path[len - 1];
-            let dx = pn.x - current_pos.x;
-            let dz = pn.z - current_pos.z;
-            if dx * dx + dz * dz <= 4.0 {
-                len - 2
-            } else {
-                len - 1
-            }
+    pub(super) fn step_authored_patrol(&self, delta_sec: f32) -> anyhow::Result<()> {
+        let route = self.patrol_route.borrow();
+        let Some(route) = route.as_ref() else {
+            return Ok(());
         };
-        drop(path);
-        *self.patrol_index.borrow_mut() = target_idx;
-        *self.patrol_forward.borrow_mut() = forward;
-        self.patrol_phase.set(if forward {
-            PatrolPhase::WalkForward
-        } else {
-            PatrolPhase::WalkBackward
-        });
-        self.patrol_timer.set(0.);
+        let phase = self.patrol_phase.get();
+        if matches!(phase, PatrolPhase::PauseAtStart | PatrolPhase::PauseAtEnd) {
+            let elapsed = f64::from(self.patrol_timer.get()) + f64::from(delta_sec);
+            self.patrol_timer.set(elapsed as f32);
+            if elapsed > 4. {
+                self.patrol_phase
+                    .set(if phase == PatrolPhase::PauseAtStart {
+                        PatrolPhase::WalkForward
+                    } else {
+                        PatrolPhase::WalkBackward
+                    });
+                self.walk();
+            }
+            return Ok(());
+        }
+
+        let position = self.physical_position();
+        let yaw = self.native_yaw();
+        // Rendering stores only yaw. Keep native pitch until another owner turns the role.
+        let forward = self
+            .patrol_heading
+            .get()
+            .filter(|&(_, rendered)| rendered == yaw)
+            .map_or_else(|| self.horizontal_facing(), |(forward, _)| forward);
+        let backward = phase == PatrolPhase::WalkBackward;
+        let Some(velocity) =
+            route.patrol_velocity(position, forward, self.patrol_speed(), backward)?
+        else {
+            self.patrol_phase.set(if backward {
+                PatrolPhase::PauseAtStart
+            } else {
+                PatrolPhase::PauseAtEnd
+            });
+            self.patrol_timer.set(0.);
+            self.idle();
+            return Ok(());
+        };
+        let target = super::script_movement::integrate_capped_step(position, velocity, delta_sec);
+        if self
+            .place_script_position_with_height(target, true)
+            .is_none()
+        {
+            self.entity.transform().borrow_mut().set_position(&target);
+        }
+        let forward = super::script_route::native_normalized(velocity);
+        if forward.x != 0. || forward.z != 0. {
+            self.set_native_yaw(forward.x.atan2(forward.z).to_degrees());
+        }
+        self.patrol_heading.set(Some((forward, self.native_yaw())));
+        self.walk();
+        Ok(())
     }
 
     pub fn set_wander(&self, home: Vec3, speed: f32, seed: u32) {
@@ -2237,7 +2274,11 @@ impl RoleController {
     }
 
     pub fn has_active_script_movement(&self) -> bool {
-        self.script_movement.borrow().is_some() || self.script_action.borrow().is_some()
+        self.script_movement
+            .borrow()
+            .as_ref()
+            .is_some_and(ScriptStraightMotion::active)
+            || self.script_action.borrow().is_some()
     }
 
     pub fn patrol_speed(&self) -> f32 {
@@ -2255,49 +2296,6 @@ impl RoleController {
     pub fn set_monster_ai_state(&self, state: MonsterAiState) {
         if let Some((_, current)) = &mut *self.monster_ai.borrow_mut() {
             *current = state;
-        }
-    }
-
-    /// Current patrol target waypoint, if any.
-    pub fn patrol_target(&self) -> Option<Vec3> {
-        let path = self.patrol_path.borrow();
-        path.get(*self.patrol_index.borrow()).copied()
-    }
-
-    /// Advance to the next patrol waypoint. Returns `true` when the role has
-    /// reached an endpoint and transitioned into a 4.0s idle pause (`0x417d60`).
-    pub fn advance_patrol(&self) -> bool {
-        let len = self.patrol_path.borrow().len();
-        if len < 2 {
-            return true;
-        }
-        let mut index = self.patrol_index.borrow_mut();
-        match self.patrol_phase.get() {
-            PatrolPhase::WalkForward => {
-                if *index + 1 < len {
-                    *index += 1;
-                    false
-                } else {
-                    *index = len - 1;
-                    *self.patrol_forward.borrow_mut() = false;
-                    self.patrol_phase.set(PatrolPhase::PauseAtEnd);
-                    self.patrol_timer.set(0.);
-                    true
-                }
-            }
-            PatrolPhase::WalkBackward => {
-                if *index > 0 {
-                    *index -= 1;
-                    false
-                } else {
-                    *index = 0;
-                    *self.patrol_forward.borrow_mut() = true;
-                    self.patrol_phase.set(PatrolPhase::PauseAtStart);
-                    self.patrol_timer.set(0.);
-                    true
-                }
-            }
-            PatrolPhase::PauseAtStart | PatrolPhase::PauseAtEnd => true,
         }
     }
 
