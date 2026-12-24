@@ -25,7 +25,8 @@ pub fn compile_vulkan_shader(
     out_path: &Path,
     extra_include_dirs: &[&Path],
 ) -> Vec<PathBuf> {
-    let entry_path = std::fs::canonicalize(shader_dir.join(shader_rel)).unwrap_or_else(|err| {
+    let input_path = shader_dir.join(shader_rel);
+    let entry_path = std::fs::canonicalize(&input_path).unwrap_or_else(|err| {
         panic!(
             "Failed to locate shader '{}' under '{}': {}",
             shader_rel,
@@ -58,7 +59,7 @@ pub fn compile_vulkan_shader(
     }
 
     let mut cmd = Command::new("glslc");
-    cmd.arg(&entry_path);
+    cmd.arg(&input_path);
     for dir in &include_dirs {
         cmd.arg("-I").arg(dir);
     }

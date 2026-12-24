@@ -21,7 +21,7 @@ common = { path = "../common" }
 crosscom = { path = "../../crosscom/runtime/rust" }
 encoding = "0.2.33"
 fileformats = { path = "../fileformats", default-features = false, features = ["all-formats"] }
-image = "0.23.0"
+image = { workspace = true }
 imgui = { workspace = true }
 lazy_static = "1.2.0"
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }

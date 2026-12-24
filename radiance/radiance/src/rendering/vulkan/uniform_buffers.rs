@@ -499,8 +499,8 @@ impl MaterialParamsGpu {
 #[cfg(test)]
 mod spirv_abi_tests {
     use super::{MaterialParamsGpu, PerFrameUniformBuffer};
-    use memoffset::offset_of;
     use radiance_shader_build::spirv_reflect::inspect_uniform_blocks;
+    use std::mem::offset_of;
 
     #[test]
     fn compiled_spirv_ubo_offsets_match_rust_repr_c_structs() {

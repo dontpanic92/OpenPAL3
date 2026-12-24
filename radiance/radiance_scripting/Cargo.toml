@@ -12,17 +12,13 @@ crate-type = ["lib"]
 crosscom = { path = "../../crosscom/runtime/rust" }
 crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
 radiance = { path = "../radiance" }
-radiance_editor = { path = "../radiance_editor" }
 p7 = { path = "../protosept/p7" }
 mini-fs = { workspace = true }
-image = "0.23.0"
+image = { workspace = true }
 imgui = { workspace = true }
 log = "0.4"
 rand = "0.8.3"
 uuid = "0.8"
-anyhow = "1"
-script-package = { path = "../script-package" }
-serde_json = "1"
 
 [build-dependencies]
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }

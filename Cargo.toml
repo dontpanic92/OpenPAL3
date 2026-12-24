@@ -33,6 +33,7 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+image = { version = "0.23.0", default-features = false, features = ["png", "tga", "dds", "jpeg", "bmp", "gif"] }
 imgui = { version = "0.12", features = ["docking", "tables-api"] }
 mini-fs = { path = "radiance/3rdparty/mini-fs" }
 
