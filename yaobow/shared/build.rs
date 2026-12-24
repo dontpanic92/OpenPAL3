@@ -33,6 +33,8 @@ fn main() {
         for shader in [
             "openpal4/pal4_effect.vert",
             "openpal4/pal4_effect.frag",
+            "openpal4/pal4_lightmap.vert",
+            "openpal4/pal4_lightmap.frag",
             "openpal5/pal5_actor_lit.vert",
             "openpal5/pal5_actor_lit.frag",
             "openpal5/pal5_normal_lit.vert",

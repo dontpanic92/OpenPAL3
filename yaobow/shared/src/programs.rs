@@ -42,6 +42,32 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
+#[cfg(feature = "renderware")]
+pub static PAL4_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.lightmap",
+    vertex_components: VertexComponents::POSITION
+        .union(VertexComponents::DIFFUSE_ARGB)
+        .union(VertexComponents::TEXCOORD)
+        .union(VertexComponents::TEXCOORD2),
+    blend_alpha: BlendAlphaPolicy::StraightAlpha,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
+    color_override: ColorOverridePolicy::Unsupported,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
+    #[cfg(vulkan)]
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_lightmap.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_lightmap.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
+
 #[cfg(all(any(feature = "pal3-runtime", feature = "pal5-runtime"), vulkan))]
 pub(crate) static PAL3_QUAD_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.vert.spv"));

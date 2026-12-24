@@ -824,7 +824,7 @@ impl AssetLoader {
                 pal5_material_rules: true,
                 ignore_root_frame_translation: false,
 
-                bsp_lightmap_tint: None,
+                bsp_material_mode: None,
                 dynamic_lighting: usage != ModelUsage::UnlitEffect && !fog_exempt,
                 normal_maps: !fog_exempt && usage != ModelUsage::UnlitEffect,
                 pal5_clump_pipeline: use_clump_pipeline,

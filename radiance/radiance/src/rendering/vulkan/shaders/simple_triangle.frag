@@ -51,13 +51,14 @@ void main() {
     // tint.rgb (default white) is applied on top.
     outColor = vec4(sampled.rgb * mat.tint.rgb * mat.tint.a, sampled.a * mat.tint.a);
 
-    // Linear distance fog (gated on scene fog + per-material exemption). The
+    // Distance fog (gated on scene fog + per-material exemption). The
     // skybox sets `fog_exempt` (misc.w) so it is never washed to fog color.
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
-        float fStart = perFrameUbo.fogParams.y;
-        float fEnd = perFrameUbo.fogParams.z;
-        float vis = clamp((fEnd - d) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
+        vec3 fog = perFrameUbo.fogParams.xyz;
+        float vis = fog.x > 1.5
+            ? exp(-pow(max(d, 0.0) * fog.y, fog.z))
+            : clamp((fog.z - d) / max(fog.z - fog.y, 1e-4), 0.0, 1.0);
         outColor.rgb = mix(perFrameUbo.fogColor.rgb * outColor.a, outColor.rgb, vis);
     }
 }

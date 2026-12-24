@@ -1172,8 +1172,11 @@ mod tests {
     fn prequel_shadowed_world_fog_follows_env_end_threshold_when_general_fog_is_off() {
         let color = [0.2, 0.4, 0.6, 1.0];
         let fog = prequel_shadowed_world_fog(color, 0.22, 1.0, 5000, false).expect("enabled");
-        assert!((fog.start - 1100.0).abs() < 1e-4);
-        assert!((fog.end - 5000.0).abs() < 1e-4);
+        let radiance::scene::FogFalloff::Linear { start, end } = fog.falloff else {
+            panic!("expected linear fog");
+        };
+        assert!((start - 1100.0).abs() < 1e-4);
+        assert!((end - 5000.0).abs() < 1e-4);
         assert!((fog.color[0] - 0.2 * 255.0 * 0.00392).abs() < 1e-6);
         assert!(prequel_shadowed_world_fog(color, 0.22, 1.0, 5000, true).is_none());
         assert!(prequel_shadowed_world_fog(color, 0.0, 0.01, 5000, false).is_none());
@@ -1189,8 +1192,11 @@ mod tests {
         let mut lighting = radiance::scene::SceneLighting::new([1.0; 3], vec![]);
         fog.apply_to_lighting(&mut lighting);
         let applied = lighting.fog.expect("general fog enabled");
-        assert!((applied.start - 0.0).abs() < 1e-4);
-        assert!((applied.end - 0.76 * 3600.0).abs() < 1e-3);
+        let radiance::scene::FogFalloff::Linear { start, end } = applied.falloff else {
+            panic!("expected linear fog");
+        };
+        assert!(start.abs() < 1e-4);
+        assert!((end - 0.76 * 3600.0).abs() < 1e-3);
         assert!((applied.color[2] - 21.0 / 255.0).abs() < 1e-6);
 
         let mut prequel = FogController::new(0.22, 1.0, [50, 100, 150], 3600.0, 5000, false, true);
@@ -1201,8 +1207,11 @@ mod tests {
         let shadowed = lighting
             .secondary_fog
             .expect("prequel shadowed fog updated");
-        assert!((shadowed.start - 0.05 * 5000.0).abs() < 1e-3);
-        assert!((shadowed.end - 0.35 * 5000.0).abs() < 1e-3);
+        let radiance::scene::FogFalloff::Linear { start, end } = shadowed.falloff else {
+            panic!("expected linear fog");
+        };
+        assert!((start - 0.05 * 5000.0).abs() < 1e-3);
+        assert!((end - 0.35 * 5000.0).abs() < 1e-3);
     }
 
     #[test]

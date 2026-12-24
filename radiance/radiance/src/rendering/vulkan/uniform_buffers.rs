@@ -402,15 +402,18 @@ impl PerFrameUniformBuffer {
         self.cascade_splits[3] = 0.0;
     }
 
-    /// Stamp linear distance fog into the per-frame UBO. `Some((color, start,
-    /// end))` enables fog sampling in the world-geometry shaders (`fog_params.x
-    /// = 1`); `None` disables it (`fog_params.x = 0`). `start`/`end` are
-    /// view-space depths (positive, forward).
-    pub fn set_fog(&mut self, fog: Option<([f32; 3], f32, f32)>) {
+    /// Pack linear fog as (1, start, end, 0), exponential fog as
+    /// (2, density, exponent, 0), and no fog as zero.
+    pub fn set_fog(&mut self, fog: Option<crate::scene::Fog>) {
+        use crate::scene::FogFalloff;
         match fog {
-            Some((color, start, end)) => {
+            Some(crate::scene::Fog { color, falloff }) => {
                 self.fog_color = [color[0], color[1], color[2], 0.0];
-                self.fog_params = [1.0, start, end, 0.0];
+                self.fog_params = match falloff {
+                    FogFalloff::Linear { start, end } => [1.0, start, end, 0.0],
+                    FogFalloff::Exponential { density } => [2.0, density, 1.0, 0.0],
+                    FogFalloff::ExponentialSquared { density } => [2.0, density, 2.0, 0.0],
+                };
             }
             None => {
                 self.fog_color = [0.0; 4];
@@ -420,20 +423,22 @@ impl PerFrameUniformBuffer {
     }
 
     pub(super) fn set_secondary_fog(&mut self, fog: crate::scene::Fog) {
+        let crate::scene::FogFalloff::Linear { start, end } = fog.falloff else {
+            log::warn!("Secondary fog requires a linear falloff");
+            return;
+        };
         self.fog_color = [fog.color[0], fog.color[1], fog.color[2], 0.0];
-        self.fog_params = [0.0, fog.start, fog.end, 1.0];
+        self.fog_params = [0.0, start, end, 1.0];
     }
 
     pub(super) fn set_reflection_fog(
         &mut self,
-        general: Option<([f32; 3], f32, f32)>,
+        general: Option<crate::scene::Fog>,
         secondary: Option<crate::scene::Fog>,
         use_secondary_world_fog: bool,
     ) {
         match secondary {
-            Some(fog) if use_secondary_world_fog => {
-                self.set_fog(Some((fog.color, fog.start, fog.end)));
-            }
+            Some(fog) if use_secondary_world_fog => self.set_fog(Some(fog)),
             Some(fog) => self.set_secondary_fog(fog),
             None => self.set_fog(general),
         }

@@ -294,7 +294,7 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         pal5_material_rules: false,
         ignore_root_frame_translation: false,
 
-        bsp_lightmap_tint: None,
+        bsp_material_mode: None,
         dynamic_lighting: false,
         normal_maps: false,
         pal5_clump_pipeline: false,
@@ -311,7 +311,7 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         pal5_material_rules: true,
         ignore_root_frame_translation: false,
 
-        bsp_lightmap_tint: None,
+        bsp_material_mode: None,
         dynamic_lighting: true,
         normal_maps: true,
         pal5_clump_pipeline: false,
@@ -328,7 +328,7 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         pal5_material_rules: false,
         ignore_root_frame_translation: false,
 
-        bsp_lightmap_tint: None,
+        bsp_material_mode: None,
         dynamic_lighting: false,
         normal_maps: false,
         pal5_clump_pipeline: false,

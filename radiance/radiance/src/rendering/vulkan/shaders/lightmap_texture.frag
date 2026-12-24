@@ -32,7 +32,7 @@ layout(set = 2, binding = 0) uniform sampler2D texSampler[2];
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;       // x = alpha_ref (also retained by translucent model variants)
-                     // y = lightmap intensity (`_ltMap.cfg`)
+                     // y = lightmap intensity
                      // z = ambient floor (additive term; 0.3 default, 0 for PAL3)
                      // w = fog_exempt
     vec4 uv_xform;   // primary-UV xform (applied in vert)
@@ -70,34 +70,7 @@ void main() {
     // lightmap factor and tint must therefore also be multiplied by
     // `mat.tint.a` to preserve the premultiplied invariant of the output.
     //
-    // The lightmap is remapped as `lightMap * 1.5 * intensity + 0.3` —
-    // i.e. the baked-light contribution (`lightMap * 1.5`) is scaled by
-    // the per-scene `_ltMap.cfg` `intensity` (UBO `misc.y`), but the
-    // ambient floor (`+ 0.3`) is *not*. The shipped formula doc-comment
-    // (`pal4/ltmap.rs`) writes the canonical form as
-    // `(lightMap * 1.5 + 0.15) * intensity`, but in practice the
-    // PAL4 corpus ships intensities in the low end (most blocks are
-    // `[0.05, 0.5]`, Q04 caves `[0.04, 0.51]`, m01/2 = `0.04`), and
-    // multiplying the ambient floor by such a small `intensity`
-    // collapses the visible-but-dim ambient down to a pure-black
-    // baseline. Pulling the floor outside the multiply keeps the
-    // intensity term doing what its name promises — dimming the *light*
-    // — while guaranteeing every surface retains a visible diffuse
-    // contribution. The floor itself is `0.3` (vs the canonical `0.15`)
-    // for the cave/wall dark-corner case from M01/1; the gain (`1.5`)
-    // is unchanged.
-    //
-    // For non-PAL4 callers `mat.misc.y` is the `MaterialParams::default`
-    // `intensity = 1.0` (set in `radiance/.../material.rs`), so this
-    // shader degenerates to `lightMap * 1.5 + 0.3` as before for any
-    // path that doesn't stamp a per-scene `_ltMap.cfg` intensity.
-    // Baked-lightmap modulation: `lightMap * 1.5 * intensity + ambient_floor`.
-    // The gain (`1.5`) and the per-scene `intensity` (`misc.y`) scale the baked
-    // contribution; the additive ambient floor is now `misc.z` (previously a
-    // hard-coded `0.3`). PAL4 keeps the `0.3` floor via the `MaterialParams`
-    // default, which is what its dark caves were tuned against. PAL3 sets the
-    // floor to `0.0` so its baked lightmaps keep their dark, high-contrast
-    // shadows instead of being lifted and desaturated toward grey.
+    // Scale the baked contribution before adding the caller's ambient floor.
     vec3 lm = lightMap.rgb * 1.5 * mat.misc.y + mat.misc.z;
     vec3 rgb = lm * color.rgb * mat.tint.rgb * mat.tint.a;
     outColor = vec4(rgb, color.a * mat.tint.a);

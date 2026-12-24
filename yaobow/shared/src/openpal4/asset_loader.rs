@@ -18,6 +18,7 @@ use fileformats::{
         cam::CameraDataFile,
         eft::{EftEffect, EftFile},
         evf::EvfFile,
+        fog::FieldFog,
         gob::GobFile,
         ltmap::LtMapCfg,
     },
@@ -35,7 +36,7 @@ use radiance::{
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::{ComponentFactory, Sprite},
-    scene::CoreScene,
+    scene::{CoreScene, Fog, FogFalloff},
     utils::{SeekRead, ray_casting::RayCaster},
 };
 
@@ -62,6 +63,45 @@ use super::{
     npc_navigation::NpcFloor,
     uv_anim::attach_uv_anim,
 };
+
+fn decode_field_fog(bytes: &[u8]) -> anyhow::Result<Option<Fog>> {
+    let fog = FieldFog::read(&mut Cursor::new(bytes))?;
+    if !fog.enabled || fog.mode == 0 {
+        return Ok(None);
+    }
+    let falloff = match fog.mode {
+        1 | 2 => {
+            let density = fog.density;
+            anyhow::ensure!(
+                density.is_finite() && density >= 0.0,
+                "invalid exponential fog density {density}"
+            );
+            if fog.mode == 1 {
+                FogFalloff::Exponential { density }
+            } else {
+                FogFalloff::ExponentialSquared { density }
+            }
+        }
+        3 => {
+            anyhow::ensure!(
+                fog.start.is_finite() && fog.end.is_finite() && fog.end > fog.start,
+                "invalid linear fog range {} to {}",
+                fog.start,
+                fog.end
+            );
+            FogFalloff::Linear {
+                start: fog.start,
+                end: fog.end,
+            }
+        }
+        mode => anyhow::bail!("unsupported D3D fog mode {mode}"),
+    };
+    let [_, r, g, b] = fog.argb.to_be_bytes();
+    Ok(Some(Fog {
+        color: [r, g, b].map(|channel| f32::from(channel) / 255.0),
+        falloff,
+    }))
+}
 
 fn merge_bounding_spheres(prior: (Vec3, f32), next: (Vec3, f32)) -> (Vec3, f32) {
     let (prior_center, prior_radius) = prior;
@@ -853,43 +893,22 @@ impl AssetLoader {
         format!("/gamedata/PALWorld/{scene_name}/{block_name}")
     }
 
-    fn load_world_ltmap_tint(&self, base_dir: &str, stem: &str) -> [f32; 4] {
+    fn load_world_ltmap(&self, base_dir: &str, stem: &str) -> Option<LtMapCfg> {
         let path = format!("{base_dir}/{stem}_ltMap.cfg");
-        let (mut ltmap, has_cfg) = match self.vfs.read_to_end(&path) {
+        match self.vfs.read_to_end(&path) {
             Ok(data) => match LtMapCfg::read(&mut Cursor::new(data)) {
-                Ok(cfg) => (cfg, true),
+                Ok(cfg) => Some(cfg),
                 Err(e) => {
                     log::error!("[ltmap] failed to parse {path}: {e}");
-                    (LtMapCfg::IDENTITY, false)
+                    None
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (LtMapCfg::IDENTITY, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 log::warn!("[ltmap] failed to read {path}: {e}");
-                (LtMapCfg::IDENTITY, false)
+                None
             }
-        };
-        // Some PAL4 `_ltMap.cfg` files ship with `intensity = 0` (e.g.
-        // `M01/1/1_ltMap.cfg`). Treat zero as a sentinel meaning "intensity
-        // disabled — use the identity multiplier 1.0" so the unmodulated
-        // lightmap survives the shader multiply.
-        if ltmap.intensity == 0.0 {
-            log::warn!(
-                "[ltmap] {base_dir}/{stem}: cfg intensity is 0; treating as 1.0 to avoid black BSP",
-            );
-            ltmap.intensity = 1.0;
         }
-        log::debug!(
-            "[ltmap] {base_dir}/{stem}: tint={:?} intensity={} (cfg={})",
-            ltmap.tint,
-            ltmap.intensity,
-            if has_cfg {
-                "found"
-            } else {
-                "missing→identity"
-            },
-        );
-        [ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]
     }
 
     fn load_world_bsp(
@@ -900,7 +919,15 @@ impl AssetLoader {
         camera_collision: Option<&mut super::camera_collision::CameraCollision>,
     ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
         let path = format!("{base_dir}/{stem}.bsp");
-        let bsp_lightmap_tint = Some(self.load_world_ltmap_tint(base_dir, stem));
+        use crate::loaders::dff::BspMaterialMode;
+        let bsp_material_mode =
+            self.load_world_ltmap(base_dir, stem)
+                .map_or(BspMaterialMode::Diffuse, |cfg| {
+                    BspMaterialMode::Lightmapped {
+                        saturation: cfg.saturation,
+                        brightness: cfg.brightness,
+                    }
+                });
         let scene = CoreScene::create();
         let entity = load_bsp_model(
             &self.component_factory,
@@ -908,7 +935,7 @@ impl AssetLoader {
             &path,
             entity_name,
             &DffLoaderConfig {
-                bsp_lightmap_tint,
+                bsp_material_mode: Some(bsp_material_mode),
                 ..DffLoaderConfig::new(&self.texture_resolver)
             },
             Some(scene.inner::<CoreScene>()),
@@ -1031,8 +1058,33 @@ impl AssetLoader {
         let base_dir = Self::field_world_dir(scene_name, block_name);
         let result =
             self.load_world_bsp(&base_dir, block_name, "world".to_string(), camera_collision)?;
+        if let Some(fog) = self.load_field_fog(&base_dir, block_name) {
+            let scene = result.0.inner::<CoreScene>();
+            let mut lighting = scene.lighting().clone();
+            lighting.fog = Some(fog);
+            scene.set_lighting(lighting);
+        }
         println!("Loaded scene: {} {}", scene_name, block_name);
         Ok(result)
+    }
+
+    fn load_field_fog(&self, base_dir: &str, block_name: &str) -> Option<Fog> {
+        let path = format!("{base_dir}/{block_name}_fog");
+        let bytes = match self.vfs.read_to_end(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                log::warn!("Failed to read PAL4 field fog {path}: {error}");
+                return None;
+            }
+        };
+        match decode_field_fog(&bytes) {
+            Ok(fog) => fog,
+            Err(error) => {
+                log::warn!("Failed to load PAL4 field fog {path}: {error}");
+                None
+            }
+        }
     }
 
     /// Load a PAL4 3D combat arena from `/gamedata/PALWorld/CombatWorld/<scene>/`.
@@ -1577,7 +1629,41 @@ pub struct Animation {
 
 #[cfg(test)]
 mod tests {
-    use super::WORLD_AUX_LAYERS;
+    use super::{FogFalloff, WORLD_AUX_LAYERS, decode_field_fog};
+
+    #[test]
+    fn field_fog_uses_authored_argb_mode_and_range() {
+        let mut bytes = [
+            1, 0x13, 5, 0, 0xff, 3, 0, 0, 0, 0, 0x40, 0x60, 0x44, 0, 0, 0x86, 0x45, 0x17, 0xb7,
+            0xd1, 0x38,
+        ];
+        let fog = decode_field_fog(&bytes).unwrap().unwrap();
+        assert_eq!(fog.color, [0.0, 5.0 / 255.0, 19.0 / 255.0]);
+        assert_eq!(
+            fog.falloff,
+            FogFalloff::Linear {
+                start: 897.0,
+                end: 4288.0
+            }
+        );
+
+        bytes[0] = 0;
+        assert!(decode_field_fog(&bytes).unwrap().is_none());
+        bytes[0] = 1;
+        bytes[5] = 2;
+        assert_eq!(
+            decode_field_fog(&bytes).unwrap().unwrap().falloff,
+            FogFalloff::ExponentialSquared { density: 0.0001 }
+        );
+        bytes[5] = 1;
+        assert_eq!(
+            decode_field_fog(&bytes).unwrap().unwrap().falloff,
+            FogFalloff::Exponential { density: 0.0001 }
+        );
+        bytes[5] = 4;
+        assert!(decode_field_fog(&bytes).is_err());
+        assert!(decode_field_fog(&bytes[..20]).is_err());
+    }
 
     #[test]
     fn world_aux_layers_match_pal4_world_load() {

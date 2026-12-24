@@ -9,7 +9,7 @@ mod scene_manager;
 pub use camera::{Camera, Frustum, Viewport};
 pub use entity::{CoreEntity, IEntityExt};
 pub use light::{
-    Bloom, DirectionalLight, Fog, ProjectedSunShadows, SceneLight, SceneLightShading,
+    Bloom, DirectionalLight, Fog, FogFalloff, ProjectedSunShadows, SceneLight, SceneLightShading,
     SceneLighting, WaterReflectionScope, sun_billboard_frame,
 };
 pub use scene::{CoreScene, ISceneExt};

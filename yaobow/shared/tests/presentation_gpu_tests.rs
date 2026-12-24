@@ -921,6 +921,115 @@ fn gpu_pal5_baked_gloss_uses_map_reflection_without_changing_baked_color() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
+    use radiance::scene::{Fog, FogFalloff};
+    use shared::programs::PAL4_LIGHTMAP_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let strip = |left, right| {
+        image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { left } else { right }))
+    };
+    let baked = TextureStore::get_or_update_straight("gpu_pal4_baked_strip", || {
+        Some(strip([0, 0, 0, 255], [128, 128, 128, 255]))
+    });
+    let diffuse = TextureStore::get_or_update_straight("gpu_pal4_diffuse_strip", || {
+        Some(strip([200, 200, 200, 255], [0, 0, 0, 255]))
+    });
+    for (lightmap_u, brightness, fog, expected) in [
+        (0.25, 0.75, None, [0, 0, 0]),
+        (0.75, 0.0, None, [100, 50, 25]),
+        (0.75, 0.5, None, [151, 75, 38]),
+        (
+            0.25,
+            0.75,
+            Some(FogFalloff::Linear {
+                start: 10.0,
+                end: 30.0,
+            }),
+            [0, 0, 128],
+        ),
+        (
+            0.25,
+            0.75,
+            Some(FogFalloff::Exponential { density: 0.025 }),
+            [0, 0, 100],
+        ),
+        (
+            0.25,
+            0.75,
+            Some(FogFalloff::ExponentialSquared { density: 0.025 }),
+            [0, 0, 56],
+        ),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        if let Some(falloff) = fog {
+            let core = scene.inner::<CoreScene>();
+            let mut lighting = core.lighting().clone();
+            lighting.fog = Some(Fog {
+                color: [0.0, 0.0, 1.0],
+                falloff,
+            });
+            core.set_lighting(lighting);
+        }
+        let mut vb = VertexBuffer::new(PAL4_LIGHTMAP_PROGRAM.vertex_components, 4);
+        for (i, pos) in [
+            [-20.0, -20.0, 0.0],
+            [20.0, -20.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [-20.0, 20.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| *p = pos);
+            vb.set_component(i, VertexComponents::TEXCOORD, |t: &mut [f32; 2]| {
+                *t = [0.25, 0.5]
+            });
+            vb.set_component(i, VertexComponents::TEXCOORD2, |t: &mut [f32; 2]| {
+                *t = [lightmap_u, 0.5]
+            });
+            vb.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = 0xff_ff_80_80
+            });
+        }
+        let material = MaterialDef::builder(&PAL4_LIGHTMAP_PROGRAM)
+            .textures(vec![baked.clone(), diffuse.clone()])
+            .params(MaterialParams {
+                tint: [1.0, 1.0, 0.5, 1.0],
+                intensity: brightness,
+                ..Default::default()
+            })
+            .build()
+            .with_blend(BlendMode::Opaque)
+            .with_cull(CullMode::None);
+        attach_quad(
+            &renderer,
+            &scene,
+            "lightmap",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        let pixel = center_pixel(
+            &renderer.render_scene_rgba(&scene, [1.0, 0.0, 1.0, 1.0]),
+            64,
+            64,
+        );
+        assert!(
+            pixel
+                .into_iter()
+                .zip(expected)
+                .all(|(actual, want)| actual.abs_diff(want) <= 1),
+            "expected {expected:?}, got {pixel:?} at UV {lightmap_u}, brightness {brightness}, fog {fog:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_effect_and_multi_game_isolation_on_shared_renderer() {
     use shared::programs::PAL4_EFFECT_PROGRAM;
 
@@ -945,10 +1054,33 @@ fn gpu_pal4_effect_and_multi_game_isolation_on_shared_renderer() {
         64,
         64,
     );
-    assert!(
-        px_pal4[2] > px_pal4[0] + 50,
-        "PAL4_EFFECT_PROGRAM should render blue quad, got {px_pal4:?}"
+    assert_eq!(&px_pal4[..3], &[25, 50, 240]);
+
+    let scene_diffuse = CoreScene::create();
+    setup_camera(&scene_diffuse);
+    let (vb, idx) = make_quad_pos_diffuse_uv(0.0, [25, 50, 240, 255], false);
+    let diffuse = TextureStore::get_or_update_straight("gpu_pal4_fallback_diffuse", || {
+        Some(solid_rgba(102, 153, 51, 255))
+    });
+    let material = MaterialDef::builder(&PAL4_EFFECT_PROGRAM)
+        .textures(vec![diffuse])
+        .build()
+        .with_blend(BlendMode::Opaque)
+        .with_cull(CullMode::None);
+    attach_quad(
+        &renderer,
+        &scene_diffuse,
+        "pal4_diffuse",
+        vb,
+        idx,
+        &material,
     );
+    let pixel = center_pixel(
+        &renderer.render_scene_rgba(&scene_diffuse, [0.0, 0.0, 0.0, 1.0]),
+        64,
+        64,
+    );
+    assert_eq!(&pixel[..3], &[10, 30, 48]);
 
     // 2. Immediately render a plain default scene on the same renderer to verify zero state leak
     let scene_plain = CoreScene::create();

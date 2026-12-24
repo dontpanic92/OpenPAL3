@@ -235,7 +235,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<&'static
                 .unwrap();
         let identity = crate::math::Mat44::new_identity();
         let mut fog = PerFrameUniformBuffer::new(&identity, &identity);
-        fog.set_fog(Some(([0., 1., 0.], 1., 2.)));
+        fog.set_fog(Some(crate::scene::Fog::new([0., 1., 0.], 1., 2.)));
         let frame_ubos = [
             Buffer::new_dynamic_buffer_with_data(
                 &allocator,
@@ -913,7 +913,7 @@ fn check_dual_uv(
             PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
         per_frame.set_lighting([0.1, 0.2, 0.3], &[]);
         per_frame.set_sun(Some(([0., 0., 1.], [0.4, 0.2, 0.1])));
-        per_frame.set_fog(fog.then_some(([0.2, 0.3, 0.4], -1., 0.)));
+        per_frame.set_fog(fog.then_some(crate::scene::Fog::new([0.2, 0.3, 0.4], -1., 0.)));
         let ubos =
             [
                 Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])

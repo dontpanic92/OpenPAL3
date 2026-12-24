@@ -112,17 +112,22 @@ impl DirectionalLight {
 pub struct Fog {
     /// Linear RGB fog color, blended in with distance.
     pub color: [f32; 3],
-    /// View-space depth at which fog begins (fragments nearer than this are
-    /// unfogged).
-    pub start: f32,
-    /// View-space depth at which fog is fully saturated (fragments at or
-    /// beyond this are pure fog color).
-    pub end: f32,
+    pub falloff: FogFalloff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FogFalloff {
+    Linear { start: f32, end: f32 },
+    Exponential { density: f32 },
+    ExponentialSquared { density: f32 },
 }
 
 impl Fog {
     pub fn new(color: [f32; 3], start: f32, end: f32) -> Self {
-        Self { color, start, end }
+        Self {
+            color,
+            falloff: FogFalloff::Linear { start, end },
+        }
     }
 }
 
@@ -181,7 +186,7 @@ pub struct SceneLighting {
     /// Optional direction toward the sun for shadow fitting and culling only.
     pub sun_shadow_direction: Option<Vec3>,
     pub projected_sun_shadows: Option<ProjectedSunShadows>,
-    /// Optional linear distance fog. When present, world geometry shaders
+    /// Optional distance fog. When present, world geometry shaders
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// disables this general fog path.
     pub fog: Option<Fog>,

@@ -62,7 +62,7 @@ type SceneLightsSnapshot = (
     [f32; 3],
     Vec<([f32; 3], [f32; 3], [f32; 2])>,
     Option<([f32; 3], [f32; 3])>,
-    Option<([f32; 3], f32, f32)>,
+    Option<crate::scene::Fog>,
     bool,
     Option<crate::scene::Bloom>,
     Vec<SceneLightShading>,
@@ -957,7 +957,7 @@ impl VulkanRenderingEngine {
         let sun = lighting
             .sun
             .map(|s| ([s.direction.x, s.direction.y, s.direction.z], s.color));
-        let fog = lighting.fog.map(|f| (f.color, f.start, f.end));
+        let fog = lighting.fog;
         (
             lighting.ambient,
             lights,

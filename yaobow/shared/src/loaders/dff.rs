@@ -54,20 +54,8 @@ pub struct DffLoaderConfig<'a> {
     /// leave the flag `false`. Frame *rotation* is untouched so
     /// authored axis conventions are preserved.
     pub ignore_root_frame_translation: bool,
-    /// Per-scene lightmap modulation, packed as
-    /// `[tint.r, tint.g, tint.b, intensity]` (from
-    /// `<block>_ltMap.cfg`). Used only by the BSP loader path: when
-    /// `Some`, materials whose `texture.name` contains the substring
-    /// `"LightingMap"` are upgraded to the `TexturedLightmap` shader
-    /// (`LightMapMaterialDef` with `[lightmap, diffuse]` textures and
-    /// the BSP's second UV set), and the value is stamped into
-    /// `MaterialParams.tint` so `lightmap_texture.frag`'s
-    /// `rgb * mat.tint.rgb * mat.tint.a` modulates the bake by the
-    /// per-scene mood (e.g. `Q01` day vs `Q01Y` night). The diffuse
-    /// texture is the same path with `"LightingMap"` substituted for
-    /// `"DiffuseMap"`, matching the on-disk pairing convention. Default
-    /// `None` so DFF callers and non-PAL4 BSPs are unaffected.
-    pub bsp_lightmap_tint: Option<[f32; 4]>,
+    /// PAL4 BSP texture scoping and optional authored lightmap pass.
+    pub bsp_material_mode: Option<BspMaterialMode>,
 
     /// When `true`, plain (non-lightmap) textured DFF materials are built
     /// with the dynamically-lit shader ([`TEXTURED_DYNAMIC_LIT_PROGRAM`])
@@ -99,6 +87,15 @@ pub struct DffLoaderConfig<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub enum BspMaterialMode {
+    Diffuse,
+    Lightmapped {
+        saturation: [f32; 3],
+        brightness: f32,
+    },
+}
+
+#[derive(Clone, Copy)]
 pub struct FoliageCards<'a> {
     pub resolver: &'a dyn FoliageResolver,
     pub placement_height_scale: f32,
@@ -124,7 +121,7 @@ impl<'a> DffLoaderConfig<'a> {
             hide_tagged_part_meshes: false,
             pal5_material_rules: false,
             ignore_root_frame_translation: false,
-            bsp_lightmap_tint: None,
+            bsp_material_mode: None,
             dynamic_lighting: false,
             normal_maps: false,
             pal5_clump_pipeline: false,
@@ -839,7 +836,7 @@ fn load_clump(
             vfs,
             &path,
             config.texture_resolver,
-            config.bsp_lightmap_tint,
+            config.bsp_material_mode,
             prt.as_deref(),
             config.dynamic_lighting,
             config.normal_maps,
@@ -1241,7 +1238,7 @@ fn create_geometry(
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
-    bsp_lightmap_tint: Option<[f32; 4]>,
+    bsp_material_mode: Option<BspMaterialMode>,
     frame_prt: Option<&str>,
     dynamic_lighting: bool,
     normal_maps: bool,
@@ -1276,7 +1273,7 @@ fn create_geometry(
     // are single-UV in practice, but a future format/game (or a fan
     // mod) could ship a 2-UV DFF and the lightmap path in
     // `create_geometry_internal` is already wired to consume a
-    // secondary set when the caller passes a `bsp_lightmap_tint` and
+    // secondary set when the caller passes a BSP material mode and
     // the material carries a `LightMapPlugin`. Dropping UV1 here used
     // to silently disable that path for DFFs.
     let texcoord_sets = if geometry.texcoord_sets.len() >= 1 {
@@ -1440,7 +1437,7 @@ fn create_geometry(
         vfs,
         path,
         texture_resolver,
-        bsp_lightmap_tint,
+        bsp_material_mode,
         frame_prt,
         dynamic_lighting,
         normal_maps,
@@ -1663,7 +1660,7 @@ pub(crate) fn create_geometry_internal(
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
-    bsp_lightmap_tint: Option<[f32; 4]>,
+    bsp_material_mode: Option<BspMaterialMode>,
     frame_prt: Option<&str>,
     dynamic_lighting: bool,
     normal_maps: bool,
@@ -1699,7 +1696,7 @@ pub(crate) fn create_geometry_internal(
     }
     let r_normals: Option<&[Vec3]> = if has_normals { Some(&r_normals) } else { None };
 
-    let r_texcoords: Vec<Vec<radiance::components::mesh::TexCoord>> = texcoord_sets
+    let mut r_texcoords: Vec<Vec<radiance::components::mesh::TexCoord>> = texcoord_sets
         .iter()
         .map(|t| {
             t.iter()
@@ -1707,6 +1704,12 @@ pub(crate) fn create_geometry_internal(
                 .collect()
         })
         .collect();
+    if bsp_material_mode.is_some() && r_texcoords.is_empty() {
+        r_texcoords.push(vec![
+            radiance::components::mesh::TexCoord::new(0.0, 0.0);
+            vertices.len()
+        ]);
+    }
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
     let atomic_state = pal5_material_rules.then(|| pal5_atomic_state(materials));
@@ -1760,75 +1763,30 @@ pub(crate) fn create_geometry_internal(
                 // and the texture's own alpha channel separates
                 // alpha-cutout (binary) from alpha-blended (graded). See
                 // `detect_blend` below.
-                let md = if let Some(texture) = material.texture.as_ref() {
-                    if let Some(tint) = bsp_lightmap_tint {
-                        match load_lightmap_material_pair(
-                            material,
-                            tint,
-                            vfs,
-                            path.as_ref(),
-                            texture_resolver,
-                        ) {
-                            Some(md) => md,
-                            _ => {
-                                // BSP material with a diffuse but no
-                                // `LightMapPlugin` (rare PAL4 case). PAL4
-                                // BSP diffuses ship with scene-generic
-                                // names (`s01`, `s01b`, …) that would
-                                // otherwise collide in the process-wide
-                                // `TextureStore` LRU across scenes; use
-                                // the scoped loader so each scene's
-                                // diffuse atlas gets its own
-                                // `TextureDef`. See
-                                // `load_lightmap_material_pair` for the
-                                // same rationale on the lightmap key.
-                                load_bsp_material_texture_scoped(
-                                    texture,
-                                    vfs,
-                                    path.as_ref(),
-                                    texture_resolver,
-                                )
-                            }
-                        }
-                    } else {
-                        let bump = if !pal5_skin || pal5_skin_bump {
-                            material.bump_map.as_ref()
-                        } else {
-                            None
-                        };
-                        load_material_texture(
-                            texture,
-                            bump,
-                            vfs,
-                            path.as_ref(),
-                            texture_resolver,
-                            has_normals,
-                            normal_maps && !pal5_skin && !pal5_rigid_bump && gloss.is_none(),
-                            normal_program,
-                        )
-                    }
-                } else if let (Some(tint), Some(_)) =
-                    (bsp_lightmap_tint, material.lightmap.as_ref())
-                {
-                    // PAL4 BSPs occasionally ship materials with NO
-                    // primary diffuse `texture` chunk, only a
-                    // `LightMapPlugin` (`*LightingMap`) — i.e. the
-                    // baked lightmap atlas is the surface's only color
-                    // source (typical for cave/wall sectors where the
-                    // material was authored as lightmap-only). Build a
-                    // `LightMapMaterialDef` with a white dummy diffuse
-                    // so `(lightMap * 1.5 * intensity + 0.3) * white *
-                    // tint` renders the lightmap straight through.
-                    // Without this branch we fell to the `missing`-
-                    // texture placeholder below and rendered 1+
-                    // fan-shaped pure-black triangle clusters on cave
-                    // walls.
-                    load_lightmap_only_material(
+                let md = if let Some(mode) = bsp_material_mode {
+                    load_pal4_bsp_material(
                         material,
-                        tint,
+                        mode,
+                        texcoord_sets.len(),
                         vfs,
-                        path.as_ref(),
+                        path,
                         texture_resolver,
+                    )
+                } else if let Some(texture) = material.texture.as_ref() {
+                    let bump = if !pal5_skin || pal5_skin_bump {
+                        material.bump_map.as_ref()
+                    } else {
+                        None
+                    };
+                    load_material_texture(
+                        texture,
+                        bump,
+                        vfs,
+                        path,
+                        texture_resolver,
+                        has_normals,
+                        normal_maps && !pal5_skin && !pal5_rigid_bump && gloss.is_none(),
+                        normal_program,
                     )
                 } else {
                     log::debug!("no texture info for material {:?}", path);
@@ -1842,7 +1800,8 @@ pub(crate) fn create_geometry_internal(
                     // Matched skin draws use PAL5's skin shaders even with
                     // PRELIT set and LIGHT clear; other meshes keep baked colors.
                     .filter(|_| {
-                        prelit.is_some()
+                        bsp_material_mode.is_none()
+                            && prelit.is_some()
                             && !(pal5_skin && has_normals)
                             && (!lit_prelight
                                 || material.matfx_type == Some(5)
@@ -1907,7 +1866,8 @@ pub(crate) fn create_geometry_internal(
                         // This shader implements the ONE/ONE additive profile,
                         // not arbitrary RenderWare dual-pass blending.
                         const RW_BLEND_ONE: u32 = 2;
-                        material.dual_uv_blend == Some([RW_BLEND_ONE; 2])
+                        bsp_material_mode.is_none()
+                            && material.dual_uv_blend == Some([RW_BLEND_ONE; 2])
                             && has_normals
                             && texcoord_sets.len() >= 2
                     })
@@ -1930,7 +1890,8 @@ pub(crate) fn create_geometry_internal(
                     detect_blend(material, &md)
                 };
                 #[cfg(not(vita))]
-                if md.program() == &crate::programs::PAL4_EFFECT_PROGRAM
+                if (bsp_material_mode.is_none()
+                    && md.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
                     || md.program() == &crate::programs::PAL5_PRELIT_LIT_PROGRAM
                 {
                     blend = BlendMode::AlphaBlend;
@@ -2171,7 +2132,8 @@ pub(crate) fn create_geometry_internal(
             // (lightmap material on a sector that ships only one UV
             // set) so the GPU still reads a well-formed stride.
             let mut needs_second_uv =
-                v.material.program() == &radiance::rendering::TEXTURED_LIGHTMAP_PROGRAM;
+                v.material.program() == &radiance::rendering::TEXTURED_LIGHTMAP_PROGRAM
+                    || v.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM;
             #[cfg(not(vita))]
             {
                 needs_second_uv |=
@@ -2198,21 +2160,22 @@ pub(crate) fn create_geometry_internal(
             let normal_mapped = normal_mapped
                 || crate::programs::is_pal5_skin_normal_lit(v.material.program())
                 || v.material.program() == &crate::programs::PAL5_RIGID_NORMAL_LIT_PROGRAM;
-            let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM;
+            let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM
+                || v.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM;
             #[cfg(not(vita))]
             let colored = colored
                 || v.material.program() == &crate::programs::PAL5_PRELIT_LIT_PROGRAM
                 || v.material.program() == &crate::programs::PAL5_PRELIT_GLOSS_PROGRAM;
             if colored {
-                let colors: Vec<_> = prelit
-                    .unwrap()
-                    .0
-                    .iter()
-                    .map(|rgba| {
+                let colors = prelit.map_or_else(
+                    || vec![u32::MAX; r_vertices.len()],
+                    |(colors, _)| {
+                    colors.iter().map(|rgba| {
                         let [r, g, b, a] = rgba.to_le_bytes();
                         u32::from_be_bytes([a, r, g, b])
-                    })
-                    .collect();
+                    }).collect()
+                    },
+                );
                 radiance::components::mesh::Geometry::new_with_colors(
                     &r_vertices,
                     if lit_prelight || prelit_gloss { r_normals } else { None },
@@ -2485,15 +2448,21 @@ fn create_mat44_from_matrix44f(m: &Matrix44f) -> Mat44 {
 /// - everything else → `Opaque`.
 fn detect_blend(material: &Material, md: &MaterialDef) -> BlendMode {
     let mat_alpha = ((material.color >> 24) & 0xFF) as u8;
-    let texture_alpha = md
-        .textures()
-        .first()
-        .map(|t| t.alpha_kind())
-        .unwrap_or(AlphaKind::Opaque);
+    let textures = md.textures();
+    let alpha_textures = if md.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM {
+        textures
+    } else {
+        &textures[..textures.len().min(1)]
+    };
+    let has_alpha = |kind| {
+        alpha_textures
+            .iter()
+            .any(|texture| texture.alpha_kind() == kind)
+    };
 
-    let blend = if mat_alpha < 255 || texture_alpha == AlphaKind::Blend {
+    let blend = if mat_alpha < 255 || has_alpha(AlphaKind::Blend) {
         BlendMode::AlphaBlend
-    } else if texture_alpha == AlphaKind::Cutout {
+    } else if has_alpha(AlphaKind::Cutout) {
         BlendMode::AlphaTest
     } else {
         BlendMode::Opaque
@@ -2796,84 +2765,93 @@ fn load_material_texture(
 /// lightmap and diffuse can never alias one another) gives each scene
 /// its own cache entry. Format:
 ///     pal4-bsp:<slot>:<model_path>:<bare_name>
-/// The `<slot>` tag is one of `"lm"` (lightmap atlas) or `"df"`
-/// (diffuse) for `LightMapMaterialDef`, or `"dx"` for the
-/// diffuse-only BSP fall-through; pick something stable so a future
-/// reader can grep for it.
+/// The `<slot>` tag distinguishes the baked atlas from the diffuse.
 fn pal4_bsp_texture_key(model_path: &Path, slot: &str, name: &str) -> String {
     format!("pal4-bsp:{}:{}:{}", slot, model_path.display(), name)
 }
 
-/// `load_material_texture` for PAL4 BSP diffuse-only materials (the
-/// rare BSP case where `material.texture.is_some()` but
-/// `material.lightmap.is_none()`). Same `SimpleMaterialDef` shape as
-/// `load_material_texture` but the texture cache key is namespaced
-/// per-scene via [`pal4_bsp_texture_key`]. Composite (mask) diffuses
-/// follow the same scheme for the `composite_name` and the two
-/// constituent textures.
-fn load_bsp_material_texture_scoped(
-    texture: &fileformats::rwbs::material::Texture,
+fn load_pal4_bsp_material(
+    material: &Material,
+    mode: BspMaterialMode,
+    uv_sets: usize,
     vfs: &MiniFs,
-    model_path: &Path,
+    path: &Path,
     texture_resolver: &dyn TextureResolver,
 ) -> MaterialDef {
-    let sampler = rw_sampler_def(texture);
-    if texture.mask_name.is_empty() {
-        let bare = texture.name.clone();
-        let key = pal4_bsp_texture_key(model_path, "dx", &bare);
-        let model_path_buf = model_path.to_path_buf();
-        return radiance::rendering::SimpleMaterialDef::create_with_sampler(
-            &key,
-            move |_name| {
-                let data = texture_resolver.resolve_texture(vfs, &model_path_buf, &bare);
-                if data.is_none() {
-                    log::warn!(
-                        "Failed to resolve texture {} for {:?}",
-                        bare,
-                        model_path_buf
-                    );
-                }
-                data.map(std::io::Cursor::new)
-            },
-            sampler,
-        );
+    if let BspMaterialMode::Lightmapped {
+        saturation,
+        brightness,
+    } = mode
+        && material.matfx_type == Some(4)
+        && material.lightmap.is_some()
+    {
+        if uv_sets < 2 {
+            log::warn!("PAL4 BSP lightmap material has no second UV set: {path:?}");
+        } else if let Some(draw) = load_lightmap_material_pair(
+            material,
+            saturation,
+            brightness,
+            vfs,
+            path,
+            texture_resolver,
+        ) {
+            return draw;
+        }
     }
 
-    let main_name = texture.name.clone();
-    let mask_name = texture.mask_name.clone();
-    let composite_bare = format!("{}|{}", main_name, mask_name);
-    let composite_key = pal4_bsp_texture_key(model_path, "dx", &composite_bare);
-    let model_path_buf = model_path.to_path_buf();
-    radiance::rendering::SimpleMaterialDef::create_with_image_and_sampler(
-        &composite_key,
-        {
-            let main = decode_texture(vfs, &model_path_buf, &main_name, texture_resolver);
-            let mask = decode_texture(vfs, &model_path_buf, &mask_name, texture_resolver);
-            match (main, mask) {
-                (Some(mut main), Some(mask)) => {
-                    apply_mask_alpha(&mut main, &mask);
-                    Some(main)
-                }
-                (Some(main), None) => {
-                    log::warn!(
-                        "Failed to resolve mask {} for {:?}; using diffuse alpha as-is",
-                        mask_name,
-                        model_path_buf
-                    );
-                    Some(main)
-                }
-                (None, _) => {
-                    log::warn!(
-                        "Failed to resolve texture {} for {:?}",
-                        main_name,
-                        model_path_buf
-                    );
-                    None
-                }
+    let texture = material.texture.as_ref();
+    let sampler = texture.map_or_else(SamplerDef::default, rw_sampler_def);
+    // The fixed-function fallback still supplies vertex diffuse with no texture bound.
+    let diffuse = texture
+        .and_then(|tex| load_pal4_bsp_texture(tex, "df", vfs, path, texture_resolver))
+        .unwrap_or_else(|| {
+            radiance::rendering::TextureStore::get_or_update("pal4-bsp:white", || {
+                Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+            })
+        });
+    #[cfg(vita)]
+    let program = &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM;
+    #[cfg(not(vita))]
+    let program = &crate::programs::PAL4_EFFECT_PROGRAM;
+    MaterialDef::builder(program)
+        .debug_name("PAL4 BSP diffuse")
+        .textures_with_samplers(vec![diffuse], vec![sampler])
+        .build()
+}
+
+fn load_pal4_bsp_texture(
+    texture: &fileformats::rwbs::material::Texture,
+    slot: &str,
+    vfs: &MiniFs,
+    path: &Path,
+    resolver: &dyn TextureResolver,
+) -> Option<std::sync::Arc<radiance::rendering::TextureDef>> {
+    use radiance::rendering::{ResolvedTexture, TextureStore};
+    let name = &texture.name;
+    let mask_name = &texture.mask_name;
+    let request = if mask_name.is_empty() {
+        pal4_bsp_texture_key(path, slot, name)
+    } else {
+        pal4_bsp_texture_key(path, slot, &format!("{name}|{mask_name}"))
+    };
+    TextureStore::get_or_try_resolve(&request, cfg!(not(vita)), || {
+        let mut image = decode_texture(vfs, path, name, resolver)
+            .with_context(|| format!("resolving PAL4 BSP texture {name} for {path:?}"))?;
+        if !mask_name.is_empty() {
+            if let Some(mask) = decode_texture(vfs, path, mask_name, resolver) {
+                apply_mask_alpha(&mut image, &mask);
+            } else {
+                log::warn!("Failed to resolve PAL4 BSP mask {mask_name} for {path:?}");
             }
-        },
-        sampler,
-    )
+        }
+        Ok::<_, anyhow::Error>(ResolvedTexture::Asset {
+            name: request.clone(),
+            image,
+            cacheable: true,
+        })
+    })
+    .map_err(|error| log::warn!("{error:#}"))
+    .ok()
 }
 
 /// Build a cross-backend `SamplerDef` from the raw RenderWare
@@ -2900,174 +2878,47 @@ fn load_bsp_material_texture_scoped(
 /// `VulkanTexture` learns to build mip chains the `mipmap_mode` carried
 /// on `SamplerDef` already takes effect (see
 /// `radiance/.../vulkan/sampler.rs`).
-/// Build a PAL4 BSP lightmap material: textures = `[lightmap,
-/// diffuse]`, shader = `TexturedLightmap`, sampler taken from the BSP
-/// material's RW Texture metadata, `MaterialParams.tint` stamped with
-/// the scene's `_ltMap.cfg` modulation (`[r, g, b, intensity]`).
-///
-/// In PAL4 BSPs the lightmap atlas texture name lives in a custom
-/// material-level extension (RW chunk type `0x120`) — see
-/// `extension::LightMapPlugin`. The material's primary `texture.name`
-/// holds the diffuse (e.g. `"fz01"`); the lightmap atlas is e.g.
-/// `"Cylinder1746LightingMap"`. Returns `None` when the material does
-/// not advertise a lightmap; callers should fall back to the
-/// diffuse-only path in that case.
-///
-/// Sampler & UV channel notes:
-/// - The diffuse uses its own sampler (`rw_sampler_def(diffuse)`) — it
-///   is usually tiled (`AddressMode::Repeat`) on PAL4 surfaces.
-/// - The lightmap atlas **must** clamp on both axes: an atlas's
-///   charted regions are surrounded by black bleed, and any sampling
-///   outside `[0, 1]` produces the "black tile" artefact that PAL4
-///   BSPs are prone to under `Repeat`. We start from the lightmap's
-///   own filter mode (parsed from its `0x120` `TEXTURE` chunk) and
-///   override the address modes to `Clamp`.
-/// - The fragment shader (`lightmap_texture.frag`) samples
-///   `texSampler[0]` (lightmap) with the *secondary* UV and
-///   `texSampler[1]` (diffuse) with the *primary* UV; the texture
-///   vector is therefore `[lightmap, diffuse]`.
+/// Retail selects the BSP shader for MatFX Dual materials with a bound
+/// secondary texture. The secondary uses UV1; the diffuse uses UV0.
 fn load_lightmap_material_pair(
     material: &fileformats::rwbs::material::Material,
-    tint: [f32; 4],
+    saturation: [f32; 3],
+    brightness: f32,
     vfs: &MiniFs,
     model_path: &Path,
     texture_resolver: &dyn TextureResolver,
 ) -> Option<MaterialDef> {
+    if material.matfx_type != Some(4) {
+        return None;
+    }
     let diffuse = material.texture.as_ref()?;
     let lightmap = material.lightmap.as_ref()?;
 
     let diffuse_sampler = rw_sampler_def(diffuse);
-    let lightmap_sampler = SamplerDef::with_address_uv(
-        rw_filter_mode(lightmap.filter_mode),
-        AddressMode::Clamp,
-        AddressMode::Clamp,
-    );
-    let model_path_buf = model_path.to_path_buf();
-
-    let mut params = radiance::rendering::MaterialParams::default();
-    // `tint[0..3]` is the per-scene RGB modulation from `_ltMap.cfg`;
-    // `tint[3]` carries the intensity, which the shader samples from
-    // `MaterialParams.misc.y`. The tint vec4's `.a` lane stays at
-    // `1.0` so the shader's premultiplied-alpha invariant
-    // (`outColor.a = color.a * tint.a`) is preserved.
-    params.tint = [tint[0], tint[1], tint[2], 1.0];
-    params.intensity = tint[3];
-
-    // PAL4 ships scene-local baked atlases with intentionally generic
-    // names (e.g. `Object01LightingMap`, `s01`). `TextureStore` is a
-    // process-wide LRU keyed *only* on texture name, so the second
-    // scene that mentions a colliding atlas would silently reuse the
-    // first scene's pixels — UVs correct, atlas wrong. Namespace both
-    // keys by the BSP's `model_path` so each scene gets its own
-    // `TextureDef`/GPU texture. The `get_reader` closure receives the
-    // scoped key and maps it back to the bare texture name before
-    // calling the on-disk resolver (which keys lookup on
-    // `model_path.parent() / bare_name`).
-    let lightmap_name = lightmap.name.clone();
-    let diffuse_name = diffuse.name.clone();
-    let lightmap_key = pal4_bsp_texture_key(model_path, "lm", &lightmap_name);
-    let diffuse_key = pal4_bsp_texture_key(model_path, "df", &diffuse_name);
-
-    let lightmap_key_for_closure = lightmap_key.clone();
-    let md = radiance::rendering::LightMapMaterialDef::create_with_samplers(
-        vec![&lightmap_key, &diffuse_key],
-        |key| {
-            let bare = if key == lightmap_key_for_closure {
-                lightmap_name.as_str()
-            } else {
-                diffuse_name.as_str()
-            };
-            let data = texture_resolver.resolve_texture(vfs, &model_path_buf, bare);
-            if data.is_none() {
-                log::warn!(
-                    "[ltmap] failed to resolve texture {} for {:?}",
-                    bare,
-                    model_path_buf
-                );
-            }
-            data.map(std::io::Cursor::new)
-        },
-        vec![lightmap_sampler, diffuse_sampler],
-    );
-
-    Some(md.with_params(params))
-}
-
-/// Lightmap-only PAL4 BSP material: same as
-/// [`load_lightmap_material_pair`] but the primary diffuse slot is
-/// bound to the `radiance_assets` white fallback texture, because the
-/// material has no `texture` chunk — its only color information lives
-/// in the `LightMapPlugin` atlas. Used for BSP sectors whose material
-/// list ships lightmap-only entries (observed in M01 cave walls). The
-/// resulting material renders as `(lightMap * 1.5 * intensity + 0.3) *
-/// white * tint`, i.e. the baked atlas straight through the per-scene
-/// `_ltMap.cfg` modulation. (The ambient floor `+ 0.3` is intentionally
-/// kept outside the `intensity` multiply — see
-/// `radiance/.../lightmap_texture.frag` for the rationale.)
-fn load_lightmap_only_material(
-    material: &fileformats::rwbs::material::Material,
-    tint: [f32; 4],
-    vfs: &MiniFs,
-    model_path: &Path,
-    texture_resolver: &dyn TextureResolver,
-) -> MaterialDef {
-    let lightmap = match material.lightmap.as_ref() {
-        Some(lm) => lm,
-        None => {
-            return radiance::rendering::SimpleMaterialDef::create2("missing", None);
-        }
+    let lightmap_sampler = rw_sampler_def(lightmap);
+    let [r, g, b] = saturation;
+    let params = radiance::rendering::MaterialParams {
+        tint: [r, g, b, 1.0],
+        intensity: brightness,
+        ..Default::default()
     };
 
-    let lightmap_sampler = SamplerDef::with_address_uv(
-        rw_filter_mode(lightmap.filter_mode),
-        AddressMode::Clamp,
-        AddressMode::Clamp,
-    );
-    // Diffuse slot uses a sentinel name so `LightMapMaterialDef` falls
-    // back to `radiance_assets::TEXTURE_WHITE_TEXTURE_FILE` (its
-    // built-in white dummy).
-    let diffuse_sampler = SamplerDef::default();
-    let model_path_buf = model_path.to_path_buf();
-
-    let mut params = radiance::rendering::MaterialParams::default();
-    params.tint = [tint[0], tint[1], tint[2], 1.0];
-    params.intensity = tint[3];
-
-    // The white-fallback dummy name must NOT alias a real on-disk
-    // texture; use a path that's guaranteed not to exist in the VFS so
-    // `get_reader` returns `None` and `LightMapMaterialDef::create*`
-    // falls back to its built-in white texture asset.
-    let white_dummy = "__lightmap_only_white__";
-
-    // Same scoping rationale as `load_lightmap_material_pair`: namespace
-    // the lightmap atlas key by `model_path` so per-scene baked atlases
-    // with colliding names (M01/1 vs Q01 both ship `Object01LightingMap`)
-    // get distinct `TextureDef`s in the global `TextureStore` LRU.
-    // The diffuse slot is the shared white-sentinel; it intentionally
-    // stays a non-namespaced constant so all lightmap-only materials
-    // across all scenes share the single built-in white texture.
-    let lightmap_name = lightmap.name.clone();
-    let lightmap_key = pal4_bsp_texture_key(model_path, "lm", &lightmap_name);
-    let lightmap_key_for_closure = lightmap_key.clone();
-
-    let md = radiance::rendering::LightMapMaterialDef::create_with_samplers(
-        vec![&lightmap_key, white_dummy],
-        |key| {
-            if key == white_dummy {
-                return None;
-            }
-            let bare = if key == lightmap_key_for_closure {
-                lightmap_name.as_str()
-            } else {
-                key
-            };
-            let data = texture_resolver.resolve_texture(vfs, &model_path_buf, bare);
-            data.map(std::io::Cursor::new)
-        },
-        vec![lightmap_sampler, diffuse_sampler],
-    );
-
-    md.with_params(params)
+    let baked = load_pal4_bsp_texture(lightmap, "lm", vfs, model_path, texture_resolver)?;
+    let diffuse = load_pal4_bsp_texture(diffuse, "df", vfs, model_path, texture_resolver)?;
+    #[cfg(vita)]
+    let program = &radiance::rendering::TEXTURED_LIGHTMAP_PROGRAM;
+    #[cfg(not(vita))]
+    let program = &crate::programs::PAL4_LIGHTMAP_PROGRAM;
+    Some(
+        MaterialDef::builder(program)
+            .debug_name("PAL4 BSP lightmap")
+            .textures_with_samplers(
+                vec![baked, diffuse],
+                vec![lightmap_sampler, diffuse_sampler],
+            )
+            .params(params)
+            .build(),
+    )
 }
 
 fn rw_sampler_def(texture: &fileformats::rwbs::material::Texture) -> SamplerDef {
@@ -3782,6 +3633,7 @@ mod lightmap_cache_key_tests {
                 name: lightmap_name.to_string(),
                 ..RwTexture::default()
             }),
+            matfx_type: Some(4),
             ..RwMaterial::default()
         }
     }
@@ -4164,18 +4016,20 @@ mod lightmap_cache_key_tests {
         let vfs = MiniFs::new(false);
         let resolver = ConstResolver(one_by_one_png());
         let material = make_material("s01b", "Object01LightingMap");
-        let tint = [1.0_f32, 1.0, 1.0, 1.0];
+        let saturation = [0.73, 0.8, 1.0];
 
         let path_q01 = PathBuf::from("/gamedata/PALWorld/Q01/Q01/Q01.bsp");
         let path_m01 = PathBuf::from("/gamedata/PALWorld/M01/1/1.bsp");
 
-        let md_q01 = load_lightmap_material_pair(&material, tint, &vfs, &path_q01, &resolver)
-            .expect("lightmap pair for Q01");
-        let md_m01 = load_lightmap_material_pair(&material, tint, &vfs, &path_m01, &resolver)
-            .expect("lightmap pair for M01");
+        let md_q01 =
+            load_lightmap_material_pair(&material, saturation, 0.0, &vfs, &path_q01, &resolver)
+                .expect("lightmap pair for Q01");
+        let md_m01 =
+            load_lightmap_material_pair(&material, saturation, 0.0, &vfs, &path_m01, &resolver)
+                .expect("lightmap pair for M01");
 
-        // Texture order is `[lightmap, diffuse]` per
-        // `LightMapMaterialDef::create_with_samplers`.
+        assert_eq!(md_m01.params().intensity, 0.0);
+        assert_eq!(md_m01.params().tint, [0.73, 0.8, 1.0, 1.0]);
         assert_eq!(md_q01.textures().len(), 2);
         assert_eq!(md_m01.textures().len(), 2);
 
@@ -4213,6 +4067,123 @@ mod lightmap_cache_key_tests {
             !std::sync::Arc::ptr_eq(&md_q01.textures()[0], &md_m01.textures()[0]),
             "Q01 and M01 lightmap atlases must NOT share an Arc<TextureDef>"
         );
+    }
+
+    #[test]
+    fn lightmap_pair_requires_dual_type_and_bound_secondary_texture() {
+        let path = Path::new("world.bsp");
+        let vfs = MiniFs::new(false);
+        let resolver = ConstResolver(one_by_one_png());
+        let mut material = make_material("surface", "atlas");
+        assert!(
+            load_lightmap_material_pair(&material, [1.0; 3], 0.0, &vfs, path, &resolver).is_some()
+        );
+
+        material.matfx_type = Some(2);
+        assert!(
+            load_lightmap_material_pair(&material, [1.0; 3], 0.0, &vfs, path, &resolver).is_none()
+        );
+        material.matfx_type = Some(4);
+        material.lightmap = None;
+        assert!(
+            load_lightmap_material_pair(&material, [1.0; 3], 0.0, &vfs, path, &resolver).is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn pal4_bsp_fallback_keeps_diffuse_and_prelight_without_an_atlas() {
+        struct DiffuseOnly(Vec<u8>);
+        impl TextureResolver for DiffuseOnly {
+            fn resolve_texture(&self, _: &MiniFs, _: &Path, name: &str) -> Option<Vec<u8>> {
+                (name == "surface").then(|| self.0.clone())
+            }
+        }
+
+        let vfs = MiniFs::new(false);
+        let resolver = DiffuseOnly(one_by_one_png());
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let vertices = vec![
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 0.
+            };
+            3
+        ];
+        let uvs = vec![vec![TexCoord { u: 0., v: 0. }; 3]; 2];
+        let colors = [u32::from_le_bytes([25, 50, 75, 255]); 3];
+        let triangles = [Triangle {
+            index: [0, 1, 2],
+            material: 0,
+        }];
+        let texture_pair = RwMaterial {
+            color: u32::MAX,
+            ..make_material("surface", "missing-atlas")
+        };
+        let lightmapped = BspMaterialMode::Lightmapped {
+            saturation: [1.0; 3],
+            brightness: 0.0,
+        };
+        for (material, mode, has_diffuse) in [
+            (texture_pair.clone(), lightmapped, true),
+            (texture_pair, BspMaterialMode::Diffuse, true),
+            (
+                RwMaterial {
+                    color: u32::MAX,
+                    ..Default::default()
+                },
+                lightmapped,
+                false,
+            ),
+        ] {
+            let entity = CoreEntity::create("BSP prelight fallback".into(), true);
+            create_geometry_internal(
+                entity.clone(),
+                &factory,
+                &vertices,
+                None,
+                Some((&colors, fileformats::rwbs::FormatFlag::PRELIT)),
+                &triangles,
+                if has_diffuse { &uvs } else { &[] },
+                &[material],
+                None,
+                &vfs,
+                Path::new("bsp-prelight-fallback.bsp"),
+                &resolver,
+                Some(mode),
+                None,
+                false,
+                false,
+                false,
+                None,
+                false,
+                false,
+                None,
+            );
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let meshes = component.inner::<StaticMeshComponent>().get_geometries();
+            let mesh = &meshes[0];
+            assert!(mesh.vertices.tex_coord(0).is_some());
+            assert_eq!(
+                mesh.material.program(),
+                &crate::programs::PAL4_EFFECT_PROGRAM
+            );
+            assert_eq!(mesh.material.blend(), BlendMode::Opaque);
+            let [texture] = mesh.material.textures() else {
+                panic!("expected a single diffuse binding");
+            };
+            assert_eq!(texture.name().ends_with("surface"), has_diffuse);
+            let offset = mesh
+                .vertices
+                .layout()
+                .get_offset(radiance::rendering::VertexComponents::DIFFUSE_ARGB)
+                .unwrap();
+            assert_eq!(
+                mesh.vertices.data()[offset..offset + 4],
+                0xff19_324b_u32.to_ne_bytes()
+            );
+        }
     }
 }
 

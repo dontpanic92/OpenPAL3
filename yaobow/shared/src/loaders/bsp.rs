@@ -120,6 +120,30 @@ mod tests {
 
     #[test]
     #[ignore = "requires original Q01.bsp; set PAL4_ASSET_ROOT"]
+    fn stock_q01_bsp_reads_prelight_after_normals() {
+        fn count_shaded_vertices(sector: &Sector) -> usize {
+            match sector {
+                Sector::PlaneSector(plane) => {
+                    count_shaded_vertices(&plane.left_child)
+                        + count_shaded_vertices(&plane.right_child)
+                }
+                Sector::AtomicSector(leaf) => leaf
+                    .prelit_colors
+                    .iter()
+                    .flatten()
+                    .filter(|color| [color.r, color.g, color.b] != [255; 3])
+                    .count(),
+            }
+        }
+
+        let path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/Q01/q01/Q01/Q01.bsp");
+        let worlds = read_bsp(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(count_shaded_vertices(&worlds[0].sector), 241);
+    }
+
+    #[test]
+    #[ignore = "requires original Q01.bsp; set PAL4_ASSET_ROOT"]
     fn stock_q01_bsp_preserves_native_loose_leaf_bounds() {
         fn leaves(node: &BspVisibility, result: &mut Vec<([u32; 3], [u32; 3])>) {
             match node {
@@ -230,13 +254,24 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
     let vertices = sector.vertices.as_ref();
     let _normals = sector.normals.as_ref();
     let triangles = &sector.triangles;
+    let prelit: Option<Vec<_>> = config
+        .bsp_material_mode
+        .and(sector.prelit_colors.as_ref())
+        .map(|colors| {
+            colors
+                .iter()
+                .map(|c| u32::from_le_bytes([c.r, c.g, c.b, c.a]))
+                .collect()
+        });
 
     let mut texcoord_sets = vec![];
     if let Some(t) = &sector.texcoords {
         texcoord_sets.push(t.clone());
     }
 
-    if let Some(t) = &sector.texcoords2 {
+    if let Some(t) = &sector.texcoords2
+        && (config.bsp_material_mode.is_none() || sector.texcoords.is_some())
+    {
         texcoord_sets.push(t.clone());
     }
 
@@ -248,7 +283,9 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         component_factory,
         vertices,
         None,
-        None,
+        prelit
+            .as_deref()
+            .map(|colors| (colors, fileformats::rwbs::FormatFlag::PRELIT)),
         &triangles,
         &texcoord_sets,
         materials,
@@ -256,7 +293,7 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         vfs,
         path.as_ref(),
         config.texture_resolver,
-        config.bsp_lightmap_tint,
+        config.bsp_material_mode,
         None,
         false,
         false,

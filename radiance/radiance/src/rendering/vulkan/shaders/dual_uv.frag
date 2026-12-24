@@ -34,8 +34,10 @@ void main() {
     vec3 rgb = color.rgb * lighting;
     if (frame.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float depth = -(vec4(worldPosition, 1.0) * frame.view).z;
-        float visibility = clamp((frame.fogParams.z - depth) /
-            max(frame.fogParams.z - frame.fogParams.y, 1e-4), 0.0, 1.0);
+        vec3 fog = frame.fogParams.xyz;
+        float visibility = fog.x > 1.5
+            ? exp(-pow(max(depth, 0.0) * fog.y, fog.z))
+            : clamp((fog.z - depth) / max(fog.z - fog.y, 1e-4), 0.0, 1.0);
         rgb = mix(frame.fogColor.rgb, rgb, visibility);
     }
     // Textures are straight-alpha; the engine's additive pipeline expects premultiplied RGB.

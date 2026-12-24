@@ -255,17 +255,6 @@ impl AtomicSector {
             vertices.push(Vec3f::read(cursor)?);
         }
 
-        let prelit_colors = if flag.contains(FormatFlag::PRELIT) {
-            let mut colors = vec![];
-            for _ in 0..vertices_count {
-                colors.push(PrelitColor::read(cursor)?);
-            }
-
-            Some(colors)
-        } else {
-            None
-        };
-
         let normals = if flag.contains(FormatFlag::NORMALS) {
             let mut normals = vec![];
             for _ in 0..vertices_count {
@@ -273,6 +262,17 @@ impl AtomicSector {
             }
 
             Some(normals)
+        } else {
+            None
+        };
+
+        let prelit_colors = if flag.contains(FormatFlag::PRELIT) {
+            let mut colors = vec![];
+            for _ in 0..vertices_count {
+                colors.push(PrelitColor::read(cursor)?);
+            }
+
+            Some(colors)
         } else {
             None
         };
