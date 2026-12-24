@@ -1,5 +1,4 @@
 use byteorder::{LittleEndian, ReadBytesExt};
-use encoding::{DecoderTrap, types::Encoding};
 use std::io::Read;
 
 #[derive(thiserror::Error, Debug)]
@@ -57,34 +56,24 @@ pub trait ReadExt: Read {
 
     fn read_gbk_string(&mut self, size: usize) -> anyhow::Result<String> {
         let name = self.read_u8_vec(size)?;
-
-        let name_s = encoding::all::GBK
-            .decode(
-                &name
-                    .into_iter()
-                    .take_while(|&c| c != 0)
-                    .collect::<Vec<u8>>(),
-                DecoderTrap::Ignore,
-            )
-            .map_err(|_| FileReadError::StringDecodeError)?;
-
-        Ok(name_s)
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&name[..end]);
+        Ok(if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        })
     }
 
     fn read_string(&mut self, size: usize) -> anyhow::Result<String> {
         let name = self.read_u8_vec(size)?;
-
-        let name_s = encoding::all::UTF_8
-            .decode(
-                &name
-                    .into_iter()
-                    .take_while(|&c| c != 0)
-                    .collect::<Vec<u8>>(),
-                DecoderTrap::Ignore,
-            )
-            .map_err(|_| FileReadError::StringDecodeError)?;
-
-        Ok(name_s)
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let (cow, had_errors) = encoding_rs::UTF_8.decode_without_bom_handling(&name[..end]);
+        Ok(if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        })
     }
 }
 

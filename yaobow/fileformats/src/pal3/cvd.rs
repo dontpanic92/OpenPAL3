@@ -22,7 +22,6 @@
 use std::io::{Read, Write};
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
-use encoding::{EncoderTrap, Encoding};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -270,12 +269,13 @@ fn decode_texture_name(bytes: &[u8; TEXTURE_NAME_CAPACITY]) -> String {
 /// [`TEXTURE_NAME_CAPACITY`]. Returns an error instead of silently
 /// truncating if it doesn't fit.
 fn encode_texture_name(name: &str) -> Result<[u8; TEXTURE_NAME_CAPACITY]> {
-    let encoded = encoding::all::GBK
-        .encode(name, EncoderTrap::Strict)
-        .map_err(|_| CvdError::TextureNameTooLong {
+    let (encoded, _, had_errors) = encoding_rs::GBK.encode(name);
+    if had_errors {
+        return Err(CvdError::TextureNameTooLong {
             name: name.to_string(),
             actual: name.len(),
-        })?;
+        });
+    }
 
     if encoded.len() > TEXTURE_NAME_CAPACITY {
         return Err(CvdError::TextureNameTooLong {

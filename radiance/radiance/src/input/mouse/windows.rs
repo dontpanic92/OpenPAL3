@@ -1,6 +1,6 @@
 use crate::input::{KeyState, MouseButton};
-use winapi::shared::{minwindef::HIWORD, windef::POINT};
-use winapi::um::winuser;
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::WindowsAndMessaging as winuser;
 
 const WHEEL_DELTA: f32 = 120.0;
 
@@ -44,7 +44,7 @@ impl MouseInput {
             winuser::WM_MOUSEWHEEL => {
                 // HIWORD of wParam is a signed wheel delta. WHEEL_DELTA (120)
                 // == one detent; normalize so script-visible "1.0" is a notch.
-                let raw = HIWORD(msg.wParam as u32) as i16 as f32;
+                let raw = ((msg.wParam >> 16) as u16) as i16 as f32;
                 *wheel += raw / WHEEL_DELTA;
             }
             _ => {}

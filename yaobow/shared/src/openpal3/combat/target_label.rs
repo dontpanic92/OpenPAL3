@@ -1,4 +1,3 @@
-use encoding::{EncoderTrap, Encoding};
 use radiance::{
     math::{Mat44, Vec3},
     scene::Camera,
@@ -110,7 +109,10 @@ pub(super) fn position(
     let scale = (size[0] / 800.).min(size[1] / 600.).max(1.);
     let x = ((f64::from(ndc[0]) + 1.) * f64::from(width) * 0.5) as i32;
     let y = ((1. - f64::from(ndc[1])) * f64::from(height) * 0.5) as i32;
-    let gbk = encoding::all::GBK.encode(text, EncoderTrap::Strict).ok()?;
+    let (gbk, _, had_errors) = encoding_rs::GBK.encode(text);
+    if had_errors {
+        return None;
+    }
     let char_half = (10. * scale).round() as i32;
     let line_height = (20. * scale).round() as i32;
     let right = width.checked_sub(i32::try_from(gbk.len()).ok()?.checked_mul(char_half)?)?;

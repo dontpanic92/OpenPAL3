@@ -7,7 +7,6 @@ use std::{
 use byteorder::ReadBytesExt;
 use common::SeekRead;
 use common::read_ext::ReadExt;
-use encoding::Encoding;
 
 use crate::memory_file::MemoryFile;
 
@@ -231,15 +230,6 @@ impl PkgEntries {
         for i in 0..0x20 {
             md5hash[i] ^= 0xa4;
         }
-
-        let _ = encoding::all::GBK.decode(
-            &md5hash
-                .clone()
-                .into_iter()
-                .take_while(|&c| c != 0)
-                .collect::<Vec<u8>>(),
-            encoding::DecoderTrap::Ignore,
-        );
 
         let mut buf = vec![];
         let _ = reader.read_to_end(&mut buf)?;

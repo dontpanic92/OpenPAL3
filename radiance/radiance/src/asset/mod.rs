@@ -42,7 +42,6 @@ use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use encoding::{DecoderTrap, Encoding};
 use mini_fs::{LocalFs, MiniFs, Store, StoreExt, ZipFs};
 
 pub mod file;
@@ -252,7 +251,12 @@ impl AssetManager {
 
     pub fn read_to_end_from_gbk<P: AsRef<Path>>(&self, path: P) -> Result<String, Box<dyn Error>> {
         let data = self.read_to_end(path)?;
-        Ok(encoding::all::GBK.decode(&data, DecoderTrap::Ignore)?)
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&data);
+        Ok(if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        })
     }
 
     pub fn exists<P: AsRef<Path>>(&self, path: P) -> bool {

@@ -1,5 +1,6 @@
 use crate::input::{Key, KeyState};
-use winapi::um::winuser;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse as vk;
+use windows_sys::Win32::UI::WindowsAndMessaging as winuser;
 
 pub struct KeyboardInput;
 
@@ -25,7 +26,7 @@ impl KeyboardInput {
         }
 
         let scan_code = (msg.lParam >> 16) & 0x1ff;
-        let key = match msg.wParam as i32 {
+        let key = match msg.wParam as u16 {
             _ if scan_code == 0x33 => Key::Comma,
             _ if scan_code == 0x34 => Key::Period,
             0x30 => Key::Num0,
@@ -64,21 +65,21 @@ impl KeyboardInput {
             0x58 => Key::X,
             0x59 => Key::Y,
             0x5A => Key::Z,
-            winuser::VK_OEM_3 => Key::Tilde,
-            winuser::VK_ESCAPE => Key::Escape,
-            winuser::VK_UP => Key::Up,
-            winuser::VK_DOWN => Key::Down,
-            winuser::VK_LEFT => Key::Left,
-            winuser::VK_RIGHT => Key::Right,
-            winuser::VK_SPACE => Key::Space,
-            winuser::VK_RETURN => Key::Enter,
-            winuser::VK_TAB => Key::Tab,
-            winuser::VK_F1 => Key::F1,
-            winuser::VK_F2 => Key::F2,
-            winuser::VK_F3 => Key::F3,
-            winuser::VK_PRIOR => Key::PageUp,
-            winuser::VK_NEXT => Key::PageDown,
-            winuser::VK_CONTROL | winuser::VK_LCONTROL | winuser::VK_RCONTROL => Key::Control,
+            vk::VK_OEM_3 => Key::Tilde,
+            vk::VK_ESCAPE => Key::Escape,
+            vk::VK_UP => Key::Up,
+            vk::VK_DOWN => Key::Down,
+            vk::VK_LEFT => Key::Left,
+            vk::VK_RIGHT => Key::Right,
+            vk::VK_SPACE => Key::Space,
+            vk::VK_RETURN => Key::Enter,
+            vk::VK_TAB => Key::Tab,
+            vk::VK_F1 => Key::F1,
+            vk::VK_F2 => Key::F2,
+            vk::VK_F3 => Key::F3,
+            vk::VK_PRIOR => Key::PageUp,
+            vk::VK_NEXT => Key::PageDown,
+            vk::VK_CONTROL | vk::VK_LCONTROL | vk::VK_RCONTROL => Key::Control,
             _ => return,
         };
 
@@ -100,7 +101,7 @@ mod tests {
         ] {
             let mut msg: winuser::MSG = unsafe { std::mem::zeroed() };
             msg.message = winuser::WM_KEYDOWN;
-            msg.wParam = winuser::VK_OEM_1 as usize;
+            msg.wParam = vk::VK_OEM_1 as usize;
             msg.lParam = scan_code << 16;
             keyboard.process_message(&mut states, &msg);
             assert!(states[key as usize].pressed());

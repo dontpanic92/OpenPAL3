@@ -9,7 +9,6 @@ use std::{
 use anyhow::Context;
 use common::{read_ext::ReadExt, store_ext::StoreExt2};
 use crosscom::ComRc;
-use encoding::{DecoderTrap, Encoding};
 use fileformats::{
     binrw::BinRead,
     c00::C00,
@@ -370,9 +369,12 @@ impl AssetLoader {
                     .ok_or_else(|| anyhow::anyhow!("Pic {pic_id} has empty texture list"))?
                     .path
                     .clone();
-                let path = encoding::all::BIG5_2003
-                    .decode(&path.data, DecoderTrap::Ignore)
-                    .map_err(|_| anyhow::anyhow!("Cannot decode big5 string"))?;
+                let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(&path.data);
+                let path = if had_errors {
+                    cow.replace('\u{FFFD}', "")
+                } else {
+                    cow.into_owned()
+                };
                 let path = PathBuf::from("/Texture/Texture").join(
                     PathBuf::from(PathBuf::from(path).file_stem().unwrap()).with_extension("png"),
                 );
@@ -430,9 +432,12 @@ impl AssetLoader {
     pub fn load_gui_layout(&self, file_name: &str) -> anyhow::Result<GuiLayout> {
         let path = format!("/GUI/{file_name}");
         let raw = self.vfs.read_to_end(&path)?;
-        let text = encoding::all::BIG5_2003
-            .decode(&raw, DecoderTrap::Ignore)
-            .map_err(|_| anyhow::anyhow!("Cannot decode Big5 GUI layout {path}"))?;
+        let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(&raw);
+        let text = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         Ok(GuiLayout::parse(&text))
     }
 
@@ -636,9 +641,12 @@ fn decode_gll_string(raw: &[u8]) -> String {
         .strip_suffix(&[b'%', b'Q', 0xFF, 0xFF])
         .or_else(|| raw.strip_suffix(&[0xFF, 0xFF]))
         .unwrap_or(raw);
-    let decoded = encoding::all::BIG5_2003
-        .decode(trimmed, DecoderTrap::Ignore)
-        .unwrap_or_default();
+    let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(trimmed);
+    let decoded = if had_errors {
+        cow.replace('\u{FFFD}', "")
+    } else {
+        cow.into_owned()
+    };
     strip_swd_tags(&decoded)
 }
 
@@ -713,9 +721,9 @@ mod tests {
 
     #[test]
     fn decode_gll_string_strips_trailer_and_tags() {
-        let mut raw = encoding::all::BIG5_2003
-            .encode("~[CF00]橫艾~[R]", encoding::EncoderTrap::Strict)
-            .unwrap();
+        let (cow, _, had_errors) = encoding_rs::BIG5.encode("~[CF00]橫艾~[R]");
+        assert!(!had_errors);
+        let mut raw = cow.into_owned();
         raw.extend_from_slice(&[b'%', b'Q', 0xFF, 0xFF]);
         assert_eq!(decode_gll_string(&raw), "橫艾");
     }

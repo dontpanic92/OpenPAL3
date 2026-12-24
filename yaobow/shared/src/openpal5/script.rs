@@ -15,7 +15,6 @@
 
 use std::collections::HashMap;
 
-use encoding::{DecoderTrap, Encoding};
 use mini_fs::MiniFs;
 
 use common::store_ext::StoreExt2;
@@ -38,9 +37,7 @@ impl ScriptIndex {
     /// Parse `scriptlist.ini` from the mounted vfs.
     pub fn load(vfs: &MiniFs) -> anyhow::Result<Self> {
         let raw = vfs.read_to_end(SCRIPTLIST_PATH)?;
-        let text = encoding::all::GBK
-            .decode(&raw, DecoderTrap::Replace)
-            .unwrap_or_else(|_| String::from_utf8_lossy(&raw).into_owned());
+        let (text, _) = encoding_rs::GBK.decode_without_bom_handling(&raw);
         Ok(Self::parse(&text))
     }
 

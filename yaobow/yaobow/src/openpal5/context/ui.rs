@@ -1,7 +1,6 @@
 use std::{collections::HashMap, os::raw::c_char};
 
 use common::store_ext::StoreExt2;
-use encoding::{DecoderTrap, Encoding};
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
 use radiance::comdef::ISceneExt;
@@ -732,9 +731,7 @@ pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
 
 impl DialogLayout {
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let text = encoding::all::GBK
-            .decode(bytes, DecoderTrap::Replace)
-            .ok()?;
+        let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
         let doc = roxmltree::Document::parse(&text).ok()?;
         let root = doc
             .root_element()
@@ -1011,9 +1008,10 @@ pub fn decode_gbk(s: *const c_char) -> String {
         return String::new();
     }
     let cstr = unsafe { std::ffi::CStr::from_ptr(s) };
-    encoding::all::GBK
-        .decode(cstr.to_bytes(), DecoderTrap::Replace)
-        .unwrap_or_else(|_| String::from_utf8_lossy(cstr.to_bytes()).into_owned())
+    encoding_rs::GBK
+        .decode_without_bom_handling(cstr.to_bytes())
+        .0
+        .into_owned()
 }
 
 pub(super) fn clean_dialog_markup(text: &str) -> String {

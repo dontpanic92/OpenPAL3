@@ -1,7 +1,6 @@
 use std::{cell::RefCell, os::raw::c_char, rc::Rc};
 
 use anyhow::bail;
-use encoding::{DecoderTrap, Encoding};
 use lua50_32_sys::lua_State;
 
 pub struct Lua5032Vm<TContext> {
@@ -307,9 +306,20 @@ impl<TContext> Lua5032Vm<TContext> {
                 LuaValue::Bool(b) => lua50_32_sys::lua_pushboolean(l, if *b { 1 } else { 0 }),
                 LuaValue::Number(n) => lua50_32_sys::lua_pushnumber(l, *n),
                 LuaValue::Str(s) => {
-                    let bytes = encoding::all::BIG5_2003
-                        .encode(s, encoding::EncoderTrap::Ignore)
-                        .unwrap_or_else(|_| s.as_bytes().to_vec());
+                    let (cow, _, had_errors) = encoding_rs::BIG5.encode(s);
+                    let bytes = if !had_errors {
+                        cow.into_owned()
+                    } else {
+                        let mut out = Vec::with_capacity(s.len());
+                        let mut buf = [0u8; 4];
+                        for ch in s.chars() {
+                            let (b, _, err) = encoding_rs::BIG5.encode(ch.encode_utf8(&mut buf));
+                            if !err {
+                                out.extend_from_slice(&b);
+                            }
+                        }
+                        out
+                    };
                     lua50_32_sys::lua_pushlstring(l, bytes.as_ptr() as *const c_char, bytes.len());
                 }
                 LuaValue::Other(_) => {
@@ -349,11 +359,12 @@ fn read_lua_string(state: *mut lua_State, idx: i32) -> Option<String> {
 
         let len = lua50_32_sys::lua_strlen(state, idx);
         let bytes = std::slice::from_raw_parts(ptr as *const u8, len);
-        Some(
-            encoding::all::BIG5_2003
-                .decode(bytes, DecoderTrap::Ignore)
-                .unwrap_or_else(|s| s.into_owned()),
-        )
+        let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(bytes);
+        Some(if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        })
     }
 }
 
@@ -393,10 +404,11 @@ fn get_error(state: *mut lua_State) -> String {
     unsafe {
         let s = lua50_32_sys::lua_tostring(state, -1);
         let str = std::ffi::CStr::from_ptr(s);
-        let str = encoding::all::BIG5_2003.decode(str.to_bytes(), DecoderTrap::Ignore);
-        match str {
-            Ok(str) => str,
-            Err(str) => format!("{:?}", str),
+        let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(str.to_bytes());
+        if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
         }
     }
 }

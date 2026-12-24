@@ -37,7 +37,6 @@ use std::{
 };
 
 use byteorder::{LittleEndian, WriteBytesExt};
-use encoding::{EncoderTrap, Encoding};
 
 use crate::create_reader;
 
@@ -602,7 +601,10 @@ fn crc_for_path(path: &str) -> Result<u32> {
 }
 
 fn encode_gbk(s: &str) -> Result<Vec<u8>> {
-    encoding::all::GBK
-        .encode(s, EncoderTrap::Strict)
-        .map_err(|_| CpkRebuildError::InvalidPath(s.to_string()))
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(s);
+    if had_errors {
+        Err(CpkRebuildError::InvalidPath(s.to_string()))
+    } else {
+        Ok(bytes.into_owned())
+    }
 }

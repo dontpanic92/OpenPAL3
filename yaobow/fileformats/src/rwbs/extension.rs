@@ -2,7 +2,6 @@ use std::{collections::HashMap, io::Read};
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
-use encoding::{DecoderTrap, types::Encoding};
 use serde::Serialize;
 
 use crate::rwbs::{ChunkHeader, ChunkType, check_ty};
@@ -185,10 +184,12 @@ pub struct NodeNamePlugin {
 impl NodeNamePlugin {
     pub fn read(cursor: &mut dyn Read, header: ChunkHeader) -> anyhow::Result<Self> {
         let name = cursor.read_u8_vec(header.length as usize)?;
-        let name = encoding::all::UTF_8
-            .decode(&name, DecoderTrap::Ignore)
-            .or(Ok::<String, ()>("DEC_ERR".to_string()))
-            .unwrap();
+        let (cow, had_errors) = encoding_rs::UTF_8.decode_without_bom_handling(&name);
+        let name = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         Ok(Self { name })
     }
 

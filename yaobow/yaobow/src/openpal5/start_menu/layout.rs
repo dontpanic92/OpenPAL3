@@ -242,7 +242,6 @@ fn sort_in_original_order(buttons: &mut [MenuButton]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use encoding::Encoding;
 
     fn control(tag: &str, x: u32) -> String {
         format!(
@@ -339,12 +338,9 @@ mod tests {
             .windows("仙剑".len())
             .position(|window| window == "仙剑".as_bytes())
             .unwrap();
-        bytes.splice(
-            start..start + "仙剑".len(),
-            encoding::all::GBK
-                .encode("仙剑", encoding::EncoderTrap::Strict)
-                .unwrap(),
-        );
+        let (gbk_bytes, _, had_errors) = encoding_rs::GBK.encode("仙剑");
+        assert!(!had_errors);
+        bytes.splice(start..start + "仙剑".len(), gbk_bytes.into_owned());
         let layout = parse_layout(&bytes).unwrap();
         let panel = &layout.panels[0];
         assert_eq!(panel.kind, PanelKind::History);

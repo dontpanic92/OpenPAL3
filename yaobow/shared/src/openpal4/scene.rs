@@ -3619,18 +3619,20 @@ impl Pal4Scene {
         let leader_pos = self.get_player(leader).world_transform().position();
         let leader_diameter = self.player_interaction_diameters[leader];
 
-        let pick_segment = confirmed_raster.zip(client_cursor).and_then(|(raster, cursor)| {
-            let camera = self.scene.camera();
-            let camera_world = *camera.transform().matrix();
-            build_client_pick_ray(
-                cursor,
-                raster,
-                &camera_world,
-                camera.near_clip(),
-                camera.far_clip(),
-                0.5,
-            )
-        });
+        let pick_segment = confirmed_raster
+            .zip(client_cursor)
+            .and_then(|(raster, cursor)| {
+                let camera = self.scene.camera();
+                let camera_world = *camera.transform().matrix();
+                build_client_pick_ray(
+                    cursor,
+                    raster,
+                    &camera_world,
+                    camera.near_clip(),
+                    camera.far_clip(),
+                    0.5,
+                )
+            });
 
         let mut projected_actor = None;
         let mut projected_gob = None;
@@ -3855,11 +3857,11 @@ impl Pal4Scene {
     }
 
     pub(super) fn set_sound_gob_active(&self, name: &str, active: bool) {
-        use encoding::{EncoderTrap, Encoding, all::GBK};
-
-        let Ok(key) = GBK.encode(name, EncoderTrap::Strict) else {
+        let (key, _, had_errors) = encoding_rs::GBK.encode(name);
+        if had_errors {
             return;
-        };
+        }
+        let key = key.into_owned();
         let Some((_, WorldGob::Sound(entity, sound))) = self
             .world_gobs
             .range((key.clone(), 0)..)
@@ -4554,15 +4556,15 @@ mod tests {
                         );
                     }
                     assert!(
-                        scene
-                            .field_effects
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|group| {
-                                group.player.borrow().test_root_registrations().any(|(_, tag)| {
+                        scene.field_effects.borrow().as_ref().is_some_and(|group| {
+                            group
+                                .player
+                                .borrow()
+                                .test_root_registrations()
+                                .any(|(_, tag)| {
                                     tag.is_some_and(|tag| tag.starts_with("obstacle-move:lava01:"))
                                 })
-                            }),
+                        }),
                         "lava01 H_187 move effects should be active in shared field EFT player",
                     );
                     let target = session.borrow().state().camera_target().unwrap();

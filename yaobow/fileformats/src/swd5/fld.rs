@@ -1,7 +1,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use binrw::{BinRead, BinResult, BinWrite};
-use encoding::{DecoderTrap, Encoding};
 
 use super::Sized32Big5String;
 
@@ -128,11 +127,13 @@ fn try_parse_fld_triggers<R: Read + Seek>(reader: &mut R) -> std::io::Result<Vec
             .iter()
             .position(|&b| b == 0)
             .unwrap_or(name_buf.len());
-        let script_name = encoding::all::BIG5_2003
-            .decode(&name_buf[..end], DecoderTrap::Ignore)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(&name_buf[..end]);
+        let decoded = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
+        let script_name = decoded.trim().to_string();
 
         if !script_name.is_empty() {
             triggers.push(FldTrigger {

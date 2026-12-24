@@ -2,7 +2,6 @@
 //! Types and enum references come from the file, not a hardcoded gameplay schema.
 
 use anyhow::{Context, Result, bail, ensure};
-use encoding::{DecoderTrap, Encoding};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -187,9 +186,10 @@ impl Reader<'_> {
 
     fn string(&mut self) -> Result<String> {
         let len = self.u32()? as usize;
-        encoding::all::GBK
-            .decode(self.take(len)?, DecoderTrap::Strict)
-            .map_err(|e| anyhow::anyhow!("invalid GBK database string: {e}"))
+        encoding_rs::GBK
+            .decode_without_bom_handling_and_without_replacement(self.take(len)?)
+            .map(|cow| cow.into_owned())
+            .ok_or_else(|| anyhow::anyhow!("invalid GBK database string"))
     }
 
     fn marker(&mut self, expected: u32) -> Result<()> {

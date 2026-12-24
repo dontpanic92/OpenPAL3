@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 anyhow = "1"
 byteorder = "1"
-encoding = "0.2"
 mini-fs = { workspace = true }
 packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
 common = { path = "../../yaobow/common" }

@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use encoding::{DecoderTrap, Encoding};
 use fileformats::pal3::{csf::CsfFile, particle::ParticleEmitter};
 
 use super::{CombatRng, effect_playback::PlaybackError, particle_runtime::X87};
@@ -224,9 +223,9 @@ pub fn csf_resource_name(
         .iter()
         .position(|&b| b == 0)
         .ok_or(PlaybackError::InvalidParameters)?;
-    let name = encoding::all::GBK
-        .decode(&name[..end], DecoderTrap::Strict)
-        .map_err(|_| PlaybackError::InvalidParameters)?
+    let name = encoding_rs::GBK
+        .decode_without_bom_handling_and_without_replacement(&name[..end])
+        .ok_or(PlaybackError::InvalidParameters)?
         .replace('\\', "/");
     let par = par.replace('\\', "/");
     for path in [&name, &par] {

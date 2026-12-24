@@ -42,7 +42,7 @@ agent_server = { path = "../agent_server", optional = true }
 anyhow = "1.0"
 paste = "1.0"
 common = { path = "../common" }
-encoding = "0.2.33"
+encoding_rs = { workspace = true }
 mlua-sys = { version = "0.14", features = ["lua51", "external"], optional = true }
 crosscom = { path = "../../crosscom/runtime/rust" }
 crosscom-protosept = { path = "../../crosscom/runtime/protosept" }

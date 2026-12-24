@@ -14,7 +14,6 @@
 use std::{fs, io::Read, path::PathBuf};
 
 use byteorder::{LittleEndian, WriteBytesExt};
-use encoding::{EncoderTrap, Encoding};
 use packfs::cpk::{CpkArchive, CpkEdit, CpkRebuildError, CpkRebuilder, crc_checksum};
 
 const FLAG_IS_FILE: u32 = 0x1;
@@ -33,7 +32,9 @@ fn artifact_dir() -> PathBuf {
 }
 
 fn gbk(s: &str) -> Vec<u8> {
-    encoding::all::GBK.encode(s, EncoderTrap::Strict).unwrap()
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(s);
+    assert!(!had_errors, "non-GBK string in test fixture: {s:?}");
+    bytes.into_owned()
 }
 
 fn gbk_lower(s: &str) -> Vec<u8> {

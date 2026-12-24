@@ -1,5 +1,5 @@
-use winapi::shared::windef::{HWND, RECT};
-use winapi::um::winuser;
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging as winuser;
 
 #[derive(Copy, Clone)]
 pub struct Window {

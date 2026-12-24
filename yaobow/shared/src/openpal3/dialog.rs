@@ -2,8 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crosscom::{ComRc, IActionImpl};
-use encoding::all::GBK;
-use encoding::{EncoderTrap, Encoding};
 use radiance::comdef::IUiHost;
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
@@ -328,8 +326,17 @@ impl Pal3DialogRenderer {
         let length = lines
             .iter()
             .map(|line| {
-                GBK.encode(line, EncoderTrap::Replace)
-                    .map_or(line.len(), |bytes| bytes.len())
+                let (bytes, _, had_errors) = encoding_rs::GBK.encode(line);
+                if !had_errors {
+                    return bytes.len();
+                }
+                line.chars()
+                    .map(|ch| {
+                        let mut buf = [0u8; 4];
+                        let (b, _, err) = encoding_rs::GBK.encode(ch.encode_utf8(&mut buf));
+                        if err { 1 } else { b.len() }
+                    })
+                    .sum()
             })
             .max()
             .unwrap_or(0);

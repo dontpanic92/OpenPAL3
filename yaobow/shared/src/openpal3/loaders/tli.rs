@@ -28,7 +28,6 @@
 
 use std::collections::HashMap;
 
-use encoding::{DecoderTrap, Encoding, all::GBK};
 use serde::Serialize;
 
 /// One sprite record from `UI_opt.tli`.
@@ -73,9 +72,7 @@ impl TliDict {
     /// (GBK-encoded); the parser tolerates either LF or CRLF terminators
     /// and any leading/trailing whitespace.
     pub fn parse(bytes: &[u8]) -> Self {
-        let text = GBK
-            .decode(bytes, DecoderTrap::Replace)
-            .unwrap_or_else(|_| String::new());
+        let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
         Self::parse_str(&text)
     }
 

@@ -1,9 +1,9 @@
 use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
+use crate::openpal3::presentation::Pal3ActorMaterialDef;
 use anyhow::{Context, Result, bail, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use encoding::Encoding;
 use fileformats::pal3::msh::{self, Mesh, Motion};
 use ini::Ini;
 use mini_fs::{MiniFs, StoreExt};
@@ -13,7 +13,6 @@ use radiance::{
     math::{Mat44, Quaternion, Vec3},
     rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
-use crate::openpal3::presentation::Pal3ActorMaterialDef;
 
 struct Skin {
     mesh: Mesh,
@@ -322,9 +321,12 @@ pub(crate) fn create_animation_from_msh(
     let mut selected = None;
     for path in configurations {
         let data = vfs.read_to_end(&path)?;
-        let text = encoding::all::GBK
-            .decode(&data, encoding::DecoderTrap::Ignore)
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&data);
+        let text = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         let config = Ini::load_from_str(&text)?;
         let Some(actor) = config.section(Some("actor")) else {
             continue;

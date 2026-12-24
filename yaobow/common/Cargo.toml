@@ -12,6 +12,6 @@ crate-type = [ "rlib" ]
 [dependencies]
 anyhow = "1.0"
 byteorder = "1.3.4"
-encoding = "0.2.33"
+encoding_rs = { workspace = true }
 mini-fs = { workspace = true }
 thiserror = "1.0"

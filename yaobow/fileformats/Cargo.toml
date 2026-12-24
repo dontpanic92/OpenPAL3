@@ -36,7 +36,7 @@ thiserror = "1.0"
 byteorder = "1.3.4"
 common = { path = "../common" }
 dashmap = "5.1.0"
-encoding = "0.2.33"
+encoding_rs = { workspace = true }
 half = "2.2"
 lazy_static = "1.4"
 log = { version = "0.4.13" }

@@ -1,5 +1,4 @@
 use binrw::{BinRead, BinWrite};
-use encoding::{DecoderTrap, Encoding};
 use serde::Serialize;
 
 pub mod atp;
@@ -37,9 +36,12 @@ impl<
 > SizedBig5StringT<T>
 {
     pub fn to_string(&self) -> String {
-        encoding::all::BIG5_2003
-            .decode(&self.data, DecoderTrap::Ignore)
-            .unwrap_or("Cannot decode text using BIG5".to_string())
+        let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(&self.data);
+        if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        }
     }
 }
 
@@ -52,9 +54,7 @@ impl<
 > Serialize for SizedBig5StringT<T>
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let s = encoding::all::BIG5_2003
-            .decode(&self.data, DecoderTrap::Ignore)
-            .unwrap_or("Cannot decode text using BIG5".to_string());
+        let s = self.to_string();
 
         serializer.serialize_str(&s)
     }

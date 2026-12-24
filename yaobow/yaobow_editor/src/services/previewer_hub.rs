@@ -13,7 +13,6 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use chardet::detect;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use encoding::{DecoderTrap, label::encoding_from_whatwg_label};
 use fileformats::{binrw::BinRead, mv3::read_mv3, nod::NodFile, pol::read_pol, rwbs};
 use image::ImageFormat;
 use mini_fs::{MiniFs, StoreExt};
@@ -198,13 +197,16 @@ impl IPreviewerHubImpl for PreviewerHub {
         let value = match self.vfs.read_to_end(&path) {
             Ok(bytes) => {
                 let result = detect(&bytes);
-                let coder = encoding_from_whatwg_label(chardet::charset2encoding(&result.0))
-                    .unwrap_or(encoding::all::GBK);
-                coder
-                    .decode(&bytes, DecoderTrap::Ignore)
-                    .unwrap_or_else(|_| {
-                        "Cannot read the file as GBK encoded text content".to_string()
-                    })
+                let coder = encoding_rs::Encoding::for_label(
+                    chardet::charset2encoding(&result.0).as_bytes(),
+                )
+                .unwrap_or(encoding_rs::GBK);
+                let (cow, had_errors) = coder.decode_without_bom_handling(&bytes);
+                if had_errors {
+                    cow.replace('\u{FFFD}', "")
+                } else {
+                    cow.into_owned()
+                }
             }
             Err(_) => "Cannot open this file".to_string(),
         };

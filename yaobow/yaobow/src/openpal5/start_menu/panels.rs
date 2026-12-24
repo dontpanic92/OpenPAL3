@@ -4,7 +4,6 @@ use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
 use crate::openpal5::ui::{
     ControlKind, ScrollTextMetrics, UiCanvas, UiEvent, UiNode, UiPointer, UiTree, UiVisual,
 };
-use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates};
 use shared::openpal5::script::ScriptIndex;
 
@@ -25,9 +24,7 @@ pub(super) fn load_dlc(vfs: &MiniFs) -> Vec<DlcChapter> {
     let Ok(bytes) = vfs.read_to_end("/Pal5DLC.ini") else {
         return Vec::new();
     };
-    let Ok(text) = encoding::all::GBK.decode(&bytes, DecoderTrap::Replace) else {
-        return Vec::new();
-    };
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(&bytes);
     let scripts = ScriptIndex::load(vfs).ok();
     let mut chapters: Vec<_> = text
         .split('[')

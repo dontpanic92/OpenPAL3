@@ -1,6 +1,5 @@
 use std::os::raw::c_char;
 
-use encoding::{DecoderTrap, Encoding};
 use imgui::Image;
 use radiance::{audio::AudioSourceState, input::Key, rendering::Sprite};
 
@@ -497,10 +496,11 @@ impl SWD5Context {
 
 pub(super) fn decode_big5(s: *const c_char) -> String {
     let str = unsafe { std::ffi::CStr::from_ptr(s) };
-    let str = encoding::all::BIG5_2003.decode(str.to_bytes(), DecoderTrap::Ignore);
-    match str {
-        Ok(str) => str,
-        Err(str) => format!("{:?}", str),
+    let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(str.to_bytes());
+    if had_errors {
+        cow.replace('\u{FFFD}', "")
+    } else {
+        cow.into_owned()
     }
 }
 

@@ -1,6 +1,5 @@
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use encoding::{DecoderTrap, types::Encoding};
 use fileformats::pal3::effect::EffectCatalog;
 use fileformats::pal3::effect_link::EffectLinks;
 use fileformats::pal3::scene_names::SceneNames;
@@ -280,9 +279,12 @@ impl AssetManager {
         let bytes = self
             .vfs
             .read_to_end(self.basedata_path.join("datascript/cg_obj.txt"))?;
-        let text = encoding::all::GBK
-            .decode(&bytes, DecoderTrap::Ignore)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&bytes);
+        let text = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         let catalog = GhostHuntCatalog::parse(&text)?;
         let path = self.scn_path(ARENA.0, ARENA.1);
         self.vfs.open(&path)?;
@@ -548,9 +550,13 @@ impl AssetManager {
             .join(role_name)
             .with_extension("ini");
 
-        let mv3_ini = encoding::all::GBK
-            .decode(&self.vfs.read_to_end(&path).unwrap(), DecoderTrap::Ignore)
-            .unwrap();
+        let raw = self.vfs.read_to_end(&path).unwrap();
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&raw);
+        let mv3_ini = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         Ini::load_from_str(&mv3_ini).unwrap()
     }
 

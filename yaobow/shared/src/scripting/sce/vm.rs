@@ -10,7 +10,6 @@ use crate::scripting::sce::SceCommandDebug;
 
 use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
 use crosscom::ComRc;
-use encoding::{DecoderTrap, Encoding};
 use imgui::*;
 use log::{debug, error};
 use radiance::comdef::{IDirector, ISceneExt, ISceneManager};
@@ -2000,12 +1999,13 @@ impl SceProcContext {
     fn read_string(&mut self, len: usize) -> String {
         let proc = self.sce.procs.get(&self.proc_id).unwrap();
         let end = self.program_counter + len;
-        let text = encoding::all::GBK
-            .decode(
-                &proc.inst[self.program_counter..end - 1],
-                DecoderTrap::Ignore,
-            )
-            .unwrap();
+        let (cow, had_errors) =
+            encoding_rs::GBK.decode_without_bom_handling(&proc.inst[self.program_counter..end - 1]);
+        let text = if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        };
         self.program_counter = end;
         text
     }

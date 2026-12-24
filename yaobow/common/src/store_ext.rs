@@ -1,4 +1,3 @@
-use encoding::{DecoderTrap, Encoding};
 use mini_fs::{File, StoreExt};
 use std::{io, io::BufReader, io::Read, path::Path};
 
@@ -54,7 +53,12 @@ impl StoreExt2 for mini_fs::MiniFs {
         path: P,
     ) -> Result<String, Box<dyn std::error::Error>> {
         let data = self.read_to_end(path)?;
-        Ok(encoding::all::GBK.decode(&data, DecoderTrap::Ignore)?)
+        let (cow, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&data);
+        Ok(if had_errors {
+            cow.replace('\u{FFFD}', "")
+        } else {
+            cow.into_owned()
+        })
     }
 
     fn exists<P: AsRef<Path>>(&self, paths: &P) -> bool {

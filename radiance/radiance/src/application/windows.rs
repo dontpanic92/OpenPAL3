@@ -1,8 +1,10 @@
-extern crate winapi;
 use std::ptr::null_mut;
-use winapi::shared::minwindef::{HINSTANCE, LPARAM, LRESULT, WPARAM};
-use winapi::shared::windef::{HWND, POINT};
-use winapi::um::{errhandlingapi, libloaderapi, wingdi, winuser};
+use windows_sys::Win32::Foundation::{
+    FARPROC, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi as wingdi;
+use windows_sys::Win32::System::LibraryLoader as libloaderapi;
+use windows_sys::Win32::UI::WindowsAndMessaging as winuser;
 
 fn utf16_z<T: AsRef<str>>(s: T) -> Vec<u16> {
     s.as_ref()
@@ -20,10 +22,7 @@ fn utf16_z<T: AsRef<str>>(s: T) -> Vec<u16> {
 unsafe fn load_proc<F: Copy>(dll_name: &str, proc_name: &str) -> Option<F> {
     debug_assert!(dll_name.ends_with('\0'));
     debug_assert!(proc_name.ends_with('\0'));
-    debug_assert_eq!(
-        std::mem::size_of::<F>(),
-        std::mem::size_of::<winapi::shared::minwindef::FARPROC>()
-    );
+    debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<FARPROC>());
     let dll_w: Vec<u16> = dll_name.encode_utf16().collect();
     // SAFETY: caller passes NUL-terminated names; both Win32 calls accept
     // pointers to NUL-terminated buffers, and `transmute_copy` is safe
@@ -33,10 +32,7 @@ unsafe fn load_proc<F: Copy>(dll_name: &str, proc_name: &str) -> Option<F> {
         if module.is_null() {
             return None;
         }
-        let addr = libloaderapi::GetProcAddress(module, proc_name.as_ptr() as *const i8);
-        if addr.is_null() {
-            return None;
-        }
+        let addr = libloaderapi::GetProcAddress(module, proc_name.as_ptr())?;
         Some(std::mem::transmute_copy::<_, F>(&addr))
     }
 }
@@ -55,10 +51,10 @@ pub struct Platform {
 impl Platform {
     pub fn new() -> Self {
         Self::set_dpi_awareness();
-        let instance = unsafe { libloaderapi::GetModuleHandleW(std::ptr::null_mut()) };
+        let instance = unsafe { libloaderapi::GetModuleHandleW(std::ptr::null()) };
         let hwnd = Platform::create_window(instance, "Radiance");
         if hwnd.is_null() {
-            println!("{}", unsafe { errhandlingapi::GetLastError() });
+            println!("{}", unsafe { GetLastError() });
         }
 
         let dpi_scale = get_dpi(hwnd).0 as f32 / 96.;
@@ -90,14 +86,10 @@ impl Platform {
             // Asset loading can block before the swapchain's first presentation.
             let mut rect = std::mem::zeroed();
             winuser::GetClientRect(self.hwnd, &mut rect);
-            let dc = winuser::GetDC(self.hwnd);
+            let dc = wingdi::GetDC(self.hwnd);
             if !dc.is_null() {
-                winuser::FillRect(
-                    dc,
-                    &rect,
-                    wingdi::GetStockObject(wingdi::BLACK_BRUSH as i32) as _,
-                );
-                winuser::ReleaseDC(self.hwnd, dc);
+                wingdi::FillRect(dc, &rect, wingdi::GetStockObject(wingdi::BLACK_BRUSH) as _);
+                wingdi::ReleaseDC(self.hwnd, dc);
             }
         }
     }
@@ -172,7 +164,7 @@ impl Platform {
     /// Win32 we divide the client rect by the cached DPI scale —
     /// returns the same value as `size()` when scale is 1.0.
     pub fn logical_inner_extent(&self) -> Option<(u32, u32)> {
-        let mut rc: winapi::shared::windef::RECT = unsafe { std::mem::zeroed() };
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
         let ok = unsafe { winuser::GetClientRect(self.hwnd, &mut rc) };
         if ok == 0 || rc.right <= rc.left || rc.bottom <= rc.top {
             return None;
@@ -283,11 +275,12 @@ impl Platform {
 const WINDOW_CLASS_NAME: &str = "RADIANCE_WINDOW";
 
 fn get_dpi(hwnd: HWND) -> (i32, i32) {
+    let _ = hwnd;
     unsafe {
-        let dc = winuser::GetDC(null_mut());
-        let x = wingdi::GetDeviceCaps(dc, wingdi::LOGPIXELSX);
-        let y = wingdi::GetDeviceCaps(dc, wingdi::LOGPIXELSY);
-        winuser::ReleaseDC(null_mut(), dc);
+        let dc = wingdi::GetDC(null_mut());
+        let x = wingdi::GetDeviceCaps(dc, wingdi::LOGPIXELSX as i32);
+        let y = wingdi::GetDeviceCaps(dc, wingdi::LOGPIXELSY as i32);
+        wingdi::ReleaseDC(null_mut(), dc);
 
         (x, y)
     }
@@ -322,20 +315,16 @@ mod tests {
                 winuser::SWP_NOACTIVATE | winuser::SWP_FRAMECHANGED,
             );
             winuser::ShowWindow(platform.hwnd, winuser::SW_SHOWNOACTIVATE);
-            let dc = winuser::GetDC(platform.hwnd);
+            let dc = wingdi::GetDC(platform.hwnd);
             assert!(!dc.is_null());
             let mut rect = std::mem::zeroed();
             winuser::GetClientRect(platform.hwnd, &mut rect);
-            winuser::FillRect(
-                dc,
-                &rect,
-                wingdi::GetStockObject(wingdi::WHITE_BRUSH as i32) as _,
-            );
+            wingdi::FillRect(dc, &rect, wingdi::GetStockObject(wingdi::WHITE_BRUSH) as _);
             assert_eq!(wingdi::GetPixel(dc, 0, 0), 0x00ff_ffff);
             platform.initialize();
             assert_eq!(wingdi::GetPixel(dc, 0, 0), 0);
             assert_ne!(winuser::GetForegroundWindow(), platform.hwnd);
-            winuser::ReleaseDC(platform.hwnd, dc);
+            wingdi::ReleaseDC(platform.hwnd, dc);
             winuser::DestroyWindow(platform.hwnd);
         }
     }

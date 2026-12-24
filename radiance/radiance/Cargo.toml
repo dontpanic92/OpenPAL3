@@ -7,11 +7,10 @@ build = "build.rs"
 
 [dependencies]
 anyhow = "1"
-backtrace = "0.3.44"
 bitflags = "1.2.1"
 crosscom = { path = "../../crosscom/runtime/rust" }
 dashmap = "5.1.0"
-encoding = "0.2.33"
+encoding_rs = { workspace = true }
 indexmap = "2"
 hound = "3.4.0"
 symphonia = "0.5"
@@ -56,7 +55,13 @@ arboard = { version = "3.4.0", default-features = false }
 imgui-winit-support = "0.13"
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3.8", features = ["winuser", "libloaderapi", "errhandlingapi", "windef", "wingdi"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 cc = "1.0"

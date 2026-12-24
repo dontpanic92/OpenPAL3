@@ -1,6 +1,5 @@
 use std::{cell::RefCell, ffi::CString, os::raw::c_char};
 
-use encoding::Encoding;
 use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
 
 use super::super::asset_loader::strip_swd_tags;
@@ -404,9 +403,20 @@ impl SWD5Context {
             .asset_loader
             .load_role_name(role_id)
             .unwrap_or_default();
-        let bytes = encoding::all::BIG5_2003
-            .encode(&name, encoding::EncoderTrap::Ignore)
-            .unwrap_or_default();
+        let (cow, _, had_errors) = encoding_rs::BIG5.encode(&name);
+        let bytes = if !had_errors {
+            cow.into_owned()
+        } else {
+            let mut out = Vec::with_capacity(name.len());
+            let mut buf = [0u8; 4];
+            for ch in name.chars() {
+                let (b, _, err) = encoding_rs::BIG5.encode(ch.encode_utf8(&mut buf));
+                if !err {
+                    out.extend_from_slice(&b);
+                }
+            }
+            out
+        };
         CString::new(bytes).unwrap_or_default()
     }
 

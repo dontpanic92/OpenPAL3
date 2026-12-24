@@ -2,7 +2,6 @@
 //! for PAL5 / PAL5Q menus and in-game overlays.
 
 use anyhow::{anyhow, bail};
-use encoding::{DecoderTrap, Encoding};
 use radiance::ui::{
     CaptionStyle, ControlKind, ScrollTextMetrics, StateVisuals, ThumbVisual, UiNode, UiRect,
     UiTree, UiVisual,
@@ -83,10 +82,11 @@ impl LayoutVariant {
     }
 }
 
-pub fn decode_gbk_xml(bytes: &[u8], name: &str) -> anyhow::Result<String> {
-    encoding::all::GBK
-        .decode(bytes, DecoderTrap::Replace)
-        .map_err(|_| anyhow!("{name} is not valid GBK"))
+pub fn decode_gbk_xml(bytes: &[u8], _name: &str) -> anyhow::Result<String> {
+    Ok(encoding_rs::GBK
+        .decode_without_bom_handling(bytes)
+        .0
+        .into_owned())
 }
 
 pub fn argb_color(argb: i32) -> [f32; 4] {

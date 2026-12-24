@@ -1,7 +1,6 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use common::SeekRead;
 use common::read_ext::ReadExt;
-use encoding::Encoding;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -81,14 +80,15 @@ impl CpkArchive {
     }
 
     pub fn open_str(&mut self, file_name: &str) -> IoResult<MemoryFile> {
-        let file_name = encoding::all::GBK
-            .encode(&file_name.to_lowercase(), encoding::EncoderTrap::Strict)
-            .map_err(|_| {
-                IoError::new(
-                    IoErrorKind::InvalidInput,
-                    "CPK path cannot be encoded as GBK",
-                )
-            })?;
+        let lower = file_name.to_lowercase();
+        let (file_name, _, had_errors) = encoding_rs::GBK.encode(&lower);
+        if had_errors {
+            return Err(IoError::new(
+                IoErrorKind::InvalidInput,
+                "CPK path cannot be encoded as GBK",
+            ));
+        }
+
         self.open(&file_name)
     }
 

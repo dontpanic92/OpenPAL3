@@ -1,6 +1,5 @@
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
-use encoding::Encoding;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::math::Vec3;
 use serde::Serialize;
@@ -58,10 +57,12 @@ impl ScnNode {
             .position(|&byte| byte == 0)
             .unwrap_or(bytes.len());
         if end != 0 {
-            match encoding::all::GBK.decode(&bytes[..end], encoding::DecoderTrap::Strict) {
-                Ok(sound) => return Some(sound),
-                Err(error) => log::warn!(
-                    "PAL3 OpenDoor sound override invalid for object {}: {error}",
+            match encoding_rs::GBK
+                .decode_without_bom_handling_and_without_replacement(&bytes[..end])
+            {
+                Some(sound) => return Some(sound.into_owned()),
+                None => log::warn!(
+                    "PAL3 OpenDoor sound override invalid for object {}: invalid GBK",
                     self.index
                 ),
             }

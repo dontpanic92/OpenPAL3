@@ -55,7 +55,8 @@ pub fn create_surface(
     use ash::vk::{HINSTANCE, HWND};
 
     let win32surface_entry = ash::khr::win32_surface::Instance::new(entry, instance);
-    let instance = unsafe { winapi::um::libloaderapi::GetModuleHandleW(std::ptr::null_mut()) };
+    let instance =
+        unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
     let create_info = vk::Win32SurfaceCreateInfoKHR::default()
         .hinstance(instance as HINSTANCE)
         .hwnd(window.hwnd as HWND);

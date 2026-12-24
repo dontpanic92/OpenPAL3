@@ -55,9 +55,9 @@ impl MusicGallery {
         let labels = vfs
             .read_to_end("/Config/Data/stringList_sys.ini")
             .map(|bytes| {
-                encoding::all::GBK
-                    .decode(&bytes, DecoderTrap::Replace)
-                    .expect("GBK replacement decoding is infallible")
+                encoding_rs::GBK
+                    .decode_without_bom_handling(&bytes)
+                    .0
                     .lines()
                     .filter_map(|line| {
                         let (id, label) = line.split_once('=')?;

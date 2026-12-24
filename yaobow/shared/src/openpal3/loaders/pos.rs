@@ -27,16 +27,12 @@
 
 use std::collections::HashMap;
 
-use encoding::{DecoderTrap, Encoding, all::GBK};
-
 use super::tli::{TliDict, TliEntry};
 
 /// Parse a `UIArtist.plug` payload into a `TliDict`. `bytes` is the raw
 /// on-disk content (GBK-encoded); tolerates LF or CRLF terminators.
 pub fn parse(bytes: &[u8]) -> TliDict {
-    let text = GBK
-        .decode(bytes, DecoderTrap::Replace)
-        .unwrap_or_else(|_| String::new());
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
     parse_str(&text)
 }
 
@@ -64,9 +60,7 @@ pub fn parse_positions(plug_bytes: &[u8], pos_bytes: &[u8]) -> HashMap<String, (
         by_hash.insert(hash, (x, y));
     }
 
-    let text = GBK
-        .decode(plug_bytes, DecoderTrap::Replace)
-        .unwrap_or_else(|_| String::new());
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(plug_bytes);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -170,9 +164,6 @@ mod tests {
             positions.get(&normalize_key("UI\\GameMainUI\\Communal\\TimeMoney.tga")),
             Some(&(597, 0))
         );
-        assert_eq!(
-            positions.get("ui/subgame/zshc/hc9.tga"),
-            Some(&(120, 240))
-        );
+        assert_eq!(positions.get("ui/subgame/zshc/hc9.tga"), Some(&(120, 240)));
     }
 }

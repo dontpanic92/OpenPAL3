@@ -19,7 +19,6 @@
 use std::path::{Path, PathBuf};
 
 use byteorder::{LittleEndian, WriteBytesExt};
-use encoding::{EncoderTrap, Encoding};
 
 use asset_project::hash::ContentHash;
 use asset_project::manifest::{AssetChange, AssetChangeKind, PackagePath, TargetPackage};
@@ -33,7 +32,9 @@ const HEADER_SIZE: u32 = 128;
 const TABLE_ENTRY_SIZE: u32 = 28;
 
 fn gbk(s: &str) -> Vec<u8> {
-    encoding::all::GBK.encode(s, EncoderTrap::Strict).unwrap()
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(s);
+    assert!(!had_errors, "non-GBK string in test fixture: {s:?}");
+    bytes.into_owned()
 }
 
 fn gbk_lower(s: &str) -> Vec<u8> {

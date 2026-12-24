@@ -299,9 +299,8 @@ mod windows {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
-    use winapi::shared::winerror::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use winapi::um::errhandlingapi::{GetLastError, SetLastError};
-    use winapi::um::winbase::{
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::{
         REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
     };
 
@@ -333,13 +332,6 @@ mod windows {
     /// crate already maintains its own hash-verified backup per
     /// package (`state::PackageState::backup_path`), so
     /// `ReplaceFileW`'s own transient backup would be redundant.
-    ///
-    /// Note: `winapi` 0.3's `ReplaceFileW` binding omits the real
-    /// Win32 `BOOL` return value (declaring it `-> ()`), so success
-    /// can't be read off a return value here. We clear the
-    /// thread-local last-error before the call and inspect it
-    /// afterwards instead — the documented way to detect success for
-    /// an API whose binding doesn't expose its return value.
     pub fn try_replace_file_native(
         new_path: &Path,
         target_path: &Path,
@@ -347,8 +339,7 @@ mod windows {
         let target_w = to_wide(target_path);
         let new_w = to_wide(new_path);
 
-        unsafe {
-            SetLastError(ERROR_SUCCESS);
+        let ok = unsafe {
             ReplaceFileW(
                 target_w.as_ptr(),
                 new_w.as_ptr(),
@@ -356,13 +347,13 @@ mod windows {
                 REPLACEFILE_WRITE_THROUGH | REPLACEFILE_IGNORE_ACL_ERRORS,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-            );
+            )
+        };
+        if ok != 0 {
+            return Ok(());
         }
 
         let err = unsafe { GetLastError() };
-        if err == ERROR_SUCCESS {
-            return Ok(());
-        }
         if err == ERROR_FILE_NOT_FOUND {
             return Err(NativeReplaceOutcome::Unavailable);
         }

@@ -1,4 +1,3 @@
-use encoding::{DecoderTrap, Encoding};
 use fileformats::pal3::particle::{ParticleFile, ParticleParameters};
 
 use super::{
@@ -116,22 +115,24 @@ impl ParticleMaterialContract {
             }
             _ => return Err(PlaybackError::UnsupportedKind),
         };
-        Ok(MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
-            .debug_name(self.resource_name)
-            .textures_with_samplers(vec![texture], vec![sampler])
-            .blend(blend)
-            .depth(if depth_test {
-                DepthMode::TestOnly
-            } else {
-                DepthMode::Disabled
-            })
-            .cull(cull)
-            .params(MaterialParams {
-                alpha_ref,
-                fog_exempt: !context.fog_enabled,
-                ..MaterialParams::default()
-            })
-            .build())
+        Ok(
+            MaterialDef::builder(&crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM)
+                .debug_name(self.resource_name)
+                .textures_with_samplers(vec![texture], vec![sampler])
+                .blend(blend)
+                .depth(if depth_test {
+                    DepthMode::TestOnly
+                } else {
+                    DepthMode::Disabled
+                })
+                .cull(cull)
+                .params(MaterialParams {
+                    alpha_ref,
+                    fog_exempt: !context.fog_enabled,
+                    ..MaterialParams::default()
+                })
+                .build(),
+        )
     }
 }
 
@@ -383,9 +384,10 @@ pub fn texture_resource_name(
         .rsplit(|&b| b == b'/' || b == b'\\')
         .next()
         .unwrap();
-    let name = encoding::all::GBK
-        .decode(basename, DecoderTrap::Strict)
-        .map_err(|_| PlaybackError::InvalidParameters)?;
+    let name = encoding_rs::GBK
+        .decode_without_bom_handling_and_without_replacement(basename)
+        .ok_or(PlaybackError::InvalidParameters)?
+        .into_owned();
     let par = par.replace('\\', "/");
     if name.is_empty()
         || matches!(name.as_str(), "." | "..")
@@ -463,7 +465,10 @@ mod tests {
                 .unwrap();
         let context = render_context();
         let draw = packet.gpu_draw(&projection, &resource, context).unwrap();
-        assert_eq!(draw.material().program(), &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM);
+        assert_eq!(
+            draw.material().program(),
+            &crate::openpal3::presentation::PAL3_PARTICLE_PROGRAM
+        );
         assert_eq!(draw.material().blend(), BlendMode::Additive);
         assert_eq!(draw.material().params().alpha_ref, -1.);
         assert_eq!(

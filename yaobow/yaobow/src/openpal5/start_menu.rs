@@ -977,12 +977,10 @@ fn save_party_portraits(party: &[i32], portraits: &HashMap<i32, u32>) -> [Option
 }
 
 fn load_save_portraits(vfs: &MiniFs) -> anyhow::Result<HashMap<i32, u32>> {
-    use encoding::{DecoderTrap, Encoding};
-
     let bytes = vfs.read_to_end("/Config/Data/cdata.xml")?;
-    let text = encoding::all::GBK
-        .decode(&bytes, DecoderTrap::Strict)
-        .map_err(|error| anyhow::anyhow!("could not decode cdata.xml: {error}"))?;
+    let text = encoding_rs::GBK
+        .decode_without_bom_handling_and_without_replacement(&bytes)
+        .ok_or_else(|| anyhow::anyhow!("could not decode cdata.xml: invalid GBK"))?;
     let xml = roxmltree::Document::parse(&text)?;
     Ok(xml
         .descendants()
@@ -1000,13 +998,10 @@ fn load_save_portraits(vfs: &MiniFs) -> anyhow::Result<HashMap<i32, u32>> {
 }
 
 fn load_save_map_info(vfs: &MiniFs) -> anyhow::Result<fileformats::pal5::mapinfo::MapInfoFile> {
-    use encoding::{DecoderTrap, Encoding};
     use fileformats::pal5::mapinfo::MapInfoFile;
 
     let bytes = vfs.read_to_end("/Config/Data/MapInfo.ini")?;
-    let decoded = encoding::all::GBK
-        .decode(&bytes, DecoderTrap::Replace)
-        .map_err(|error| anyhow::anyhow!("could not decode MapInfo.ini: {error}"))?;
+    let (decoded, _) = encoding_rs::GBK.decode_without_bom_handling(&bytes);
     Ok(MapInfoFile::parse(&decoded))
 }
 

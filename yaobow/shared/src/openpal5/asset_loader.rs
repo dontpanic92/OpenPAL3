@@ -2,7 +2,6 @@ use std::{cell::RefCell, collections::HashMap, io::Cursor, path::Path, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use encoding::{DecoderTrap, Encoding};
 use fileformats::{
     binrw::BinRead,
     nod::NodFile,
@@ -930,9 +929,10 @@ fn set_sun_material(entity: &ComRc<IEntity>) {
 }
 
 fn decode_gbk(raw: Vec<u8>) -> String {
-    encoding::all::GBK
-        .decode(&raw, DecoderTrap::Replace)
-        .unwrap_or_else(|_| String::from_utf8_lossy(&raw).into_owned())
+    encoding_rs::GBK
+        .decode_without_bom_handling(&raw)
+        .0
+        .into_owned()
 }
 
 fn xml_attr(row: &str, name: &str) -> Option<String> {

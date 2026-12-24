@@ -1,7 +1,6 @@
 //! Ordered effect-definition trees from PAL4's `Effect.cpk`.
 
 use anyhow::{Context, Result, bail, ensure};
-use encoding::{DecoderTrap, Encoding};
 use serde::Serialize;
 
 use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString, to_gbk_string};
@@ -637,9 +636,10 @@ fn prop_resource_path(node: &Pal4Node, name: &str) -> String {
         return path.to_owned();
     }
     // Stock resource paths can contain GBK filenames. Leave byte-keyed bindings untouched.
-    encoding::all::GBK
-        .decode(bytes, DecoderTrap::Strict)
-        .unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned())
+    encoding_rs::GBK
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .map(|cow| cow.into_owned())
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 fn property_cstr_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {

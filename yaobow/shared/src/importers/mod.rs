@@ -198,10 +198,12 @@ pub(crate) fn fixed_capacity_string(
 /// impl) silently corrupted any non-ASCII (e.g. Chinese) texture/action
 /// name on the GBK-decoding read path.
 pub(crate) fn gbk_encode(s: &str) -> Result<Vec<u8>, ImportError> {
-    use encoding::Encoding;
-    encoding::all::GBK
-        .encode(s, encoding::EncoderTrap::Strict)
-        .map_err(|_| ImportError::StringEncoding(s.to_string()))
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(s);
+    if had_errors {
+        Err(ImportError::StringEncoding(s.to_string()))
+    } else {
+        Ok(bytes.into_owned())
+    }
 }
 
 /// Builds a [`fileformats::utils::SizedString`] from a GBK-encoded `s`.

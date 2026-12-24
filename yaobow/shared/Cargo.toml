@@ -48,7 +48,7 @@ crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
 p7 = { path = "../../radiance/protosept/p7" }
 dashmap = "5.1.0"
 dyn-clone = "1.0.1"
-encoding = "0.2.33"
+encoding_rs = { workspace = true }
 fileformats = { path = "../fileformats", default-features = false }
 gltf = { version = "1.4", default-features = false, features = ["utils", "extras", "KHR_materials_pbrSpecularGlossiness"], optional = true }
 gltf-json = { version = "1.4", features = ["extras"], optional = true }

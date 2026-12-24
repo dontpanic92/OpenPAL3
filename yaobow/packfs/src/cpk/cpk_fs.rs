@@ -1,7 +1,6 @@
 use crate::{create_reader, memory_file::MemoryFile};
 
 use super::{CpkArchive, CpkEntry};
-use encoding::{EncoderTrap, Encoding};
 use mini_fs::{Entries, Entry, EntryKind, Store};
 use std::{cell::RefCell, ffi::OsString, path::Path, rc::Rc};
 
@@ -33,11 +32,9 @@ impl Store for CpkFs {
         // since the crc hashed path was hard-coded with back-slash dir separator
         let path = path.to_string_lossy().replace("/", r"\");
         let path = Path::new(path.chars().as_str());
-        self.cpk_archive.borrow_mut().open(
-            &encoding::all::GBK
-                .encode(&path.to_str().unwrap().to_lowercase(), EncoderTrap::Ignore)
-                .unwrap(),
-        )
+        let lower = path.to_str().unwrap().to_lowercase();
+        let (encoded, _, _) = encoding_rs::GBK.encode(&lower);
+        self.cpk_archive.borrow_mut().open(&encoded)
     }
 
     fn entries_path(&self, p: &Path) -> std::io::Result<Entries<'_>> {

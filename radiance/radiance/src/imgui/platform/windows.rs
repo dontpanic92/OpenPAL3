@@ -1,17 +1,17 @@
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut, rc::Rc};
 
 use imgui::{BackendFlags, ConfigFlags, Context, Key};
-use winapi::{
-    shared::{
-        minwindef::{HINSTANCE, UINT},
-        windef::{HWND, POINT, RECT},
-    },
-    um::winuser::{
-        self, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-        IDC_SIZENWSE, IDC_SIZEWE, MSG,
+use windows_sys::Win32::{
+    Foundation::{HINSTANCE, HWND, POINT, RECT},
+    Graphics::Gdi::ScreenToClient,
+    UI::{
+        Input::KeyboardAndMouse as vk,
+        WindowsAndMessaging::{
+            self as winuser, GetClientRect, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
+            IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG,
+        },
     },
 };
-use winuser::GetClientRect;
 
 use crate::application::Platform;
 
@@ -58,19 +58,19 @@ impl ImguiPlatform {
         io.display_size = [1024., 768.];
         io.backend_flags.insert(BackendFlags::HAS_MOUSE_CURSORS);
         io.backend_flags.insert(BackendFlags::HAS_SET_MOUSE_POS);
-        io[Key::Tab] = winuser::VK_TAB as _;
-        io[Key::LeftArrow] = winuser::VK_LEFT as _;
-        io[Key::RightArrow] = winuser::VK_RIGHT as _;
-        io[Key::UpArrow] = winuser::VK_UP as _;
-        io[Key::DownArrow] = winuser::VK_DOWN as _;
-        io[Key::Home] = winuser::VK_HOME as _;
-        io[Key::End] = winuser::VK_END as _;
-        io[Key::Insert] = winuser::VK_INSERT as _;
-        io[Key::Delete] = winuser::VK_DELETE as _;
-        io[Key::Backspace] = winuser::VK_BACK as _;
-        io[Key::Space] = winuser::VK_SPACE as _;
-        io[Key::Enter] = winuser::VK_RETURN as _;
-        io[Key::Escape] = winuser::VK_ESCAPE as _;
+        io[Key::Tab] = vk::VK_TAB as _;
+        io[Key::LeftArrow] = vk::VK_LEFT as _;
+        io[Key::RightArrow] = vk::VK_RIGHT as _;
+        io[Key::UpArrow] = vk::VK_UP as _;
+        io[Key::DownArrow] = vk::VK_DOWN as _;
+        io[Key::Home] = vk::VK_HOME as _;
+        io[Key::End] = vk::VK_END as _;
+        io[Key::Insert] = vk::VK_INSERT as _;
+        io[Key::Delete] = vk::VK_DELETE as _;
+        io[Key::Backspace] = vk::VK_BACK as _;
+        io[Key::Space] = vk::VK_SPACE as _;
+        io[Key::Enter] = vk::VK_RETURN as _;
+        io[Key::Escape] = vk::VK_ESCAPE as _;
         io[Key::A] = 'A' as _;
         io[Key::C] = 'C' as _;
         io[Key::V] = 'V' as _;
@@ -147,8 +147,7 @@ impl ImguiPlatform {
 
         let mut point = POINT { x: 0, y: 0 };
         unsafe {
-            if winuser::GetCursorPos(&mut point) != 0
-                && winuser::ScreenToClient(self.hwnd, &mut point) != 0
+            if winuser::GetCursorPos(&mut point) != 0 && ScreenToClient(self.hwnd, &mut point) != 0
             {
                 io.mouse_pos = [point.x as f32, point.y as f32];
             }
@@ -173,22 +172,22 @@ impl ImguiPlatform {
                 io.mouse_down[*button as usize] = false;
             }
             winuser::WM_MOUSEWHEEL => {
-                io.mouse_wheel += winuser::GET_WHEEL_DELTA_WPARAM(msg.wParam) as f32
-                    / winuser::WHEEL_DELTA as f32;
+                let wheel_delta = ((msg.wParam >> 16) as u16) as i16;
+                io.mouse_wheel += wheel_delta as f32 / winuser::WHEEL_DELTA as f32;
             }
             winuser::WM_MOUSEHWHEEL => {
-                io.mouse_wheel_h += winuser::GET_WHEEL_DELTA_WPARAM(msg.wParam) as f32
-                    / winuser::WHEEL_DELTA as f32;
+                let wheel_delta = ((msg.wParam >> 16) as u16) as i16;
+                io.mouse_wheel_h += wheel_delta as f32 / winuser::WHEEL_DELTA as f32;
             }
             winuser::WM_KEYDOWN | winuser::WM_SYSKEYDOWN => {
                 if msg.wParam < 256 {
                     io.keys_down[msg.wParam] = true;
                 }
 
-                match msg.wParam as i32 {
-                    winuser::VK_CONTROL => io.key_ctrl = true,
-                    winuser::VK_SHIFT => io.key_shift = true,
-                    winuser::VK_MENU => io.key_alt = true,
+                match msg.wParam as u16 {
+                    vk::VK_CONTROL => io.key_ctrl = true,
+                    vk::VK_SHIFT => io.key_shift = true,
+                    vk::VK_MENU => io.key_alt = true,
                     _ => {}
                 }
             }
@@ -197,10 +196,10 @@ impl ImguiPlatform {
                     io.keys_down[msg.wParam] = false;
                 }
 
-                match msg.wParam as i32 {
-                    winuser::VK_CONTROL => io.key_ctrl = false,
-                    winuser::VK_SHIFT => io.key_shift = false,
-                    winuser::VK_MENU => io.key_alt = false,
+                match msg.wParam as u16 {
+                    vk::VK_CONTROL => io.key_ctrl = false,
+                    vk::VK_SHIFT => io.key_shift = false,
+                    vk::VK_MENU => io.key_alt = false,
                     _ => {}
                 }
             }
@@ -216,10 +215,10 @@ impl ImguiPlatform {
 }
 
 lazy_static! {
-    pub static ref IMGUI_MOUSE_BUTTON_MAP: HashMap<UINT, i32> = create_mouse_button_hashmap();
+    pub static ref IMGUI_MOUSE_BUTTON_MAP: HashMap<u32, i32> = create_mouse_button_hashmap();
 }
 
-fn create_mouse_button_hashmap() -> HashMap<UINT, i32> {
+fn create_mouse_button_hashmap() -> HashMap<u32, i32> {
     let mut map = HashMap::new();
     map.insert(winuser::WM_LBUTTONDOWN, 0);
     map.insert(winuser::WM_LBUTTONDBLCLK, 0);

@@ -5,9 +5,10 @@ use std::{
 };
 
 #[cfg(windows)]
-use winapi::{
-    shared::windef::{HWND, POINT},
-    um::winuser,
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT},
+    Graphics::Gdi::ScreenToClient,
+    UI::WindowsAndMessaging as winuser,
 };
 
 use crate::application::Platform;
@@ -204,7 +205,7 @@ impl InputEngine for CoreInputEngine {
             if winuser::GetCursorPos(&mut pt) == 0 {
                 return None;
             }
-            if winuser::ScreenToClient(self.hwnd, &mut pt) == 0 {
+            if ScreenToClient(self.hwnd, &mut pt) == 0 {
                 return None;
             }
         }
