@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use crate::programs::TerrainSplatMaterialDef;
 use crosscom::ComRc;
-use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
+use fileformats::pal5::alp::WEIGHT_EDGE;
 use fileformats::pal5::mp::{CELL_WORLD_SIZE, PATCH_EDGE, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
@@ -374,25 +374,21 @@ fn group_material(
     group_idx: usize,
     shared_atlas: Arc<TextureDef>,
 ) -> MaterialDef {
-    let base_name = layer_ids
+    let names = layer_ids.map(|id| {
+        if id < 0 {
+            return None;
+        }
+        let name = asset_loader.terrain_texture_name(id);
+        if name.is_none() {
+            log::warn!("PAL5 terrain: {map_name} references unknown TextureID {id}");
+        }
+        name
+    });
+    let base_name = names
         .iter()
-        .find(|&&id| id >= 0)
-        .and_then(|&id| terrain_texture_name(id as u8))
+        .find_map(|&name| name)
         .unwrap_or(FALLBACK_TEXTURE);
-    let layer_path = |id: i32| -> String {
-        let name = if id >= 0 {
-            terrain_texture_name(id as u8).unwrap_or(base_name)
-        } else {
-            base_name
-        };
-        format!("/Texture/TerrainTexture/{}", name)
-    };
-    let paths = [
-        layer_path(layer_ids[0]),
-        layer_path(layer_ids[1]),
-        layer_path(layer_ids[2]),
-        layer_path(layer_ids[3]),
-    ];
+    let paths = names.map(|name| format!("/Texture/TerrainTexture/{}", name.unwrap_or(base_name)));
     let active_layers = layer_ids.iter().filter(|&&id| id >= 0).count().max(1) as u8;
     TerrainSplatMaterialDef::create_lazy(
         &format!(

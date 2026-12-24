@@ -399,6 +399,22 @@ Prequel's first scene (`m001_1.lua`) moves the actor to `(2705, 1103)` and waits
 
 The Mingzhou map script uses `battle.GetRndNumber` to select ambient townspeople. Ambient NPC patrols and following, and the tutorial pop-ups at the end of the opening, remain deferred.
 
+The opening's ordinary `npc.MoveTo` walk uses `40.0 * actor speed scale`.
+PAL5Q dispatches walk task 4 from `0x7adf80`; its initializer `0x7c2d10`
+captures the rate, and the ordinary NPC scale starts at `1.0`. PAL5 uses the
+same walk branch from `0x7a9d10`. Yaobow now captures this rate when starting a
+scripted walk instead of using the old default 90 or retaining a previous run
+rate. This does not change animation playback, patrol speed, or move-path
+collision and height handling.
+
+The Mingzhou plaza also uses Prequel terrain IDs above PAL5's compiled
+220-entry table. For example, the patch at `(6080, 4160)` in `mingzhou_1_0.mp`
+references `264`, `229`, and `231`: `mingzhou02.dds`, `zhuan053.dds`, and
+`shan054.dds`. Both titles now resolve these IDs through their own shipped
+`Config/Data/T_textureConfig.ini`, preserving the full patch IDs and existing
+splat weights. The compiled PAL5 table is only a fallback if the registry
+cannot be loaded.
+
 The opening's interior and exterior NOD files have no mirrored placements.
 Textured story skin draws honor the atomic `$`/`x`/`X` two-sided flags,
 including blended clothing. The port does not reverse winding or copy

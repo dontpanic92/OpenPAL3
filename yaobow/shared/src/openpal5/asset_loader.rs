@@ -107,6 +107,7 @@ pub struct AssetLoader {
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
+    terrain_textures: Option<HashMap<i32, String>>,
     battle_teams: HashMap<u32, BattleTeam>,
     weapon_models: HashMap<i32, [u32; 2]>,
     weapon_mounts: HashMap<usize, WeaponMount>,
@@ -168,6 +169,7 @@ impl AssetLoader {
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts) = load_map_info(&vfs);
+        let terrain_textures = load_terrain_textures(&vfs);
         let battle_teams = load_battle_teams(&vfs);
         let weapon_models = vfs
             .read_to_end("/Config/Data/weapon.xml")
@@ -193,6 +195,7 @@ impl AssetLoader {
             npc_names,
             map_names,
             map_scripts,
+            terrain_textures,
             battle_teams,
             weapon_models,
             weapon_mounts,
@@ -212,6 +215,13 @@ impl AssetLoader {
 
     pub fn component_factory(&self) -> Rc<dyn ComponentFactory> {
         self.component_factory.clone()
+    }
+
+    pub(super) fn terrain_texture_name(&self, id: i32) -> Option<&str> {
+        match &self.terrain_textures {
+            Some(textures) => textures.get(&id).map(String::as_str),
+            None => fileformats::pal5::alp::terrain_texture_name(u8::try_from(id).ok()?),
+        }
     }
 
     pub(super) fn grass_static_without_shadows(&self) -> bool {
@@ -933,6 +943,34 @@ fn set_sun_material(entity: &ComRc<IEntity>) {
     }
 }
 
+fn load_terrain_textures(vfs: &MiniFs) -> Option<HashMap<i32, String>> {
+    const PATH: &str = "/Config/Data/T_textureConfig.ini";
+    match vfs
+        .read_to_end(PATH)
+        .map_err(anyhow::Error::from)
+        .and_then(|raw| parse_terrain_textures(&decode_gbk(raw)))
+    {
+        Ok(textures) => Some(textures),
+        Err(err) => {
+            log::warn!("PAL5 terrain: cannot load {PATH}: {err:#}; using the PAL5 fallback table");
+            None
+        }
+    }
+}
+
+fn parse_terrain_textures(config: &str) -> anyhow::Result<HashMap<i32, String>> {
+    let ini = ini::Ini::load_from_str(config.trim_start_matches('\u{feff}'))?;
+    let mut textures = HashMap::new();
+    for (name, props) in ini.iter() {
+        if let (Some(name), Some(id)) = (name, props.get("TextureID")) {
+            let id: i32 = id.parse()?;
+            textures.insert(id, format!("{name}.dds"));
+        }
+    }
+    anyhow::ensure!(!textures.is_empty(), "no terrain TextureID entries");
+    Ok(textures)
+}
+
 fn decode_gbk(raw: Vec<u8>) -> String {
     encoding_rs::GBK
         .decode_without_bom_handling(&raw)
@@ -1465,6 +1503,19 @@ fn load_role_table(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn terrain_registry_resolves_prequel_ids_without_truncating_or_using_section_order() {
+        let registry = parse_terrain_textures(
+            "\u{feff}[Cl009]\nTextureID=8\n[mingzhou02]\nTextureID=264\n\
+             [zhuan053]\nTextureID=229\nMaterialID=7\n[other]\nMaterialID=8\n",
+        )
+        .unwrap();
+        assert_eq!(registry.len(), 3);
+        assert_eq!(registry[&8], "Cl009.dds");
+        assert_eq!(registry[&229], "zhuan053.dds");
+        assert_eq!(registry[&264], "mingzhou02.dds");
+    }
 
     #[test]
     fn pal5_glow_uses_the_video_option() {

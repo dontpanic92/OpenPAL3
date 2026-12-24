@@ -19,7 +19,7 @@ const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
 const NPC_PATROL_SPEED: f32 = 30.0;
 const NPC_DEFAULT_FOLLOW_DIST: f32 = 40.0;
 const NPC_FOLLOW_HYSTERESIS: f32 = 10.0;
-const PLAYER_WALK_SPEED: f32 = 40.0;
+const ACTOR_WALK_SPEED: f32 = 40.0;
 const PAL5_PLAYER_RUN_SPEED: f32 = 100.0;
 const PAL5Q_PLAYER_RUN_SPEED: f32 = 120.0;
 const PLAYER_SPEED_SCALE_MAX: f32 = 3.0;
@@ -29,6 +29,25 @@ enum NpcPlacement {
     Ground,
     Explicit(f32),
     Monster,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NpcMove {
+    pub(super) target: Vec3,
+    walk_speed: Option<f32>,
+}
+
+impl NpcMove {
+    fn new(target: Vec3, walk_scale: Option<f32>) -> Self {
+        Self {
+            target,
+            walk_speed: walk_scale.map(|scale| ACTOR_WALK_SPEED * scale),
+        }
+    }
+
+    fn step_distance(self, other_speed: f32, delta_sec: f32) -> f32 {
+        self.walk_speed.unwrap_or(other_speed) * delta_sec
+    }
 }
 
 pub(super) struct HeadTurn {
@@ -277,13 +296,14 @@ impl Pal5ScriptContext {
                     animation_chains.push((*handle, next));
                 }
             }
-            let Some(target) = npc.move_target else {
+            let Some(movement) = npc.move_target else {
                 continue;
             };
+            let target = movement.target;
             let current = npc.entity.transform().borrow().position();
             let delta = Vec3::sub(&target, &current);
             let distance = delta.norm();
-            let step = npc.move_speed * delta_sec;
+            let step = movement.step_distance(npc.move_speed, delta_sec);
             if step >= distance || distance < 0.001 {
                 npc.entity.transform().borrow_mut().set_position(&target);
                 npc.move_target = None;
@@ -1148,7 +1168,7 @@ impl Pal5ScriptContext {
             .unwrap_or(0.0);
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.follow = None;
-            npc.move_target = Some(Vec3::new(x, y, z));
+            npc.move_target = Some(NpcMove::new(Vec3::new(x, y, z), None));
             npc.move_speed = 90.0;
         }
     }
@@ -1361,7 +1381,10 @@ impl Pal5ScriptContext {
             npc.turn_target = None;
             npc.follow = None;
             set_npc_facing(npc, x - current.x, z - current.z);
-            npc.move_target = Some(target);
+            npc.move_target = Some(NpcMove::new(
+                target,
+                (locomotion == Some(WALK)).then_some(npc.speed_scale),
+            ));
             if locomotion == Some(WALK) {
                 npc.move_mode = 0;
             } else if locomotion == Some(RUN) {
@@ -1648,7 +1671,7 @@ fn player_locomotion_anim(walk: bool) -> i32 {
 
 fn player_locomotion_speed(game: shared::GameType, walk: bool, scale: f32) -> f32 {
     let base = if walk {
-        PLAYER_WALK_SPEED
+        ACTOR_WALK_SPEED
     } else if game == shared::GameType::PAL5Q {
         PAL5Q_PLAYER_RUN_SPEED
     } else {
@@ -1720,6 +1743,24 @@ mod tests {
         assert!(!prequel_npc_near(end, 2709.0, None, 1100.0));
         assert!(!prequel_npc_near(end, 2705.0, Some(0.0), 1103.0));
         assert!(prequel_npc_near(end, 2705.0, Some(20.0), 1103.0));
+    }
+
+    #[test]
+    fn scripted_npc_walk_uses_its_own_scaled_rate_even_after_running() {
+        let target = Vec3::new(2630.0, 0.0, 1020.0);
+        assert_eq!(
+            NpcMove::new(target, Some(1.0)).step_distance(90.0, 1.0),
+            40.0
+        );
+        assert_eq!(
+            NpcMove::new(target, Some(1.0)).step_distance(150.0, 1.0),
+            40.0
+        );
+        assert_eq!(
+            NpcMove::new(target, Some(1.5)).step_distance(150.0, 0.5),
+            30.0
+        );
+        assert_eq!(NpcMove::new(target, None).step_distance(150.0, 0.5), 75.0);
     }
 
     #[test]

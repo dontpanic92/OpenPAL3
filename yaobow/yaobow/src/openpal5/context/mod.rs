@@ -74,7 +74,7 @@ struct Npc {
     facing: Vec3,
     turn_target: Option<f32>,
     head_turn: Option<actors::HeadTurn>,
-    move_target: Option<Vec3>,
+    move_target: Option<actors::NpcMove>,
     move_speed: f32,
     speed_scale: f32,
     move_mode: i32,
@@ -788,8 +788,11 @@ impl Pal5ScriptContext {
             self.apply_camera(self.cam_eye, self.cam_look);
         }
         for npc in self.npcs.values_mut() {
-            if let Some(target) = npc.move_target.take() {
-                npc.entity.transform().borrow_mut().set_position(&target);
+            if let Some(movement) = npc.move_target.take() {
+                npc.entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&movement.target);
             }
         }
         if let Some(target) = self.player_move_target.take() {
