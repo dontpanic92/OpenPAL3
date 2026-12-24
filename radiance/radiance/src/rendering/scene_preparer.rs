@@ -6,7 +6,7 @@ use super::frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FullscreenEffect, LoadOp,
     RenderTargetId,
 };
-use super::{BlendMode, CullMode, CustomFullscreenEffect, DepthMode, ProgramKey};
+use super::{BlendMode, CullMode, CustomFullscreenEffect, DepthMode, ProgramKey, SurfaceRole};
 use crate::comdef::IEntity;
 use crate::math::{BoundingSphere, Mat44, Vec3};
 use crate::scene::{Camera, Frustum, SceneLightShading, SceneLighting};
@@ -37,6 +37,7 @@ pub struct RenderCandidate {
     pub entity_index: usize,
     pub object_index: usize,
     pub program: ProgramKey,
+    pub surface_role: SurfaceRole,
     pub blend: BlendMode,
     pub depth: DepthMode,
     pub cull: CullMode,
@@ -427,13 +428,41 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
         });
     }
 
-    // 4. Optional harbor water refraction snapshot before transparent draws.
-    let mut transparent_reads = Vec::new();
-    if ctx.capabilities.supports_water_reflection
+    // 4. Optional harbor water refraction snapshot positioned at the first
+    //    water draw in the transparent range (or right before transparent draws
+    //    when no water candidate is tagged in the slice).
+    let harbor_refraction = ctx.capabilities.supports_water_reflection
         && ctx.view_purpose == ViewPurpose::Main
         && ctx.primary_water.is_some()
-        && ctx.has_harbor_refraction
-    {
+        && ctx.has_harbor_refraction;
+    let refraction_split = if harbor_refraction {
+        ctx.candidates
+            .get(cutout_end..total_main)
+            .and_then(|slice| {
+                slice
+                    .iter()
+                    .position(|c| c.surface_role == SurfaceRole::Water)
+            })
+            .map(|offset| cutout_end + offset)
+            .unwrap_or(cutout_end)
+    } else {
+        cutout_end
+    };
+
+    if harbor_refraction && refraction_split > cutout_end {
+        plan.push(FramePass::DrawRange {
+            label: "scene-transparent-pre-water",
+            target: scene_target,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::Main,
+            range: cutout_end..refraction_split,
+        });
+    }
+
+    let mut transparent_reads = Vec::new();
+    if harbor_refraction {
         plan.push(FramePass::CopyResolve {
             label: "water-refraction-snapshot",
             src: scene_target,
@@ -444,7 +473,12 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
     }
 
     // 5. Transparent scene draws (preserving scene depth).
-    if ctx.transparent_count > 0 {
+    let post_refraction_start = if harbor_refraction {
+        refraction_split
+    } else {
+        cutout_end
+    };
+    if post_refraction_start < total_main {
         plan.push(FramePass::DrawRange {
             label: "scene-transparent",
             target: scene_target,
@@ -452,7 +486,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
             load_op: LoadOp::Load,
             depth: DepthPolicy::Preserve,
             list: DrawListKind::Main,
-            range: cutout_end..total_main,
+            range: post_refraction_start..total_main,
         });
     }
 
@@ -554,6 +588,7 @@ mod tests {
             entity_index: idx,
             object_index: 0,
             program: TEXTURED_NO_LIGHT_PROGRAM.key(),
+            surface_role: SurfaceRole::Standard,
             blend,
             depth: DepthMode::TestWriteLessEqual,
             cull: CullMode::Back,

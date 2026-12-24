@@ -542,7 +542,7 @@ impl VulkanRenderingEngine {
             )
         };
         let resolved_draws = execution.main_draws;
-        let prepared = execution.prepared;
+        let compiled = execution.compiled;
 
         // Record + submit the offscreen pass.
         let target_cmd = target.vk_command_buffer();
@@ -561,7 +561,7 @@ impl VulkanRenderingEngine {
             target_descriptor,
             clear_color,
             &resolved_draws,
-            &prepared.plan,
+            &compiled,
             draw_frame,
         ) {
             // Fence is still signaled (we never reset it), so the next
@@ -1257,14 +1257,14 @@ impl VulkanRenderingEngine {
             color_visibility.as_ref().map(|probe| probe.center),
         );
 
-        let command_buffer = swapchain!()
+        let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
                 &self.scratch.opaque,
                 &self.scratch.cutout,
                 &self.scratch.transparent_ordered,
                 &execution.main_draws,
-                &execution.prepared.plan,
+                &execution.compiled,
                 &self.scratch.shadow_casters,
                 &self.draw_frames[frame],
                 viewport,
@@ -1315,7 +1315,7 @@ impl VulkanRenderingEngine {
             self.device
                 .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
             self.draw_frames[frame].mark_visibility_submitted();
-            if let Some(probe) = color_visibility {
+            if color_visibility_recorded && let Some(probe) = color_visibility {
                 self.draw_frames[frame].mark_color_visibility_submitted(probe.result);
             }
         }

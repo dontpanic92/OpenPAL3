@@ -175,7 +175,7 @@ fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
 /// authoritative [`crate::rendering::PreparedView`] with the resolved
 /// `DrawListKind::Main` render-object slice.
 pub(super) struct PreparedViewExecution {
-    pub prepared: crate::rendering::PreparedView,
+    pub compiled: super::frame_plan_compiler::CompiledFramePlan,
     pub main_draws: Vec<Rc<VulkanRenderObject>>,
 }
 
@@ -692,6 +692,7 @@ impl FrameScratch {
                 entity_index: meta.entity_index,
                 object_index: meta.object_index,
                 program: key.program,
+                surface_role: mat.program_spec().surface_role(),
                 blend: key.blend,
                 depth: key.depth,
                 cull: key.cull,
@@ -716,9 +717,10 @@ impl FrameScratch {
         candidates
     }
 
-    /// Run a scene's [`ScenePreparer`], validate the returned [`crate::rendering::PreparedView`],
-    /// and resolve the final ordered `main_draws` list. Shared by main swapchain,
-    /// offscreen render target, and headless GPU test rendering.
+    /// Run a scene's [`ScenePreparer`], validate and compile the returned
+    /// [`crate::rendering::PreparedView`], and resolve the final ordered
+    /// `main_draws` list. Shared by main swapchain, offscreen render target,
+    /// and headless GPU test rendering.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_view(
         &self,
@@ -732,7 +734,69 @@ impl FrameScratch {
         custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
     ) -> Result<PreparedViewExecution, crate::rendering::FramePlanError> {
-        use crate::rendering::{DefaultScenePreparer, DrawListKind, ScenePrepareContext};
+        let preparer = scene
+            .map(crate::scene::CoreScene::scene_preparer)
+            .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
+        self.prepare_view_with(
+            preparer.as_ref(),
+            scene,
+            view_purpose,
+            camera,
+            viewport_extent,
+            clocks,
+            capabilities,
+            shadow_tile_size,
+            custom_fullscreen_effect,
+            color_visibility_probe,
+        )
+    }
+
+    /// Fallback preparation using [`crate::rendering::DefaultScenePreparer`]
+    /// when a production view's custom preparer returns an invalid or
+    /// unsupported plan.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_default_view(
+        &self,
+        scene: Option<&crate::scene::CoreScene>,
+        view_purpose: crate::rendering::ViewPurpose,
+        camera: Option<&Camera>,
+        viewport_extent: (u32, u32),
+        clocks: crate::rendering::FrameClocks,
+        capabilities: crate::rendering::BackendCapabilities,
+        shadow_tile_size: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
+        color_visibility_probe: Option<[f32; 2]>,
+    ) -> PreparedViewExecution {
+        self.prepare_view_with(
+            &crate::rendering::DefaultScenePreparer,
+            scene,
+            view_purpose,
+            camera,
+            viewport_extent,
+            clocks,
+            capabilities,
+            shadow_tile_size,
+            custom_fullscreen_effect,
+            color_visibility_probe,
+        )
+        .expect("DefaultScenePreparer must produce a valid, compilable FramePlan")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_view_with(
+        &self,
+        preparer: &dyn ScenePreparer,
+        scene: Option<&crate::scene::CoreScene>,
+        view_purpose: crate::rendering::ViewPurpose,
+        camera: Option<&Camera>,
+        viewport_extent: (u32, u32),
+        clocks: crate::rendering::FrameClocks,
+        capabilities: crate::rendering::BackendCapabilities,
+        shadow_tile_size: Option<u32>,
+        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
+        color_visibility_probe: Option<[f32; 2]>,
+    ) -> Result<PreparedViewExecution, crate::rendering::FramePlanError> {
+        use crate::rendering::{DrawListKind, ScenePrepareContext};
 
         let default_lighting = crate::scene::SceneLighting::default();
         let lighting_ref = scene.map(|s| s.lighting());
@@ -779,9 +843,6 @@ impl FrameScratch {
             shadow_tile_size,
         };
 
-        let preparer = scene
-            .map(crate::scene::CoreScene::scene_preparer)
-            .unwrap_or_else(|| Rc::new(DefaultScenePreparer));
         let prepared = preparer.prepare_view(&ctx);
 
         let main_len = prepared
@@ -817,81 +878,13 @@ impl FrameScratch {
         };
 
         prepared.validate(&capabilities, candidates.len(), validate_list_len)?;
+        let compiled = super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan)?;
 
         let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
         Ok(PreparedViewExecution {
-            prepared,
+            compiled,
             main_draws,
         })
-    }
-
-    /// Fallback preparation using [`crate::rendering::DefaultScenePreparer`]
-    /// when a production view's custom preparer returns an invalid plan.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_default_view(
-        &self,
-        scene: Option<&crate::scene::CoreScene>,
-        view_purpose: crate::rendering::ViewPurpose,
-        camera: Option<&Camera>,
-        viewport_extent: (u32, u32),
-        clocks: crate::rendering::FrameClocks,
-        capabilities: crate::rendering::BackendCapabilities,
-        shadow_tile_size: Option<u32>,
-        custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
-        color_visibility_probe: Option<[f32; 2]>,
-    ) -> PreparedViewExecution {
-        use crate::rendering::{DefaultScenePreparer, ScenePrepareContext};
-
-        let default_lighting = crate::scene::SceneLighting::default();
-        let lighting_ref = scene.map(|s| s.lighting());
-        let lighting = lighting_ref.as_deref().unwrap_or(&default_lighting);
-        let candidates = self.build_render_candidates();
-        let shadow_cascade_counts: Vec<usize> = if capabilities.supports_shadows {
-            self.shadow_casters.iter().map(Vec::len).collect()
-        } else {
-            Vec::new()
-        };
-        let has_harbor_refraction = capabilities.supports_water_reflection
-            && self.primary_water.is_some()
-            && self
-                .transparent_ordered
-                .iter()
-                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
-
-        let ctx = ScenePrepareContext {
-            view_purpose,
-            camera,
-            viewport_extent,
-            clocks,
-            capabilities,
-            candidates: &candidates,
-            lighting,
-            opaque_count: self.opaque.len(),
-            cutout_count: self.cutout.len(),
-            transparent_count: self.transparent_ordered.len(),
-            shadow_cascade_counts: &shadow_cascade_counts,
-            reflection_sun_count: if capabilities.supports_water_reflection {
-                self.reflection_sun.len()
-            } else {
-                0
-            },
-            reflection_only_count: if capabilities.supports_water_reflection {
-                self.reflection_only.len()
-            } else {
-                0
-            },
-            primary_water: self.primary_water,
-            has_harbor_refraction,
-            custom_fullscreen_effect,
-            color_visibility_probe,
-            shadow_tile_size,
-        };
-        let prepared = DefaultScenePreparer.prepare_view(&ctx);
-        let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
-        PreparedViewExecution {
-            prepared,
-            main_draws,
-        }
     }
 
     fn resolve_main_draws(

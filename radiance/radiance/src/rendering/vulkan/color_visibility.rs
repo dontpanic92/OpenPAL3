@@ -81,17 +81,19 @@ impl ColorVisibilityTarget {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         command: vk::CommandBuffer,
         viewport: Rect,
         request: &ColorVisibilityRequest,
+        ndc_center: [f32; 2],
         per_frame: vk::DescriptorSet,
-        buckets: [&[Rc<VulkanRenderObject>]; 3],
+        main_draws: &[&Rc<VulkanRenderObject>],
         frame: &DrawFrame,
         clear: &[vk::ClearValue],
     ) {
-        let viewport = pixel_viewport(viewport, request.center);
+        let viewport = pixel_viewport(viewport, ndc_center);
         for background_only in [true, false] {
             self.device.cmd_begin_render_pass(
                 command,
@@ -102,7 +104,7 @@ impl ColorVisibilityTarget {
                     .clear_values(clear),
                 vk::SubpassContents::INLINE,
             );
-            let draws = buckets.into_iter().flatten().filter(|object| {
+            let draws = main_draws.iter().copied().filter(|object| {
                 let material = object.material();
                 !material.params().render_last
                     && (!background_only

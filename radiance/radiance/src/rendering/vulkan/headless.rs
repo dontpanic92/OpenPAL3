@@ -286,7 +286,7 @@ impl HeadlessSceneRenderer {
             )?
         };
         let draw_list = execution.main_draws;
-        let prepared = execution.prepared;
+        let compiled = execution.compiled;
 
         let clear_values = [
             vk::ClearValue {
@@ -306,6 +306,7 @@ impl HeadlessSceneRenderer {
         let framebuffer = self.framebuffer;
         let render_pass = self.render_pass.vk_render_pass();
         let extent = self.extent;
+        let viewport = Rect::new(0.0, 0.0, extent.width as f32, extent.height as f32);
         let color_image = self.color.vk_image();
         let readback_buf = self.readback.vk_buffer();
 
@@ -317,10 +318,7 @@ impl HeadlessSceneRenderer {
                     .render_area(vk::Rect2D::default().extent(extent))
                     .clear_values(&clear_values);
                 device.cmd_begin_render_pass(*cb, &begin_info, vk::SubpassContents::INLINE);
-                device.cmd_set_viewport(
-                    *cb,
-                    Rect::new(0.0, 0.0, extent.width as f32, extent.height as f32),
-                );
+                device.cmd_set_viewport(*cb, viewport);
 
                 super::swapchain::SwapChain::bind_scene_set(
                     device,
@@ -329,13 +327,15 @@ impl HeadlessSceneRenderer {
                     frame_set,
                     [&draw_list, &[], &[]],
                 );
-                super::swapchain::SwapChain::record_plan_main_draws(
+                super::swapchain::SwapChain::record_compiled_main_ops(
                     device,
                     &mut self.pipelines,
                     *cb,
-                    &prepared.plan,
+                    &compiled.main_before_refraction,
                     &draw_list,
                     &self.draw_frame,
+                    viewport,
+                    &clear_values,
                 );
                 device.cmd_end_render_pass(*cb);
 

@@ -544,14 +544,16 @@ fn check_color_visibility(
             buffer: frame.color_visibility_buffer().unwrap(),
             result: result.clone(),
         };
+        let draw_refs: Vec<_> = buckets.iter().collect();
         runner
             .run_commands_one_shot(|_, cb| {
                 target.record(
                     *cb,
                     viewport,
                     &probe,
+                    probe.center,
                     sets[0],
-                    [&[], &[], &buckets],
+                    &draw_refs,
                     &frame,
                     &clear,
                 )

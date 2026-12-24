@@ -447,6 +447,161 @@ fn gpu_conflicting_program_descriptor_panics_before_material_cache_hit() {
     );
 }
 
+#[test]
+#[ignore]
+fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
+    use radiance::rendering::{
+        DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError, LoadOp, MaterialDef,
+        PreparedDraw, PreparedView, RenderTargetId, ScenePrepareContext, ScenePreparer,
+        TEXTURED_NO_LIGHT_PROGRAM, TextureDef,
+    };
+
+    struct TwoPassPreparer {
+        second_load: LoadOp,
+        second_depth: DepthPolicy,
+        second_target: RenderTargetId,
+        second_empty: bool,
+    }
+    impl ScenePreparer for TwoPassPreparer {
+        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "pass-1",
+                target: RenderTargetId::PrimaryColor,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..1,
+            });
+            plan.push(FramePass::DrawRange {
+                label: "pass-2",
+                target: self.second_target,
+                reads: vec![],
+                load_op: self.second_load,
+                depth: self.second_depth,
+                list: DrawListKind::Main,
+                range: if self.second_empty { 1..1 } else { 1..2 },
+            });
+            PreparedView {
+                custom_draws: Some(vec![
+                    PreparedDraw { candidate_index: 0 },
+                    PreparedDraw { candidate_index: 1 },
+                ]),
+                secondary_views: vec![],
+                plan,
+            }
+        }
+    }
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+
+    let make_scene = |renderer: &HeadlessSceneRenderer| {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        // Camera sits at z = +20 looking toward z = 0, so z = +2.0 is closer than z = -2.0.
+        // Candidate 0: near red quad (z = +2.0) with depth test+write.
+        let (vb_near, idx_near) = make_quad_pos_norm_uv(2.0);
+        let mat_near = SimpleMaterialDef::create_with_image(
+            "near_red_mat",
+            Some(solid_rgba(240, 20, 20, 255)),
+        );
+        attach_quad(renderer, &scene, "near_red", vb_near, idx_near, &mat_near);
+
+        // Candidate 1: far blue quad (z = -2.0) with depth test+write.
+        let (vb_far, idx_far) = make_quad_pos_norm_uv(-2.0);
+        let mat_far = SimpleMaterialDef::create_with_image(
+            "far_blue_mat",
+            Some(solid_rgba(20, 40, 240, 255)),
+        );
+        attach_quad(renderer, &scene, "far_blue", vb_far, idx_far, &mat_far);
+        scene
+    };
+
+    // 1. Pass 2 preserves color + depth -> near red occludes far blue.
+    let scene_preserve = make_scene(&renderer);
+    scene_preserve
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(TwoPassPreparer {
+            second_load: LoadOp::Load,
+            second_depth: DepthPolicy::Preserve,
+            second_target: RenderTargetId::PrimaryColor,
+            second_empty: false,
+        }));
+    let px_preserve = center_pixel(
+        &renderer.render_scene_rgba(&scene_preserve, [0.1, 0.2, 0.3, 1.0]),
+        64,
+        64,
+    );
+    assert!(
+        px_preserve[0] > 180 && px_preserve[2] < 80,
+        "DepthPolicy::Preserve must keep near red over far blue, got {:?}",
+        px_preserve
+    );
+
+    // 2. Pass 2 clears depth -> far blue now passes depth test and overwrites near red.
+    let scene_depth_clear = make_scene(&renderer);
+    scene_depth_clear
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(TwoPassPreparer {
+            second_load: LoadOp::Load,
+            second_depth: DepthPolicy::Clear,
+            second_target: RenderTargetId::PrimaryColor,
+            second_empty: false,
+        }));
+    let px_depth_clear = center_pixel(
+        &renderer.render_scene_rgba(&scene_depth_clear, [0.1, 0.2, 0.3, 1.0]),
+        64,
+        64,
+    );
+    assert!(
+        px_depth_clear[2] > 180 && px_depth_clear[0] < 80,
+        "DepthPolicy::Clear on pass 2 must allow far blue to overwrite near red, got {:?}",
+        px_depth_clear
+    );
+
+    // 3. Pass 2 requests LoadOp::Clear with an empty range -> clears color back to clear_color.
+    let scene_color_clear = make_scene(&renderer);
+    scene_color_clear
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(TwoPassPreparer {
+            second_load: LoadOp::Clear,
+            second_depth: DepthPolicy::Preserve,
+            second_target: RenderTargetId::PrimaryColor,
+            second_empty: true,
+        }));
+    let px_color_clear = center_pixel(
+        &renderer.render_scene_rgba(&scene_color_clear, [0.0, 0.8, 0.0, 1.0]),
+        64,
+        64,
+    );
+    assert!(
+        px_color_clear[1] > 160 && px_color_clear[0] < 40,
+        "LoadOp::Clear on pass 2 must clear prior red draw back to green clear_color, got {:?}",
+        px_color_clear
+    );
+
+    // 4. Mixing PrimaryColor and SceneColor targets is rejected at compile time.
+    let scene_mixed = make_scene(&renderer);
+    scene_mixed
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(TwoPassPreparer {
+            second_load: LoadOp::Clear,
+            second_depth: DepthPolicy::Clear,
+            second_target: RenderTargetId::SceneColor,
+            second_empty: false,
+        }));
+    let err = renderer
+        .try_render_scene_rgba(&scene_mixed, [0.0, 0.0, 0.0, 1.0])
+        .unwrap_err();
+    assert!(
+        matches!(err, FramePlanError::UnsupportedOperation { .. }),
+        "expected UnsupportedOperation for mixed targets, got {:?}",
+        err
+    );
+}
+
 #[cfg(feature = "pal3-runtime")]
 #[test]
 #[ignore]
