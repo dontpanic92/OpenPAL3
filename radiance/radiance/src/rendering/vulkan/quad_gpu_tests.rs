@@ -544,7 +544,11 @@ fn check_color_visibility(
             buffer: frame.color_visibility_buffer().unwrap(),
             result: result.clone(),
         };
-        let draw_refs: Vec<_> = buckets.iter().collect();
+        let ops = [
+            crate::rendering::vulkan::frame_plan_compiler::CompiledMainOp::DrawRange(
+                0..buckets.len(),
+            ),
+        ];
         runner
             .run_commands_one_shot(|_, cb| {
                 target.record(
@@ -553,7 +557,8 @@ fn check_color_visibility(
                     &probe,
                     probe.center,
                     sets[0],
-                    &draw_refs,
+                    &buckets,
+                    &ops,
                     &frame,
                     &clear,
                 )
@@ -564,6 +569,52 @@ fn check_color_visibility(
         frame.resolve_color_visibility();
         assert_eq!(result.take(), Some(expected));
     }
+
+    // Verify ReadPixel prefix & ClearAttachments semantics on the occluded point (x = 0.0):
+    // 1. Prefix [0..1] (sky only, omitting occluder drawn after ReadPixel) -> visible (true).
+    // 2. [0..2, Clear(color+depth), 0..1] (occluder cleared away before probe) -> visible (true).
+    use crate::rendering::vulkan::frame_plan_compiler::CompiledMainOp;
+    for ops in [
+        vec![CompiledMainOp::DrawRange(0..1)],
+        vec![
+            CompiledMainOp::DrawRange(0..2),
+            CompiledMainOp::ClearAttachments {
+                clear_color: true,
+                clear_depth: true,
+            },
+            CompiledMainOp::DrawRange(0..1),
+        ],
+    ] {
+        let result = Rc::new(std::cell::Cell::new(None));
+        let probe = ColorVisibilityRequest {
+            center: [0.0, 0.0],
+            buffer: frame.color_visibility_buffer().unwrap(),
+            result: result.clone(),
+        };
+        runner
+            .run_commands_one_shot(|_, cb| {
+                target.record(
+                    *cb,
+                    viewport,
+                    &probe,
+                    probe.center,
+                    sets[0],
+                    &buckets,
+                    &ops,
+                    &frame,
+                    &clear,
+                )
+            })
+            .unwrap();
+        frame.mark_color_visibility_submitted(probe.result);
+        frame.resolve_color_visibility();
+        assert_eq!(
+            result.take(),
+            Some(true),
+            "probe ops {ops:?} should see unobstructed sky"
+        );
+    }
+
     descriptors.free_per_frame_descriptor_sets(&sets);
 }
 

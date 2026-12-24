@@ -47,12 +47,16 @@ pub enum DrawListKind {
     Main,
     /// Directional shadow caster list for the given cascade index.
     ShadowCascade(u8),
-    /// Planar water reflection draw list.
+    /// Planar water reflection opaque/sky draw list.
     Reflection,
+    /// Planar water reflection alpha-test cutout draw list.
+    ReflectionCutout,
     /// Planar water reflection sun/sky-only draw list.
     ReflectionSun,
-    /// Objects rendered exclusively in the water reflection pass.
+    /// Non-skin objects rendered exclusively in the water reflection pass.
     ReflectionOnly,
+    /// Blended skin objects deferred to the end of the harbor water reflection pass.
+    ReflectionDeferredSkin,
 }
 
 /// Fullscreen post-processing or composite effect executed by [`FramePass::Fullscreen`].

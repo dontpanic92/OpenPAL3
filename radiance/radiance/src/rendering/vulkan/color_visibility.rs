@@ -89,7 +89,8 @@ impl ColorVisibilityTarget {
         request: &ColorVisibilityRequest,
         ndc_center: [f32; 2],
         per_frame: vk::DescriptorSet,
-        main_draws: &[&Rc<VulkanRenderObject>],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        ops: &[super::frame_plan_compiler::CompiledMainOp],
         frame: &DrawFrame,
         clear: &[vk::ClearValue],
     ) {
@@ -104,29 +105,80 @@ impl ColorVisibilityTarget {
                     .clear_values(clear),
                 vk::SubpassContents::INLINE,
             );
-            let draws = main_draws.iter().copied().filter(|object| {
-                let material = object.material();
-                !material.params().render_last
-                    && (!background_only
-                        || material.key().depth == DepthMode::Skybox
-                        || material.params().visibility_background)
-            });
-            if let Some(first) = draws.clone().next() {
-                let layout = self
-                    .pipelines
-                    .create_pipeline_if_not_exist(first.material())
-                    .pipeline_layout()
-                    .vk_pipeline_layout();
-                self.device.cmd_set_viewport(command, viewport);
-                self.device.cmd_bind_descriptor_sets(
-                    command,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    layout,
-                    0,
-                    &[per_frame],
-                    &[],
-                );
-                SwapChain::draw_bucket(&self.device, &mut self.pipelines, command, draws, frame);
+            let mut set_bound = false;
+            for op in ops {
+                match op {
+                    super::frame_plan_compiler::CompiledMainOp::ClearAttachments {
+                        clear_color,
+                        clear_depth,
+                    } => {
+                        let mut attachments = Vec::with_capacity(2);
+                        if *clear_color && let Some(&cv) = clear.first() {
+                            attachments.push(
+                                vk::ClearAttachment::default()
+                                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                    .color_attachment(0)
+                                    .clear_value(cv),
+                            );
+                        }
+                        if *clear_depth && let Some(&dv) = clear.get(1) {
+                            attachments.push(
+                                vk::ClearAttachment::default()
+                                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                                    .clear_value(dv),
+                            );
+                        }
+                        if !attachments.is_empty() {
+                            let rect = vk::ClearRect::default()
+                                .rect(vk::Rect2D::default().extent(PIXEL))
+                                .base_array_layer(0)
+                                .layer_count(1);
+                            unsafe {
+                                self.device.vk_device().cmd_clear_attachments(
+                                    command,
+                                    &attachments,
+                                    &[rect],
+                                );
+                            }
+                            set_bound = false;
+                        }
+                    }
+                    super::frame_plan_compiler::CompiledMainOp::DrawRange(range) => {
+                        let draws = main_draw_list[range.clone()].iter().filter(|object| {
+                            let material = object.material();
+                            !material.params().render_last
+                                && (!background_only
+                                    || material.key().depth == DepthMode::Skybox
+                                    || material.params().visibility_background)
+                        });
+                        if let Some(first) = draws.clone().next() {
+                            if !set_bound {
+                                let layout = self
+                                    .pipelines
+                                    .create_pipeline_if_not_exist(first.material())
+                                    .pipeline_layout()
+                                    .vk_pipeline_layout();
+                                self.device.cmd_set_viewport(command, viewport);
+                                self.device.cmd_bind_descriptor_sets(
+                                    command,
+                                    vk::PipelineBindPoint::GRAPHICS,
+                                    layout,
+                                    0,
+                                    &[per_frame],
+                                    &[],
+                                );
+                                set_bound = true;
+                            }
+                            SwapChain::draw_bucket(
+                                &self.device,
+                                &mut self.pipelines,
+                                command,
+                                draws,
+                                frame,
+                            );
+                        }
+                    }
+                }
             }
             self.device.cmd_end_render_pass(command);
             let region = vk::BufferImageCopy::default()

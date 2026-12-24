@@ -8,10 +8,20 @@ use crate::rendering::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CompileContext {
+    /// Expected number of directional shadow cascades when shadows are active (0 when unavailable).
+    pub shadow_cascade_count: u8,
+    /// True when water reflection/refraction GPU resources (UBO + target) are available for this view.
+    pub water_reflection_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReflectionListKind {
     Reflection,
-    ReflectionSun,
+    ReflectionCutout,
     ReflectionOnly,
+    ReflectionSun,
+    ReflectionDeferredSkin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +52,14 @@ pub(super) enum CompiledMainOp {
     DrawRange(Range<usize>),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CompiledReadPixel {
+    pub ndc_center: [f32; 2],
+    /// Exact prefix of main-scene operations (including attachment clears)
+    /// visible at the point `FramePass::ReadPixel` appears in the plan.
+    pub ops: Vec<CompiledMainOp>,
+}
+
 /// Authoritative Vulkan execution plan compiled from a validated [`FramePlan`].
 ///
 /// Any pass combination the Vulkan backend cannot faithfully execute is rejected
@@ -50,24 +68,32 @@ pub(super) enum CompiledMainOp {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CompiledFramePlan {
     pub pre_scene_ops: Vec<CompiledPreSceneOp>,
+    pub shadow_cascade_mask: u8,
     pub main_target: Option<RenderTargetId>,
     pub main_before_refraction: Vec<CompiledMainOp>,
     pub has_refraction_copy: bool,
     pub main_after_refraction: Vec<CompiledMainOp>,
-    pub read_pixel: Option<[f32; 2]>,
+    pub read_pixel: Option<CompiledReadPixel>,
     pub bloom: bool,
     pub light_scatter: bool,
     pub custom_fullscreen_effect: Option<CustomFullscreenEffect>,
 }
 
 impl CompiledFramePlan {
-    pub fn compile(plan: &FramePlan) -> Result<Self, FramePlanError> {
+    pub fn has_shadows(&self) -> bool {
+        self.shadow_cascade_mask != 0
+    }
+
+    pub fn compile(plan: &FramePlan, ctx: CompileContext) -> Result<Self, FramePlanError> {
         let mut pre_scene_ops: Vec<CompiledPreSceneOp> = Vec::new();
+        let mut shadow_cascade_mask: u8 = 0;
+        let mut last_shadow_pass: Option<(usize, &'static str)> = None;
+        let mut has_water_reflection = false;
         let mut main_target: Option<RenderTargetId> = None;
         let mut main_before_refraction: Vec<CompiledMainOp> = Vec::new();
         let mut has_refraction_copy = false;
         let mut main_after_refraction: Vec<CompiledMainOp> = Vec::new();
-        let mut read_pixel: Option<[f32; 2]> = None;
+        let mut read_pixel: Option<CompiledReadPixel> = None;
         let mut bloom = false;
         let mut light_scatter = false;
         let mut custom_fullscreen_effect: Option<CustomFullscreenEffect> = None;
@@ -98,6 +124,13 @@ impl CompiledFramePlan {
                             reason: "ShadowMap pass requires DrawListKind::ShadowCascade",
                         });
                     };
+                    if ctx.shadow_cascade_count == 0 || cascade >= ctx.shadow_cascade_count {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "ShadowMap cascade is unavailable for this view",
+                        });
+                    }
                     if *depth != DepthPolicy::Clear {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
@@ -112,6 +145,8 @@ impl CompiledFramePlan {
                             reason: "ShadowMap pass does not support LoadOp::Load",
                         });
                     }
+                    shadow_cascade_mask |= 1u8 << cascade;
+                    last_shadow_pass = Some((pass_index, label));
                     pre_scene_ops.push(CompiledPreSceneOp::ShadowCascade {
                         cascade,
                         range: range.clone(),
@@ -126,6 +161,13 @@ impl CompiledFramePlan {
                     range,
                     ..
                 } => {
+                    if !ctx.water_reflection_available {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "WaterReflection pass requires active water reflection resources",
+                        });
+                    }
                     if main_target.is_some() || seen_fullscreen {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
@@ -135,8 +177,12 @@ impl CompiledFramePlan {
                     }
                     let list_kind = match *list {
                         DrawListKind::Reflection => ReflectionListKind::Reflection,
-                        DrawListKind::ReflectionSun => ReflectionListKind::ReflectionSun,
+                        DrawListKind::ReflectionCutout => ReflectionListKind::ReflectionCutout,
                         DrawListKind::ReflectionOnly => ReflectionListKind::ReflectionOnly,
+                        DrawListKind::ReflectionSun => ReflectionListKind::ReflectionSun,
+                        DrawListKind::ReflectionDeferredSkin => {
+                            ReflectionListKind::ReflectionDeferredSkin
+                        }
                         _ => {
                             return Err(FramePlanError::UnsupportedOperation {
                                 pass_index,
@@ -176,6 +222,7 @@ impl CompiledFramePlan {
                             });
                         }
                     }
+                    has_water_reflection = true;
                 }
                 FramePass::DrawRange {
                     label,
@@ -253,7 +300,10 @@ impl CompiledFramePlan {
                     });
                 }
                 FramePass::CopyResolve {
-                    label, src, dst, ..
+                    label,
+                    src,
+                    dst,
+                    preserve_depth,
                 } => {
                     if seen_fullscreen {
                         return Err(FramePlanError::UnsupportedOperation {
@@ -267,6 +317,20 @@ impl CompiledFramePlan {
                             pass_index,
                             label,
                             reason: "Vulkan CopyResolve only supports copying the active main target to WaterRefraction",
+                        });
+                    }
+                    if *preserve_depth {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "WaterRefraction CopyResolve does not support preserve_depth=true",
+                        });
+                    }
+                    if !ctx.water_reflection_available || !has_water_reflection {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "WaterRefraction CopyResolve requires an active WaterReflection pass and reflection resources",
                         });
                     }
                     if has_refraction_copy {
@@ -304,54 +368,67 @@ impl CompiledFramePlan {
                             reason: "multiple ReadPixel passes in one view are unsupported",
                         });
                     }
-                    read_pixel = Some(*ndc_center);
+                    let mut prefix_ops = Vec::with_capacity(
+                        main_before_refraction.len() + main_after_refraction.len(),
+                    );
+                    prefix_ops.extend(main_before_refraction.iter().cloned());
+                    prefix_ops.extend(main_after_refraction.iter().cloned());
+                    read_pixel = Some(CompiledReadPixel {
+                        ndc_center: *ndc_center,
+                        ops: prefix_ops,
+                    });
                 }
                 FramePass::Fullscreen {
                     label,
                     target,
                     reads,
+                    load_op,
+                    depth,
                     effect,
-                    ..
                 } => {
                     seen_fullscreen = true;
-                    if reads.contains(&RenderTargetId::SceneColor)
-                        && main_target != Some(RenderTargetId::SceneColor)
+                    if *target != RenderTargetId::PrimaryColor {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "Vulkan Fullscreen passes must target PrimaryColor",
+                        });
+                    }
+                    if *depth != DepthPolicy::None {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "Vulkan Fullscreen passes require DepthPolicy::None",
+                        });
+                    }
+                    if main_target != Some(RenderTargetId::SceneColor)
+                        || reads.as_slice() != [RenderTargetId::SceneColor]
                     {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
                             label,
-                            reason: "Fullscreen pass reads SceneColor but main scene did not render to SceneColor",
+                            reason: "Vulkan Fullscreen passes require SceneColor main target and reads=[SceneColor]",
                         });
                     }
                     match *effect {
                         FullscreenEffect::Bloom => {
-                            if *target != RenderTargetId::PrimaryColor {
+                            if bloom || light_scatter || custom_fullscreen_effect.is_some() {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
                                     label,
-                                    reason: "Bloom Fullscreen pass must target PrimaryColor",
+                                    reason: "Bloom must be the first Fullscreen pass and cannot combine with Custom or duplicate Bloom",
                                 });
                             }
-                            if bloom || custom_fullscreen_effect.is_some() {
+                            if *load_op != LoadOp::Clear {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
                                     label,
-                                    reason: "duplicate Bloom or Bloom combined with Custom fullscreen effect is unsupported",
+                                    reason: "Bloom Fullscreen pass requires LoadOp::Clear",
                                 });
                             }
                             bloom = true;
                         }
                         FullscreenEffect::LightScatter => {
-                            if !matches!(
-                                *target,
-                                RenderTargetId::PrimaryColor | RenderTargetId::Transient(0)
-                            ) {
-                                return Err(FramePlanError::UnsupportedOperation {
-                                    pass_index,
-                                    label,
-                                    reason: "LightScatter pass must target PrimaryColor or Transient(0)",
-                                });
-                            }
                             if light_scatter || custom_fullscreen_effect.is_some() {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
@@ -359,21 +436,29 @@ impl CompiledFramePlan {
                                     reason: "duplicate LightScatter or LightScatter combined with Custom fullscreen effect is unsupported",
                                 });
                             }
-                            light_scatter = true;
-                        }
-                        FullscreenEffect::Custom(fx) => {
-                            if *target != RenderTargetId::PrimaryColor {
+                            let expected_load = if bloom { LoadOp::Load } else { LoadOp::Clear };
+                            if *load_op != expected_load {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
                                     label,
-                                    reason: "Custom fullscreen pass must target PrimaryColor",
+                                    reason: "LightScatter requires LoadOp::Clear standalone or LoadOp::Load after Bloom",
                                 });
                             }
+                            light_scatter = true;
+                        }
+                        FullscreenEffect::Custom(fx) => {
                             if custom_fullscreen_effect.is_some() || bloom || light_scatter {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
                                     label,
                                     reason: "Custom fullscreen effect cannot be combined with Bloom, LightScatter, or another Custom effect",
+                                });
+                            }
+                            if *load_op != LoadOp::Clear {
+                                return Err(FramePlanError::UnsupportedOperation {
+                                    pass_index,
+                                    label,
+                                    reason: "Custom fullscreen pass requires LoadOp::Clear",
                                 });
                             }
                             custom_fullscreen_effect = Some(fx);
@@ -390,8 +475,25 @@ impl CompiledFramePlan {
             }
         }
 
+        if shadow_cascade_mask != 0 {
+            let full_mask = if ctx.shadow_cascade_count >= 8 {
+                u8::MAX
+            } else {
+                (1u8 << ctx.shadow_cascade_count) - 1
+            };
+            if shadow_cascade_mask != full_mask {
+                let (pass_index, label) = last_shadow_pass.unwrap_or((0, "shadow-cascade"));
+                return Err(FramePlanError::UnsupportedOperation {
+                    pass_index,
+                    label,
+                    reason: "partial shadow cascade sets are unsupported; render all cascades or omit shadows",
+                });
+            }
+        }
+
         Ok(Self {
             pre_scene_ops,
+            shadow_cascade_mask,
             main_target,
             main_before_refraction,
             has_refraction_copy,
@@ -401,26 +503,6 @@ impl CompiledFramePlan {
             light_scatter,
             custom_fullscreen_effect,
         })
-    }
-
-    /// Collects every `DrawRange` object across both before- and after-refraction
-    /// main ops in compiled execution order (used by visibility probes and
-    /// pipeline set-0 binding).
-    pub fn collect_all_main_draws<'a>(
-        &self,
-        main_draw_list: &'a [Rc<VulkanRenderObject>],
-    ) -> Vec<&'a Rc<VulkanRenderObject>> {
-        let mut out = Vec::new();
-        for op in self
-            .main_before_refraction
-            .iter()
-            .chain(self.main_after_refraction.iter())
-        {
-            if let CompiledMainOp::DrawRange(range) = op {
-                out.extend(main_draw_list[range.clone()].iter());
-            }
-        }
-        out
     }
 
     pub fn collect_after_refraction_draws<'a>(
@@ -441,6 +523,16 @@ impl CompiledFramePlan {
 mod tests {
     use super::*;
     use crate::rendering::TEXTURED_NO_LIGHT_PROGRAM;
+
+    const FULL_CTX: CompileContext = CompileContext {
+        shadow_cascade_count: 3,
+        water_reflection_available: true,
+    };
+
+    const BASIC_CTX: CompileContext = CompileContext {
+        shadow_cascade_count: 0,
+        water_reflection_available: false,
+    };
 
     #[test]
     fn compiles_independent_clear_into_clear_attachments_op() {
@@ -473,7 +565,8 @@ mod tests {
             range: 2..3,
         });
 
-        let compiled = CompiledFramePlan::compile(&plan).expect("valid plan");
+        let compiled = CompiledFramePlan::compile(&plan, BASIC_CTX).expect("valid plan");
+        assert!(!compiled.has_shadows());
         assert_eq!(
             compiled.main_before_refraction,
             vec![
@@ -492,9 +585,18 @@ mod tests {
     fn splits_main_ops_at_explicit_water_refraction_copy_resolve() {
         let mut plan = FramePlan::new();
         plan.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
             label: "pre",
             target: RenderTargetId::PrimaryColor,
-            reads: vec![],
+            reads: vec![RenderTargetId::WaterReflection],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::Clear,
             list: DrawListKind::Main,
@@ -516,7 +618,7 @@ mod tests {
             range: 2..4,
         });
 
-        let compiled = CompiledFramePlan::compile(&plan).expect("valid split");
+        let compiled = CompiledFramePlan::compile(&plan, FULL_CTX).expect("valid split");
         assert!(compiled.has_refraction_copy);
         assert_eq!(
             compiled.main_before_refraction,
@@ -529,28 +631,135 @@ mod tests {
     }
 
     #[test]
-    fn preserves_individual_shadow_cascade_and_reflection_ranges() {
-        let mut plan = FramePlan::new();
-        plan.push(FramePass::DrawRange {
-            label: "shadow-1-subset",
+    fn rejects_refraction_copy_without_reflection_or_with_preserve_depth() {
+        let mut no_refl = FramePlan::new();
+        no_refl.push(FramePass::DrawRange {
+            label: "pre",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        no_refl.push(FramePass::CopyResolve {
+            label: "snap",
+            src: RenderTargetId::PrimaryColor,
+            dst: RenderTargetId::WaterRefraction,
+            preserve_depth: false,
+        });
+        assert!(matches!(
+            CompiledFramePlan::compile(&no_refl, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+
+        let mut with_depth = FramePlan::new();
+        with_depth.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        with_depth.push(FramePass::DrawRange {
+            label: "pre",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::WaterReflection],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        with_depth.push(FramePass::CopyResolve {
+            label: "snap-depth",
+            src: RenderTargetId::PrimaryColor,
+            dst: RenderTargetId::WaterRefraction,
+            preserve_depth: true,
+        });
+        assert!(matches!(
+            CompiledFramePlan::compile(&with_depth, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_partial_shadow_cascades_and_accepts_complete_or_omitted_sets() {
+        // Partial cascade set (cascade 0 only when 3 are active) must fail.
+        let mut partial = FramePlan::new();
+        partial.push(FramePass::DrawRange {
+            label: "shadow-0",
             target: RenderTargetId::ShadowMap,
             reads: vec![],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::Clear,
-            list: DrawListKind::ShadowCascade(1),
-            range: 1..3,
+            list: DrawListKind::ShadowCascade(0),
+            range: 0..2,
         });
+        assert!(matches!(
+            CompiledFramePlan::compile(&partial, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+
+        // Complete cascade set (0, 1, 2) compiles with exact ranges.
+        let mut complete = FramePlan::new();
+        for (cascade, range) in [(0, 0..2), (1, 1..3), (2, 0..1)] {
+            complete.push(FramePass::DrawRange {
+                label: "shadow-cascade",
+                target: RenderTargetId::ShadowMap,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(cascade),
+                range,
+            });
+        }
+        let compiled = CompiledFramePlan::compile(&complete, FULL_CTX).expect("full cascade set");
+        assert!(compiled.has_shadows());
+        assert_eq!(compiled.shadow_cascade_mask, 0b111);
+        assert_eq!(
+            compiled.pre_scene_ops,
+            vec![
+                CompiledPreSceneOp::ShadowCascade {
+                    cascade: 0,
+                    range: 0..2,
+                },
+                CompiledPreSceneOp::ShadowCascade {
+                    cascade: 1,
+                    range: 1..3,
+                },
+                CompiledPreSceneOp::ShadowCascade {
+                    cascade: 2,
+                    range: 0..1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn preserves_explicit_harbor_reflection_list_order() {
+        let mut plan = FramePlan::new();
         plan.push(FramePass::DrawRange {
-            label: "refl-subset",
+            label: "refl-opaque",
             target: RenderTargetId::WaterReflection,
-            reads: vec![RenderTargetId::ShadowMap],
+            reads: vec![],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::Clear,
             list: DrawListKind::Reflection,
             range: 0..2,
         });
         plan.push(FramePass::DrawRange {
-            label: "refl-only-subset",
+            label: "refl-cutout",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::ReflectionCutout,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "refl-only",
             target: RenderTargetId::WaterReflection,
             reads: vec![],
             load_op: LoadOp::Load,
@@ -558,29 +767,195 @@ mod tests {
             list: DrawListKind::ReflectionOnly,
             range: 0..1,
         });
+        plan.push(FramePass::DrawRange {
+            label: "refl-sun",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::ReflectionSun,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "refl-skin",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::ReflectionDeferredSkin,
+            range: 0..2,
+        });
 
-        let compiled = CompiledFramePlan::compile(&plan).expect("valid pre-scene");
+        let compiled = CompiledFramePlan::compile(&plan, FULL_CTX).expect("valid reflection");
         assert_eq!(
             compiled.pre_scene_ops,
-            vec![
-                CompiledPreSceneOp::ShadowCascade {
-                    cascade: 1,
-                    range: 1..3,
-                },
-                CompiledPreSceneOp::WaterReflection(CompiledReflectionPass {
+            vec![CompiledPreSceneOp::WaterReflection(
+                CompiledReflectionPass {
                     draws: vec![
                         CompiledReflectionDraw {
                             list: ReflectionListKind::Reflection,
                             range: 0..2,
                         },
                         CompiledReflectionDraw {
+                            list: ReflectionListKind::ReflectionCutout,
+                            range: 0..1,
+                        },
+                        CompiledReflectionDraw {
                             list: ReflectionListKind::ReflectionOnly,
                             range: 0..1,
                         },
+                        CompiledReflectionDraw {
+                            list: ReflectionListKind::ReflectionSun,
+                            range: 0..1,
+                        },
+                        CompiledReflectionDraw {
+                            list: ReflectionListKind::ReflectionDeferredSkin,
+                            range: 0..2,
+                        },
                     ],
-                }),
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn read_pixel_captures_only_preceding_ops_including_clears() {
+        let mut plan = FramePlan::new();
+        plan.push(FramePass::DrawRange {
+            label: "draw-a",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "clear-then-draw-b",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 1..2,
+        });
+        plan.push(FramePass::ReadPixel {
+            label: "probe",
+            src: RenderTargetId::PrimaryColor,
+            ndc_center: [0.0, 0.0],
+        });
+        plan.push(FramePass::DrawRange {
+            label: "draw-c-after-probe",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::Main,
+            range: 2..3,
+        });
+
+        let compiled = CompiledFramePlan::compile(&plan, BASIC_CTX).expect("valid probe");
+        let probe = compiled.read_pixel.expect("probe compiled");
+        assert_eq!(
+            probe.ops,
+            vec![
+                CompiledMainOp::DrawRange(0..1),
+                CompiledMainOp::ClearAttachments {
+                    clear_color: true,
+                    clear_depth: true,
+                },
+                CompiledMainOp::DrawRange(1..2),
             ]
         );
+    }
+
+    #[test]
+    fn fullscreen_validation_accepts_bloom_then_scatter_and_rejects_mismatched_order_or_targets() {
+        // Valid: SceneColor -> Bloom(Clear -> PrimaryColor) -> LightScatter(Load -> PrimaryColor)
+        let mut valid = FramePlan::new();
+        valid.push(FramePass::DrawRange {
+            label: "scene",
+            target: RenderTargetId::SceneColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        valid.push(FramePass::Fullscreen {
+            label: "bloom",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::Bloom,
+        });
+        valid.push(FramePass::Fullscreen {
+            label: "scatter",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
+        });
+        let compiled = CompiledFramePlan::compile(&valid, BASIC_CTX).expect("valid bloom+scatter");
+        assert!(compiled.bloom && compiled.light_scatter);
+
+        // Invalid: LightScatter before Bloom
+        let mut reversed = FramePlan::new();
+        reversed.push(FramePass::DrawRange {
+            label: "scene",
+            target: RenderTargetId::SceneColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        reversed.push(FramePass::Fullscreen {
+            label: "scatter",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
+        });
+        reversed.push(FramePass::Fullscreen {
+            label: "bloom",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::Bloom,
+        });
+        assert!(matches!(
+            CompiledFramePlan::compile(&reversed, BASIC_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+
+        // Invalid: Transient(0) intermediate target
+        let mut transient = FramePlan::new();
+        transient.push(FramePass::DrawRange {
+            label: "scene",
+            target: RenderTargetId::SceneColor,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Main,
+            range: 0..1,
+        });
+        transient.push(FramePass::Fullscreen {
+            label: "scatter",
+            target: RenderTargetId::Transient(0),
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
+        });
+        assert!(matches!(
+            CompiledFramePlan::compile(&transient, BASIC_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
     }
 
     #[test]
@@ -605,7 +980,7 @@ mod tests {
             range: 0..1,
         });
 
-        let err = CompiledFramePlan::compile(&plan).unwrap_err();
+        let err = CompiledFramePlan::compile(&plan, BASIC_CTX).unwrap_err();
         assert!(matches!(err, FramePlanError::UnsupportedOperation { .. }));
     }
 
@@ -630,7 +1005,7 @@ mod tests {
             effect: FullscreenEffect::CustomProgram(TEXTURED_NO_LIGHT_PROGRAM.key()),
         });
         assert!(matches!(
-            CompiledFramePlan::compile(&plan),
+            CompiledFramePlan::compile(&plan, BASIC_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
 
@@ -654,7 +1029,7 @@ mod tests {
             range: 0..1,
         });
         assert!(matches!(
-            CompiledFramePlan::compile(&bad_order),
+            CompiledFramePlan::compile(&bad_order, FULL_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
     }

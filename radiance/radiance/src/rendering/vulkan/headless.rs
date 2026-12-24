@@ -331,6 +331,7 @@ impl HeadlessSceneRenderer {
                     device,
                     &mut self.pipelines,
                     *cb,
+                    frame_set,
                     &compiled.main_before_refraction,
                     &draw_list,
                     &self.draw_frame,

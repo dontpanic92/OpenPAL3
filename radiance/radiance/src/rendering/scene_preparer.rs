@@ -91,6 +91,7 @@ pub struct ScenePrepareContext<'a> {
     pub shadow_cascade_counts: &'a [usize],
     pub reflection_sun_count: usize,
     pub reflection_only_count: usize,
+    pub reflection_deferred_skin_count: usize,
     pub primary_water: Option<(f32, bool)>,
     pub has_harbor_refraction: bool,
     pub custom_fullscreen_effect: Option<CustomFullscreenEffect>,
@@ -348,7 +349,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
     // 2. Planar water reflection (Main view only, when supported and a water plane is visible).
     if ctx.capabilities.supports_water_reflection
         && ctx.view_purpose == ViewPurpose::Main
-        && ctx.primary_water.is_some()
+        && let Some((_, harbor)) = ctx.primary_water
     {
         plan.push(FramePass::DrawRange {
             label: "water-reflection",
@@ -359,6 +360,28 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
             list: DrawListKind::Reflection,
             range: 0..ctx.opaque_count,
         });
+        if ctx.cutout_count > 0 {
+            plan.push(FramePass::DrawRange {
+                label: "water-reflection-cutout",
+                target: RenderTargetId::WaterReflection,
+                reads: vec![],
+                load_op: LoadOp::Load,
+                depth: DepthPolicy::Preserve,
+                list: DrawListKind::ReflectionCutout,
+                range: 0..ctx.cutout_count,
+            });
+        }
+        if harbor && ctx.reflection_only_count > 0 {
+            plan.push(FramePass::DrawRange {
+                label: "water-reflection-only",
+                target: RenderTargetId::WaterReflection,
+                reads: vec![],
+                load_op: LoadOp::Load,
+                depth: DepthPolicy::Preserve,
+                list: DrawListKind::ReflectionOnly,
+                range: 0..ctx.reflection_only_count,
+            });
+        }
         if ctx.reflection_sun_count > 0 {
             plan.push(FramePass::DrawRange {
                 label: "water-reflection-sun",
@@ -370,15 +393,15 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
                 range: 0..ctx.reflection_sun_count,
             });
         }
-        if ctx.reflection_only_count > 0 {
+        if harbor && ctx.reflection_deferred_skin_count > 0 {
             plan.push(FramePass::DrawRange {
-                label: "water-reflection-only",
+                label: "water-reflection-deferred-skin",
                 target: RenderTargetId::WaterReflection,
                 reads: vec![],
                 load_op: LoadOp::Load,
                 depth: DepthPolicy::Preserve,
-                list: DrawListKind::ReflectionOnly,
-                range: 0..ctx.reflection_only_count,
+                list: DrawListKind::ReflectionDeferredSkin,
+                range: 0..ctx.reflection_deferred_skin_count,
             });
         }
         scene_reads.push(RenderTargetId::WaterReflection);
@@ -514,21 +537,23 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
             effect: FullscreenEffect::Custom(effect),
         });
     } else if bloom.is_some() && scatter.is_some() {
-        plan.push(FramePass::Fullscreen {
-            label: "light-scatter",
-            target: RenderTargetId::Transient(0),
-            reads: vec![RenderTargetId::SceneColor],
-            load_op: LoadOp::Clear,
-            depth: DepthPolicy::None,
-            effect: FullscreenEffect::LightScatter,
-        });
+        // Bloom composites SceneColor into PrimaryColor; radial light scatter
+        // then overlays additively onto PrimaryColor without altering Bloom's input.
         plan.push(FramePass::Fullscreen {
             label: "bloom-composite",
             target: RenderTargetId::PrimaryColor,
-            reads: vec![RenderTargetId::Transient(0)],
+            reads: vec![RenderTargetId::SceneColor],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::None,
             effect: FullscreenEffect::Bloom,
+        });
+        plan.push(FramePass::Fullscreen {
+            label: "light-scatter",
+            target: RenderTargetId::PrimaryColor,
+            reads: vec![RenderTargetId::SceneColor],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::None,
+            effect: FullscreenEffect::LightScatter,
         });
     } else if bloom.is_some() {
         plan.push(FramePass::Fullscreen {
@@ -650,6 +675,7 @@ mod tests {
                 shadow_cascade_counts: &[4, 2, 1],
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
+                reflection_deferred_skin_count: 0,
                 primary_water: None,
                 has_harbor_refraction: false,
                 custom_fullscreen_effect: None,
@@ -755,6 +781,7 @@ mod tests {
                 shadow_cascade_counts: &[],
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
+                reflection_deferred_skin_count: 0,
                 primary_water: None,
                 has_harbor_refraction: false,
                 custom_fullscreen_effect: None,
@@ -932,6 +959,7 @@ mod tests {
                 shadow_cascade_counts: &[],
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
+                reflection_deferred_skin_count: 0,
                 primary_water: None,
                 has_harbor_refraction: false,
                 custom_fullscreen_effect: None,
@@ -994,5 +1022,111 @@ mod tests {
 
         drop(preview_b);
         assert!(dropped_b.get());
+    }
+
+    #[test]
+    fn default_plan_preserves_harbor_reflection_order_and_bloom_then_scatter_contract() {
+        let mut lighting = SceneLighting::default();
+        lighting.bloom = Some(crate::scene::Bloom::new([1.0; 3], [0.5; 3], 2));
+        lighting.light_scatter = Some((crate::math::Vec3::new(0.0, 10.0, 0.0), 1.0));
+        let camera = crate::scene::Camera::new();
+        let full_caps = BackendCapabilities {
+            supports_shadows: true,
+            supports_water_reflection: true,
+            supports_fullscreen_effects: true,
+            supports_pixel_readback: true,
+            max_shadow_cascades: 3,
+        };
+        let ctx = ScenePrepareContext {
+            view_purpose: ViewPurpose::Main,
+            camera: Some(&camera),
+            viewport_extent: (1280, 720),
+            clocks: FrameClocks::default(),
+            capabilities: full_caps,
+            candidates: &[],
+            lighting: &lighting,
+            opaque_count: 3,
+            cutout_count: 2,
+            transparent_count: 1,
+            shadow_cascade_counts: &[2, 2, 2],
+            reflection_sun_count: 1,
+            reflection_only_count: 2,
+            reflection_deferred_skin_count: 1,
+            primary_water: Some((0.0, true)),
+            has_harbor_refraction: true,
+            custom_fullscreen_effect: None,
+            color_visibility_probe: None,
+            shadow_tile_size: Some(1024),
+        };
+        let prepared = DefaultScenePreparer.prepare_view(&ctx);
+        assert_eq!(
+            prepared.plan.validate(&full_caps, |list| match list {
+                DrawListKind::Main => 6,
+                DrawListKind::ShadowCascade(_) => 2,
+                DrawListKind::Reflection => 3,
+                DrawListKind::ReflectionCutout => 2,
+                DrawListKind::ReflectionOnly => 2,
+                DrawListKind::ReflectionSun => 1,
+                DrawListKind::ReflectionDeferredSkin => 1,
+            }),
+            Ok(())
+        );
+
+        let refl_lists: Vec<DrawListKind> = prepared
+            .plan
+            .passes()
+            .iter()
+            .filter_map(|p| match p {
+                FramePass::DrawRange {
+                    target: RenderTargetId::WaterReflection,
+                    list,
+                    ..
+                } => Some(*list),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            refl_lists,
+            vec![
+                DrawListKind::Reflection,
+                DrawListKind::ReflectionCutout,
+                DrawListKind::ReflectionOnly,
+                DrawListKind::ReflectionSun,
+                DrawListKind::ReflectionDeferredSkin,
+            ]
+        );
+
+        let fullscreen: Vec<_> = prepared
+            .plan
+            .passes()
+            .iter()
+            .filter_map(|p| match p {
+                FramePass::Fullscreen {
+                    target,
+                    reads,
+                    load_op,
+                    effect,
+                    ..
+                } => Some((*target, reads.clone(), *load_op, *effect)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fullscreen,
+            vec![
+                (
+                    RenderTargetId::PrimaryColor,
+                    vec![RenderTargetId::SceneColor],
+                    LoadOp::Clear,
+                    FullscreenEffect::Bloom,
+                ),
+                (
+                    RenderTargetId::PrimaryColor,
+                    vec![RenderTargetId::SceneColor],
+                    LoadOp::Load,
+                    FullscreenEffect::LightScatter,
+                ),
+            ]
+        );
     }
 }

@@ -451,9 +451,8 @@ fn gpu_conflicting_program_descriptor_panics_before_material_cache_hit() {
 #[ignore]
 fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
     use radiance::rendering::{
-        DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError, LoadOp, MaterialDef,
-        PreparedDraw, PreparedView, RenderTargetId, ScenePrepareContext, ScenePreparer,
-        TEXTURED_NO_LIGHT_PROGRAM, TextureDef,
+        DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError, LoadOp, PreparedDraw,
+        PreparedView, RenderTargetId, ScenePrepareContext, ScenePreparer,
     };
 
     struct TwoPassPreparer {
@@ -463,7 +462,10 @@ fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
         second_empty: bool,
     }
     impl ScenePreparer for TwoPassPreparer {
-        fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut order: Vec<usize> = (0..ctx.candidates.len()).collect();
+            // Sort by entity insertion order so pass 1 always draws near_red (0) and pass 2 draws far_blue (1).
+            order.sort_by_key(|&i| ctx.candidates[i].entity_index);
             let mut plan = FramePlan::new();
             plan.push(FramePass::DrawRange {
                 label: "pass-1",
@@ -484,10 +486,12 @@ fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
                 range: if self.second_empty { 1..1 } else { 1..2 },
             });
             PreparedView {
-                custom_draws: Some(vec![
-                    PreparedDraw { candidate_index: 0 },
-                    PreparedDraw { candidate_index: 1 },
-                ]),
+                custom_draws: Some(
+                    order
+                        .into_iter()
+                        .map(|candidate_index| PreparedDraw { candidate_index })
+                        .collect(),
+                ),
                 secondary_views: vec![],
                 plan,
             }
@@ -501,7 +505,7 @@ fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
         let scene = CoreScene::create();
         setup_camera(&scene);
         // Camera sits at z = +20 looking toward z = 0, so z = +2.0 is closer than z = -2.0.
-        // Candidate 0: near red quad (z = +2.0) with depth test+write.
+        // Entity 0: near red quad (z = +2.0) with depth test+write.
         let (vb_near, idx_near) = make_quad_pos_norm_uv(2.0);
         let mat_near = SimpleMaterialDef::create_with_image(
             "near_red_mat",
@@ -509,7 +513,7 @@ fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
         );
         attach_quad(renderer, &scene, "near_red", vb_near, idx_near, &mat_near);
 
-        // Candidate 1: far blue quad (z = -2.0) with depth test+write.
+        // Entity 1: far blue quad (z = -2.0) with depth test+write.
         let (vb_far, idx_far) = make_quad_pos_norm_uv(-2.0);
         let mat_far = SimpleMaterialDef::create_with_image(
             "far_blue_mat",

@@ -1132,23 +1132,44 @@ impl VulkanRenderingEngine {
         // frame), substitute identity matrices — the empty 3D pass doesn't
         // sample them anyway, but the UBO slot still needs valid data so
         // descriptor binding doesn't trip validation.
+        let scene_extent = swapchain!().scene_extent();
+        let execution = self.prepare_view_plan(
+            scene,
+            crate::rendering::ViewPurpose::Main,
+            camera,
+            (scene_extent.width, scene_extent.height),
+            crate::rendering::FrameClocks {
+                elapsed_seconds: shader_time_seconds(elapsed),
+                elapsed_ms: elapsed.as_millis() as u64,
+                water_time,
+            },
+            Self::main_backend_capabilities(),
+            shadow_data.map(|_| tile_size),
+            self.custom_fullscreen_effect,
+            color_visibility.as_ref().map(|probe| probe.center),
+        );
+
+        let shadows_active = shadow_data.is_some() && execution.compiled.has_shadows();
         let (ubo, water_reflection_ubo) = match camera {
             Some(cam) => {
                 let view = Mat44::inversed(cam.transform().matrix());
                 let proj = cam.projection_matrix();
                 let time_s = shader_time_seconds(elapsed);
-                let shadow_tuple = shadow_data.map(|(matrices, splits)| {
-                    (
-                        matrices,
-                        splits,
-                        [
-                            1.0,
-                            super::shadow_map::SHADOW_BIAS,
-                            1.0 / tile_size as f32,
-                            super::shadow_map::SHADOW_PCF_RADIUS,
-                        ],
-                    )
-                });
+                let shadow_tuple =
+                    shadow_data
+                        .filter(|_| shadows_active)
+                        .map(|(matrices, splits)| {
+                            (
+                                matrices,
+                                splits,
+                                [
+                                    1.0,
+                                    super::shadow_map::SHADOW_BIAS,
+                                    1.0 / tile_size as f32,
+                                    super::shadow_map::SHADOW_PCF_RADIUS,
+                                ],
+                            )
+                        });
                 let mut ubo = PerFrameUniformBuffer::new(&view, proj);
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
@@ -1240,23 +1261,6 @@ impl VulkanRenderingEngine {
             }
         };
 
-        let scene_extent = swapchain!().scene_extent();
-        let execution = self.prepare_view_plan(
-            scene,
-            crate::rendering::ViewPurpose::Main,
-            camera,
-            (scene_extent.width, scene_extent.height),
-            crate::rendering::FrameClocks {
-                elapsed_seconds: shader_time_seconds(elapsed),
-                elapsed_ms: elapsed.as_millis() as u64,
-                water_time,
-            },
-            Self::main_backend_capabilities(),
-            shadow_data.map(|_| tile_size),
-            self.custom_fullscreen_effect,
-            color_visibility.as_ref().map(|probe| probe.center),
-        );
-
         let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -1269,11 +1273,12 @@ impl VulkanRenderingEngine {
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
-                shadow_data.map(|_| tile_size),
+                shadow_data.filter(|_| shadows_active).map(|_| tile_size),
                 lighting.5,
                 water_reflection_ubo.as_ref(),
                 &self.scratch.reflection_sun,
                 &self.scratch.reflection_only,
+                &self.scratch.reflection_deferred_skin,
                 &ubo,
                 color_visibility.as_ref(),
                 camera.zip(lighting.11),

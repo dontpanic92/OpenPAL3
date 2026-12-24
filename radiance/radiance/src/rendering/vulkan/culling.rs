@@ -196,6 +196,7 @@ pub(super) struct FrameScratch {
     pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
     reflection_candidates: Vec<CasterCandidate>,
     pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
+    pub(super) reflection_deferred_skin: Vec<Rc<VulkanRenderObject>>,
     pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
@@ -226,6 +227,7 @@ impl FrameScratch {
             reflection_sun: Vec::new(),
             reflection_candidates: Vec::new(),
             reflection_only: Vec::new(),
+            reflection_deferred_skin: Vec::new(),
             visible_for_prepare: Vec::new(),
             caster_candidates_opaque: Vec::new(),
             caster_candidates_cutout: Vec::new(),
@@ -250,6 +252,7 @@ impl FrameScratch {
         self.reflection_sun.clear();
         self.reflection_candidates.clear();
         self.reflection_only.clear();
+        self.reflection_deferred_skin.clear();
         self.visible_for_prepare.clear();
         self.caster_candidates_opaque.clear();
         self.caster_candidates_cutout.clear();
@@ -650,6 +653,25 @@ impl FrameScratch {
             "vulkan.render.transparent_draws",
             self.transparent_ordered.len() as u64,
         );
+
+        if matches!(self.primary_water, Some((_, true))) {
+            // Preserve the harbor reflection draw order: main-view blended skin
+            // followed by reflection-only blended skin, drawn after the sun.
+            for obj in &self.transparent_ordered {
+                if super::water_reflection::is_harbor_deferred_skin(obj) {
+                    self.reflection_deferred_skin.push(obj.clone());
+                }
+            }
+            let mut non_skin = Vec::with_capacity(self.reflection_only.len());
+            for obj in self.reflection_only.drain(..) {
+                if super::water_reflection::is_harbor_deferred_skin(&obj) {
+                    self.reflection_deferred_skin.push(obj);
+                } else {
+                    non_skin.push(obj);
+                }
+            }
+            self.reflection_only = non_skin;
+        }
     }
 
     /// Look up the [`VulkanRenderObject`] corresponding to a flat candidate index
@@ -836,6 +858,11 @@ impl FrameScratch {
             } else {
                 0
             },
+            reflection_deferred_skin_count: if capabilities.supports_water_reflection {
+                self.reflection_deferred_skin.len()
+            } else {
+                0
+            },
             primary_water: self.primary_water,
             has_harbor_refraction,
             custom_fullscreen_effect,
@@ -861,6 +888,13 @@ impl FrameScratch {
                     0
                 }
             }
+            DrawListKind::ReflectionCutout => {
+                if capabilities.supports_water_reflection {
+                    self.cutout.len()
+                } else {
+                    0
+                }
+            }
             DrawListKind::ReflectionSun => {
                 if capabilities.supports_water_reflection {
                     self.reflection_sun.len()
@@ -875,10 +909,30 @@ impl FrameScratch {
                     0
                 }
             }
+            DrawListKind::ReflectionDeferredSkin => {
+                if capabilities.supports_water_reflection {
+                    self.reflection_deferred_skin.len()
+                } else {
+                    0
+                }
+            }
         };
 
         prepared.validate(&capabilities, candidates.len(), validate_list_len)?;
-        let compiled = super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan)?;
+        let compile_ctx = super::frame_plan_compiler::CompileContext {
+            shadow_cascade_count: if capabilities.supports_shadows && shadow_tile_size.is_some() {
+                capabilities
+                    .max_shadow_cascades
+                    .min(shadow_cascade_counts.len() as u8)
+            } else {
+                0
+            },
+            water_reflection_available: capabilities.supports_water_reflection
+                && view_purpose == crate::rendering::ViewPurpose::Main
+                && self.primary_water.is_some(),
+        };
+        let compiled =
+            super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan, compile_ctx)?;
 
         let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
         Ok(PreparedViewExecution {
