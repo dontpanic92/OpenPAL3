@@ -206,8 +206,7 @@ impl Ghost {
                 self.home = position;
                 self.roam_target = position;
                 self.retreating = false;
-                self.entity.transform().borrow_mut().set_position(&position);
-                role.sync_external_position(position);
+                role.place_overlap_position(position);
                 self.entity.set_visible(true);
                 GhostRecovery::FadeIn(0.)
             }
@@ -936,7 +935,12 @@ impl GhostHuntArena {
         entity.transform().borrow_mut().set_position(&position);
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let controller = controller.inner::<RoleController>();
-        controller.sync_external_position(position);
+        if kind != 0 {
+            // 0x414a66 initializes physical Y to zero; respawn uses the NAV point's Y.
+            self.component
+                .inner::<ScnScene>()
+                .initialize_ghost_overlap_pose(controller, Vec3::new(position.x, 0., position.z));
+        }
         controller.set_active(true);
         controller.idle();
         Ok(Ghost {
@@ -1225,7 +1229,19 @@ impl GhostHuntArena {
                 .remove_entities_by_name(&clamp.entity.name());
             false
         });
+        Self::separate_ghosts(scn, &round.ghosts);
         round.clamps.len() != pending_clamps
+    }
+
+    fn separate_ghosts(scn: &ScnScene, ghosts: &[Ghost]) {
+        // State 4 starts the source scan at slot one. Only the hidden recovery phase
+        // clears presence; a clamp or an in-progress fade does not disable the pair.
+        scn.step_ghost_hunt_overlap(
+            ghosts
+                .iter()
+                .filter(|ghost| !ghost.boss && !matches!(ghost.recovery, GhostRecovery::Hidden(_)))
+                .map(|ghost| ghost.entity.clone()),
+        );
     }
 
     /// Returns true only on the frame a setup trap defeats the boss.
@@ -2443,6 +2459,118 @@ mod tests {
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_ghost_hunt_separates_present_regular_ghosts_only() {
+        use radiance::scene::{CoreScene, DefaultSceneManager};
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            GameType::PAL3A,
+        ));
+        let scenes = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        scenes.push_scene(CoreScene::create());
+        let arena = GhostHuntArena::enter(&assets, &scenes).unwrap();
+        let scn = arena.component.inner::<ScnScene>();
+        let spawn = scn.nav().role_grid_position(0, ROUND_SPAWNS[0]).unwrap();
+        let mut ghosts = [0, 1, 1].map(|kind| {
+            arena
+                .build_ghost(&assets, kind, format!("test ghost {kind}"), spawn)
+                .unwrap()
+        });
+        let owners = ghosts
+            .each_ref()
+            .map(|ghost| RoleController::get_role_controller(ghost.entity.clone()).unwrap());
+        let [_, first, second] = owners
+            .each_ref()
+            .map(|owner| owner.inner::<RoleController>());
+        let radius_sum = ghosts[1].bind_radius + ghosts[2].bind_radius;
+        assert!(radius_sum > 5.);
+        let nav = scn.script_mutable_navigation().unwrap();
+        let origin = scn.nav_min_coord(0);
+        let (width, height) = scn.nav().get_map_size(0);
+        let contact = |push_allowed| {
+            (0..height as i32)
+                .flat_map(|z| (0..width as i32).map(move |x| (x, z)))
+                .find_map(|cell| {
+                    let start = scn.nav().role_grid_position(0, cell)?;
+                    let next = Vec3::new(start.x + 5., start.y, start.z);
+                    let pushed = Vec3::new(next.x - 1.1 * radius_sum, start.y, start.z);
+                    let is_walkable = |position| {
+                        let (x, z) = GhostHuntArena::nav_cell(position, origin);
+                        nav.cell(0, x, z)
+                            .map(|point| point.walkable && point.clearance >= 2)
+                    };
+                    (is_walkable(start) == Some(true)
+                        && is_walkable(next) == Some(true)
+                        && is_walkable(pushed) == Some(push_allowed))
+                    .then_some((start, next, pushed))
+                })
+                .unwrap()
+        };
+        let (start, next, pushed) = contact(true);
+        let (wall_start, wall_next, _) = contact(false);
+        drop(nav);
+        let aim_at = |position: Vec3| {
+            let mut camera = arena.scene.camera_mut();
+            camera.set_orthographic(800.);
+            camera
+                .transform_mut()
+                .set_position(&Vec3::add(&position, &Vec3::new(0., 0., 400.)))
+                .look_at(&position);
+        };
+        aim_at(start);
+        let boss_position = Vec3::new(start.x + 2., start.y, start.z);
+        ghosts[0]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&boss_position);
+        for (recovery, pushes) in [
+            (GhostRecovery::None, true),
+            (GhostRecovery::Clamped(1.), true),
+            (GhostRecovery::FadeOut(0.5), true),
+            (GhostRecovery::Hidden(1.), false),
+            (GhostRecovery::FadeIn(0.5), true),
+        ] {
+            ghosts[2].recovery = recovery;
+            first.place_overlap_position(start);
+            second.place_overlap_position(next);
+            GhostHuntArena::separate_ghosts(scn, &ghosts);
+            let expected = if pushes { pushed } else { start };
+            assert!((first.physical_position().x - expected.x).abs() < 0.001);
+            assert_eq!(second.physical_position().x, next.x);
+            assert_eq!(
+                ghosts[0].entity.transform().borrow().position().x,
+                boss_position.x
+            );
+        }
+        aim_at(wall_start);
+        first.place_overlap_position(wall_start);
+        second.place_overlap_position(wall_next);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        assert_eq!(first.physical_position().x, wall_start.x);
+
+        scn.set_role_overlap_waiting(true);
+        aim_at(Vec3::add(&start, &Vec3::new(2000., 0., 0.)));
+        first.place_overlap_position(start);
+        second.place_overlap_position(next);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        scn.set_role_overlap_waiting(false);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        assert_eq!(first.physical_position().x, start.x);
+        aim_at(start);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        assert_eq!(first.physical_position().x, start.x);
+        GhostHuntArena::separate_ghosts(scn, &ghosts);
+        assert!((first.physical_position().x - pushed.x).abs() < 0.001);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
     fn shipped_ghost_hunt_arena_round_trip_preserves_the_field() {
         use radiance::{
             comdef::IEntityExt,
@@ -2529,7 +2657,8 @@ mod tests {
             assert!(scn.nav().get(0, cell.0, cell.1).unwrap().distance_to_border >= 2);
         }
         assert!(ROUND_SPAWNS.into_iter().any(|cell| {
-            let expected = scn.nav().role_grid_position(0, cell).unwrap();
+            let mut expected = scn.nav().role_grid_position(0, cell).unwrap();
+            expected.y += 1.;
             Vec3::sub(&spawn, &expected).norm() < 0.001
         }));
         let boss = arena
@@ -2730,7 +2859,8 @@ mod tests {
             assert!(!ordinary.visible());
             assert!(ghost.recover(0.2, &round.eligible_spawns));
             assert!(ordinary.visible());
-            let position = ordinary.transform().borrow().position();
+            let owner = RoleController::get_role_controller(ordinary.clone()).unwrap();
+            let position = owner.inner::<RoleController>().physical_position();
             assert!(
                 round
                     .eligible_spawns

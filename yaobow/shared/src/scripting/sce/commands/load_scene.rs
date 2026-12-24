@@ -43,10 +43,12 @@ impl SceCommand for SceCommandLoadScene {
             let last_scene = scene_manager.scn_scene();
             if let Some(scene) = &last_scene {
                 let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
-                scene.snapshot_mechanisms(&mut state.global_state_mut().persistent_state_mut());
                 // PAL3A 4235ca resets the scene preset, not the global follow flag.
                 self.camera_follow_disabled =
                     state.asset_mgr().game() == crate::GameType::PAL3A && !scene.camera_following();
+                let mut persistent = state.global_state_mut().persistent_state_mut();
+                scene.snapshot_mechanisms(&mut persistent);
+                scene.snapshot_monster_presence(&mut persistent);
             }
             self.cpk_changed = last_scene
                 .and_then(|s| {
@@ -83,9 +85,10 @@ impl SceCommand for SceCommandLoadScene {
         }
         if let Some(scene) = scene_manager.scn_scene() {
             let excluded = state.take_objects_not_to_restore();
-            scene
-                .inner::<crate::openpal3::scene::ScnScene>()
-                .restore_mechanisms_excluding(&state.global_state().persistent_state(), &excluded);
+            let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            let persistent = state.global_state().persistent_state();
+            scene.restore_mechanisms_excluding(&persistent, &excluded);
+            scene.restore_monster_presence(&persistent);
         }
         let e = scene_manager.get_resolved_role(state, -1).unwrap();
         let r = RoleController::get_role_controller(e.clone()).unwrap();

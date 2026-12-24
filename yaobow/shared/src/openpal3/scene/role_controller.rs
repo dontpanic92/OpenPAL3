@@ -4,7 +4,7 @@ use crate::openpal3::presentation::Pal3ActorMaterialDef;
 use crosscom::ComRc;
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
-use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3Model, read_mv3};
+use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3File, Mv3Model, read_mv3};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{
     IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IComponentImpl, IEntity,
@@ -15,9 +15,9 @@ use radiance::components::mesh::{
     AnimatedMeshComponent, Geometry, MorphAnimationState, MorphTarget, StaticMeshComponent,
     TexCoord,
 };
-use radiance::math::{Mat44, Transform, Vec3};
+use radiance::math::{Mat44, Transform, Vec3, aabb_visible, transform_aabb};
 use radiance::rendering::{ComponentFactory, MaterialDef};
-use radiance::scene::CoreEntity;
+use radiance::scene::{CoreEntity, Frustum};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -205,6 +205,8 @@ pub struct RoleController {
     asset_mgr: Rc<AssetManager>,
     animations: DashMap<String, ComRc<IAnimatedMeshComponent>>,
     active_anim_name: RefCell<String>,
+    script_route_min_clearance: u8,
+    separation_radius: f32,
     playback_id: Cell<u64>,
     model_alpha: Cell<Option<f32>>,
     model_tint: Cell<Option<[f32; 3]>>,
@@ -249,6 +251,7 @@ pub struct RoleController {
     script_scale_applied: Cell<bool>,
     script_scale_basis: Cell<Option<[[f32; 3]; 3]>>,
     script_overlap: Cell<Option<i32>>,
+    overlap_attached: Cell<bool>,
     interaction_facing: Cell<i32>,
     interaction_pauses_patrol: Cell<bool>,
     // Native role+4f8 pending deactivation set by SCE 201 (RolePathOut).
@@ -337,6 +340,22 @@ impl RoleController {
         idle_anim_name: &str,
         idle_anim: ComRc<IAnimatedMeshComponent>,
     ) -> Self {
+        let initial_radius = asset_mgr
+            .initial_role_bounds(role_name, idle_anim_name)
+            .or_else(|| idle_anim.inner::<AnimatedMeshComponent>().model_bounds())
+            .map(|(min, max)| {
+                let x = f64::from(max.x - min.x);
+                let z = f64::from(max.z - min.z);
+                x.hypot(z) * f64::from(0.4_f32)
+            })
+            .filter(|radius| radius.is_finite());
+        let script_route_min_clearance = if asset_mgr.game() == crate::GameType::PAL3A
+            && matches!(role_name, "101" | "102" | "103" | "104" | "105")
+        {
+            initial_radius.map_or(2, |radius| ((radius / 12. - 1.) as u8).clamp(2, 6))
+        } else {
+            2
+        };
         let animations = DashMap::new();
         if !idle_anim_name.trim().is_empty() {
             animations.insert(idle_anim_name.to_string(), idle_anim);
@@ -363,6 +382,8 @@ impl RoleController {
             asset_mgr: asset_mgr.clone(),
             animations,
             active_anim_name: RefCell::new(idle_anim_name.to_string()),
+            script_route_min_clearance,
+            separation_radius: initial_radius.map_or(12., |radius| radius as f32),
             playback_id: Cell::new(0),
             model_alpha: Cell::new(None),
             model_tint: Cell::new(None),
@@ -401,7 +422,11 @@ impl RoleController {
             script_scale_work: Cell::new(None),
             script_scale_applied: Cell::new(false),
             script_scale_basis: Cell::new(None),
-            script_overlap: Cell::new(None),
+            script_overlap: Cell::new(
+                (asset_mgr.game().is_pal3_family() && initial_radius.is_some_and(|r| r < 6.))
+                    .then_some(1),
+            ),
+            overlap_attached: Cell::new(true),
             interaction_facing: Cell::new(0),
             interaction_pauses_patrol: Cell::new(false),
             script_pending_removal: Cell::new(false),
@@ -444,8 +469,7 @@ impl RoleController {
         self.animation_bounds(name.as_str())
     }
 
-    /// Native `0x41262c..0x412647` world-actor contact radius:
-    /// `0.4 * hypot(xlen, zlen)` from the actor's local bounding box.
+    /// Bounds of the active clip for encounter and interaction checks.
     pub fn encounter_radius(&self) -> f32 {
         let Some((min, max)) = self.collision_bounds() else {
             return 12.0;
@@ -475,6 +499,31 @@ impl RoleController {
 
     pub fn active_animation(&self) -> ComRc<IAnimatedMeshComponent> {
         self.active_anim().value().clone()
+    }
+
+    pub(super) fn publish_overlap_attachment(&self, frustum: &Frustum) {
+        if self.is_active() {
+            let bounds = self
+                .animations
+                .get(&*self.active_anim_name.borrow())
+                .and_then(|animation| animation.inner::<AnimatedMeshComponent>().model_bounds());
+            let attached = bounds.is_none_or(|(min, max)| {
+                // Field roles are roots; the render transform cache may still predate the push.
+                let transform = self.entity.transform();
+                let transform = transform.borrow();
+                let (min, max) = transform_aabb(
+                    [min.x, min.y, min.z],
+                    [max.x, max.y, max.z],
+                    transform.matrix(),
+                );
+                aabb_visible(min, max, frustum)
+            });
+            self.overlap_attached.set(attached);
+        }
+    }
+
+    pub(super) fn overlap_attached(&self) -> bool {
+        self.overlap_attached.get()
     }
 
     pub fn active_animation_name(&self) -> String {
@@ -861,7 +910,11 @@ impl RoleController {
         transform
             .set_position(&pos)
             .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI + yaw_deg.to_radians());
-        *self.entity.transform().borrow_mut() = transform;
+        // Keep the live transform's version advancing so the render cache sees each move.
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(*transform.matrix());
         self.reapply_script_scale();
     }
 
@@ -878,7 +931,11 @@ impl RoleController {
     }
 
     pub(super) fn counts_as_npc_target(&self) -> bool {
-        self.script_kind.get() != 2
+        !self.is_field_monster()
+    }
+
+    pub(super) fn is_field_monster(&self) -> bool {
+        self.script_kind.get() == 2
     }
 
     fn allows_interaction_facing(&self) -> bool {
@@ -1079,6 +1136,7 @@ impl RoleController {
     }
 
     pub(crate) fn play_script_action(&self, name: &str, repeat: i32) {
+        self.overlap_attached.set(true);
         if repeat == 0 {
             return;
         }
@@ -1319,12 +1377,16 @@ impl RoleController {
         };
         self.script_pending_removal.set(remove_on_finish);
         let (speed, force) = self.script_speed_force(mode);
-        let logical = self.entity.transform().borrow().position();
-        let position = self.script_pose.get().map_or(logical, |pose| {
-            Vec3::new(logical.x, pose.physical.y, logical.z)
-        });
+        let position = self.physical_position();
         let layer = self.nav_layer();
-        let route_result = scn.find_script_route(layer, position, cell);
+        let actor_height = self.script_logical_height().unwrap_or(position.y);
+        let route_result = scn.find_script_route(
+            layer,
+            position,
+            cell,
+            self.script_route_min_clearance,
+            actor_height,
+        );
         let face_target = {
             let mut movement = self.script_movement.borrow_mut();
             let motion = movement.get_or_insert_with(|| {
@@ -1345,11 +1407,9 @@ impl RoleController {
                     first_step
                 }
                 Ok(None) => None,
-                Err(_) => {
-                    if let Some(origin) = scn.nav_origin(layer) {
-                        let _ = motion.request_grid(position, origin, cell, speed, force);
-                    }
-                    motion.active().then(|| motion.final_target()).flatten()
+                Err(error) => {
+                    log::warn!("Could not find PAL3 scripted route to {cell:?}: {error:#}");
+                    None
                 }
             }
         };
@@ -1395,7 +1455,14 @@ impl RoleController {
         }
         self.script_pending_removal.set(false);
         self.clear_script_action();
-        match scn.find_script_route(layer, position, cell) {
+        let actor_height = self.script_logical_height().unwrap_or(position.y);
+        match scn.find_script_route(
+            layer,
+            position,
+            cell,
+            self.script_route_min_clearance,
+            actor_height,
+        ) {
             Ok(Some(route)) => {
                 let (speed, force) = self.script_speed_force(1);
                 self.start_script_route(route, speed, force);
@@ -1527,7 +1594,7 @@ impl RoleController {
         self.script_pose.get().map(|pose| pose.logical.y)
     }
 
-    pub(super) fn physical_position(&self) -> Vec3 {
+    pub(in crate::openpal3) fn physical_position(&self) -> Vec3 {
         let mut position = self.entity.transform().borrow().position();
         if let Some(pose) = self.script_pose.get() {
             position.y = pose.physical.y;
@@ -1537,6 +1604,19 @@ impl RoleController {
 
     pub(super) fn is_field_party_member(&self) -> bool {
         self.script_kind.get() == 0xff
+    }
+
+    pub(super) fn separation_radius(&self) -> f32 {
+        // Ordinary actions and scripted visual model swaps leave the native role radius intact.
+        self.separation_radius
+    }
+
+    pub(super) fn separation_min_clearance(&self) -> u8 {
+        self.script_route_min_clearance
+    }
+
+    pub(super) fn is_party_separation_eligible(&self) -> bool {
+        self.native_control_mode.get() != 4
     }
 
     pub(crate) fn set_script_height(&self, height: f32) {
@@ -1614,7 +1694,7 @@ impl RoleController {
         self.place_script_position_with_height(target, false)
     }
 
-    pub(super) fn place_overlap_position(&self, target: Vec3) {
+    pub(in crate::openpal3) fn place_overlap_position(&self, target: Vec3) {
         self.place_script_position_with_height(target, true);
     }
 
@@ -2443,19 +2523,10 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     create_mv3_animation_from_open_file(entity, component_factory, vfs, path, vfs.open(path)?)
 }
 
-pub(crate) fn create_mv3_animation_from_open_file(
-    entity: ComRc<IEntity>,
-    component_factory: &Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
-    path: &Path,
-    file: mini_fs::File,
-) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
-    let mv3file = read_mv3(&mut BufReader::new(file))?;
-    let mut frames = vec![];
-
+pub(crate) fn mv3_model_bounds(mv3file: &Mv3File) -> Option<(Vec3, Vec3)> {
     // Both the native light selector and the role bounds use the union of the
     // file's model boxes, independent of the current morph pose or subset.
-    let bounds = mv3file.models.first().map(|first| {
+    mv3file.models.first().map(|first| {
         let mut min = Vec3::new(-first.aabb_max[0], first.aabb_min[1], -first.aabb_max[2]);
         let mut max = Vec3::new(-first.aabb_min[0], first.aabb_max[1], -first.aabb_min[2]);
         for model in mv3file.models.iter().skip(1) {
@@ -2467,7 +2538,19 @@ pub(crate) fn create_mv3_animation_from_open_file(
             max.z = max.z.max(-model.aabb_min[2]);
         }
         (min, max)
-    });
+    })
+}
+
+pub(crate) fn create_mv3_animation_from_open_file(
+    entity: ComRc<IEntity>,
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    file: mini_fs::File,
+) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
+    let mv3file = read_mv3(&mut BufReader::new(file))?;
+    let mut frames = vec![];
+    let bounds = mv3_model_bounds(&mv3file);
     let light_sample = bounds.map(|(min, max)| {
         [
             0.5 * (min.x + max.x),

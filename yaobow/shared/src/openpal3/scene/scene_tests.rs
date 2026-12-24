@@ -7,6 +7,53 @@ use radiance::{
 };
 
 #[test]
+#[ignore = "requires local retail PAL3 and PAL3A assets; CPU scenes only"]
+fn shipped_town_patrol_positions_reach_the_render_transform() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    for (game, env, map, block, id) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "q01", "b", 38),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "q05", "q05", 48),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        root.load();
+        let component = root
+            .get_component(IScnSceneComponent::uuid())
+            .unwrap()
+            .query_interface::<IScnSceneComponent>()
+            .unwrap();
+        let scene = component.inner::<ScnScene>();
+        let entity = scene.get_role_entity(id).unwrap();
+        for _ in 0..250 {
+            scene.step_ambient_patrols(1. / 60.);
+            root.update(1. / 60.);
+        }
+        let start = entity.world_transform().position();
+        for _ in 0..4 {
+            scene.step_ambient_patrols(1. / 60.);
+            root.update(1. / 60.);
+            assert!(
+                Vec3::sub(
+                    &entity.world_transform().position(),
+                    &entity.transform().borrow().position()
+                )
+                .norm2()
+                    < 0.0001,
+                "{game:?} {map}/{block} role {id} did not publish its patrol position"
+            );
+        }
+        let moved = Vec3::sub(&entity.world_transform().position(), &start);
+        assert!(moved.x.hypot(moved.z) > 1., "{game:?} {map}/{block}");
+        root.unload();
+    }
+}
+
+#[test]
 fn hy_follow_requires_the_target_to_be_present_without_clearing_role_presence() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let (scene, _) = fixture(game);
@@ -137,17 +184,15 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             0,
         ));
         scene.finish_script_initial_navigation();
-        for (entity, owner) in &actors {
+        for (_, owner) in &actors {
             let role = owner.inner::<RoleController>();
             role.set_script_height_navigation(scene.nav.clone());
             role.set_native_presence(1);
-            entity
-                .transform()
-                .borrow_mut()
-                .set_position(&Vec3::new(60., 1., 60.));
+            role.place_script_position(Vec3::new(60., 0., 60.)).unwrap();
         }
         let (first, owner) = &actors[0];
         let role = owner.inner::<RoleController>();
+        first.set_name("ROLE_0");
         role.set_script_movement_source(0xff, 0);
         actors[1].1.inner::<RoleController>().walk();
         actors[2].1.inner::<RoleController>().set_native_presence(0);
@@ -156,8 +201,21 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(65., 1., 60.));
+        let run_target = scene
+            .player_movement_target(
+                0,
+                Vec3::new(40., 1., 60.),
+                Vec3::new(1., 0., 0.),
+                0.1,
+                Some(200.),
+                false,
+                Some(role),
+            )
+            .unwrap();
+        assert_eq!(run_target.x, 58.);
+        role.place_script_position(run_target).unwrap();
         scene.on_updating(0.);
-        assert!(first.transform().borrow().position().x < 60.);
+        assert!((first.transform().borrow().position().x - 38.6).abs() < 0.001);
         assert_eq!(actors[1].0.transform().borrow().position().x, 65.);
         first
             .transform()
@@ -193,6 +251,559 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
 }
 
 #[test]
+fn actor_overlap_waits_for_tracked_work_without_cancelling_paths() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        actors[2].1.inner::<RoleController>().set_native_presence(0);
+        let first = actors[0].1.inner::<RoleController>();
+        let second = actors[1].1.inner::<RoleController>();
+        for party in [false, true] {
+            actors[0]
+                .0
+                .set_name(if party { "ROLE_0" } else { "ROLE_7" });
+            first.set_script_movement_source(if party { 0xff } else { 0 }, 0);
+            for (role, x, target_x) in [(first, 60., 120.), (second, 65., 12.)] {
+                role.set_native_presence(1);
+                role.set_script_height_navigation(scene.nav.clone());
+                let start = Vec3::new(x, 0., 60.);
+                role.place_script_position(start).unwrap();
+                let route =
+                    super::super::ScriptRoute::new(&[start, Vec3::new(target_x, 0., 60.)]).unwrap();
+                role.start_script_route(route, 60., 120.);
+            }
+            scene.set_role_overlap_waiting(true);
+            scene.on_updating(0.);
+            assert_eq!(first.physical_position().x, 60.);
+            assert_eq!(second.physical_position().x, 65.);
+            assert!(first.has_active_script_movement());
+            assert!(second.has_active_script_movement());
+
+            scene.set_role_overlap_waiting(false);
+            scene.on_updating(0.);
+            assert!((first.physical_position().x - 38.6).abs() < 0.001);
+            assert_eq!(second.physical_position().x, 65.);
+            assert!(first.has_active_script_movement());
+            assert!(second.has_active_script_movement());
+        }
+    }
+}
+
+#[test]
+fn actor_separation_visits_later_party_before_source_npcs() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        for (index, ((entity, owner), x)) in actors.iter().zip([60., 70., 40.]).enumerate() {
+            let role = owner.inner::<RoleController>();
+            role.set_native_presence(1);
+            role.set_script_height_navigation(scene.nav.clone());
+            role.place_script_position(Vec3::new(x, 0., 60.)).unwrap();
+            if index < 2 {
+                entity.set_name(&format!("ROLE_{index}"));
+                role.set_script_movement_source(0xff, 0);
+            }
+        }
+        scene.step_role_overlap();
+        assert!((actors[0].1.inner::<RoleController>().physical_position().x - 66.4).abs() < 0.001);
+    }
+}
+
+#[test]
+fn actor_separation_uses_cached_source_attachments() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        scene.initialize_player_camera(Vec3::new(60., 0., 60.));
+        {
+            let mut camera = scene.scene.camera_mut();
+            *camera = radiance::scene::Camera::new();
+            camera.set_aspect(1.);
+            camera.set_orthographic(48.);
+            camera
+                .transform_mut()
+                .set_position(&Vec3::new(40., 0., 160.));
+        }
+        actors[2].1.inner::<RoleController>().set_native_presence(0);
+        let first = actors[0].1.inner::<RoleController>();
+        let second = actors[1].1.inner::<RoleController>();
+        for role in [first, second] {
+            role.set_native_presence(1);
+            role.set_script_height_navigation(scene.nav.clone());
+            role.active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .set_model_bounds((Vec3::new(-1., 0., -1.), Vec3::new(1., 2., 1.)));
+        }
+        let place = |role: &RoleController, x| {
+            role.place_script_position(Vec3::new(x, 0., 60.)).unwrap();
+        };
+        for party in [false, true] {
+            if party {
+                actors[0].0.set_name("ROLE_0");
+                first.set_script_movement_source(0xff, 0);
+            }
+            place(first, 60.);
+            place(second, 67.);
+            scene.set_role_overlap_waiting(true);
+            scene.on_updating(0.);
+            assert!(!second.overlap_attached());
+            scene.set_role_overlap_waiting(false);
+            scene.on_updating(0.);
+            assert_eq!(first.physical_position().x, 60.);
+
+            place(second, 64.5);
+            scene.on_updating(0.);
+            assert_eq!(first.physical_position().x, 60.);
+            assert!(second.overlap_attached());
+            scene.on_updating(0.);
+            assert!((first.physical_position().x - 38.1).abs() < 0.001);
+
+            place(first, 60.);
+            place(second, 67.);
+            scene.set_role_overlap_waiting(true);
+            scene.on_updating(0.);
+            scene.set_role_overlap_waiting(false);
+            second.play_script_action("attack", 0);
+            assert!(second.overlap_attached());
+            second.set_native_presence(0);
+            scene.on_updating(0.);
+            assert_eq!(first.physical_position().x, 60.);
+            second.set_native_presence(1);
+            scene.on_updating(0.);
+            assert!((first.physical_position().x - 40.6).abs() < 0.001);
+        }
+
+        assert!(!second.overlap_attached());
+        actors[1].0.set_name("ROLE_1");
+        second.set_script_movement_source(0xff, 0);
+        place(first, 60.);
+        scene.on_updating(0.);
+        assert!((first.physical_position().x - 40.6).abs() < 0.001);
+    }
+}
+
+#[test]
+fn actor_separation_applies_title_specific_type_two_pair_rules() {
+    use crate::GameType::{PAL3, PAL3A};
+
+    for (game, scene_type) in [(PAL3, 0), (PAL3, 2), (PAL3A, 0), (PAL3A, 2)] {
+        let (mut scene, actors) = fixture(game);
+        scene.scn_file.scene_type = scene_type;
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        actors[2].1.inner::<RoleController>().set_native_presence(0);
+        let party_scan = (game, scene_type) != (PAL3, 2);
+        for (kinds, pushed) in [
+            ([0, 2], true),
+            ([0xff, 0xff], party_scan),
+            ([0xff, 0], party_scan),
+            ([0xff, 2], scene_type == 0),
+        ] {
+            for (index, ((entity, owner), kind)) in actors.iter().zip(kinds).enumerate() {
+                let controller = owner.inner::<RoleController>();
+                entity.set_name(&format!("ROLE_{}", if kind == 0xff { index } else { 7 }));
+                controller.set_script_movement_source(kind, 0);
+                controller.set_native_presence(1);
+                controller.set_script_height_navigation(scene.nav.clone());
+                controller
+                    .place_script_position(Vec3::new(60. + 5. * index as f32, 0., 60.))
+                    .unwrap();
+            }
+            scene.step_role_overlap();
+            let first = actors[0].1.inner::<RoleController>().physical_position();
+            let expected = if pushed { 38.6 } else { 60. };
+            assert!(
+                (first.x - expected).abs() < 0.001,
+                "{game:?} type {scene_type}, {kinds:?}"
+            );
+            assert_eq!(
+                actors[1].1.inner::<RoleController>().physical_position().x,
+                65.
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_type_two_dungeons_keep_monster_contact_without_a_party_push() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    for (game, env, map, block) in [
+        (GameType::PAL3, "PAL3_ASSET_PATH", "m01", "1"),
+        (GameType::PAL3A, "PAL3A_ASSET_PATH", "m10", "2"),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        root.load();
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        let component = component.query_interface::<IScnSceneComponent>().unwrap();
+        let scene = component.inner::<ScnScene>();
+        assert_eq!(scene.scene_type(), 2);
+        let (slot, monster) = scene
+            .scn_file
+            .roles
+            .iter()
+            .enumerate()
+            .filter(|(_, role)| role.b1 == 2 && role.path_mode as u8 != 0 && role.dw74 != 0)
+            .find_map(|(slot, _)| {
+                let entity = scene.source_role_entities.borrow()[slot].clone()?;
+                let owner = RoleController::get_role_controller(entity)?;
+                let monster = owner.inner::<RoleController>();
+                (monster.is_active() && monster.script_overlap().is_none_or(|value| value == 0))
+                    .then_some((slot, owner))
+            })
+            .unwrap();
+        for entity in scene.role_entities() {
+            if let Some(owner) = RoleController::get_role_controller(entity) {
+                owner.inner::<RoleController>().set_native_presence(0);
+            }
+        }
+        let player_entity = scene.get_role_entity(0).unwrap();
+        let player = RoleController::get_role_controller(player_entity.clone()).unwrap();
+        let player = player.inner::<RoleController>();
+        let monster = monster.inner::<RoleController>();
+        let nav = scene.script_mutable_navigation().unwrap();
+        let (width, height) = scene.nav.get_map_size(0);
+        let (start, contact) = (0..height as i32)
+            .flat_map(|z| (0..width as i32).map(move |x| (x, z)))
+            .filter(|&(x, z)| {
+                nav.cell(0, x, z).is_some_and(|point| point.walkable)
+                    && scene
+                        .nav
+                        .script_path_cell(0, x, z, None)
+                        .is_some_and(|point| point.walkable)
+            })
+            .find_map(|cell| {
+                let start = scene.nav.role_grid_position(0, cell)?;
+                let contact = Vec3::new(start.x + 5., start.y, start.z);
+                let push = role_overlap_target(
+                    start,
+                    contact,
+                    player.separation_radius(),
+                    monster.separation_radius(),
+                )?;
+                let coord = scene.nav.role_cell(0, &push)?;
+                nav.actor_path_cell(0, coord, player.separation_min_clearance(), start.y + 1.)
+                    .is_some_and(|point| point.walkable)
+                    .then_some((start, contact))
+            })
+            .expect("authored NAV must offer a contact with a walkable push destination");
+        drop(nav);
+        for (role, position) in [(player, start), (monster, contact)] {
+            role.set_native_presence(1);
+            role.set_nav_layer(0);
+            role.place_script_position(position).unwrap();
+        }
+        let before = player.physical_position();
+        scene.step_role_overlap();
+        assert_eq!(player.physical_position().x, before.x);
+        assert_eq!(player.physical_position().z, before.z);
+        let trigger = scene
+            .poll_world_encounter_with_blockers(&player_entity, 1, [0; 2])
+            .expect("monster contact must still admit a battle");
+        assert_eq!(trigger.source_ordinal, slot);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_dungeons_retain_defeated_monster_presence_on_reentry() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    for (game, env, map, block, next_map, next_block) in [
+        (GameType::PAL3, "PAL3_ASSET_PATH", "m01", "1", "m01", "2"),
+        (
+            GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m10",
+            "2",
+            "q08",
+            "q08",
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let load = |map, block| {
+            let root = assets.load_scn(map, block);
+            root.load();
+            let component = root
+                .get_component(IScnSceneComponent::uuid())
+                .unwrap()
+                .query_interface::<IScnSceneComponent>()
+                .unwrap();
+            (root, component)
+        };
+        let (root, original) = load(map, block);
+        let scene = original.inner::<ScnScene>();
+        let mut monsters = scene
+            .scn_file
+            .roles
+            .iter()
+            .enumerate()
+            .filter(|(_, authored)| authored.saves_monster_presence())
+            .filter_map(|(slot, _)| {
+                let entity = scene.source_role_entities.borrow()[slot].clone()?;
+                let role = RoleController::get_role_controller(entity.clone())?;
+                role.inner::<RoleController>()
+                    .is_active()
+                    .then_some((slot, entity, role))
+            });
+        let (slot, entity, role) = monsters
+            .next()
+            .expect("fixture needs a present monster with SCN +0x81 clear");
+        let (control_slot, _, control) =
+            monsters.next().expect("fixture needs an untouched monster");
+        let control_presence = control.inner::<RoleController>().presence();
+        let position = entity.transform().borrow().position();
+        let moved = Vec3::add(&position, &Vec3::new(36., 0., -24.));
+        entity.transform().borrow_mut().set_position(&moved);
+        role.inner::<RoleController>().sync_external_position(moved);
+        scene
+            .capture_encounter_owner(slot)
+            .unwrap()
+            .finish(BattleReturn::ContinueStory {
+                restore_input: true,
+            });
+        assert_eq!(role.inner::<RoleController>().presence(), 0);
+
+        let mut state = PersistentState::new(game.app_name().into());
+        state.set_scene_name(map.into(), block.into());
+        scene.snapshot_mechanisms(&mut state);
+        scene.snapshot_monster_presence(&mut state);
+        root.unload();
+        let (adjacent_root, adjacent) = load(next_map, next_block);
+        let adjacent = adjacent.inner::<ScnScene>();
+        for (from, target_map, target_block) in
+            [(scene, next_map, next_block), (adjacent, map, block)]
+        {
+            let sce = assets.load_sce(from.name());
+            let mut command = vec![63, 0, 0, 0];
+            for name in [target_block, target_map] {
+                command.extend_from_slice(&((name.len() + 1) as u16).to_le_bytes());
+                command.extend_from_slice(name.as_bytes());
+                command.push(0);
+            }
+            assert!(
+                from.scn_file.nodes.iter().any(|node| {
+                    sce.procs.get(&node.sce_proc_id).is_some_and(|proc| {
+                        proc.inst
+                            .windows(command.len())
+                            .any(|bytes| bytes.eq_ignore_ascii_case(&command))
+                    })
+                }),
+                "{game:?} {}/{} must have a direct exit to {target_map}/{target_block}",
+                from.name(),
+                from.sub_name()
+            );
+        }
+        state.set_scene_name(next_map.into(), next_block.into());
+        adjacent.snapshot_mechanisms(&mut state);
+        adjacent.snapshot_monster_presence(&mut state);
+        adjacent_root.unload();
+
+        let (reentered_root, reentered) = load(map, block);
+        let reentered = reentered.inner::<ScnScene>();
+        reentered.restore_mechanisms(&state);
+        reentered.restore_monster_presence(&state);
+        let entity = reentered.source_role_entities.borrow()[slot]
+            .clone()
+            .unwrap();
+        let role = RoleController::get_role_controller(entity.clone()).unwrap();
+        assert_eq!(
+            role.inner::<RoleController>().presence(),
+            0,
+            "{game:?} {map}/{block}"
+        );
+        assert!(!entity.visible());
+        assert!(Vec3::sub(&entity.transform().borrow().position(), &position).norm2() < 0.0001);
+        let control = reentered.source_role_entities.borrow()[control_slot]
+            .clone()
+            .unwrap();
+        let control = RoleController::get_role_controller(control).unwrap();
+        assert_eq!(
+            control.inner::<RoleController>().presence(),
+            control_presence
+        );
+        reentered_root.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_fisherman_separation_uses_cached_radius_while_running() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3,
+    ));
+    let root = assets.load_scn("q01", "b");
+    root.load();
+    let component = root
+        .get_component(IScnSceneComponent::uuid())
+        .unwrap()
+        .query_interface::<IScnSceneComponent>()
+        .unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player_entity = scene.get_role_entity(0).unwrap();
+    let player = RoleController::get_role_controller(player_entity.clone()).unwrap();
+    let player = player.inner::<RoleController>();
+    let fisherman = scene.get_scene_npc(32).unwrap();
+    for other in scene
+        .role_entities()
+        .into_iter()
+        .filter_map(RoleController::get_role_controller)
+    {
+        other.inner::<RoleController>().set_native_presence(0);
+    }
+    let fisherman = RoleController::get_role_controller(fisherman).unwrap();
+    let fisherman = fisherman.inner::<RoleController>();
+    fisherman.set_native_presence(1);
+    player.set_native_presence(1);
+    player.run();
+    let raised_contact = Vec3::new(-1157.0154, 26.99518, 2085.036);
+    player_entity
+        .transform()
+        .borrow_mut()
+        .set_position(&raised_contact);
+    player.sync_external_position(raised_contact);
+    scene.step_role_overlap();
+    let pushed = player.physical_position();
+    assert_eq!(pushed.y, 0.);
+    assert_ne!(pushed.x, raised_contact.x);
+    assert_eq!(scene.nav.role_cell(0, &pushed), Some((100, 363)));
+
+    let start = Vec3::new(-1158.5525, 0., 2083.8145);
+    player.place_script_position(start).unwrap();
+    let old_target = role_overlap_target(
+        start,
+        fisherman.physical_position(),
+        player.encounter_radius(),
+        fisherman.encounter_radius(),
+    )
+    .unwrap();
+    assert_eq!(scene.nav.role_cell(0, &old_target), Some((101, 362)));
+    assert!(
+        !scene
+            .script_mutable_navigation()
+            .unwrap()
+            .cell(0, 101, 362)
+            .unwrap()
+            .walkable
+    );
+    scene.step_role_overlap();
+    assert_eq!(
+        scene.nav.role_cell(0, &player.physical_position()),
+        Some((100, 363))
+    );
+    let mut clearance = scene.nav.script_clearances.borrow()[0].clone();
+    clearance[363 * scene.nav.nav_file.maps[0].width as usize + 100] = 1;
+    scene
+        .script_mutable_navigation_mut()
+        .unwrap()
+        .sync_layer_clearances(0, &clearance);
+    player.place_script_position(start).unwrap();
+    scene.step_role_overlap();
+    assert_eq!(Vec3::sub(&player.physical_position(), &start).norm2(), 0.);
+}
+
+#[test]
+fn pal3a_actor_separation_checks_published_height_at_the_push_cell() {
+    let (mut scene, actors) = fixture(crate::GameType::PAL3A);
+    scene.nav = Rc::new(player_navigation_fixture(
+        (0., 0.),
+        (0, 0, 4, 4),
+        (8, 2, 8, 2),
+        0.,
+        0,
+    ));
+    let mut blocker = super::super::mechanism_tests::node(0, 51, u16::MAX);
+    blocker.position = Vec3::new(42., 100., 66.);
+    scene.scn_file.nodes.push(blocker);
+    scene
+        .script_object_models
+        .borrow_mut()
+        .push(Some(ScriptLoadedModel {
+            kind: 2,
+            bounds: Some(ScriptPathBox {
+                transform: radiance::math::Mat44::new_identity(),
+                size: Vec3::new(12., 20., 12.),
+            }),
+        }));
+    scene.finish_script_initial_navigation();
+    assert_eq!(
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .grid(0)
+            .unwrap()
+            .object_at((3, 5)),
+        Some(0)
+    );
+    for (index, (_, owner)) in actors.iter().enumerate() {
+        let role = owner.inner::<RoleController>();
+        role.set_native_presence(u32::from(index < 2));
+        role.set_script_height_navigation(scene.nav.clone());
+    }
+    actors[1]
+        .1
+        .inner::<RoleController>()
+        .place_script_position(Vec3::new(65., 0., 60.))
+        .unwrap();
+    let displaced = actors[0].1.inner::<RoleController>();
+    let physical = Vec3::new(60., 0., 60.);
+    for (height, expected_x) in [(90., 60.), (89., 38.6)] {
+        displaced.set_script_pose(super::super::ScriptMotionPose {
+            physical,
+            previous: physical,
+            ground: physical,
+            logical: Vec3::new(physical.x, height, physical.z),
+        });
+        scene.step_role_overlap();
+        assert!((displaced.physical_position().x - expected_x).abs() < 0.001);
+    }
+}
+
+#[test]
 fn authored_patrol_crosses_blocked_nav_and_preserves_overshoot() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let (mut scene, actors) = fixture(game);
@@ -221,9 +832,13 @@ fn authored_patrol_crosses_blocked_nav_and_preserves_overshoot() {
         assert_eq!(entity.transform().borrow().position().x, 30.);
         scene.step_ambient_patrols(1.);
         assert_eq!(entity.transform().borrow().position().x, 48.);
+        scene.scene.update(0.);
+        assert_eq!(entity.world_transform().position().x, 48.);
         scene.step_ambient_patrols(1.);
         let position = entity.transform().borrow().position();
         assert_eq!([position.x, position.y, position.z], [66., 1., 30.]);
+        scene.scene.update(0.);
+        assert_eq!(entity.world_transform().position().x, 66.);
         scene.step_ambient_patrols(1.);
         assert_eq!(entity.transform().borrow().position().x, 66.);
 
@@ -618,6 +1233,45 @@ pub(crate) fn fixture(
         instances.push((entity, controller));
     }
     (scene, instances)
+}
+
+#[test]
+fn scene_monster_records_exclude_flagged_roles_and_use_authored_ids() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut original, actors) = fixture(game);
+        original.scn_file.roles[0].index = 39;
+        original.scn_file.roles[1].index = 10;
+        original.scn_file.roles[2].index = 20;
+        original.scn_file.roles[2].path_mode = 0x101;
+        original.scn_file.roles[3].index = 30;
+        for ((_, role), raw_presence) in actors.iter().zip([0x102, 0, 0]) {
+            role.inner::<RoleController>()
+                .set_native_presence(raw_presence);
+        }
+        let mut state = PersistentState::new(game.app_name().into());
+        original.snapshot_monster_presence(&mut state);
+        let json = serde_json::to_string(&state).unwrap();
+        let mut state: PersistentState = serde_json::from_str(&json).unwrap();
+
+        let (mut loaded, actors) = fixture(game);
+        loaded.scn_file.roles = original.scn_file.roles.clone();
+        loaded.scn_file.roles.swap(1, 2);
+        loaded.restore_monster_presence(&state);
+        let presences = || {
+            actors
+                .iter()
+                .map(|(_, role)| role.inner::<RoleController>().presence())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(presences(), [1, 2, 1]);
+
+        actors[1].1.inner::<RoleController>().set_native_presence(0);
+        loaded.snapshot_monster_presence(&mut state);
+        original.restore_monster_presence(&state);
+        let original_entity = original.source_role_entities.borrow()[1].clone().unwrap();
+        let role = RoleController::get_role_controller(original_entity).unwrap();
+        assert_eq!(role.inner::<RoleController>().presence(), 0);
+    }
 }
 
 #[test]
@@ -1279,6 +1933,63 @@ fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() 
             )
             .is_none()
     );
+}
+
+#[test]
+fn pal3a_player_movement_uses_kind51_height_band() {
+    let game = crate::GameType::PAL3A;
+    let (mut scene, _) = fixture(game);
+    scene.nav = Rc::new(player_navigation_fixture(
+        (0., 0.),
+        (0, 0, 4, 4),
+        (3, 2, 4, 3),
+        0.,
+        0,
+    ));
+    scene.finish_script_initial_navigation();
+    let mut blocker = super::super::mechanism_tests::node(0, 51, u16::MAX);
+    blocker.position = Vec3::new(42., 1., 30.);
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 10., 12.),
+        }),
+    };
+    let mut clearances = vec![3; 256];
+    clearances[2 * 16 + 3] = 0;
+    *scene.script_mutable_navigation_mut().unwrap() =
+        ScriptInitialNavigation::new_with_global_switch(
+            &[blocker],
+            &[Some(model)],
+            vec![ScriptInitialLayer {
+                width: 16,
+                height: 16,
+                origin: (0., 0.),
+                clearances,
+            }],
+            ("m10", "2"),
+            game,
+            None,
+        )
+        .unwrap()
+        .to_mutable();
+    for (height, expected) in [(-5., true), (-4., false), (6., false), (7., true)] {
+        let target = scene.player_movement_target(
+            0,
+            Vec3::new(35., height, 30.),
+            Vec3::new(1., 0., 0.),
+            0.06,
+            Some(100.),
+            false,
+            None,
+        );
+        assert_eq!(
+            target.map(|p| p.x),
+            expected.then_some(41.),
+            "height {height}"
+        );
+    }
 }
 
 #[test]
@@ -2293,5 +3004,231 @@ fn world_encounter_poll_blocks_when_player_plays_native_action_c04() {
             "world encounter should resume once player returns to c01 ({})",
             game.app_name()
         );
+    }
+}
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_opening_script_route_reaches_its_destination() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3A,
+    ));
+    let root = assets.load_scn("q01", "q01");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let start = Vec3::new(993.7831, 0.9998698, -2982.0264);
+    let goal = (149, 60);
+    let route = scene
+        .find_script_route(0, start, goal, 2, start.y)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        scene.nav.role_cell(0, route.points().last().unwrap()),
+        Some(goal)
+    );
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_m10_height_blockers_publish_navigation_footprints() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3A,
+    ));
+    let root = assets.load_scn("m10", "2");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let nav = scene.script_mutable_navigation().unwrap();
+    let mut checked = 0;
+    let mut height_sensitive = 0;
+    for (slot, node) in scene.scn_file.nodes.iter().enumerate() {
+        if node.node_type != 51 {
+            continue;
+        }
+        let object = nav.object(slot).unwrap();
+        let half_height = object.model_box.as_ref().unwrap().size.y * 0.5;
+        assert!(half_height > 0.);
+        let [x0, z0, x1, z1] = object.footprint.as_ref().unwrap().bounds;
+        let grid = nav.grid(object.layer).unwrap();
+        let cell = (z0..=z1)
+            .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
+            .filter(|&cell| grid.object_at(cell) == Some(slot as u8))
+            .min_by_key(|&(x, z)| nav.cell(object.layer, x, z).unwrap().clearance)
+            .expect("authored blocker must own a live path cell");
+        let y = object.position.y;
+        let admitted = |height| {
+            nav.actor_path_cell(object.layer, cell, 2, height)
+                .unwrap()
+                .walkable
+        };
+        assert!(object.predicate.active);
+        let passes_inside = object.predicate.pass_state
+            && nav.cell(object.layer, cell.0, cell.1).unwrap().clearance >= 2;
+        assert_eq!(admitted(y), passes_inside, "blocker {}", node.index);
+        height_sensitive += usize::from(!passes_inside);
+        assert!(admitted(y - half_height - 1.));
+        assert!(admitted(y + half_height + 1.));
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+    assert!(height_sensitive > 0);
+
+    for (from, to, admits) in [((236, 52), (235, 52), false), ((224, 46), (225, 46), true)] {
+        let slot = nav.grid(0).unwrap().object_at(to).unwrap();
+        assert_eq!(scene.scn_file.nodes[usize::from(slot)].index, 6);
+        assert!(!nav.cell(0, to.0, to.1).unwrap().walkable);
+        let mut start = scene.nav.role_grid_position(0, from).unwrap();
+        start.y = scene.nav.role_ground_height(0, &start) + 1.;
+        let result = scene.player_movement_target(
+            0,
+            start,
+            Vec3::new((to.0 - from.0) as f32, 0., 0.),
+            0.06,
+            Some(200.),
+            false,
+            None,
+        );
+        assert_eq!(
+            result.and_then(|point| scene.nav.role_cell(0, &point)),
+            admits.then_some(to)
+        );
+    }
+}
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_type_one_room_reentry_resets_npcs_and_keeps_claimed_pickups() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    for (game, env, map, town, room, enter, exit, town_pickup) in [
+        (
+            GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "q01",
+            "b",
+            "bn01a",
+            163,
+            164,
+            36,
+        ),
+        (
+            GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "q05",
+            "q05",
+            "n01",
+            1001,
+            1002,
+            23,
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let sce = assets.load_sce(map);
+        let mut state = PersistentState::new(game.app_name().into());
+        let mut original_roles = [None, None];
+        for (visit, (block, kind, proc, destination, pickup)) in [
+            (town, 0, enter, room, town_pickup),
+            (room, 1, exit, town, 2),
+            (town, 0, enter, room, town_pickup),
+            (room, 1, exit, town, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = assets.load_scn_deferred(map, block);
+            root.load();
+            let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+            let component = component.query_interface::<IScnSceneComponent>().unwrap();
+            let scene = component.inner::<ScnScene>();
+            assert!((0..1000).any(|_| scene.advance_loading() == 1.));
+            assert_eq!(scene.scene_type(), kind);
+            assert!(
+                scene.scn_file.nodes.iter().any(|node| {
+                    node.active != 0
+                        && node.sce_proc_id == proc
+                        && node.node_type == if kind == 0 { 14 } else { 0 }
+                }),
+                "{game:?} {map}/{block} must link to procedure {proc}"
+            );
+            let mut load_scene = vec![63, 0, 0, 0];
+            for name in [destination, map] {
+                load_scene.extend_from_slice(&((name.len() + 1) as u16).to_le_bytes());
+                load_scene.extend_from_slice(name.as_bytes());
+                load_scene.push(0);
+            }
+            assert!(
+                sce.procs[&proc]
+                    .inst
+                    .windows(load_scene.len())
+                    .any(|bytes| bytes.eq_ignore_ascii_case(&load_scene))
+            );
+
+            scene.restore_mechanisms(&state);
+            state.set_scene_name(map.into(), block.into());
+            assert!(state.scene_role_presence().is_none());
+            assert!(state.scene_role_states().is_none());
+            scene.bind_role_presence(&mut state);
+            let (entity, role) = scene
+                .source_role_entities
+                .borrow()
+                .iter()
+                .flatten()
+                .find_map(|entity| {
+                    let role = RoleController::get_role_controller(entity.clone())?;
+                    let controller = role.inner::<RoleController>();
+                    (controller.presence() != 0 && !controller.is_field_monster())
+                        .then(|| (entity.clone(), role))
+                })
+                .expect("fixture needs a present ordinary NPC");
+            let controller = role.inner::<RoleController>();
+            let position = entity.transform().borrow().position();
+            let mut mechanisms = scene.mechanisms.borrow_mut();
+            let pickup = mechanisms
+                .iter_mut()
+                .find(|item| item.id == pickup)
+                .unwrap();
+            assert_eq!(pickup.kind, 24);
+            if visit < 2 {
+                original_roles[kind as usize] =
+                    Some((entity.name(), controller.presence(), position));
+                let moved = Vec3::add(&position, &Vec3::new(36., 0., -24.));
+                entity.transform().borrow_mut().set_position(&moved);
+                controller.sync_external_position(moved);
+                controller.set_native_presence(0);
+                assert!(pickup.claim_pickup());
+            } else {
+                let (name, presence, original) = original_roles[kind as usize].as_ref().unwrap();
+                assert_eq!(&entity.name(), name);
+                assert_eq!(controller.presence(), *presence);
+                assert!(Vec3::sub(&position, original).norm2() < 0.0001);
+                assert!(pickup.pickup_claimed(), "{game:?} {map}/{block}");
+                assert!(
+                    !pickup.claim_pickup(),
+                    "returning must not award the pickup twice"
+                );
+            }
+            drop(mechanisms);
+            scene.snapshot_mechanisms(&mut state);
+            root.unload();
+        }
     }
 }

@@ -36,12 +36,14 @@ pub use cvd_entity::{
 pub use effect::build_effect;
 pub use mechanism::MechanismState;
 pub(crate) use msh_actor::create_animation_from_msh;
+pub(super) use msh_actor::mesh_bounds;
 #[cfg(test)]
 pub(crate) use role_controller::actor_animation_tests::{
     alpha_test_factory, blink_melee_fixture, fixture as role_action_fixture,
     fixture_for_game as role_action_fixture_for_game,
 };
 pub(crate) use role_controller::create_mv3_animation_from_open_file;
+pub(super) use role_controller::mv3_model_bounds;
 pub use role_controller::{
     EncounterRoleOwner, MonsterAiConfig, MonsterAiState, RoleAnimationRepeatMode, RoleController,
     RoleState, SavedSceneRole, create_animated_mesh_from_mv3, create_mv3_entity,

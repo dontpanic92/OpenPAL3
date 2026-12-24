@@ -357,6 +357,8 @@ pub struct PersistentState {
         deserialize_with = "deserialize_role_states"
     )]
     scene_role_states: Option<SceneRoleStates>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    scene_monster_presence: HashMap<String, Vec<(u8, u8)>>,
     #[serde(default)]
     scene_mechanisms: HashMap<String, HashMap<u16, MechanismState>>,
     #[serde(default)]
@@ -437,6 +439,7 @@ impl PersistentState {
             sub_scene: None,
             scene_role_presence: None,
             scene_role_states: None,
+            scene_monster_presence: HashMap::new(),
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
             scene_object_positions: HashMap::new(),
@@ -1987,6 +1990,26 @@ impl PersistentState {
 
     pub(crate) fn bind_scene_role_states(&mut self, roles: SceneRoleStates) {
         self.scene_role_states = Some(roles);
+    }
+
+    pub(crate) fn scene_monster_presence(&self, scene: &str, block: &str) -> &[(u8, u8)] {
+        self.scene_monster_presence
+            .get(&format!("{scene}/{block}").to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn set_scene_monster_presence(
+        &mut self,
+        scene: &str,
+        block: &str,
+        presence: Vec<(u8, u8)>,
+    ) {
+        let key = format!("{scene}/{block}").to_ascii_lowercase();
+        if presence.is_empty() {
+            self.scene_monster_presence.remove(&key);
+        } else {
+            self.scene_monster_presence.insert(key, presence);
+        }
     }
 
     pub fn mechanism_states(

@@ -1,7 +1,9 @@
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use fileformats::mv3::read_mv3;
 use fileformats::pal3::effect::EffectCatalog;
 use fileformats::pal3::effect_link::EffectLinks;
+use fileformats::pal3::msh;
 use fileformats::pal3::scene_names::SceneNames;
 use ini::Ini;
 use mini_fs::MiniFs;
@@ -558,6 +560,130 @@ impl AssetManager {
             cow.into_owned()
         };
         Ini::load_from_str(&mv3_ini).unwrap()
+    }
+
+    pub(crate) fn initial_role_bounds(
+        &self,
+        role: &str,
+        presented_clip: &str,
+    ) -> Option<(Vec3, Vec3)> {
+        if !self.game.is_pal3_family() {
+            return None;
+        }
+        let directory = self.basedata_path.join("ROLE").join(role);
+        let primary = directory.join(role).with_extension("ini");
+        let definitions = match self.vfs.read_to_end(&primary) {
+            Ok(data) => vec![(primary, data)],
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (0..10)
+                .filter_map(|index| {
+                    let path = directory.join(format!("{index:02}.ini"));
+                    match self.vfs.read_to_end(&path) {
+                        Ok(data) => Some((path, data)),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                        Err(error) => {
+                            log::warn!(
+                                "Cannot read PAL3 actor definition {}: {error}",
+                                path.display()
+                            );
+                            None
+                        }
+                    }
+                })
+                .collect(),
+            Err(error) => {
+                log::warn!(
+                    "Cannot read PAL3 actor definition {}: {error}",
+                    primary.display()
+                );
+                return None;
+            }
+        };
+        let mut files = Vec::new();
+        for (path, data) in definitions {
+            let (text, _) = encoding_rs::GBK.decode_without_bom_handling(&data);
+            let is_mv3 = text
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains("#MV3#"));
+            let ini = match Ini::load_from_str(&text) {
+                Ok(ini) => ini,
+                Err(error) => {
+                    log::warn!(
+                        "Cannot parse PAL3 actor definition {}: {error}",
+                        path.display()
+                    );
+                    continue;
+                }
+            };
+            if !is_mv3 {
+                if files.is_empty()
+                    && let Some(mesh) = ini.get_from(Some("actor"), "mesh")
+                {
+                    let path = directory.join(mesh.replace('\\', "/"));
+                    return match self
+                        .vfs
+                        .read_to_end(&path)
+                        .and_then(|bytes| msh::read_mesh(&bytes))
+                    {
+                        Ok(mesh) => super::scene::mesh_bounds(&mesh),
+                        Err(error) => {
+                            log::warn!(
+                                "Cannot read PAL3 initial actor mesh {}: {error}",
+                                path.display()
+                            );
+                            None
+                        }
+                    };
+                }
+                continue;
+            }
+            for index in 1.. {
+                let Some(action) = ini.section(Some(format!("action_{index}"))) else {
+                    break;
+                };
+                if let (Some(name), Some(file)) = (action.get("name"), action.get("file")) {
+                    files.push((
+                        name.to_ascii_lowercase(),
+                        directory.join(file.replace('\\', "/")),
+                    ));
+                }
+            }
+        }
+        let prefix = role.as_bytes().first().copied();
+        let clips: &[&str] = match (self.game, prefix) {
+            (_, Some(b'1')) => &["c01"],
+            (GameType::PAL3, Some(b'2')) => &["z1"],
+            (GameType::PAL3, _) => &["z0", "z1"],
+            (GameType::PAL3A, _) if role.eq_ignore_ascii_case("dxa") => &["dxa"],
+            (GameType::PAL3A, _) if role.eq_ignore_ascii_case("dxd") => &["dxd"],
+            (GameType::PAL3A, Some(b'3' | b'4' | b'6' | b'B' | b'b')) => &["z0", "z1"],
+            _ => &["z1"],
+        };
+        let (_, path) = clips
+            .iter()
+            .find_map(|clip| files.iter().find(|(name, _)| name == clip))
+            .or_else(|| files.first())?;
+        if path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&self.mv3_path(role, presented_clip).to_string_lossy())
+        {
+            return None;
+        }
+        match self
+            .vfs
+            .open(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|file| read_mv3(&mut BufReader::new(file)))
+        {
+            Ok(mv3) => super::scene::mv3_model_bounds(&mv3),
+            Err(error) => {
+                log::warn!(
+                    "Cannot read PAL3 initial actor bounds {}: {error:#}",
+                    path.display()
+                );
+                None
+            }
+        }
     }
 
     pub fn load_role_anim_first<'a>(

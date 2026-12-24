@@ -3466,7 +3466,13 @@ fn shipped_ghost_form_reloads_clips_and_unblocks_the_authored_hold_action() {
     let old_clip = role.active_anim().clone();
     let old_playback = role.playback_id();
     assert!(!role.prepare_anim("j05"));
+    let cached_radius = role.separation_radius();
+    let cached_clearance = role.separation_min_clearance();
+    role.set_script_overlap(9);
     assert!(role.switch_idle_model("106"));
+    assert_eq!(role.separation_radius(), cached_radius);
+    assert_eq!(role.separation_min_clearance(), cached_clearance);
+    assert_eq!(role.script_overlap(), Some(9));
     assert_eq!(role.model_name(), "106");
     assert!(role.is_active());
     assert_eq!(role.state(), RoleState::Idle);
@@ -3551,6 +3557,58 @@ fn shipped_ghost_form_reloads_clips_and_unblocks_the_authored_hold_action() {
     assert_eq!(role.model_name(), "105");
 
     entity.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH; CPU models"]
+fn shipped_initial_separation_radius_is_independent_of_the_presented_clip() {
+    for (game, path) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH"),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH"),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+            game,
+        ));
+        let entity = CoreEntity::create("role".into(), false);
+        let (_, idle) = assets
+            .load_role_anim_first(entity.clone(), "101", &["c01"])
+            .unwrap();
+        let (_, run) = assets
+            .load_role_anim_first(entity.clone(), "101", &["c03"])
+            .unwrap();
+        let radius = |animation: &ComRc<IAnimatedMeshComponent>| {
+            let (min, max) = animation
+                .inner::<AnimatedMeshComponent>()
+                .model_bounds()
+                .unwrap();
+            (max.x - min.x).hypot(max.z - min.z) * 0.4
+        };
+        let expected = radius(&idle);
+        assert!((radius(&run) - expected).abs() > 0.1);
+        let role =
+            RoleController::new_from_idle_animation(entity, assets.clone(), "101", "c03", run);
+        assert_eq!(role.active_animation_name(), "c03");
+        assert!(
+            (role.separation_radius() - expected).abs() < 0.001,
+            "{game:?}"
+        );
+
+        if game == crate::GameType::PAL3A {
+            let entity = CoreEntity::create("role".into(), false);
+            let role = RoleController::new(entity, assets, "105", "c01").unwrap();
+            let before = (role.separation_radius(), role.separation_min_clearance());
+            role.set_script_overlap(9);
+            assert!(role.switch_model("106"));
+            assert_eq!(role.model_name(), "106");
+            assert_eq!(
+                (role.separation_radius(), role.separation_min_clearance()),
+                before
+            );
+            assert_eq!(role.script_overlap(), Some(9));
+        }
+    }
 }
 
 #[test]

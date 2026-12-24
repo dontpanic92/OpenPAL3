@@ -431,6 +431,25 @@ impl ScriptInitialNavigation {
                     plan.trigger_rectangle = None;
                     plan.object.pass_state = node.pal3a_moving_floor_initial_pass();
                 }
+                if game == GameType::PAL3A && plan.object.kind == 51 {
+                    plan.model_footprint = true;
+                }
+                if game == GameType::PAL3A
+                    && plan.object.kind == 25
+                    && plan.model_footprint
+                    && model.kind == 4
+                    && node.name.starts_with('+')
+                    && node.name != "+4"
+                {
+                    // 42d33a publishes the authored rectangle instead of model bounds.
+                    plan.model_footprint = false;
+                    plan.trigger_rectangle = Some([
+                        node.nav_trigger_coord_min.0,
+                        node.nav_trigger_coord_min.1,
+                        node.nav_trigger_coord_max.0,
+                        node.nav_trigger_coord_max.1,
+                    ]);
+                }
                 ensure!(
                     !(plan.object.kind == 24 && node.ladder_nav_coord1.1 == 1),
                     "PAL3 inventory-owned type24 activity is unbound at slot {slot}"
@@ -644,6 +663,18 @@ impl ScriptMutableNavigation {
     }
 
     pub fn cell(&self, layer: usize, x: i32, z: i32) -> Option<ScriptPathCell> {
+        let (clearance, object) = self.path_cell_inputs(layer, (x, z))?;
+        Some(ScriptPathCell::from_object(
+            clearance,
+            object.map(|object| object.predicate),
+        ))
+    }
+
+    fn path_cell_inputs(
+        &self,
+        layer: usize,
+        (x, z): Coord,
+    ) -> Option<(u8, Option<&ScriptMutableObject>)> {
         let grid = self.grids.get(layer)?;
         if x < 0 || z < 0 || x as usize >= grid.width || z as usize >= grid.height {
             return None;
@@ -651,8 +682,8 @@ impl ScriptMutableNavigation {
         let clearance = self.clearances[layer][z as usize * grid.width + x as usize];
         let object = grid
             .object_at((x, z))
-            .map(|slot| self.objects[slot as usize].as_ref().unwrap().predicate);
-        Some(ScriptPathCell::from_object(clearance, object))
+            .and_then(|slot| self.object(usize::from(slot)));
+        Some((clearance, object))
     }
 
     /// Native 4215b0 grid visibility against live mutable occupancy and raw terrain.
@@ -708,9 +739,78 @@ impl ScriptMutableNavigation {
         Some(ScriptPathCell { walkable, ..cell })
     }
 
-    /// Native 401560 grid search against live mutable occupancy and raw terrain.
+    /// Grid search against live mutable occupancy and raw terrain.
     pub fn find_path(&self, layer: usize, start: Coord, end: Coord) -> Result<Option<Vec<Coord>>> {
         find_script_path(start, end, |coord| self.cell(layer, coord.0, coord.1))
+    }
+
+    pub(super) fn actor_path_cell(
+        &self,
+        layer: usize,
+        coord: Coord,
+        min_clearance: u8,
+        actor_height: f32,
+    ) -> Option<ScriptPathCell> {
+        let (clearance, object) = self.path_cell_inputs(layer, coord)?;
+        let predicate = object.map(|object| object.predicate);
+        if !self.pal3a {
+            return Some(ScriptPathCell::from_object(clearance, predicate));
+        }
+        let terrain = clearance >= min_clearance;
+        let walkable = if let Some(blocker) =
+            object.filter(|object| object.predicate.active && object.predicate.kind == 51)
+        {
+            if terrain && blocker.predicate.pass_state {
+                true
+            } else {
+                let center = f64::from(blocker.position.y);
+                let half_height = f64::from(blocker.model_box.as_ref()?.size.y) * 0.5;
+                let y = f64::from(actor_height);
+                y < center - half_height || y > center + half_height
+            }
+        } else {
+            pal3a_route_walkable(terrain, predicate, true)
+        };
+        Some(ScriptPathCell {
+            walkable,
+            clearance,
+        })
+    }
+
+    /// Retail PAL3 408460 / PAL3A 409564 actor route request.
+    pub(super) fn find_role_path(
+        &self,
+        layer: usize,
+        start: Coord,
+        end: Coord,
+        min_clearance: u8,
+        actor_height: f32,
+    ) -> Result<Option<Vec<Coord>>> {
+        let cell = |coord| self.actor_path_cell(layer, coord, min_clearance, actor_height);
+        if !cell(start).is_some_and(|cell| cell.walkable) {
+            return Ok(None);
+        }
+        let mut goal = end;
+        if !cell(end).is_some_and(|cell| cell.walkable) {
+            // Both finders keep the ray's output even when it reports failure.
+            grid_ray(end, start, |coord| {
+                let walkable =
+                    self.path_cell_inputs(layer, coord)
+                        .is_some_and(|(clearance, object)| {
+                            let object = object.map(|object| object.predicate);
+                            if self.pal3a {
+                                pal3a_route_walkable(clearance > 1, object, false)
+                            } else {
+                                ScriptPathCell::from_object(clearance, object).walkable
+                            }
+                        });
+                if walkable {
+                    goal = coord;
+                }
+                walkable
+            });
+        }
+        find_script_path(start, goal, cell)
     }
 
     /// Native 423880 embedded-object destructor: cancels queued tasks and resets inline
@@ -1451,6 +1551,18 @@ impl ScriptPathCell {
     }
 }
 
+fn pal3a_route_walkable(terrain: bool, object: Option<ScriptPathObject>, actor: bool) -> bool {
+    let Some(object) = object.filter(|object| object.active) else {
+        return terrain;
+    };
+    match object.kind {
+        5 | 7 | 19 | 22 | 34 | 37 | 38 | 40 | 54 => terrain || object.pass_state,
+        56 if actor => terrain || object.pass_state,
+        11 if object.substate == 1_f32.to_bits() => terrain || object.pass_state,
+        _ => terrain && object.pass_state,
+    }
+}
+
 /// Native 4215b0 grid visibility, using the same occupancy predicate as path search.
 pub fn script_line_visible(
     start: Coord,
@@ -1462,6 +1574,13 @@ pub fn script_line_visible(
     {
         return false;
     }
+    grid_ray(start, end, |coord| {
+        cell(coord).is_some_and(|cell| cell.walkable)
+    })
+}
+
+// Visit from the first cell up to, but not including, the second.
+fn grid_ray(start: Coord, end: Coord, mut visit: impl FnMut(Coord) -> bool) -> bool {
     let dx = (i64::from(end.0) - i64::from(start.0)).abs();
     let dz = (i64::from(end.1) - i64::from(start.1)).abs();
     let step_x = if end.0 >= start.0 { 1 } else { -1 };
@@ -1472,7 +1591,7 @@ pub fn script_line_visible(
     let mut error = 2 * minor - major;
     let mut position = start;
     for _ in 0..major {
-        if !cell(position).is_some_and(|cell| cell.walkable) {
+        if !visit(position) {
             return false;
         }
         if error >= 0 {

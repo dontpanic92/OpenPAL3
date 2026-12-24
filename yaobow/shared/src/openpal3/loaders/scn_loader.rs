@@ -250,9 +250,8 @@ pub struct ScnRole {
     pub dw74: u32,
     pub dw78: u32,
     pub dw7c: u32,
-    // Offset 0x80: patrol path mode / flags (e.g. loop vs ping-pong in the high
-    // byte). Observed values {0..6, 0x101, 0x102, 0x103}.
-    // Ordinary encounters use the low byte as enemy count, not the full DWORD.
+    // At 0x80, ordinary encounters use the first byte as enemy count.
+    // At 0x81, zero enables scene-keyed presence snapshots for kind-2 roles.
     pub path_mode: u32,
     // Offset 0x84: patrol waypoint count (0..14).
     pub waypoint_count: u32,
@@ -265,6 +264,12 @@ pub struct ScnRole {
     // Offset 0x150: patrol move speed / rate ({0,20,22,25,30,40,50,55,60,65}).
     pub move_speed: u32,
     pub dw154: Vec<u32>,
+}
+
+impl ScnRole {
+    pub(crate) fn saves_monster_presence(&self) -> bool {
+        self.b1 == 2 && (self.path_mode >> 8) as u8 == 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

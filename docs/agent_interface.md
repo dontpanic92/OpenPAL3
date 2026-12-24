@@ -1319,9 +1319,123 @@ This extra check does not apply to PAL3 or replace the later height guard.
 Actor overlap is a separate pass in both titles (PAL3 `0x422f10` /
 `0x416220`, PAL3A `0x422ed1` / `0x413c85`). It compares physical positions
 and layer, respects the `RoleOverlap` flag, and attempts to move the chosen
-actor to 110% of the combined radii. OpenPAL3 uses the live NAV/object
-passability check for this push where available. Party-to-NPC separation moves
-the party actor, not whichever actor happens to be walking.
+actor to 110% of the combined radii. Both titles cache the separation radius
+when initializing the role (`0x4125d0` / `0x41081d`): they load the model's
+named INI or its numbered `00`–`09` definitions, select logical action zero,
+and measure `0.4 × hypot(width, depth)` at unit scale before any SCN-authored
+pose is applied. MV3 uses the selected action's aggregate model box (the
+first definition's first action if none was selected); MSH uses the fixed
+box enclosing the mesh's authored vertices. Action zero is not always the
+same clip: `1…` models use `c01`; PAL3 otherwise tries `z0` then `z1` except
+for `2…`, which uses `z1`. PAL3A tries `z0` then `z1` for `3…`, `4…`, `6…`,
+and `B…`/`b…`, uses named actions for `DXA`/`DXD`, and otherwise uses `z1`.
+A radius below 6 initially disables separation. The cached radius and
+PAL3A clearance survive later clip changes, scaling, and `LK_Ghost` body
+replacement (PAL3 `0x436b40`; PAL3A `0x43f290` loads the wrapper and
+refreshes action state without rerunning the radius initializer).
+PAL3 checks generic NAV/object passability for the push; PAL3A checks the
+displaced actor's clearance and published Y, including kind-51 blockers,
+when live navigation is available. Running into an NPC does not
+hit an NPC-shaped wall or invoke wall sliding: the run step is NAV-limited,
+and the separate actor pass moves the party actor away if the sampled
+positions overlap and the push destination passes NAV/object checks.
+There is no swept actor test or second push attempt when that cell is blocked.
+Native party roles start with a physical Y of zero, separate from the
+sampled ground and published render height. For example, PAL3's accepted
+push stores the physical candidate at `0x416386..0x41638f` and then publishes
+the sampled height through `0x412230` without overwriting physical Y.
+OpenPAL initializes the same split when loading party roles. Without it,
+a loaded or newly spawned party actor could use rendered height for its
+first contact, and subsequent successful pushes could amplify that false
+height difference until the 3D overlap test stopped admitting the pair.
+Beside the Q01/b fisherman (role 32), the former running-clip radius sent a
+controlled contact into empty clearance-1 cell `(101, 362)`; the cached
+radius sends the same contact into walkable cell `(100, 363)`. The retail
+pair routine preserves the already-advanced position if the candidate is
+rejected. This is a checked contact frame, not an end-to-end retail replay.
+In a windowed OpenPAL replay of PAL3 slot 7, starting the run from the nearby
+walkable contact position, the uninitialized physical Y rose from the
+published 26.995 to 43.763 while the fisherman's stayed at zero. That exceeded
+the combined radius of 42.171 before Jing Tian crossed. With the party pose
+initialized, the same held input stayed on the approach side for 135
+simulation steps at 60 Hz. The direct input from the exact save spawn was
+blocked by terrain and did not reach the fisherman.
+
+Tracked plot scripts or node waits suppress the entire overlap pass (PAL3
+`0x422f03..0x422f11`, PAL3A `0x422e47..0x422e5a`). This is the same wait
+registry used for encounter contact, not a check for locked player input or
+active movement work. PAL3's bamboo-grove Taoist sequence (`Q01/X`, SCE
+procedure 1005) sends roles 11–13 running in parallel and later runs Jing Tian
+to NAV `(118, 47)` beside role 12, without issuing `RoleOverlap`. A windowed
+OpenPAL replay entered the native trigger from a staged save, reached that
+exact XZ position, and returned player control with fast-forward off.
+
+When the pass is enabled, it adjusts position without cancelling either
+actor's work. For two source NPCs it pushes the earlier slot away from the
+later one, regardless of which is moving. A nonzero `RoleOverlap` still
+suppresses separation for that role. Each eligible party slot visits later
+party slots descending before visiting source slots ascending. Both titles
+require an active source's cached render-attachment result (`role+0x90`) in
+both source-vs-source and party-vs-source pairs. The role draw helpers
+(`0x412400` / `0x4105d8`) store the result of `gbActor::Attach`: a source
+outside the six-plane camera frustum is ineligible, while a bounding box
+that touches or straddles a plane is not rejected by that plane. This is
+independent of presence and does not gate party-vs-party pairs or encounter
+contact. Roles start with the result set; scripted action start also sets it
+(`0x414fa8` / `0x412be2`). Inactive roles do not refresh it. OpenPAL updates
+the cached result from the field camera and transformed model bounds after
+the pair pass, including during plot waits, for the next scan. Ghost Hunt
+uses the arena camera for the equivalent regular-ghost check.
+
+Both titles read the scene category from SCN offset `0x72`. In type 2, PAL3 (`0x422f94`)
+skips the party scan entirely; map-cell handling remains independent.
+PAL3A (`0x423061..0x423110`) keeps party pairs and skips `b1 == 2` monsters
+only in party-vs-source comparisons. Neither rule changes source-vs-source
+pairs, terrain collision, or encounter admission. Independently, PAL3A's
+manual movement commit (`0x4121b3` → `0x4210a0`) applies the same
+height-dependent kind-51 admission used for separation. A step into such a
+footprint can pass above or below the blocker even when its terrain
+clearance fails; this does not remove the other movement height guards.
+In a windowed OpenPAL3A replay of shipped `M10/2`, held stick input at
+60 Hz with fast-forward off crossed node 6's footprint from higher ground
+(`(223, 46)` through `(225, 46)` to `(226, 46)`). The lower approach
+from `(237, 52)` slid along the edge in `(236, 52)` without entering
+the blocked `(235, 52)` cell. Both approaches used temporary saves at
+authored floor heights; neither used teleportation to cross the footprint.
+Type 1 selects a separate retail scene bank but uses ordinary pair rules.
+The map/block cache hit skips resource reconstruction, not the role and node
+initializers (PAL3 `0x422a0c` → `0x41fa90`, PAL3A `0x42261d` →
+`0x41e8a6`). Normal departure captures scene-keyed object records, which are
+applied after reinitialization (PAL3 `0x569278` → `0x422c78`, PAL3A's
+departure hook `0x10006d8b` → `0x42280f`). Ordinary NPC presence and position
+reset to their authored values before entry scripts; claimed kind-24 pickups
+stay claimed. A CPU-scene regression checks both directions on the shipped
+PAL3 `Q01/B`–`BN01A` and PAL3A `Q05/Q05`–`N01` door routes, including a
+second visit to the room. It exercises deferred loading and scene snapshots,
+not live door input or entry-script execution.
+
+On ordinary departure, both retail titles also record `(authored role ID,
+low presence byte)` for kind-2 monsters whose SCN byte `+0x81` is zero.
+The role initializers copy that byte into runtime `+0x12d` (PAL3 `0x417103`,
+PAL3A `0x414d97`), and the departure loops filter on it (PAL3 `0x539219`,
+PAL3A `0x523a53`). Reentry applies the matching map/block record after the
+object records, using the first authored source slot with that ID (PAL3
+`0x538ee5` → `0x422050`, PAL3A `0x523863` → `0x421da2`). This keeps eligible
+defeated monsters absent without retaining their position, patrol state, or
+animation. Flagged monsters and ordinary NPCs are not captured by this path.
+OpenPAL saves these records separately from the current-scene checkpoint,
+whose source-ordinal actor state still takes precedence on file load.
+A CPU-scene regression follows the shipped PAL3 `M01/1`–`M01/2` and PAL3A
+`M10/2`–`Q08/Q08` routes after encounter-owner retirement. It checks that
+the defeated monster stays absent, its pose reloads from SCN, and an untouched
+monster remains present.
+
+In PAL3A Ghost Hunt, runtime state 4 skips boss slot 0 in the source scan
+(`0x422e6d`). After scene actors
+advance (`0x5180f2`), the pass compares regular ghosts in spawn order against
+later slots in reverse order. Hidden ghosts leave the scan until respawn
+(`0x5182ad`, `0x518239`); clamped ghosts and ghosts fading in or out remain
+eligible. The arena's type-2 rule still excludes party-vs-ghost pushes.
 
 Authored patrols advance independently of the player's input lock. A role
 with active script-owned movement or animation still yields to that work,
@@ -1338,6 +1452,10 @@ route, or test the terminal segment when that look-ahead leaves the route.
 Arrival does not snap to the endpoint, so a role can pause past it. Movement
 caps each 3D displacement at 18 units, bypasses wall checks, and updates
 facing from velocity even on a zero-delta walking tick.
+
+Patrol yaw updates must advance the existing entity transform's version.
+Replacing it with a fresh transform can reuse the cached version, leaving
+the walking animation visible at a stale position while the patrol advances.
 
 Live frame-stepped runs in PAL3 M01/1 and PAL3A M18/2 matched the expected
 planar displacement at 1/120, 1/60, and 1/30 seconds. Opposing arrows
@@ -7113,8 +7231,7 @@ neighbor, and returned points are cell centers ordered from start to endpoint.
 Replacing this with an unrestricted generic A* or treating success as exact
 arrival would change script wait/removal behavior.
 
-The host now exposes a tested CPU grid-search primitive, `find_script_path`,
-but does **not** yet use it for script actor movement. Another 39 original
+The host ports this grid search in `find_script_path`. Another 39 original
 controls cover varied clearance, four destination-clearance variants, a
 512x1 corridor and two compact relaxation-sensitive grids. In total, all 81
 original routes agree with the host. Native instruction hooks confirm existing
@@ -7134,13 +7251,45 @@ The host preserves the observed spill boundaries, strict best-heuristic fallback
 300-expansion budget and 256-point prefix limit. Unsupported clearance-table
 indices fail explicitly instead of inventing costs.
 
-This is not a host path-command migration or complete `408460` finder port:
-live occupancy/raw-clearance binding and world-coordinate conversion remain
-separate from the CPU search, route geometry/following and motion primitives.
-Actor metadata/mode bindings, terrain installation and action/path replacement
-also need faithful integration before SCE20/201/214 can become actor-owned.
-PAL3A shares these CPU primitives; ordinary encounter/unsupported-graphics gates
-remain unchanged.
+Live SCE20/201 and scripted clip routes call the shared search through the
+scene's mutable NAV grid. PAL3 `408460` and PAL3A `409564` first reject a
+blocked start. For a blocked goal, `421710` / `4216bc` scan from the goal
+toward the start, excluding the start, under generic passability. The finder
+uses the last admitted cell, or keeps the original goal if the first probe
+fails. In PAL3A the actor search can reject a cell that the ray admits:
+actors use minimum clearance 2, except initial models `101`–`105`, whose
+threshold is `trunc(radius / 12 - 1)` clamped to 2–6. Navigation points have
+zero Y in both titles; the ground is sampled during movement.
+
+Four controlled grids executed through each retail finder and search cover
+ordinary arrival, a ray interrupted by a wall, an unobstructed ray back
+toward the start, and an immediately rejected ray. These are separate from
+the 81 PAL3 search comparisons above.
+
+PAL3A's actor search has a separate rule for active kind-51 objects (`4210a0`):
+admit immediately if terrain meets the actor's clearance and the object's
+pass flag is set. Otherwise, admit only if the actor's published Y lies
+strictly outside the interval from object Y minus half the cached model-box
+height to object Y plus half that height. Both endpoints block, and being
+outside the interval bypasses terrain rejection. The generic goal-adjustment
+ray (`421238`) does not use actor height and still checks terrain and the pass
+flag.
+
+The scripted route grid registers kind-51 footprints, expanding the full
+model width and depth by one NAV cell each without changing the model height.
+Controlled calls into the retail predicate verified both height boundaries
+with different clearances and pass states. The shipped `M10/2` fixture
+verifies that all six kind-51 models publish occupied NAV cells with positive
+cached heights. The same predicate admits actor-separation pushes but is not
+used by ordinary field movement.
+
+PAL3A kind-25 `+` effects use their authored NAV rectangle instead of model
+bounds (`42d33a`). In `Q01/Q01` the opening route to `(149, 60)` previously
+failed because the grid builder required bounds for this effect. A shipped
+scene regression now checks that the route reaches that cell. A windowed
+OpenPAL3A replay with fast-forward off observed the leader walk the route,
+enter the `春日下蜀山` dialogue, and return to player control. This was not a
+live retail trajectory comparison.
 
 The host `ScriptRoute` CPU primitive now ports native route metrics,
 nearest-segment projection, arc-distance sampling and ordinary work2 steering.

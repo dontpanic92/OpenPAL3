@@ -67,6 +67,7 @@ pub struct ScnScene {
     chest_reactions: RefCell<Vec<ChestReaction>>,
     broken_chest_models: RefCell<HashSet<u16>>,
     mechanism_script_running: Cell<bool>,
+    role_overlap_waiting: Cell<bool>,
     mechanism_player: RefCell<Option<(ComRc<IEntity>, usize)>>,
     party_count: Cell<usize>,
     mechanism_notices: RefCell<Vec<String>>,
@@ -193,6 +194,7 @@ impl IComponentImpl for ScnScene {
         self.carry.borrow_mut().take();
         self.underweight_plate.set(None);
         self.pal3a_ground_contact.set(None);
+        self.role_overlap_waiting.set(false);
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -202,6 +204,11 @@ impl IComponentImpl for ScnScene {
     fn on_updating(&self, _delta_sec: f32) {
         if self.asset_mgr.game().is_pal3_family() {
             self.step_role_overlap();
+            if self.adventure_camera.borrow().is_some() {
+                self.publish_source_attachments(
+                    self.source_role_entities.borrow().iter().flatten().cloned(),
+                );
+            }
         }
     }
 }
@@ -301,6 +308,7 @@ impl ScnScene {
             chest_reactions: RefCell::new(vec![]),
             broken_chest_models: RefCell::new(HashSet::new()),
             mechanism_script_running: Cell::new(false),
+            role_overlap_waiting: Cell::new(false),
             mechanism_player: RefCell::new(None),
             party_count: Cell::new(1),
             mechanism_notices: RefCell::new(vec![]),
@@ -562,6 +570,48 @@ impl ScnScene {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn snapshot_monster_presence(&self, state: &mut PersistentState) {
+        if !self.asset_mgr.game().is_pal3_family() {
+            return;
+        }
+        let entities = self.source_role_entities.borrow();
+        let records = self
+            .scn_file
+            .roles
+            .iter()
+            .zip(entities.iter())
+            .filter(|(role, _)| role.saves_monster_presence())
+            .filter_map(|(role, entity)| {
+                let controller = RoleController::get_role_controller(entity.clone()?)?;
+                Some((
+                    role.index,
+                    controller.inner::<RoleController>().presence() as u8,
+                ))
+            })
+            .collect();
+        state.set_scene_monster_presence(self.name(), self.sub_name(), records);
+    }
+
+    pub(crate) fn restore_monster_presence(&self, state: &PersistentState) {
+        if !self.asset_mgr.game().is_pal3_family() {
+            return;
+        }
+        let entities = self.source_role_entities.borrow();
+        for &(id, presence) in state.scene_monster_presence(self.name(), self.sub_name()) {
+            let Some(slot) = self.scn_file.roles.iter().position(|role| role.index == id) else {
+                continue;
+            };
+            if let Some(controller) = entities
+                .get(slot)
+                .and_then(|entity| RoleController::get_role_controller(entity.clone()?))
+            {
+                controller
+                    .inner::<RoleController>()
+                    .set_native_presence(u32::from(presence));
+            }
+        }
     }
 
     pub fn snapshot_mechanisms(&self, state: &mut PersistentState) {
@@ -3568,11 +3618,24 @@ impl ScnScene {
                 }
             }
         }
-        let walkable = |position| {
-            self.nav
-                .role_cell(layer, &position)
-                .and_then(|(x, z)| nav.cell(layer, x, z))
-                .is_some_and(|cell| cell.walkable)
+        let walkable = |candidate| {
+            let Some((x, z)) = self.nav.role_cell(layer, &candidate) else {
+                return false;
+            };
+            if self.asset_mgr.game() == crate::GameType::PAL3A
+                && nav
+                    .grid(layer)
+                    .and_then(|grid| grid.object_at((x, z)))
+                    .and_then(|slot| nav.object(usize::from(slot)))
+                    .is_some_and(|object| object.predicate.active && object.predicate.kind == 51)
+            {
+                // PAL3A 0x4121b3 checks the same actor-height predicate as separation.
+                let min_clearance = controller.map_or(2, RoleController::separation_min_clearance);
+                return nav
+                    .actor_path_cell(layer, (x, z), min_clearance, position.y)
+                    .is_some_and(|cell| cell.walkable);
+            }
+            nav.cell(layer, x, z).is_some_and(|cell| cell.walkable)
         };
         if !pass_through_wall && !walkable(target) {
             target = controller
@@ -5411,67 +5474,134 @@ impl ScnScene {
             .collect()
     }
 
+    pub(crate) fn set_role_overlap_waiting(&self, waiting: bool) {
+        self.role_overlap_waiting.set(waiting);
+    }
+
     fn step_role_overlap(&self) {
-        if !self.nav.native {
+        if !self.nav.native || self.role_overlap_waiting.get() {
             return;
         }
         let nav = self.script_mutable_navigation().ok();
-        let roles: Vec<_> = self
-            .role_entities()
-            .into_iter()
-            .filter_map(RoleController::get_role_controller)
+        let sources: Vec<_> = self
+            .source_role_entities
+            .borrow()
+            .iter()
+            .flatten()
+            .cloned()
+            .filter_map(Self::overlap_role)
             .filter(|owner| {
                 let role = owner.inner::<RoleController>();
-                role.is_active() && role.script_overlap().is_none_or(|value| value == 0)
+                !role.is_field_party_member() && role.overlap_attached()
             })
             .collect();
-        let separate = |role: &RoleController, other: &RoleController| {
-            let layer = role.nav_layer();
-            if layer != other.nav_layer() {
-                return;
-            }
-            let Some(target) = role_overlap_target(
-                role.physical_position(),
-                other.physical_position(),
-                role.encounter_radius(),
-                other.encounter_radius(),
-            ) else {
-                return;
-            };
-            if self.nav.role_cell(layer, &target).is_some_and(|(x, z)| {
-                if let Some(nav) = &nav {
-                    nav.cell(layer, x, z).is_some_and(|point| point.walkable)
-                } else {
-                    self.nav
-                        .get(layer, x, z)
-                        .is_some_and(|point| point.distance_to_border >= 2)
-                }
-            }) {
-                role.place_overlap_position(target);
-            }
-        };
-        for (index, owner) in roles.iter().enumerate() {
+        self.separate_source_pairs(&sources, nav.as_deref());
+        let maze = self.scene_type() == 2;
+        // PAL3 0x422f94 skips party pairs but still runs the source scan above.
+        if maze && self.asset_mgr.game() == crate::GameType::PAL3 {
+            return;
+        }
+        let party: Vec<_> = (0..5)
+            .filter_map(|id| self.get_role_entity(id))
+            .filter_map(Self::overlap_role)
+            .filter(|owner| {
+                let role = owner.inner::<RoleController>();
+                role.is_field_party_member() && role.is_party_separation_eligible()
+            })
+            .collect();
+        // PAL3A 0x4230d9 ignores kind 2 only for party-vs-source pairs in type 2.
+        let party_sources = sources
+            .iter()
+            .filter(|owner| !maze || !owner.inner::<RoleController>().is_field_monster());
+        for (index, owner) in party.iter().enumerate() {
             let role = owner.inner::<RoleController>();
-            if !role.is_field_party_member() {
-                // Both retail NPC scans visit later source roles in descending order.
-                for other in roles[index + 1..].iter().rev() {
-                    let other = other.inner::<RoleController>();
-                    if !other.is_field_party_member() {
-                        separate(role, other);
-                    }
-                }
+            for other in party[index + 1..].iter().rev().chain(party_sources.clone()) {
+                self.separate_role_pair(role, other.inner::<RoleController>(), nav.as_deref());
             }
         }
-        for (index, owner) in roles.iter().enumerate() {
+    }
+
+    pub(crate) fn initialize_ghost_overlap_pose(&self, role: &RoleController, position: Vec3) {
+        role.set_script_height_navigation(self.nav.clone());
+        role.place_overlap_position(position);
+    }
+
+    pub(crate) fn step_ghost_hunt_overlap(&self, ghosts: impl Iterator<Item = ComRc<IEntity>>) {
+        let ghosts: Vec<_> = ghosts.collect();
+        if self.nav.native && !self.role_overlap_waiting.get() {
+            let sources: Vec<_> = ghosts
+                .iter()
+                .cloned()
+                .filter_map(Self::overlap_role)
+                .filter(|owner| owner.inner::<RoleController>().overlap_attached())
+                .collect();
+            let nav = self.script_mutable_navigation().ok();
+            self.separate_source_pairs(&sources, nav.as_deref());
+        }
+        self.publish_source_attachments(ghosts.into_iter());
+    }
+
+    fn publish_source_attachments(&self, sources: impl Iterator<Item = ComRc<IEntity>>) {
+        // The pair scan reads the result already published by the preceding draw phase.
+        let frustum = self.scene.camera().frustum();
+        for owner in sources.filter_map(RoleController::get_role_controller) {
+            owner
+                .inner::<RoleController>()
+                .publish_overlap_attachment(&frustum);
+        }
+    }
+
+    fn overlap_role(entity: ComRc<IEntity>) -> Option<ComRc<IRoleController>> {
+        RoleController::get_role_controller(entity).filter(|owner| {
             let role = owner.inner::<RoleController>();
-            if role.is_field_party_member() {
-                for (other_index, other) in roles.iter().enumerate() {
-                    let other = other.inner::<RoleController>();
-                    if !other.is_field_party_member() || other_index > index {
-                        separate(role, other);
-                    }
-                }
+            role.is_active() && role.script_overlap().is_none_or(|value| value == 0)
+        })
+    }
+
+    fn separate_source_pairs(
+        &self,
+        sources: &[ComRc<IRoleController>],
+        nav: Option<&ScriptMutableNavigation>,
+    ) {
+        for (index, owner) in sources.iter().enumerate() {
+            let role = owner.inner::<RoleController>();
+            for other in sources[index + 1..].iter().rev() {
+                self.separate_role_pair(role, other.inner::<RoleController>(), nav);
             }
+        }
+    }
+
+    fn separate_role_pair(
+        &self,
+        role: &RoleController,
+        other: &RoleController,
+        nav: Option<&ScriptMutableNavigation>,
+    ) {
+        let layer = role.nav_layer();
+        if layer != other.nav_layer() {
+            return;
+        }
+        let position = role.physical_position();
+        let Some(target) = role_overlap_target(
+            position,
+            other.physical_position(),
+            role.separation_radius(),
+            other.separation_radius(),
+        ) else {
+            return;
+        };
+        if self.nav.role_cell(layer, &target).is_some_and(|coord| {
+            if let Some(nav) = nav {
+                let height = role.script_logical_height().unwrap_or(position.y);
+                nav.actor_path_cell(layer, coord, role.separation_min_clearance(), height)
+                    .is_some_and(|point| point.walkable)
+            } else {
+                self.nav
+                    .get(layer, coord.0, coord.1)
+                    .is_some_and(|point| point.distance_to_border >= 2)
+            }
+        }) {
+            role.place_overlap_position(target);
         }
     }
 
@@ -6364,46 +6494,33 @@ impl ScnScene {
         layer: usize,
         start: Vec3,
         goal_cell: (i32, i32),
+        min_clearance: u8,
+        actor_height: f32,
     ) -> anyhow::Result<Option<super::script_route::ScriptRoute>> {
         let guard = self.script_mutable_navigation()?;
         let origin = guard
             .origin(layer)
             .ok_or_else(|| anyhow::anyhow!("Unverified PAL3 navigation layer {layer}"))?;
-        anyhow::ensure!(
-            start.x.is_finite() && start.z.is_finite(),
-            "Non-finite PAL3 route start coordinates"
-        );
-        let start_cell = (
-            ((start.x - origin.0) / 12.).trunc() as i32,
-            ((start.z - origin.1) / 12.).trunc() as i32,
-        );
+        let start_cell = self
+            .nav
+            .role_cell(layer, &start)
+            .ok_or_else(|| anyhow::anyhow!("Invalid PAL3 route start coordinates"))?;
         if start_cell == goal_cell {
             return Ok(None);
         }
-        let Some(path) = guard.find_path(layer, start_cell, goal_cell)? else {
+        let Some(path) =
+            guard.find_role_path(layer, start_cell, goal_cell, min_clearance, actor_height)?
+        else {
             return Ok(None);
         };
-        if path.len() < 2 {
-            return Ok(None);
-        }
-        let map = self
-            .nav
-            .nav_file
-            .maps
-            .get(layer)
-            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 NAV map for layer {layer}"))?;
         let waypoints: Vec<Vec3> = path
             .into_iter()
             .map(|(tx, tz)| {
-                let height = map
-                    .map
-                    .get(tz as usize)
-                    .and_then(|row| row.get(tx as usize))
-                    .map_or(0., |point| point.height);
+                // Native routes are flat; the role samples ground height as it moves.
                 Vec3::new(
-                    origin.0 + tx as f32 * 12. + 6.,
-                    height,
-                    origin.1 + tz as f32 * 12. + 6.,
+                    (f64::from(origin.0) + (f64::from(tx) + 0.5) * 12.) as f32,
+                    0.,
+                    (f64::from(origin.1) + (f64::from(tz) + 0.5) * 12.) as f32,
                 )
             })
             .collect();
@@ -6698,6 +6815,14 @@ impl ScnScene {
             let role = controller.inner::<RoleController>();
             role.set_script_height_navigation(self.nav.clone());
             role.set_script_movement_source(0xff, 0);
+            let logical = entity.transform().borrow().position();
+            let physical = Vec3::new(logical.x, 0., logical.z);
+            role.set_script_pose(ScriptMotionPose {
+                physical,
+                ground: physical,
+                logical,
+                previous: physical,
+            });
         }
         entity
     }

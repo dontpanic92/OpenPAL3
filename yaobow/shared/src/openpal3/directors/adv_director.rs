@@ -913,6 +913,13 @@ impl IDirectorImpl for AdventureDirector {
             advance.then_some(effective_dt),
             !was_loading && !props.sce_vm.is_loading(),
         );
+        if props.sce_vm.state().asset_mgr().game().is_pal3_family()
+            && let Some(scene) = props.scene_manager.scn_scene()
+        {
+            let scene = scene.inner::<ScnScene>();
+            props.refresh_field_waits(scene);
+            scene.set_role_overlap_waiting(!props.encounter_waits.is_idle());
+        }
         next
     }
 
@@ -2504,6 +2511,7 @@ impl AdventureDirectorProps {
         let excluded = self.sce_vm.state_mut().take_objects_not_to_restore();
         let global_state = self.sce_vm.global_state_mut();
         scn.restore_mechanisms_excluding(&global_state.persistent_state(), &excluded);
+        scn.restore_monster_presence(&global_state.persistent_state());
         if let Err(error) = scn.restore_role_presence(&global_state.persistent_state()) {
             log::warn!("Cannot restore scene role presence: {error:#}");
         }
@@ -2773,6 +2781,29 @@ impl AdventureDirectorProps {
             NpcApproach::Blocked => self.finish_npc_interaction(),
         }
         true
+    }
+
+    fn refresh_field_waits(&mut self, scn: &ScnScene) {
+        let scene_key = (scn.name().to_owned(), scn.sub_name().to_owned());
+        if self.tracked_scene_key.as_ref() != Some(&scene_key) {
+            // Scene transitions clear node waits, not registered script waits.
+            self.encounter_waits.clear_nodes();
+            self.tracked_scene_key = Some(scene_key);
+        }
+        for id in self.sce_vm.tracked_instance_ids() {
+            if !self.encounter_waits.script_waits().contains(&id) {
+                self.encounter_waits.add_script(id);
+            }
+        }
+        for id in scn.blocking_node_ids() {
+            if !self.encounter_waits.node_waits().contains(&id) {
+                self.encounter_waits.add_node(id);
+            }
+        }
+        self.encounter_waits.prune(
+            |id| self.sce_vm.is_instance_alive(id),
+            |id| scn.node_wait_state(id),
+        );
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
@@ -3198,27 +3229,7 @@ impl AdventureDirectorProps {
                 .and_then(|player| {
                     let scene_rc = self.scene_manager.scn_scene()?;
                     let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                    let scene_key = (scn.name().to_owned(), scn.sub_name().to_owned());
-                    if self.tracked_scene_key.as_ref() != Some(&scene_key) {
-                        // Native 53d1d0: scene transition clears node waits ONLY,
-                        // leaving tracked registered-script waits untouched until prune.
-                        self.encounter_waits.clear_nodes();
-                        self.tracked_scene_key = Some(scene_key);
-                    }
-                    for id in self.sce_vm.tracked_instance_ids() {
-                        if !self.encounter_waits.script_waits().contains(&id) {
-                            self.encounter_waits.add_script(id);
-                        }
-                    }
-                    for node_id in scn.blocking_node_ids() {
-                        if !self.encounter_waits.node_waits().contains(&node_id) {
-                            self.encounter_waits.add_node(node_id);
-                        }
-                    }
-                    self.encounter_waits.prune(
-                        |id| self.sce_vm.is_instance_alive(id),
-                        |node_id| scn.node_wait_state(node_id),
-                    );
+                    self.refresh_field_waits(scn);
                     scn.poll_world_encounter_with_blockers(
                         &player,
                         role_input_counter,

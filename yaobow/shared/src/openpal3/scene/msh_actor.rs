@@ -451,23 +451,29 @@ pub(crate) fn create_animation_from_msh(
         ],
         hold,
     );
-    let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-    let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
-    for section in &skin.mesh.sections {
-        for vertex in &section.vertices {
-            min.x = min.x.min(vertex.position[0]);
-            min.y = min.y.min(vertex.position[1]);
-            min.z = min.z.min(vertex.position[2]);
-            max.x = max.x.max(vertex.position[0]);
-            max.y = max.y.max(vertex.position[1]);
-            max.z = max.z.max(vertex.position[2]);
-        }
+    if let Some(bounds) = mesh_bounds(&skin.mesh) {
+        animation.set_model_bounds(bounds);
     }
-    animation.set_model_bounds((min, max));
     animation.set_vertex_sampler(Rc::new(move |time, looping, section, buffer| {
         skin.write(time, looping, section, buffer)
     }));
     Ok(ComRc::from_object(animation))
+}
+
+pub(crate) fn mesh_bounds(mesh: &msh::Mesh) -> Option<(Vec3, Vec3)> {
+    let mut positions = mesh.sections.iter().flat_map(|section| {
+        section
+            .vertices
+            .iter()
+            .map(|vertex| Vec3::from(vertex.position))
+    });
+    let first = positions.next()?;
+    Some(positions.fold((first, first), |(min, max), p| {
+        (
+            Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z)),
+            Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z)),
+        )
+    }))
 }
 
 #[cfg(test)]

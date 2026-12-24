@@ -262,6 +262,12 @@ impl ScriptPathBox {
                     self.size.z - 1.5 * cell_size,
                 )
             }
+        } else if pal3a && kind == 51 {
+            Vec3::new(
+                self.size.x + cell_size,
+                self.size.y,
+                self.size.z + cell_size,
+            )
         } else if pal3a && kind == 22 {
             // PAL3A 42d348: M09/2 shrinks both axes by 1.6 cells; other maps
             // expand X and shrink Z by 1.5 cells regardless of model aspect.

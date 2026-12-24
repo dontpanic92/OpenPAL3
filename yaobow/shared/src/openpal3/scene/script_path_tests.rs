@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn pal3a_role_path_uses_inclusive_kind51_height_bounds() {
+    let mut blocker = super::super::mechanism_tests::node(0, 51, u16::MAX);
+    blocker.position = Vec3::new(54., 100., 54.);
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 20., 12.),
+        }),
+    };
+    for (clearance, pass_state, expected) in [(3, false, false), (2, true, false), (3, true, true)]
+    {
+        blocker.w24 = if pass_state { 0x100 } else { 0 };
+        let mut clearances = vec![3; 64];
+        clearances[4 * 8 + 4] = clearance;
+        let nav = ScriptInitialNavigation::new_with_global_switch(
+            std::slice::from_ref(&blocker),
+            &[Some(model.clone())],
+            vec![ScriptInitialLayer {
+                width: 8,
+                height: 8,
+                origin: (0., 0.),
+                clearances,
+            }],
+            ("m10", "2"),
+            GameType::PAL3A,
+            None,
+        )
+        .unwrap()
+        .to_mutable();
+        assert_eq!(nav.grid(0).unwrap().object_at((4, 4)), Some(0));
+        for (height, admitted) in [(89., true), (90., expected), (110., expected), (111., true)] {
+            let path = nav.find_role_path(0, (4, 4), (7, 4), 3, height).unwrap();
+            assert_eq!(
+                path.is_some(),
+                admitted,
+                "{clearance}, {pass_state}, {height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn role_path_requests_match_retail_with_blocked_and_actor_only_goals() {
+    let direct = &[(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1)];
+    let detour = &[(0, 1), (1, 1), (2, 1), (3, 0), (4, 1), (5, 1)];
+    for (goal, middle, pal3, pal3a) in [
+        (3, 3, &direct[..], &direct[..]),
+        (2, 1, &detour[..], &detour[..5]),
+        (2, 3, &direct[..], &direct[..2]),
+        (1, 3, &direct[..5], &direct[..5]),
+    ] {
+        for (game, expected) in [(GameType::PAL3, pal3), (GameType::PAL3A, pal3a)] {
+            let mut clearances = vec![3; 7 * 3];
+            clearances[7 + 3] = middle;
+            clearances[7 + 5] = goal;
+            let nav = ScriptInitialNavigation::new_with_global_switch(
+                &[],
+                &[],
+                vec![ScriptInitialLayer {
+                    width: 7,
+                    height: 3,
+                    origin: (0., 0.),
+                    clearances,
+                }],
+                ("m01", "1"),
+                game,
+                None,
+            )
+            .unwrap()
+            .to_mutable();
+            assert_eq!(
+                nav.find_role_path(0, (0, 1), (5, 1), 3, 0.)
+                    .unwrap()
+                    .as_deref(),
+                Some(expected),
+                "{game:?}, goal clearance {goal}, ray clearance {middle}",
+            );
+        }
+    }
+}
+
+#[test]
 fn pal3a_selector_keeps_footprint_without_blocking_clear_terrain() {
     use crate::{GameType, openpal3::scene::mechanism_tests::node};
 
