@@ -175,6 +175,8 @@ pub struct WaterReflectionCameraPolicy {
     pub far_scale: f32,
     /// Whether the reflection shader should sample directional shadows (when rendered before reflection).
     pub sample_shadows: bool,
+    /// Apply secondary scene fog to the reflected world even without directional shadows.
+    pub use_secondary_world_fog: bool,
     /// Optional world-space Y clip plane (`Some(water_y)` for harbor reflection).
     pub world_clip_y: Option<f32>,
     /// Whether to allocate and bind the finite-depth sky reflection camera (`DrawListKind::ReflectionSky`).
@@ -260,6 +262,7 @@ pub trait ScenePreparer {
         WaterReflectionCameraPolicy {
             far_scale: 1.0,
             sample_shadows: true,
+            use_secondary_world_fog: false,
             world_clip_y: None,
             use_sky_camera: false,
             use_sun_camera: false,

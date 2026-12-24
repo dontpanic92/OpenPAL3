@@ -201,6 +201,7 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         radiance::rendering::WaterReflectionCameraPolicy {
             far_scale,
             sample_shadows: false,
+            use_secondary_world_fog: scope != WaterReflectionScope::SkyOnly,
             world_clip_y: Some(water_y),
             use_sky_camera: true,
             use_sun_camera: scope == WaterReflectionScope::Full,
@@ -320,6 +321,7 @@ mod tests {
             p.water_reflection_camera_policy(12.5, true, 0.75, WaterReflectionScope::Full);
         assert!((harbor_full.far_scale - 0.75).abs() < 1e-6);
         assert!(!harbor_full.sample_shadows);
+        assert!(harbor_full.use_secondary_world_fog);
         assert_eq!(harbor_full.world_clip_y, Some(12.5));
         assert!(harbor_full.use_sky_camera);
         assert!(harbor_full.use_sun_camera);
@@ -329,12 +331,18 @@ mod tests {
         let harbor_sky =
             p.water_reflection_camera_policy(12.5, true, 0.75, WaterReflectionScope::SkyOnly);
         assert!(!harbor_sky.use_sun_camera);
+        assert!(!harbor_sky.use_secondary_world_fog);
         assert!(!harbor_sky.cull_reflection_only);
+
+        let harbor_terrain =
+            p.water_reflection_camera_policy(12.5, true, 0.75, WaterReflectionScope::TerrainOnly);
+        assert!(harbor_terrain.use_secondary_world_fog);
 
         let non_harbor =
             p.water_reflection_camera_policy(12.5, false, 0.75, WaterReflectionScope::SkyOnly);
         assert!((non_harbor.far_scale - 1.0).abs() < 1e-6);
         assert!(non_harbor.sample_shadows);
+        assert!(!non_harbor.use_secondary_world_fog);
         assert_eq!(non_harbor.world_clip_y, None);
         assert!(!non_harbor.use_sky_camera);
         assert!(!non_harbor.use_sun_camera);

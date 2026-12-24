@@ -218,6 +218,29 @@ three-region projected shadow pass. General fog remains off for the title
 map, and the atlas-free harbor reflection, wake, and other skin programs
 are unchanged by this change.
 
+The retail reflection uses a separate fog path. In the 1280×720 mirror
+target (`8990418`), sky renders with fog disabled (`8990436`–`8990438`).
+After restoring the world projection (`8990447`), the pass enables linear
+D3D9 table fog from 1100 to 5000 (`8990461`–`8990463`; table mode set at
+`196`, vertex fog disabled at `197`). The perspective projection makes
+clip W the mirrored camera's forward depth. The inherited fog color is
+`0xff7a4e6c` (`4413484`). Both geometry-matched hull draws (`8991357`,
+`8991522`) use a null pixel shader, so this is not the main view's
+projected-shadow shader fog.
+
+Replaying the frame with only `8990462` omitted leaves the raw mirror
+unchanged before the reflected world draws. Across the 2,944 changed
+pixels written by the visible hull batch (`8991507`–`8991636`), mean RGB
+is `(111, 71, 97)` with fog versus `(35, 25, 17)` without it. Reflected
+terrain also changes. This isolates a difference in the mirror source
+before water compositing; the same toggle changes the scene color after
+the water draws as well (`8993289`, before Glow and UI). Yaobow now applies
+the authored secondary fog as linear distance fog on the harbor's reflected
+world camera, including terrain and deferred skin. The sky and sun keep
+separate unfogged cameras; the mirror remains atlas-free and the main
+camera's fog policy is unchanged. Residual water-compositing differences
+have not been isolated.
+
 The retail NPC factory loads the hull through the common role loader, which supplies the DFF and texture directory from the role record (PAL5Q `0x539cfc`–`0x539d1d`, `0x559d26`; PAL5 `0x5395b5`–`0x5395d6`). Role 13581's DFF is in `Effect\LHuiling`, but all 17 referenced maps resolve in its authored `Texture\BuildingP5W\jianzhu` directory. Yaobow uses the same role-aware actor loader for the hull, pedestrians, and gameplay actors. The hull's two textured atomics are untagged; its six tagged atomics are untextured socket boxes. The shared loader skips those helper meshes without removing their attachment frames.
 
 Ordinary NPC startup and `npc.SetAnim` do not depend on running under the menu. PAL5Q requests the NPC row's default action, or clip 0 when it is zero (`0x80f4bd`–`0x80f525`). PAL5 requests a nonzero default first, then separately requests clip 0 (`0x7e512d`–`0x7e51b8`). Yaobow keeps that order and falls back to looping the role's bound idle clip 200 only if no startup request starts an animation. For example, Prequel's opening NPCs 104 and 154 default to 0 but their roles bind only clip 200 for idle, with no clip 0. Lua `npc.SetAnim` explicitly requests playback even when the clip ID is unchanged (PAL5Q `0x8b106f` → `0x7375dd`; PAL5 `0x8740f4` → `0x735b8d`). Both pass the sentinel that selects the clip's authored repeat count (`0x50ac78` and `0x50a588`). Lua and internal locomotion requests do not use the startup fallback.

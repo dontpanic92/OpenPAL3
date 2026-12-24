@@ -456,6 +456,7 @@ fn external_game_policies_customize_lighting_packing_and_pass_order_without_radi
             WaterReflectionCameraPolicy {
                 far_scale: if harbor { far_scale } else { 1.0 },
                 sample_shadows: !harbor,
+                use_secondary_world_fog: false,
                 world_clip_y: harbor.then_some(water_y),
                 use_sky_camera: harbor,
                 use_sun_camera: harbor,
@@ -632,6 +633,7 @@ fn multi_view_isolation_plain_scene_and_two_custom_previews() {
             WaterReflectionCameraPolicy {
                 far_scale,
                 sample_shadows: !self.harbor_target,
+                use_secondary_world_fog: false,
                 world_clip_y: self.harbor_target.then_some(water_y),
                 use_sky_camera: self.harbor_target,
                 use_sun_camera: self.harbor_target,

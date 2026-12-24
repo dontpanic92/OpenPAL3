@@ -1207,10 +1207,11 @@ impl VulkanRenderingEngine {
                         r.set_lighting(lighting.0, &lighting.1);
                         r.set_sun(lighting.2);
                         r.set_custom_params(custom_frame_params);
-                        r.set_fog(lighting.3);
-                        if let Some(fog) = secondary_fog {
-                            r.set_secondary_fog(fog);
-                        }
+                        r.set_reflection_fog(
+                            lighting.3,
+                            secondary_fog,
+                            policy.use_secondary_world_fog,
+                        );
                         r.set_custom_fog(lighting.8.0, lighting.8.1);
                         r.set_emissive_scale(lighting.7);
                         r.set_time(time_s);

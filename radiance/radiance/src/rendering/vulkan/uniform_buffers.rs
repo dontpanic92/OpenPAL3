@@ -184,6 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn reflected_world_can_apply_secondary_fog_without_an_atlas() {
+        let identity = Mat44::new_identity();
+        let mut world = PerFrameUniformBuffer::new(&identity, &identity);
+        let fog = crate::scene::Fog::new([0.2, 0.4, 0.6], 100.0, 900.0);
+        world.set_reflection_fog(None, Some(fog), false);
+        assert_eq!(world.fog_params, [0.0, 100.0, 900.0, 1.0]);
+
+        world.set_reflection_fog(None, Some(fog), true);
+        assert_eq!(world.fog_params, [1.0, 100.0, 900.0, 0.0]);
+        assert_eq!(world.fog_color, [0.2, 0.4, 0.6, 0.0]);
+        assert_eq!(world.shadow_params[0], 0.0);
+
+        world.set_reflection_fog(None, None, true);
+        assert_eq!(world.fog_params, [0.0; 4]);
+    }
+
+    #[test]
     fn material_params_gpu_packs_misc_uv_skin_and_custom_flags() {
         let params = crate::rendering::MaterialParams {
             tint: [0.1, 0.2, 0.3, 0.4],
@@ -405,6 +422,21 @@ impl PerFrameUniformBuffer {
     pub(super) fn set_secondary_fog(&mut self, fog: crate::scene::Fog) {
         self.fog_color = [fog.color[0], fog.color[1], fog.color[2], 0.0];
         self.fog_params = [0.0, fog.start, fog.end, 1.0];
+    }
+
+    pub(super) fn set_reflection_fog(
+        &mut self,
+        general: Option<([f32; 3], f32, f32)>,
+        secondary: Option<crate::scene::Fog>,
+        use_secondary_world_fog: bool,
+    ) {
+        match secondary {
+            Some(fog) if use_secondary_world_fog => {
+                self.set_fog(Some((fog.color, fog.start, fog.end)));
+            }
+            Some(fog) => self.set_secondary_fog(fog),
+            None => self.set_fog(general),
+        }
     }
 
     /// Stamp the animation clock (elapsed seconds since engine start) into the
