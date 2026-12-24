@@ -30,6 +30,7 @@ members = [
     "tools/repacker",
     "tools/scn_inspect",
 ]
+default-members = ["yaobow/yaobow"]
 resolver = "3"
 
 [workspace.dependencies]
