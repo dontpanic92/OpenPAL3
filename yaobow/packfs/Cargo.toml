@@ -52,7 +52,7 @@ md5 = { version = "0.7", optional = true }
 mini-fs = { workspace = true }
 minilzo-rs = { git = "https://github.com/dontpanic92/minilzo-rs/", optional = true }
 miniz_oxide = { version = "0.7", optional = true }
-thiserror = "1.0"
+thiserror = { workspace = true }
 tomcrypt-sys = { version = "0.1", optional = true }
 xtea = { git = "https://github.com/Brekcel/xtea", optional = true }
 xxtea = { version = "0.2.0", optional = true }

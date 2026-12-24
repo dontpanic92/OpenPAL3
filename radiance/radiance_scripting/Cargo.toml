@@ -18,7 +18,7 @@ image = { workspace = true }
 imgui = { workspace = true }
 log = "0.4"
 rand = "0.8.3"
-uuid = "0.8"
+uuid = { workspace = true }
 
 [build-dependencies]
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }

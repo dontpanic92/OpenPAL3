@@ -16,7 +16,7 @@ imgui = { workspace = true }
 radiance = { path = "../radiance" }
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
 simple_logger = "4"
-uuid = "0.8"
+uuid = { workspace = true }
 
 [build-dependencies]
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }

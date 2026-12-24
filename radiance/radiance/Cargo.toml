@@ -24,9 +24,9 @@ mini-fs = { workspace = true }
 radiance-assets = { path = "../radiance-assets" }
 ypk = { path = "../ypk" }
 serde = { version = "1.0", features = ["derive"] }
-toml = "0.7"
+toml = { workspace = true }
 ttf-parser = "0.25"
-uuid = "0.8"
+uuid = { workspace = true }
 
 [dev-dependencies]
 radiance-shader-build = { path = "../shader-build" }

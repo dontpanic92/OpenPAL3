@@ -18,6 +18,6 @@ build = ["dep:walkdir", "dep:binrw", "dep:zstd", "dep:xxhash-rust", "dep:anyhow"
 anyhow = { version = "1", optional = true }
 p7 = { path = "../protosept/p7", optional = true }
 walkdir = { version = "2", optional = true }
-binrw = { version = "0.11", optional = true }
+binrw = { workspace = true, optional = true }
 zstd = { version = "0.13", optional = true }
 xxhash-rust = { version = "0.8.16", features = ["xxh3"], optional = true }

@@ -10,7 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 crosscom = { path = "../rust" }
 p7 = { path = "../../../radiance/protosept/p7" }
-uuid = "0.8"
+uuid = { workspace = true }
 libffi = "5"
 
 [dev-dependencies]

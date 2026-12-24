@@ -17,7 +17,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = ["all-games", "launcher", "agent", "video-bink"]
-all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian", "gujian2"]
+all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian"]
 pal3 = ["pal3-runtime", "shared/pal3"]
 pal3a = ["pal3-runtime", "shared/pal3a"]
 pal4 = ["shared/pal4"]
@@ -59,7 +59,7 @@ rand = "0.8.3"
 roxmltree = "0.18.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-uuid = "0.8"
+uuid = { workspace = true }
 
 [dependencies.log]
 version = "0.4.14"

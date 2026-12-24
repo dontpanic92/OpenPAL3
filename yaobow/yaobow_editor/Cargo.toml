@@ -36,7 +36,7 @@ serde = "1.0"
 serde_json = "1.0"
 simple_logger = "4"
 shared = { path = "../shared", default-features = false, features = ["all-games", "tools", "agent"] }
-uuid = "0.8"
+uuid = { workspace = true }
 wavefront_obj = "5.1.0"
 xxtea = "0.2.0"
 

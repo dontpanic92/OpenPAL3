@@ -321,8 +321,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 1.0.69",
- "uuid 0.8.2",
+ "thiserror 2.0.21",
+ "uuid",
  "ypk",
 ]
 
@@ -456,37 +456,13 @@ dependencies = [
 
 [[package]]
 name = "binrw"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "003da50fae3878bd26cc710742decd3412b8cfb396bc9b306e5e710106d207fb"
-dependencies = [
- "array-init",
- "binrw_derive 0.11.3",
- "bytemuck",
-]
-
-[[package]]
-name = "binrw"
 version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ad120d555272286c1017d25165ab8bd74806f13fc85b258484ec7e4ce75458f"
 dependencies = [
  "array-init",
- "binrw_derive 0.15.2",
+ "binrw_derive",
  "bytemuck",
-]
-
-[[package]]
-name = "binrw_derive"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfdce8fda72e8cc5038fb9e739e665d1f3072f7e3e24c573277b8fdce595ef72"
-dependencies = [
- "either",
- "owo-colors 3.5.0",
- "proc-macro2",
- "quote",
- "syn 1.0.109",
 ]
 
 [[package]]
@@ -496,7 +472,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6df92e0e9baae4dc82c7bad7715ca40c0a5c71539057bf2ea04a5c29c980410b"
 dependencies = [
  "either",
- "owo-colors 4.4.0",
+ "owo-colors",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -911,7 +887,7 @@ dependencies = [
  "byteorder",
  "encoding_rs",
  "mini-fs",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1139,7 +1115,7 @@ name = "crosscom"
 version = "0.1.0"
 dependencies = [
  "memoffset",
- "uuid 0.8.2",
+ "uuid",
 ]
 
 [[package]]
@@ -1154,7 +1130,7 @@ dependencies = [
  "crosscom-ccidl",
  "libffi",
  "p7",
- "uuid 0.8.2",
+ "uuid",
 ]
 
 [[package]]
@@ -1563,7 +1539,7 @@ name = "fileformats"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "binrw 0.11.3",
+ "binrw",
  "byteorder",
  "common",
  "dashmap",
@@ -1576,7 +1552,7 @@ dependencies = [
  "miniz_oxide 0.7.4",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "yaobow-macros",
 ]
 
@@ -1788,7 +1764,7 @@ dependencies = [
  "fnv",
  "gilrs-core",
  "log",
- "uuid 1.29.3",
+ "uuid",
  "vec_map",
 ]
 
@@ -1806,7 +1782,7 @@ dependencies = [
  "libudev-sys",
  "log",
  "nix 0.29.0",
- "uuid 1.29.3",
+ "uuid",
  "vec_map",
  "wasm-bindgen",
  "web-sys",
@@ -3451,12 +3427,6 @@ dependencies = [
 
 [[package]]
 name = "owo-colors"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1b04fb49957986fdce4d6ee7a65027d55d4b6d2265e5848bbb507b58ccfdb6f"
-
-[[package]]
-name = "owo-colors"
 version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c45bb4a6ae1280ec0803b1ef9d3455eb50f01efbbe1447ab020f1d54fba9d8"
@@ -3466,7 +3436,7 @@ name = "p7"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "binrw 0.15.2",
+ "binrw",
  "criterion",
  "indexmap",
  "libloading",
@@ -3494,7 +3464,7 @@ dependencies = [
  "mini-fs",
  "minilzo-rs",
  "miniz_oxide 0.7.4",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "tomcrypt-sys",
  "xtea",
  "xxtea",
@@ -3912,9 +3882,9 @@ dependencies = [
  "serde_json",
  "symphonia",
  "syn 2.0.119",
- "toml 0.7.8",
+ "toml",
  "ttf-parser",
- "uuid 0.8.2",
+ "uuid",
  "vitagl-sys",
  "vitasdk-sys",
  "vk-mem",
@@ -3941,7 +3911,7 @@ dependencies = [
  "log",
  "radiance",
  "simple_logger",
- "uuid 0.8.2",
+ "uuid",
 ]
 
 [[package]]
@@ -3959,7 +3929,7 @@ dependencies = [
  "radiance",
  "rand 0.8.8",
  "script-package",
- "uuid 0.8.2",
+ "uuid",
 ]
 
 [[package]]
@@ -4329,7 +4299,7 @@ name = "script-package"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "binrw 0.11.3",
+ "binrw",
  "p7",
  "walkdir",
  "xxhash-rust",
@@ -4447,7 +4417,7 @@ dependencies = [
  "agent_server",
  "anyhow",
  "base64",
- "binrw 0.11.3",
+ "binrw",
  "byteorder",
  "cfg_aliases",
  "common",
@@ -4487,9 +4457,9 @@ dependencies = [
  "script-package",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
- "toml 0.5.11",
- "uuid 0.8.2",
+ "thiserror 2.0.21",
+ "toml",
+ "uuid",
  "wavefront_obj",
  "xxtea",
 ]
@@ -5004,15 +4974,6 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.5.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4f7f0dd8d50a853a531c426359045b1998f04219d88799810762cd4ad314234"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "toml"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd79e69d3b627db300ff956027cc6c3798cef26d22526befdfcd12feeb6d2257"
@@ -5144,21 +5105,13 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "uuid"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
-dependencies = [
- "getrandom 0.2.17",
- "serde",
-]
-
-[[package]]
-name = "uuid"
 version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
@@ -6075,7 +6028,7 @@ dependencies = [
  "shared",
  "simple_logger",
  "simplelog",
- "uuid 0.8.2",
+ "uuid",
  "vergen",
 ]
 
@@ -6103,9 +6056,9 @@ dependencies = [
  "serde",
  "serde_json",
  "simple_logger",
- "thiserror 1.0.69",
- "toml 0.5.11",
- "uuid 0.8.2",
+ "thiserror 2.0.21",
+ "toml",
+ "uuid",
  "windows-sys 0.61.2",
  "yaobow_asset_patcher",
 ]
@@ -6142,7 +6095,7 @@ dependencies = [
  "serde_json",
  "shared",
  "simple_logger",
- "uuid 0.8.2",
+ "uuid",
  "wavefront_obj",
  "xxtea",
  "zip",
@@ -6153,7 +6106,7 @@ name = "ypk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "binrw 0.11.3",
+ "binrw",
  "mini-fs",
  "xxhash-rust",
  "zstd 0.13.6",

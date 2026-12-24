@@ -10,7 +10,7 @@ crate-type = [ "rlib" ]
 
 [features]
 default = []
-all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian", "gujian2"]
+all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian"]
 pal3 = ["pal3-runtime"]
 pal3a = ["pal3-runtime"]
 pal4 = ["fileformats/pal4", "packfs/cpk", "renderware", "cegui", "angelscript"]
@@ -40,7 +40,7 @@ desktop-dialogs = ["dep:native-dialog"]
 agent_server = { path = "../agent_server", optional = true }
 anyhow = "1.0"
 base64 = "0.22"
-binrw = "0.11"
+binrw = { workspace = true }
 byteorder = "1.3.4"
 common = { path = "../common" }
 crosscom = { path = "../../crosscom/runtime/rust" }
@@ -71,9 +71,9 @@ roxmltree = { version = "0.18.0", optional = true }
 rust-ini = "0.16.1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-thiserror = "1.0"
-toml = "0.5"
-uuid = "0.8"
+thiserror = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
 wavefront_obj = { version = "5.1.0", optional = true }
 xxtea = "0.2.0"
 
