@@ -11,8 +11,14 @@ use crate::rendering::{
 pub(super) struct CompileContext {
     /// Expected number of directional shadow cascades when shadows are active (0 when unavailable).
     pub shadow_cascade_count: u8,
-    /// True when water reflection/refraction GPU resources (UBO + target) are available for this view.
+    /// True when water reflection GPU resources (UBO + target) are available for this view.
     pub water_reflection_available: bool,
+    /// True when harbor water reflection/refraction GPU resources are available for this view.
+    pub harbor_water_available: bool,
+    /// True when bloom settings are active for this view.
+    pub bloom_available: bool,
+    /// True when light scatter settings are active for this view.
+    pub light_scatter_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +75,9 @@ pub(super) struct CompiledReadPixel {
 pub(super) struct CompiledFramePlan {
     pub pre_scene_ops: Vec<CompiledPreSceneOp>,
     pub shadow_cascade_mask: u8,
+    /// True iff a complete directional shadow cascade set was recorded before
+    /// the water reflection pass, so the reflection UBO may sample the shadow atlas.
+    pub water_reflection_shadows_ready: bool,
     pub main_target: Option<RenderTargetId>,
     pub main_before_refraction: Vec<CompiledMainOp>,
     pub has_refraction_copy: bool,
@@ -85,10 +94,17 @@ impl CompiledFramePlan {
     }
 
     pub fn compile(plan: &FramePlan, ctx: CompileContext) -> Result<Self, FramePlanError> {
+        let full_shadow_mask = if ctx.shadow_cascade_count == 0 {
+            0
+        } else if ctx.shadow_cascade_count >= 8 {
+            u8::MAX
+        } else {
+            (1u8 << ctx.shadow_cascade_count) - 1
+        };
         let mut pre_scene_ops: Vec<CompiledPreSceneOp> = Vec::new();
         let mut shadow_cascade_mask: u8 = 0;
         let mut last_shadow_pass: Option<(usize, &'static str)> = None;
-        let mut has_water_reflection = false;
+        let mut water_reflection_shadows_ready = false;
         let mut main_target: Option<RenderTargetId> = None;
         let mut main_before_refraction: Vec<CompiledMainOp> = Vec::new();
         let mut has_refraction_copy = false;
@@ -191,12 +207,34 @@ impl CompiledFramePlan {
                             });
                         }
                     };
+                    if matches!(
+                        list_kind,
+                        ReflectionListKind::ReflectionOnly
+                            | ReflectionListKind::ReflectionSun
+                            | ReflectionListKind::ReflectionDeferredSkin
+                    ) && !ctx.harbor_water_available
+                    {
+                        return Err(FramePlanError::UnsupportedOperation {
+                            pass_index,
+                            label,
+                            reason: "harbor-specific Reflection draw list requires harbor water resources",
+                        });
+                    }
                     let draw = CompiledReflectionDraw {
                         list: list_kind,
                         range: range.clone(),
                     };
                     match (*load_op, *depth) {
                         (LoadOp::Clear | LoadOp::DontCare, DepthPolicy::Clear) => {
+                            if shadow_cascade_mask != 0 && shadow_cascade_mask != full_shadow_mask {
+                                return Err(FramePlanError::UnsupportedOperation {
+                                    pass_index,
+                                    label,
+                                    reason: "WaterReflection cannot run between partial shadow cascades",
+                                });
+                            }
+                            water_reflection_shadows_ready =
+                                full_shadow_mask != 0 && shadow_cascade_mask == full_shadow_mask;
                             pre_scene_ops.push(CompiledPreSceneOp::WaterReflection(
                                 CompiledReflectionPass { draws: vec![draw] },
                             ));
@@ -222,7 +260,6 @@ impl CompiledFramePlan {
                             });
                         }
                     }
-                    has_water_reflection = true;
                 }
                 FramePass::DrawRange {
                     label,
@@ -326,11 +363,11 @@ impl CompiledFramePlan {
                             reason: "WaterRefraction CopyResolve does not support preserve_depth=true",
                         });
                     }
-                    if !ctx.water_reflection_available || !has_water_reflection {
+                    if !ctx.harbor_water_available {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
                             label,
-                            reason: "WaterRefraction CopyResolve requires an active WaterReflection pass and reflection resources",
+                            reason: "WaterRefraction CopyResolve requires harbor water resources",
                         });
                     }
                     if has_refraction_copy {
@@ -412,6 +449,13 @@ impl CompiledFramePlan {
                     }
                     match *effect {
                         FullscreenEffect::Bloom => {
+                            if !ctx.bloom_available {
+                                return Err(FramePlanError::UnsupportedOperation {
+                                    pass_index,
+                                    label,
+                                    reason: "Bloom Fullscreen pass requires active bloom settings",
+                                });
+                            }
                             if bloom || light_scatter || custom_fullscreen_effect.is_some() {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
@@ -429,6 +473,13 @@ impl CompiledFramePlan {
                             bloom = true;
                         }
                         FullscreenEffect::LightScatter => {
+                            if !ctx.light_scatter_available {
+                                return Err(FramePlanError::UnsupportedOperation {
+                                    pass_index,
+                                    label,
+                                    reason: "LightScatter Fullscreen pass requires active light scatter settings",
+                                });
+                            }
                             if light_scatter || custom_fullscreen_effect.is_some() {
                                 return Err(FramePlanError::UnsupportedOperation {
                                     pass_index,
@@ -475,25 +526,19 @@ impl CompiledFramePlan {
             }
         }
 
-        if shadow_cascade_mask != 0 {
-            let full_mask = if ctx.shadow_cascade_count >= 8 {
-                u8::MAX
-            } else {
-                (1u8 << ctx.shadow_cascade_count) - 1
-            };
-            if shadow_cascade_mask != full_mask {
-                let (pass_index, label) = last_shadow_pass.unwrap_or((0, "shadow-cascade"));
-                return Err(FramePlanError::UnsupportedOperation {
-                    pass_index,
-                    label,
-                    reason: "partial shadow cascade sets are unsupported; render all cascades or omit shadows",
-                });
-            }
+        if shadow_cascade_mask != 0 && shadow_cascade_mask != full_shadow_mask {
+            let (pass_index, label) = last_shadow_pass.unwrap_or((0, "shadow-cascade"));
+            return Err(FramePlanError::UnsupportedOperation {
+                pass_index,
+                label,
+                reason: "partial shadow cascade sets are unsupported; render all cascades or omit shadows",
+            });
         }
 
         Ok(Self {
             pre_scene_ops,
             shadow_cascade_mask,
+            water_reflection_shadows_ready,
             main_target,
             main_before_refraction,
             has_refraction_copy,
@@ -527,11 +572,17 @@ mod tests {
     const FULL_CTX: CompileContext = CompileContext {
         shadow_cascade_count: 3,
         water_reflection_available: true,
+        harbor_water_available: true,
+        bloom_available: true,
+        light_scatter_available: true,
     };
 
     const BASIC_CTX: CompileContext = CompileContext {
         shadow_cascade_count: 0,
         water_reflection_available: false,
+        harbor_water_available: false,
+        bloom_available: false,
+        light_scatter_available: false,
     };
 
     #[test]
@@ -631,9 +682,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_refraction_copy_without_reflection_or_with_preserve_depth() {
-        let mut no_refl = FramePlan::new();
-        no_refl.push(FramePass::DrawRange {
+    fn rejects_refraction_copy_without_harbor_resources_or_with_preserve_depth() {
+        let mut snap_only = FramePlan::new();
+        snap_only.push(FramePass::DrawRange {
             label: "pre",
             target: RenderTargetId::PrimaryColor,
             reads: vec![],
@@ -642,16 +693,20 @@ mod tests {
             list: DrawListKind::Main,
             range: 0..1,
         });
-        no_refl.push(FramePass::CopyResolve {
+        snap_only.push(FramePass::CopyResolve {
             label: "snap",
             src: RenderTargetId::PrimaryColor,
             dst: RenderTargetId::WaterRefraction,
             preserve_depth: false,
         });
+        // Rejected when harbor water resources are unavailable.
         assert!(matches!(
-            CompiledFramePlan::compile(&no_refl, FULL_CTX),
+            CompiledFramePlan::compile(&snap_only, BASIC_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
+        // Accepted when harbor water resources are available, even without WaterReflection.
+        let compiled = CompiledFramePlan::compile(&snap_only, FULL_CTX).expect("valid refraction");
+        assert!(compiled.has_refraction_copy);
 
         let mut with_depth = FramePlan::new();
         with_depth.push(FramePass::DrawRange {
@@ -680,6 +735,132 @@ mod tests {
         });
         assert!(matches!(
             CompiledFramePlan::compile(&with_depth, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn water_reflection_shadows_ready_tracks_per_pass_shadow_order() {
+        // Shadows before WaterReflection -> water_reflection_shadows_ready = true.
+        let mut shadows_first = FramePlan::new();
+        for cascade in 0..3 {
+            shadows_first.push(FramePass::DrawRange {
+                label: "shadow",
+                target: RenderTargetId::ShadowMap,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(cascade),
+                range: 0..1,
+            });
+        }
+        shadows_first.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![RenderTargetId::ShadowMap],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        let compiled = CompiledFramePlan::compile(&shadows_first, FULL_CTX).expect("valid");
+        assert!(compiled.has_shadows());
+        assert!(compiled.water_reflection_shadows_ready);
+
+        // WaterReflection before Shadows -> shadows active for main scene, but not reflection.
+        let mut refl_first = FramePlan::new();
+        refl_first.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        for cascade in 0..3 {
+            refl_first.push(FramePass::DrawRange {
+                label: "shadow",
+                target: RenderTargetId::ShadowMap,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(cascade),
+                range: 0..1,
+            });
+        }
+        let compiled = CompiledFramePlan::compile(&refl_first, FULL_CTX).expect("valid");
+        assert!(compiled.has_shadows());
+        assert!(!compiled.water_reflection_shadows_ready);
+
+        // WaterReflection interleaved between partial shadow cascades -> rejected.
+        let mut interleaved = FramePlan::new();
+        interleaved.push(FramePass::DrawRange {
+            label: "shadow-0",
+            target: RenderTargetId::ShadowMap,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::ShadowCascade(0),
+            range: 0..1,
+        });
+        interleaved.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        for cascade in 1..3 {
+            interleaved.push(FramePass::DrawRange {
+                label: "shadow",
+                target: RenderTargetId::ShadowMap,
+                reads: vec![],
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::ShadowCascade(cascade),
+                range: 0..1,
+            });
+        }
+        assert!(matches!(
+            CompiledFramePlan::compile(&interleaved, FULL_CTX),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn harbor_reflection_lists_require_harbor_water_and_work_without_refraction() {
+        let mut plan = FramePlan::new();
+        plan.push(FramePass::DrawRange {
+            label: "refl",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Clear,
+            depth: DepthPolicy::Clear,
+            list: DrawListKind::Reflection,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "refl-only",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
+            list: DrawListKind::ReflectionOnly,
+            range: 0..1,
+        });
+
+        let compiled = CompiledFramePlan::compile(&plan, FULL_CTX).expect("valid harbor refl");
+        assert!(!compiled.has_refraction_copy);
+
+        let non_harbor = CompileContext {
+            harbor_water_available: false,
+            ..FULL_CTX
+        };
+        assert!(matches!(
+            CompiledFramePlan::compile(&plan, non_harbor),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
     }
@@ -898,8 +1079,26 @@ mod tests {
             depth: DepthPolicy::None,
             effect: FullscreenEffect::LightScatter,
         });
-        let compiled = CompiledFramePlan::compile(&valid, BASIC_CTX).expect("valid bloom+scatter");
+        let compiled = CompiledFramePlan::compile(&valid, FULL_CTX).expect("valid bloom+scatter");
         assert!(compiled.bloom && compiled.light_scatter);
+
+        // Invalid: Bloom or LightScatter requested when effect settings are unavailable.
+        let no_bloom = CompileContext {
+            bloom_available: false,
+            ..FULL_CTX
+        };
+        assert!(matches!(
+            CompiledFramePlan::compile(&valid, no_bloom),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
+        let no_scatter = CompileContext {
+            light_scatter_available: false,
+            ..FULL_CTX
+        };
+        assert!(matches!(
+            CompiledFramePlan::compile(&valid, no_scatter),
+            Err(FramePlanError::UnsupportedOperation { .. })
+        ));
 
         // Invalid: LightScatter before Bloom
         let mut reversed = FramePlan::new();
@@ -929,7 +1128,7 @@ mod tests {
             effect: FullscreenEffect::Bloom,
         });
         assert!(matches!(
-            CompiledFramePlan::compile(&reversed, BASIC_CTX),
+            CompiledFramePlan::compile(&reversed, FULL_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
 
@@ -953,7 +1152,7 @@ mod tests {
             effect: FullscreenEffect::LightScatter,
         });
         assert!(matches!(
-            CompiledFramePlan::compile(&transient, BASIC_CTX),
+            CompiledFramePlan::compile(&transient, FULL_CTX),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
     }

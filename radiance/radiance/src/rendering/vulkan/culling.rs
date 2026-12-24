@@ -930,6 +930,15 @@ impl FrameScratch {
             water_reflection_available: capabilities.supports_water_reflection
                 && view_purpose == crate::rendering::ViewPurpose::Main
                 && self.primary_water.is_some(),
+            harbor_water_available: view_purpose == crate::rendering::ViewPurpose::Main
+                && has_harbor_refraction,
+            bloom_available: capabilities.supports_fullscreen_effects
+                && view_purpose == crate::rendering::ViewPurpose::Main
+                && lighting.bloom.is_some(),
+            light_scatter_available: capabilities.supports_fullscreen_effects
+                && view_purpose == crate::rendering::ViewPurpose::Main
+                && camera.is_some()
+                && lighting.light_scatter.is_some(),
         };
         let compiled =
             super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan, compile_ctx)?;

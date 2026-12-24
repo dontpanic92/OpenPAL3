@@ -98,6 +98,7 @@ pub(super) struct ReflectionCameras {
     pub sky: PerFrameUniformBuffer,
     pub sun: Option<PerFrameUniformBuffer>,
     pub scope: crate::scene::WaterReflectionScope,
+    pub harbor: bool,
 }
 
 pub(super) struct WaterCameraFrames {
@@ -165,8 +166,7 @@ pub(super) fn writes_water_refraction_mask(
 }
 
 pub(super) fn is_harbor_deferred_skin(object: &super::render_object::VulkanRenderObject) -> bool {
-    object.material().program_spec().surface_role()
-        == crate::rendering::SurfaceRole::DeferredSkin
+    object.material().program_spec().surface_role() == crate::rendering::SurfaceRole::DeferredSkin
         && object.material().key().blend == crate::rendering::BlendMode::AlphaBlend
 }
 

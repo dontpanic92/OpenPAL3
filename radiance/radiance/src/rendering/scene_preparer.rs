@@ -382,7 +382,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
                 range: 0..ctx.reflection_only_count,
             });
         }
-        if ctx.reflection_sun_count > 0 {
+        if harbor && ctx.reflection_sun_count > 0 {
             plan.push(FramePass::DrawRange {
                 label: "water-reflection-sun",
                 target: RenderTargetId::WaterReflection,

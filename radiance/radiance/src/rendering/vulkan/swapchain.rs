@@ -449,12 +449,15 @@ impl SwapChain {
         let color_visibility = color_visibility.filter(|_| compiled.read_pixel.is_some());
         let scatter = scatter.filter(|_| compiled.light_scatter);
 
-        let harbor_requested = water_reflection_ubo.is_some() && compiled.has_refraction_copy;
+        let harbor_reflection_requested =
+            water_reflection_ubo.is_some_and(|cameras| cameras.harbor);
+        let harbor_refraction_requested = compiled.has_refraction_copy;
+        let harbor_requested = harbor_reflection_requested || harbor_refraction_requested;
         // Keep the offscreen path when the swapchain cannot supply the refraction blit.
         let scatter_needs_offscreen = scatter.is_some()
             && !self.light_scatter_unavailable
             && self.logical.is_none()
-            && harbor_requested
+            && harbor_refraction_requested
             && !self
                 .capabilities
                 .supported_usage_flags
@@ -525,8 +528,12 @@ impl SwapChain {
                 }
             }
         }
-        let harbor_active = harbor_requested && self.harbor_water.is_some();
-        if water_reflection_ubo.is_some() && !harbor_active && self.water_reflection.is_none() {
+        let harbor_reflection_active = harbor_reflection_requested && self.harbor_water.is_some();
+        let harbor_refraction_active = harbor_refraction_requested && self.harbor_water.is_some();
+        if water_reflection_ubo.is_some()
+            && !harbor_reflection_active
+            && self.water_reflection.is_none()
+        {
             match WaterReflectionPass::new(
                 &self.instance,
                 self.physical_device,
@@ -546,7 +553,7 @@ impl SwapChain {
                 Err(e) => log::error!("WaterReflectionPass creation failed: {e}"),
             }
         }
-        let reflection = if harbor_active {
+        let reflection = if harbor_reflection_active {
             self.harbor_water.as_ref().map(|pass| &pass.reflection)
         } else {
             self.water_reflection.as_ref()
@@ -560,7 +567,7 @@ impl SwapChain {
                 pass.sampler(),
             );
         }
-        if harbor_active && let Some(pass) = &self.harbor_water {
+        if harbor_refraction_active && let Some(pass) = &self.harbor_water {
             self.descriptor_manager.write_water_refraction_binding(
                 per_frame_descriptor_set,
                 pass.refraction.color_view(image_index),
@@ -613,7 +620,7 @@ impl SwapChain {
                 }
                 CompiledPreSceneOp::WaterReflection(refl_pass) => {
                     if let Some(cameras) = water_reflection_ubo {
-                        let (sky_ds, sun_ds) = if harbor_active {
+                        let (sky_ds, sun_ds) = if harbor_reflection_active {
                             self.harbor_water.as_mut().map_or((None, None), |pass| {
                                 (
                                     Some(pass.sky_camera_frames.write(image_index, &cameras.sky)),
@@ -626,7 +633,7 @@ impl SwapChain {
                         } else {
                             (None, None)
                         };
-                        let reflection = if harbor_active {
+                        let reflection = if harbor_reflection_active {
                             self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
                         } else {
                             self.water_reflection.as_mut()
@@ -652,7 +659,7 @@ impl SwapChain {
                                         .offset(vk::Offset2D::default().x(0).y(0))
                                         .extent(refl_extent),
                                 )
-                                .clear_values(if harbor_active {
+                                .clear_values(if harbor_reflection_active {
                                     &harbor_clear
                                 } else {
                                     &clear_values
@@ -671,7 +678,7 @@ impl SwapChain {
                                     height: refl_extent.height as f32,
                                 },
                             );
-                            let pipelines = if harbor_active {
+                            let pipelines = if harbor_reflection_active {
                                 &mut self.harbor_water.as_mut().unwrap().scene_pipelines
                             } else {
                                 &mut self.pipeline_manager
@@ -771,7 +778,7 @@ impl SwapChain {
                                         }
                                     }
                                     ReflectionListKind::ReflectionOnly => {
-                                        if harbor_active {
+                                        if harbor_reflection_active {
                                             let slice = &reflection_only[draw.range.clone()];
                                             match cameras.scope {
                                                 crate::scene::WaterReflectionScope::SkyOnly => {}
@@ -834,7 +841,7 @@ impl SwapChain {
                                         }
                                     }
                                     ReflectionListKind::ReflectionDeferredSkin => {
-                                        if harbor_active
+                                        if harbor_reflection_active
                                             && matches!(
                                                 cameras.scope,
                                                 crate::scene::WaterReflectionScope::Full
@@ -941,7 +948,7 @@ impl SwapChain {
                 Some((constants, main_ubo.for_harbor_scatter(camera.near_clip())))
             });
         let native_scatter = native_scatter && scatter.is_some();
-        let snapshot = if harbor_active {
+        let snapshot = if harbor_refraction_active {
             self.prepare_harbor_snapshot(
                 image_index,
                 main_ubo,
@@ -952,7 +959,7 @@ impl SwapChain {
         } else {
             None
         };
-        if harbor_active && snapshot.is_none() {
+        if harbor_refraction_active && snapshot.is_none() {
             crate::perf::count("vulkan.harbor_refraction_replay", 1);
             self.record_harbor_refraction(
                 command_buffer,

@@ -1211,8 +1211,12 @@ impl VulkanRenderingEngine {
                     r.set_emissive_scale(lighting.7);
                     r.set_time(time_s);
                     r.set_grass_lighting(lighting.9);
-                    // The harbor reflection runs before the shadow atlas is published.
-                    if !harbor && let Some(s) = shadow_tuple {
+                    // Only sample directional shadows in reflection when a full
+                    // cascade set was rendered before the reflection pass.
+                    if !harbor
+                        && execution.compiled.water_reflection_shadows_ready
+                        && let Some(s) = shadow_tuple
+                    {
                         r.set_shadow(Some(s));
                         if projected.is_some() {
                             r.use_projected_shadow_regions();
@@ -1250,6 +1254,7 @@ impl VulkanRenderingEngine {
                         sky,
                         sun,
                         scope,
+                        harbor,
                     }
                 });
 
