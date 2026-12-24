@@ -31,6 +31,7 @@ struct FrameObject {
     object: Rc<VulkanRenderObject>,
     vertices: Option<Buffer>,
     revision: u64,
+    shadow_vertices: Option<(Buffer, u64)>,
 }
 
 struct FrameMaterial {
@@ -228,6 +229,7 @@ impl DrawFrame {
                 self.prepare_object(object);
                 count += 1;
             }
+            self.prepare_shadow_vertices(object);
             self.instances.push((object.shadow_dub_index(), *shadow));
         }
         self.finalize_prepare(count, quads)
@@ -259,6 +261,7 @@ impl DrawFrame {
                 };
                 for object in component.vulkan_render_objects() {
                     self.prepare_object(object);
+                    self.prepare_shadow_vertices(object);
                     self.instances.push((
                         object.dub_index(),
                         PerInstanceUniformBuffer::_new(world.matrix()),
@@ -604,6 +607,7 @@ impl DrawFrame {
             object: object.clone(),
             vertices: None,
             revision: 0,
+            shadow_vertices: None,
         });
         if object.has_dynamic_vertices() {
             if let Some(buffer) = &mut entry.vertices {
@@ -625,6 +629,30 @@ impl DrawFrame {
         let material = object.material_rc();
         self.try_prepare_material(material)
             .expect("prepare frame material");
+    }
+
+    fn prepare_shadow_vertices(&mut self, object: &VulkanRenderObject) {
+        let Some((vertices, revision)) = object.shadow_vertices() else {
+            return;
+        };
+        let entry = self
+            .objects
+            .get_mut(&(object as *const _ as usize))
+            .unwrap();
+        if let Some((buffer, uploaded_revision)) = &mut entry.shadow_vertices {
+            if *uploaded_revision != revision {
+                buffer.copy_memory_from(vertices.data());
+                *uploaded_revision = revision;
+            }
+        } else {
+            let buffer = Buffer::new_dynamic_buffer_with_data(
+                &self.allocator,
+                BufferType::Vertex,
+                vertices.data(),
+            )
+            .expect("allocate frame shadow vertex buffer");
+            entry.shadow_vertices = Some((buffer, revision));
+        }
     }
 
     fn try_prepare_material(
@@ -672,6 +700,16 @@ impl DrawFrame {
             .or_else(|| entry.object.vertex_buffer())
             .unwrap()
             .vk_buffer()
+    }
+
+    pub(super) fn shadow_vertex_buffer(&self, object: &VulkanRenderObject) -> vk::Buffer {
+        self.objects[&(object as *const _ as usize)]
+            .shadow_vertices
+            .as_ref()
+            .map_or_else(
+                || self.vertex_buffer(object),
+                |(buffer, _)| buffer.vk_buffer(),
+            )
     }
 
     pub fn material_descriptor_set(&self, material: &VulkanMaterial) -> vk::DescriptorSet {

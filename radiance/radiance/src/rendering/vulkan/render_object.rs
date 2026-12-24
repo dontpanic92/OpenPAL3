@@ -17,6 +17,7 @@ pub struct VulkanRenderObject {
     _indices: Vec<u32>,
     host_dynamic: bool,
     vertex_revision: Cell<u64>,
+    shadow_pose: OnceCell<ShadowPose>,
 
     dub_manager: Arc<DynamicUniformBufferManager>,
     descriptor_manager: Rc<DescriptorManager>,
@@ -43,6 +44,12 @@ pub struct VulkanRenderObject {
     /// character's head vanishing while it sits on a bed).
     local_centroid: Cell<[f32; 3]>,
     local_aabb: Cell<Option<([f32; 3], [f32; 3])>>,
+}
+
+struct ShadowPose {
+    vertices: RefCell<VertexBuffer>,
+    revision: Cell<u64>,
+    bounds: Cell<Option<([f32; 3], [f32; 3])>>,
 }
 
 struct CameraClip {
@@ -201,6 +208,17 @@ impl RenderObject for VulkanRenderObject {
         self.local_centroid.set(centroid);
     }
 
+    fn update_shadow_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
+        let pose = self.shadow_pose.get_or_init(|| ShadowPose {
+            vertices: RefCell::new(self.vertices.borrow().clone()),
+            revision: Cell::new(0),
+            bounds: Cell::new(None),
+        });
+        updater(pose.vertices.borrow_mut());
+        pose.revision.set(pose.revision.get().wrapping_add(1));
+        pose.bounds.set(pose.vertices.borrow().aabb_min_max());
+    }
+
     fn local_centroid(&self) -> [f32; 3] {
         self.local_centroid.get()
     }
@@ -277,6 +295,7 @@ impl VulkanRenderObject {
             custom_param_material: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
+            shadow_pose: OnceCell::new(),
             dub_manager: dub_manager.clone(),
             vertex_buffer,
             index_buffer,
@@ -318,6 +337,16 @@ impl VulkanRenderObject {
 
     pub fn vertex_revision(&self) -> u64 {
         self.vertex_revision.get()
+    }
+
+    pub(super) fn shadow_vertices(&self) -> Option<(Ref<'_, VertexBuffer>, u64)> {
+        self.shadow_pose
+            .get()
+            .map(|pose| (pose.vertices.borrow(), pose.revision.get()))
+    }
+
+    pub(super) fn shadow_local_aabb(&self) -> Option<Option<([f32; 3], [f32; 3])>> {
+        self.shadow_pose.get().map(|pose| pose.bounds.get())
     }
 
     pub fn material_rc(&self) -> &Rc<VulkanMaterial> {

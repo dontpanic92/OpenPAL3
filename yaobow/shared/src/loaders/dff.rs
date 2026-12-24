@@ -1543,6 +1543,8 @@ struct Pal5AtomicState {
     additive: bool,
     use_first_material_ambient: bool,
     no_fog: bool,
+    bump_a: bool,
+    bump_b: bool,
 }
 
 fn pal5_atomic_state(materials: &[Material]) -> Pal5AtomicState {
@@ -1568,12 +1570,28 @@ impl Pal5AtomicState {
                 b')' => self.additive = true,
                 b'M' => self.use_first_material_ambient = true,
                 b'N' => self.no_fog = true,
+                b'A' => self.bump_a = true,
+                b'B' => self.bump_b = true,
                 _ => {}
             }
         }
     }
 
-    fn plain_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
+    fn skin_bump_program(self) -> &'static radiance::rendering::ProgramDesc {
+        use crate::programs::{
+            PAL5_SKIN_NORMAL_LIT_A_PROGRAM, PAL5_SKIN_NORMAL_LIT_B_PROGRAM,
+            PAL5_SKIN_NORMAL_LIT_PROGRAM,
+        };
+        if self.bump_a {
+            &PAL5_SKIN_NORMAL_LIT_A_PROGRAM
+        } else if self.bump_b {
+            &PAL5_SKIN_NORMAL_LIT_B_PROGRAM
+        } else {
+            &PAL5_SKIN_NORMAL_LIT_PROGRAM
+        }
+    }
+
+    fn material_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
         if !self.use_first_material_ambient {
             return None;
         }
@@ -1584,7 +1602,10 @@ impl Pal5AtomicState {
     #[cfg(not(vita))]
     fn apply_plain_skin(self, material: MaterialDef) -> MaterialDef {
         let casts_shadow = matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
-        let material = self.apply_single_pass(material);
+        let mut params = *material.params();
+        // Plain skin uses white vertex RGB; the authored RGB can still feed ambient.
+        params.tint[..3].fill(1.0);
+        let material = self.apply_single_pass(material.with_params(params));
         if self.split_plain_alpha {
             let mut params = *material.params();
             // Both native plain callbacks use inclusive comparisons at 250.
@@ -1689,6 +1710,11 @@ pub(crate) fn create_geometry_internal(
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
     let atomic_state = pal5_material_rules.then(|| pal5_atomic_state(materials));
+    let normal_program = if cfg!(not(vita)) && pal5_skin_bump {
+        atomic_state.unwrap_or_default().skin_bump_program()
+    } else {
+        &crate::programs::PAL5_NORMAL_LIT_PROGRAM
+    };
     let mut frame_state = Pal5AtomicState::default();
     let rigid_state = atomic_state
         .filter(|_| skin_info.is_none())
@@ -1709,12 +1735,12 @@ pub(crate) fn create_geometry_internal(
         prelit_gloss && prelit.is_some_and(|(colors, _)| colors.iter().any(|c| c >> 24 != 255));
     #[cfg(not(vita))]
     let skin_ambient = atomic_state
-        .filter(|_| pal5_skin && !pal5_skin_bump)
-        .and_then(|state| state.plain_ambient(materials));
+        .filter(|_| pal5_skin)
+        .and_then(|state| state.material_ambient(materials));
     #[cfg(not(vita))]
     let rigid_ambient = rigid_state
         .filter(|_| pal5_rigid_bump)
-        .and_then(|state| state.plain_ambient(materials));
+        .and_then(|state| state.material_ambient(materials));
 
     struct MaterialGroupedIndices {
         material: MaterialDef,
@@ -1778,6 +1804,7 @@ pub(crate) fn create_geometry_internal(
                             texture_resolver,
                             has_normals,
                             normal_maps && !pal5_skin && !pal5_rigid_bump && gloss.is_none(),
+                            normal_program,
                         )
                     }
                 } else if let (Some(tint), Some(_)) =
@@ -1924,7 +1951,8 @@ pub(crate) fn create_geometry_internal(
                         .with_depth(radiance::rendering::DepthMode::TestWriteLessEqual)
                         .with_params(params);
                 }
-                if md.program() == &crate::programs::PAL5_NORMAL_LIT_PROGRAM {
+                let skin_bump_program = crate::programs::is_pal5_skin_normal_lit(md.program());
+                if skin_bump_program || md.program() == &crate::programs::PAL5_NORMAL_LIT_PROGRAM {
                     let mut p = *md.params();
                     p.tint = [
                         (material.color & 0xff) as f32 / 255.0,
@@ -1932,12 +1960,8 @@ pub(crate) fn create_geometry_internal(
                         ((material.color >> 16) & 0xff) as f32 / 255.0,
                         ((material.color >> 24) & 0xff) as f32 / 255.0,
                     ];
-                    // PAL5 `normalmap*.psh` and `skin_attach_n*.vsh` apply scene
-                    // ambient (`c1`) and sun (`c3`) directly without multiplying
-                    // by 3ds Max's `material.ambient` (which is frequently 0.01
-                    // on character DFFs like `JYF.dff`). Only `material.color`
-                    // (`tint`) modulates lighting; specular intensity uses
-                    // PAL5's `c5.x` scale.
+                    // Skin MatFX uses the authored ambient coefficient for the
+                    // specular exponent, not as a multiplier on scene ambient.
                     let (spec_scale, shininess) = if pal5_skin {
                         (
                             material.specular * 10.0,
@@ -1950,8 +1974,8 @@ pub(crate) fn create_geometry_internal(
                     };
                     p.ambient = [1.0, 1.0, spec_scale, shininess];
                     #[cfg(not(vita))]
-                    if pal5_skin {
-                        md = md.with_program(&crate::programs::PAL5_SKIN_NORMAL_LIT_PROGRAM);
+                    if skin_bump_program {
+                        p.ambient_override = skin_ambient;
                     } else if pal5_rigid_bump && material.bump_map.is_some() {
                         // Keep the existing shadowed response in z/w. The unshadowed
                         // MatFX callback uploads a different pair from the same material.
@@ -1991,8 +2015,15 @@ pub(crate) fn create_geometry_internal(
                 let blended_caster = !prelit_gloss
                     && blend == BlendMode::AlphaBlend
                     && (foliage_shadow.is_some() || dynamic_lighting);
-                let shadow_alpha_ref = foliage_shadow
-                    .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
+                // The skin caster samples raw diffuse alpha, not main-pass coverage.
+                let skin_shadow_alpha =
+                    skin_bump_program || md.program() == &crate::programs::PAL5_SKIN_LIT_PROGRAM;
+                let shadow_alpha_ref = (if skin_shadow_alpha {
+                    Some(0.4)
+                } else {
+                    foliage_shadow
+                })
+                .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
                 if blended_caster || shadow_alpha_ref.is_some() {
                     let mut p = *md.params();
                     p.casts_shadow = blended_caster;
@@ -2165,7 +2196,7 @@ pub(crate) fn create_geometry_internal(
             let normal_mapped = v.material.program() == &crate::programs::PAL5_NORMAL_LIT_PROGRAM;
             #[cfg(not(vita))]
             let normal_mapped = normal_mapped
-                || v.material.program() == &crate::programs::PAL5_SKIN_NORMAL_LIT_PROGRAM
+                || crate::programs::is_pal5_skin_normal_lit(v.material.program())
                 || v.material.program() == &crate::programs::PAL5_RIGID_NORMAL_LIT_PROGRAM;
             let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM;
             #[cfg(not(vita))]
@@ -2259,7 +2290,8 @@ pub(crate) fn create_geometry_internal(
                     indices,
                     weights,
                     skin_info.bond_poses.clone(),
-                );
+                )
+                .with_first_joint_shadows(skin_info.pal5_lighting);
 
                 child.add_component(
                     ISkinnedMeshComponent::uuid(),
@@ -2617,6 +2649,7 @@ fn load_material_texture(
     texture_resolver: &dyn TextureResolver,
     dynamic_lighting: bool,
     normal_maps: bool,
+    normal_program: &'static radiance::rendering::ProgramDesc,
 ) -> MaterialDef {
     let sampler = rw_sampler_def(texture);
     if texture.mask_name.is_empty() {
@@ -2631,7 +2664,8 @@ fn load_material_texture(
             ) {
                 return match lookup {
                     NormalMapLookup::Cached => {
-                        crate::programs::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
+                        crate::programs::Pal5NormalLitMaterialDef::create_lazy_for_program(
+                            normal_program,
                             &texture.name,
                             &normal_name,
                             || decode_texture(vfs, model_path, &texture.name, texture_resolver),
@@ -2640,7 +2674,8 @@ fn load_material_texture(
                         )
                     }
                     NormalMapLookup::Bytes(normal_bytes) => {
-                        crate::programs::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
+                        crate::programs::Pal5NormalLitMaterialDef::create_lazy_for_program(
+                            normal_program,
                             &texture.name,
                             &normal_name,
                             || decode_texture(vfs, model_path, &texture.name, texture_resolver),
@@ -2712,7 +2747,8 @@ fn load_material_texture(
         ) {
             return match lookup {
                 NormalMapLookup::Cached => {
-                    crate::programs::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
+                    crate::programs::Pal5NormalLitMaterialDef::create_lazy_for_program(
+                        normal_program,
                         &composite_name,
                         &normal_name,
                         build_composite,
@@ -2721,7 +2757,8 @@ fn load_material_texture(
                     )
                 }
                 NormalMapLookup::Bytes(normal_bytes) => {
-                    crate::programs::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
+                    crate::programs::Pal5NormalLitMaterialDef::create_lazy_for_program(
+                        normal_program,
                         &composite_name,
                         &normal_name,
                         build_composite,
@@ -3111,6 +3148,30 @@ mod harbor_skin_tests {
     use radiance::rendering::{DepthMode, TEXTURED_DYNAMIC_LIT_PROGRAM};
 
     #[test]
+    fn pal5_skin_bump_variant_combines_atomic_tags_with_a_precedence() {
+        use crate::programs::{
+            PAL5_SKIN_NORMAL_LIT_A_PROGRAM, PAL5_SKIN_NORMAL_LIT_B_PROGRAM,
+            PAL5_SKIN_NORMAL_LIT_PROGRAM,
+        };
+        let variant = |tags: &[&str]| {
+            let materials: Vec<_> = tags
+                .iter()
+                .map(|&tag| Material {
+                    prt: Some(tag.into()),
+                    ..Default::default()
+                })
+                .collect();
+            pal5_atomic_state(&materials).skin_bump_program().key()
+        };
+        assert_eq!(variant(&["[+b$(m]"]), PAL5_SKIN_NORMAL_LIT_B_PROGRAM.key());
+        assert_eq!(
+            variant(&["[B]", "[a]"]),
+            PAL5_SKIN_NORMAL_LIT_A_PROGRAM.key()
+        );
+        assert_eq!(variant(&["[@b]"]), PAL5_SKIN_NORMAL_LIT_PROGRAM.key());
+    }
+
+    #[test]
     fn harbor_skin_reads_first_material_color_when_a_later_group_has_the_tag() {
         let mut materials = [
             Material {
@@ -3124,21 +3185,42 @@ mod harbor_skin_tests {
             },
         ];
         let ambient = pal5_atomic_state(&materials)
-            .plain_ambient(&materials)
+            .material_ambient(&materials)
             .unwrap();
         for (actual, channel) in ambient.into_iter().zip([150.0, 100.0, 50.0]) {
             assert!((actual - channel / 255.0).abs() < 0.000001);
         }
         materials[1].prt = Some("name[M*]".into());
         assert_eq!(
-            pal5_atomic_state(&materials).plain_ambient(&materials),
+            pal5_atomic_state(&materials).material_ambient(&materials),
             None
         );
         materials[1].prt = Some("[=]".into());
         assert_eq!(
-            pal5_atomic_state(&materials).plain_ambient(&materials),
+            pal5_atomic_state(&materials).material_ambient(&materials),
             None
         );
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn plain_skin_does_not_reuse_ambient_rgb_as_diffuse_tint() {
+        let rgb = [0.59, 0.4, 0.3];
+        let base = MaterialDef::builder(&crate::programs::PAL5_SKIN_LIT_PROGRAM).build();
+        let mut params = *base.params();
+        params.tint = [rgb[0], rgb[1], rgb[2], 0.8];
+        params.ambient_override = Some(rgb);
+        let base = base.with_params(params);
+
+        for tags in [None, Some("[mX]".into())] {
+            let state = pal5_atomic_state(&[Material {
+                prt: tags,
+                ..Default::default()
+            }]);
+            let material = state.apply_plain_skin(base.clone());
+            assert_eq!(material.params().tint, [1.0, 1.0, 1.0, 0.8]);
+            assert_eq!(material.params().ambient_override, Some(rgb));
+        }
     }
 
     #[test]
@@ -3749,6 +3831,7 @@ mod lightmap_cache_key_tests {
             &resolver,
             true,
             true,
+            &crate::programs::PAL5_NORMAL_LIT_PROGRAM,
         );
 
         assert_eq!(
@@ -3787,6 +3870,7 @@ mod lightmap_cache_key_tests {
                 &resolver,
                 true,
                 false,
+                &crate::programs::PAL5_NORMAL_LIT_PROGRAM,
             );
             assert_eq!(
                 material.program(),
@@ -4036,6 +4120,7 @@ mod lightmap_cache_key_tests {
             &resolver,
             true,
             false,
+            &crate::programs::PAL5_NORMAL_LIT_PROGRAM,
         );
 
         assert_eq!(

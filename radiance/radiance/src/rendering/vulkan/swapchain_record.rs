@@ -91,7 +91,7 @@ impl SwapChain {
             }
 
             let index_buffer = object.index_buffer();
-            let vb = dub_manager.vertex_buffer(object);
+            let vb = dub_manager.shadow_vertex_buffer(object);
             let ib = index_buffer.vk_buffer();
             if vb != last_vertex_buffer {
                 self.device

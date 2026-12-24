@@ -569,6 +569,11 @@ impl AssetLoader {
         self.video_options.skin_ambient_mix(self.game, map_pre_lit)
     }
 
+    pub(super) fn cinematic_ambient_mix(&self, scene_lit: f32, entering: bool) -> f32 {
+        self.video_options
+            .cinematic_ambient_mix(self.game, scene_lit, entering)
+    }
+
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
         self.weapon_models.get(&item_id).copied()
     }
@@ -1327,6 +1332,18 @@ impl VideoOptions {
         }
     }
 
+    fn cinematic_ambient_mix(&self, game: crate::GameType, scene_lit: f32, entering: bool) -> f32 {
+        match game {
+            // PAL5Q checks ShadowQuality in BeginScene, but not in the state-3 map loader.
+            crate::GameType::PAL5Q if entering && self.shadow_quality == Some(0) => {
+                fileformats::pal5::mapinfo::DEFAULT_SCENE_LIT
+            }
+            crate::GameType::PAL5Q => scene_lit,
+            // PAL5 uses full material RGB in state 3, independent of the map.
+            _ => 1.0,
+        }
+    }
+
     fn sun_shadows_enabled(&self, override_no_shadows: Option<&str>) -> bool {
         match override_no_shadows.map(str::trim) {
             Some(value) if value == "1" || value.eq_ignore_ascii_case("true") => false,
@@ -1762,5 +1779,18 @@ scriptID=1118
         let options = VideoOptions::read("[video]\nPreLit=50");
         assert!((options.skin_ambient_mix(crate::GameType::PAL5, 0.4) - 0.7).abs() < 1e-6);
         assert!((options.skin_ambient_mix(crate::GameType::PAL5Q, 0.4) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cinematic_ambient_mix_distinguishes_entry_from_cinematic_map_load() {
+        use crate::GameType::{PAL5, PAL5Q};
+
+        let shadows = VideoOptions::read("[video]\nShadowQuality=2\nPreLit=50");
+        let no_shadows = VideoOptions::read("[video]\nShadowQuality=0\nPreLit=50");
+        assert_eq!(shadows.cinematic_ambient_mix(PAL5Q, 2.25, true), 2.25);
+        assert_eq!(no_shadows.cinematic_ambient_mix(PAL5Q, 2.25, true), 7.0);
+        assert_eq!(no_shadows.cinematic_ambient_mix(PAL5Q, 1.5, false), 1.5);
+        assert_eq!(shadows.cinematic_ambient_mix(PAL5, 2.25, true), 1.0);
+        assert_eq!(no_shadows.cinematic_ambient_mix(PAL5, 1.5, false), 1.0);
     }
 }

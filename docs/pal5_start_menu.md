@@ -172,7 +172,7 @@ A separate fresh title run selected a later cast by returning cycle 2 to the tit
 
 Yaobow also missed the verified normal-map program on models 104 and 112. Model 104's DFF path uses `xiaooyanghui`, but its textures use the role table's `xiaoouyanghui` folder. Harbor pedestrians now use the same authored folder fallback as role effects.
 
-The saved first-cycle main-view draw trace pairs model 516's `NPC_237_D`, 524's `NPC_231_D`, and 532's `NPC_219_D` with `sm.psh` and authored RGB tint `150/255`. Yaobow previously sent all three through the unlit `Pal4Effect` fallback because the geometries have prelight data but no `LIGHT` flag. The white or near-white prelight let these surfaces bypass the tint, sun, and projected shadows that their neighbors received. The saved later-cast trace also records both plain and normal-mapped draws for model 112. Harbor skinned meshes with usable normals now use the PAL5 skin programs rather than the prelit effect fallback: plain surfaces use the plain skin program and resolved MatFX surfaces retain the normal-mapped program. This does not change prelighting for wakes, other unlit effects, or non-harbor meshes, and does not change shader lighting constants.
+The saved first-cycle main-view draw trace pairs model 516's `NPC_237_D`, 524's `NPC_231_D`, and 532's `NPC_219_D` with `sm.psh`. Their authored material RGB is `150/255`; that is not the ordinary plain-skin vertex tint. Yaobow previously sent all three through the unlit `Pal4Effect` fallback because the geometries have prelight data but no `LIGHT` flag. The white or near-white prelight let these surfaces bypass the sun and projected shadows that their neighbors received. The saved later-cast trace also records both plain and normal-mapped draws for model 112. Harbor skinned meshes with usable normals now use the PAL5 skin programs rather than the prelit effect fallback: plain surfaces use the plain skin program and resolved MatFX surfaces retain the normal-mapped program. This does not change prelighting for wakes or other unlit effects.
 
 A targeted follow-up pinned the title script's later-cast roll to 3 and verified the same roster before intercepting the atlas lookup for model 104 only. The lookup initially returned a valid atlas; returning null for that model selected the native unshadowed callback without disabling shadows for the whole harbor. The live pixel constant upload at `0x6b1577` supplied `c5 = (0.5, 10.000002, 2, 1)`. The prior matched retail inventory recorded one type-1 material on model 104 (`NPC_143_body_D`), and the installed Yaobow draw object for that material uses gain `0.5` and the same exponent. The downstream retail draw hook did not return a material-pointer/shader pair before timeout, so this is a model-attributed upload, not a verified effective device register at draw time or a natural mirror sample.
 
@@ -196,7 +196,7 @@ models title initialization, not the later retail writers of that scalar.
 
 The archived mirror atomics include bit `0x4` on the sampled pedestrians and neither bit on ship 13581. Across the two saved main-view traces, all 32 sampled pedestrian `sm.psh` records have that neutral `c2.rgb`; all 144 ship records keep map ambient. Both sets have zero `c8.rgb`. The shader adds ambient to shadowed sunlight and point lights, caps the sum at 1, then multiplies the tinted texture. The sampled pedestrian ambient therefore saturates that lighting term even in full shadow. The formula is not a map-wide ambient boost and does not justify applying the plain-skin registers to normal-mapped draws.
 
-Yaobow applies the captured main-view scalar of `7` to the first-material RGB for `m`/`M`-tagged plain-skin atomics in the Prequel harbor, including the mirror. The atlas shader uses that ambient directly, with shadow visibility applied only to the sun term and per-group tint applied after the lighting cap. Without an atlas, the same override feeds the existing vertex-lighting path before tint; no new unshadowed sunlight coefficients are assumed. Untagged atomics, normal-mapped skins, and ships keep their existing lighting. The `=`-only global color remains unverified and is not overridden.
+Yaobow applies the captured main-view scalar of `7` to the first-material RGB for `m`/`M`-tagged plain-skin atomics in the Prequel harbor, including the mirror. The atlas shader uses that ambient directly, with shadow visibility applied only to the sun term. Without an atlas, the same override feeds vertex lighting. The first-material override also applies to ordinary shadowed bump skins; see the opening-cutscene findings below. The `=`-only global color remains unimplemented.
 
 An offline reflection follow-up found no separate ambient scalar in the mirrored plain-skin path. The title frame calls the mirror wrapper at `0x857062`, before main-view shadow setup at `0x8572ee`. The mirror invokes the regular NPC producer at `0x85d436` and flushes through the regular skin dispatcher at `0x85d461`. In the plain callback the atlas argument, not the camera, selects the branch (`0x6b5144`); both branches read the shared render scalar at `0xa31ae4`. With no atlas, tagged atomics compute the same ambient blend and upload it to vertex `c4` (`0x6b5969`–`0x6b5bfc`), before sunlight and material tint are combined in `skin_attach*.vsh`. The reflection wrapper and callback contain no direct write to that scalar, so `4.117647` for RGB `150/255` is the expected mirror upload **if** the shared scalar is still `7`; it was not measured at a mirrored NPC draw. In particular, the archived `retail-skin-constants.json` samples the shared scene block at `0xa31900`, not device vertex `c4`. Its warm map ambient is not evidence that tagged NPCs use that value in the mirror.
 
@@ -425,9 +425,22 @@ same material-driven normal-map specular gain and exponent described above
 for both paths. Skinned draws with usable normals remain lit
 even with prelight data; rigid and unlit effect meshes keep their
 existing prelit path. Harbor pedestrians use the same skin loader as
-story actors, with their role-folder texture resolver. Plain skin carries
-the authored ambient color independently of the scene; only the Prequel
-title currently supplies the native blend input.
+story actors, with their role-folder texture resolver. Plain skin carries the authored ambient color independently of the scene.
+For the ordinary shadow-atlas `sm.psh` path, both games upload full scene
+ambient when there is no material override, full directional RGB, and
+zero RGB in the ambient-lift register `c8` (PAL5 `0x6b3f75`–`0x6b3fe0`,
+Prequel `0x6b58d1`–`0x6b593c`). The port adds local light and the visible
+Lambert sun to that ambient rather than borrowing the static-prop lighting
+split. For `m`/`=` atomics, the authored ambient mix still replaces scene
+ambient. Normal-mapped and no-atlas skin remain separate paths.
+Both retail engines initialize ordinary plain-skin vertex `c7.rgb` to white
+and update only its alpha in the common setup (PAL5 `0x6b1c50`, Prequel
+`0x6b31e0`), before either the shadowed or no-atlas draw. The bank close-up
+confirms white RGB for the lead's plain body and head (`103295243`,
+`103295259`), but pixel `c2.rgb` still uses the first-material ambient mix.
+Yaobow had applied the authored gray to both inputs, darkening the face
+even with the correct cinematic ambient. Only ordinary plain skin drops that
+extra diffuse tint; bump and rigid material routing are unchanged.
 Fix remaining parity differences directly against retail evidence rather
 than retaining a title-specific profile to preserve a known mismatch.
 
@@ -491,10 +504,95 @@ Prequel gameplay uses the map's `Ambient` and `DLit` gains: 0.9 and 1.0 for
 `sn_mingzhou`, 0.8 and 1.1 for `mingzhou`. Retail copies those map fields into
 render state (`0x8550d7`, `0x854fb2`), and multiplies ambient RGB and directional
 light inputs in setup (`0x69e768`, `0x6c3dba`). This does not establish parity
-for baked versus dynamic skin lighting, per-atomic constants, or the gameplay
-shadow passes. The port still uses its existing blob and directional shadow
-paths; a matched retail gameplay draw trace is needed to choose caster,
-receiver, and depth-bias changes.
+for the gameplay shadow passes. The port still uses its existing blob and
+directional shadow paths; the trace's atlas layout and scale are not settings
+to copy into the port.
+
+The opening script's `func_start` calls `global.BeginScene` before the first
+map change. In Prequel, `BeginScene` (`0x807720`) enters world state 3 and
+uses the active map's `SceneLit` as the material-ambient mix. The native
+`ShadowQuality=0` option substitutes the parser default of `7.0` on entry;
+loading or reloading a map in state 3 reads that map's `SceneLit` regardless
+of this option (`0x85503e`, `0x855bab`). `EndScene` (`0x807869`) restores the
+normal map/`[video] PreLit` calculation. PAL5 instead uses `1.0` for entry
+and state-3 map loads (`0x7ddbcd`, `0x8204ec`). Neither state's mix changes
+the world ambient RGB.
+
+In the captured main views, the lead's first material has RGB `150/255`.
+The authored `m/M` flag selects that RGB, so the bank's `SceneLit=1.7`
+and the exterior's `SceneLit=1.8` produce the observed `1.0` and
+`1.058824` in both the bump and plain passes. The native callback mixes
+`weight * material RGB + max(1 - weight, 0) * scene ambient`; it does not
+clamp the weight to one. The ordinary shadowed bump callback uploads full
+directional RGB and zero ambient lift (Prequel `0x6b48c0`–`0x6b4e63`);
+`skin_attach_n_sm_*` emits zero vertex RGB and material opacity, so the
+DFF RGB is not a second diffuse tint on this path. The creation trace
+identifies the clothing shader (`97557130`) as `normalmap_sm4p_b.psh` by
+its `c10` specular mask and alpha offset, and the base shader (`97557309`)
+as `normalmap_sm4p.psh` by its unmasked specular and texture-times-vertex
+alpha. Both retail callbacks select A before B from the atomic's authored
+`a/A` and `b/B` tags. A uses raw diffuse alpha as its specular mask and
+outputs vertex opacity. B offsets coverage by `0.25` and masks specular
+with `max(texture alpha - 0.78, 0) * 4.55`. Its shadowed path caps the
+offset alpha before multiplying by vertex opacity; the ordinary unshadowed
+path caps the product. PAL5 uploads these coefficients at
+`0x6b347c`–`0x6b34bb` and `0x6b25df`–`0x6b261e`; Prequel uploads them
+at `0x6b4c94`–`0x6b4cd3` and around `0x6b3b8a`. They are built-in callback
+coefficients, not per-material or per-map tuning. The port retains straight
+diffuse RGB for these skin shaders, tests final shader alpha, and
+premultiplies the result for Vulkan blending.
+
+The character receivers differ even with the same atlas. Ordinary plain
+skin (`sm.psh`) uses a 3×3 PCF footprint with half-weighted interior axes
+and no pixel depth bias. Ordinary bump skin (`normalmap_sm4p*`) uses a
+4×4 footprint with one-third axis weights and subtracts and saturates
+the normalized receiver depth by `0.0005` (`c6.w`). PAL5 and Prequel
+upload the same bump weights and bias (`0x6b33b6`–`0x6b3409` and
+`0x6b4bce`–`0x6b4c21`). Both filters blend at most two covering tiles.
+Yaobow keeps this distinction on the projected skin path without changing
+terrain, grass, or rigid receivers.
+
+The ordinary plain and bump skin callbacks share the `c22.zw` setup in both
+games. It reads the **last configured tile's far depth**, subtracts 200 and
+uploads `1/200` (PAL5 `0x6b1f3e`–`0x6b1f78`, Prequel
+`0x6b34ce`–`0x6b3508`). The skin vertex shaders evaluate the ramp against
+clip W, i.e. forward view depth under perspective projection. This explains
+the capture's `(1800, 0.005)` at quality 2. At quality 1 the fade is
+1000–1200, not 1080–1200. Yaobow uses the fixed width for projected skin
+without changing the existing fade on terrain or other rigid materials.
+
+The bank lead's six matched atlas draws (`98448288`–`98448317`)
+use `skinshadowmap_t.vsh` and `shadowmap_r32_t.psh`, not the visible skin
+shaders. The pixel shader compares raw diffuse alpha against `0.4` and
+outputs far depth below the cutoff. The same rule applies to the lead's
+plain and B-tagged clothing atomics, independent of their main-pass
+alpha test. Yaobow now gives textured skin casters this separate threshold.
+PAL5 and Prequel ship matching `skinshadowmap.vsh`, `skinshadowmap_t.vsh`,
+and `shadowmap_r32_t.psh` instructions. Both vertex programs transform
+positions with only the first joint index, regardless of its skin weight.
+Yaobow keeps the four-weight visible pose and submits the first-joint pose
+and its bounds separately for PAL5-family skin shadow draws.
+
+The bank and street skin draws sample a 3072×1024 atlas. A new fit uses the
+active camera slice, advancing the next slice's near plane to at least 60%
+of the preceding far plane. It centers on the slice's world AABB and uses
+the larger of the two light-space corner spans divided by 1.3 as the
+square half-width (Prequel `0x6aacdc`–`0x6aad2a`, `0x6ab54c`–`0x6ab9cf`).
+Yaobow already uses that fit. Applying it to the bank draw's *current*
+camera and lighting basis predicts a near-tile width of about 910 units,
+close to the captured 911. In the street it predicts about 772 versus the
+captured 747; the draw camera need not be the camera that fitted the tile.
+
+Both retail managers reuse cached tile transforms and static depth. An
+initialized tile refits when the 3D distance from its saved anchor is
+**strictly greater** than 5% of its far depth, or when invalidated. For
+quality 2 that yields thresholds of 20, 50 and 100 units. In cinematic
+state the anchor is the camera's world position. Only region zero receives
+the recurring dynamic caster pass, drawn with the saved fit when there is
+no static refresh (PAL5 `0x6a91ac`–`0x6a9294`, Prequel
+`0x863855`–`0x8638b2`, `0x6aa730`–`0x6aa82b`, `0x6aaa0f`–`0x6aab0c`).
+Yaobow still refits and renders each tile every frame; the street capture
+does not identify the earlier fit camera or prove a frame-count cadence.
 
 The interior NOD's 50 placements resolve to 17 distinct DFFs, with no
 embedded RenderWare light records or role effect attachments. The opening
@@ -508,6 +606,15 @@ direct sun; each sun channel is capped by the remaining ambient headroom.
 The port uses the same baked-gloss lighting rule with the scene's existing
 shadow atlas; the gameplay cascades are not a match for the retail atlas fit.
 Neither `PreLit` nor `SceneLit` is used as a wall brightness multiplier.
+Both retail map loaders read `Reflection` into the shadow-atlas
+baked-gloss specular gain (PAL5 `0x72f04f` → `0x820505` → `0x69d19f`;
+Prequel `0x730a1f` → `0x85509e` → `0x69e3ef`). The port feeds that value
+to its shared baked-gloss program. Missing `Reflection` defaults to zero.
+The bank authors `0.5`, so this does not change its shadowed highlight
+gain relative to the old fixed `0.5`. Prequel's shadowed baked callback
+also copies `Diffuse` to pixel constant `c2.w` (`0x69e7db`–`0x69e7e3`);
+`gloss_sm4p.psh` does not use that component for RGB. It is not a second
+multiplier to apply to the bank wall.
 This draw does not establish a universal alpha cutoff or NPC lighting parity.
 
 Opening dialogue wraps directly onto the next row instead of inserting a

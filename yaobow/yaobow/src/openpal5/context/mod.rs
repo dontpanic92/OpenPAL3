@@ -266,6 +266,7 @@ pub struct Pal5ScriptContext {
     player_move_mode: i32,
     player_visible: HashMap<i32, bool>,
     player_control: bool,
+    cinematic_lighting: bool,
     player_move_target: Option<Vec3>,
     player_anim: Option<i32>,
     player_light: Option<point_light::PlayerPointLight>,
@@ -381,6 +382,7 @@ impl Pal5ScriptContext {
             player_move_mode: 1,
             player_visible: HashMap::new(),
             player_control: false,
+            cinematic_lighting: false,
             player_move_target: None,
             player_anim: None,
             player_light: None,
@@ -1076,6 +1078,9 @@ impl Pal5ScriptContext {
         };
         match Pal5Scene::load(&self.asset_loader, &scene_name) {
             Ok(scene) => {
+                if self.cinematic_lighting {
+                    scene.apply_cinematic_lighting(&self.asset_loader, false);
+                }
                 if self.scene_loaded {
                     self.scene_manager.pop_scene();
                 }
@@ -1109,10 +1114,19 @@ impl Pal5ScriptContext {
         if !self.scene_loaded && self.game != shared::GameType::PAL5Q {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
         }
+        self.cinematic_lighting = true;
+        if let Some(scene) = &self.scene {
+            scene.apply_cinematic_lighting(&self.asset_loader, true);
+        }
         self.player_control = false;
     }
 
-    pub fn global_end_scene(&mut self) {}
+    pub fn global_end_scene(&mut self) {
+        self.cinematic_lighting = false;
+        if let Some(scene) = &self.scene {
+            scene.enable_prelight(true);
+        }
+    }
 
     fn sync_scene_time_scale(&self) {
         if let Some(scene) = self.scene.as_ref() {

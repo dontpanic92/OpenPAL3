@@ -5,14 +5,14 @@
 //! - Slot 1 (`1040`): `pal5SkinLighting` — `[mix, 1.0, 0.0, 0.0]` when active, `[0; 4]` otherwise
 //! - Slot 2 (`1056`): `pal5PrelitAmbient` — `[r, g, b, 1.0]` when active, `[0; 4]` otherwise
 //! - Slot 3 (`1072`): `pal5PrelitSun` — `[r, g, b, 0.0]` when active, `[0; 4]` otherwise
-//! - Slot 4 (`1088`): `pal5Unshadowed` — `[gloss_specular, skin_ambient_scale, 0.0, 1.0]` when active
+//! - Slot 4 (`1088`): `[gloss_specular, unshadowed_skin_ambient_scale, 0.0, unshadowed_override_enabled]`
 
 use radiance::scene::SceneLighting;
 
 /// Lighting overrides for PAL5 scenes without sun shadows (e.g. retail PAL5).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Pal5UnshadowedLighting {
-    /// Specular intensity for static gloss materials (`MapInfo.ini` `GlossSpecular`).
+    /// Specular intensity for static gloss materials (`MapInfo.ini` `Reflection`).
     pub gloss_specular: f32,
     /// Scale applied to skin material ambient.
     pub skin_ambient_scale: f32,
@@ -22,7 +22,7 @@ const SLOT_STATIC_GLOSS_LIFT: usize = 0;
 const SLOT_SKIN_LIGHTING: usize = 1;
 const SLOT_PRELIT_AMBIENT: usize = 2;
 const SLOT_PRELIT_SUN: usize = 3;
-const SLOT_UNSHADOWED: usize = 4;
+const SLOT_GLOSS_AND_UNSHADOWED: usize = 4;
 
 pub fn set_static_gloss_lift(lighting: &mut SceneLighting, lift: Option<[f32; 3]>) {
     lighting.custom_frame_params[SLOT_STATIC_GLOSS_LIFT] =
@@ -74,9 +74,13 @@ pub fn set_unshadowed_lighting(
     lighting: &mut SceneLighting,
     unshadowed: Option<Pal5UnshadowedLighting>,
 ) {
-    lighting.custom_frame_params[SLOT_UNSHADOWED] = unshadowed.map_or([0.0; 4], |u| {
+    lighting.custom_frame_params[SLOT_GLOSS_AND_UNSHADOWED] = unshadowed.map_or([0.0; 4], |u| {
         [u.gloss_specular, u.skin_ambient_scale, 0.0, 1.0]
     });
+}
+
+pub fn set_gloss_specular(lighting: &mut SceneLighting, specular: f32) {
+    lighting.custom_frame_params[SLOT_GLOSS_AND_UNSHADOWED][0] = specular;
 }
 
 /// PAL5/PAL5Q [`ScenePreparer`] that owns harbor/planar water reflection policy

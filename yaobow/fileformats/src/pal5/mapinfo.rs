@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 
 pub const DEFAULT_VIS_LEN_SCALE: u32 = 5000;
+pub const DEFAULT_SCENE_LIT: f32 = 7.0;
 
 /// Per-map sun lighting parsed from `MapInfo.ini`.
 #[derive(Debug, Clone)]
@@ -39,6 +40,8 @@ pub struct MapSun {
     pub sun_scale: f32,
     /// Per-map material-ambient blend weight (`PreLit`, `MapInfo + 0x394`, default `1.0`).
     pub pre_lit: f32,
+    /// PAL5Q cinematic material-ambient blend weight (`SceneLit`, `MapInfo + 0x5c8`).
+    pub scene_lit: f32,
     /// Scale of sun RGB used for rigid gloss (`Reflection`).
     pub gloss_specular: f32,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
@@ -74,6 +77,7 @@ impl MapInfoFile {
         let mut ambient_scale = 1.0;
         let mut sun_scale = 1.0;
         let mut pre_lit = 1.0;
+        let mut scene_lit = DEFAULT_SCENE_LIT;
         let mut gloss_specular = 0.0;
         let mut underwater = false;
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
@@ -89,6 +93,7 @@ impl MapInfoFile {
                          ambient_scale,
                          sun_scale,
                          pre_lit,
+                         scene_lit,
                          gloss_specular,
                          underwater,
                          vis_len_scale,
@@ -128,6 +133,7 @@ impl MapInfoFile {
                         ambient_scale,
                         sun_scale,
                         pre_lit,
+                        scene_lit,
                         gloss_specular,
                         grass_shadow_ambient: if underwater { 1.0 } else { ambient_scale },
                         vis_len_scale,
@@ -156,6 +162,7 @@ impl MapInfoFile {
                     ambient_scale,
                     sun_scale,
                     pre_lit,
+                    scene_lit,
                     gloss_specular,
                     underwater,
                     vis_len_scale,
@@ -168,6 +175,7 @@ impl MapInfoFile {
                 ambient_scale = 1.0;
                 sun_scale = 1.0;
                 pre_lit = 1.0;
+                scene_lit = DEFAULT_SCENE_LIT;
                 gloss_specular = 0.0;
                 underwater = false;
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
@@ -207,6 +215,13 @@ impl MapInfoFile {
                         && value.is_finite()
                     {
                         pre_lit = value;
+                    }
+                }
+                "SceneLit" => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        scene_lit = value;
                     }
                 }
                 "Reflection" => {
@@ -249,6 +264,7 @@ impl MapInfoFile {
             ambient_scale,
             sun_scale,
             pre_lit,
+            scene_lit,
             gloss_specular,
             underwater,
             vis_len_scale,
@@ -294,6 +310,20 @@ mod tests {
         assert!((maps.sun("unset").unwrap().pre_lit - 1.0).abs() < 1e-6);
         assert_eq!(maps.sun("zero").unwrap().pre_lit, 0.0);
     }
+
+    #[test]
+    fn scene_lit_is_independent_of_prelit_and_defaults_per_map() {
+        let maps = MapInfoFile::parse(
+            "[1]\nName=custom\nSceneLit=2.25\nPreLit=0.5\n\
+             [2]\nName=unset\n[3]\nName=invalid\nSceneLit=NaN\n[4]\nName=zero\nSceneLit=0\n",
+        );
+        assert_eq!(maps.sun("custom").unwrap().scene_lit, 2.25);
+        assert_eq!(maps.sun("custom").unwrap().pre_lit, 0.5);
+        assert_eq!(maps.sun("unset").unwrap().scene_lit, 7.0);
+        assert_eq!(maps.sun("invalid").unwrap().scene_lit, 7.0);
+        assert_eq!(maps.sun("zero").unwrap().scene_lit, 0.0);
+    }
+
     use super::*;
 
     #[test]

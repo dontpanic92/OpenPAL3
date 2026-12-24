@@ -67,7 +67,7 @@ float sunVisibility(vec3 worldPos) {
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
     if (perFrameUbo.cascadeSplits.w == 0.0) {
         bool harborGloss = VERTEX_GLOSS && perFrameUbo.pal5StaticGlossLift.w > 0.5;
-        return projectedSunVisibility(worldPos, viewZ, false, harborGloss);
+        return projectedSunVisibility(worldPos, viewZ, false, harborGloss, PAL5_SKIN ? 3 : 0);
     }
     return cascadedSunVisibility(worldPos, viewZ);
 }
@@ -96,14 +96,13 @@ void main() {
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
             bool skinAmbientOverride = mat.skinAmbient.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
-            vec3 sun = skinAmbientOverride ? perFrameUbo.sunColor.rgb * ndl
-                : perFrameUbo.sunColor.rgb * (0.6 * ndl)
-                    + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
             float ambientMix = perFrameUbo.pal5SkinLighting.x;
             vec3 ambient = skinAmbientOverride
                 ? ambientMix * mat.skinAmbient.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
-                : perFrameUbo.ambient.rgb * 0.62;
-            vec3 lit = ambient + sun * sunVisibility(fragWorldPos) + fragPointAndNdl.rgb;
+                : perFrameUbo.ambient.rgb;
+            // Both retail sm.psh callbacks upload full ambient and sun and zero c8.rgb.
+            vec3 sun = perFrameUbo.sunColor.rgb * ndl * sunVisibility(fragWorldPos);
+            vec3 lit = ambient + sun + fragPointAndNdl.rgb;
             diffLit = min(lit, vec3(1.0)) * mat.tint.rgb;
         } else {
             diffLit = fragDiffuse;

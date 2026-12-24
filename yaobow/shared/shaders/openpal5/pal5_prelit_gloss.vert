@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 pal5SkinLighting;
     vec4 pal5PrelitAmbient;
     vec4 pal5PrelitSun;
-    vec4 pal5Unshadowed;
+    vec4 pal5GlossAndUnshadowed;
 } frame;
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
     mat4 model;
@@ -68,10 +68,10 @@ void main() {
                 ? frame.pal5PrelitAmbient.rgb : frame.ambient.rgb;
             lit = rawAmbient + max(ndl, 0.0) * frame.sunColor.rgb;
             gloss = vec4((max(lit - 1.0, 0.0) + highlight)
-                * frame.sunColor.rgb * 0.5, max(ndl, 0.0));
+                * frame.sunColor.rgb * frame.pal5GlossAndUnshadowed.x, max(ndl, 0.0));
         } else {
             gloss.rgb = clamp((max(lit - 1.0, 0.0) + highlight)
-                * frame.sunColor.rgb * frame.pal5Unshadowed.x, 0.0, 1.0);
+                * frame.sunColor.rgb * frame.pal5GlossAndUnshadowed.x, 0.0, 1.0);
         }
     }
     diffuse = unpackUnorm4x8(argb).zyxw * material.tint;

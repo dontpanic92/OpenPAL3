@@ -13,13 +13,12 @@ vec3 projectedShadowUv(vec3 worldPos, int region) {
     return vec3(clip.xy * 0.5 + 0.5, clip.z);
 }
 
-float projectedShadowFilter(vec3 uvz, int region, int count, bool wide) {
+float projectedShadowFilter(vec3 uvz, int region, int count, int taps) {
     int size = int(round(1.0 / perFrameUbo.shadowParams.z));
     vec2 pixel = uvz.xy * float(size);
     vec2 f = fract(pixel);
     ivec2 origin = ivec2(floor(pixel)) + ivec2(region * size, 0);
     float visible = 0.0;
-    int taps = wide ? 3 : 2;
     for (int y = 0; y < taps; y++) {
         float wy = y == 0 ? 1.0 - f.y : (y == taps - 1 ? f.y : 1.0);
         for (int x = 0; x < taps; x++) {
@@ -27,10 +26,12 @@ float projectedShadowFilter(vec3 uvz, int region, int count, bool wide) {
             visible += wx * wy * projectedShadowTap(origin + ivec2(x, y), size, count, uvz.z);
         }
     }
-    return wide ? visible * 0.25 : visible;
+    float weightSum = float(taps - 1);
+    return visible / (weightSum * weightSum);
 }
 
-float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain, bool harborGloss) {
+float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain, bool harborGloss,
+                             int skinTaps) {
     vec3 profile = perFrameUbo.cascadeSplits.xyz;
     if (viewZ >= profile.y) return 1.0;
     int count = int(profile.z);
@@ -46,27 +47,39 @@ float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain, bool harb
         float nextBlend = max(1.0 - margin * 5.0, 0.0);
         if (terrain) {
             uvz.z = clamp(uvz.z, 0.0, 1.0);
-            visible = projectedShadowFilter(uvz, region, count, true);
+            visible = projectedShadowFilter(uvz, region, count, 3);
             if (region + 1 < count && nextBlend > 0.0) {
                 vec3 next = projectedShadowUv(worldPos, region + 1);
                 if (all(greaterThanEqual(next.xy, vec2(0.0))) && all(lessThanEqual(next.xy, vec2(1.0)))) {
                     next.z = clamp(next.z, 0.0, 1.0);
-                    visible = mix(visible, projectedShadowFilter(next, region + 1, count, false), nextBlend);
+                    visible = mix(visible, projectedShadowFilter(next, region + 1, count, 2), nextBlend);
                 }
             }
             break;
         }
-        // Object and grass receivers use the wide filter in both regions.
+        // normalmap_sm4p uses a 4x4 filter and subtracts c6.w before comparing depth.
+        float minBlend = 0.0;
+        if (skinTaps == 4) {
+            minBlend = 0.0005;
+            uvz.z = clamp(uvz.z - minBlend, 0.0, 1.0);
+        } else if (skinTaps == 3) {
+            minBlend = 0.01; // sm.psh c1.w; plain skin leaves projected depth unchanged.
+        }
         if (harborGloss) uvz.z = clamp(uvz.z, 0.0, 1.0);
-        visible = mix(visible, projectedShadowFilter(uvz, region, count, true), blend);
+        int taps = skinTaps == 4 ? 4 : 3;
+        visible = mix(visible, projectedShadowFilter(uvz, region, count, taps), blend);
         blend = nextBlend;
-        if (++sampled == 2 || blend <= 0.0) break;
+        if (++sampled == 2 || blend <= minBlend) break;
     }
 
-    // Retail harbor gloss fades over the final 200 units at every atlas quality.
-    float fadeStart = harborGloss ? profile.y - 200.0 : profile.x;
+    // Retail skin and authored gloss upload a fixed fade width, not a fraction of the range.
+    float fadeStart = (skinTaps != 0 || harborGloss) ? profile.y - 200.0 : profile.x;
     float fade = clamp((viewZ - fadeStart) / (profile.y - fadeStart), 0.0, 1.0);
     return mix(visible, 1.0, fade);
+}
+
+float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain, bool harborGloss) {
+    return projectedSunVisibility(worldPos, viewZ, terrain, harborGloss, 0);
 }
 
 float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain) {

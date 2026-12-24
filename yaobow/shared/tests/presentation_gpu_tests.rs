@@ -784,6 +784,140 @@ fn gpu_pal5_shaders_and_custom_spec_constants_render() {
     );
 }
 
+#[cfg(feature = "pal5-runtime")]
+#[test]
+#[ignore]
+fn gpu_pal5_skin_bump_tests_shader_alpha_and_preserves_diffuse_rgb() {
+    use radiance::scene::DirectionalLight;
+    use shared::programs::{
+        PAL5_SKIN_NORMAL_LIT_A_PROGRAM, PAL5_SKIN_NORMAL_LIT_B_PROGRAM,
+        PAL5_SKIN_NORMAL_LIT_PROGRAM,
+    };
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let diffuse = TextureStore::get_or_update_straight("test::pal5_bump_diffuse", || {
+        Some(solid_rgba(200, 80, 40, 153))
+    });
+    let normal = TextureStore::get_or_update_straight("test::pal5_bump_normal", || {
+        Some(solid_rgba(128, 128, 255, 255))
+    });
+    let black = TextureStore::get_or_update_straight("test::pal5_bump_black", || {
+        Some(solid_rgba(0, 0, 0, 153))
+    });
+    let mut render = |program: &'static radiance::rendering::ProgramDesc, highlight: bool| {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        let lighting = if highlight {
+            SceneLighting::with_sun(
+                [0.0; 3],
+                vec![],
+                DirectionalLight::new(Vec3::new(0.0, 0.0, 1.0), [1.0; 3]),
+            )
+        } else {
+            SceneLighting {
+                ambient: [1.0; 3],
+                ..Default::default()
+            }
+        };
+        scene.set_lighting(lighting);
+
+        let mut vb = VertexBuffer::new(program.vertex_components, 4);
+        for (i, pos) in [
+            [-20.0, -20.0, 0.0],
+            [20.0, -20.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [-20.0, 20.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| *p = pos);
+            vb.set_component(i, VertexComponents::NORMAL, |n: &mut [f32; 3]| {
+                *n = [0.0, 0.0, 1.0]
+            });
+            vb.set_component(i, VertexComponents::TANGENT, |t: &mut [f32; 3]| {
+                *t = [1.0, 0.0, 0.0]
+            });
+        }
+        let material = MaterialDef::builder(program)
+            .textures(vec![
+                if highlight {
+                    black.clone()
+                } else {
+                    diffuse.clone()
+                },
+                normal.clone(),
+            ])
+            .blend(BlendMode::AlphaBlend)
+            .depth(DepthMode::Disabled)
+            .cull(CullMode::None)
+            .params(MaterialParams {
+                alpha_ref: 199.5 / 255.0,
+                ambient: [1.0; 4],
+                ..Default::default()
+            })
+            .build();
+        attach_quad(
+            &renderer,
+            &scene,
+            "skin_bump",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64)
+    };
+    assert_eq!(render(&PAL5_SKIN_NORMAL_LIT_PROGRAM, false)[0], 0);
+    let a = render(&PAL5_SKIN_NORMAL_LIT_A_PROGRAM, false);
+    let b = render(&PAL5_SKIN_NORMAL_LIT_B_PROGRAM, false);
+    assert!(a[0].abs_diff(200) <= 2, "A uses vertex opacity: {a:?}");
+    assert!(b[0].abs_diff(170) <= 2, "B raises alpha to 0.85: {b:?}");
+    let a = render(&PAL5_SKIN_NORMAL_LIT_A_PROGRAM, true);
+    let b = render(&PAL5_SKIN_NORMAL_LIT_B_PROGRAM, true);
+    assert!(a[0] > 30, "A retains specular at texture alpha 0.6: {a:?}");
+    assert_eq!(b[0], 0, "B suppresses specular below 0.78: {b:?}");
+}
+
+#[cfg(feature = "pal5-runtime")]
+#[test]
+#[ignore]
+fn gpu_pal5_baked_gloss_uses_map_reflection_without_changing_baked_color() {
+    use radiance::scene::DirectionalLight;
+    use shared::openpal5::presentation::set_gloss_specular;
+    use shared::programs::PAL5_PRELIT_GLOSS_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    let sun = DirectionalLight::new(Vec3::new(0.0, 0.0, 1.0), [0.6; 3]);
+    let mut lighting = SceneLighting::with_sun([0.8; 3], vec![], sun).with_sun_shadows(false);
+    let baked = [64, 96, 128, 255];
+    let (vertices, indices) = make_quad_pos_diffuse_uv(0.0, baked, true);
+    let material = SimpleMaterialDef::create_with_image(
+        "white_pal5_gloss",
+        Some(solid_rgba(255, 255, 255, 255)),
+    )
+    .with_program(&PAL5_PRELIT_GLOSS_PROGRAM)
+    .with_depth(DepthMode::Disabled)
+    .with_cull(CullMode::None);
+    attach_quad(&renderer, &scene, "gloss", vertices, indices, &material);
+
+    for (reflection, expected) in [(0.0, baked), (0.5, [95, 127, 159, 255])] {
+        set_gloss_specular(&mut lighting, reflection);
+        scene.set_lighting(lighting.clone());
+        let frame = renderer.render_scene_rgba(&scene, [0.0, 0.0, 0.0, 1.0]);
+        let pixel = center_pixel(&frame, 64, 64);
+        for (actual, expected) in pixel.into_iter().zip(expected) {
+            assert!(
+                actual.abs_diff(expected) <= 2,
+                "Reflection={reflection}: unexpected baked gloss pixel {pixel:?}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]

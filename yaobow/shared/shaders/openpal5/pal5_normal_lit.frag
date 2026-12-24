@@ -4,6 +4,12 @@
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 2) const bool PAL5_RIGID_BUMP = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
+layout(constant_id = 10) const int SKIN_BUMP_VARIANT = 0;
+
+// Both retail skin callbacks upload these coefficients for normalmap*_b.
+const float BUMP_B_ALPHA_OFFSET = 0.25;
+const float BUMP_B_SPEC_THRESHOLD = 0.78;
+const float BUMP_B_SPEC_GAIN = 4.55;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -85,7 +91,9 @@ float sunVisibility(vec3 worldPos) {
         return 1.0;
     }
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
-    if (perFrameUbo.cascadeSplits.w == 0.0) return projectedSunVisibility(worldPos, viewZ, false);
+    if (perFrameUbo.cascadeSplits.w == 0.0) {
+        return projectedSunVisibility(worldPos, viewZ, false, false, PAL5_SKIN ? 4 : 0);
+    }
     if (viewZ > perFrameUbo.cascadeSplits.z) return 1.0;
     int cascade = selectCascade(worldPos);
     float vis = sampleCascadeBilinearPcf(worldPos, cascade);
@@ -125,9 +133,21 @@ void main() {
         discard;
     }
     vec4 diffuseSample = texture(texSampler[0], fragTexCoord);
+    bool shadowedSkin = PAL5_SKIN && perFrameUbo.shadowParams.x > 0.5;
     float outAlpha = diffuseSample.a * mat.tint.a;
-    if ((ALPHA_TEST && diffuseSample.a < mat.misc.x) ||
-            (PAL5_SKIN && !ALPHA_TEST && outAlpha < mat.misc.x)) {
+    float specMask = 1.0;
+    if (SKIN_BUMP_VARIANT == 1) {
+        outAlpha = mat.tint.a;
+        specMask = diffuseSample.a;
+    } else if (SKIN_BUMP_VARIANT == 2) {
+        float raisedAlpha = diffuseSample.a + BUMP_B_ALPHA_OFFSET;
+        outAlpha = shadowedSkin
+            ? min(raisedAlpha, 1.0) * mat.tint.a
+            : min(raisedAlpha * mat.tint.a, 1.0);
+        specMask = max(diffuseSample.a - BUMP_B_SPEC_THRESHOLD, 0.0) * BUMP_B_SPEC_GAIN;
+    }
+    if ((PAL5_SKIN && outAlpha < mat.misc.x) ||
+            (!PAL5_SKIN && ALPHA_TEST && diffuseSample.a < mat.misc.x)) {
         discard;
     }
 
@@ -140,15 +160,11 @@ void main() {
         rigidBump
     );
 
-    // PAL5 `normalmap.psh` / `normalmap_sm4p.psh` (verified against RenderDoc):
-    //   c1 = ambient (shadowed base when CSM enabled), c3 = 0.6 * sunColor,
-    //   c4 = (specScale = 0.7, specPow = 32), c12 = sunlit ambient lift.
-    //   Specular is gated on BOTH `dot(geomNormal, L) > 0` AND
-    //   `dot(mappedNormal, L) > 0` so back-facing silhouettes never glint.
-    bool rigidAmbientOverride =
-        PAL5_RIGID_BUMP && mat.emissive.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
+    bool authoredAmbient =
+        (PAL5_RIGID_BUMP || shadowedSkin) && mat.emissive.w < 0.0 &&
+        perFrameUbo.pal5SkinLighting.y > 0.5;
     float ambientMix = perFrameUbo.pal5SkinLighting.x;
-    vec3 baseAmbient = rigidAmbientOverride
+    vec3 baseAmbient = authoredAmbient
         ? ambientMix * mat.emissive.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
         : perFrameUbo.ambient.rgb * (PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.x);
     float sunGain = PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.y;
@@ -158,11 +174,11 @@ void main() {
         vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
         float geomNdl = dot((rigidBump || PAL5_SKIN) ? fragNormal : geomNormal, lightDir);
         float mapNdl = dot(normal, lightDir);
-        vec3 sunDiff = perFrameUbo.sunColor.rgb * (rigidBump ? 1.0 : 0.6);
+        vec3 sunDiff = perFrameUbo.sunColor.rgb * (rigidBump || shadowedSkin ? 1.0 : 0.6);
         if (geomNdl > 0.0) {
             float visS = sunVisibility(fragWorldPos);
             float posMapNdl = max(mapNdl, 0.0);
-            if (perFrameUbo.shadowParams.x > 0.5) {
+            if (perFrameUbo.shadowParams.x > 0.5 && !shadowedSkin) {
                 vec3 shadowAmbient = baseAmbient * 0.62;
                 vec3 litLift = baseAmbient * 0.38 * clamp(posMapNdl * 4.0, 0.0, 1.0);
                 lit = shadowAmbient + visS * (litLift + sunDiff * sunGain * posMapNdl);
@@ -186,32 +202,32 @@ void main() {
                 if (rigidBump || PAL5_SKIN) {
                     reflected = normalize(reflected);
                 }
-                float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
-                float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
+                float specScale = PAL5_SKIN || mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
+                float shininess = PAL5_SKIN || mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
                 if (rigidBump) {
                     specScale = mat.reflectance.x;
                     shininess = mat.reflectance.y;
                 }
                 float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;
-                specular = sunDiff * spec * visS;
+                specular = sunDiff * spec * visS * specMask;
             }
         } else {
             // Back-facing branch of `normalmap.psh` / `normalmap_sm4p.psh`:
             // shadowed ambient base + normal-mapped micro-relief without shadow
             // lookup or specular glint.
-            vec3 backAmbient = perFrameUbo.shadowParams.x > 0.5 ? baseAmbient * 0.62 : baseAmbient;
+            vec3 backAmbient = perFrameUbo.shadowParams.x > 0.5 && !shadowedSkin
+                ? baseAmbient * 0.62 : baseAmbient;
             lit = backAmbient + sunDiff * sunGain * max(mapNdl, 0.0);
         }
     }
 
-    if (PAL5_SKIN && perFrameUbo.shadowParams.x < 0.5) {
-        // The unshadowed point variant saturates the sum before tinting.
-        lit = clamp(lit + fragPointLight, 0.0, 1.0) * mat.tint.rgb;
+    if (shadowedSkin) {
+        // The ordinary shadowed skin vertex program outputs zero RGB and material opacity.
+        lit = min(lit, vec3(1.0));
+    } else if (PAL5_SKIN) {
+        lit = min(lit * mat.tint.rgb, vec3(1.0)) + fragPointLight;
     } else {
         lit = clamp(lit * mat.tint.rgb, 0.0, 1.0);
-        if (PAL5_SKIN) {
-            lit += fragPointLight;
-        }
     }
     int count = PAL5_SKIN ? 0 : int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
@@ -230,7 +246,9 @@ void main() {
         lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
     }
 
-    vec3 rgb = diffuseSample.rgb * lit * mat.tint.a + specular * outAlpha;
+    vec3 rgb = PAL5_SKIN
+        ? (diffuseSample.rgb * lit + specular) * outAlpha
+        : diffuseSample.rgb * lit * mat.tint.a + specular * outAlpha;
     outColor = vec4(min(rgb, vec3(outAlpha)), outAlpha);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {

@@ -53,6 +53,33 @@ fn cached_skin_position_preserves_matrix_divisor_and_zero_fallback() {
 }
 
 #[test]
+fn caster_pose_follows_the_first_joint_and_keeps_diffuse_uvs() {
+    let mut source = VertexBuffer::new(VertexComponents::POSITION | VertexComponents::TEXCOORD, 2);
+    for i in 0..2 {
+        source.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| p.x = 2.);
+        source.set_component(i, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
+            *uv = [0.25, 0.75];
+        });
+    }
+    let mut shadow = source.clone();
+    let mut second_joint = Mat44::new_identity();
+    second_joint[0][3] = 10.;
+    update_first_joint_positions(
+        &mut shadow,
+        &source,
+        &[[1, 0, 0, 0], [0, 1, 0, 0]],
+        &[
+            SkinMatrix::new(Mat44::new_identity()),
+            SkinMatrix::new(second_joint),
+        ],
+    );
+    assert_eq!(shadow.position(0).unwrap().x, 12.);
+    assert_eq!(shadow.position(1).unwrap().x, 2.);
+    assert_eq!(source.position(0).unwrap().x, 2.);
+    assert_eq!(&shadow.data()[12..20], &source.data()[12..20]);
+}
+
+#[test]
 fn normalize_or_uses_bind_normal_for_degenerate_blend() {
     let fallback = Vec3::new(0.0, 1.0, 0.0);
     let normal = normalize_or(Vec3::new(0.0, 0.0, 0.0), fallback);

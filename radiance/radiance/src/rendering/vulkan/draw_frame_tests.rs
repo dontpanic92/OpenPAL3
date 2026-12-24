@@ -16,6 +16,17 @@ fn model_snapshot(frame: &mut DrawFrame, id: usize) -> Vec<u8> {
     frame.models.read_into_vec(end)[offset..end].to_vec()
 }
 
+fn shadow_vertex_snapshot(frame: &mut DrawFrame, key: usize) -> Vec<u8> {
+    let (buffer, _) = frame
+        .objects
+        .get_mut(&key)
+        .unwrap()
+        .shadow_vertices
+        .as_mut()
+        .unwrap();
+    buffer.read_into_vec(12)
+}
+
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
@@ -106,6 +117,18 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
         entity.set_rendering_component(Some(Rc::new(component)));
         frames[0].prepare(&[entity.clone()]);
+        assert_eq!(
+            frames[0].shadow_vertex_buffer(&object),
+            frames[0].vertex_buffer(&object),
+        );
+        object.update_shadow_vertices(&|mut vertices| {
+            vertices.set_component(0, VertexComponents::POSITION, |v: &mut Vec3| v.x = 3.);
+        });
+        frames[0].prepare(&[entity.clone()]);
+        assert_ne!(
+            frames[0].shadow_vertex_buffer(&object),
+            frames[0].vertex_buffer(&object),
+        );
         let object_key = Rc::as_ptr(&object) as usize;
         let material_key = Rc::as_ptr(&material) as usize;
         let old_vertices = frames[0]
@@ -130,6 +153,9 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             .read_into_vec(std::mem::size_of::<MaterialParamsGpu>());
         object.update_vertices(&|mut vertices| {
             vertices.set_vertex_blob(0, |bytes| bytes[0..4].copy_from_slice(&7f32.to_ne_bytes()))
+        });
+        object.update_shadow_vertices(&|mut vertices| {
+            vertices.set_component(0, VertexComponents::POSITION, |v: &mut Vec3| v.x = 11.);
         });
         material.update_uv_xform([2., 3.], [0.25, 0.5]);
         let mut matrix = Mat44::new_identity();
@@ -160,6 +186,18 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             &[],
             &[],
             &crate::rendering::DefaultScenePreparer,
+        );
+        assert_eq!(
+            &shadow_vertex_snapshot(&mut frames[0], object_key)[..4],
+            &3f32.to_ne_bytes()
+        );
+        assert_eq!(
+            &shadow_vertex_snapshot(&mut frames[1], object_key)[..4],
+            &11f32.to_ne_bytes()
+        );
+        assert_eq!(
+            object.shadow_local_aabb(),
+            Some(Some(([11., 0., 0.], [11., 0., 0.]))),
         );
         assert_eq!(
             frames[0]
@@ -226,11 +264,17 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             old_material
         );
         let vertex_handle = frames[0].vertex_buffer(&object);
+        let shadow_handle = frames[0].shadow_vertex_buffer(&object);
         frames[0].prepare(&[entity.clone()]);
         assert_eq!(
             frames[0].vertex_buffer(&object),
             vertex_handle,
             "reuse allocation when updating a retired frame"
+        );
+        assert_eq!(frames[0].shadow_vertex_buffer(&object), shadow_handle);
+        assert_eq!(
+            &shadow_vertex_snapshot(&mut frames[0], object_key)[..4],
+            &11f32.to_ne_bytes()
         );
         assert_eq!(
             frames[0]

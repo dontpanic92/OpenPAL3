@@ -35,6 +35,7 @@ pub struct Pal5Scene {
     fog: FogController,
     prequel_light_scales: Option<(f32, f32)>,
     prelight_enabled_mix: f32,
+    scene_lit: f32,
 }
 
 pub fn sky_yaw_delta(rotation: i32, delta_sec: f32) -> f32 {
@@ -194,6 +195,17 @@ impl Pal5Scene {
         self.scene.set_lighting(lighting);
     }
 
+    /// Apply the retail cinematic mix. `entering` distinguishes BeginScene from a map load
+    /// while that cinematic state is already active.
+    pub fn apply_cinematic_lighting(&self, asset_loader: &AssetLoader, entering: bool) {
+        let mut lighting = self.scene.lighting().clone();
+        super::presentation::set_skin_ambient_mix(
+            &mut lighting,
+            Some(asset_loader.cinematic_ambient_mix(self.scene_lit, entering)),
+        );
+        self.scene.set_lighting(lighting);
+    }
+
     pub fn change_fog(&mut self, start_pct: i32, end_pct: i32, rgb: [u8; 3], duration_ms: i32) {
         self.fog.change(start_pct, end_pct, rgb, duration_ms);
         let mut lighting = self.scene.lighting().clone();
@@ -326,6 +338,10 @@ impl Pal5Scene {
                     && map_lighting.as_ref().is_none_or(|map| map.use_shadows);
                 let mut lighting = radiance::scene::SceneLighting::with_sun(ambient, vec![], sun)
                     .with_sun_shadows(sun_shadows);
+                super::presentation::set_gloss_specular(
+                    &mut lighting,
+                    map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
+                );
                 super::presentation::set_prelit_colors(
                     &mut lighting,
                     prequel_lighting.map(|_| (env.ambient, env.sun_color)),
@@ -642,6 +658,7 @@ impl Pal5Scene {
             fog: fog_controller,
             prequel_light_scales,
             prelight_enabled_mix,
+            scene_lit: map_scene_lit(map_lighting.as_ref()),
         };
         if let Ok(kind_str) = std::env::var("PAL5_WEATHER") {
             if let Some(kind) = WeatherKind::from_env_str(&kind_str) {
@@ -780,6 +797,7 @@ impl Pal5Scene {
             fog: fog_controller,
             prequel_light_scales: None,
             prelight_enabled_mix: asset_loader.skin_ambient_mix(map_pre_lit),
+            scene_lit: map_scene_lit(map_lighting.as_ref()),
         }
     }
 
@@ -948,6 +966,12 @@ fn apply_directional_color(
     if prequel_light_scales.is_some() {
         super::presentation::update_prelit_sun(lighting, raw);
     }
+}
+
+fn map_scene_lit(map: Option<&fileformats::pal5::mapinfo::MapSun>) -> f32 {
+    map.map_or(fileformats::pal5::mapinfo::DEFAULT_SCENE_LIT, |map| {
+        map.scene_lit
+    })
 }
 
 fn apply_enable_prelight(

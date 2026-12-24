@@ -6,6 +6,10 @@ use super::VertexBuffer;
 pub trait RenderObject {
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>));
 
+    /// Optional alternate vertex pose for shadow depth. Backends without
+    /// shadow maps do not need to evaluate the updater.
+    fn update_shadow_vertices(&self, _updater: &dyn Fn(RefMut<VertexBuffer>)) {}
+
     /// Coarse local-space sort key for translucent draws — typically the
     /// midpoint of the source vertex AABB. Defaults to the origin so
     /// non-Vulkan backends and synthetic render objects keep working;

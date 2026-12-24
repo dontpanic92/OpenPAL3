@@ -260,6 +260,27 @@ pub static PAL5_SKIN_NORMAL_LIT_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
+#[cfg(feature = "renderware")]
+pub static PAL5_SKIN_NORMAL_LIT_A_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal5.skin_normal_lit_a",
+    custom_spec_constants: &[(6, 1), (10, 1)],
+    ..PAL5_SKIN_NORMAL_LIT_PROGRAM
+};
+
+#[cfg(feature = "renderware")]
+pub static PAL5_SKIN_NORMAL_LIT_B_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal5.skin_normal_lit_b",
+    custom_spec_constants: &[(6, 1), (10, 2)],
+    ..PAL5_SKIN_NORMAL_LIT_PROGRAM
+};
+
+#[cfg(feature = "renderware")]
+pub(crate) fn is_pal5_skin_normal_lit(program: radiance::rendering::ProgramKey) -> bool {
+    program == PAL5_SKIN_NORMAL_LIT_PROGRAM.key()
+        || program == PAL5_SKIN_NORMAL_LIT_A_PROGRAM.key()
+        || program == PAL5_SKIN_NORMAL_LIT_B_PROGRAM.key()
+}
+
 /// PAL5 rigid MatFX bump with a light-aligned basis when shadows are disabled.
 #[cfg(feature = "renderware")]
 pub static PAL5_RIGID_NORMAL_LIT_PROGRAM: ProgramDesc = ProgramDesc {
@@ -325,10 +346,32 @@ impl Pal5NormalLitMaterialDef {
         load_normal: impl FnOnce() -> Option<image::RgbaImage>,
         samplers: [radiance::rendering::SamplerDef; 2],
     ) -> radiance::rendering::MaterialDef {
-        let diffuse = radiance::rendering::TextureStore::get_or_update(texture_name, load_diffuse);
-        let normal =
-            radiance::rendering::TextureStore::get_or_update_straight(normal_name, load_normal);
-        radiance::rendering::MaterialDef::builder(&PAL5_NORMAL_LIT_PROGRAM)
+        Self::create_lazy_for_program(
+            &PAL5_NORMAL_LIT_PROGRAM,
+            texture_name,
+            normal_name,
+            load_diffuse,
+            load_normal,
+            samplers,
+        )
+    }
+
+    pub(crate) fn create_lazy_for_program(
+        program: &'static ProgramDesc,
+        texture_name: &str,
+        normal_name: &str,
+        load_diffuse: impl FnOnce() -> Option<image::RgbaImage>,
+        load_normal: impl FnOnce() -> Option<image::RgbaImage>,
+        samplers: [radiance::rendering::SamplerDef; 2],
+    ) -> radiance::rendering::MaterialDef {
+        use radiance::rendering::TextureStore;
+        let diffuse = if is_pal5_skin_normal_lit(program.key()) {
+            TextureStore::get_or_update_straight(texture_name, load_diffuse)
+        } else {
+            TextureStore::get_or_update(texture_name, load_diffuse)
+        };
+        let normal = TextureStore::get_or_update_straight(normal_name, load_normal);
+        radiance::rendering::MaterialDef::builder(program)
             .debug_name("pal5_normal_lit_material")
             .textures_with_samplers(vec![diffuse, normal], samplers.into())
             .build()

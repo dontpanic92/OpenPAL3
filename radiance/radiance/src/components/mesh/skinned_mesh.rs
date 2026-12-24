@@ -25,6 +25,7 @@ pub struct SkinnedMeshComponent {
     v_bone_id: Vec<[usize; 4]>,
     v_weights: Vec<[f32; 4]>,
     bond_poses: Vec<Mat44>,
+    first_joint_shadows: bool,
     skin_mats_cache: RefCell<Vec<SkinMatrix>>,
     last_skin_mats: RefCell<Vec<SkinMatrix>>,
     skinned_once: Cell<bool>,
@@ -89,6 +90,7 @@ impl SkinnedMeshComponent {
             bond_poses,
             v_bone_id,
             v_weights,
+            first_joint_shadows: false,
             skin_mats_cache: RefCell::new(Vec::with_capacity(bone_count)),
             last_skin_mats: RefCell::new(Vec::with_capacity(bone_count)),
             skinned_once: Cell::new(false),
@@ -96,6 +98,11 @@ impl SkinnedMeshComponent {
             camera_clip_distance: Cell::new(None),
             color_override: Cell::new(None),
         }
+    }
+
+    pub fn with_first_joint_shadows(mut self, enabled: bool) -> Self {
+        self.first_joint_shadows = enabled;
+        self
     }
 
     pub fn get_geometries(&self) -> &[Geometry] {
@@ -190,6 +197,7 @@ impl SkinnedMeshComponent {
     }
 
     fn load_geometries(&self) {
+        self.skinned_once.set(false);
         let objects = self
             .geometries
             .iter()
@@ -251,6 +259,7 @@ impl SkinnedMeshComponent {
                         .set_component(i, VertexComponents::TANGENT, |t: &mut Vec3| *t = *tangent);
                 }
             }
+
             return;
         }
 
@@ -379,6 +388,21 @@ impl SkinMatrix {
     }
 }
 
+fn update_first_joint_positions(
+    vertices: &mut VertexBuffer,
+    source: &VertexBuffer,
+    bone_ids: &[[usize; 4]],
+    skin_mats: &[SkinMatrix],
+) {
+    for (i, ids) in bone_ids[..vertices.count()].iter().enumerate() {
+        let point = source.position(i).unwrap();
+        let posed = skin_mats
+            .get(ids[0])
+            .map_or(*point, |matrix| matrix.position(point));
+        vertices.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| *p = posed);
+    }
+}
+
 fn accumulate(target: &mut Vec3, weight: f32, value: Vec3) {
     target.x += weight * value.x;
     target.y += weight * value.y;
@@ -451,6 +475,19 @@ impl IComponentImpl for SkinnedMeshComponent {
             object.as_dyn().update_vertices(&|vb| {
                 self.update_vertex_buffer(vb, geometry, &skin_mats);
             });
+            if self.first_joint_shadows
+                && geometry.material.program_spec().shadow_caster_policy()
+                    != crate::rendering::ShadowCasterPolicy::None
+            {
+                object.as_dyn().update_shadow_vertices(&|mut vb| {
+                    update_first_joint_positions(
+                        &mut vb,
+                        &geometry.vertices,
+                        &self.v_bone_id,
+                        &skin_mats,
+                    );
+                });
+            }
         }
         let mut last = self.last_skin_mats.borrow_mut();
         last.clear();

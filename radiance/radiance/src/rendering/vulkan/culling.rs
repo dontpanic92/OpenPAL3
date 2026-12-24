@@ -472,13 +472,14 @@ impl FrameScratch {
                         _ => None,
                     };
                     if let Some(candidates) = candidates {
-                        let caster_aabb = if billboard_caster {
-                            local_bounds.map(|(min, max)| {
-                                wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind)
-                            })
-                        } else {
-                            world_aabb
-                        };
+                        let caster_aabb = vro
+                            .shadow_local_aabb()
+                            .or_else(|| billboard_caster.then_some(local_bounds))
+                            .map_or(world_aabb, |bounds| {
+                                bounds.map(|(min, max)| {
+                                    wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind)
+                                })
+                            });
                         candidates.push((vro.clone(), caster_aabb, shadow_instance));
                     }
                 }
