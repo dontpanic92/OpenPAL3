@@ -1192,73 +1192,69 @@ impl VulkanRenderingEngine {
                     }
                 }
 
-                let refl_ubo = self.scratch.primary_water.map(|(water_y, is_harbor)| {
-                    let refl_preparer = scene
-                        .map(CoreScene::scene_preparer)
-                        .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
-                    let policy = refl_preparer.water_reflection_camera_policy(
-                        water_y,
-                        is_harbor,
-                        water_reflection_far_scale,
-                        water_reflection_scope,
-                    );
-                    let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
-                    let refl_proj = if (policy.far_scale - 1.0).abs() > 1e-4 {
-                        cam.projection_with_far(cam.far_clip() * policy.far_scale)
-                    } else {
-                        *proj
-                    };
-                    let mut r = PerFrameUniformBuffer::new(&refl_view, &refl_proj);
-                    r.set_lighting(lighting.0, &lighting.1);
-                    r.set_sun(lighting.2);
-                    r.set_custom_params(custom_frame_params);
-                    r.set_fog(lighting.3);
-                    if let Some(fog) = secondary_fog {
-                        r.set_secondary_fog(fog);
-                    }
-                    r.set_custom_fog(lighting.8.0, lighting.8.1);
-                    r.set_emissive_scale(lighting.7);
-                    r.set_time(time_s);
-                    r.set_grass_lighting(lighting.9);
-                    // Only sample directional shadows in reflection when the policy
-                    // requests it and a full cascade set was rendered before the pass.
-                    if policy.sample_shadows
-                        && execution.compiled.water_reflection_shadows_ready
-                        && let Some(s) = shadow_tuple
-                    {
-                        r.set_shadow(Some(s));
-                        if projected.is_some() {
-                            r.use_projected_shadow_regions();
+                let refl_ubo = self
+                    .scratch
+                    .primary_water
+                    .zip(execution.water_reflection_policy)
+                    .map(|((water_y, _is_harbor), policy)| {
+                        let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
+                        let refl_proj = if (policy.far_scale - 1.0).abs() > 1e-4 {
+                            cam.projection_with_far(cam.far_clip() * policy.far_scale)
+                        } else {
+                            *proj
+                        };
+                        let mut r = PerFrameUniformBuffer::new(&refl_view, &refl_proj);
+                        r.set_lighting(lighting.0, &lighting.1);
+                        r.set_sun(lighting.2);
+                        r.set_custom_params(custom_frame_params);
+                        r.set_fog(lighting.3);
+                        if let Some(fog) = secondary_fog {
+                            r.set_secondary_fog(fog);
                         }
-                    }
-                    if let Some(clip_y) = policy.world_clip_y {
-                        r.set_harbor_reflection_world_clip(clip_y);
-                    }
-                    let sky = policy.use_sky_camera.then(|| {
-                        PerFrameUniformBuffer::for_harbor_reflection_sky(
-                            &refl_view,
-                            proj,
-                            cam.near_clip(),
-                        )
+                        r.set_custom_fog(lighting.8.0, lighting.8.1);
+                        r.set_emissive_scale(lighting.7);
+                        r.set_time(time_s);
+                        r.set_grass_lighting(lighting.9);
+                        // Only sample directional shadows in reflection when the policy
+                        // requests it and a full cascade set was rendered before the pass.
+                        if policy.sample_shadows
+                            && execution.compiled.water_reflection_shadows_ready
+                            && let Some(s) = shadow_tuple
+                        {
+                            r.set_shadow(Some(s));
+                            if projected.is_some() {
+                                r.use_projected_shadow_regions();
+                            }
+                        }
+                        if let Some(clip_y) = policy.world_clip_y {
+                            r.set_harbor_reflection_world_clip(clip_y);
+                        }
+                        let sky = policy.use_sky_camera.then(|| {
+                            PerFrameUniformBuffer::for_harbor_reflection_sky(
+                                &refl_view,
+                                proj,
+                                cam.near_clip(),
+                            )
+                        });
+                        let sun =
+                            if policy.use_sun_camera && !self.scratch.reflection_sun.is_empty() {
+                                super::water_reflection::water_sun_reflection_view(
+                                    &refl_view,
+                                    cam.transform().position(),
+                                    water_y,
+                                    scene.and_then(|s| s.lighting().fixed_sun_position),
+                                )
+                                .map(|view| PerFrameUniformBuffer::new(&view, &refl_proj))
+                            } else {
+                                None
+                            };
+                        super::water_reflection::ReflectionCameras {
+                            world: r,
+                            sky,
+                            sun,
+                            harbor: policy.use_harbor_target,
+                        }
                     });
-                    let sun = if policy.use_sun_camera && !self.scratch.reflection_sun.is_empty() {
-                        super::water_reflection::water_sun_reflection_view(
-                            &refl_view,
-                            cam.transform().position(),
-                            water_y,
-                            scene.and_then(|s| s.lighting().fixed_sun_position),
-                        )
-                        .map(|view| PerFrameUniformBuffer::new(&view, &refl_proj))
-                    } else {
-                        None
-                    };
-                    super::water_reflection::ReflectionCameras {
-                        world: r,
-                        sky,
-                        sun,
-                        harbor: policy.use_harbor_target,
-                    }
-                });
 
                 (ubo, refl_ubo)
             }

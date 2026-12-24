@@ -177,6 +177,7 @@ fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
 pub(super) struct PreparedViewExecution {
     pub compiled: super::frame_plan_compiler::CompiledFramePlan,
     pub main_draws: Vec<Rc<VulkanRenderObject>>,
+    pub water_reflection_policy: Option<crate::rendering::WaterReflectionCameraPolicy>,
 }
 
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
@@ -826,8 +827,14 @@ impl FrameScratch {
         let preparer = scene
             .map(crate::scene::CoreScene::scene_preparer)
             .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
+        let has_harbor_refraction_material = self
+            .transparent_ordered
+            .iter()
+            .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
         self.prepare_view_with(
             preparer.as_ref(),
+            preparer.as_ref(),
+            has_harbor_refraction_material,
             scene,
             view_purpose,
             camera,
@@ -841,7 +848,8 @@ impl FrameScratch {
     }
 
     /// Fallback preparation using [`crate::rendering::DefaultScenePreparer`]
-    /// when a production view's custom preparer returns an invalid or
+    /// for plan generation while preserving the scene's resolved reflection
+    /// policy when a production view's custom preparer returns an invalid or
     /// unsupported plan.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_default_view(
@@ -856,8 +864,17 @@ impl FrameScratch {
         custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
     ) -> PreparedViewExecution {
+        let policy_preparer = scene
+            .map(crate::scene::CoreScene::scene_preparer)
+            .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
+        let has_harbor_refraction_material = self
+            .transparent_ordered
+            .iter()
+            .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
         self.prepare_view_with(
             &crate::rendering::DefaultScenePreparer,
+            policy_preparer.as_ref(),
+            has_harbor_refraction_material,
             scene,
             view_purpose,
             camera,
@@ -874,7 +891,9 @@ impl FrameScratch {
     #[allow(clippy::too_many_arguments)]
     fn prepare_view_with(
         &self,
-        preparer: &dyn ScenePreparer,
+        plan_preparer: &dyn ScenePreparer,
+        policy_preparer: &dyn ScenePreparer,
+        has_harbor_refraction_material: bool,
         scene: Option<&crate::scene::CoreScene>,
         view_purpose: crate::rendering::ViewPurpose,
         camera: Option<&Camera>,
@@ -896,16 +915,10 @@ impl FrameScratch {
         } else {
             Vec::new()
         };
-        let has_harbor_refraction = capabilities.supports_water_reflection
-            && self.primary_water.is_some()
-            && self
-                .transparent_ordered
-                .iter()
-                .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
 
         let refl_policy = if capabilities.supports_water_reflection {
             self.primary_water.map(|(water_y, is_harbor)| {
-                preparer.water_reflection_camera_policy(
+                policy_preparer.water_reflection_camera_policy(
                     water_y,
                     is_harbor,
                     lighting.water_reflection_far_scale,
@@ -916,6 +929,7 @@ impl FrameScratch {
             None
         };
         let harbor_water_enabled = refl_policy.is_some_and(|p| p.use_harbor_target);
+        let has_harbor_refraction = harbor_water_enabled && has_harbor_refraction_material;
         let refl_sun_enabled =
             harbor_water_enabled && refl_policy.is_some_and(|p| p.use_sun_camera);
         let ctx = ScenePrepareContext {
@@ -967,7 +981,7 @@ impl FrameScratch {
             shadow_tile_size,
         };
 
-        let prepared = preparer.prepare_view(&ctx);
+        let prepared = plan_preparer.prepare_view(&ctx);
 
         let main_len = prepared
             .custom_draws
@@ -1051,6 +1065,7 @@ impl FrameScratch {
         Ok(PreparedViewExecution {
             compiled,
             main_draws,
+            water_reflection_policy: refl_policy,
         })
     }
 
@@ -1416,5 +1431,152 @@ mod tests {
 
         camera.set_clip_planes(4100.0, 10000.0);
         assert!(compute_cascades(&camera, sun).is_none());
+    }
+
+    #[test]
+    fn harbor_fallback_and_mixed_water_never_disagree_on_refraction_capabilities() {
+        use crate::rendering::{
+            BackendCapabilities, DepthPolicy, DrawListKind, FrameClocks, FramePass, FramePlan,
+            LoadOp, PreparedView, RenderTargetId, ScenePrepareContext, ScenePreparer, ViewPurpose,
+            WaterReflectionCameraPolicy,
+        };
+        use crate::scene::WaterReflectionScope;
+
+        struct InvalidHarborPreparer;
+        impl ScenePreparer for InvalidHarborPreparer {
+            fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                // Deliberately invalid: out-of-bounds Main range.
+                let mut plan = FramePlan::new();
+                plan.push(FramePass::DrawRange {
+                    label: "oob",
+                    target: RenderTargetId::PrimaryColor,
+                    reads: vec![],
+                    load_op: LoadOp::Clear,
+                    depth: DepthPolicy::Clear,
+                    list: DrawListKind::Main,
+                    range: 0..99,
+                });
+                PreparedView {
+                    plan,
+                    custom_draws: None,
+                    secondary_views: vec![],
+                }
+            }
+
+            fn water_reflection_camera_policy(
+                &self,
+                water_y: f32,
+                is_harbor: bool,
+                far_scale: f32,
+                _scope: WaterReflectionScope,
+            ) -> WaterReflectionCameraPolicy {
+                if is_harbor {
+                    WaterReflectionCameraPolicy {
+                        use_harbor_target: true,
+                        far_scale: 1.0,
+                        sample_shadows: false,
+                        world_clip_y: Some(water_y),
+                        use_sky_camera: true,
+                        use_sun_camera: true,
+                        cull_reflection_only: true,
+                    }
+                } else {
+                    WaterReflectionCameraPolicy {
+                        use_harbor_target: false,
+                        far_scale,
+                        sample_shadows: false,
+                        world_clip_y: None,
+                        use_sky_camera: false,
+                        use_sun_camera: false,
+                        cull_reflection_only: false,
+                    }
+                }
+            }
+        }
+
+        let caps = BackendCapabilities {
+            supports_shadows: true,
+            max_shadow_cascades: 3,
+            supports_water_reflection: true,
+            supports_fullscreen_effects: true,
+            supports_pixel_readback: false,
+        };
+        let clocks = FrameClocks::default();
+
+        // 1. Harbor scene with invalid custom plan + visible harbor refraction material:
+        //    prepare_view fails, and fallback replaces only the plan while keeping the
+        //    scene's resolved harbor reflection policy (no panic, refraction copy preserved).
+        let mut harbor_scratch = FrameScratch::new();
+        harbor_scratch.primary_water = Some((0.0, true));
+        let invalid_res = harbor_scratch.prepare_view_with(
+            &InvalidHarborPreparer,
+            &InvalidHarborPreparer,
+            true,
+            None,
+            ViewPurpose::Main,
+            None,
+            (128, 128),
+            clocks,
+            caps,
+            None,
+            None,
+            None,
+        );
+        assert!(invalid_res.is_err());
+
+        let fallback_exec = harbor_scratch
+            .prepare_view_with(
+                &crate::rendering::DefaultScenePreparer,
+                &InvalidHarborPreparer,
+                true,
+                None,
+                ViewPurpose::Main,
+                None,
+                (128, 128),
+                clocks,
+                caps,
+                None,
+                None,
+                None,
+            )
+            .expect("fallback must succeed with harbor refraction material");
+        assert!(
+            fallback_exec
+                .water_reflection_policy
+                .is_some_and(|p| p.use_harbor_target),
+            "fallback must preserve scene's resolved harbor reflection policy"
+        );
+        assert!(
+            fallback_exec.compiled.has_refraction_copy,
+            "harbor fallback should compile CopyResolve for visible harbor refraction"
+        );
+
+        // 2. Mixed-water scene: primary_water is ordinary water (is_harbor = false ->
+        //    use_harbor_target = false), while another visible surface has a harbor
+        //    refraction material. Default plan must not emit an unsupported CopyResolve.
+        let mut mixed_scratch = FrameScratch::new();
+        mixed_scratch.primary_water = Some((0.0, false));
+        let mixed_exec = mixed_scratch
+            .prepare_view_with(
+                &crate::rendering::DefaultScenePreparer,
+                &InvalidHarborPreparer,
+                true,
+                None,
+                ViewPurpose::Main,
+                None,
+                (128, 128),
+                clocks,
+                caps,
+                None,
+                None,
+                None,
+            )
+            .expect("mixed-water scene must compile without panicking");
+        assert!(
+            mixed_exec
+                .water_reflection_policy
+                .is_some_and(|p| !p.use_harbor_target)
+        );
+        assert!(!mixed_exec.compiled.has_refraction_copy);
     }
 }
