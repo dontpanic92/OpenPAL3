@@ -491,10 +491,11 @@ impl Pal5StartMenuDirector {
 
     fn skip_intro_requested(&self, ui: &ComRc<IUiHost>) -> bool {
         let input = self.input.borrow();
-        input.get_key_state(Key::Space).pressed()
-            || input.get_key_state(Key::Escape).pressed()
-            || input.get_key_state(Key::GamePadEast).pressed()
-            || ui.mouse_clicked(0)
+        input.get_key_state(Key::Escape).pressed()
+            || (self.game == GameType::PAL5
+                && (input.get_key_state(Key::Space).pressed()
+                    || input.get_key_state(Key::GamePadEast).pressed()
+                    || ui.mouse_clicked(0)))
     }
 
     fn draw_flash<'a>(
@@ -574,16 +575,19 @@ impl Pal5StartMenuDirector {
             log::debug!("PAL5 title first UI frame (startup delta: {delta_sec:.3}s)");
             self.audio.play_music(self.theme_music());
         }
-        let mut elapsed = previous.map_or(0.0, |time| time + delta_sec.max(0.0));
         let reveal = self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal);
         let ready = self.flash.as_ref().map_or(0.0, FlashTimeline::menu_ready);
-        let skipped = self.game != GameType::PAL5Q
-            && !starting_splash
-            && elapsed < ready
-            && self.skip_intro_requested(ui);
-        if skipped {
-            elapsed = ready;
-        }
+        let elapsed = previous.map_or(0.0, |time| {
+            if let Some(flash) = &self.flash {
+                flash.advance(
+                    time,
+                    delta_sec,
+                    time < reveal && self.skip_intro_requested(ui),
+                )
+            } else {
+                time + delta_sec.max(0.0)
+            }
+        });
         self.intro_elapsed.set(Some(elapsed));
         let prequel_intro = self.game == GameType::PAL5Q && self.flash.is_some();
         let root_was_open = previous.is_some_and(|time| time >= ready);
@@ -620,7 +624,7 @@ impl Pal5StartMenuDirector {
                 flash.sample(elapsed, &self.flash_dissolves.borrow()),
                 modal_panel.is_some(),
             );
-            if elapsed < reveal || skipped {
+            if elapsed < reveal {
                 return;
             }
         } else if let Some(logo) = &self.logo {

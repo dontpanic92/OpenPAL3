@@ -40,7 +40,6 @@ pub struct StartupSplash {
     handoff_sec: f32,
     flash_delay: f32,
     frame_interval: f32,
-    skippable: bool,
 }
 
 impl StartupSplash {
@@ -61,7 +60,6 @@ impl StartupSplash {
             } else {
                 FRAME_INTERVAL_SEC
             },
-            skippable: !prequel,
         })
     }
 
@@ -71,7 +69,7 @@ impl StartupSplash {
             .get()
             .map_or(0.0, |time| time + delta_sec.max(0.0));
         self.elapsed.set(Some(elapsed));
-        (!(self.skippable && skip) && elapsed < self.handoff_sec).then_some(elapsed)
+        (!skip && elapsed < self.handoff_sec).then_some(elapsed)
     }
 
     pub fn sample(&self, elapsed: f32) -> impl Iterator<Item = (&FlashTrack, FlashFrame, f32)> {
@@ -139,6 +137,14 @@ impl FlashTimeline {
         self.effects.reveal + self.effects.button_open
     }
 
+    pub(super) fn advance(&self, elapsed: f32, delta_sec: f32, skip: bool) -> f32 {
+        if skip && elapsed < self.scene_reveal() {
+            self.scene_reveal()
+        } else {
+            elapsed + delta_sec.max(0.0)
+        }
+    }
+
     fn cues(&self, elapsed: f32) -> (usize, &[(f32, u32)], f32) {
         if elapsed < self.effects.reveal {
             (0, &self.effects.opening, elapsed)
@@ -179,7 +185,6 @@ mod tests {
             handoff_sec: 21.0,
             flash_delay: 0.0,
             frame_interval: FRAME_INTERVAL_SEC,
-            skippable: true,
         };
         assert_eq!(splash.advance(60.0, false), Some(0.0));
         assert_eq!(splash.advance(0.5, false), Some(0.5));
@@ -188,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn title_events_use_native_clock_and_clear_intro_layers_at_reveal() {
+    fn title_skip_starts_the_main_effect_at_zero_and_keeps_its_open_delay() {
         let frames = vec![
             FlashFrame {
                 frame: 1.0,
@@ -243,8 +248,20 @@ mod tests {
                 .abs()
                 < 1e-5
         );
-        let settled = timeline.sample(timeline.scene_reveal() + 1.0, &dissolves);
-        assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0].0.sprite_id, 31);
+        let reveal = timeline.advance(5.0, 0.1, true);
+        assert_eq!(reveal, timeline.scene_reveal());
+        assert!(reveal < timeline.menu_ready());
+        let at_reveal = timeline.sample(reveal, &dissolves);
+        assert_eq!(at_reveal.len(), 1);
+        assert_eq!(at_reveal[0].0.sprite_id, 31);
+        assert_eq!(at_reveal[0].1.x0, 0.0);
+
+        let after_another_skip = timeline.advance(reveal, 1.0, true);
+        assert_eq!(after_another_skip, reveal + 1.0);
+        assert!(after_another_skip < timeline.menu_ready());
+        assert_eq!(
+            timeline.advance(after_another_skip, 2.55, false),
+            timeline.menu_ready()
+        );
     }
 }
