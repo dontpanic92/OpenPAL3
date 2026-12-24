@@ -99,7 +99,10 @@ pub(super) struct BloomPass {
     composite_render_pass: vk::RenderPass,
     swapchain_extent: vk::Extent2D,
     custom_effects: std::cell::RefCell<
-        std::collections::HashMap<&'static str, (vk::ShaderModule, vk::PipelineLayout, vk::Pipeline)>,
+        std::collections::HashMap<
+            &'static str,
+            (vk::ShaderModule, vk::PipelineLayout, vk::Pipeline),
+        >,
     >,
 }
 
@@ -529,22 +532,20 @@ impl BloomPass {
                 std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     match Self::create_shader_module(&self.device, effect.frag_spirv).and_then(
-                        |frag_module| {
-                            match Self::create_fullscreen_pipeline(
-                                &self.device,
-                                self.vert_module,
-                                frag_module,
-                                self.single_tex_layout,
-                                effect.push_constant_bytes as u32,
-                                self.composite_render_pass,
-                                self.swapchain_extent,
-                                false,
-                            ) {
-                                Ok((layout, pipeline)) => Ok((frag_module, layout, pipeline)),
-                                Err(err) => {
-                                    self.device.destroy_shader_module(frag_module);
-                                    Err(Box::new(err))
-                                }
+                        |frag_module| match Self::create_fullscreen_pipeline(
+                            &self.device,
+                            self.vert_module,
+                            frag_module,
+                            self.single_tex_layout,
+                            effect.push_constant_bytes as u32,
+                            self.composite_render_pass,
+                            self.swapchain_extent,
+                            false,
+                        ) {
+                            Ok((layout, pipeline)) => Ok((frag_module, layout, pipeline)),
+                            Err(err) => {
+                                self.device.destroy_shader_module(frag_module);
+                                Err(Box::new(err))
                             }
                         },
                     ) {

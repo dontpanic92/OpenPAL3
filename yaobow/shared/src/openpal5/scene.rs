@@ -213,6 +213,7 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
+        super::presentation::Pal5ScenePreparer::install(&scene);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let use_fog = asset_loader.game != crate::GameType::PAL5Q
             || map_lighting
@@ -660,6 +661,7 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
+        super::presentation::Pal5ScenePreparer::install(&scene);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let far = map_lighting
             .as_ref()

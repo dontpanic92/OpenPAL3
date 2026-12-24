@@ -23,6 +23,7 @@ pub(super) struct CompileContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReflectionListKind {
+    ReflectionSky,
     Reflection,
     ReflectionCutout,
     ReflectionOnly,
@@ -192,6 +193,7 @@ impl CompiledFramePlan {
                         });
                     }
                     let list_kind = match *list {
+                        DrawListKind::ReflectionSky => ReflectionListKind::ReflectionSky,
                         DrawListKind::Reflection => ReflectionListKind::Reflection,
                         DrawListKind::ReflectionCutout => ReflectionListKind::ReflectionCutout,
                         DrawListKind::ReflectionOnly => ReflectionListKind::ReflectionOnly,
@@ -922,11 +924,20 @@ mod tests {
     fn preserves_explicit_harbor_reflection_list_order() {
         let mut plan = FramePlan::new();
         plan.push(FramePass::DrawRange {
-            label: "refl-opaque",
+            label: "refl-sky",
             target: RenderTargetId::WaterReflection,
             reads: vec![],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::Clear,
+            list: DrawListKind::ReflectionSky,
+            range: 0..1,
+        });
+        plan.push(FramePass::DrawRange {
+            label: "refl-opaque",
+            target: RenderTargetId::WaterReflection,
+            reads: vec![],
+            load_op: LoadOp::Load,
+            depth: DepthPolicy::Preserve,
             list: DrawListKind::Reflection,
             range: 0..2,
         });
@@ -973,6 +984,10 @@ mod tests {
             vec![CompiledPreSceneOp::WaterReflection(
                 CompiledReflectionPass {
                     draws: vec![
+                        CompiledReflectionDraw {
+                            list: ReflectionListKind::ReflectionSky,
+                            range: 0..1,
+                        },
                         CompiledReflectionDraw {
                             list: ReflectionListKind::Reflection,
                             range: 0..2,

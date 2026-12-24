@@ -1192,10 +1192,19 @@ impl VulkanRenderingEngine {
                     }
                 }
 
-                let refl_ubo = self.scratch.primary_water.map(|(water_y, harbor)| {
+                let refl_ubo = self.scratch.primary_water.map(|(water_y, is_harbor)| {
+                    let refl_preparer = scene
+                        .map(CoreScene::scene_preparer)
+                        .unwrap_or_else(|| Rc::new(crate::rendering::DefaultScenePreparer));
+                    let policy = refl_preparer.water_reflection_camera_policy(
+                        water_y,
+                        is_harbor,
+                        water_reflection_far_scale,
+                        water_reflection_scope,
+                    );
                     let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
-                    let refl_proj = if harbor && (water_reflection_far_scale - 1.0).abs() > 1e-4 {
-                        cam.projection_with_far(cam.far_clip() * water_reflection_far_scale)
+                    let refl_proj = if (policy.far_scale - 1.0).abs() > 1e-4 {
+                        cam.projection_with_far(cam.far_clip() * policy.far_scale)
                     } else {
                         *proj
                     };
@@ -1211,9 +1220,9 @@ impl VulkanRenderingEngine {
                     r.set_emissive_scale(lighting.7);
                     r.set_time(time_s);
                     r.set_grass_lighting(lighting.9);
-                    // Only sample directional shadows in reflection when a full
-                    // cascade set was rendered before the reflection pass.
-                    if !harbor
+                    // Only sample directional shadows in reflection when the policy
+                    // requests it and a full cascade set was rendered before the pass.
+                    if policy.sample_shadows
                         && execution.compiled.water_reflection_shadows_ready
                         && let Some(s) = shadow_tuple
                     {
@@ -1222,23 +1231,17 @@ impl VulkanRenderingEngine {
                             r.use_projected_shadow_regions();
                         }
                     }
-                    if harbor {
-                        r.set_harbor_reflection_world_clip(water_y);
+                    if let Some(clip_y) = policy.world_clip_y {
+                        r.set_harbor_reflection_world_clip(clip_y);
                     }
-                    let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
-                        &refl_view,
-                        proj,
-                        cam.near_clip(),
-                    );
-                    let scope = if harbor {
-                        water_reflection_scope
-                    } else {
-                        crate::scene::WaterReflectionScope::Full
-                    };
-                    let sun = if harbor
-                        && scope == crate::scene::WaterReflectionScope::Full
-                        && !self.scratch.reflection_sun.is_empty()
-                    {
+                    let sky = policy.use_sky_camera.then(|| {
+                        PerFrameUniformBuffer::for_harbor_reflection_sky(
+                            &refl_view,
+                            proj,
+                            cam.near_clip(),
+                        )
+                    });
+                    let sun = if policy.use_sun_camera && !self.scratch.reflection_sun.is_empty() {
                         super::water_reflection::water_sun_reflection_view(
                             &refl_view,
                             cam.transform().position(),
@@ -1253,8 +1256,7 @@ impl VulkanRenderingEngine {
                         world: r,
                         sky,
                         sun,
-                        scope,
-                        harbor,
+                        harbor: policy.use_harbor_target,
                     }
                 });
 
@@ -1266,6 +1268,14 @@ impl VulkanRenderingEngine {
             }
         };
 
+        let reflection_lists = super::water_reflection::ReflectionDrawLists {
+            sky: &self.scratch.reflection_sky,
+            opaque: &self.scratch.reflection_opaque,
+            cutout: &self.scratch.reflection_cutout,
+            sun: &self.scratch.reflection_sun,
+            only: &self.scratch.reflection_only,
+            deferred_skin: &self.scratch.reflection_deferred_skin,
+        };
         let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -1281,9 +1291,7 @@ impl VulkanRenderingEngine {
                 shadow_data.filter(|_| shadows_active).map(|_| tile_size),
                 lighting.5,
                 water_reflection_ubo.as_ref(),
-                &self.scratch.reflection_sun,
-                &self.scratch.reflection_only,
-                &self.scratch.reflection_deferred_skin,
+                &reflection_lists,
                 &ubo,
                 color_visibility.as_ref(),
                 camera.zip(lighting.11),

@@ -611,8 +611,8 @@ mod tests {
         if std::env::var_os("RADIANCE_PIPELINE_CACHE_DIR").is_some() {
             return;
         }
-        let default_path = pipeline_cache_disk_path(DEFAULT_PIPELINE_CACHE_NAMESPACE)
-            .expect("default cache path");
+        let default_path =
+            pipeline_cache_disk_path(DEFAULT_PIPELINE_CACHE_NAMESPACE).expect("default cache path");
         assert!(default_path.ends_with(PathBuf::from("radiance").join("pipeline_cache.bin")));
 
         let custom_path = pipeline_cache_disk_path("custom_host").expect("custom cache path");

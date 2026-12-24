@@ -112,8 +112,9 @@ pub struct ShadowMap {
     /// Cutout (alpha-tested) depth pipelines, keyed by shader program. These
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
     /// grass cards cast a textured silhouette instead of a solid rectangle.
-    cutout_pipelines:
-        RefCell<HashMap<(crate::rendering::ProgramKey, vk::DescriptorSetLayout), Rc<ShadowPipeline>>>,
+    cutout_pipelines: RefCell<
+        HashMap<(crate::rendering::ProgramKey, vk::DescriptorSetLayout), Rc<ShadowPipeline>>,
+    >,
 }
 
 impl ShadowMap {
@@ -279,8 +280,7 @@ impl ShadowMap {
         let layout = self.device.create_pipeline_layout(&layout_info).unwrap();
 
         let entry = std::ffi::CString::new("main").unwrap();
-        let grass =
-            cutout && program.surface_role() == crate::rendering::SurfaceRole::GrassWind;
+        let grass = cutout && program.surface_role() == crate::rendering::SurfaceRole::GrassWind;
         // Some programs repurpose uv_xform (for example grass wind), or
         // sample their first texture without applying the transform.
         let transform_uv =

@@ -95,10 +95,18 @@ impl HarborRefractionSnapshot {
 
 pub(super) struct ReflectionCameras {
     pub world: PerFrameUniformBuffer,
-    pub sky: PerFrameUniformBuffer,
+    pub sky: Option<PerFrameUniformBuffer>,
     pub sun: Option<PerFrameUniformBuffer>,
-    pub scope: crate::scene::WaterReflectionScope,
     pub harbor: bool,
+}
+
+pub(super) struct ReflectionDrawLists<'a> {
+    pub sky: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
+    pub opaque: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
+    pub cutout: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
+    pub sun: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
+    pub only: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
+    pub deferred_skin: &'a [std::rc::Rc<super::render_object::VulkanRenderObject>],
 }
 
 pub(super) struct WaterCameraFrames {
@@ -163,11 +171,6 @@ pub(super) fn writes_water_refraction_mask(
     object: &super::render_object::VulkanRenderObject,
 ) -> bool {
     uses_harbor_refraction(object) && object.material().params().emissive[3] < 3.5
-}
-
-pub(super) fn is_harbor_deferred_skin(object: &super::render_object::VulkanRenderObject) -> bool {
-    object.material().program_spec().surface_role() == crate::rendering::SurfaceRole::DeferredSkin
-        && object.material().key().blend == crate::rendering::BlendMode::AlphaBlend
 }
 
 pub(super) fn is_harbor_water(material: &super::material::VulkanMaterial) -> bool {

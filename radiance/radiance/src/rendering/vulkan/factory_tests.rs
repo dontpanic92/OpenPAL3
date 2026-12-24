@@ -334,30 +334,174 @@ fn material_identity_distinguishes_every_material_params_field() {
     );
 
     let variants: &[(&str, MaterialParams)] = &[
-        ("tint", MaterialParams { tint: [0.5, 1., 1., 1.], ..base }),
-        ("ambient", MaterialParams { ambient: [0.2; 4], ..base }),
-        ("ambient_override", MaterialParams { ambient_override: Some([0.3; 3]), ..base }),
-        ("two_pass_alpha_split", MaterialParams { two_pass_alpha_split: Some(128), ..base }),
-        ("emissive", MaterialParams { emissive: [0.1, 0.2, 0.3, 1.0], ..base }),
-        ("light_positions", MaterialParams { light_positions: [[1., 2., 3., 1.], [0.; 4]], ..base }),
-        ("light_colors", MaterialParams { light_colors: [[0.5; 4], [0.; 4]], ..base }),
-        ("light_ambient", MaterialParams { light_ambient: [[0.2; 4], [0.; 4]], ..base }),
-        ("light_attenuation", MaterialParams { light_attenuation: [[0.5, 0.1, 0., 0.], [1., 0., 0., 0.]], ..base }),
-        ("custom_diffuse", MaterialParams { custom_diffuse: [0.8; 4], ..base }),
-        ("light_sample_point", MaterialParams { light_sample_point: Some([1., 2., 3.]), ..base }),
-        ("uses_vertex_color", MaterialParams { uses_vertex_color: true, ..base }),
-        ("custom_opacity", MaterialParams { custom_opacity: Some(0.5), ..base }),
-        ("alpha_ref", MaterialParams { alpha_ref: 0.25, ..base }),
-        ("intensity", MaterialParams { intensity: 1.5, ..base }),
-        ("ambient_floor", MaterialParams { ambient_floor: 0.0, ..base }),
-        ("uv_scale", MaterialParams { uv_scale: [2.0, 1.0], ..base }),
-        ("uv_offset", MaterialParams { uv_offset: [0.25, 0.0], ..base }),
-        ("fog_exempt", MaterialParams { fog_exempt: true, ..base }),
-        ("after_water", MaterialParams { after_water: true, ..base }),
-        ("render_last", MaterialParams { render_last: true, ..base }),
-        ("visibility_background", MaterialParams { visibility_background: true, ..base }),
-        ("casts_shadow", MaterialParams { casts_shadow: true, ..base }),
-        ("shadow_alpha_ref", MaterialParams { shadow_alpha_ref: 0.4, ..base }),
+        (
+            "tint",
+            MaterialParams {
+                tint: [0.5, 1., 1., 1.],
+                ..base
+            },
+        ),
+        (
+            "ambient",
+            MaterialParams {
+                ambient: [0.2; 4],
+                ..base
+            },
+        ),
+        (
+            "ambient_override",
+            MaterialParams {
+                ambient_override: Some([0.3; 3]),
+                ..base
+            },
+        ),
+        (
+            "two_pass_alpha_split",
+            MaterialParams {
+                two_pass_alpha_split: Some(128),
+                ..base
+            },
+        ),
+        (
+            "emissive",
+            MaterialParams {
+                emissive: [0.1, 0.2, 0.3, 1.0],
+                ..base
+            },
+        ),
+        (
+            "light_positions",
+            MaterialParams {
+                light_positions: [[1., 2., 3., 1.], [0.; 4]],
+                ..base
+            },
+        ),
+        (
+            "light_colors",
+            MaterialParams {
+                light_colors: [[0.5; 4], [0.; 4]],
+                ..base
+            },
+        ),
+        (
+            "light_ambient",
+            MaterialParams {
+                light_ambient: [[0.2; 4], [0.; 4]],
+                ..base
+            },
+        ),
+        (
+            "light_attenuation",
+            MaterialParams {
+                light_attenuation: [[0.5, 0.1, 0., 0.], [1., 0., 0., 0.]],
+                ..base
+            },
+        ),
+        (
+            "custom_diffuse",
+            MaterialParams {
+                custom_diffuse: [0.8; 4],
+                ..base
+            },
+        ),
+        (
+            "light_sample_point",
+            MaterialParams {
+                light_sample_point: Some([1., 2., 3.]),
+                ..base
+            },
+        ),
+        (
+            "uses_vertex_color",
+            MaterialParams {
+                uses_vertex_color: true,
+                ..base
+            },
+        ),
+        (
+            "custom_opacity",
+            MaterialParams {
+                custom_opacity: Some(0.5),
+                ..base
+            },
+        ),
+        (
+            "alpha_ref",
+            MaterialParams {
+                alpha_ref: 0.25,
+                ..base
+            },
+        ),
+        (
+            "intensity",
+            MaterialParams {
+                intensity: 1.5,
+                ..base
+            },
+        ),
+        (
+            "ambient_floor",
+            MaterialParams {
+                ambient_floor: 0.0,
+                ..base
+            },
+        ),
+        (
+            "uv_scale",
+            MaterialParams {
+                uv_scale: [2.0, 1.0],
+                ..base
+            },
+        ),
+        (
+            "uv_offset",
+            MaterialParams {
+                uv_offset: [0.25, 0.0],
+                ..base
+            },
+        ),
+        (
+            "fog_exempt",
+            MaterialParams {
+                fog_exempt: true,
+                ..base
+            },
+        ),
+        (
+            "after_water",
+            MaterialParams {
+                after_water: true,
+                ..base
+            },
+        ),
+        (
+            "render_last",
+            MaterialParams {
+                render_last: true,
+                ..base
+            },
+        ),
+        (
+            "visibility_background",
+            MaterialParams {
+                visibility_background: true,
+                ..base
+            },
+        ),
+        (
+            "casts_shadow",
+            MaterialParams {
+                casts_shadow: true,
+                ..base
+            },
+        ),
+        (
+            "shadow_alpha_ref",
+            MaterialParams {
+                shadow_alpha_ref: 0.4,
+                ..base
+            },
+        ),
     ];
 
     for (field, params) in variants {

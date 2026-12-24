@@ -70,7 +70,8 @@ impl PerInstanceUniformBuffer {
             let [r, g, b] = light.diffuse;
             let [ar, ag, ab] = light.ambient;
             let [a0, a1, a2] = light.attenuation;
-            self.instance_light_pos[slot] = [light.position.x, light.position.y, light.position.z, 1.];
+            self.instance_light_pos[slot] =
+                [light.position.x, light.position.y, light.position.z, 1.];
             self.instance_light_diffuse[slot] = [r, g, b, 0.];
             self.instance_light_ambient[slot] = [ar, ag, ab, 0.];
             self.instance_light_attenuation[slot] = [a0, a1, a2, 0.];

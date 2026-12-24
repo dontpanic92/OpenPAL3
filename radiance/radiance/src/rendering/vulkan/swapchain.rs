@@ -427,9 +427,7 @@ impl SwapChain {
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
         water_reflection_ubo: Option<&super::water_reflection::ReflectionCameras>,
-        reflection_sun: &[Rc<VulkanRenderObject>],
-        reflection_only: &[Rc<VulkanRenderObject>],
-        reflection_deferred_skin: &[Rc<VulkanRenderObject>],
+        reflection_lists: &super::water_reflection::ReflectionDrawLists<'_>,
         main_ubo: &PerFrameUniformBuffer,
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
         scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
@@ -620,19 +618,21 @@ impl SwapChain {
                 }
                 CompiledPreSceneOp::WaterReflection(refl_pass) => {
                     if let Some(cameras) = water_reflection_ubo {
-                        let (sky_ds, sun_ds) = if harbor_reflection_active {
-                            self.harbor_water.as_mut().map_or((None, None), |pass| {
-                                (
-                                    Some(pass.sky_camera_frames.write(image_index, &cameras.sky)),
-                                    cameras
-                                        .sun
-                                        .as_ref()
-                                        .map(|ubo| pass.sun_camera_frames.write(image_index, ubo)),
-                                )
-                            })
-                        } else {
-                            (None, None)
-                        };
+                        let (sky_ds, sun_ds) =
+                            if harbor_reflection_active {
+                                self.harbor_water.as_mut().map_or((None, None), |pass| {
+                                    (
+                                        cameras.sky.as_ref().map(|ubo| {
+                                            pass.sky_camera_frames.write(image_index, ubo)
+                                        }),
+                                        cameras.sun.as_ref().map(|ubo| {
+                                            pass.sun_camera_frames.write(image_index, ubo)
+                                        }),
+                                    )
+                                })
+                            } else {
+                                (None, None)
+                            };
                         let reflection = if harbor_reflection_active {
                             self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
                         } else {
@@ -683,84 +683,50 @@ impl SwapChain {
                             } else {
                                 &mut self.pipeline_manager
                             };
-                            let is_sky = |obj: &&Rc<VulkanRenderObject>| {
-                                obj.material().key().depth == crate::rendering::DepthMode::Skybox
-                            };
-                            let is_terrain = |obj: &&Rc<VulkanRenderObject>| {
-                                obj.material().program_spec().surface_role()
-                                    == crate::rendering::SurfaceRole::Terrain
-                            };
-
-                            if let Some(sky_ds) = sky_ds {
-                                for draw in &refl_pass.draws {
-                                    if draw.list == ReflectionListKind::Reflection {
-                                        let slice = &opaque_objects[draw.range.clone()];
-                                        Self::bind_scene_set(
-                                            &self.device,
-                                            pipelines,
-                                            command_buffer,
-                                            sky_ds,
-                                            [slice, &[], &[]],
-                                        );
-                                        Self::draw_bucket(
-                                            &self.device,
-                                            pipelines,
-                                            command_buffer,
-                                            slice.iter().filter(is_sky),
-                                            dub_manager,
-                                        );
-                                    }
-                                }
-                            }
 
                             for draw in &refl_pass.draws {
                                 match draw.list {
+                                    ReflectionListKind::ReflectionSky => {
+                                        let slice = &reflection_lists.sky[draw.range.clone()];
+                                        if !slice.is_empty() {
+                                            Self::bind_scene_set(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                sky_ds.unwrap_or(refl_ds),
+                                                [slice, &[], &[]],
+                                            );
+                                            Self::draw_bucket(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                slice.iter(),
+                                                dub_manager,
+                                            );
+                                        }
+                                    }
                                     ReflectionListKind::Reflection => {
-                                        let slice = &opaque_objects[draw.range.clone()];
-                                        match cameras.scope {
-                                            crate::scene::WaterReflectionScope::SkyOnly => {}
-                                            crate::scene::WaterReflectionScope::TerrainOnly => {
-                                                Self::bind_scene_set(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    refl_ds,
-                                                    [slice, &[], &[]],
-                                                );
-                                                Self::draw_bucket(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    slice.iter().filter(is_terrain),
-                                                    dub_manager,
-                                                );
-                                            }
-                                            crate::scene::WaterReflectionScope::Full => {
-                                                Self::bind_scene_set(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    refl_ds,
-                                                    [slice, &[], &[]],
-                                                );
-                                                Self::draw_bucket(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    slice.iter().filter(|obj| {
-                                                        sky_ds.is_none() || !is_sky(obj)
-                                                    }),
-                                                    dub_manager,
-                                                );
-                                            }
+                                        let slice = &reflection_lists.opaque[draw.range.clone()];
+                                        if !slice.is_empty() {
+                                            Self::bind_scene_set(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                refl_ds,
+                                                [slice, &[], &[]],
+                                            );
+                                            Self::draw_bucket(
+                                                &self.device,
+                                                pipelines,
+                                                command_buffer,
+                                                slice.iter(),
+                                                dub_manager,
+                                            );
                                         }
                                     }
                                     ReflectionListKind::ReflectionCutout => {
-                                        if matches!(
-                                            cameras.scope,
-                                            crate::scene::WaterReflectionScope::Full
-                                        ) {
-                                            let slice = &cutout_objects[draw.range.clone()];
+                                        let slice = &reflection_lists.cutout[draw.range.clone()];
+                                        if !slice.is_empty() {
                                             Self::bind_scene_set(
                                                 &self.device,
                                                 pipelines,
@@ -779,76 +745,50 @@ impl SwapChain {
                                     }
                                     ReflectionListKind::ReflectionOnly => {
                                         if harbor_reflection_active {
-                                            let slice = &reflection_only[draw.range.clone()];
-                                            match cameras.scope {
-                                                crate::scene::WaterReflectionScope::SkyOnly => {}
-                                                crate::scene::WaterReflectionScope::TerrainOnly => {
-                                                    Self::bind_scene_set(
-                                                        &self.device,
-                                                        pipelines,
-                                                        command_buffer,
-                                                        refl_ds,
-                                                        [&[], &[], slice],
-                                                    );
-                                                    Self::draw_bucket(
-                                                        &self.device,
-                                                        pipelines,
-                                                        command_buffer,
-                                                        slice.iter().filter(is_terrain),
-                                                        dub_manager,
-                                                    );
-                                                }
-                                                crate::scene::WaterReflectionScope::Full => {
-                                                    Self::bind_scene_set(
-                                                        &self.device,
-                                                        pipelines,
-                                                        command_buffer,
-                                                        refl_ds,
-                                                        [&[], &[], slice],
-                                                    );
-                                                    Self::draw_bucket(
-                                                        &self.device,
-                                                        pipelines,
-                                                        command_buffer,
-                                                        slice.iter(),
-                                                        dub_manager,
-                                                    );
-                                                }
+                                            let slice = &reflection_lists.only[draw.range.clone()];
+                                            if !slice.is_empty() {
+                                                Self::bind_scene_set(
+                                                    &self.device,
+                                                    pipelines,
+                                                    command_buffer,
+                                                    refl_ds,
+                                                    [&[], &[], slice],
+                                                );
+                                                Self::draw_bucket(
+                                                    &self.device,
+                                                    pipelines,
+                                                    command_buffer,
+                                                    slice.iter(),
+                                                    dub_manager,
+                                                );
                                             }
                                         }
                                     }
                                     ReflectionListKind::ReflectionSun => {
-                                        if matches!(
-                                            cameras.scope,
-                                            crate::scene::WaterReflectionScope::Full
-                                        ) && let Some(sun_ds) = sun_ds
-                                        {
-                                            let slice = &reflection_sun[draw.range.clone()];
-                                            Self::bind_scene_set(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                sun_ds,
-                                                [&[], &[], slice],
-                                            );
-                                            Self::draw_bucket(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                slice.iter(),
-                                                dub_manager,
-                                            );
+                                        if let Some(sun_ds) = sun_ds {
+                                            let slice = &reflection_lists.sun[draw.range.clone()];
+                                            if !slice.is_empty() {
+                                                Self::bind_scene_set(
+                                                    &self.device,
+                                                    pipelines,
+                                                    command_buffer,
+                                                    sun_ds,
+                                                    [&[], &[], slice],
+                                                );
+                                                Self::draw_bucket(
+                                                    &self.device,
+                                                    pipelines,
+                                                    command_buffer,
+                                                    slice.iter(),
+                                                    dub_manager,
+                                                );
+                                            }
                                         }
                                     }
                                     ReflectionListKind::ReflectionDeferredSkin => {
-                                        if harbor_reflection_active
-                                            && matches!(
-                                                cameras.scope,
-                                                crate::scene::WaterReflectionScope::Full
-                                            )
-                                        {
+                                        if harbor_reflection_active {
                                             let slice =
-                                                &reflection_deferred_skin[draw.range.clone()];
+                                                &reflection_lists.deferred_skin[draw.range.clone()];
                                             if !slice.is_empty() {
                                                 Self::bind_scene_set(
                                                     &self.device,
@@ -1011,7 +951,7 @@ impl SwapChain {
                 bloom,
                 custom_fullscreen_effect,
                 scatter,
-                reflection_sun,
+                reflection_lists.sun,
                 snapshot,
             )?;
         } else if fullscreen_composite {
@@ -1046,7 +986,7 @@ impl SwapChain {
                 viewport,
                 scatter.as_ref(),
                 opaque_objects,
-                reflection_sun,
+                reflection_lists.sun,
                 dub_manager,
                 &clear_values,
             );
@@ -1132,7 +1072,7 @@ impl SwapChain {
                     viewport,
                     scatter.as_ref(),
                     opaque_objects,
-                    reflection_sun,
+                    reflection_lists.sun,
                     dub_manager,
                     &clear_values,
                 );

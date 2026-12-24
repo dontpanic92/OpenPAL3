@@ -48,9 +48,9 @@ pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};
 pub use scene_preparer::{
     BucketedDraws, DefaultScenePreparer, DeferredEntityDecision, FrameClocks, PreparedDraw,
-    PreparedView, RenderCandidate, ScenePrepareContext, ScenePreparer, SecondaryViewKind,
-    SecondaryViewRequest, ViewPurpose, bucketize_candidates, build_default_frame_plan,
-    frustum_cull_candidates, plan_shadow_cascades,
+    PreparedView, ReflectionRole, RenderCandidate, ScenePrepareContext, ScenePreparer,
+    SecondaryViewKind, SecondaryViewRequest, ViewPurpose, WaterReflectionCameraPolicy,
+    bucketize_candidates, build_default_frame_plan, frustum_cull_candidates, plan_shadow_cascades,
 };
 pub use shader::{
     GRADIENT_Y_PROGRAM, Shader, TEXTURED_DUAL_UV_PROGRAM, TEXTURED_DYNAMIC_LIT_PROGRAM,

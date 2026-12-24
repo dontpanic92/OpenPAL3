@@ -89,6 +89,9 @@ pub struct ScenePrepareContext<'a> {
     pub cutout_count: usize,
     pub transparent_count: usize,
     pub shadow_cascade_counts: &'a [usize],
+    pub reflection_sky_count: usize,
+    pub reflection_opaque_count: usize,
+    pub reflection_cutout_count: usize,
     pub reflection_sun_count: usize,
     pub reflection_only_count: usize,
     pub reflection_deferred_skin_count: usize,
@@ -149,6 +152,41 @@ pub struct DeferredEntityDecision {
     pub sort_token: u64,
 }
 
+/// Classification of how a render object participates in planar water
+/// reflection passes. Determined by the scene's [`ScenePreparer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReflectionRole {
+    /// Excluded from planar water reflection (e.g. filtered out by reflection scope).
+    Exclude,
+    /// Rendered in the sky reflection pass (`DrawListKind::ReflectionSky`).
+    Sky,
+    /// Rendered in the standard world reflection pass (`Reflection`, `ReflectionCutout`, or `ReflectionOnly`).
+    World,
+    /// Rendered in the deferred reflection pass after the reflected sun (`ReflectionDeferredSkin`).
+    DeferredAfterSun,
+}
+
+/// Policy returned by [`ScenePreparer::water_reflection_camera_policy`] to
+/// configure planar water reflection without embedding game-specific harbor
+/// heuristics in the Vulkan backend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterReflectionCameraPolicy {
+    /// Far-plane multiplier for the mirrored reflection projection (1.0 = match main camera).
+    pub far_scale: f32,
+    /// Whether the reflection shader should sample directional shadows (when rendered before reflection).
+    pub sample_shadows: bool,
+    /// Optional world-space Y clip plane (`Some(water_y)` for harbor reflection).
+    pub world_clip_y: Option<f32>,
+    /// Whether to allocate and bind the finite-depth sky reflection camera (`DrawListKind::ReflectionSky`).
+    pub use_sky_camera: bool,
+    /// Whether to allocate and bind the reflected-sun camera (`DrawListKind::ReflectionSun`).
+    pub use_sun_camera: bool,
+    /// Whether to use the harbor full-resolution reflection target and scene pipelines.
+    pub use_harbor_target: bool,
+    /// Whether reflection-only geometry outside the main frustum should be frustum-culled against the mirrored camera.
+    pub cull_reflection_only: bool,
+}
+
 /// Scene-owned presentation hook invoked once per requested view (main,
 /// offscreen preview, capture, shadow, reflection) after scene updates settle.
 ///
@@ -192,6 +230,42 @@ pub trait ScenePreparer {
         _custom_flags: [f32; 4],
     ) -> [Option<SceneLightShading>; 2] {
         [None, None]
+    }
+
+    /// Policy hook: classify how a render object participates in planar water
+    /// reflection passes.
+    fn classify_reflection_object(
+        &self,
+        _surface_role: SurfaceRole,
+        blend: BlendMode,
+        _depth: DepthMode,
+        _harbor: bool,
+        _scope: crate::scene::WaterReflectionScope,
+    ) -> ReflectionRole {
+        match blend {
+            BlendMode::Opaque | BlendMode::AlphaTest => ReflectionRole::World,
+            _ => ReflectionRole::Exclude,
+        }
+    }
+
+    /// Policy hook: configure the planar water reflection camera and target
+    /// selection for a visible water plane.
+    fn water_reflection_camera_policy(
+        &self,
+        _water_y: f32,
+        _harbor: bool,
+        _far_scale: f32,
+        _scope: crate::scene::WaterReflectionScope,
+    ) -> WaterReflectionCameraPolicy {
+        WaterReflectionCameraPolicy {
+            far_scale: 1.0,
+            sample_shadows: true,
+            world_clip_y: None,
+            use_sky_camera: false,
+            use_sun_camera: false,
+            use_harbor_target: false,
+            cull_reflection_only: false,
+        }
     }
 }
 
@@ -349,60 +423,67 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
     // 2. Planar water reflection (Main view only, when supported and a water plane is visible).
     if ctx.capabilities.supports_water_reflection
         && ctx.view_purpose == ViewPurpose::Main
-        && let Some((_, harbor)) = ctx.primary_water
+        && ctx.primary_water.is_some()
     {
-        plan.push(FramePass::DrawRange {
-            label: "water-reflection",
-            target: RenderTargetId::WaterReflection,
-            reads: scene_reads.clone(),
-            load_op: LoadOp::Clear,
-            depth: DepthPolicy::Clear,
-            list: DrawListKind::Reflection,
-            range: 0..ctx.opaque_count,
-        });
-        if ctx.cutout_count > 0 {
+        let mut started = false;
+        let mut push_reflection = |label: &'static str, list: DrawListKind, count: usize| {
+            let (load_op, depth, reads) = if !started {
+                started = true;
+                (LoadOp::Clear, DepthPolicy::Clear, scene_reads.clone())
+            } else {
+                (LoadOp::Load, DepthPolicy::Preserve, vec![])
+            };
             plan.push(FramePass::DrawRange {
-                label: "water-reflection-cutout",
+                label,
                 target: RenderTargetId::WaterReflection,
-                reads: vec![],
-                load_op: LoadOp::Load,
-                depth: DepthPolicy::Preserve,
-                list: DrawListKind::ReflectionCutout,
-                range: 0..ctx.cutout_count,
+                reads,
+                load_op,
+                depth,
+                list,
+                range: 0..count,
             });
+        };
+        if ctx.reflection_sky_count > 0 {
+            push_reflection(
+                "water-reflection-sky",
+                DrawListKind::ReflectionSky,
+                ctx.reflection_sky_count,
+            );
         }
-        if harbor && ctx.reflection_only_count > 0 {
-            plan.push(FramePass::DrawRange {
-                label: "water-reflection-only",
-                target: RenderTargetId::WaterReflection,
-                reads: vec![],
-                load_op: LoadOp::Load,
-                depth: DepthPolicy::Preserve,
-                list: DrawListKind::ReflectionOnly,
-                range: 0..ctx.reflection_only_count,
-            });
+        if ctx.reflection_opaque_count > 0 || ctx.reflection_sky_count == 0 {
+            push_reflection(
+                "water-reflection",
+                DrawListKind::Reflection,
+                ctx.reflection_opaque_count,
+            );
         }
-        if harbor && ctx.reflection_sun_count > 0 {
-            plan.push(FramePass::DrawRange {
-                label: "water-reflection-sun",
-                target: RenderTargetId::WaterReflection,
-                reads: vec![],
-                load_op: LoadOp::Load,
-                depth: DepthPolicy::Preserve,
-                list: DrawListKind::ReflectionSun,
-                range: 0..ctx.reflection_sun_count,
-            });
+        if ctx.reflection_cutout_count > 0 {
+            push_reflection(
+                "water-reflection-cutout",
+                DrawListKind::ReflectionCutout,
+                ctx.reflection_cutout_count,
+            );
         }
-        if harbor && ctx.reflection_deferred_skin_count > 0 {
-            plan.push(FramePass::DrawRange {
-                label: "water-reflection-deferred-skin",
-                target: RenderTargetId::WaterReflection,
-                reads: vec![],
-                load_op: LoadOp::Load,
-                depth: DepthPolicy::Preserve,
-                list: DrawListKind::ReflectionDeferredSkin,
-                range: 0..ctx.reflection_deferred_skin_count,
-            });
+        if ctx.reflection_only_count > 0 {
+            push_reflection(
+                "water-reflection-only",
+                DrawListKind::ReflectionOnly,
+                ctx.reflection_only_count,
+            );
+        }
+        if ctx.reflection_sun_count > 0 {
+            push_reflection(
+                "water-reflection-sun",
+                DrawListKind::ReflectionSun,
+                ctx.reflection_sun_count,
+            );
+        }
+        if ctx.reflection_deferred_skin_count > 0 {
+            push_reflection(
+                "water-reflection-deferred-skin",
+                DrawListKind::ReflectionDeferredSkin,
+                ctx.reflection_deferred_skin_count,
+            );
         }
         scene_reads.push(RenderTargetId::WaterReflection);
     }
@@ -673,6 +754,9 @@ mod tests {
                 cutout_count: 2,
                 transparent_count: 3,
                 shadow_cascade_counts: &[4, 2, 1],
+                reflection_sky_count: 0,
+                reflection_opaque_count: 0,
+                reflection_cutout_count: 0,
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
@@ -779,6 +863,9 @@ mod tests {
                 cutout_count: 0,
                 transparent_count: 1,
                 shadow_cascade_counts: &[],
+                reflection_sky_count: 0,
+                reflection_opaque_count: 0,
+                reflection_cutout_count: 0,
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
@@ -957,6 +1044,9 @@ mod tests {
                 cutout_count: 0,
                 transparent_count: 1,
                 shadow_cascade_counts: &[],
+                reflection_sky_count: 0,
+                reflection_opaque_count: 0,
+                reflection_cutout_count: 0,
                 reflection_sun_count: 0,
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
@@ -1049,6 +1139,9 @@ mod tests {
             cutout_count: 2,
             transparent_count: 1,
             shadow_cascade_counts: &[2, 2, 2],
+            reflection_sky_count: 1,
+            reflection_opaque_count: 3,
+            reflection_cutout_count: 2,
             reflection_sun_count: 1,
             reflection_only_count: 2,
             reflection_deferred_skin_count: 1,
@@ -1063,6 +1156,7 @@ mod tests {
             prepared.plan.validate(&full_caps, |list| match list {
                 DrawListKind::Main => 6,
                 DrawListKind::ShadowCascade(_) => 2,
+                DrawListKind::ReflectionSky => 1,
                 DrawListKind::Reflection => 3,
                 DrawListKind::ReflectionCutout => 2,
                 DrawListKind::ReflectionOnly => 2,
@@ -1088,6 +1182,7 @@ mod tests {
         assert_eq!(
             refl_lists,
             vec![
+                DrawListKind::ReflectionSky,
                 DrawListKind::Reflection,
                 DrawListKind::ReflectionCutout,
                 DrawListKind::ReflectionOnly,

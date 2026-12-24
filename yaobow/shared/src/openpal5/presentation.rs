@@ -35,8 +35,7 @@ pub fn static_gloss_lift(lighting: &SceneLighting) -> Option<[f32; 3]> {
 }
 
 pub fn set_skin_ambient_mix(lighting: &mut SceneLighting, mix: Option<f32>) {
-    lighting.custom_frame_params[SLOT_SKIN_LIGHTING] =
-        mix.map_or([0.0; 4], |m| [m, 1.0, 0.0, 0.0]);
+    lighting.custom_frame_params[SLOT_SKIN_LIGHTING] = mix.map_or([0.0; 4], |m| [m, 1.0, 0.0, 0.0]);
 }
 
 pub fn skin_ambient_mix(lighting: &SceneLighting) -> Option<f32> {
@@ -78,4 +77,252 @@ pub fn set_unshadowed_lighting(
     lighting.custom_frame_params[SLOT_UNSHADOWED] = unshadowed.map_or([0.0; 4], |u| {
         [u.gloss_specular, u.skin_ambient_scale, 0.0, 1.0]
     });
+}
+
+/// PAL5/PAL5Q [`ScenePreparer`] that owns harbor/planar water reflection policy
+/// (sky extraction, `WaterReflectionScope` filtering, deferred blended-skin
+/// classification, and harbor reflection camera settings) while delegating all
+/// other view preparation to an inner preparer.
+pub struct Pal5ScenePreparer {
+    inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
+}
+
+impl Pal5ScenePreparer {
+    /// Wrap the scene's current preparer with PAL5 reflection policy.
+    pub fn install(scene: &crosscom::ComRc<radiance::comdef::IScene>) {
+        use radiance::scene::CoreScene;
+        let core = scene.inner::<CoreScene>();
+        let inner = core.scene_preparer();
+        core.set_scene_preparer(std::rc::Rc::new(Self { inner }));
+    }
+}
+
+impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
+    fn prepare_view(
+        &self,
+        ctx: &radiance::rendering::ScenePrepareContext<'_>,
+    ) -> radiance::rendering::PreparedView {
+        self.inner.prepare_view(ctx)
+    }
+
+    fn evaluate_deferred_entity(
+        &self,
+        entity: &crosscom::ComRc<radiance::comdef::IEntity>,
+        world: &radiance::math::Mat44,
+        camera: &radiance::scene::Camera,
+        frustum: &radiance::scene::Frustum,
+    ) -> Option<radiance::rendering::DeferredEntityDecision> {
+        self.inner
+            .evaluate_deferred_entity(entity, world, camera, frustum)
+    }
+
+    fn select_instance_lights(
+        &self,
+        program: radiance::rendering::ProgramKey,
+        blend: radiance::rendering::BlendMode,
+        world_point: radiance::math::Vec3,
+        lights: &[radiance::scene::SceneLightShading],
+        custom_flags: [f32; 4],
+    ) -> [Option<radiance::scene::SceneLightShading>; 2] {
+        self.inner
+            .select_instance_lights(program, blend, world_point, lights, custom_flags)
+    }
+
+    fn classify_reflection_object(
+        &self,
+        surface_role: radiance::rendering::SurfaceRole,
+        blend: radiance::rendering::BlendMode,
+        depth: radiance::rendering::DepthMode,
+        harbor: bool,
+        scope: radiance::scene::WaterReflectionScope,
+    ) -> radiance::rendering::ReflectionRole {
+        use radiance::rendering::{BlendMode, DepthMode, ReflectionRole, SurfaceRole};
+        use radiance::scene::WaterReflectionScope;
+
+        if !harbor {
+            return self
+                .inner
+                .classify_reflection_object(surface_role, blend, depth, false, scope);
+        }
+        if depth == DepthMode::Skybox && blend == BlendMode::Opaque {
+            return ReflectionRole::Sky;
+        }
+        match scope {
+            WaterReflectionScope::SkyOnly => ReflectionRole::Exclude,
+            WaterReflectionScope::TerrainOnly => {
+                if surface_role == SurfaceRole::Terrain && blend == BlendMode::Opaque {
+                    ReflectionRole::World
+                } else {
+                    ReflectionRole::Exclude
+                }
+            }
+            WaterReflectionScope::Full => {
+                if surface_role == SurfaceRole::DeferredSkin && blend == BlendMode::AlphaBlend {
+                    ReflectionRole::DeferredAfterSun
+                } else if matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest) {
+                    ReflectionRole::World
+                } else {
+                    ReflectionRole::Exclude
+                }
+            }
+        }
+    }
+
+    fn water_reflection_camera_policy(
+        &self,
+        water_y: f32,
+        harbor: bool,
+        far_scale: f32,
+        scope: radiance::scene::WaterReflectionScope,
+    ) -> radiance::rendering::WaterReflectionCameraPolicy {
+        use radiance::scene::WaterReflectionScope;
+
+        if !harbor {
+            return self
+                .inner
+                .water_reflection_camera_policy(water_y, false, far_scale, scope);
+        }
+        radiance::rendering::WaterReflectionCameraPolicy {
+            far_scale,
+            sample_shadows: false,
+            world_clip_y: Some(water_y),
+            use_sky_camera: true,
+            use_sun_camera: scope == WaterReflectionScope::Full,
+            use_harbor_target: true,
+            cull_reflection_only: scope != WaterReflectionScope::SkyOnly,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::rendering::{
+        BlendMode, DefaultScenePreparer, DepthMode, ReflectionRole, ScenePreparer, SurfaceRole,
+    };
+    use radiance::scene::WaterReflectionScope;
+    use std::rc::Rc;
+
+    fn preparer() -> Pal5ScenePreparer {
+        Pal5ScenePreparer {
+            inner: Rc::new(DefaultScenePreparer),
+        }
+    }
+
+    #[test]
+    fn harbor_reflection_classifies_sky_terrain_and_deferred_skin() {
+        let p = preparer();
+        // Skybox opaque always goes to Sky regardless of harbor scope.
+        for scope in [
+            WaterReflectionScope::SkyOnly,
+            WaterReflectionScope::TerrainOnly,
+            WaterReflectionScope::Full,
+        ] {
+            assert_eq!(
+                p.classify_reflection_object(
+                    SurfaceRole::Standard,
+                    BlendMode::Opaque,
+                    DepthMode::Skybox,
+                    true,
+                    scope,
+                ),
+                ReflectionRole::Sky,
+            );
+        }
+
+        // SkyOnly excludes terrain and deferred skin.
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::Terrain,
+                BlendMode::Opaque,
+                DepthMode::TestWriteLessEqual,
+                true,
+                WaterReflectionScope::SkyOnly,
+            ),
+            ReflectionRole::Exclude,
+        );
+
+        // TerrainOnly admits opaque terrain and excludes non-terrain + cutouts.
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::Terrain,
+                BlendMode::Opaque,
+                DepthMode::TestWriteLessEqual,
+                true,
+                WaterReflectionScope::TerrainOnly,
+            ),
+            ReflectionRole::World,
+        );
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::Standard,
+                BlendMode::Opaque,
+                DepthMode::TestWriteLessEqual,
+                true,
+                WaterReflectionScope::TerrainOnly,
+            ),
+            ReflectionRole::Exclude,
+        );
+
+        // Full admits opaque/cutout world and routes AlphaBlend DeferredSkin to DeferredAfterSun.
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::DeferredSkin,
+                BlendMode::AlphaBlend,
+                DepthMode::TestWriteLessEqual,
+                true,
+                WaterReflectionScope::Full,
+            ),
+            ReflectionRole::DeferredAfterSun,
+        );
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::Standard,
+                BlendMode::AlphaTest,
+                DepthMode::TestWriteLessEqual,
+                true,
+                WaterReflectionScope::Full,
+            ),
+            ReflectionRole::World,
+        );
+        assert_eq!(
+            p.classify_reflection_object(
+                SurfaceRole::Standard,
+                BlendMode::AlphaBlend,
+                DepthMode::TestOnlyLessEqual,
+                true,
+                WaterReflectionScope::Full,
+            ),
+            ReflectionRole::Exclude,
+        );
+    }
+
+    #[test]
+    fn harbor_camera_policy_differs_from_standard_water() {
+        let p = preparer();
+        let harbor_full =
+            p.water_reflection_camera_policy(12.5, true, 0.75, WaterReflectionScope::Full);
+        assert!((harbor_full.far_scale - 0.75).abs() < 1e-6);
+        assert!(!harbor_full.sample_shadows);
+        assert_eq!(harbor_full.world_clip_y, Some(12.5));
+        assert!(harbor_full.use_sky_camera);
+        assert!(harbor_full.use_sun_camera);
+        assert!(harbor_full.use_harbor_target);
+        assert!(harbor_full.cull_reflection_only);
+
+        let harbor_sky =
+            p.water_reflection_camera_policy(12.5, true, 0.75, WaterReflectionScope::SkyOnly);
+        assert!(!harbor_sky.use_sun_camera);
+        assert!(!harbor_sky.cull_reflection_only);
+
+        let non_harbor =
+            p.water_reflection_camera_policy(12.5, false, 0.75, WaterReflectionScope::SkyOnly);
+        assert!((non_harbor.far_scale - 1.0).abs() < 1e-6);
+        assert!(non_harbor.sample_shadows);
+        assert_eq!(non_harbor.world_clip_y, None);
+        assert!(!non_harbor.use_sky_camera);
+        assert!(!non_harbor.use_sun_camera);
+        assert!(!non_harbor.use_harbor_target);
+        assert!(!non_harbor.cull_reflection_only);
+    }
 }

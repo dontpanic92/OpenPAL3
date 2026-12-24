@@ -193,6 +193,9 @@ pub(super) struct FrameScratch {
     deferred_atomic_meta: Vec<CandidateMeta>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
     pub(super) transparent_meta: Vec<CandidateMeta>,
+    pub(super) reflection_sky: Vec<Rc<VulkanRenderObject>>,
+    pub(super) reflection_opaque: Vec<Rc<VulkanRenderObject>>,
+    pub(super) reflection_cutout: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
     reflection_candidates: Vec<CasterCandidate>,
     pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
@@ -224,6 +227,9 @@ impl FrameScratch {
             deferred_atomic_meta: Vec::new(),
             transparent_ordered: Vec::new(),
             transparent_meta: Vec::new(),
+            reflection_sky: Vec::new(),
+            reflection_opaque: Vec::new(),
+            reflection_cutout: Vec::new(),
             reflection_sun: Vec::new(),
             reflection_candidates: Vec::new(),
             reflection_only: Vec::new(),
@@ -249,6 +255,9 @@ impl FrameScratch {
         self.deferred_atomic_meta.clear();
         self.transparent_ordered.clear();
         self.transparent_meta.clear();
+        self.reflection_sky.clear();
+        self.reflection_opaque.clear();
+        self.reflection_cutout.clear();
         self.reflection_sun.clear();
         self.reflection_candidates.clear();
         self.reflection_only.clear();
@@ -444,11 +453,7 @@ impl FrameScratch {
                     }
                     continue;
                 }
-                if !visible
-                    && !billboard_caster
-                    && (matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
-                        || super::water_reflection::is_harbor_deferred_skin(vro))
-                {
+                if !visible && !billboard_caster {
                     self.reflection_candidates
                         .push((vro.clone(), world_aabb, instance));
                 }
@@ -576,31 +581,47 @@ impl FrameScratch {
                 ));
             }
         }
-        if let Some((water_y, true)) = self.primary_water
-            && water_reflection_scope != crate::scene::WaterReflectionScope::SkyOnly
-        {
-            let view = super::water_reflection::mirrored_view_matrix(camera, water_y);
-            let frustum = if (water_reflection_far_scale - 1.0).abs() > 1e-4 {
-                let projection =
-                    camera.projection_with_far(camera.far_clip() * water_reflection_far_scale);
-                camera.frustum_for_view_and_projection(&view, &projection)
+        let default_preparer = crate::rendering::DefaultScenePreparer;
+        let effective_preparer: &dyn ScenePreparer = preparer.unwrap_or(&default_preparer);
+        if let Some((water_y, is_harbor)) = self.primary_water {
+            let policy = effective_preparer.water_reflection_camera_policy(
+                water_y,
+                is_harbor,
+                water_reflection_far_scale,
+                water_reflection_scope,
+            );
+            if policy.cull_reflection_only {
+                let view = super::water_reflection::mirrored_view_matrix(camera, water_y);
+                let frustum = if (policy.far_scale - 1.0).abs() > 1e-4 {
+                    let projection =
+                        camera.projection_with_far(camera.far_clip() * policy.far_scale);
+                    camera.frustum_for_view_and_projection(&view, &projection)
+                } else {
+                    camera.frustum_for_view(&view)
+                };
+                for (obj, bounds, instance) in self.reflection_candidates.drain(..) {
+                    let role = effective_preparer.classify_reflection_object(
+                        obj.material().program_spec().surface_role(),
+                        obj.material().key().blend,
+                        obj.material().key().depth,
+                        is_harbor,
+                        water_reflection_scope,
+                    );
+                    if role == crate::rendering::ReflectionRole::Exclude {
+                        continue;
+                    }
+                    if bounds
+                        .is_some_and(|(min, max)| crate::math::aabb_visible(min, max, &frustum))
+                    {
+                        self.visible_for_prepare.push((obj.clone(), instance));
+                        self.reflection_only.push(obj);
+                    }
+                }
+                self.reflection_only
+                    .sort_unstable_by_key(|obj| material_sort_key(obj));
             } else {
-                camera.frustum_for_view(&view)
-            };
-            for (obj, bounds, instance) in self.reflection_candidates.drain(..) {
-                if water_reflection_scope == crate::scene::WaterReflectionScope::TerrainOnly
-                    && obj.material().program_spec().surface_role()
-                        != crate::rendering::SurfaceRole::Terrain
-                {
-                    continue;
-                }
-                if bounds.is_some_and(|(min, max)| crate::math::aabb_visible(min, max, &frustum)) {
-                    self.visible_for_prepare.push((obj.clone(), instance));
-                    self.reflection_only.push(obj);
-                }
+                self.reflection_candidates.clear();
             }
-            self.reflection_only
-                .sort_unstable_by_key(|obj| material_sort_key(obj));
         } else {
             self.reflection_candidates.clear();
         }
@@ -654,23 +675,69 @@ impl FrameScratch {
             self.transparent_ordered.len() as u64,
         );
 
-        if matches!(self.primary_water, Some((_, true))) {
-            // Preserve the harbor reflection draw order: main-view blended skin
-            // followed by reflection-only blended skin, drawn after the sun.
+        if let Some((_, is_harbor)) = self.primary_water {
+            use crate::rendering::ReflectionRole;
+
+            for obj in &self.opaque {
+                match effective_preparer.classify_reflection_object(
+                    obj.material().program_spec().surface_role(),
+                    obj.material().key().blend,
+                    obj.material().key().depth,
+                    is_harbor,
+                    water_reflection_scope,
+                ) {
+                    ReflectionRole::Sky => self.reflection_sky.push(obj.clone()),
+                    ReflectionRole::World => self.reflection_opaque.push(obj.clone()),
+                    ReflectionRole::DeferredAfterSun => {
+                        self.reflection_deferred_skin.push(obj.clone());
+                    }
+                    ReflectionRole::Exclude => {}
+                }
+            }
+            for obj in &self.cutout {
+                match effective_preparer.classify_reflection_object(
+                    obj.material().program_spec().surface_role(),
+                    obj.material().key().blend,
+                    obj.material().key().depth,
+                    is_harbor,
+                    water_reflection_scope,
+                ) {
+                    ReflectionRole::Sky => self.reflection_sky.push(obj.clone()),
+                    ReflectionRole::World => self.reflection_cutout.push(obj.clone()),
+                    ReflectionRole::DeferredAfterSun => {
+                        self.reflection_deferred_skin.push(obj.clone());
+                    }
+                    ReflectionRole::Exclude => {}
+                }
+            }
             for obj in &self.transparent_ordered {
-                if super::water_reflection::is_harbor_deferred_skin(obj) {
+                if effective_preparer.classify_reflection_object(
+                    obj.material().program_spec().surface_role(),
+                    obj.material().key().blend,
+                    obj.material().key().depth,
+                    is_harbor,
+                    water_reflection_scope,
+                ) == ReflectionRole::DeferredAfterSun
+                {
                     self.reflection_deferred_skin.push(obj.clone());
                 }
             }
-            let mut non_skin = Vec::with_capacity(self.reflection_only.len());
+            let mut non_deferred = Vec::with_capacity(self.reflection_only.len());
             for obj in self.reflection_only.drain(..) {
-                if super::water_reflection::is_harbor_deferred_skin(&obj) {
-                    self.reflection_deferred_skin.push(obj);
-                } else {
-                    non_skin.push(obj);
+                match effective_preparer.classify_reflection_object(
+                    obj.material().program_spec().surface_role(),
+                    obj.material().key().blend,
+                    obj.material().key().depth,
+                    is_harbor,
+                    water_reflection_scope,
+                ) {
+                    ReflectionRole::DeferredAfterSun => self.reflection_deferred_skin.push(obj),
+                    ReflectionRole::Sky => self.reflection_sky.push(obj),
+                    ReflectionRole::World => non_deferred.push(obj),
+                    ReflectionRole::Exclude => {}
                 }
             }
-            self.reflection_only = non_skin;
+            self.reflection_only = non_deferred;
         }
     }
 
@@ -836,6 +903,17 @@ impl FrameScratch {
                 .iter()
                 .any(|obj| super::water_reflection::uses_harbor_refraction(obj));
 
+        let refl_sun_enabled = capabilities.supports_water_reflection
+            && self.primary_water.is_some_and(|(water_y, is_harbor)| {
+                preparer
+                    .water_reflection_camera_policy(
+                        water_y,
+                        is_harbor,
+                        lighting.water_reflection_far_scale,
+                        lighting.water_reflection_scope,
+                    )
+                    .use_sun_camera
+            });
         let ctx = ScenePrepareContext {
             view_purpose,
             camera,
@@ -848,7 +926,22 @@ impl FrameScratch {
             cutout_count: self.cutout.len(),
             transparent_count: self.transparent_ordered.len(),
             shadow_cascade_counts: &shadow_cascade_counts,
-            reflection_sun_count: if capabilities.supports_water_reflection {
+            reflection_sky_count: if capabilities.supports_water_reflection {
+                self.reflection_sky.len()
+            } else {
+                0
+            },
+            reflection_opaque_count: if capabilities.supports_water_reflection {
+                self.reflection_opaque.len()
+            } else {
+                0
+            },
+            reflection_cutout_count: if capabilities.supports_water_reflection {
+                self.reflection_cutout.len()
+            } else {
+                0
+            },
+            reflection_sun_count: if refl_sun_enabled {
                 self.reflection_sun.len()
             } else {
                 0
@@ -881,16 +974,23 @@ impl FrameScratch {
             DrawListKind::ShadowCascade(c) => {
                 shadow_cascade_counts.get(c as usize).copied().unwrap_or(0)
             }
+            DrawListKind::ReflectionSky => {
+                if capabilities.supports_water_reflection {
+                    self.reflection_sky.len()
+                } else {
+                    0
+                }
+            }
             DrawListKind::Reflection => {
                 if capabilities.supports_water_reflection {
-                    self.opaque.len()
+                    self.reflection_opaque.len()
                 } else {
                     0
                 }
             }
             DrawListKind::ReflectionCutout => {
                 if capabilities.supports_water_reflection {
-                    self.cutout.len()
+                    self.reflection_cutout.len()
                 } else {
                     0
                 }

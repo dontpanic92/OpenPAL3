@@ -47,7 +47,9 @@ pub enum DrawListKind {
     Main,
     /// Directional shadow caster list for the given cascade index.
     ShadowCascade(u8),
-    /// Planar water reflection opaque/sky draw list.
+    /// Sky objects rendered at the start of a planar water reflection pass.
+    ReflectionSky,
+    /// Planar water reflection opaque draw list.
     Reflection,
     /// Planar water reflection alpha-test cutout draw list.
     ReflectionCutout,
