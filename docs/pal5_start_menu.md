@@ -611,11 +611,41 @@ baked-gloss specular gain (PAL5 `0x72f04f` → `0x820505` → `0x69d19f`;
 Prequel `0x730a1f` → `0x85509e` → `0x69e3ef`). The port feeds that value
 to its shared baked-gloss program. Missing `Reflection` defaults to zero.
 The bank authors `0.5`, so this does not change its shadowed highlight
-gain relative to the old fixed `0.5`. Prequel's shadowed baked callback
-also copies `Diffuse` to pixel constant `c2.w` (`0x69e7db`–`0x69e7e3`);
-`gloss_sm4p.psh` does not use that component for RGB. It is not a second
-multiplier to apply to the bank wall.
+gain relative to the old fixed `0.5`. A different shadowed callback at
+`0x69e7db` copies `Diffuse` to pixel constant `c2.w`; it selects other
+shader IDs and uploads eight registers. The wall's `gloss_sm4p.psh`
+uses the seven-register upload instead and does not use `c2.w` for RGB.
 This draw does not establish a universal alpha cutoff or NPC lighting parity.
+
+The opening close-up already shows the room lit in the retail main render
+target before Glow (`103295335`). Comparing that image with the same frame
+after compositing (`103295558`), the sampled carved wall gained only
+`(0.11, 0, 0)` mean RGB levels out of 255, while the sampled gray floor
+tiles gained `(4.96, 3.81, 2.43)`. Glow is additive in this frame
+(`103295460`–`103295463`); the before/final difference also includes any
+subsequent effects. The wall is visibly brighter than Yaobow even in the
+pre-Glow replay, so the final composite is not the primary explanation
+for that region.
+
+The retail wall draw uploads white vertex tint (`90183111`) and
+pixel ambient `(0.588235, 0.588235, 0.650980)` (`90183100`). The close-up
+repeats that ambient in the baked-gloss pass (`103294643`, `103294657`),
+while another world pass in the same frame uploads the `0.9`-scaled
+`(0.529412, 0.529412, 0.585882)` (`103294795`). The shader table identifies
+the wall's `gloss_sm4p.vsh` and `gloss_sm4p.psh` as vertex slot `0x0a`
+and pixel slot `0x10`, selected at `0x69ffee` and `0x6a001b` in Prequel.
+That callback copies vertex `c10` straight into pixel `c2` (Prequel
+`0x6a028e`–`0x6a02b6`, PAL5 `0x69f03e`–`0x69f066`), then uploads seven
+registers (Prequel `0x6a05c9`). The different eight-register callback
+scales the staged ambient by `Ambient`; neither `UnderWater` nor
+`SceneLit` explains the wall's unscaled color. Yaobow now uses the raw
+environment ambient already supplied for baked vertex gloss in this
+fragment path too, including when it computes the remaining direct-sun
+headroom. Other materials keep their existing lighting inputs.
+In two closely matched Yaobow bank captures, this raised the sampled
+decorative wall inset by mean RGB `(4.0, 3.1, 2.8)` and the sampled floor
+tiles by `(5.2, 3.5, 2.8)` on the 0–255 scale. This is a partial
+correction, not a match for the entire retail interior.
 
 Opening dialogue wraps directly onto the next row instead of inserting a
 blank row after every wrap. The retail multiline label checks against its

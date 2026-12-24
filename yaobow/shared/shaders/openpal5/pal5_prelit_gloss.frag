@@ -17,6 +17,13 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
+    vec4 pal5StaticGlossLift;
+    vec4 pal5SkinLighting;
+    vec4 pal5PrelitAmbient;
 } perFrameUbo;
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
@@ -46,8 +53,9 @@ void main() {
         float visibility = perFrameUbo.cascadeSplits.w == 0.0
             ? projectedSunVisibility(worldPosition, depth, false, true)
             : cascadedSunVisibility(worldPosition, depth);
-        vec3 ambient = perFrameUbo.ambient.rgb;
-        // The baked callback caps direct sun at the remaining ambient headroom.
+        // gloss_sm4p copies raw vertex ambient and caps sun at its remaining headroom.
+        vec3 ambient = perFrameUbo.pal5PrelitAmbient.w > 0.5
+            ? perFrameUbo.pal5PrelitAmbient.rgb : perFrameUbo.ambient.rgb;
         vec3 sun = min(perFrameUbo.sunColor.rgb * gloss.w, 1.0 - ambient);
         rgb = sampled.rgb * diffuse.rgb * (1.0 + gloss.rgb)
             * min(ambient + sun * visibility, 1.0);
