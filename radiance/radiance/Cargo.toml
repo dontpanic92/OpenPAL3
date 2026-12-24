@@ -13,7 +13,7 @@ dashmap = "5.1.0"
 encoding_rs = { workspace = true }
 indexmap = "2"
 hound = "3.4.0"
-symphonia = "0.5"
+symphonia = { version = "0.5", features = ["mp3"] }
 image = { workspace = true }
 imgui = { workspace = true }
 lazy_static = "1.2.0"
