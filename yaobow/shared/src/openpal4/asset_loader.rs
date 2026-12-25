@@ -62,7 +62,7 @@ use super::{
     comdef::IPal4ActorAnimationController,
     gameplay::GameplayCatalog,
     npc_navigation::NpcFloor,
-    uv_anim::attach_uv_anim,
+    uv_anim::attach_pal4_uv_anim,
 };
 
 fn decode_field_fog(bytes: &[u8]) -> anyhow::Result<Option<Fog>> {
@@ -1092,7 +1092,7 @@ impl AssetLoader {
                             "Attached {} UV animation(s) from {uva_path}",
                             dict.animations.len(),
                         );
-                        attach_uv_anim(&entity, &dict);
+                        attach_pal4_uv_anim(&entity, &dict);
                     }
                     Err(error) => {
                         log::warn!("Failed to parse {uva_path}: {error}");

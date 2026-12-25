@@ -54,30 +54,42 @@ impl UvKey {
     }
 }
 
-/// A two-keyframe UV animation, sampled as a linear sawtooth across
-/// `period` seconds. Looked up by material debug-name.
+/// A looping UV animation, looked up by material debug-name.
 #[derive(Clone, Debug)]
 pub struct MaterialUvAnim {
     pub keys: [UvKey; 2],
     pub period: f32,
+    /// Interior keys in ascending time order, in seconds since cycle start.
+    pub interior_keys: Vec<(f32, UvKey)>,
 }
 
 impl MaterialUvAnim {
-    /// Linear interp through the cycle: alpha grows 0 → 1 across the
-    /// animation's duration, then snaps back to 0 at the wrap. Texture
-    /// addressing is REPEAT and keyframe deltas are typically integer
-    /// multiples of the texture period, so the sawtooth jump at wrap is
-    /// visually seamless.
     pub fn sample(&self, t: f32) -> ([f32; 2], [f32; 2]) {
-        let alpha = (t / self.period.max(0.001)).fract();
+        let period = self.period.max(0.001);
+        let fraction = (t / period).fract();
+        let (from, to, alpha) = if self.interior_keys.is_empty() {
+            (self.keys[0], self.keys[1], fraction)
+        } else {
+            let time = fraction * period;
+            let next = self.interior_keys.partition_point(|(at, _)| *at <= time);
+            let (start, from) = next
+                .checked_sub(1)
+                .map_or((0.0, self.keys[0]), |i| self.interior_keys[i]);
+            let (end, to) = self
+                .interior_keys
+                .get(next)
+                .copied()
+                .unwrap_or((period, self.keys[1]));
+            (from, to, (time - start) / (end - start))
+        };
         let lerp = |a: f32, b: f32| a + (b - a) * alpha;
         let s = [
-            lerp(self.keys[0].scale[0], self.keys[1].scale[0]),
-            lerp(self.keys[0].scale[1], self.keys[1].scale[1]),
+            lerp(from.scale[0], to.scale[0]),
+            lerp(from.scale[1], to.scale[1]),
         ];
         let o = [
-            lerp(self.keys[0].offset[0], self.keys[1].offset[0]),
-            lerp(self.keys[0].offset[1], self.keys[1].offset[1]),
+            lerp(from.offset[0], to.offset[0]),
+            lerp(from.offset[1], to.offset[1]),
         ];
         (s, o)
     }
@@ -184,6 +196,7 @@ mod tests {
                 },
             ],
             period: 2.0,
+            interior_keys: Vec::new(),
         };
         // At t=0 alpha=0 → kf0
         let (s, o) = a.sample(0.0);

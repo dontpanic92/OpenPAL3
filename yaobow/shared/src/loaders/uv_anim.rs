@@ -13,7 +13,7 @@
 //! pads) alongside the animated water surfaces; the UVA dict explicitly
 //! lists only the ones authored to animate.
 //!
-//! The keyframe-decode step is heuristic — see [`decode_keyframes`].
+//! PAL4 field layers preserve the authored times of multikey tracks.
 
 use std::collections::HashMap;
 
@@ -30,14 +30,23 @@ use radiance::components::uv_anim::{MaterialUvAnim, UvAnimationComponent, UvKey}
 ///
 /// No-op (with a warning) when the dict carries no animations.
 pub fn attach_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
-    attach(entity, dict, false);
+    attach(entity, dict, false, decode_endpoint_track);
+}
+
+pub fn attach_pal4_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
+    attach(entity, dict, false, decode_pal4_track);
 }
 
 pub fn attach_draw_gated_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
-    attach(entity, dict, true);
+    attach(entity, dict, true, decode_endpoint_track);
 }
 
-fn attach(entity: &ComRc<IEntity>, dict: &UvAnimDict, draw_gated: bool) {
+fn attach(
+    entity: &ComRc<IEntity>,
+    dict: &UvAnimDict,
+    draw_gated: bool,
+    decode: fn(&UvAnim) -> anyhow::Result<MaterialUvAnim>,
+) {
     if dict.animations.is_empty() {
         log::warn!("[uv-anim] attach_uv_anim: dict has 0 animations; nothing to bind");
         return;
@@ -45,8 +54,14 @@ fn attach(entity: &ComRc<IEntity>, dict: &UvAnimDict, draw_gated: bool) {
 
     let mut anims_by_material = HashMap::new();
     for a in &dict.animations {
-        let keys = decode_keyframes(a);
-        let period = if a.duration > 0.0 { a.duration } else { 2.0 };
+        let anim = match decode(a) {
+            Ok(anim) => anim,
+            Err(error) => {
+                log::warn!("[uv-anim] Invalid track '{}': {error:#}", a.name);
+                continue;
+            }
+        };
+        let keys = anim.keys;
         log::debug!(
             "[uv-anim]   binding material '{}' duration={:.3}s kf0=(scale={:?}, offset={:?}) kf1=(scale={:?}, offset={:?})",
             a.name,
@@ -56,14 +71,78 @@ fn attach(entity: &ComRc<IEntity>, dict: &UvAnimDict, draw_gated: bool) {
             keys[1].scale,
             keys[1].offset,
         );
-        anims_by_material.insert(a.name.clone(), MaterialUvAnim { keys, period });
+        anims_by_material.insert(a.name.clone(), anim);
     }
 
+    if anims_by_material.is_empty() {
+        return;
+    }
     let component = UvAnimationComponent::create(entity.clone(), anims_by_material, draw_gated);
     entity.add_component(
         IUvAnimationComponent::uuid(),
         component.query_interface::<IComponent>().unwrap(),
     );
+}
+
+fn decode_endpoint_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
+    Ok(MaterialUvAnim {
+        keys: decode_keyframes(anim),
+        period: if anim.duration > 0.0 {
+            anim.duration
+        } else {
+            2.0
+        },
+        interior_keys: Vec::new(),
+    })
+}
+
+fn decode_pal4_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
+    if anim.num_frames <= 2 {
+        return decode_endpoint_track(anim);
+    }
+
+    // The field's single-channel 0x1C1 tracks stream a 32-byte header,
+    // followed by 32-byte records starting with the authored time.
+    let records = anim
+        .raw_keyframes
+        .get(32..)
+        .filter(|data| data.len() % 32 == 0 && data.len() / 32 == anim.num_frames as usize)
+        .filter(|_| anim.type_id == 0x1c1 && anim.duration.is_finite() && anim.duration >= 0.001)
+        .ok_or_else(|| anyhow::anyhow!("unsupported PAL4 UV keyframe layout"))?;
+
+    let mut keys = [UvKey::identity(); 2];
+    let mut interior_keys = Vec::new();
+    let mut previous_time = -1.0;
+    for (i, record) in records.chunks_exact(32).enumerate() {
+        let time = f32::from_le_bytes(record[..4].try_into().unwrap());
+        anyhow::ensure!(
+            time > previous_time && time <= anim.duration,
+            "expected one strictly increasing UV key sequence"
+        );
+        previous_time = time;
+        let key = parse_uv_frame(&record[4..]);
+        anyhow::ensure!(
+            key.scale.into_iter().chain(key.offset).all(f32::is_finite),
+            "non-finite UV transform"
+        );
+        if i == 0 {
+            anyhow::ensure!(time == 0.0, "first UV key does not start at zero");
+            keys[0] = key;
+        } else if i + 1 == anim.num_frames as usize {
+            anyhow::ensure!(
+                time == anim.duration,
+                "last UV key does not end at duration"
+            );
+            keys[1] = key;
+        } else {
+            interior_keys.push((time, key));
+        }
+    }
+    Ok(MaterialUvAnim {
+        keys,
+        period: anim.duration,
+        interior_keys,
+    })
 }
 
 /// Decode the two keyframes of a `UvAnim`'s 96-byte `raw_keyframes` blob.
@@ -244,6 +323,65 @@ mod tests {
         // The cloud layer scrolls the U offset from 0 → -1 across the
         // period; this is what was missing while it rendered static.
         assert_eq!(keys[1].offset, [-1.0, 0.0]);
+    }
+
+    #[test]
+    fn pal4_multikey_track_reaches_and_holds_the_authored_offset() {
+        let period = 2000.0 / 30.0;
+        let hold_start = 500.0 / 30.0;
+        let mut raw = vec![0; 32];
+        for (t, u) in [(0.0_f32, 0.0_f32), (hold_start, -1.0), (period, -1.0)] {
+            for value in [t, 0.0, 1.0, 1.0, 0.0, u, 0.0, 0.0] {
+                raw.extend(value.to_le_bytes());
+            }
+        }
+        let mut anim = synth_anim_from_raw_with_duration(raw, period);
+        anim.num_frames = 3;
+        let track = decode_pal4_track(&anim).unwrap();
+        let (scale, offset) = track.sample(hold_start / 2.0);
+        assert_eq!(scale, [1.0, 1.0]);
+        assert!((offset[0] + 0.5).abs() < 1e-6);
+        assert_eq!(track.sample(period / 2.0).1, [-1.0, 0.0]);
+        assert_eq!(track.sample(period).1, [0.0, 0.0]);
+
+        anim.raw_keyframes[64..68].fill(0);
+        assert!(decode_pal4_track(&anim).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_multikey_tracks_keep_their_end_holds() {
+        use std::{fs::File, io::Read, path::PathBuf};
+
+        let world_dir =
+            PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap()).join("gamedata/PALWorld");
+        for (archive, path) in [
+            ("m01", r"2\2_clipNA.uva"),
+            ("m02", r"1\1_water.uva"),
+            ("m02", r"3\3_sky.uva"),
+            ("q03", r"Q03S\Q03S_sky.uva"),
+        ] {
+            let file = File::open(world_dir.join(format!("{archive}.cpk"))).unwrap();
+            let mut archive = packfs::cpk::CpkArchive::load(Box::new(file)).unwrap();
+            let mut data = Vec::new();
+            archive
+                .open_str(path)
+                .unwrap()
+                .read_to_end(&mut data)
+                .unwrap();
+            let dict = UvAnimDict::read_from_bytes(&data).unwrap();
+            let anim = dict.animations.iter().find(|a| a.num_frames == 3).unwrap();
+            let track = decode_pal4_track(anim).unwrap();
+            let &[(hold_start, _)] = track.interior_keys.as_slice() else {
+                panic!("{path}: expected one interior key");
+            };
+            assert!((track.sample(hold_start * 0.5).1[0] + 0.5).abs() < 1e-6);
+            assert_eq!(
+                track.sample((hold_start + anim.duration) * 0.5).1,
+                [-1.0, 0.0]
+            );
+            assert_eq!(track.sample(anim.duration).1, [0.0, 0.0]);
+        }
     }
 
     #[test]
