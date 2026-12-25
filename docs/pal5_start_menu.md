@@ -777,6 +777,40 @@ Yaobow keeps the route pending for its normal patrol update and defers
 it while a modeled move, turn, or follow owns the NPC; it does not recreate
 the native command queue. An explicitly paused route stays paused.
 
+`npc.SetMoveSpace(handle, radius)` configures autonomous wandering, not a
+waypoint patrol. Both titles truncate the radius to a signed integer,
+clear the waypoint count and attempt slot-7 admission from idle
+(`0x873890`/`0x8b07a0`, `0x7e6040`/`0x810c00`). The minimum radius is
+strictly greater than 0.1. The scenery update can retry admission after an
+interrupt; `npc.Stop` releases the slot without clearing its radius. As
+with patrols, Yaobow models move, turn and follow ownership, not the
+retail scheduler queue. Clearing authored points retires the port's
+waypoint route; it does not simulate retail's stale backing array after
+the route count is cleared during a patrol leg.
+
+The center is the NPC's stored creation position (`0x7e5392`/`0x80f758`),
+not its position when the command runs or when it chooses a new target.
+Slot 7 samples 36 directions in 10-degree increments from +Z at the full
+radius (`0x7bdaf0`/`0x7c55b0`). The ground probe uses the existing BPD
+admission and a segment from center Y + 100 down to −65,535
+(`0x7331f0`/`0x734c20`). Only grounded directions survive. Yaobow logs and
+rejects fewer than two directions until another `SetMoveSpace` call
+instead of continuing past retail's diagnostic into invalid selection.
+
+The next candidate is `draw % (count - 1)`; if it repeats the previous
+index, retail uses the last candidate instead. A separate draw selects
+60–99% of the current radius. The target gets a second ground probe and
+keeps center Y on a miss (`0x7be040`/`0x7c5b00`). Changing the radius
+does not restart an active slot or move its existing target.
+`AddPatrolPoint` clears the configured radius but does not stop an active
+slot; a later selection in that slot uses radius zero. Movement uses
+grounded NPC collision at `30 × speed scale`. Arrival within one unit
+in XZ, or the ordinary NPC stall timeout, starts 2.0–4.9 seconds of idle
+without snapping the pose. The dwell-expiry frame picks the next target
+without moving (`0x7bded0`/`0x7c5990`, `0x7be250`/`0x7c5d10`). Yaobow
+preserves the draw order and ranges, not the retail RNG stream. Prequel's
+`DLC\8f_loulangucheng\loulangucheng_dlc.lua` configures this for NPC 425.
+
 Both titles also support ping-pong patrols: `npc.SetPatrolType` takes
 mode 1 for ascending indices or 2 for descending indices without
 resetting the next waypoint (PAL5 `0x873dcd`, PAL5Q `0x8b0d0d`).

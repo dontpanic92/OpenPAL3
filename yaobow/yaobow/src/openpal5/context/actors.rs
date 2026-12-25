@@ -109,6 +109,21 @@ impl ScriptedGroundMove {
         self.stalled_for += delta_sec;
         self.stalled_for >= 3.0
     }
+
+    fn accepted_step_times_out(
+        &mut self,
+        anchor: &mut [f32; 3],
+        position: Vec3,
+        delta_sec: f32,
+    ) -> bool {
+        if Vec3::sub(&position, &(*anchor).into()).norm() < 1.0 {
+            self.stall_timed_out(delta_sec)
+        } else {
+            *anchor = [position.x, position.y, position.z];
+            self.stalled_for = 0.0;
+            false
+        }
+    }
 }
 
 impl NpcGroundedMove {
@@ -123,13 +138,8 @@ impl NpcGroundedMove {
         } else {
             &mut anchors.walk
         };
-        if Vec3::sub(&position, &(*anchor).into()).norm() < 1.0 {
-            self.step.stall_timed_out(delta_sec)
-        } else {
-            *anchor = [position.x, position.y, position.z];
-            self.step.stalled_for = 0.0;
-            false
-        }
+        self.step
+            .accepted_step_times_out(anchor, position, delta_sec)
     }
 }
 
@@ -317,6 +327,7 @@ impl Npc {
         self.move_target = None;
         self.turn_target = None;
         self.follow = None;
+        self.wander.task = None;
         if let Some(patrol) = &mut self.patrol {
             patrol.resume_pending = true;
         }
@@ -324,13 +335,190 @@ impl Npc {
 
     fn advance_patrol(&mut self, dt: f32) -> Option<PatrolStep> {
         let patrol = self.patrol.as_mut()?;
-        if self.move_target.is_some()
+        if self.wander.task.is_some()
+            || self.move_target.is_some()
             || (patrol.resume_pending && (self.turn_target.is_some() || self.follow.is_some()))
         {
             return None;
         }
         let pos = self.entity.transform().borrow().position();
         patrol.advance(pos, dt, NPC_PATROL_SPEED)
+    }
+
+    fn set_move_space(&mut self, radius: f32) {
+        self.wander.radius = radius;
+        self.wander.rejected = false;
+        if let Some(patrol) = &mut self.patrol {
+            patrol.points.clear();
+            patrol.next = 0;
+            patrol.last_arrived = 0;
+        }
+    }
+
+    fn try_start_wander(
+        &mut self,
+        mut height: impl FnMut(f32, f32, f32) -> Option<f32>,
+        mut draw: impl FnMut() -> u32,
+    ) -> Result<bool, usize> {
+        if self.wander.radius <= 0.1
+            || self.wander.task.is_some()
+            || self.wander.rejected
+            || self.move_target.is_some()
+            || self.turn_target.is_some()
+            || self.follow.is_some()
+        {
+            return Ok(false);
+        }
+        match NpcWanderTask::start(
+            self.wander.origin,
+            self.wander.radius,
+            self.speed_scale,
+            &mut height,
+            &mut draw,
+        ) {
+            Ok(task) => {
+                self.wander.task = Some(task);
+                Ok(true)
+            }
+            Err(count) => {
+                self.wander.rejected = true;
+                Err(count)
+            }
+        }
+    }
+}
+
+pub(super) struct NpcWander {
+    origin: Vec3,
+    radius: f32,
+    rejected: bool,
+    task: Option<NpcWanderTask>,
+    anchor: [f32; 3],
+}
+
+impl NpcWander {
+    pub(super) fn new(origin: Vec3) -> Self {
+        Self {
+            origin,
+            radius: 0.0,
+            rejected: false,
+            task: None,
+            anchor: [0.0; 3],
+        }
+    }
+}
+
+struct NpcWanderTask {
+    directions: Vec<(f32, f32)>,
+    previous: Option<usize>,
+    target: Vec3,
+    dwell: f32,
+    speed: f32,
+    step: ScriptedGroundMove,
+}
+
+const WANDER_DWELL_EPSILON: f32 = 0.001;
+
+impl NpcWanderTask {
+    fn start(
+        origin: Vec3,
+        radius: f32,
+        speed_scale: f32,
+        height: &mut impl FnMut(f32, f32, f32) -> Option<f32>,
+        draw: &mut impl FnMut() -> u32,
+    ) -> Result<Self, usize> {
+        let directions: Vec<_> = (0..36)
+            .map(|index| (index as f32 * 10.0).to_radians().sin_cos())
+            .filter(|&(dx, dz)| {
+                height(
+                    origin.x + dx * radius,
+                    origin.z + dz * radius,
+                    origin.y + 100.0,
+                )
+                .is_some()
+            })
+            .collect();
+        if directions.len() < 2 {
+            return Err(directions.len());
+        }
+        let mut task = Self {
+            directions,
+            previous: None,
+            target: origin,
+            dwell: 0.0,
+            speed: NPC_PATROL_SPEED * speed_scale,
+            step: ScriptedGroundMove::default(),
+        };
+        task.select_target(origin, radius, height, draw);
+        Ok(task)
+    }
+
+    fn select_target(
+        &mut self,
+        origin: Vec3,
+        radius: f32,
+        height: &mut impl FnMut(f32, f32, f32) -> Option<f32>,
+        draw: &mut impl FnMut() -> u32,
+    ) {
+        let last = self.directions.len() - 1;
+        let mut index = draw() as usize % last;
+        if self.previous == Some(index) {
+            index = last;
+        }
+        self.previous = Some(index);
+        let (dx, dz) = self.directions[index];
+        let reach = (60 + draw() % 40) as f32 * 0.01 * radius;
+        let (x, z) = (origin.x + dx * reach, origin.z + dz * reach);
+        self.target = Vec3::new(x, height(x, z, origin.y + 100.0).unwrap_or(origin.y), z);
+    }
+
+    fn tick_dwell(
+        &mut self,
+        dt: f32,
+        origin: Vec3,
+        radius: f32,
+        mut height: impl FnMut(f32, f32, f32) -> Option<f32>,
+        mut draw: impl FnMut() -> u32,
+    ) -> Option<i32> {
+        if self.dwell <= WANDER_DWELL_EPSILON {
+            return None;
+        }
+        self.dwell -= dt;
+        if self.dwell < WANDER_DWELL_EPSILON {
+            self.select_target(origin, radius, &mut height, &mut draw);
+            self.dwell = 0.0;
+            Some(WALK)
+        } else {
+            Some(IDLE)
+        }
+    }
+
+    fn arrive(&mut self, draw: u32) -> i32 {
+        self.dwell = 2.0 + 0.1 * (draw % 30) as f32;
+        IDLE
+    }
+
+    fn advance(
+        &mut self,
+        pos: &mut Vec3,
+        anchor: &mut [f32; 3],
+        dt: f32,
+        resolve: impl FnOnce(f32, &mut bool) -> Option<[f32; 3]>,
+    ) -> bool {
+        let distance = (self.target.x - pos.x).hypot(self.target.z - pos.z);
+        if distance <= 1.0 {
+            return true;
+        }
+        let step = (self.speed * dt).min(distance);
+        if step <= 0.0 {
+            return false;
+        }
+        if let Some(next) = resolve(step, &mut self.step.side_preference) {
+            *pos = next.into();
+            self.step.accepted_step_times_out(anchor, *pos, dt)
+        } else {
+            self.step.on_blocked(false, dt) == BlockedScriptedStep::Arrive
+        }
     }
 }
 
@@ -504,6 +692,7 @@ impl Pal5ScriptContext {
             npc.effects.retain_mut(|effect| effect.advance(delta_sec));
         }
         self.update_npc_turns(delta_sec);
+        self.update_wanders(delta_sec);
         self.update_patrols(delta_sec);
         self.update_follows(delta_sec);
         let ground = self
@@ -1210,9 +1399,11 @@ impl Pal5ScriptContext {
                     scene.scripted_placement_height(x, z)
                 }
             };
-            self.spawn_model(model_id, Vec3::new(x, y, z))
+            let origin = Vec3::new(x, y, z);
+            self.spawn_model(model_id, origin)
+                .map(|entity| (entity, origin))
         });
-        if let Some(e) = entity {
+        if let Some((e, origin)) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
             let anim_speed = Rc::new(Cell::new(1.0));
             if let Some(armature) = npc_armature(&e) {
@@ -1246,6 +1437,7 @@ impl Pal5ScriptContext {
                     animation: None,
                     next_animation: None,
                     patrol: None,
+                    wander: NpcWander::new(origin),
                     follow_dist: NPC_DEFAULT_FOLLOW_DIST,
                     follow: None,
                 },
@@ -1315,10 +1507,81 @@ impl Pal5ScriptContext {
         }
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.follow = None;
+            npc.wander.radius = 0.0;
             npc.patrol
                 .get_or_insert_with(NpcPatrol::default)
                 .points
                 .push(point);
+        }
+    }
+
+    pub fn npc_set_move_space(&mut self, handle: f64, radius: f64) {
+        let Some(radius) = move_space_radius(radius).filter(|_| handle.is_finite()) else {
+            log::warn!("PAL5: invalid npc.SetMoveSpace({handle}, {radius})");
+            return;
+        };
+        let handle = handle as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            log::warn!("PAL5: npc.SetMoveSpace could not find NPC {handle}");
+            return;
+        };
+        npc.set_move_space(radius);
+        if let Some(scene) = self.scene.as_ref()
+            && let Some(ground) = scene.ground_collision()
+            && start_npc_wander(handle, npc, |x, z, top| {
+                ground.height_at_with_server_map(x, z, top, scene.server_map())
+            })
+        {
+            self.play_npc_anim(handle, WALK, true);
+        }
+    }
+
+    fn update_wanders(&mut self, dt: f32) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let Some(ground) = scene.ground_collision() else {
+            return;
+        };
+        let height = |x, z, top| ground.height_at_with_server_map(x, z, top, scene.server_map());
+        let mut clips = Vec::new();
+        for (&handle, npc) in &mut self.npcs {
+            if start_npc_wander(handle, npc, height) {
+                clips.push((handle, WALK));
+                continue;
+            }
+            let wander = &mut npc.wander;
+            let Some(task) = &mut wander.task else {
+                continue;
+            };
+            if let Some(clip) =
+                task.tick_dwell(dt, wander.origin, wander.radius, height, rand::random)
+            {
+                if npc.animation != Some(clip) {
+                    clips.push((handle, clip));
+                }
+                continue;
+            }
+            let current = npc.entity.transform().borrow().position();
+            let mut next = current;
+            let target = task.target;
+            let arrived = task.advance(&mut next, &mut wander.anchor, dt, |step, side| {
+                ground.resolve_npc_step(
+                    [current.x, current.y, current.z],
+                    [target.x, target.z],
+                    step,
+                    side,
+                )
+            });
+            npc.entity.transform().borrow_mut().set_position(&next);
+            if arrived {
+                clips.push((handle, task.arrive(rand::random())));
+            } else {
+                set_npc_facing(npc, target.x - current.x, target.z - current.z);
+            }
+        }
+        for (handle, clip) in clips {
+            self.play_npc_anim(handle, clip, true);
         }
     }
 
@@ -1477,6 +1740,7 @@ impl Pal5ScriptContext {
         npc.move_target = None;
         npc.patrol = None;
         npc.turn_target = None;
+        npc.wander.task = None;
         npc.follow = Some(NpcFollow::new(target));
         self.play_npc_anim(handle, IDLE, true);
     }
@@ -1916,6 +2180,7 @@ impl Pal5ScriptContext {
         let current = npc.entity.transform().borrow().position();
         npc.turn_target = None;
         npc.follow = None;
+        npc.wander.task = None;
         let movement = if let Some(clip) = locomotion {
             NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
         } else {
@@ -2010,6 +2275,7 @@ impl Pal5ScriptContext {
             return;
         }
         npc.turn_target = Some(target);
+        npc.wander.task = None;
         // The native turn state selects the model's walk action, then idles.
         if npc.animation != Some(WALK) {
             self.play_npc_anim(handle, WALK, true);
@@ -2198,6 +2464,27 @@ fn advance_npc_turn(npc: &mut Npc, max_step: f32) -> bool {
         npc.turn_target = None;
     }
     done
+}
+
+fn move_space_radius(radius: f64) -> Option<f32> {
+    let radius = radius.trunc();
+    (f64::from(i32::MIN)..=f64::from(i32::MAX))
+        .contains(&radius)
+        .then_some(radius as i32 as f32)
+}
+
+fn start_npc_wander(
+    handle: i32,
+    npc: &mut Npc,
+    height: impl FnMut(f32, f32, f32) -> Option<f32>,
+) -> bool {
+    match npc.try_start_wander(height, rand::random) {
+        Ok(started) => started,
+        Err(count) => {
+            log::warn!("PAL5: NPC {handle} cannot wander with only {count} grounded directions");
+            false
+        }
+    }
 }
 
 pub(super) fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
@@ -2592,6 +2879,7 @@ mod tests {
             animation: None,
             next_animation: None,
             patrol: None,
+            wander: NpcWander::new(Vec3::new(0.0, 0.0, 0.0)),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         };
@@ -3059,9 +3347,134 @@ mod tests {
             animation: None,
             next_animation: None,
             patrol: None,
+            wander: NpcWander::new(position),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         }
+    }
+
+    #[test]
+    fn move_space_uses_creation_center_and_grounded_perimeter_in_order() {
+        let origin = Vec3::new(100.0, 7.0, 200.0);
+        let mut npc = test_npc(425, 1, origin);
+        npc.entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(500.0, 90.0, 600.0));
+        npc.set_move_space(move_space_radius(60.9).unwrap());
+        npc.speed_scale = 1.5;
+        let mut probes = Vec::new();
+        let mut draws = [5, 0].into_iter();
+        assert_eq!(
+            npc.try_start_wander(
+                |x, z, top| {
+                    let index = probes.len();
+                    probes.push([x, z, top]);
+                    matches!(index, 0 | 9 | 18).then_some(4.0)
+                },
+                || draws.next().unwrap(),
+            ),
+            Ok(true)
+        );
+        assert_eq!(probes.len(), 37);
+        assert!(probes.iter().all(|probe| probe[2] == 107.0));
+        for (index, [x, z, _]) in probes[..36].iter().copied().enumerate() {
+            let angle = (index as f32 * 10.0).to_radians();
+            assert!((x - 100.0 - 60.0 * angle.sin()).abs() < 0.0001);
+            assert!((z - 200.0 - 60.0 * angle.cos()).abs() < 0.0001);
+        }
+        let task = npc.wander.task.as_ref().unwrap();
+        assert_eq!(task.previous, Some(1));
+        assert_eq!(
+            [task.target.x, task.target.y, task.target.z],
+            [136.0, 7.0, 200.0]
+        );
+        assert_eq!(task.speed, 45.0);
+    }
+
+    #[test]
+    fn move_space_waits_for_motion_and_rejects_a_single_valid_direction() {
+        let mut npc = test_npc(425, 1, Vec3::new(100.0, 7.0, 200.0));
+        npc.patrol = Some(NpcPatrol {
+            points: vec![[1.0; 3]; 2],
+            next: 1,
+            paused: true,
+            ..Default::default()
+        });
+        npc.set_move_space(move_space_radius(0.9).unwrap());
+        assert_eq!(
+            npc.try_start_wander(|_, _, _| panic!(), || panic!()),
+            Ok(false)
+        );
+        npc.set_move_space(move_space_radius(60.9).unwrap());
+        let patrol = npc.patrol.as_ref().unwrap();
+        assert!(patrol.points.is_empty());
+        assert!(patrol.paused);
+        npc.turn_target = Some(0.5);
+        assert_eq!(
+            npc.try_start_wander(|_, _, _| panic!(), || panic!()),
+            Ok(false)
+        );
+        npc.turn_target = None;
+        let mut probes = 0;
+        assert_eq!(
+            npc.try_start_wander(
+                |_, _, _| {
+                    probes += 1;
+                    (probes == 1).then_some(0.0)
+                },
+                || panic!("sparse candidates must not draw"),
+            ),
+            Err(1)
+        );
+        assert_eq!(
+            npc.try_start_wander(|_, _, _| panic!(), || panic!()),
+            Ok(false)
+        );
+        npc.set_move_space(60.0);
+        assert_eq!(npc.try_start_wander(|_, _, _| Some(0.0), || 0), Ok(true));
+        npc.stop_motion();
+        assert_eq!(npc.try_start_wander(|_, _, _| Some(0.0), || 0), Ok(true));
+        assert_eq!(move_space_radius(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn wander_arrival_does_not_snap_and_dwell_retargets_with_the_live_radius() {
+        let origin = Vec3::new(100.0, 7.0, 200.0);
+        let mut npc = test_npc(425, 1, origin);
+        npc.set_move_space(60.0);
+        assert_eq!(npc.try_start_wander(|_, _, _| Some(3.0), || 0), Ok(true));
+        npc.set_move_space(100.0);
+        let task = npc.wander.task.as_mut().unwrap();
+        assert_eq!(task.target.z, 236.0);
+        let mut pos = Vec3::new(100.0, 25.0, 235.5);
+        assert!(task.advance(&mut pos, &mut npc.wander.anchor, 0.1, |_, _| panic!()));
+        assert_eq!([pos.x, pos.y, pos.z], [100.0, 25.0, 235.5]);
+        assert_eq!(task.arrive(29), IDLE);
+        assert!((task.dwell - 4.9).abs() < 0.0001);
+        assert_eq!(
+            task.tick_dwell(4.0, origin, 100.0, |_, _, _| panic!(), || panic!()),
+            Some(IDLE)
+        );
+        let mut draws = [0, 39].into_iter();
+        assert_eq!(
+            task.tick_dwell(
+                1.0,
+                origin,
+                100.0,
+                |_, _, _| Some(9.0),
+                || draws.next().unwrap()
+            ),
+            Some(WALK)
+        );
+        assert_eq!(task.previous, Some(35));
+        assert!(((task.target.x - origin.x).hypot(task.target.z - origin.z) - 99.0).abs() < 0.0001);
+        assert_eq!(task.target.y, 9.0);
+        for _ in 0..2 {
+            assert!(!task.advance(&mut pos, &mut npc.wander.anchor, 1.0, |_, _| None));
+        }
+        assert!(task.advance(&mut pos, &mut npc.wander.anchor, 1.0, |_, _| None));
+        assert_eq!([pos.x, pos.y, pos.z], [100.0, 25.0, 235.5]);
     }
 
     #[test]

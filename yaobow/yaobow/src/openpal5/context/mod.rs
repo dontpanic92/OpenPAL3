@@ -85,6 +85,7 @@ struct Npc {
     animation: Option<i32>,
     next_animation: Option<i32>,
     patrol: Option<actors::NpcPatrol>,
+    wander: actors::NpcWander,
     follow_dist: f32,
     follow: Option<actors::NpcFollow>,
 }

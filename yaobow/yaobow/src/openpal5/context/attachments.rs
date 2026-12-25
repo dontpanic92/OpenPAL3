@@ -392,6 +392,7 @@ mod tests {
             animation: None,
             next_animation: None,
             patrol: None,
+            wander: super::super::actors::NpcWander::new(Vec3::new(0.0, 0.0, 0.0)),
             follow_dist: 40.0,
             follow: None,
         };

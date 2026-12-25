@@ -208,10 +208,20 @@ impl GroundCollision {
         ray_top: f32,
         server_map: Option<&ServerMapFile>,
     ) -> f32 {
-        if !server_map_allows_step(server_map, [x, z]) {
-            return 0.0;
-        }
-        self.height_at(x, z, ray_top).unwrap_or(0.0)
+        self.height_at_with_server_map(x, z, ray_top, server_map)
+            .unwrap_or(0.0)
+    }
+
+    pub fn height_at_with_server_map(
+        &self,
+        x: f32,
+        z: f32,
+        ray_top: f32,
+        server_map: Option<&ServerMapFile>,
+    ) -> Option<f32> {
+        server_map_allows_step(server_map, [x, z])
+            .then(|| self.height_at(x, z, ray_top))
+            .flatten()
     }
 
     pub fn scripted_walk_arrival_height(
@@ -1298,6 +1308,28 @@ mod tests {
         assert_eq!(
             ground.scripted_arrival_query_height(200., 200., 10_000., None),
             0.
+        );
+    }
+
+    #[test]
+    fn admitted_height_probe_distinguishes_zero_height_from_rejection_and_ray_miss() {
+        let mut leaf = leaf();
+        face(&mut leaf, 0., 2, false);
+        face(&mut leaf, 101., 2, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let blocked = movement_grid(1, vec![0]);
+        let admitted = movement_grid(1, vec![32]);
+        assert_eq!(
+            ground.height_at_with_server_map(2., 2., 100., Some(&admitted)),
+            Some(0.)
+        );
+        assert_eq!(
+            ground.height_at_with_server_map(2., 2., 100., Some(&blocked)),
+            None
+        );
+        assert_eq!(
+            ground.height_at_with_server_map(2., 2., -1., Some(&admitted)),
+            None
         );
     }
 
