@@ -39,15 +39,25 @@ enum NpcPlacement {
 pub(super) struct NpcMove {
     pub(super) target: Vec3,
     speed: f32,
-    grounded: Option<ScriptedGroundMove>,
-    backward: bool,
+    grounded: Option<NpcGroundedMove>,
+}
+
+#[derive(Clone, Copy)]
+struct NpcGroundedMove {
+    clip: i32,
+    step: ScriptedGroundMove,
+}
+
+#[derive(Default)]
+pub(super) struct NpcMoveAnchors {
+    walk: [f32; 3],
+    run: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ScriptedGroundMove {
     side_preference: bool,
     stalled_for: f32,
-    progress_anchor: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -95,19 +105,31 @@ impl ScriptedGroundMove {
         }
     }
 
-    fn accepted_npc_step_times_out(&mut self, position: Vec3, delta_sec: f32) -> bool {
-        if Vec3::sub(&position, &self.progress_anchor.into()).norm() < 1.0 {
-            self.stall_timed_out(delta_sec)
-        } else {
-            self.progress_anchor = [position.x, position.y, position.z];
-            self.stalled_for = 0.0;
-            false
-        }
-    }
-
     fn stall_timed_out(&mut self, delta_sec: f32) -> bool {
         self.stalled_for += delta_sec;
         self.stalled_for >= 3.0
+    }
+}
+
+impl NpcGroundedMove {
+    fn accepted_step_times_out(
+        &mut self,
+        anchors: &mut NpcMoveAnchors,
+        position: Vec3,
+        delta_sec: f32,
+    ) -> bool {
+        let anchor = if self.clip == RUN {
+            &mut anchors.run
+        } else {
+            &mut anchors.walk
+        };
+        if Vec3::sub(&position, &(*anchor).into()).norm() < 1.0 {
+            self.step.stall_timed_out(delta_sec)
+        } else {
+            *anchor = [position.x, position.y, position.z];
+            self.step.stalled_for = 0.0;
+            false
+        }
     }
 }
 
@@ -116,15 +138,22 @@ impl NpcMove {
         Self {
             target,
             speed: player_locomotion_speed(game, clip == WALK, scale),
-            grounded: Some(ScriptedGroundMove::default()),
-            backward: clip == WALK_BACK,
+            grounded: Some(NpcGroundedMove {
+                clip,
+                step: ScriptedGroundMove::default(),
+            }),
         }
+    }
+
+    fn is_backward(self) -> bool {
+        self.grounded
+            .is_some_and(|grounded| grounded.clip == WALK_BACK)
     }
 
     fn backward_facing(self, current: Vec3) -> Option<(f32, f32)> {
         let dx = current.x - self.target.x;
         let dz = current.z - self.target.z;
-        (self.backward && dx.hypot(dz) > 1.0).then_some((dx, dz))
+        (self.is_backward() && dx.hypot(dz) > 1.0).then_some((dx, dz))
     }
 
     fn step_distance(self, delta_sec: f32) -> f32 {
@@ -507,15 +536,19 @@ impl Pal5ScriptContext {
                         [current.x, current.y, current.z],
                         [target.x, target.z],
                         step.min(distance),
-                        &mut grounded.side_preference,
+                        &mut grounded.step.side_preference,
                     ) {
                         current = Vec3::new(x, y, z);
                         npc.entity.transform().borrow_mut().set_position(&current);
-                        if !grounded.accepted_npc_step_times_out(current, delta_sec) {
+                        if !grounded.accepted_step_times_out(
+                            &mut npc.move_anchors,
+                            current,
+                            delta_sec,
+                        ) {
                             continue;
                         }
                     } else {
-                        match grounded.on_blocked(false, delta_sec) {
+                        match grounded.step.on_blocked(false, delta_sec) {
                             BlockedScriptedStep::Retry => continue,
                             BlockedScriptedStep::Cancel => {
                                 npc.move_target = None;
@@ -1187,6 +1220,7 @@ impl Pal5ScriptContext {
                     turn_target: None,
                     head_turn: None,
                     move_target: None,
+                    move_anchors: NpcMoveAnchors::default(),
                     speed_scale: 1.0,
                     move_mode: 0,
                     anim_speed,
@@ -1882,10 +1916,9 @@ impl Pal5ScriptContext {
                 target,
                 speed: player_locomotion_speed(self.game, false, npc.speed_scale),
                 grounded: None,
-                backward: false,
             }
         };
-        if !movement.backward {
+        if !movement.is_backward() {
             set_npc_facing(npc, x - current.x, z - current.z);
         }
         npc.move_target = Some(movement);
@@ -2441,24 +2474,59 @@ mod tests {
     fn npc_small_accepted_steps_share_the_full_obstruction_timer() {
         use BlockedScriptedStep::{Arrive, Retry};
 
-        let mut motion = ScriptedGroundMove::default();
-        assert_eq!(motion.on_blocked(false, 2.5), Retry);
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(0.5, 0.0, 0.0), 0.25));
-        assert!(motion.accepted_npc_step_times_out(Vec3::new(0.25, 0.0, 0.0), 0.25));
+        let fresh_move = || {
+            NpcMove::locomotion(Vec3::new(5.0, 0.0, 0.0), GameType::PAL5, WALK, 1.0)
+                .grounded
+                .unwrap()
+        };
+        let mut anchors = NpcMoveAnchors::default();
+        let mut motion = fresh_move();
+        assert_eq!(motion.step.on_blocked(false, 2.5), Retry);
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(0.5, 0.0, 0.0), 0.25));
+        assert!(motion.accepted_step_times_out(&mut anchors, Vec3::new(0.25, 0.0, 0.0), 0.25));
 
-        let mut motion = ScriptedGroundMove::default();
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(0.25, 0.0, 0.0), 2.75));
-        assert_eq!(motion.on_blocked(false, 0.25), Arrive);
+        let mut motion = fresh_move();
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(0.25, 0.0, 0.0), 2.75));
+        assert_eq!(motion.step.on_blocked(false, 0.25), Arrive);
     }
 
     #[test]
     fn npc_progress_resets_at_one_xyz_unit_from_the_saved_anchor() {
-        let mut motion = ScriptedGroundMove::default();
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 5.0, 20.0), 0.25));
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 5.5, 20.0), 2.75));
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.0), 0.25));
-        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.5), 2.75));
-        assert!(motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.5), 0.25));
+        let mut motion =
+            NpcMove::locomotion(Vec3::new(30.0, 6.0, 20.0), GameType::PAL5Q, WALK, 1.0)
+                .grounded
+                .unwrap();
+        let mut anchors = NpcMoveAnchors::default();
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(10.0, 5.0, 20.0), 0.25));
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(10.0, 5.5, 20.0), 2.75));
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(10.0, 6.0, 20.0), 0.25));
+        assert!(!motion.accepted_step_times_out(&mut anchors, Vec3::new(10.0, 6.0, 20.5), 2.75));
+        assert!(motion.accepted_step_times_out(&mut anchors, Vec3::new(10.0, 6.0, 20.5), 0.25));
+    }
+
+    #[test]
+    fn npc_retarget_resets_time_but_keeps_the_anchor_owned_by_each_native_slot() {
+        let position = Vec3::new(10.0, 5.0, 20.0);
+        for game in [GameType::PAL5, GameType::PAL5Q] {
+            let new_move = |clip| {
+                NpcMove::locomotion(Vec3::new(50.0, 5.0, 20.0), game, clip, 1.0)
+                    .grounded
+                    .unwrap()
+            };
+            let mut anchors = NpcMoveAnchors::default();
+            let mut walk = new_move(WALK);
+            assert!(!walk.accepted_step_times_out(&mut anchors, position, 0.25));
+            assert!(!walk.accepted_step_times_out(&mut anchors, position, 2.75));
+
+            let mut backward = new_move(WALK_BACK);
+            assert!(!backward.accepted_step_times_out(&mut anchors, position, 0.25));
+            assert!(backward.accepted_step_times_out(&mut anchors, position, 2.75));
+
+            let mut run = new_move(RUN);
+            assert!(!run.accepted_step_times_out(&mut anchors, position, 3.0));
+            let mut retargeted_run = new_move(RUN);
+            assert!(retargeted_run.accepted_step_times_out(&mut anchors, position, 3.0));
+        }
     }
 
     #[test]
@@ -2510,6 +2578,7 @@ mod tests {
             turn_target: Some((-170.0f32).to_radians()),
             head_turn: None,
             move_target: None,
+            move_anchors: NpcMoveAnchors::default(),
             speed_scale: 1.0,
             move_mode: 0,
             anim_speed: Rc::new(Cell::new(1.0)),
@@ -2950,6 +3019,7 @@ mod tests {
             turn_target: None,
             head_turn: None,
             move_target: None,
+            move_anchors: NpcMoveAnchors::default(),
             speed_scale: 1.0,
             move_mode: 0,
             anim_speed: Rc::new(Cell::new(1.0)),

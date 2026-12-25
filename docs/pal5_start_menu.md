@@ -1412,9 +1412,13 @@ position is less than one unit from the saved XYZ progress anchor (PAL5
 more, the step replaces the anchor and clears the timer. At three seconds
 of low progress, an ordinary NPC first keeps the accepted position, then
 runs grounded arrival from that height; a leader keeps moving without
-calling either timeout callback. A fresh task starts with a zero anchor.
-The port tracks this within the active move; native pooled-task anchor
-retention on reentry and PAL5Q actor-linked recovery are separate.
+calling either timeout callback. The ordinary NPC's pooled walk/backward
+task (slot 4) and run/dash task (slot 5) each own a separate anchor initialized
+to zero when the NPC is created. Starting or retargeting the task clears its
+timer, not its anchor (PAL5 `0x7be981`, `0x7be995`, `0x7bb430`, `0x7bb4e0`,
+`0x7c04d0`; PAL5Q `0x7c6441`, `0x7c6455`, `0x7c2d10`, `0x7c2dc0`,
+`0x7c7fd0`). The port retains those anchors on the NPC across stops and
+task changes. PAL5Q actor-linked recovery remains separate.
 
 `FloatTo` truncates all three coordinates and moves without a floor ray. Its
 intermediate Y stays fixed when within one unit of the target Y; the final snap uses the
