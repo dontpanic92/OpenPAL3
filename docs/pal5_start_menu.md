@@ -761,6 +761,18 @@ as Prequel's `animalsound\n5038_touch.lua` use the pair to hold an NPC
 in place while it turns. Completed Prequel type-10 patrols also latch
 the pause; appending a new route alone does not resume them (`0x7c545a`).
 
+Both titles also support ping-pong patrols: `npc.SetPatrolType` takes
+mode 1 for ascending indices or 2 for descending indices without
+resetting the next waypoint (PAL5 `0x873dcd`, PAL5Q `0x8b0d0d`).
+For routes with at least two entries, each endpoint reverses direction
+and targets the adjacent waypoint rather than repeating the endpoint
+(PAL5 `0x7bd960`–`0x7bdaac`, PAL5Q `0x7c52cd`–`0x7c541e`).
+These modes read the previously recorded waypoint's authored dwell
+before recording the new arrival, and raise the dwell to at least one
+second on reversal. A fresh route starts at index 0 even in mode 2, so
+the first arrival reverses it immediately; the Prequel island patrol
+for NPC 220 (`haidao\haidao.lua`) uses this configuration.
+
 Prequel's `map.CreateNameSE(3785)` resolves to flash 205, whose mode-3
 Mingzhou track uses sprite 10706 and `redOffset=30`. The atlas already
 contains the full lettering, including the faint lower strokes. The

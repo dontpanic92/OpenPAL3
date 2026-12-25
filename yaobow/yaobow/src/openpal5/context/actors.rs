@@ -175,12 +175,22 @@ impl HeadTurn {
 #[derive(Default)]
 pub(super) struct NpcPatrol {
     points: Vec<[f32; 3]>,
+    last_arrived: usize,
     next: usize,
     wait: f32,
     side_pref: bool,
-    once: bool,
+    mode: PatrolMode,
     paused: bool,
     resume_pending: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+enum PatrolMode {
+    #[default]
+    Loop,
+    Ascending,
+    Descending,
+    Once,
 }
 
 enum PatrolStep {
@@ -200,7 +210,9 @@ impl NpcPatrol {
     }
 
     fn advance(&mut self, pos: Vec3, dt: f32, speed: f32) -> Option<PatrolStep> {
-        if self.paused || self.points.is_empty() {
+        let count = self.points.len();
+        let ping_pong = matches!(self.mode, PatrolMode::Ascending | PatrolMode::Descending);
+        if self.paused || count == 0 || (ping_pong && count < 2) {
             return None;
         }
         if self.resume_pending {
@@ -218,16 +230,37 @@ impl NpcPatrol {
         let (dx, dz) = (x - pos.x, z - pos.z);
         let distance = dx.hypot(dz);
         if distance <= 1. {
-            if self.once && self.next + 1 == self.points.len() {
+            let arrived = self.next;
+            if matches!(self.mode, PatrolMode::Once) && arrived + 1 == count {
                 self.points.clear();
+                self.last_arrived = 0;
                 self.next = 0;
                 self.wait = 0.;
                 self.paused = true;
                 return Some(PatrolStep::Arrive(x, z, true));
             }
-            self.next = (self.next + 1) % self.points.len();
-            self.wait = dwell;
-            return Some(PatrolStep::Arrive(x, z, dwell > 0.));
+            // Retail reads the saved waypoint's dwell before publishing the new arrival.
+            self.wait = if ping_pong {
+                self.points[self.last_arrived][2]
+            } else {
+                dwell
+            };
+            self.last_arrived = arrived;
+            self.next = match self.mode {
+                PatrolMode::Ascending if arrived + 1 == count => {
+                    self.mode = PatrolMode::Descending;
+                    self.wait = self.wait.max(1.0);
+                    count - 2
+                }
+                PatrolMode::Descending if arrived == 0 => {
+                    self.mode = PatrolMode::Ascending;
+                    self.wait = self.wait.max(1.0);
+                    1
+                }
+                PatrolMode::Descending => arrived - 1,
+                _ => (arrived + 1) % count,
+            };
+            return Some(PatrolStep::Arrive(x, z, self.wait > 0.));
         }
         let step_dist = (dt * speed).min(distance);
         let fraction = step_dist / distance;
@@ -1160,12 +1193,23 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_set_patrol_type(&mut self, handle: f64, mode: f64) {
-        let once = mode == 10. && self.game == shared::GameType::PAL5Q;
-        if mode != 0. && !once {
-            log::warn!("PAL5: unsupported NPC patrol type {mode}");
-        } else if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            npc.follow = None;
-            npc.patrol.get_or_insert_with(NpcPatrol::default).once = once;
+        let mode = match mode.trunc() {
+            0.0 => PatrolMode::Loop,
+            1.0 => PatrolMode::Ascending,
+            2.0 => PatrolMode::Descending,
+            10.0 if self.game == shared::GameType::PAL5Q => PatrolMode::Once,
+            _ => {
+                log::warn!("PAL5: unsupported NPC patrol type {mode}");
+                return;
+            }
+        };
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            if matches!(mode, PatrolMode::Loop | PatrolMode::Once) {
+                npc.follow = None;
+            }
+            npc.patrol.get_or_insert_with(NpcPatrol::default).mode = mode;
+        } else {
+            log::warn!("PAL5: patrol type could not find NPC {handle}");
         }
     }
 
@@ -2419,11 +2463,77 @@ mod tests {
     }
 
     #[test]
+    fn ping_pong_patrol_reverses_without_repeating_either_endpoint() {
+        for (mode, expected) in [
+            (PatrolMode::Ascending, [0, 1, 2, 1, 0, 1]),
+            (PatrolMode::Descending, [0, 1, 2, 1, 0, 1]),
+        ] {
+            let mut patrol = NpcPatrol {
+                points: vec![[0.0, 0.0, 0.0]],
+                mode,
+                ..NpcPatrol::default()
+            };
+            assert!(
+                patrol
+                    .advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED)
+                    .is_none()
+            );
+            patrol.points.extend([[30.0, 0.0, 2.0], [60.0, 0.0, 0.0]]);
+            for (i, index) in expected.into_iter().enumerate() {
+                let [x, z, _] = patrol.points[index];
+                let pos = Vec3::new(x, 0.0, z);
+                let wait = match (mode, i) {
+                    (PatrolMode::Descending, 0) => 1.0,
+                    (_, 2) => 2.0,
+                    (_, 4) => 2.0,
+                    _ => 0.0,
+                };
+                assert!(matches!(
+                    patrol.advance(pos, 0.1, NPC_PATROL_SPEED),
+                    Some(PatrolStep::Arrive(ax, az, idle)) if ax == x && az == z && idle == (wait > 0.0)
+                ));
+                if wait > 0.0 {
+                    assert!(matches!(
+                        patrol.advance(pos, wait - 0.25, NPC_PATROL_SPEED),
+                        Some(PatrolStep::Hold)
+                    ));
+                    assert!(matches!(
+                        patrol.advance(pos, 0.25, NPC_PATROL_SPEED),
+                        Some(PatrolStep::Hold)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_patrol_mode_does_not_reset_the_next_waypoint() {
+        let mut patrol = NpcPatrol {
+            points: vec![[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [60.0, 0.0, 0.0]],
+            ..NpcPatrol::default()
+        };
+        patrol.advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED);
+        patrol.mode = PatrolMode::Descending;
+        assert!(matches!(
+            patrol.advance(Vec3::new(30.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED),
+            Some(PatrolStep::Arrive(30.0, 0.0, false))
+        ));
+        assert!(matches!(
+            patrol.advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED),
+            Some(PatrolStep::Arrive(0.0, 0.0, true))
+        ));
+    }
+
+    #[test]
     fn one_shot_npc_patrol_idles_at_the_last_point_instead_of_wrapping() {
         for once in [true, false] {
             let mut patrol = NpcPatrol {
                 points: vec![[0., 0., 0.], [30., 0., 0.]],
-                once,
+                mode: if once {
+                    PatrolMode::Once
+                } else {
+                    PatrolMode::Loop
+                },
                 ..NpcPatrol::default()
             };
             assert!(matches!(
