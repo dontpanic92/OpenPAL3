@@ -2212,6 +2212,15 @@ pub(crate) fn create_geometry_internal(
                     blend = BlendMode::Additive;
                 }
                 let mut md = md.with_blend(blend);
+                #[cfg(vulkan)]
+                if blend == BlendMode::AlphaTest
+                    && md.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM
+                {
+                    // Field Dual inherits the RenderWare startup GREATER/0 test.
+                    let mut params = *md.params();
+                    params.alpha_ref = 0.0;
+                    md = md.with_params(params);
+                }
                 if generated_foliage {
                     let mut params = *md.params();
                     // The retail test rounds alpha to 8 bits, then accepts >= 200.
@@ -4812,6 +4821,50 @@ mod lightmap_cache_key_tests {
             dual.textures()
                 .iter()
                 .all(|texture| texture.base_level_only())
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_bsp_lightmap_cutouts_use_zero_alpha_reference() {
+        use crate::loaders::{Pal4TextureResolver, bsp::create_entity_from_bsp_model};
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let config = DffLoaderConfig {
+            bsp_material_mode: Some(BspMaterialMode::Lightmapped {
+                saturation: [1.0; 3],
+                brightness: 0.76,
+            }),
+            ..DffLoaderConfig::new(&Pal4TextureResolver)
+        };
+        let entity = create_entity_from_bsp_model(
+            &factory,
+            &vfs,
+            "/gamedata/PALWorld/Q01/Q01/Q01.bsp",
+            "Q01".into(),
+            &config,
+        )
+        .unwrap();
+        let mut count = 0;
+        for child in entity.children() {
+            let Some(component) = child.get_component(IStaticMeshComponent::uuid()) else {
+                continue;
+            };
+            let meshes = component.inner::<StaticMeshComponent>().get_geometries();
+            for mesh in meshes.iter().filter(|mesh| {
+                mesh.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM
+                    && mesh.material.textures()[1].name().ends_with(":wujian-1")
+            }) {
+                assert_eq!(mesh.material.blend(), BlendMode::AlphaTest);
+                assert_eq!(mesh.material.params().alpha_ref, 0.0);
+                count += 1;
+            }
+        }
+        assert!(
+            count > 0,
+            "Q01 did not bind the stock wujian-1 Dual material"
         );
     }
 

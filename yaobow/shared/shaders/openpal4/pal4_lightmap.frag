@@ -32,7 +32,7 @@ void main() {
     vec4 diffuse = texture(atlases[1], diffuseUv);
     vec4 lit = diffuse * baked * vertexColor * (1.0 + material.misc.y);
     outColor = clamp(lit * material.tint, 0.0, 1.0);
-    if ((ALPHA_TEST || material.misc.x > 0.0) && outColor.a < material.misc.x) {
+    if (material.misc.x > 0.0 ? outColor.a < material.misc.x : ALPHA_TEST && outColor.a <= 0.0) {
         discard;
     }
 

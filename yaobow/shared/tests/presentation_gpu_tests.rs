@@ -1225,6 +1225,76 @@ fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_lightmap_cutout_preserves_positive_alpha_and_discards_zero() {
+    use shared::programs::PAL4_LIGHTMAP_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("headless Vulkan");
+    let diffuse = TextureStore::get_or_update("gpu_pal4_alpha_white", || {
+        Some(solid_rgba(255, 255, 255, 255))
+    });
+    for (alpha, blend, alpha_ref, visible) in [
+        (0, BlendMode::AlphaTest, 0.0, false),
+        (1, BlendMode::AlphaTest, 0.0, true),
+        (127, BlendMode::AlphaTest, 0.0, true),
+        (127, BlendMode::AlphaTest, 0.5, false),
+        (128, BlendMode::AlphaTest, 0.5, true),
+        (0, BlendMode::Opaque, 0.0, true),
+    ] {
+        let baked =
+            TextureStore::get_or_update_straight(&format!("gpu_pal4_alpha_{alpha}"), || {
+                Some(solid_rgba(0, 255, 0, alpha))
+            });
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        let mut vb = VertexBuffer::new(PAL4_LIGHTMAP_PROGRAM.vertex_components, 4);
+        for (i, (x, y)) in [(-20., -20.), (20., -20.), (20., 20.), (-20., 20.)]
+            .into_iter()
+            .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = [x, y, 0.]
+            });
+            for uv in [VertexComponents::TEXCOORD, VertexComponents::TEXCOORD2] {
+                vb.set_component(i, uv, |t: &mut [f32; 2]| *t = [0.5; 2]);
+            }
+            vb.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = u32::MAX
+            });
+        }
+        let material = MaterialDef::builder(&PAL4_LIGHTMAP_PROGRAM)
+            .textures(vec![baked, diffuse.clone()])
+            .blend(blend)
+            .params(MaterialParams {
+                alpha_ref,
+                intensity: 0.0,
+                ..Default::default()
+            })
+            .cull(CullMode::None)
+            .build();
+        attach_quad(
+            &renderer,
+            &scene,
+            "cutout",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        let pixel = center_pixel(
+            &renderer.render_scene_rgba(&scene, [0., 0., 0., 1.]),
+            64,
+            64,
+        );
+        assert_eq!(
+            pixel[1] > 0,
+            visible,
+            "{alpha}, {blend:?}, {alpha_ref}: {pixel:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_ordinary_lighting_applies_ambient_and_prelight_before_texture() {
     use shared::programs::{PAL4_ACTOR_LIT_PROGRAM, PAL4_PROP_PRELIT_PROGRAM};
 

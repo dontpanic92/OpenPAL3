@@ -1742,6 +1742,93 @@ mod tests {
     #[cfg(vulkan)]
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_q01_fog_reaches_posed_field_actor() {
+        use super::super::object_blend::tests::eft_fixture_loader_with_factory;
+        use radiance::{
+            math::Vec3,
+            rendering::HeadlessSceneRenderer,
+            scene::{CoreScene, ISceneExt},
+        };
+        use std::path::PathBuf;
+
+        let data = PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let vfs = ["PALActor", "Common"].into_iter().fold(
+            mini_fs::MiniFs::new(false).mount(
+                "/gamedata/PALWorld/Q01",
+                mini_fs::LocalFs::new(&data.join("Q01/q01")),
+            ),
+            |vfs, dir| {
+                vfs.mount(
+                    &format!("/gamedata/{dir}"),
+                    mini_fs::LocalFs::new(&data.join(dir)),
+                )
+            },
+        );
+        let mut renderer = HeadlessSceneRenderer::try_new(192, 192).unwrap();
+        let loader = eft_fixture_loader_with_factory(vfs, renderer.factory());
+        let clear = [1., 0., 1., 1.];
+        for (block, start, end, rgb) in [
+            ("Q01", 2025., 34229., [255, 255, 255]),
+            ("Q01Y", 897., 4288., [0, 5, 19]),
+        ] {
+            let (scene, world) = loader.load_scene("Q01", block, None).unwrap();
+            let core = scene.inner::<CoreScene>();
+            let lighting = core.lighting().clone();
+            let fog = lighting.fog.as_ref().unwrap();
+            assert_eq!(fog.falloff, FogFalloff::Linear { start, end });
+            assert_eq!(fog.color, rgb.map(|channel| f32::from(channel) / 255.));
+            core.remove_entity(&world);
+            scene.add_entity(loader.load_actor("Tianhe", "101", Some("C01")).unwrap());
+            scene.load();
+            scene.update(0.125);
+            for distance in [500., 3000., 5000.] {
+                {
+                    let mut camera = scene.camera_mut();
+                    camera.set_aspect(1.);
+                    camera.set_orthographic(150.);
+                    camera.set_clip_planes(1., 10000.);
+                    camera
+                        .transform_mut()
+                        .set_position(&Vec3::new(0., 45., distance))
+                        .look_at(&Vec3::new(0., 45., 0.));
+                }
+                core.set_lighting(lighting.clone());
+                let fogged = renderer.render_scene_rgba(&scene, clear);
+                let mut clear_lighting = lighting.clone();
+                clear_lighting.fog = None;
+                core.set_lighting(clear_lighting);
+                let unfogged = renderer.render_scene_rgba(&scene, clear);
+                let mut visible = 0;
+                let mut changed = 0;
+                let mut fog_color = 0;
+                for (bare, fog) in unfogged.chunks_exact(4).zip(fogged.chunks_exact(4)) {
+                    if bare == [255, 0, 255, 255] {
+                        assert_eq!(bare, fog);
+                        continue;
+                    }
+                    visible += 1;
+                    changed += usize::from(bare != fog);
+                    fog_color += usize::from(fog[..3] == rgb);
+                }
+                assert!(visible > 1000, "{block} omitted the posed actor");
+                if distance < start {
+                    assert_eq!(changed, 0);
+                } else {
+                    assert!(changed > visible / 2);
+                }
+                if distance > end {
+                    assert!(fog_color > visible / 2, "{block} did not reach full fog");
+                }
+                println!(
+                    "{block} at {distance}: {visible} actor, {changed} changed, {fog_color} at fog RGB"
+                );
+            }
+        }
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_field_world_layers_keep_prelight_and_uv_animation() {
         use super::super::object_blend::tests::eft_fixture_loader;
         use crate::programs::PAL4_PROP_PRELIT_PROGRAM;
