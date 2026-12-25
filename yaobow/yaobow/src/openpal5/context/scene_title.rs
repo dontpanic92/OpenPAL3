@@ -7,14 +7,60 @@ use radiance::imgui::additive::{OverlayBlend, OverlayImage, add_image};
 use radiance::rendering::{ComponentFactory, Sprite};
 
 use super::super::flash::{
-    FRAME_INTERVAL_SEC, FlashTrack, flash_file_for_id, masked_alpha, parse_tracks, sample_track,
+    FRAME_INTERVAL_SEC, FlashTrack, advance_dissolve_age, advance_dissolve_threshold,
+    flash_file_for_id, masked_alpha, parse_tracks, sample_track,
 };
 use super::super::ui::sprite_pixels;
 use super::Pal5ScriptContext;
 
 pub(super) struct SceneTitle {
     elapsed: f32,
-    tracks: Vec<(f32, FlashTrack, Rc<Sprite>)>,
+    tracks: Vec<SceneTitleTrack>,
+}
+
+struct SceneTitleTrack {
+    delay: f32,
+    track: FlashTrack,
+    sprite: Rc<Sprite>,
+    dissolve: Option<(u32, f32)>,
+}
+
+impl SceneTitleTrack {
+    fn new(delay: f32, track: FlashTrack, sprite: Rc<Sprite>) -> Self {
+        Self {
+            delay,
+            track,
+            sprite,
+            dissolve: None,
+        }
+    }
+}
+
+fn track_blend(track: &FlashTrack, dissolve: &mut Option<(u32, f32)>, dt: f32) -> OverlayBlend {
+    if track.cutout {
+        let threshold = match dissolve {
+            Some((age_ms, threshold)) => {
+                if *threshold > 0.0 && track.dissolve_rate > 0.0 {
+                    advance_dissolve_age(age_ms, dt);
+                    *threshold =
+                        advance_dissolve_threshold(*threshold, *age_ms, track.dissolve_rate);
+                }
+                *threshold
+            }
+            state @ None => {
+                *state = Some((0, 1.0));
+                1.0
+            }
+        };
+        OverlayBlend::Dissolve {
+            threshold,
+            mask: None,
+        }
+    } else if track.additive {
+        OverlayBlend::Additive
+    } else {
+        OverlayBlend::Alpha
+    }
 }
 
 pub(super) type SceneTitleSprites = HashMap<(u32, Option<u32>), Rc<Sprite>>;
@@ -42,7 +88,7 @@ impl Pal5ScriptContext {
         let [w, h] = ui.io().display_size;
         let layout = &self.dialog_layouts[super::ui::dialog_layout_index([w, h])];
         let scale = (w / layout.canvas[0]).min(h / layout.canvas[1]);
-        let active = title.draw([w, h], scale);
+        let active = title.draw([w, h], scale, delta_sec);
         title.elapsed += delta_sec.max(0.0);
         if !active {
             self.scene_title = None;
@@ -51,36 +97,38 @@ impl Pal5ScriptContext {
 }
 
 impl SceneTitle {
-    fn draw(&self, [w, h]: [f32; 2], scale: f32) -> bool {
+    fn draw(&mut self, [w, h]: [f32; 2], scale: f32, delta_sec: f32) -> bool {
         let mut active = false;
-        for (delay, track, sprite) in &self.tracks {
-            let frame = ((self.elapsed - delay) / FRAME_INTERVAL_SEC).round() + 1.0;
-            if track.frames.last().is_none_or(|last| frame > last.frame) {
+        for layer in &mut self.tracks {
+            let age = self.elapsed - layer.delay;
+            let frame = (age / FRAME_INTERVAL_SEC).round() + 1.0;
+            if layer
+                .track
+                .frames
+                .last()
+                .is_none_or(|last| frame > last.frame)
+            {
                 continue;
             }
             active = true;
-            if frame < 1.0 {
+            if frame < 1.0 || (layer.track.cutout && age < 0.0) {
                 continue;
             }
-            let Some(frame) = sample_track(track, frame).filter(|frame| frame.alpha > 0.0) else {
+            let blend = track_blend(&layer.track, &mut layer.dissolve, delta_sec);
+            let Some(frame) = sample_track(&layer.track, frame).filter(|frame| frame.alpha > 0.0)
+            else {
                 continue;
             };
             // D3D9 samples these authored rectangles on integer pixel centers.
             let x = |v| (w + 1.0) * 0.5 + v * scale;
             let y = |v| (h + 1.0) * 0.5 + v * scale;
             add_image(OverlayImage {
-                texture: sprite.imgui_texture_id(),
+                texture: layer.sprite.imgui_texture_id(),
                 rect: [x(frame.x0), y(frame.y0), x(frame.x1), y(frame.y1)],
                 uv: [0.0, 0.0, 1.0, 1.0],
                 color: [1.0, 1.0, 1.0, frame.alpha],
                 rotation: frame.rotation,
-                blend: if track.cutout {
-                    OverlayBlend::Cutout(42.0 / 255.0)
-                } else if track.additive {
-                    OverlayBlend::Additive
-                } else {
-                    OverlayBlend::Alpha
-                },
+                blend,
             });
         }
         active
@@ -111,7 +159,7 @@ impl SceneTitle {
             {
                 let key = (track.sprite_id, track.mask_id);
                 if let Some(sprite) = sprites.get(&key) {
-                    tracks.push((delay, track, sprite.clone()));
+                    tracks.push(SceneTitleTrack::new(delay, track, sprite.clone()));
                     continue;
                 }
                 let Some(mut image) = track
@@ -138,7 +186,7 @@ impl SceneTitle {
                 }
                 let sprite = Rc::new(Sprite::load_from_image(image, factory));
                 sprites.insert(key, sprite.clone());
-                tracks.push((delay, track, sprite));
+                tracks.push(SceneTitleTrack::new(delay, track, sprite));
             }
         }
         anyhow::ensure!(!tracks.is_empty(), "no drawable flash tracks");
@@ -154,6 +202,37 @@ fn title_flashes(table: &[u8], id: u32) -> Option<impl Iterator<Item = (u32, f32
         Some(u32::from_le_bytes(
             bytes.get(offset..offset + 4)?.try_into().ok()?,
         ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn mode_three_scene_title_reveals_low_alpha_pixels() {
+            let tracks = parse_tracks(
+                "title$1$3;512;128;0;1;100;0;100;100;(redOffset=30)\n128\n0\n512\n0",
+                1,
+            )
+            .unwrap();
+            let mut state = None;
+            let mut threshold_at_next_update = |dt| match track_blend(&tracks[0], &mut state, dt) {
+                OverlayBlend::Dissolve {
+                    threshold,
+                    mask: None,
+                } => threshold,
+                blend => panic!("expected unmasked dissolve, got {blend:?}"),
+            };
+            assert_eq!(threshold_at_next_update(0.05), 1.0);
+            for _ in 0..7 {
+                threshold_at_next_update(0.05);
+            }
+            assert!((threshold_at_next_update(0.05) - 0.97882354).abs() < 1e-6);
+            for _ in 0..60 {
+                threshold_at_next_update(0.05);
+            }
+            assert_eq!(threshold_at_next_update(0.05), 0.0);
+        }
     }
     let record = fileformats::pal5::special_effect::indexed_record(table, id)?;
     if word(record, 4)? != 7 {

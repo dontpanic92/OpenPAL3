@@ -734,6 +734,15 @@ full width (`0x5d1f7e`–`0x5d1f97`) and recognizes both LF and escaped `\n`
 the body origin on each new row rather than using ImGui's window origin.
 This does not change the separate harbor History layout.
 
+Prequel's `map.CreateNameSE(3785)` resolves to flash 205, whose mode-3
+Mingzhou track uses sprite 10706 and `redOffset=30`. The atlas already
+contains the full lettering, including the faint lower strokes. The
+fixed alpha cutout dropped those strokes. Scene titles now use the same
+clip-local threshold update and unmasked dissolve as the title menu:
+`Shader\flash.psh` scales the alpha remaining above the threshold by six,
+clamps it, and applies the authored keyframe opacity. Placement and
+ordinary alpha and additive tracks are unchanged.
+
 The Prequel environment loader reads the camera-relative sky height from the
 footer after the versioned water records (`0x765d64`–`0x765d79`). Retail's
 sky tick targets camera eye plus that signed height and replaces the clump

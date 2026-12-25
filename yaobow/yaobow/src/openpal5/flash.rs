@@ -212,6 +212,14 @@ struct DissolveCue {
     active: bool,
 }
 
+pub(super) fn advance_dissolve_age(age_ms: &mut u32, delta_sec: f32) {
+    *age_ms = (*age_ms as f32 + delta_sec.max(0.) * 1000.) as u32;
+}
+
+pub(super) fn advance_dissolve_threshold(threshold: f32, age_ms: u32, rate: f32) -> f32 {
+    (threshold - (age_ms as f32 * 0.0001) * rate).max(0.)
+}
+
 impl FlashDissolves {
     pub fn advance_cues(
         &mut self,
@@ -236,12 +244,12 @@ impl FlashDissolves {
                 }
                 // Retail advances the integer clip age before subtracting it
                 // from each live threshold, even if the frame delta is zero.
-                cue.age_ms = (cue.age_ms as f32 + delta_sec.max(0.) * 1000.) as u32;
-                let step = cue.age_ms as f32 * 0.0001;
+                advance_dissolve_age(&mut cue.age_ms, delta_sec);
                 cue.active = false;
                 for (threshold, track) in cue.thresholds.iter_mut().zip(effect_tracks(tracks, id)) {
                     if (track.cutout || track.mask_id.is_some()) && track.dissolve_rate > 0. {
-                        *threshold = (*threshold - step * track.dissolve_rate).max(0.);
+                        *threshold =
+                            advance_dissolve_threshold(*threshold, cue.age_ms, track.dissolve_rate);
                         cue.active |= *threshold > 0.;
                     }
                 }
