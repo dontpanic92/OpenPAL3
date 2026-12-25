@@ -1398,10 +1398,14 @@ the hit if the absolute difference between the two truncated heights exceeds
 the port applies this height rule to both player and grounded NPC arrivals.
 Ordinary NPC `MoveTo`/`RunTo`/`MoveBackTo` now measure horizontal distance,
 finish within one unit, and reuse the patrol CTR step and off-axis recovery
-between endpoints. When an ordinary step and its retries fail, PAL5 cancels
-the move in place (`0x7bb0d7`), while PAL5Q waits for three seconds of blocked
-updates before running its arrival handler (`0x7c287d`). `FloatTo` truncates
-all three coordinates and moves without a floor ray. Its intermediate Y
+between endpoints. When a step and all retries fail, an ordinary NPC waits
+until its blocked updates total at least three seconds, then runs the
+arrival handler in both PAL5 (`0x7bb124`–`0x7bb1f4`) and PAL5Q
+(`0x7c28ca`–`0x7c2a56`). The branches discriminate by actor kind, not
+by title: both NPC constructors set kind 1 (`0x7e51f2`/`0x80f592`),
+whereas the leader is kind 0. Native formation-controlled NPCs have
+separate recovery branches; the port does not model those here.
+`FloatTo` truncates all three coordinates and moves without a floor ray. Its intermediate Y
 stays fixed when within one unit of the target Y; the final snap uses the
 explicit height. It captures the actor's speed scale at command entry against
 a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`).
@@ -1416,8 +1420,9 @@ or replay branches.
 Ordinary scripted player steps use the
 raised CTR sweep, BPD admission, and the post-step slope veto, but do not
 consume direct-input's short retry window (`0x7ba9e0`, `0x7bee10`;
-`0x7c20a0`, `0x7c6900`). The blocked player move waits up to three seconds
-before arrival in PAL5 (`0x7bb0d7`) and cancels in place in PAL5Q (`0x7c287d`).
+`0x7c20a0`, `0x7c6900`). If a step and all retries fail, the leader
+cancels in place in both titles (`0x7bb1be` → `0x7bb2c0` in PAL5,
+`0x7c2a20` → `0x7c2b60` in PAL5Q), without snapping to its target.
 The separate cutscene-skip path is not modeled by these collision rules.
 
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)

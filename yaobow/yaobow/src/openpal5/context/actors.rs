@@ -83,11 +83,8 @@ enum BlockedScriptedStep {
 }
 
 impl ScriptedGroundMove {
-    fn on_blocked(&mut self, game: GameType, player: bool, delta_sec: f32) -> BlockedScriptedStep {
-        if matches!(
-            (game, player),
-            (GameType::PAL5, false) | (GameType::PAL5Q, true)
-        ) {
+    fn on_blocked(&mut self, player: bool, delta_sec: f32) -> BlockedScriptedStep {
+        if player {
             return BlockedScriptedStep::Cancel;
         }
         self.blocked_for += delta_sec;
@@ -504,7 +501,7 @@ impl Pal5ScriptContext {
                             .set_position(&Vec3::new(x, y, z));
                         continue;
                     }
-                    match grounded.on_blocked(self.game, false, delta_sec) {
+                    match grounded.on_blocked(false, delta_sec) {
                         BlockedScriptedStep::Retry => continue,
                         BlockedScriptedStep::Cancel => {
                             npc.move_target = None;
@@ -678,11 +675,7 @@ impl Pal5ScriptContext {
                     self.set_leader_anim(clip, true);
                     return;
                 }
-                match self
-                    .player_script_move
-                    .ground
-                    .on_blocked(self.game, true, delta_sec)
-                {
+                match self.player_script_move.ground.on_blocked(true, delta_sec) {
                     BlockedScriptedStep::Retry => return,
                     BlockedScriptedStep::Cancel => {
                         self.player_stop();
@@ -2417,18 +2410,17 @@ mod tests {
     }
 
     #[test]
-    fn blocked_scripted_movement_cancels_or_arrives_by_actor_and_title() {
+    fn blocked_scripted_movement_cancels_leader_but_times_out_ordinary_npc() {
         use BlockedScriptedStep::{Arrive, Cancel, Retry};
 
-        for (game, player) in [(GameType::PAL5, false), (GameType::PAL5Q, true)] {
-            let mut motion = ScriptedGroundMove::default();
-            assert_eq!(motion.on_blocked(game, player, 0.1), Cancel);
-        }
-        for (game, player) in [(GameType::PAL5, true), (GameType::PAL5Q, false)] {
-            let mut motion = ScriptedGroundMove::default();
-            assert_eq!(motion.on_blocked(game, player, 2.75), Retry);
-            assert_eq!(motion.on_blocked(game, player, 0.25), Arrive);
-        }
+        let mut leader = ScriptedGroundMove::default();
+        assert_eq!(leader.on_blocked(true, 0.1), Cancel);
+        assert_eq!(leader.on_blocked(true, 3.0), Cancel);
+
+        let mut npc = ScriptedGroundMove::default();
+        assert_eq!(npc.on_blocked(false, 2.75), Retry);
+        assert_eq!(npc.on_blocked(false, 0.125), Retry);
+        assert_eq!(npc.on_blocked(false, 0.125), Arrive);
     }
 
     #[test]
