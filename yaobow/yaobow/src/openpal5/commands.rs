@@ -51,12 +51,44 @@ function battle.Begin(map_id, team_id)
   global.Wait(0)
 end
 
+local function wait_for_npc_pos(handle, x, y, z)
+  while __pal5_npc_at(handle, x, y, z) == 0 do global.Wait(0.05) end
+end
+
 function global.WaitForNpcPos(handle, x, z)
-  while __pal5_npc_at(handle, x, nil, z) == 0 do global.Wait(0.05) end
+  wait_for_npc_pos(handle, x, nil, z)
 end
 
 function global.WaitForNpcPos3D(handle, x, y, z)
-  while __pal5_npc_at(handle, x, y, z) == 0 do global.Wait(0.05) end
+  wait_for_npc_pos(handle, x, y, z)
+end
+
+local function movement_wait_requested(wait)
+  return wait ~= nil and math.modf(wait) ~= 0
+end
+
+if npc.__MoveBackTo then
+  local function with_xz_wait(start_move)
+    return function(handle, x, z, wait)
+      local should_wait = movement_wait_requested(wait)
+      if start_move(handle, x, z) == 1 and should_wait then
+        wait_for_npc_pos(math.modf(handle), math.modf(x), nil, (math.modf(z)))
+      end
+    end
+  end
+
+  npc.MoveTo = with_xz_wait(npc.__MoveTo)
+  npc.RunTo = with_xz_wait(npc.__RunTo)
+  npc.MoveBackTo = with_xz_wait(npc.__MoveBackTo)
+  npc.DashTo = with_xz_wait(npc.__DashTo)
+
+  local raw_float_to = npc.__FloatTo
+  function npc.FloatTo(handle, x, y, z, wait)
+    local should_wait = movement_wait_requested(wait)
+    if raw_float_to(handle, x, y, z) == 1 and should_wait then
+      wait_for_npc_pos(math.modf(handle), math.modf(x), math.modf(y), (math.modf(z)))
+    end
+  end
 end
 
 function global.WaitForNpcAnim(handle, animation)
@@ -98,8 +130,24 @@ function npc.SetHeadRotTo(handle, target, wait, speed)
   wait_for_head_turn(handle, wait)
 end
 
-function global.WaitForPlayerPos(x, z)
+local function wait_for_player_pos(x, z)
   while __pal5_player_at(x, z) == 0 do global.Wait(0.05) end
+end
+global.WaitForPlayerPos = wait_for_player_pos
+
+if player.__MoveBackTo then
+  local function with_player_wait(start_move)
+    return function(x, z, wait)
+      local should_wait = movement_wait_requested(wait)
+      start_move(x, z)
+      if should_wait then
+        wait_for_player_pos(math.modf(x), (math.modf(z)))
+      end
+    end
+  end
+
+  player.MoveTo = with_player_wait(player.__MoveTo)
+  player.MoveBackTo = with_player_wait(player.__MoveBackTo)
 end
 
 function global.WaitForCgEnd()
@@ -525,10 +573,11 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetAtPos", player_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
-    cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
     if prequel {
-        cmd!(vm, "player", "MoveBackTo", player_move_leader_back_to, x: number, z: number);
+        cmd!(vm, "player", "__MoveTo", player_move_to, x: number, z: number);
+        cmd!(vm, "player", "__MoveBackTo", player_move_leader_back_to, x: number, z: number);
     } else {
+        cmd!(vm, "player", "MoveTo", player_move_to, x: number, z: number);
         cmd!(vm, "player", "MoveBackTo", player_move_back_to, role: number, x: number, z: number);
     }
     cmd!(vm, "player", "SetMoveMode", player_set_move_mode, mode: number);
@@ -575,10 +624,19 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "CreateChest", npc_create_chest, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "SetPos", npc_set_pos, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetPos3D", npc_set_pos_3d, a: number, b: number, c: number, d: number);
-    cmd!(vm, "npc", "MoveTo", npc_move_to, a: number, b: number, c: number);
-    cmd!(vm, "npc", "RunTo", npc_run_to, a: number, b: number, c: number);
-    cmd!(vm, "npc", "MoveBackTo", npc_move_back_to, a: number, b: number, c: number);
-    cmd!(vm, "npc", "DashTo", npc_dash_to, a: number, b: number, c: number);
+    if prequel {
+        cmd!(vm, "npc", "__MoveTo", npc_move_to, handle: number, x: number, z: number => num);
+        cmd!(vm, "npc", "__RunTo", npc_run_to, handle: number, x: number, z: number => num);
+        cmd!(vm, "npc", "__MoveBackTo", npc_move_back_to, handle: number, x: number, z: number => num);
+        cmd!(vm, "npc", "__DashTo", npc_dash_to, handle: number, x: number, z: number => num);
+        cmd!(vm, "npc", "__FloatTo", npc_float_to, handle: number, x: number, y: number, z: number => num);
+    } else {
+        cmd!(vm, "npc", "MoveTo", npc_move_to, handle: number, x: number, z: number);
+        cmd!(vm, "npc", "RunTo", npc_run_to, handle: number, x: number, z: number);
+        cmd!(vm, "npc", "MoveBackTo", npc_move_back_to, handle: number, x: number, z: number);
+        cmd!(vm, "npc", "DashTo", npc_dash_to, handle: number, x: number, z: number);
+        cmd!(vm, "npc", "FloatTo", npc_float_to, handle: number, x: number, y: number, z: number);
+    }
     cmd!(vm, "npc", "Follow", npc_follow, handle: number, target: number);
     cmd!(vm, "npc", "SetFollowDist", npc_set_follow_dist, handle: number, dist: number);
     cmd!(vm, "npc", "Stop", npc_stop, a: number);
@@ -608,7 +666,6 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "TurnToNpc", npc_turn_to_npc, a: number, b: number);
     cmd!(vm, "npc", "TurnToPos", npc_turn_to_pos, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetSpeed", npc_set_speed, a: number, b: number);
-    cmd!(vm, "npc", "FloatTo", npc_float_to, a: number, b: number, c: number, d: number);
 
     // ---- camera ----
     cmd!(vm, "camera", "ChangeCameraStatic", camera_change_static,
@@ -735,3 +792,207 @@ const STUBS: &[(&str, &str)] = &[
     ("ui", "ShowTimerDlg"),
     ("ui", "ShowWorldMap"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+
+    fn movement_wait_vm(prequel: bool) -> Lua51Vm<()> {
+        let vm = Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
+        vm.register_namespaced("global", "Wait", pal5_wait);
+        vm.load_chunk(
+            br#"
+                npc, player, ui, battle, map = {}, {}, {}, {}, {}
+                moved, ready, after = false, false, false
+                function mock_move(name)
+                    return function(handle, x, ...)
+                        if expected_move then
+                            assert(name == expected_move and x == -20.9)
+                            if name == "FloatTo" then
+                                local y, z = ...
+                                assert(y == 0.9 and z == 30.9)
+                            else
+                                assert((...) == 30.9)
+                            end
+                        end
+                        moved = true
+                        return handle ~= 99 and 1 or 0
+                    end
+                end
+                function __pal5_npc_at(handle, x, y, z)
+                    assert(moved and not after)
+                    assert(handle == 7 and x == -20 and y == expected_y and z == 30)
+                    return ready and 1 or 0
+                end
+                function mock_player_move(name)
+                    return function(...)
+                        if expected_player_move then
+                            assert(name == expected_player_move)
+                            local x, z = ...
+                            assert(x == -20.9 and z == 30.9)
+                        else
+                            move_args = {...}
+                        end
+                        moved = true
+                    end
+                end
+                function __pal5_player_at(x, z)
+                    assert(moved and not after)
+                    assert(x == -20 and z == 30)
+                    return ready and 1 or 0
+                end
+            "#,
+            "movement fixtures",
+        )
+        .unwrap();
+        let binding_prefix = if prequel { "__" } else { "" };
+        vm.load_chunk(
+            format!(
+                r#"for _, name in ipairs({{"MoveTo", "RunTo", "MoveBackTo", "DashTo", "FloatTo"}}) do
+                       npc["{binding_prefix}" .. name] = mock_move(name)
+                   end
+                   for _, name in ipairs({{"MoveTo", "MoveBackTo"}}) do
+                       player["{binding_prefix}" .. name] = mock_player_move(name)
+                   end"#
+            )
+            .as_bytes(),
+            "movement bindings",
+        )
+        .unwrap();
+        vm.load_chunk(HARNESS.as_bytes(), "pal5_harness").unwrap();
+        vm
+    }
+
+    #[test]
+    fn prequel_npc_movement_waits_for_the_requested_axes_before_the_next_command() {
+        for name in ["MoveTo", "RunTo", "MoveBackTo", "DashTo", "FloatTo"] {
+            let mut vm = movement_wait_vm(true);
+            let (height_arg, expected_y) = if name == "FloatTo" {
+                ("0.9, ", "0")
+            } else {
+                ("", "nil")
+            };
+            vm.load_chunk(
+                format!(
+                    r#"expected_move, expected_y = "{name}", {expected_y}
+                       function run()
+                           npc.{name}(7, -20.9, {height_arg}30.9, -1.5)
+                           after = true
+                       end"#
+                )
+                .as_bytes(),
+                "script with implicit wait",
+            )
+            .unwrap();
+            vm.start_function("run").unwrap();
+            assert_eq!(vm.execute().unwrap(), 0.05);
+            assert_eq!(vm.execute().unwrap(), 0.05);
+            vm.load_chunk(b"assert(moved and not after); ready = true", "NPC arrived")
+                .unwrap();
+            assert_eq!(vm.execute().unwrap(), 0.0);
+            vm.load_chunk(b"assert(after)", "script continued").unwrap();
+        }
+    }
+
+    #[test]
+    fn npc_movement_does_not_wait_without_an_eligible_prequel_request() {
+        let vm = movement_wait_vm(true);
+        vm.load_chunk(
+            br#"
+                function __pal5_npc_at() error("unexpected wait") end
+                for _, name in ipairs({"MoveTo", "RunTo", "MoveBackTo", "DashTo"}) do
+                    for _, wait in ipairs({0, 0.9, -0.9}) do
+                        npc[name](7, 0, 0, wait)
+                    end
+                    npc[name](7, 0, 0)
+                    npc[name](99, 0, 0, 1)
+                end
+                npc.FloatTo(7, 0, 0, 0, 0.9)
+                npc.FloatTo(7, 0, 0, 0)
+                npc.FloatTo(99, 0, 0, 0, 1)
+                assert(moved)
+            "#,
+            "unflagged or missing NPC",
+        )
+        .unwrap();
+
+        let pal5 = movement_wait_vm(false);
+        pal5.load_chunk(
+            br#"for _, name in ipairs({"MoveTo", "RunTo", "MoveBackTo", "DashTo"}) do
+                    npc[name](7, 0, 0, 1)
+                end
+                npc.FloatTo(7, 0, 0, 0, 1)
+                assert(moved)"#,
+            "PAL5 ignores wait arguments",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prequel_player_movement_waits_for_leader_position_before_the_next_command() {
+        let mut vm = movement_wait_vm(true);
+        vm.load_chunk(
+            br#"
+                function run()
+                    expected_player_move = "MoveTo"
+                    player.MoveTo(-20.9, 30.9, 1)
+                    expected_player_move = "MoveBackTo"
+                    moved, ready = false, false
+                    player.MoveBackTo(-20.9, 30.9, -1.5)
+                    after = true
+                end
+            "#,
+            "leader moves with implicit waits",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.05);
+        vm.load_chunk(
+            b"assert(moved and not after and expected_player_move == 'MoveTo'); ready = true",
+            "leader arrived after moving forward",
+        )
+        .unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.05);
+        vm.load_chunk(
+            b"assert(moved and not after and expected_player_move == 'MoveBackTo'); ready = true",
+            "leader arrived after moving backward",
+        )
+        .unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.0);
+        vm.load_chunk(b"assert(after)", "script continued").unwrap();
+    }
+
+    #[test]
+    fn player_movement_does_not_wait_without_a_nonzero_prequel_flag() {
+        let vm = movement_wait_vm(true);
+        vm.load_chunk(
+            br#"
+                function __pal5_player_at() error("unexpected wait") end
+                for _, name in ipairs({"MoveTo", "MoveBackTo"}) do
+                    player[name](10, 20)
+                    for _, wait in ipairs({0, 0.9, -0.9}) do
+                        player[name](10, 20, wait)
+                    end
+                end
+            "#,
+            "unflagged Prequel movement",
+        )
+        .unwrap();
+
+        let pal5 = movement_wait_vm(false);
+        pal5.load_chunk(
+            br#"
+                function __pal5_player_at() error("unexpected wait") end
+                player.MoveTo(10, 20, 1)
+                assert(moved and move_args[1] == 10 and move_args[2] == 20)
+                moved = false
+                player.MoveBackTo(1, 10, 20)
+                assert(moved and move_args[1] == 1 and move_args[2] == 10 and move_args[3] == 20)
+            "#,
+            "PAL5 movement signatures",
+        )
+        .unwrap();
+    }
+}

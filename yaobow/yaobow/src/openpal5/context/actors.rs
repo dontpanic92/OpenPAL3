@@ -1254,8 +1254,8 @@ impl Pal5ScriptContext {
         self.npc_create_object(2041.0, handle, x, z, script_id);
     }
 
-    pub fn npc_dash_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.npc_run_to(handle, x, z);
+    pub fn npc_dash_to(&mut self, handle: f64, x: f64, z: f64) -> f64 {
+        self.npc_run_to(handle, x, z)
     }
 
     pub fn npc_follow(&mut self, handle: f64, target: f64) {
@@ -1454,34 +1454,34 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn npc_move_to(&mut self, handle: f64, x: f64, z: f64) {
+    pub fn npc_move_to(&mut self, handle: f64, x: f64, z: f64) -> f64 {
         self.start_npc_move(
             handle as i32,
             x.trunc() as f32,
             None,
             z.trunc() as f32,
             Some(WALK),
-        );
+        )
     }
 
-    pub fn npc_run_to(&mut self, handle: f64, x: f64, z: f64) {
+    pub fn npc_run_to(&mut self, handle: f64, x: f64, z: f64) -> f64 {
         self.start_npc_move(
             handle as i32,
             x.trunc() as f32,
             None,
             z.trunc() as f32,
             Some(RUN),
-        );
+        )
     }
 
-    pub fn npc_move_back_to(&mut self, handle: f64, x: f64, z: f64) {
+    pub fn npc_move_back_to(&mut self, handle: f64, x: f64, z: f64) -> f64 {
         self.start_npc_move(
             handle as i32,
             x.trunc() as f32,
             None,
             z.trunc() as f32,
             Some(WALK_BACK),
-        );
+        )
     }
 
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
@@ -1687,45 +1687,44 @@ impl Pal5ScriptContext {
         explicit_y: Option<f32>,
         z: f32,
         locomotion: Option<i32>,
-    ) {
+    ) -> f64 {
         let y = explicit_y.unwrap_or_else(|| self.scripted_placement_height(x, z));
-        if let Some(npc) = self.npcs.get_mut(&handle) {
-            let target = Vec3::new(x, y, z);
-            let current = npc.entity.transform().borrow().position();
-            npc.turn_target = None;
-            npc.follow = None;
-            let movement = if let Some(clip) = locomotion {
-                NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
-            } else {
-                NpcMove {
-                    target,
-                    speed: player_locomotion_speed(self.game, false, npc.speed_scale),
-                    grounded: None,
-                    backward: false,
-                }
-            };
-            if !movement.backward {
-                set_npc_facing(npc, x - current.x, z - current.z);
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            log::warn!("PAL5: scripted movement could not find NPC {handle}");
+            return 0.0;
+        };
+        let target = Vec3::new(x, y, z);
+        let current = npc.entity.transform().borrow().position();
+        npc.turn_target = None;
+        npc.follow = None;
+        let movement = if let Some(clip) = locomotion {
+            NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
+        } else {
+            NpcMove {
+                target,
+                speed: player_locomotion_speed(self.game, false, npc.speed_scale),
+                grounded: None,
+                backward: false,
             }
-            npc.move_target = Some(movement);
-            if locomotion == Some(WALK) {
-                npc.move_mode = 0;
-            } else if locomotion == Some(RUN) {
-                npc.move_mode = 1;
-            }
+        };
+        if !movement.backward {
+            set_npc_facing(npc, x - current.x, z - current.z);
+        }
+        npc.move_target = Some(movement);
+        if locomotion == Some(WALK) {
+            npc.move_mode = 0;
+        } else if locomotion == Some(RUN) {
+            npc.move_mode = 1;
         }
         if let Some(animation) = locomotion {
             self.play_npc_anim(handle, animation, true);
-        } else if let Some(armature) = self
-            .npcs
-            .get(&handle)
-            .and_then(|npc| npc_armature(&npc.entity))
-        {
+        } else if let Some(armature) = npc_armature(&npc.entity) {
             armature.set_looping(true);
         }
+        1.0
     }
 
-    pub fn npc_float_to(&mut self, handle: f64, x: f64, y: f64, z: f64) {
+    pub fn npc_float_to(&mut self, handle: f64, x: f64, y: f64, z: f64) -> f64 {
         // FloatTo moves a scripted prop without replacing its chosen action.
         self.start_npc_move(
             handle as i32,
@@ -1733,7 +1732,7 @@ impl Pal5ScriptContext {
             Some(y as i32 as f32),
             z as i32 as f32,
             None,
-        );
+        )
     }
 
     pub fn npc_set_at(&mut self, handle: f64, x: f64, z: f64) {

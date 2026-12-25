@@ -1371,9 +1371,7 @@ updates before running its arrival handler (`0x7c287d`). `FloatTo` truncates
 all three coordinates and moves without a floor ray. Its intermediate Y
 stays fixed when within one unit of the target Y; the final snap uses the
 explicit height. It captures the actor's speed scale at command entry against
-a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`). PAL5Q's
-optional fifth argument registers the action for cutscene replay, not move
-duration (`0x8b5dcf`).
+a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`).
 
 Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
 the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;
@@ -1390,23 +1388,39 @@ before arrival in PAL5 (`0x7bb0d7`) and cancels in place in PAL5Q (`0x7c287d`).
 The separate cutscene-skip path is not modeled by these collision rules.
 
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
-and `(x, z[, replay])` in PAL5Q (`0x8ae480`), where it addresses the active
+and `(x, z[, wait])` in PAL5Q (`0x8ae480`), where it addresses the active
 leader. Both queue the grounded movement task and set the backward flag
 (`0x7a9e60`/`0x7ae0f0`). They capture the usual task base rate of 100 or 120
 times the actor scale, select clip 251 (`0x7a7dc5`/`0x7abb35`), and negate
 the facing vector without reversing the displacement
 (`0x7baaab`/`0x7c2195`). The port applies this to the modeled leader
 without requesting the forward command's camera release. Non-leader PAL5
-tasks and PAL5Q replay registration are not implemented here.
+tasks are not implemented here.
+
+Prequel's `player.MoveTo(x, z[, wait])` and `player.MoveBackTo(x, z[, wait])`
+truncate the optional argument to an integer, defaulting to zero
+(`0x8ab30c`/`0x8ae52c`). A nonzero result inserts command 44, subtype 6,
+at the head of the queue after dispatching the move
+(`0x8ab155`/`0x8ae388` -> `0x804680` -> `0x80ab00`). This is the same
+leader XZ check as `global.WaitForPlayerPos`, not a replay flag. The port
+suspends the caller on that check before the next Lua command. PAL5's
+forward call and role-based backward call are unchanged.
 
 Ordinary `npc.MoveBackTo(handle, x, z)` uses the same backward task 4 as
 the leader (PAL5 `0x876460` -> `0x876310` -> `0x7a9e60`; PAL5Q
 `0x8b4eb0` -> `0x8b4c80` -> `0x7ae0f0`). The port selects clip 251,
 captures the scaled 100/120 rate, and faces away from the destination
 while retaining the original target and ordinary NPC terrain and
-blocking rules. Prequel's optional nonzero fourth argument queues a
-separate NPC position wait at `0x8b4d65`; that queue insertion and the
-cutscene-skip route are not part of this implementation.
+blocking rules. Prequel truncates the optional fourth argument to an
+integer (default zero); if nonzero and the NPC exists, it inserts a 2D
+NPC position wait at the front of the command queue. `MoveTo`, `RunTo`,
+`MoveBackTo`, and `DashTo` use the same insertion path (`0x8b499d`,
+`0x8b517d`, `0x8b4d65`, and `0x8b559d` -> `0x804680` -> `0x80ab00`).
+`FloatTo` uses the optional fifth argument to insert a 3D wait with the
+requested Y (`0x8b5dcf`); it is not a replay or duration argument. The
+port suspends the calling Lua coroutine on the corresponding check before
+the next command. PAL5 ignores these optional arguments. The cutscene-skip
+path remains separate.
 
 `global.WaitForPlayerPos`, `WaitForNpcPos`, and `WaitForNpcPos3D` queue
 command 44 in both titles (PAL5 `0x87b460`/`0x879700`/`0x879860`, PAL5Q
