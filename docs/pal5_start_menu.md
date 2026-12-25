@@ -734,6 +734,14 @@ full width (`0x5d1f7e`–`0x5d1f97`) and recognizes both LF and escaped `\n`
 the body origin on each new row rather than using ImGui's window origin.
 This does not change the separate harbor History layout.
 
+Prequel's bank entrance NPC (handle 490, model row 532) uses patrol type
+10 in both the opening cutscene and the ordinary bank interior. Retail
+advances through the authored route once, snaps to its last point, idles,
+and clears the waypoint list (`0x7c5423`–`0x7c54aa`). Yaobow now stops at
+the last waypoint instead of inventing a return leg to the door. Ordinary
+patrol motion still uses the scene's collision data. Base PAL5's arrival
+routine (`0x7bd920`–`0x7bdab1`) does not implement type 10.
+
 Prequel's `map.CreateNameSE(3785)` resolves to flash 205, whose mode-3
 Mingzhou track uses sprite 10706 and `redOffset=30`. The atlas already
 contains the full lettering, including the faint lower strokes. The
