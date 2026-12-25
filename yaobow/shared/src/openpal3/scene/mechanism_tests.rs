@@ -5831,7 +5831,7 @@ fn shipped_pal3a_collapse_trigger_dispatches_its_floor_chain_once() {
     assert_eq!(scene.update_mechanisms(0.1), vec![1309]);
     assert!(height(1) < first);
     assert_eq!(height(2), second);
-    assert_eq!(scene.test_nav_trigger(0, &position), None);
+    assert_eq!(scene.poll_nav_trigger(0, &position), None);
     for _ in 0..14 {
         assert!(scene.update_mechanisms(0.1).is_empty());
     }
@@ -10414,6 +10414,40 @@ fn gate_nav() -> NavFile {
             ]],
         }],
         unknown2: vec![],
+    }
+}
+
+#[test]
+fn nav_procedures_require_fresh_contact_with_a_trigger_node() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let nodes = [1, 3]
+            .into_iter()
+            .map(|x| {
+                let mut trigger = node(x as u16, 14, u16::MAX);
+                trigger.nav_trigger_coord_min = (x, 0);
+                trigger.nav_trigger_coord_max = (if x == 1 { 2 } else { x }, 0);
+                trigger.sce_proc_id = 100;
+                trigger
+            })
+            .collect();
+        let mut nav = gate_nav();
+        nav.maps[0].width = 4;
+        nav.maps[0].map[0].push(NavMapPoint {
+            height: 0.,
+            distance_to_border: 0x0200,
+        });
+        let scene = scene_with_nav(nodes, "m01", nav, game);
+        scene.load_objects_for_test();
+        let poll = |x| {
+            let position = scene.nav_coord_to_scene_coord(0, x, 0.25);
+            scene.poll_nav_trigger(0, &position)
+        };
+        assert_eq!(poll(1.25), Some(100));
+        assert_eq!(poll(2.25), None);
+        assert_eq!(poll(3.25), Some(100)); // A different node may share the procedure.
+        assert_eq!(poll(3.25), None);
+        assert_eq!(poll(0.25), None); // Leaving the region rearms it.
+        assert_eq!(poll(3.25), Some(100));
     }
 }
 

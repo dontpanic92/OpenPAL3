@@ -1363,8 +1363,12 @@ blocked by terrain and did not reach the fisherman.
 
 Tracked plot scripts or node waits suppress the entire overlap pass (PAL3
 `0x422f03..0x422f11`, PAL3A `0x422e47..0x422e5a`). This is the same wait
-registry used for encounter contact, not a check for locked player input or
-active movement work. PAL3's bamboo-grove Taoist sequence (`Q01/X`, SCE
+registry used for encounter contact. Both titles also check the field input
+state controlled by `RoleInput` before reading the wait registry (PAL3
+`0x422ef2`, PAL3A `0x422e39`). Neither check depends on whether an actor has
+active movement work. The gates let Jing Tian's scripted walk inside the Q01
+pawnshop pass the clerk without being pushed back each frame.
+PAL3's bamboo-grove Taoist sequence (`Q01/X`, SCE
 procedure 1005) sends roles 11–13 running in parallel and later runs Jing Tian
 to NAV `(118, 47)` beside role 12, without issuing `RoleOverlap`. A windowed
 OpenPAL replay entered the native trigger from a staged save, reached that
@@ -6813,6 +6817,24 @@ script handles absent from the `432170` registry, then nodes complete according
 to `42c1c0`, preserving survivor order and duplicates. `53d2d0` only reads the
 two counts; it does not prune implicitly. `53d1d0` clears the node list **only**.
 A registered but untracked script does not prevent this manager from being idle.
+
+Retail automatic NAV dispatch checks the node and script wait counts before
+polling contact (PAL3 `0x422f03`–`0x423085`, PAL3A `0x423128`–`0x4231ba`).
+The contact routines then compare the resolved tile's node with the previous
+node and pass the same-node flag to the activation handler (PAL3
+`0x420c68`–`0x420cbb`, PAL3A `0x420955`–`0x4209a3`). Both type-14 branches
+reject same-node contact (`0x425787`, `0x427dac`). PAL3 also checks the door's
+phase and saved script handle before spawning; PAL3A's door work resolves the
+script in a separate callback (`0x434848`), which checks the saved handle.
+
+Yaobow keeps its existing NAV region selection and mechanism checks but now
+polls regions only when no tracked script or child is active and admits a
+procedure only on fresh region contact. PAL3's Q01/BA door nodes 12/13 call
+195/196, which can both start child 1902 at story value 10800. The former
+level-triggered polling could start further copies while the player was still
+in a door region. An untracked script does not suppress NAV admission, and
+explicit SCE `Call` instructions are unchanged. This does not port the full
+native door activation state machine.
 
 For inactive nodes, `42c1c0` returns complete immediately. Active-node completion
 depends on the low node-type byte at runtime+f4 (SCN+48) and raw fields +50/+368:

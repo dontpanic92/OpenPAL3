@@ -918,7 +918,10 @@ impl IDirectorImpl for AdventureDirector {
         {
             let scene = scene.inner::<ScnScene>();
             props.refresh_field_waits(scene);
-            scene.set_role_overlap_waiting(!props.encounter_waits.is_idle());
+            scene.update_role_overlap_admission(
+                props.sce_vm.global_state().role_input_counter(),
+                !props.encounter_waits.is_idle(),
+            );
         }
         next
     }
@@ -3300,14 +3303,8 @@ impl AdventureDirectorProps {
                 scn.update_player_camera(position, delta_sec, stick + f32::from(keyboard));
             }
         }
-        let proc_id_opt = {
-            let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-            s.test_nav_trigger(nav_layer, &position)
-        };
-        if let Some(proc_id) = proc_id_opt {
-            debug!("New proc triggerd by nav: {}", proc_id);
-            self.sce_vm.call_proc(proc_id);
-        }
+        self.sce_vm
+            .try_start_nav_proc(|| scn.poll_nav_trigger(nav_layer, &position));
 
         let interact_pressed = {
             let input = self.input_engine.borrow();

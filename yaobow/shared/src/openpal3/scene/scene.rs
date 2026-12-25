@@ -52,6 +52,7 @@ pub struct ScnScene {
     scn_file: ScnFile,
     nav: Rc<Nav>,
     nav_triggers: RefCell<Vec<SceNavTrigger>>,
+    last_nav_trigger: Cell<Option<usize>>,
     aabb_triggers: RefCell<Vec<SceAabbTrigger>>,
     item_triggers: RefCell<Vec<SceItemTrigger>>,
     ladder_triggers: RefCell<Vec<LadderTrigger>>,
@@ -192,6 +193,7 @@ impl IComponentImpl for ScnScene {
         self.climb.borrow_mut().take();
         self.jump.borrow_mut().take();
         self.carry.borrow_mut().take();
+        self.last_nav_trigger.set(None);
         self.underweight_plate.set(None);
         self.pal3a_ground_contact.set(None);
         self.role_overlap_waiting.set(false);
@@ -293,6 +295,7 @@ impl ScnScene {
             scn_file,
             nav: Rc::new(nav),
             nav_triggers: RefCell::new(vec![]),
+            last_nav_trigger: Cell::new(None),
             aabb_triggers: RefCell::new(vec![]),
             item_triggers: RefCell::new(vec![]),
             ladder_triggers: RefCell::new(vec![]),
@@ -3762,22 +3765,23 @@ impl ScnScene {
         distance_floor.distance_to_border as f32
     }
 
-    pub fn test_nav_trigger(&self, layer: usize, coord: &Vec3) -> Option<u32> {
+    pub(crate) fn poll_nav_trigger(&self, layer: usize, coord: &Vec3) -> Option<u32> {
         let nav_coord = self.scene_coord_to_nav_coord(layer, coord);
         let nav_coord = (nav_coord.0 as i32, nav_coord.1 as i32);
-
-        for trigger in &*self.nav_triggers.borrow() {
-            if Self::test_coord_in_bound(nav_coord, (trigger.nav_coord_min, trigger.nav_coord_max))
-            {
-                if trigger.node_type == 14
-                    || (trigger.node_type == 0 && trigger.layer as usize == layer)
-                {
-                    return Some(trigger.sce_proc_id);
-                }
-            }
+        let triggers = self.nav_triggers.borrow();
+        let current = triggers.iter().position(|trigger| {
+            (trigger.node_type == 14 || (trigger.node_type == 0 && trigger.layer as usize == layer))
+                && Self::test_coord_in_bound(
+                    nav_coord,
+                    (trigger.nav_coord_min, trigger.nav_coord_max),
+                )
+        });
+        if self.asset_mgr.game().is_pal3_family()
+            && self.last_nav_trigger.replace(current) == current
+        {
+            return None;
         }
-
-        None
+        current.map(|index| triggers[index].sce_proc_id)
     }
 
     fn test_coord_in_bound(coord: (i32, i32), boundary: ((i32, i32), (i32, i32))) -> bool {
@@ -5500,8 +5504,15 @@ impl ScnScene {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_role_overlap_waiting(&self, waiting: bool) {
         self.role_overlap_waiting.set(waiting);
+    }
+
+    pub(crate) fn update_role_overlap_admission(&self, role_input_counter: i32, has_waits: bool) {
+        // PAL3 422ef2 / PAL3A 422e39 check field input before the wait registry.
+        self.role_overlap_waiting
+            .set(role_input_counter <= 0 || has_waits);
     }
 
     fn step_role_overlap(&self) {

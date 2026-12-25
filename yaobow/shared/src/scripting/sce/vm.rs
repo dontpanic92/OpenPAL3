@@ -306,6 +306,16 @@ impl SceVm {
         self.state.call_proc(proc_id)
     }
 
+    pub(crate) fn try_start_nav_proc(&mut self, poll: impl FnOnce() -> Option<u32>) {
+        if let Some((proc_id, id)) = self
+            .state
+            .context
+            .try_start_nav_proc(poll, &mut self.state.global_state)
+        {
+            debug!("Navigation started SCE proc {proc_id} (instance {id:?})");
+        }
+    }
+
     pub(crate) fn start_interaction_proc(&mut self, proc_id: u32) -> Option<ScriptInstanceId> {
         self.state
             .context
@@ -6291,6 +6301,21 @@ impl SceExecutionContext {
         self.spawn_instance_source(sce, proc_id, tracked, global_state, source_override)
     }
 
+    fn try_start_nav_proc(
+        &mut self,
+        poll: impl FnOnce() -> Option<u32>,
+        global_state: &mut GlobalState,
+    ) -> Option<(u32, ScriptInstanceId)> {
+        // Field triggers wait for tracked scripts, including children that
+        // outlive their caller. RoleInput alone is not a script-idle check.
+        if global_state.asset_mgr().game().is_pal3_family() && self.has_tracked_script() {
+            return None;
+        }
+        let proc_id = poll()?;
+        self.spawn_instance(proc_id, true, global_state)
+            .map(|id| (proc_id, id))
+    }
+
     pub(crate) fn spawn_instance_from_sce(
         &mut self,
         sce: Rc<SceFile>,
@@ -6882,7 +6907,7 @@ mod module_lifetime_tests {
 
         let trace = Arc::new(Mutex::new(Vec::new()));
         let mut context = SceExecutionContext::new(
-            sce,
+            sce.clone(),
             "m01".into(),
             Some(SceExecutionOptions {
                 proc_hooks: vec![Box::new(TraceHooks(trace.clone()))],
@@ -6944,16 +6969,22 @@ mod module_lifetime_tests {
             )),
         );
 
-        // Spawn tracked parent (id 1) and untracked root (id 2).
-        let parent_id = context.spawn_instance(100, true, &mut gs).unwrap();
+        // A running untracked script does not prevent navigation from starting a proc.
         let untracked_id = context.spawn_instance(200, false, &mut gs).unwrap();
-        assert_eq!(parent_id, ScriptInstanceId(1));
-        assert_eq!(untracked_id, ScriptInstanceId(2));
-        assert_eq!(context.tracked_instance_ids(), vec![ScriptInstanceId(1)]);
+        let (_, parent_id) = context.try_start_nav_proc(|| Some(100), &mut gs).unwrap();
+        assert_eq!(untracked_id, ScriptInstanceId(1));
+        assert_eq!(parent_id, ScriptInstanceId(2));
+        assert_eq!(context.tracked_instance_ids(), vec![parent_id]);
+        assert!(gs.adv_input_enabled());
+        assert!(
+            context
+                .try_start_nav_proc(|| panic!("polled NAV with a tracked parent"), &mut gs)
+                .is_none()
+        );
 
-        // Frame 1 snapshot contains only [1, 2]; children spawned by parent will NOT tick yet.
+        // Children spawned by the parent first tick on the following frame.
         let snapshot1 = context.snapshot_instance_ids();
-        assert_eq!(snapshot1, vec![ScriptInstanceId(1), ScriptInstanceId(2)]);
+        assert_eq!(snapshot1, vec![untracked_id, parent_id]);
 
         context.set_active_instance(Some(parent_id));
         let cmd1 = context
@@ -6996,6 +7027,12 @@ mod module_lifetime_tests {
         );
         assert!(context.is_instance_alive(ScriptInstanceId(3)));
         assert!(context.is_instance_alive(ScriptInstanceId(4)));
+        assert!(gs.adv_input_enabled());
+        assert!(
+            context
+                .try_start_nav_proc(|| panic!("polled NAV with tracked children"), &mut gs)
+                .is_none()
+        );
 
         // Reloading module with empty table does not cancel live children; missing Call returns None.
         context.set_sce(
@@ -7009,20 +7046,24 @@ mod module_lifetime_tests {
         assert!(context.spawn_instance(200, true, &mut gs).is_none());
         assert!(context.is_instance_alive(ScriptInstanceId(3)));
 
-        // Frame 2 snapshot has [2, 3, 4] in stable insertion order.
+        // Frame 2 snapshot retains the untracked root and both tracked children.
         assert_eq!(
             context.snapshot_instance_ids(),
-            vec![
-                ScriptInstanceId(2),
-                ScriptInstanceId(3),
-                ScriptInstanceId(4)
-            ]
+            vec![untracked_id, ScriptInstanceId(3), ScriptInstanceId(4)]
         );
+        for id in [ScriptInstanceId(3), ScriptInstanceId(4)] {
+            assert!(context.get_next_cmd_for_instance(id, &mut gs).is_some());
+            assert!(context.get_next_cmd_for_instance(id, &mut gs).is_none());
+        }
+        context.set_sce(sce, "m01".into());
+        let (_, next) = context.try_start_nav_proc(|| Some(100), &mut gs).unwrap();
+        assert_eq!(next, ScriptInstanceId(5));
+
         // Reset clears instances without reusing generation IDs.
         context.reset_instances();
         assert!(!context.is_running());
         assert!(!context.has_tracked_script());
-        assert!(!context.is_instance_alive(ScriptInstanceId(3)));
+        assert!(!context.is_instance_alive(next));
     }
 
     #[test]

@@ -2826,6 +2826,69 @@ fn field_encounter_fixture(
 }
 
 #[test]
+fn dungeon_party_overlap_leaves_monster_contact_for_battle() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = field_encounter_fixture(game);
+        let (npc, npc_owner) = &actors[0];
+        let (monster, monster_owner) = &actors[1];
+        let (player, player_owner) = &actors[2];
+        player.set_name("ROLE_0");
+        scene.scn_file.roles[1].b1 = 1;
+        scene.finish_script_initial_navigation();
+        let place = |entity: &ComRc<IEntity>, x| {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 1., 60.));
+        };
+        let player_x = || player.transform().borrow().position().x;
+        for (owner, kind) in [(npc_owner, 1), (monster_owner, 2), (player_owner, 0xff)] {
+            let role = owner.inner::<RoleController>();
+            role.set_native_presence(1);
+            role.set_script_height_navigation(scene.nav.clone());
+            role.set_script_movement_source(kind, 0);
+        }
+
+        scene.scn_file.scene_type = 2;
+        place(player, 60.);
+        place(monster, 65.);
+        place(npc, 100.);
+        scene.step_role_overlap();
+        assert_eq!(player_x(), 60., "{game:?}: dungeon monster must not push");
+        let trigger = scene
+            .poll_world_encounter(player, 1, 0)
+            .expect("overlap must still admit battle");
+        assert_eq!(trigger.source_ordinal, 2);
+
+        place(monster, 100.);
+        place(npc, 65.);
+        scene.step_role_overlap();
+        if game == crate::GameType::PAL3A {
+            assert!(player_x() < 60., "PAL3A still separates ordinary NPCs");
+        } else {
+            assert_eq!(player_x(), 60., "PAL3 skips dungeon party separation");
+        }
+
+        scene.scn_file.scene_type = 0;
+        place(player, 60.);
+        place(npc, 100.);
+        place(monster, 65.);
+        for (counter, tracked) in [(0, false), (-1, false), (1, true)] {
+            scene.update_role_overlap_admission(counter, tracked);
+            scene.step_role_overlap();
+            assert_eq!(
+                player_x(),
+                60.,
+                "{game:?}: blocked overlap ({counter}, {tracked})"
+            );
+        }
+        scene.update_role_overlap_admission(1, false);
+        scene.step_role_overlap();
+        assert!(player_x() < 60., "{game:?}: preserve non-dungeon overlap");
+    }
+}
+
+#[test]
 fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
     use crate::openpal3::combat::encounters::EncounterApproach;
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
