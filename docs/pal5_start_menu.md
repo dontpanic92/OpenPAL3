@@ -1389,6 +1389,40 @@ consume direct-input's short retry window (`0x7ba9e0`, `0x7bee10`;
 before arrival in PAL5 (`0x7bb0d7`) and cancels in place in PAL5Q (`0x7c287d`).
 The separate cutscene-skip path is not modeled by these collision rules.
 
+For dynamic actor contact, both retail titles read the integer
+`碰撞面积长` (length) and `碰撞面积宽` (width) from `npcdata.xml`
+(PAL5 `0x7ea938`/`0x7ea94f`; PAL5Q `0x815af7`/`0x815b0d`). NPC shape
+setup uses those values on the model frame's Z and X axes, respectively,
+with a fixed vertical dimension of 20 (`0x7e5d50`/`0x8108f0`).
+`npc.SetCollisionType` writes the mask whose bit 0 the actor manager tests
+before considering a modeled actor. Direct input and scripted player movement
+both reach that manager through the shared step resolver after the floor and
+wall checks (PAL5 `0x7ba1cd`/`0x7babcf` → `0x7bee10` → `0x7e99c0`;
+PAL5Q `0x7c184d` → `0x7c6900` → `0x814aa0`). A contact leaves the
+resolver's result at 2 rather than changing it to success (1). Direct input
+therefore treats contact as retryable when its retry window is armed, not as
+a terminal drop rejection (0).
+
+The shared contact predicate (PAL5 `0x734150`, PAL5Q `0x735b80`) tests
+oriented rectangles, not circles. It checks the four corners of each shape
+against the other's local X/Z half-extents; only strict separation rejects,
+so edge contact counts. Before projecting the corners it rejects retreat
+when the candidate's squared horizontal center distance exceeds the old
+distance, and rejects when NPC center Y minus candidate center Y exceeds
+the sum of the vertical half-extents. That height test is signed, not
+absolute. The contact normal used for retries is the normalized vector
+from the NPC center to the old player center: the alternate side/corner
+branches mask with zero in both inspected binaries. Both field setup paths
+pass 10 as the player's X/Z half-extents (PAL5 `0x7fc6b0`, PAL5Q `0x82bfcb`);
+other callers pass 5, so that value is not a universal actor radius. The
+step resolver passes the candidate position to the contact check separately
+from the floor-hit Y (PAL5 `0x7bef3b`–`0x7bef96`, `0x7bf0a7`–`0x7bf0ba`).
+The port uses the active model's normalized X/Z axes and authored
+half-extents, in NPC creation order. Modeled NPCs with a collision
+definition start with mask 1; `npc.SetCollisionType` updates the mask.
+Both direct and scripted candidate checks use this policy, including their
+retries. NPC patrols still use their separate terrain resolver.
+
 The scene loads named camera tracks from `Map/<map>/PathFile.pth`, preferring
 the loose file before the mounted package. `ChangeCameraPath(eye, guide)`
 binds both names for mode 3. It projects the live leader's XZ onto the bounded

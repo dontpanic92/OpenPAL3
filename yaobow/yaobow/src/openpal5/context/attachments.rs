@@ -379,6 +379,7 @@ mod tests {
             appear: super::super::actors::AppearFade::default(),
             model_id: 0,
             source_id: 0,
+            collision_mask: 0,
             model_scale: Vec3::new(1., 1., 1.),
             facing: Vec3::new(0., 0., 1.),
             turn_target: None,

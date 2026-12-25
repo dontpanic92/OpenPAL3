@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crosscom::ComRc;
@@ -10,6 +11,7 @@ use radiance::input::Key;
 use radiance::math::{Mat44, Quaternion, Transform, Vec3};
 use shared::GameType;
 use shared::loaders::anm::load_anm;
+use shared::openpal5::ground::{ActorContacts, ActorFootprint};
 
 use super::{CameraMode, Interactable, Npc, Pal5ScriptContext, camera::CameraPullDirection};
 
@@ -475,6 +477,17 @@ impl Pal5ScriptContext {
         }
     }
 
+    fn player_contact_footprint(&self) -> Option<ActorFootprint> {
+        let leader = self.players.get(&self.leader_role_id())?;
+        actor_footprint(leader, self.player_pos, [10.0, 10.0])
+    }
+
+    fn npc_contact_footprints(&self) -> Vec<ActorFootprint> {
+        collect_npc_contact_footprints(&self.npcs, &self.npc_contact_order, |id| {
+            self.asset_loader.npc_collision_extents(id)
+        })
+    }
+
     fn set_leader_anim(&mut self, animation_id: i32, looping: bool) {
         if self.player_anim == Some(animation_id) {
             return;
@@ -521,11 +534,16 @@ impl Pal5ScriptContext {
                     return;
                 }
                 let fraction = (step / dist).min(1.0);
+                let contacts = ActorContacts {
+                    player: self.player_contact_footprint(),
+                    npcs: &self.npc_contact_footprints(),
+                };
                 if let Some([x, y, z]) = ground.resolve_scripted_player_step(
                     [current.x, current.y, current.z],
                     [dx * fraction, dz * fraction],
                     &mut self.player_script_move.side_preference,
                     scene.server_map(),
+                    contacts,
                 ) {
                     self.player_script_move.blocked_for = 0.0;
                     self.apply_player_position(Vec3::new(x, y, z));
@@ -613,23 +631,31 @@ impl Pal5ScriptContext {
             direction.z * speed * delta_sec,
         ];
         let current = [self.player_pos.x, self.player_pos.y, self.player_pos.z];
-        let next = self
-            .scene
-            .as_ref()
-            .and_then(|scene| match scene.ground_collision() {
-                Some(ground) => ground.resolve_directional_step(
-                    current,
-                    delta,
-                    delta_sec,
-                    &mut self.directional_movement,
-                    scene.server_map(),
-                    Default::default(),
-                ),
+        let next = if let Some(scene) = self.scene.as_ref() {
+            match scene.ground_collision() {
+                Some(ground) => {
+                    let contacts = ActorContacts {
+                        player: self.player_contact_footprint(),
+                        npcs: &self.npc_contact_footprints(),
+                    };
+                    ground.resolve_directional_step(
+                        current,
+                        delta,
+                        delta_sec,
+                        &mut self.directional_movement,
+                        scene.server_map(),
+                        Default::default(),
+                        contacts,
+                    )
+                }
                 None => {
                     let [x, z] = [current[0] + delta[0], current[2] + delta[1]];
                     scene.height_at(x, z).map(|y| [x, y, z])
                 }
-            });
+            }
+        } else {
+            None
+        };
         if let Some([x, y, z]) = next {
             self.apply_player_position(Vec3::new(x, y, z));
         }
@@ -973,6 +999,7 @@ impl Pal5ScriptContext {
                     .bind_playback_rate(anim_speed.clone());
             }
             self.npc_destroy(handle);
+            self.npc_contact_order.push(handle as i32);
             self.npcs.insert(
                 handle as i32,
                 Npc {
@@ -984,6 +1011,7 @@ impl Pal5ScriptContext {
                     appear: AppearFade::default(),
                     model_id,
                     source_id: npc_id,
+                    collision_mask: 1,
                     model_scale,
                     facing: Vec3::new(0.0, 0.0, 1.0),
                     turn_target: None,
@@ -1472,7 +1500,14 @@ impl Pal5ScriptContext {
             }
         }
         if let Some(npc) = self.npcs.remove(&handle) {
+            self.npc_contact_order.retain(|entry| *entry != handle);
             npc.entity.set_visible(false);
+        }
+    }
+
+    pub fn npc_set_collision_type(&mut self, handle: f64, mask: f64) {
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.collision_mask = mask as i32;
         }
     }
 
@@ -1917,6 +1952,41 @@ fn player_locomotion_speed(game: shared::GameType, walk: bool, scale: f32) -> f3
     base * clamp_player_speed_scale(scale)
 }
 
+fn collect_npc_contact_footprints(
+    npcs: &HashMap<i32, Npc>,
+    creation_order: &[i32],
+    mut extents: impl FnMut(i32) -> Option<[f32; 2]>,
+) -> Vec<ActorFootprint> {
+    creation_order
+        .iter()
+        .filter_map(|handle| {
+            let npc = npcs.get(handle)?;
+            if npc.collision_mask & 1 == 0 {
+                return None;
+            }
+            let extents = extents(npc.source_id)?;
+            let position = npc.entity.transform().borrow().position();
+            actor_footprint(&npc.entity, position, extents)
+        })
+        .collect()
+}
+
+fn actor_footprint(
+    entity: &ComRc<IEntity>,
+    position: Vec3,
+    extents: [f32; 2],
+) -> Option<ActorFootprint> {
+    let transform = entity.transform();
+    let transform = transform.borrow();
+    let m = transform.matrix();
+    let axis = |column| [m[0][column], m[1][column], m[2][column]];
+    ActorFootprint::new(
+        [position.x, position.y, position.z],
+        [axis(0), axis(2)],
+        extents,
+    )
+}
+
 fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
     entity
         .get_component(IArmatureComponent::uuid())
@@ -2069,6 +2139,7 @@ mod tests {
             appear: AppearFade::default(),
             model_id: 0,
             source_id: 0,
+            collision_mask: 0,
             model_scale: Vec3::new(0.3, 0.4, 0.5),
             facing: Vec3::new(0.0, 0.0, 1.0),
             turn_target: Some((-170.0f32).to_radians()),
@@ -2401,12 +2472,10 @@ mod tests {
         assert_eq!(step, FollowStep::StopToIdle);
     }
 
-    #[test]
-    fn npc_set_rot_applies_relative_yaw_preserving_position_and_scale() {
+    fn test_npc(source_id: i32, collision_mask: i32, position: Vec3) -> Npc {
         let entity = CoreEntity::create("actor".into(), true);
-        let start_pos = Vec3::new(120.0, 15.0, -340.0);
-        entity.transform().borrow_mut().set_position(&start_pos);
-        let mut npc = Npc {
+        entity.transform().borrow_mut().set_position(&position);
+        Npc {
             effects: Vec::new(),
             entity,
             visible: true,
@@ -2414,7 +2483,8 @@ mod tests {
             disabled: false,
             appear: AppearFade::default(),
             model_id: 0,
-            source_id: 0,
+            source_id,
+            collision_mask,
             model_scale: Vec3::new(0.8, 0.9, 1.1),
             facing: Vec3::new(0.0, 0.0, 1.0),
             turn_target: None,
@@ -2429,7 +2499,37 @@ mod tests {
             patrol: None,
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+        }
+    }
+
+    #[test]
+    fn contact_collection_uses_flag_bit_zero_and_current_npc_in_creation_order() {
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let mut npcs = HashMap::from([
+            (2, test_npc(20, 1, origin)),
+            (5, test_npc(50, 2, origin)),
+            (9, test_npc(90, 3, origin)),
+        ]);
+        let order = [9, 5, 2];
+        let collect = |npcs: &HashMap<i32, Npc>| {
+            let mut seen = Vec::new();
+            let footprints = collect_npc_contact_footprints(npcs, &order, |id| {
+                seen.push(id);
+                Some([4.0, 8.0])
+            });
+            (footprints.len(), seen)
         };
+        assert_eq!(collect(&npcs), (2, vec![90, 20]));
+
+        npcs.remove(&9);
+        npcs.get_mut(&5).unwrap().collision_mask = 1;
+        assert_eq!(collect(&npcs), (2, vec![50, 20]));
+    }
+
+    #[test]
+    fn npc_set_rot_applies_relative_yaw_preserving_position_and_scale() {
+        let start_pos = Vec3::new(120.0, 15.0, -340.0);
+        let mut npc = test_npc(0, 0, start_pos);
 
         // Retail truncates angle via cvttsd2si and post-concatenates R_y(angle) around +Y.
         rotate_npc_yaw(&mut npc, rot_degrees_from_lua(30.9).unwrap());

@@ -480,6 +480,10 @@ impl AssetLoader {
             .map(|npc| npc.default_animation)
     }
 
+    pub fn npc_collision_extents(&self, npc_id: i32) -> Option<[f32; 2]> {
+        self.npc_models.get(&npc_id)?.collision_extents
+    }
+
     pub fn npc_name(&self, npc_id: i32) -> Option<&str> {
         self.npc_names.get(&npc_id).map(String::as_str)
     }
@@ -1036,6 +1040,7 @@ struct NpcModel {
     model_id: i32,
     scale: Vec3,
     default_animation: i32,
+    collision_extents: Option<[f32; 2]>,
 }
 
 fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, NpcModel> {
@@ -1058,11 +1063,29 @@ fn parse_npc_model(row: &str) -> Option<(i32, NpcModel)> {
             .unwrap_or(100.0)
             / 100.0
     };
+    let extent = |attr| {
+        let value = xml_attr(row, attr)?;
+        let value = value.trim();
+        if value.is_empty() {
+            return Some(0.0);
+        }
+        match value.parse::<i32>() {
+            Ok(value) if value >= 0 => Some(value as f32),
+            _ => {
+                log::warn!("PAL5: invalid collision extent '{value}' for NPC {id}");
+                None
+            }
+        }
+    };
+    let collision_extents = extent("碰撞面积宽")
+        .zip(extent("碰撞面积长"))
+        .map(|(x, z)| [x, z]);
     Some((
         id,
         NpcModel {
             model_id,
             scale: Vec3::new(scale("x缩放"), scale("y缩放"), scale("z缩放")),
+            collision_extents,
             default_animation: xml_attr(row, "默认动作")
                 .and_then(|value| {
                     if value.is_empty() {
@@ -1789,6 +1812,18 @@ mod tests {
         assert_eq!(model.default_animation, 0);
         let (_, model) = parse_npc_model(r#"<row 编号="8" 模型id="10" 默认动作="219" />"#).unwrap();
         assert_eq!(model.default_animation, 219);
+    }
+
+    #[test]
+    fn npc_collision_uses_unscaled_width_then_length() {
+        let (_, model) = parse_npc_model(
+            r#"<row 编号="8" 模型id="10" x缩放="50" 碰撞面积长="36" 碰撞面积宽="12" />"#,
+        )
+        .unwrap();
+        assert_eq!(model.collision_extents, Some([12., 36.]));
+        let (_, model) =
+            parse_npc_model(r#"<row 编号="8" 模型id="10" 碰撞面积长="" 碰撞面积宽="" />"#).unwrap();
+        assert_eq!(model.collision_extents, Some([0., 0.]));
     }
 
     #[test]

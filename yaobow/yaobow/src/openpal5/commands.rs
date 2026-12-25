@@ -587,6 +587,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
     cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetCollisionType", npc_set_collision_type, handle: number, mask: number);
     cmd!(vm, "npc", "SetRot", npc_set_rot, handle: number, angle: number);
     cmd!(vm, "npc", "SetHeadRot", npc_set_head_rot,
         handle: number, x: number, y: number, speed: number);
@@ -705,7 +706,6 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "AutoSave"),
     ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
-    ("npc", "SetCollisionType"),
     ("npc", "SetFightSpace"),
     ("npc", "SetRefreshTime"),
     ("npc", "SetViewSpace"),

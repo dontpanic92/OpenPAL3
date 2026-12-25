@@ -58,6 +58,75 @@ pub struct MovementBypass {
     pub global: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct ActorFootprint {
+    position: [f32; 3],
+    axes: [[f32; 3]; 2],
+    half_extents: [f32; 2],
+}
+
+impl ActorFootprint {
+    const HALF_HEIGHT: f32 = 20.0;
+
+    pub fn new(position: [f32; 3], axes: [[f32; 3]; 2], half_extents: [f32; 2]) -> Option<Self> {
+        let [right, forward] = axes.map(|axis| {
+            let length = dot3(axis, axis).sqrt();
+            (length.is_finite() && length > 0.0).then(|| axis.map(|v| v / length))
+        });
+        Some(Self {
+            position,
+            axes: [right?, forward?],
+            half_extents,
+        })
+    }
+
+    fn separated_from(self, other: Self, other_center: [f32; 3]) -> bool {
+        self.axes
+            .into_iter()
+            .zip(self.half_extents)
+            .any(|(axis, extent)| {
+                let center = dot3(axis, other_center);
+                let reach = dot3(axis, other.axes[0]).abs() * other.half_extents[0]
+                    + dot3(axis, other.axes[1]).abs() * other.half_extents[1];
+                center - reach > extent || center + reach < -extent
+            })
+    }
+
+    fn contact_normal(self, player: Self, candidate: [f32; 3]) -> Option<[f32; 3]> {
+        let old = sub3(player.position, self.position);
+        let next = sub3(candidate, self.position);
+        let horizontal_dist_sq = |v: [f32; 3]| v[0] * v[0] + v[2] * v[2];
+        if -next[1] > Self::HALF_HEIGHT * 2.0
+            || horizontal_dist_sq(next) > horizontal_dist_sq(old)
+            || self.separated_from(player, next)
+            || player.separated_from(self, next.map(|v| -v))
+        {
+            return None;
+        }
+        let length = dot3(old, old).sqrt();
+        Some(if length > 0.0 {
+            old.map(|v| v / length)
+        } else {
+            old
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ActorContacts<'a> {
+    pub player: Option<ActorFootprint>,
+    pub npcs: &'a [ActorFootprint],
+}
+
+impl ActorContacts<'_> {
+    fn normal(self, candidate: [f32; 3]) -> Option<[f32; 3]> {
+        let player = self.player?;
+        self.npcs
+            .iter()
+            .find_map(|npc| npc.contact_normal(player, candidate))
+    }
+}
+
 #[derive(Default)]
 pub struct DirectionalMovement {
     side_pref: bool,
@@ -291,6 +360,7 @@ impl GroundCollision {
         movement: &mut DirectionalMovement,
         server_map: Option<&ServerMapFile>,
         bypass: MovementBypass,
+        contacts: ActorContacts<'_>,
     ) -> Option<[f32; 3]> {
         let [dx, dz] = delta_xz;
         let step_dist = dx.hypot(dz);
@@ -310,6 +380,7 @@ impl GroundCollision {
             can_retry.then_some(&mut movement.side_pref),
             server_map,
             bypass,
+            contacts,
         )
     }
 
@@ -319,6 +390,7 @@ impl GroundCollision {
         delta_xz: [f32; 2],
         side_preference: &mut bool,
         server_map: Option<&ServerMapFile>,
+        contacts: ActorContacts<'_>,
     ) -> Option<[f32; 3]> {
         self.resolve_player_step(
             current,
@@ -326,6 +398,7 @@ impl GroundCollision {
             Some(side_preference),
             server_map,
             Default::default(),
+            contacts,
         )
     }
 
@@ -336,6 +409,7 @@ impl GroundCollision {
         retry_side: Option<&mut bool>,
         server_map: Option<&ServerMapFile>,
         bypass: MovementBypass,
+        contacts: ActorContacts<'_>,
     ) -> Option<[f32; 3]> {
         let [dx, dz] = delta_xz;
         let step_dist = dx.hypot(dz);
@@ -343,7 +417,16 @@ impl GroundCollision {
             return None;
         }
         let dir = [dx / step_dist, 0.0, dz / step_dist];
-        let check = |xz| self.check_directional_step(current, xz, server_map, bypass);
+        let check = |xz: [f32; 2]| {
+            let terrain = self.check_directional_step(current, xz, server_map, bypass);
+            if matches!(terrain, StepCheck::Clear(_))
+                && !bypass.actor
+                && let Some(normal) = contacts.normal([xz[0], current[1], xz[1]])
+            {
+                return StepCheck::WallBlocked(normal);
+            }
+            terrain
+        };
         let xz = [current[0] + dx, current[2] + dz];
         let accepted = match check(xz) {
             StepCheck::Clear(y) => [xz[0], y, xz[1]],
@@ -1364,6 +1447,63 @@ mod tests {
     }
 
     #[test]
+    fn actor_contact_uses_oriented_extents_and_allows_retreat() {
+        let basis = [[1., 0., 0.], [0., 0., 1.]];
+        let player = ActorFootprint::new([0., 0., 0.], basis, [10., 10.]).unwrap();
+        let aligned = ActorFootprint::new([23., 0., 0.], basis, [3., 20.]).unwrap();
+        let turned =
+            ActorFootprint::new([23., 0., 0.], [[0., 0., -3.], [2., 0., 0.]], [3., 20.]).unwrap();
+        assert_eq!(aligned.contact_normal(player, [9.99, 0., 0.]), None);
+        assert_eq!(
+            aligned.contact_normal(player, [10., 0., 0.]),
+            Some([-1., 0., 0.])
+        );
+        assert_eq!(
+            turned.contact_normal(player, [4., 0., 0.]),
+            Some([-1., 0., 0.])
+        );
+        assert_eq!(turned.contact_normal(player, [-1., 0., 0.]), None);
+        assert!(turned.contact_normal(player, [4., -40., 0.]).is_some());
+        assert!(turned.contact_normal(player, [4., -40.01, 0.]).is_none());
+        assert!(turned.contact_normal(player, [4., 45., 0.]).is_some());
+    }
+
+    #[test]
+    fn actor_contact_is_checked_during_direct_and_scripted_recovery() {
+        let ground = collision(floor_leaf(0., 70., 0., 70., 0.), [0., 0.], &[]);
+        let current = [20., 0., 20.];
+        let delta = [4., 0.];
+        let basis = [[1., 0., 0.], [0., 0., 1.]];
+        let contacts = ActorContacts {
+            player: ActorFootprint::new(current, basis, [10., 10.]),
+            npcs: &[ActorFootprint::new([42., 0., 20.], basis, [10., 10.]).unwrap()],
+        };
+        let mut movement = DirectionalMovement::default();
+        let step = |state: &mut DirectionalMovement, dt, bypass| {
+            ground.resolve_directional_step(current, delta, dt, state, None, bypass, contacts)
+        };
+        let recovered = step(&mut movement, 0.01, Default::default()).unwrap();
+        assert_eq!(recovered[..2], current[..2]);
+        assert!((recovered[2] - current[2]).abs() > 0.0);
+        assert!(step(&mut movement, 0.21, Default::default()).is_none());
+        assert_eq!(
+            ground.resolve_scripted_player_step(current, delta, &mut false, None, contacts),
+            Some(recovered)
+        );
+        assert_eq!(
+            step(
+                &mut movement,
+                0.01,
+                MovementBypass {
+                    actor: true,
+                    global: false
+                }
+            ),
+            Some([24., 0., 20.])
+        );
+    }
+
+    #[test]
     fn directional_retry_uses_the_current_cells_neighbors_for_both_miss_paths() {
         let mut cells = vec![WALKABLE_CELL; 49];
         cells[5 * 7 + 3] = 0; // +Z is closed by the cell two rows away.
@@ -1382,6 +1522,7 @@ mod tests {
                 0.01,
                 &mut DirectionalMovement::default(),
                 Some(map),
+                Default::default(),
                 Default::default(),
             );
             assert_eq!(next, Some([36.4, 0., 35.]));
@@ -1403,6 +1544,7 @@ mod tests {
                     &mut DirectionalMovement::default(),
                     Some(&grid),
                     Default::default(),
+                    Default::default(),
                 )
                 .is_none()
         );
@@ -1421,6 +1563,7 @@ mod tests {
                 movement,
                 None,
                 Default::default(),
+                Default::default(),
             )
         };
         let recovered = step(&mut movement, 0.1).unwrap();
@@ -1430,7 +1573,13 @@ mod tests {
         assert!(step(&mut movement, 0.001).is_none());
         let mut side_preference = false;
         let recovered = ground
-            .resolve_scripted_player_step(current, [2., 4.], &mut side_preference, None)
+            .resolve_scripted_player_step(
+                current,
+                [2., 4.],
+                &mut side_preference,
+                None,
+                Default::default(),
+            )
             .expect("scripted movement can still recover at the same ledge");
         assert_eq!(recovered[0], current[0]);
         assert!(recovered[2] > current[2]);
@@ -1446,6 +1595,7 @@ mod tests {
                     &mut movement,
                     None,
                     Default::default(),
+                    Default::default(),
                 )
                 .is_none()
         );
@@ -1456,6 +1606,7 @@ mod tests {
                 0.01,
                 &mut movement,
                 None,
+                Default::default(),
                 Default::default(),
             ),
             Some([11., 0., 20.])
@@ -1493,6 +1644,7 @@ mod tests {
                     &mut movement,
                     None,
                     Default::default(),
+                    Default::default(),
                 )
                 .is_none()
         );
@@ -1507,6 +1659,7 @@ mod tests {
                     actor: false,
                     global: true
                 },
+                Default::default(),
             ),
             Some([12., 4., 5.])
         );
@@ -1539,6 +1692,7 @@ mod tests {
                 &mut DirectionalMovement::default(),
                 None,
                 Default::default(),
+                Default::default(),
             ),
             Some([8., 18., 5.])
         );
@@ -1566,6 +1720,7 @@ mod tests {
                     0.01,
                     &mut DirectionalMovement::default(),
                     None,
+                    Default::default(),
                     Default::default(),
                 )
                 .expect("wall retry should slide along the wall");

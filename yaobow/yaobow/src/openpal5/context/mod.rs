@@ -72,6 +72,7 @@ struct Npc {
     appear: actors::AppearFade,
     model_id: i32,
     source_id: i32,
+    collision_mask: i32,
     model_scale: Vec3,
     facing: Vec3,
     turn_target: Option<f32>,
@@ -264,6 +265,7 @@ pub struct Pal5ScriptContext {
     money: i32,
     magics: Vec<i32>,
     npcs: HashMap<i32, Npc>,
+    npc_contact_order: Vec<i32>,
     players: HashMap<i32, ComRc<IEntity>>,
     player_effects: HashMap<i32, Vec<super::model_effects::MountedModelEffect>>,
     world_effects: Vec<WorldEffect>,
@@ -394,6 +396,7 @@ impl Pal5ScriptContext {
             money: 0,
             magics: Vec::new(),
             npcs: HashMap::new(),
+            npc_contact_order: Vec::new(),
             players: HashMap::new(),
             player_effects: HashMap::new(),
             world_effects: Vec::new(),
@@ -1165,6 +1168,7 @@ impl Pal5ScriptContext {
                 }
                 self.scene_title = None;
                 self.npcs.clear();
+                self.npc_contact_order.clear();
                 self.world_effects.clear();
                 self.player_effects.clear();
                 self.map_events.clear();
