@@ -128,6 +128,145 @@ fn center_pixel(rgba: &[u8], width: u32, height: u32) -> [u8; 4] {
     [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
 }
 
+fn constant_edge_uv_quad(z: f32) -> (VertexBuffer, Vec<u32>) {
+    let mut vb = VertexBuffer::new(VertexComponents::POSITION | VertexComponents::TEXCOORD, 4);
+    for (i, [x, y]) in [[-20., -20.], [20., -20.], [20., 20.], [-20., 20.]]
+        .into_iter()
+        .enumerate()
+    {
+        vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+            *p = [x, y, z];
+        });
+        vb.set_component(i, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
+            *uv = [1.0, 1.0];
+        });
+    }
+    (vb, vec![0, 1, 2, 0, 2, 3])
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn gpu_stage_zero_inheritance_keeps_each_axis_without_overriding_authored_draws() {
+    use radiance::rendering::{
+        AddressMode, MipmapMode, SamplerDef, StageZeroAddressing, TEXTURED_NO_LIGHT_PROGRAM,
+    };
+
+    struct DrawInOrder;
+    impl ScenePreparer for DrawInOrder {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            use radiance::rendering::{
+                DepthPolicy, DrawListKind, FramePass, FramePlan, LoadOp, RenderTargetId,
+            };
+            assert_eq!(ctx.candidates.len(), 3);
+            let mut order: Vec<_> = (0..ctx.candidates.len()).collect();
+            order.sort_by_key(|&index| ctx.candidates[index].entity_index);
+            let mut plan = FramePlan::new();
+            for index in 0..ctx.candidates.len() {
+                plan.push(FramePass::DrawRange {
+                    label: "stage_zero_state",
+                    target: RenderTargetId::PrimaryColor,
+                    reads: Vec::new(),
+                    load_op: if index == 0 {
+                        LoadOp::Clear
+                    } else {
+                        LoadOp::Load
+                    },
+                    depth: if index == 0 {
+                        DepthPolicy::Clear
+                    } else {
+                        DepthPolicy::Preserve
+                    },
+                    list: DrawListKind::Main,
+                    range: index..index + 1,
+                });
+            }
+            PreparedView {
+                custom_draws: Some(
+                    order
+                        .into_iter()
+                        .map(|candidate_index| PreparedDraw { candidate_index })
+                        .collect(),
+                ),
+                secondary_views: Vec::new(),
+                plan,
+            }
+        }
+    }
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+    let edges = TextureStore::get_or_update_opaque("test::stage-zero-edges", || {
+        Some(image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba([255 * x as u8, 255 * y as u8, 16, 255])
+        }))
+    });
+    let other = TextureStore::get_or_update_opaque("test::stage-zero-previous", || {
+        Some(solid_rgba(30, 30, 255, 255))
+    });
+    let wrap = SamplerDef {
+        anisotropy: false,
+        mipmap_mode: MipmapMode::Disabled,
+        ..SamplerDef::DEFAULT
+    };
+    let make_material = |sampler, addressing| {
+        MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+            .textures_with_samplers(vec![edges.clone()], vec![sampler])
+            .blend(BlendMode::Opaque)
+            .depth(DepthMode::TestWrite)
+            .cull(CullMode::None)
+            .build()
+            .with_stage_zero_addressing(addressing)
+    };
+    let inherited = make_material(wrap, StageZeroAddressing::Inherited);
+    let unbound = make_material(wrap, StageZeroAddressing::Unbound).with_texture(0, other.clone());
+    let authored = make_material(wrap, StageZeroAddressing::Authored);
+    let mut render = |prefix_sampler, final_material: &MaterialDef| {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(DrawInOrder));
+        let prefix = make_material(prefix_sampler, StageZeroAddressing::Authored)
+            .with_texture(0, other.clone());
+        for (index, material) in [&prefix, &unbound, final_material].into_iter().enumerate() {
+            let (vb, indices) = constant_edge_uv_quad(index as f32);
+            attach_quad(
+                &renderer,
+                &scene,
+                &format!("sampler witness {index}"),
+                vb,
+                indices,
+                material,
+            );
+        }
+        center_pixel(
+            &renderer.render_scene_rgba(&scene, [0., 0., 1., 1.]),
+            64,
+            64,
+        )
+    };
+    let clamp_u = SamplerDef {
+        address_u: AddressMode::Clamp,
+        ..wrap
+    };
+    let clamp_v = SamplerDef {
+        address_v: AddressMode::Clamp,
+        ..wrap
+    };
+    let u = render(clamp_u, &inherited);
+    let v = render(clamp_v, &inherited);
+    let rigid = render(clamp_u, &authored);
+    assert!(
+        u[0] > 245 && (120..=135).contains(&u[1]),
+        "{u:?} {v:?} {rigid:?}"
+    );
+    assert!(v[1] > 245 && (120..=135).contains(&v[0]), "{v:?}");
+    assert!(
+        rigid[..2].iter().all(|c| (120..=135).contains(c)),
+        "{rigid:?}"
+    );
+    assert_eq!([u[2], v[2], rigid[2]], [16; 3]);
+}
+
 #[test]
 #[ignore]
 fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
@@ -1027,14 +1166,18 @@ fn gpu_pal4_world_shadow_multiplies_visible_receivers_without_writing_depth() {
 #[test]
 #[ignore]
 fn gpu_pal4_single_level_texture_is_not_averaged_by_generated_mips() {
-    use radiance::rendering::ResolvedTexture;
+    use radiance::rendering::{MipmapMode, ResolvedTexture, SamplerDef};
     use shared::programs::PAL4_LIGHTMAP_PROGRAM;
 
     let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("headless Vulkan");
     let baked = TextureStore::get_or_update("gpu_pal4_mip_white", || {
         Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
     });
-    for base_only in [false, true] {
+    for (base_only, mipmap_mode) in [
+        (false, MipmapMode::Linear),
+        (true, MipmapMode::Linear),
+        (false, MipmapMode::Disabled),
+    ] {
         let name = format!("gpu_pal4_mip_stripes_{base_only}");
         let diffuse = TextureStore::get_or_try_resolve(&name, true, || {
             let image = image::RgbaImage::from_fn(256, 4, |x, _| {
@@ -1077,7 +1220,8 @@ fn gpu_pal4_single_level_texture_is_not_averaged_by_generated_mips() {
             .textures_with_samplers(
                 vec![baked.clone(), diffuse],
                 vec![
-                    radiance::rendering::SamplerDef {
+                    SamplerDef {
+                        mipmap_mode,
                         anisotropy: false,
                         ..Default::default()
                     };
@@ -1102,7 +1246,7 @@ fn gpu_pal4_single_level_texture_is_not_averaged_by_generated_mips() {
         let samples: Vec<_> = (8..56).map(|x| pixels[(32 * 64 + x) * 4]).collect();
         let min = *samples.iter().min().unwrap();
         let max = *samples.iter().max().unwrap();
-        if base_only {
+        if base_only || mipmap_mode == MipmapMode::Disabled {
             assert!(min < 20 && max > 235, "base level range: {min}..{max}");
         } else {
             assert!(

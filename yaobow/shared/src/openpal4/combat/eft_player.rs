@@ -1727,7 +1727,7 @@ impl EftCombatPlayer {
             else {
                 return false;
             };
-            let material = eft_quad_material(texture, cfg.alpha_blend > 0);
+            let material = eft_immediate_raster_material(texture, cfg.alpha_blend > 0);
             let factory = loader.component_factory();
             let sequence = crate::openpal4::actor::next_weapon_trail_sequence();
             for (pair_index, blade) in pairs.iter().enumerate() {
@@ -2767,7 +2767,7 @@ impl EftCombatPlayer {
                         trail = EftDynamicStripTrail::new(dims);
                         #[cfg(not(vita))]
                         let entity = {
-                            let material = eft_quad_material(texture, ds.alpha_blend);
+                            let material = eft_immediate_raster_material(texture, ds.alpha_blend);
                             let factory = loader.component_factory();
                             let allocate =
                                 move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
@@ -2821,7 +2821,7 @@ impl EftCombatPlayer {
                     if let Some((texture, _)) = resolve_eft_texture(loader, &th.texture) {
                         #[cfg(not(vita))]
                         let entity = {
-                            let material = eft_quad_material(texture, th.alpha_blend);
+                            let material = eft_immediate_raster_material(texture, th.alpha_blend);
                             let factory = loader.component_factory();
                             let rendering =
                                 eft_quad_rendering(factory.as_ref(), &material, THUNDER_SEGMENTS);
@@ -6186,6 +6186,15 @@ fn build_eft_quad_entity(
 }
 
 #[cfg(not(vita))]
+fn eft_immediate_raster_material(
+    texture: std::sync::Arc<radiance::rendering::TextureDef>,
+    additive: bool,
+) -> MaterialDef {
+    eft_quad_material(texture, additive)
+        .with_stage_zero_addressing(radiance::rendering::StageZeroAddressing::Inherited)
+}
+
+#[cfg(not(vita))]
 fn eft_quad_material(
     texture: std::sync::Arc<radiance::rendering::TextureDef>,
     additive: bool,
@@ -6197,7 +6206,10 @@ fn eft_quad_material(
     };
     MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
         .debug_name("PAL4 Combat EFT Quad")
-        .textures(vec![texture])
+        .textures_with_samplers(
+            vec![texture],
+            vec![crate::openpal4::effect_particles::EFT_TEXTURE_SAMPLER],
+        )
         .params(MaterialParams {
             alpha_ref: -1.,
             fog_exempt: true,
@@ -15473,6 +15485,51 @@ mod tests {
         }
     }
 
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_multilevel_dds_draws_sample_only_level_zero() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::rendering::{AddressMode, FilterMode, MipmapMode};
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        for (effect, authored, levels) in [
+            ("foot_2", "HY\\smoke 1.png", 6),
+            ("H_B06_X02.1", "HY\\161.png", 7),
+            ("w_fog_L", "Weather\\smoke3.1.png", 5),
+        ] {
+            let effect = loader.load_effect_script(effect).unwrap();
+            let authored = effect
+                .objects
+                .iter()
+                .filter_map(|object| match &object.kind {
+                    EftObjectKind::Billboard(spec) => Some(spec.texture.as_str()),
+                    EftObjectKind::Particle(spec) => Some(spec.texture.as_str()),
+                    _ => None,
+                })
+                .find(|texture| *texture == authored)
+                .unwrap();
+            let (texture, _) = resolve_eft_texture(&loader, authored).unwrap();
+            let dds = loader.vfs().read_to_end(Path::new(texture.name())).unwrap();
+            assert_eq!(&dds[..4], b"DDS ");
+            assert_eq!(u32::from_le_bytes(dds[28..32].try_into().unwrap()), levels);
+
+            let material = eft_quad_material(texture, false);
+            let [sampler] = material.samplers() else {
+                panic!("expected exactly one EFT texture sampler");
+            };
+            assert_eq!(sampler.mipmap_mode, MipmapMode::Disabled);
+            assert_eq!(sampler.min_filter, FilterMode::Linear);
+            assert_eq!(sampler.mag_filter, FilterMode::Linear);
+            assert_eq!(sampler.address_u, AddressMode::Repeat);
+            assert_eq!(sampler.address_v, AddressMode::Repeat);
+            assert!(!sampler.uses_anisotropy());
+        }
+    }
+
     #[test]
     #[cfg(not(vita))]
     #[ignore = "requires extracted original Billboard assets; set PAL4_ASSET_ROOT"]
@@ -23693,7 +23750,7 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original H_188.eft; set PAL4_ASSET_ROOT"]
     fn eft_released_thunder_reuses_cached_world_rows_without_resampling() {
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use crate::openpal4::object_blend::tests::{Factory, eft_fixture_loader_with_factory};
         use radiance::scene::CoreScene;
 
         fn thunder(
@@ -23724,15 +23781,34 @@ mod tests {
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
-        let loader = eft_fixture_loader(
-            mini_fs::MiniFs::new(false)
-                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
-        );
+        let vfs = mini_fs::MiniFs::new(false)
+            .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root));
+        let factory = std::rc::Rc::new(Factory::capturing_eft_geometry());
+        let loader = eft_fixture_loader_with_factory(vfs, factory.clone());
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let origin = Vec3::new_zeros();
         assert!(player.play_looping_tagged("bolt", "H_188", origin, origin, &scene, &loader));
         let bolt = thunder(&mut player.active[0], false).unwrap();
+        {
+            let rendering = bolt
+                .quad_entity
+                .as_ref()
+                .unwrap()
+                .get_rendering_component()
+                .unwrap();
+            let material = factory
+                .eft_material(&rendering.render_objects()[0])
+                .unwrap();
+            assert_eq!(
+                material.stage_zero_addressing(),
+                radiance::rendering::StageZeroAddressing::Inherited
+            );
+            assert_eq!(
+                material.samplers(),
+                &[crate::openpal4::effect_particles::EFT_TEXTURE_SAMPLER]
+            );
+        }
         bolt.thunder_points = vec![
             [Vec3::new(1.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 0.0)],
             [Vec3::new(1.0, 4.0, 0.0), Vec3::new(3.0, 4.0, 0.0)],

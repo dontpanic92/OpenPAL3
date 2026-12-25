@@ -35,7 +35,7 @@ pub use frame_plan::{
 pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef, LitMaterialDef,
     MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams, SimpleMaterialDef,
-    TextureAnimation, decode_texture_data,
+    StageZeroAddressing, TextureAnimation, decode_texture_data,
 };
 pub use pal4_shadow::{
     Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex, Pal4WorldShadow,

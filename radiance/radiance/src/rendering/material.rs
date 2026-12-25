@@ -231,6 +231,7 @@ pub struct MaterialDef {
     program: ProgramSpec,
     textures: Vec<Arc<TextureDef>>,
     samplers: Vec<SamplerDef>,
+    stage_zero_addressing: StageZeroAddressing,
     params: MaterialParams,
     blend: BlendMode,
     depth: DepthMode,
@@ -251,7 +252,26 @@ pub struct MaterialDef {
     unique_nonce: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum StageZeroAddressing {
+    #[default]
+    Authored,
+    /// Keep the previous draw's U/V addressing, but use this material's texture and filters.
+    Inherited,
+    /// The bound texture is a renderer fallback, not a native sampler state write.
+    Unbound,
+}
+
 impl MaterialDef {
+    pub fn with_stage_zero_addressing(mut self, addressing: StageZeroAddressing) -> Self {
+        self.stage_zero_addressing = addressing;
+        self
+    }
+
+    pub fn stage_zero_addressing(&self) -> StageZeroAddressing {
+        self.stage_zero_addressing
+    }
+
     /// Construct a `MaterialDef` directly. New code should prefer
     /// [`MaterialDef::builder`].
     pub fn new(
@@ -571,6 +591,7 @@ impl MaterialDefBuilder {
             program: self.program,
             textures: self.textures,
             samplers: self.samplers,
+            stage_zero_addressing: StageZeroAddressing::Authored,
             params: self.params,
             blend: self.blend,
             depth: self.depth,

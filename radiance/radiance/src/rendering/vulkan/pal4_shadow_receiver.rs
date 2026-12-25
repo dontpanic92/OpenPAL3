@@ -300,10 +300,13 @@ impl Pal4WorldShadowCache {
         command: vk::CommandBuffer,
         world_to_clip: &Mat44,
         scissor: vk::Rect2D,
-    ) {
+    ) -> bool {
+        let mut submitted = false;
         for frame in self.images.get(image).into_iter().flatten() {
             frame.draw.record_receivers(command, world_to_clip, scissor);
+            submitted = true;
         }
+        submitted
     }
 }
 

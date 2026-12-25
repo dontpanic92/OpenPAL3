@@ -116,6 +116,7 @@ struct MaterialIdentity {
     key: MaterialKey,
     texture_names: Vec<String>,
     samplers: Vec<crate::rendering::SamplerDef>,
+    stage_zero_addressing: crate::rendering::StageZeroAddressing,
     texture_animation: Option<(usize, u32, Vec<String>)>,
     params: MaterialParamsBits,
     /// When `Some`, this material was explicitly opted out of cache
@@ -136,6 +137,7 @@ impl MaterialIdentity {
                 .map(|t| t.cache_key().to_string())
                 .collect(),
             samplers: def.samplers().to_vec(),
+            stage_zero_addressing: def.stage_zero_addressing(),
             texture_animation: def.texture_animation().map(|animation| {
                 (
                     animation.slot,

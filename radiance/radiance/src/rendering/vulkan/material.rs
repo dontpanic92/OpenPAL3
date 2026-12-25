@@ -5,11 +5,12 @@ use super::texture::VulkanTextureStore;
 use super::{device::Device, shader::VulkanShader, texture::VulkanTexture};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::{
-    BlendMode, ColorOverridePolicy, DepthMode, MaterialDef, MaterialKey, MaterialParams,
-    ProgramHandle, ProgramSpec,
+    AddressMode, BlendMode, ColorOverridePolicy, DepthMode, MaterialDef, MaterialKey,
+    MaterialParams, ProgramHandle, ProgramSpec, SamplerDef, StageZeroAddressing,
 };
 use ash::vk;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -22,6 +23,9 @@ pub struct VulkanMaterial {
     textures: Vec<Rc<VulkanTexture>>,
     texture_names: Vec<String>,
     samplers: Vec<Rc<Sampler>>,
+    stage_zero: Option<SamplerDef>,
+    stage_zero_addressing: StageZeroAddressing,
+    inherited_sets: Option<Rc<InheritedAddressBindings>>,
     texture_animation: Option<Rc<TextureAnimationBindings>>,
     /// Current per-material parameters. The `tint` / `misc` fields are
     /// frozen at construction; `uv_scale` / `uv_offset` may be updated at
@@ -31,6 +35,35 @@ pub struct VulkanMaterial {
     uv_draw_clock: Cell<Option<UvDrawClock>>,
 
     revision: Cell<u64>,
+}
+
+type AddressPair = (AddressMode, AddressMode);
+
+pub(super) struct StageZeroAddressState(AddressPair);
+
+impl Default for StageZeroAddressState {
+    fn default() -> Self {
+        Self((AddressMode::Repeat, AddressMode::Repeat))
+    }
+}
+
+impl StageZeroAddressState {
+    pub(super) fn clamp(&mut self) {
+        self.0 = (AddressMode::Clamp, AddressMode::Clamp);
+    }
+}
+
+struct InheritedAddressBindings {
+    sets: RefCell<HashMap<AddressPair, vk::DescriptorSet>>,
+    descriptors: Rc<DescriptorManager>,
+}
+
+impl Drop for InheritedAddressBindings {
+    fn drop(&mut self) {
+        for (_, set) in self.sets.get_mut().drain() {
+            self.descriptors.free_per_object_descriptor_set(set);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -127,6 +160,9 @@ impl VulkanMaterial {
             textures: self.textures.clone(),
             texture_names: self.texture_names.clone(),
             samplers: self.samplers.clone(),
+            stage_zero: self.stage_zero,
+            stage_zero_addressing: self.stage_zero_addressing,
+            inherited_sets: self.inherited_sets.clone(),
             texture_animation: self.texture_animation.clone(),
             params: Cell::new(self.params()),
             uv_draw_clock: Cell::new(None),
@@ -232,6 +268,17 @@ impl VulkanMaterial {
             })
             .collect();
 
+        let stage_zero_addressing = def.stage_zero_addressing();
+        let inherited_sets = (stage_zero_addressing == StageZeroAddressing::Inherited).then(|| {
+            assert!(
+                !textures.is_empty() && def.texture_animation().is_none(),
+                "inherited stage-zero addressing requires a static texture binding"
+            );
+            Rc::new(InheritedAddressBindings {
+                sets: RefCell::new(HashMap::new()),
+                descriptors: descriptor_manager.clone(),
+            })
+        });
         let mut material = Self {
             debug_name: def.debug_name().to_string(),
             key: def.key(),
@@ -241,6 +288,9 @@ impl VulkanMaterial {
             textures,
             texture_names,
             samplers,
+            stage_zero: def.samplers().first().copied(),
+            stage_zero_addressing,
+            inherited_sets,
             texture_animation: None,
             params: Cell::new(*def.params()),
             uv_draw_clock: Cell::new(None),
@@ -276,6 +326,48 @@ impl VulkanMaterial {
             material.texture_animation = Some(Rc::new(bindings));
         }
         material
+    }
+
+    pub(super) fn resolve_stage_zero_set(
+        &self,
+        state: &mut StageZeroAddressState,
+        authored_set: vk::DescriptorSet,
+    ) -> vk::DescriptorSet {
+        let Some(mut sampler) = self.stage_zero else {
+            return authored_set;
+        };
+        let authored = (sampler.address_u, sampler.address_v);
+        match self.stage_zero_addressing {
+            StageZeroAddressing::Authored => state.0 = authored,
+            StageZeroAddressing::Unbound => (),
+            StageZeroAddressing::Inherited if state.0 != authored => {
+                let bindings = self.inherited_sets.as_ref().unwrap();
+                let mut sets = bindings.sets.borrow_mut();
+                if let Some(set) = sets.get(&state.0) {
+                    return *set;
+                }
+                (sampler.address_u, sampler.address_v) = state.0;
+                let sampler = bindings
+                    .descriptors
+                    .sampler_cache()
+                    .get_or_create_for(&sampler, self.textures[0].mip_levels());
+                match bindings
+                    .descriptors
+                    .allocate_object_set_with_stage_zero(self, Some(&sampler))
+                {
+                    Ok(set) => {
+                        sets.insert(state.0, set);
+                        return set;
+                    }
+                    Err(error) => log::error!(
+                        "Could not bind inherited addressing for {}: {error}",
+                        self.debug_name
+                    ),
+                }
+            }
+            StageZeroAddressing::Inherited => (),
+        }
+        authored_set
     }
 
     pub(super) fn animated_texture_set(&self, elapsed_ms: u64) -> Option<vk::DescriptorSet> {

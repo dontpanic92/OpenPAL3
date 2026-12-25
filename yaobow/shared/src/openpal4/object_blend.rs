@@ -342,14 +342,10 @@ pub(super) mod tests {
     use std::cell::{RefCell, RefMut};
 
     #[derive(Default)]
-    pub(in crate::openpal4) struct Factory(
-        RefCell<Vec<Rc<Draw>>>,
-        #[cfg(target_os = "windows")] bool,
-    );
+    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<Draw>>>, bool);
 
     struct Draw {
         color: Cell<Option<[u8; 4]>>,
-        #[cfg(target_os = "windows")]
         eft_material: Option<Box<MaterialDef>>,
         #[cfg(target_os = "windows")]
         eft_geometry: Option<Box<(RefCell<VertexBuffer>, Vec<u32>)>>,
@@ -357,7 +353,6 @@ pub(super) mod tests {
         updates: Cell<usize>,
     }
 
-    #[cfg(target_os = "windows")]
     impl Factory {
         pub(in crate::openpal4) fn capturing_eft_geometry() -> Self {
             Self(RefCell::default(), true)
@@ -378,6 +373,7 @@ pub(super) mod tests {
             self.find_draw(handle)?.eft_material.as_deref().cloned()
         }
 
+        #[cfg(target_os = "windows")]
         pub(in crate::openpal4) fn eft_geometry(
             &self,
             handle: &RenderObjectHandle,
@@ -439,8 +435,8 @@ pub(super) mod tests {
         ) -> RenderObjectHandle {
             let draw = Rc::new(Draw {
                 color: Cell::new(None),
-                #[cfg(target_os = "windows")]
-                eft_material: (material.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
+                eft_material: ((cfg!(target_os = "windows") || self.1)
+                    && material.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
                     .then(|| Box::new(material.clone())),
                 #[cfg(target_os = "windows")]
                 eft_geometry: (self.1

@@ -253,6 +253,14 @@ impl DescriptorManager {
         &self,
         material: &VulkanMaterial,
     ) -> VkResult<vk::DescriptorSet> {
+        self.allocate_object_set_with_stage_zero(material, None)
+    }
+
+    pub(super) fn allocate_object_set_with_stage_zero(
+        &self,
+        material: &VulkanMaterial,
+        stage_zero: Option<&super::sampler::Sampler>,
+    ) -> VkResult<vk::DescriptorSet> {
         let layout = self.get_per_material_descriptor_layout(material);
         let layouts = [layout];
         let create_info = vk::DescriptorSetAllocateInfo::default()
@@ -264,7 +272,13 @@ impl DescriptorManager {
             .textures()
             .iter()
             .zip(material.samplers().iter())
-            .map(|(t, s)| {
+            .enumerate()
+            .map(|(index, (t, s))| {
+                let s = if index == 0 {
+                    stage_zero.unwrap_or(s)
+                } else {
+                    s
+                };
                 vk::DescriptorImageInfo::default()
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                     .image_view(t.image_view().vk_image_view())

@@ -2093,6 +2093,9 @@ pub(crate) fn create_geometry_internal(
                 } else {
                     log::debug!("no texture info for material {:?}", path);
                     radiance::rendering::SimpleMaterialDef::create2("missing", None)
+                        .with_stage_zero_addressing(
+                            radiance::rendering::StageZeroAddressing::Unbound,
+                        )
                 };
 
                 #[cfg(not(vita))]
@@ -3187,6 +3190,11 @@ fn load_pal4_bsp_material(
         .debug_name("PAL4 BSP diffuse")
         .textures_with_samplers(vec![diffuse], vec![sampler])
         .build()
+        .with_stage_zero_addressing(if texture.is_some() {
+            radiance::rendering::StageZeroAddressing::Authored
+        } else {
+            radiance::rendering::StageZeroAddressing::Unbound
+        })
 }
 
 fn load_pal4_bsp_texture(
@@ -3335,7 +3343,12 @@ fn load_pal4_ordinary_lit_material(
                 ambient: [ambient, mode, 0.0, 0.0],
                 ..Default::default()
             })
-            .build(),
+            .build()
+            .with_stage_zero_addressing(if material.texture.is_some() {
+                radiance::rendering::StageZeroAddressing::Authored
+            } else {
+                radiance::rendering::StageZeroAddressing::Unbound
+            }),
     )
 }
 

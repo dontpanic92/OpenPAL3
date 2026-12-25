@@ -3,6 +3,7 @@ use std::rc::Rc;
 use ash::vk;
 
 use super::draw_frame::DrawFrame;
+use super::material::StageZeroAddressState;
 use super::render_object::VulkanRenderObject;
 use super::swapchain::SwapChain;
 
@@ -199,6 +200,26 @@ impl SwapChain {
             objects,
             dub_manager,
             true,
+            None,
+        );
+    }
+
+    pub(super) fn draw_main_bucket<'a>(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
+        dub_manager: &DrawFrame,
+        addressing: &mut StageZeroAddressState,
+    ) {
+        Self::draw_bucket_impl(
+            device,
+            pipelines,
+            command_buffer,
+            objects,
+            dub_manager,
+            true,
+            Some(addressing),
         );
     }
 
@@ -216,6 +237,7 @@ impl SwapChain {
             objects,
             dub_manager,
             false,
+            None,
         );
     }
 
@@ -226,6 +248,7 @@ impl SwapChain {
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
         color: bool,
+        mut addressing: Option<&mut StageZeroAddressState>,
     ) {
         let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
@@ -246,6 +269,10 @@ impl SwapChain {
                 .filter(|_| color)
                 .map(|(material, set)| (material.as_ref(), *set, false));
             for (object_material, texture_set, split_tail) in base_draws.chain(follow_up) {
+                let texture_set = match addressing.as_deref_mut() {
+                    Some(state) => object_material.resolve_stage_zero_set(state, texture_set),
+                    None => texture_set,
+                };
                 let key = pipelines.pipeline_key(object_material, split_tail);
                 if Some(key) != last_key {
                     let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);

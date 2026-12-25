@@ -95,7 +95,10 @@ fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
         Some(
             MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
                 .debug_name("PAL4 H_168")
-                .textures(vec![texture])
+                .textures_with_samplers(
+                    vec![texture],
+                    vec![super::effect_particles::EFT_TEXTURE_SAMPLER],
+                )
                 .params(MaterialParams {
                     alpha_ref: -1.,
                     fog_exempt: true,
@@ -2592,6 +2595,22 @@ pub(super) mod tests {
         assert_eq!(definition.strips[0].scale.x, 1.6);
         assert!((definition.strips[1].scale.x - 4.6).abs() < 0.00001);
         assert_eq!(definition.strips[0].color, [250, 215, 122, 100]);
+        for strip in &definition.strips {
+            use radiance::rendering::{AddressMode, FilterMode, MipmapMode};
+            let [sampler] = strip.material.samplers() else {
+                panic!("expected one sampler for a straight strip");
+            };
+            assert_eq!(sampler.mipmap_mode, MipmapMode::Disabled);
+            assert_eq!(
+                (sampler.min_filter, sampler.mag_filter),
+                (FilterMode::Linear, FilterMode::Linear)
+            );
+            assert_eq!(
+                (sampler.address_u, sampler.address_v),
+                (AddressMode::Repeat, AddressMode::Repeat)
+            );
+            assert!(!sampler.uses_anisotropy());
+        }
         let gob = GobFile::read(&mut std::io::Cursor::new(
             vfs.read_to_end("/gamedata/scenedata/M17/5/GameObjs.gob")
                 .unwrap(),
@@ -3209,6 +3228,37 @@ pub(super) mod tests {
         assert_eq!(definition.particles[0].gravity, -60.);
         assert_eq!(definition.particles[1].gravity, -60.);
         assert_eq!(definition.particles[2].gravity, -250.);
+
+        use radiance::rendering::{AddressMode, FilterMode, MipmapMode};
+        for ((particle, material), texture) in definition
+            .particles
+            .iter()
+            .zip(&definition.particle_materials)
+            .zip(["explosion.1.dds", "162.dds", "portal2.dds"])
+        {
+            assert_eq!(particle.texture_path.file_name().unwrap(), texture);
+            let dds = vfs.read_to_end(&particle.texture_path).unwrap();
+            assert_eq!(&dds[..4], b"DDS ");
+            assert_eq!(u32::from_le_bytes(dds[28..32].try_into().unwrap()), 6);
+            let [sampler] = material.samplers() else {
+                panic!("expected one sampler for {}", particle.label);
+            };
+            assert_eq!(
+                sampler.mipmap_mode,
+                MipmapMode::Disabled,
+                "{}",
+                particle.label
+            );
+            assert_eq!(
+                (sampler.min_filter, sampler.mag_filter),
+                (FilterMode::Linear, FilterMode::Linear)
+            );
+            assert_eq!(
+                (sampler.address_u, sampler.address_v),
+                (AddressMode::Repeat, AddressMode::Repeat)
+            );
+            assert!(!sampler.uses_anisotropy());
+        }
 
         let gob = GobFile::read(&mut std::io::Cursor::new(
             vfs.read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")

@@ -8,6 +8,7 @@ use super::frame_plan_compiler::{
 use super::image::Image;
 use super::image_view::ImageView;
 use super::logical_target::LogicalRenderPath;
+use super::material::StageZeroAddressState;
 use super::pal4_shadow_receiver::Pal4WorldShadowCache;
 use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
@@ -1269,7 +1270,9 @@ impl SwapChain {
                     command,
                     world_to_clip,
                     vk::Rect2D::default().extent(target.extent),
-                );
+                )
+            } else {
+                false
             }
         };
         let begin_scene = |pass, clear_values: &[vk::ClearValue]| {
@@ -1281,6 +1284,7 @@ impl SwapChain {
             device.cmd_begin_render_pass(command, &begin, vk::SubpassContents::INLINE);
             device.cmd_set_viewport(command, rect);
         };
+        let mut addressing = StageZeroAddressState::default();
         let Some((index, mask_set)) = snapshot else {
             begin_scene(target.render_pass, clear_values);
             let pipelines = match &mut self.logical {
@@ -1299,7 +1303,7 @@ impl SwapChain {
                 frame_set,
                 [main_draw_list, &[], &[]],
             );
-            Self::record_compiled_main_ops(
+            Self::record_main_ops(
                 device,
                 pipelines,
                 command,
@@ -1309,9 +1313,10 @@ impl SwapChain {
                 draws,
                 rect,
                 clear_values,
+                &mut addressing,
             );
             if compiled.has_refraction_copy {
-                Self::record_compiled_main_ops(
+                Self::record_main_ops(
                     device,
                     pipelines,
                     command,
@@ -1321,6 +1326,7 @@ impl SwapChain {
                     draws,
                     rect,
                     clear_values,
+                    &mut addressing,
                 );
             }
             record_receivers();
@@ -1338,7 +1344,7 @@ impl SwapChain {
             frame_set,
             [main_draw_list, &[], &[]],
         );
-        Self::record_compiled_main_ops(
+        Self::record_main_ops(
             device,
             &mut capture.scene,
             command,
@@ -1348,8 +1354,11 @@ impl SwapChain {
             draws,
             rect,
             clear_values,
+            &mut addressing,
         );
-        record_receivers();
+        if record_receivers() {
+            addressing.clamp();
+        }
         let after_draws = compiled.collect_after_refraction_draws(main_draw_list);
         Self::bind_scene_set(
             device,
@@ -1380,7 +1389,7 @@ impl SwapChain {
             frame_set,
             [main_draw_list, &[], &[]],
         );
-        Self::record_compiled_main_ops(
+        Self::record_main_ops(
             device,
             &mut capture.scene,
             command,
@@ -1390,6 +1399,7 @@ impl SwapChain {
             draws,
             rect,
             clear_values,
+            &mut addressing,
         );
         draws.record_quads(device, command, &mut capture.scene);
     }
@@ -1410,6 +1420,33 @@ impl SwapChain {
         draws: &DrawFrame,
         viewport: crate::math::Rect,
         clear_values: &[vk::ClearValue],
+    ) {
+        Self::record_main_ops(
+            device,
+            pipelines,
+            command,
+            frame_set,
+            ops,
+            main_draw_list,
+            draws,
+            viewport,
+            clear_values,
+            &mut StageZeroAddressState::default(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_main_ops(
+        device: &Device,
+        pipelines: &mut PipelineManager,
+        command: vk::CommandBuffer,
+        frame_set: vk::DescriptorSet,
+        ops: &[CompiledMainOp],
+        main_draw_list: &[Rc<VulkanRenderObject>],
+        draws: &DrawFrame,
+        viewport: crate::math::Rect,
+        clear_values: &[vk::ClearValue],
+        addressing: &mut StageZeroAddressState,
     ) {
         let clear_rect = vk::ClearRect {
             rect: vk::Rect2D {
@@ -1473,12 +1510,13 @@ impl SwapChain {
                     }
                 }
                 CompiledMainOp::DrawRange(range) => {
-                    Self::draw_bucket(
+                    Self::draw_main_bucket(
                         device,
                         pipelines,
                         command,
                         main_draw_list[range.clone()].iter(),
                         draws,
+                        addressing,
                     );
                 }
             }
