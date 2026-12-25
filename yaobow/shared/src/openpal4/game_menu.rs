@@ -6,6 +6,7 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
+    menu_shell::Pal4MenuShell,
     native_ui::{NativeLayout, Rect, Sprite},
     ui_action::ui_action,
 };
@@ -696,14 +697,6 @@ impl Pal4GameMenu {
             w: (list.w - 34.).max(0.),
             h: (list.h - 26.).max(0.),
         };
-        let body = Rect {
-            h: (list.h - 30.).max(0.),
-            ..hit
-        };
-        let first_width =
-            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
-        let second_width =
-            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
         let portable = self.game.portable_save_active();
         let count = if portable {
             self.shell.saved_count()
@@ -748,9 +741,18 @@ impl Pal4GameMenu {
             }
         }
         let mut marked = -1;
+        let mut cells = Vec::with_capacity((page + 2) as usize);
         for row in 0..page + 2 {
             let index = state.first + row;
             let id = self.row(state, tab, index);
+            cells.push((
+                id,
+                if tab == 1 && id > 0 {
+                    self.quantity(id)
+                } else {
+                    0
+                },
+            ));
             if id <= 0 {
                 continue;
             }
@@ -767,8 +769,8 @@ impl Pal4GameMenu {
                 marked = index;
             }
         }
-        self.shell.paint_list(
-            ui.clone(),
+        self.shell.inner::<Pal4MenuShell>().paint_rows(
+            ui,
             tab,
             ox,
             oy,
@@ -783,6 +785,8 @@ impl Pal4GameMenu {
             marked,
             state.hovered,
             state.dragging,
+            state.role,
+            cells,
         );
         for row in 0..page + 2 {
             let index = state.first + row;
@@ -790,44 +794,12 @@ impl Pal4GameMenu {
             if id <= 0 {
                 continue;
             }
-            let paint = Rect {
-                x: body.x,
-                y: body.y + index as f32 * 27. - state.scroll + 2.,
-                w: body.w,
-                h: 27.,
-            };
             let bounds = Rect {
                 x: hit.x,
                 y: hit.y + index as f32 * 27. - state.scroll,
                 w: hit.w,
                 h: 27.,
             };
-            let paint_ui = ui.clone();
-            let shell = self.shell.clone();
-            let quantity = if tab == 1 { self.quantity(id) } else { 0 };
-            let role = state.role;
-            ui.clip_rect(
-                ox + body.x * scale,
-                oy + body.y * scale,
-                ox + (body.x + body.w) * scale,
-                oy + (body.y + body.h) * scale,
-                ui_action(move || {
-                    shell.item_text(
-                        paint_ui.clone(),
-                        tab,
-                        role,
-                        id,
-                        quantity,
-                        ox,
-                        oy,
-                        scale,
-                        paint.x,
-                        paint.y,
-                        first_width,
-                        second_width,
-                    )
-                }),
-            );
             if self.hit(
                 state,
                 2400 + row,
@@ -838,12 +810,10 @@ impl Pal4GameMenu {
                 press,
                 release,
             ) {
-                state.selected = index;
-                if state.hovered != index {
-                    state.detail = 0;
+                let hovered = self.row(state, tab, state.hovered);
+                if hovered > 0 {
+                    self.open_actions(state, tab, hovered, x, y);
                 }
-                state.hovered = index;
-                self.open_actions(state, tab, id, x, y);
             }
         }
         let id = if portable {
@@ -1792,5 +1762,119 @@ mod tests {
                 .any(|call| matches!(call, UiCall::WindowFullscreen { .. }))
         );
         assert_eq!(menu.inner::<Pal4GameMenu>().state.borrow().selected, 0);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_inventory_click_uses_hover_and_paints_cells_before_scrollbar() {
+        use crate::{
+            loaders::cegui::ui_layout_handle::UiLayoutHandle,
+            openpal4::platforms::tests::UnrenderedFactory,
+        };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
+        };
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let catalog = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        {
+            let mut session = session.borrow_mut();
+            session.install_catalog(catalog.clone()).unwrap();
+            session.set_menu_host_available(true);
+            for id in [3000, 3001] {
+                session.state_mut().add_property(id, 1, &catalog).unwrap();
+            }
+            for id in [3501, 3502] {
+                session.state_mut().add_equipment(id, 1);
+            }
+        }
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let load = |path: &str| {
+            ["PropertyWindow.xml", "EquipmentWindow.xml"]
+                .iter()
+                .any(|name| path.ends_with(name))
+                .then(|| UiLayoutHandle::try_create(&vfs, path, cache.clone()).unwrap())
+        };
+        let game = Pal4MenuState::create(session.clone());
+        game.inner::<Pal4MenuState>().set_available(true);
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(NoInput),
+        ))));
+        let menu = Pal4GameMenu::create(game.clone(), InputService::create(input.clone()), load);
+        let panel = menu.inner::<Pal4GameMenu>();
+        let (recording, ui) = RecordingUiHost::create();
+        for (width, height) in [(800, 600), (1440, 900)] {
+            recording.set_display_size(width, height);
+            let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+            for (tab, name) in [(1, "PropertyList"), (2, "List")] {
+                assert!(session.borrow().request_menu(tab, false));
+                menu.tick();
+                let list = panel.art(tab as usize).rect(name);
+                *recording.mouse_pos.borrow_mut() = (
+                    fitted.x + (list.x + 30.) * scale,
+                    fitted.y + (list.y + 38.) * scale,
+                );
+                menu.render(ui.clone(), 0.);
+                let (row0, row1) = {
+                    let state = panel.state.borrow();
+                    assert_eq!(state.hovered, 0);
+                    (panel.row(&state, tab, 0), panel.row(&state, tab, 1))
+                };
+                assert!(row0 > 0 && row1 > 0 && row0 != row1);
+                input.borrow().tap(Key::Down);
+                menu.tick();
+                input.borrow().end_frame();
+                assert_eq!(panel.state.borrow().hovered, 1);
+
+                recording.calls.borrow_mut().clear();
+                recording.set_mouse_down(true);
+                menu.render(ui.clone(), 0.);
+                assert!(!panel.actions.active());
+                assert_eq!(panel.state.borrow().marked, row0);
+                {
+                    let calls = recording.calls.borrow();
+                    let find = |predicate: &dyn Fn(&UiCall) -> bool| {
+                        calls.iter().position(predicate).unwrap()
+                    };
+                    let near = |actual: f32, expected: f32| (actual - expected).abs() < 0.01;
+                    let brush = |row: i32| {
+                        find(&|call| {
+                            matches!(call, UiCall::ImageRect { x0, y0, y1, .. }
+                                if near(*x0, fitted.x + (list.x + 2.) * scale)
+                                    && near(*y0, fitted.y + (list.y + 30. + row as f32 * 27.) * scale)
+                                    && near(*y1 - *y0, 27. * scale))
+                        })
+                    };
+                    let text = |id, row: i32| {
+                        let name = game.item_name(id).to_owned();
+                        find(&|call| {
+                            matches!(call, UiCall::TextAt { s, y, .. } if s == &name
+                                && near(*y, fitted.y + (list.y + 36. + row as f32 * 27.) * scale))
+                        })
+                    };
+                    let track = find(&|call| {
+                        matches!(call, UiCall::ImageRect { x0, y0, y1, .. }
+                            if near(*x0, fitted.x + (list.x + list.w - 32.) * scale)
+                                && near(*y0, fitted.y + (list.y + 24.) * scale)
+                                && near(*y1 - *y0, (list.h - 47.) * scale))
+                    });
+                    assert!(brush(0) < text(row0, 0));
+                    assert!(text(row0, 0) < brush(1));
+                    assert!(brush(1) < text(row1, 1));
+                    assert!(text(row1, 1) < track);
+                }
+                recording.set_mouse_down(false);
+                menu.render(ui.clone(), 0.);
+                assert!(panel.actions.active());
+                assert_eq!(panel.actions.item(), row1);
+                assert_eq!(panel.state.borrow().hovered, 1);
+                assert!(panel.actions.cancel());
+                assert_eq!((game.item_quantity(row0), game.item_quantity(row1)), (1, 1));
+            }
+        }
     }
 }

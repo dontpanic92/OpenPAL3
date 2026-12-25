@@ -9688,6 +9688,62 @@ calls in local `pal4_dump.exe` verified the inventory action sound cues:
 
 Dead invented status strings (`feedback`) in `game_menu.p7` were removed.
 
+#### Inventory and equipment click, focus, and paint order
+
+Both owned retail builds agree on the list subscriptions, action builders,
+focus dispatch and action sound calls. Property subscribes
+`0x00472250` to `EventMouseClick` (`0x004704c7`); Equipment subscribes
+`0x00452290` (`0x0044e9e1`). The shared list's ordinary click handler
+admits only a left click inside its render area (CEGUIBase RVA
+`0x78650..0x786c4`). Right click does not enter either action builder.
+The separate double-click handler (RVA `0x785d0`) fires its own
+event; neither menu binds it to Use or Equip. This does not determine
+the exact timing of the first click during a rapid click sequence.
+
+The action builders query the retained hover item (`0x004722ac`,
+`0x0045287e`), not the pointer-selection flag or a fresh hit test.
+Without a hovered item, neither builds a popup; the Equipment builder
+also rejects the no-role sentinel. A left press can move the selected
+brush without changing the item used by the click callback. In particular,
+after keyboard navigation moves hover under a stationary pointer, the
+next admitted click opens actions for the keyboard-hovered item. The Rust
+presenter now keeps that item and its details on click, while retaining
+its completed-row-click latch and existing keyboard shortcuts.
+
+The popup creates `OiramLook/Button` windows and sets their enabled state
+at `0x004b4395`. Property gates Use separately from Discard: the latter
+is disabled for story properties and Earth pearl (`0x0047250c..0x0047252d`).
+Equipment gates Equip on the active role's positive required level and
+current level (`0x00452915..0x00452934`). The popup initializes focus by
+skipping disabled buttons (`0x004b44a5..0x004b44d2`), and Up/Down
+delegates to `0x004af140`. Enter dispatches the focused widget through
+`0x004aec00`, which calls its mouse-down and mouse-up handlers with
+synthetic button arguments. Enter on the list instead invokes its action
+builder without a list click.
+
+The native list requests `WA02` after the ordinary click callback only
+if a selected item and a window sound player remain. The popup's authored
+button type uses `WA01` after accepted `Clicked`, and reaches `WA05` only
+on a disabled/selected release routed back to the same button. These
+are widget cues, not proof of a successful item action or of audible
+playback. The action cues listed above are separate native requests;
+requests using the shared non-interrupting player can be dropped while
+it is busy. This change does not add widget cues to the port's action
+sound queue or change shared audio ownership.
+
+`OLMultiColumnList::populateRenderCache` submits the column and row
+dividers before row content. For each row it submits selection, hover,
+then that row's cells (OIRAMLOOK RVAs `0x91f33`, `0x91f99`,
+`0x920b6`, `0x9212a`), rather than painting all brushes under all
+text in separate passes. `Window::render` renders the parent's cache
+before rendering its scrollbar child (CEGUIBase RVAs
+`0xf31b3..0xf31e2`). The Rust presenter now uses that same sequence
+within the existing body clip and submits scrollbar chrome last.
+The stock Property and Equipment layouts exercise both the hover/selection
+split and draw submission order in a recording host at 800x600 and
+1440x900. This is offline submission evidence, not a live image or
+audio comparison.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now

@@ -222,7 +222,7 @@ impl Pal4MenuShell {
         }
     }
 
-    fn paint_rows(
+    pub(super) fn paint_rows(
         &self,
         ui: &ComRc<IUiHost>,
         tab: i32,
@@ -239,6 +239,8 @@ impl Pal4MenuShell {
         selected: i32,
         hovered: i32,
         dragging: bool,
+        role: i32,
+        cells: Vec<(i32, i32)>,
     ) {
         let (layout, (chrome, headers)) = if tab == 1 {
             (
@@ -310,6 +312,7 @@ impl Pal4MenuShell {
         );
         let paint_ui = ui.clone();
         let body_chrome = chrome.clone();
+        let shell = ComRc::<IPal4MenuShell>::from_self(self);
         ui.clip_rect(
             ox + body.x * scale,
             oy + body.y * scale,
@@ -365,6 +368,23 @@ impl Pal4MenuShell {
                     }
                     if hovered == first + row {
                         body_chrome.hover.draw(&paint_ui, r, ox, oy, scale);
+                    }
+                    if let Some(&(id, quantity)) = cells.get(row as usize).filter(|cell| cell.0 > 0)
+                    {
+                        shell.item_text(
+                            paint_ui.clone(),
+                            tab,
+                            role,
+                            id,
+                            quantity,
+                            ox,
+                            oy,
+                            scale,
+                            r.x,
+                            r.y,
+                            column0,
+                            column1,
+                        );
                     }
                 }
             }),
@@ -1286,8 +1306,23 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     ) {
         if scale > 0. {
             self.paint_rows(
-                &ui, tab, ox, oy, scale, x, y, down, first, offset, count, visible, selected,
-                hovered, dragging,
+                &ui,
+                tab,
+                ox,
+                oy,
+                scale,
+                x,
+                y,
+                down,
+                first,
+                offset,
+                count,
+                visible,
+                selected,
+                hovered,
+                dragging,
+                0,
+                Vec::new(),
             );
         }
     }
