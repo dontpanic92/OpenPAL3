@@ -78,6 +78,7 @@ mod trial_result;
 pub mod ui;
 mod ui_skin;
 mod weapons;
+pub(crate) use weapons::{FieldWeaponContext, show_field_weapon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CombatRng {

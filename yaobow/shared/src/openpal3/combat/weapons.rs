@@ -12,7 +12,7 @@ use radiance::{
 
 use crate::openpal3::{
     asset_manager::AssetManager, comdef::IRoleController, loaders::pol::load_battle_weapon,
-    scene::RoleController,
+    scene::RoleController, states::persistent_state::PersistentState,
 };
 
 const SYSTEM_ID: uuid::Uuid = uuid::Uuid::from_u128(0xd91e7272_b3c7_451b_ae5a_963b50b443ed);
@@ -156,16 +156,18 @@ struct WeaponPair {
 impl WeaponPair {
     fn update(&self, slot: usize) {
         let role = self.controller.inner::<RoleController>();
-        let poses = poses(
-            visibility_for_game(
-                self.game,
-                slot,
-                self.weapon_subtype,
-                &role.active_animation_name(),
-                false,
-            ),
-            |tag| role.attachment_transform(tag),
-        );
+        self.present(visibility_for_game(
+            self.game,
+            slot,
+            self.weapon_subtype,
+            &role.active_animation_name(),
+            false,
+        ));
+    }
+
+    fn present(&self, visible: [bool; 2]) {
+        let role = self.controller.inner::<RoleController>();
+        let poses = poses(visible, |tag| role.attachment_transform(tag));
         for (node, pose) in self.nodes.iter().zip(poses) {
             node.set_visible(role.is_active() && pose.is_some());
             if let Some(pose) = pose {
@@ -176,14 +178,34 @@ impl WeaponPair {
     }
 }
 
-#[derive(Default)]
-struct BattleWeapons {
-    pairs: RefCell<Vec<(usize, WeaponPair)>>,
+struct FieldWeapon {
+    pair: WeaponPair,
+    item: u32,
+    playback: u64,
+    visible: [bool; 2],
 }
 
-ComObject_BattleWeapons!(super::BattleWeapons);
+impl FieldWeapon {
+    fn update(&self) {
+        let role = self.pair.controller.inner::<RoleController>();
+        self.pair
+            .present(if role.script_action_playback() == Some(self.playback) {
+                self.visible
+            } else {
+                [false; 2]
+            });
+    }
+}
 
-impl IComponentImpl for BattleWeapons {
+#[derive(Default)]
+struct ActorWeapons {
+    pairs: RefCell<Vec<(usize, WeaponPair)>>,
+    field_pairs: RefCell<Vec<FieldWeapon>>,
+}
+
+ComObject_ActorWeapons!(super::ActorWeapons);
+
+impl IComponentImpl for ActorWeapons {
     fn on_loading(&self) {}
     fn on_unloading(&self) {}
     fn on_updating(&self, _: f32) {
@@ -191,7 +213,18 @@ impl IComponentImpl for BattleWeapons {
         for (slot, pair) in self.pairs.borrow().iter() {
             pair.update(*slot);
         }
+        for field in self.field_pairs.borrow().iter() {
+            field.update();
+        }
     }
+}
+
+fn weapon_system(scene: &ComRc<IScene>) -> ComRc<IComponent> {
+    scene.get_component(SYSTEM_ID).unwrap_or_else(|| {
+        let system: ComRc<IComponent> = ComRc::from_object(ActorWeapons::default());
+        scene.add_component(SYSTEM_ID, system.clone());
+        system
+    })
 }
 
 pub(super) fn synchronize(scene: &ComRc<IScene>) {
@@ -203,7 +236,7 @@ pub(super) fn synchronize(scene: &ComRc<IScene>) {
 pub(super) fn detach(scene: &ComRc<IScene>, slot: usize) {
     if let Some(system) = scene.get_component(SYSTEM_ID) {
         system
-            .inner::<BattleWeapons>()
+            .inner::<ActorWeapons>()
             .pairs
             .borrow_mut()
             .retain(|(existing, _)| *existing != slot);
@@ -218,6 +251,22 @@ pub(super) fn attach(
     item: &ItemDefinition,
 ) -> Result<()> {
     ensure!(slot < 5 && item.category == 11, "Invalid party weapon");
+    let pair = load_pair(assets, actor, item, &format!("battle-weapon-{slot}"), None)?;
+    pair.update(slot);
+    let system = weapon_system(scene);
+    let mut pairs = system.inner::<ActorWeapons>().pairs.borrow_mut();
+    pairs.retain(|(existing, _)| *existing != slot);
+    pairs.push((slot, pair));
+    Ok(())
+}
+
+fn load_pair(
+    assets: &AssetManager,
+    actor: ComRc<IEntity>,
+    item: &ItemDefinition,
+    name: &str,
+    previous: Option<&WeaponPair>,
+) -> Result<WeaponPair> {
     let controller =
         RoleController::get_role_controller(actor.clone()).context("Missing weapon owner")?;
     let folder = format!("/basedata/basedata/weapon/{}", item.model);
@@ -226,9 +275,8 @@ pub(super) fn attach(
         &format!("{folder}/{}.pol", item.model),
         &format!("{folder}/{}{}.tga", item.model, item.image),
     )?;
-    let nodes = std::array::from_fn(|index| {
-        CoreEntity::create(format!("battle-weapon-{slot}-{}", index + 1), false)
-    });
+    let nodes =
+        std::array::from_fn(|index| CoreEntity::create(format!("{name}-{}", index + 1), false));
     let meshes: Vec<ComRc<IStaticMeshComponent>> = nodes
         .iter()
         .map(|node| {
@@ -239,36 +287,146 @@ pub(super) fn attach(
             ))
         })
         .collect();
-    ensure!(
-        controller
-            .inner::<RoleController>()
-            .bind_weapon_meshes(meshes.clone()),
-        "Cannot bind weapon opacity"
-    );
-    for (node, mesh) in nodes.iter().zip(meshes) {
+    let role = controller.inner::<RoleController>();
+    let bound = if previous.is_some() {
+        role.replace_weapon_meshes(meshes.clone())
+    } else {
+        role.bind_weapon_meshes(meshes.clone())
+    };
+    ensure!(bound, "Cannot bind weapon opacity");
+    for (index, (node, mesh)) in nodes.iter().zip(meshes).enumerate() {
         node.add_component(
             IStaticMeshComponent::uuid(),
             mesh.query_interface::<IComponent>().unwrap(),
         );
         node.load();
-        actor.attach(node.clone());
+        if let Some(previous) = previous {
+            actor
+                .inner::<CoreEntity>()
+                .replace_child(&previous.nodes[index], node.clone());
+        } else {
+            actor.attach(node.clone());
+        }
     }
-    let pair = WeaponPair {
+    Ok(WeaponPair {
         game: assets.game(),
         weapon_subtype: item.subtype,
         actor,
         controller,
         nodes,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldWeaponContext {
+    Adventure,
+    GhostHunt,
+}
+
+fn field_visibility(
+    game: crate::GameType,
+    model: &str,
+    clip: &str,
+    context: FieldWeaponContext,
+) -> Option<(i32, [bool; 2])> {
+    if game == crate::GameType::PAL3A {
+        // 0x4186d1 uses the shipped action table, not the PAL3 clip numbers.
+        let actions = super::action_clips::CombatActionClips::PAL3A;
+        if clip != actions.pre_attack
+            && !(clip == actions.win && context == FieldWeaponContext::GhostHunt)
+        {
+            return None;
+        }
+        let slot = match model {
+            "101" => 0,
+            "102" => 1,
+            "103" => 2,
+            "104" => 3,
+            "105" => 4,
+            _ => return None, // Includes Nangong Huang's alternate form, 107.
+        };
+        return Some((slot, [true, false]));
+    }
+    if game != crate::GameType::PAL3 {
+        return None;
+    }
+
+    let slot = match model {
+        "101" => 0,
+        "104" => 1,
+        "105" => 2,
+        "107" => 3,
+        "102" => 4,
+        _ => return None,
     };
-    pair.update(slot);
-    let system = scene.get_component(SYSTEM_ID).unwrap_or_else(|| {
-        let system: ComRc<IComponent> = ComRc::from_object(BattleWeapons::default());
-        scene.add_component(SYSTEM_ID, system.clone());
-        system
-    });
-    let mut pairs = system.inner::<BattleWeapons>().pairs.borrow_mut();
-    pairs.retain(|(existing, _)| *existing != slot);
-    pairs.push((slot, pair));
+    // PAL3 0x41b420: z04 selects tag 1, z17 selects tag 2, and model 104 uses both.
+    let visible = match (model, clip) {
+        ("104", "z04" | "z17") => [true, true],
+        (_, "z04") | ("101", "z01") => [true, false],
+        (_, "z17") => [false, true],
+        _ => return None,
+    };
+    Some((slot, visible))
+}
+
+pub(crate) fn show_field_weapon(
+    assets: &AssetManager,
+    scene: &ComRc<IScene>,
+    actor: ComRc<IEntity>,
+    role: &RoleController,
+    state: &PersistentState,
+    context: FieldWeaponContext,
+) -> Result<()> {
+    let Some(playback) = role.script_action_playback() else {
+        return Ok(());
+    };
+    let Some((slot, mut visible)) = field_visibility(
+        assets.game(),
+        &role.model_name(),
+        &role.active_animation_name(),
+        context,
+    ) else {
+        return Ok(());
+    };
+    let Some(weapon) = state
+        .stats()
+        .character(slot)
+        .and_then(|stats| stats.equipment()[5])
+    else {
+        return Ok(());
+    };
+    let data = assets.stats_data();
+    let item = data
+        .item(weapon)
+        .with_context(|| format!("Unknown field weapon {weapon}"))?;
+    if assets.game() == crate::GameType::PAL3A && item.subtype == 3 {
+        // 0x4187c1: subtype 3 enables both tags after the action gate.
+        visible = [true, true];
+    }
+    let system = weapon_system(scene);
+    let mut pairs = system.inner::<ActorWeapons>().field_pairs.borrow_mut();
+    if let Some(field) = pairs
+        .iter_mut()
+        .find(|field| field.pair.actor.ptr_value() == actor.ptr_value())
+    {
+        if field.item != weapon {
+            field.pair.present([false; 2]);
+            field.pair = load_pair(assets, actor, item, "field-weapon", Some(&field.pair))?;
+            field.item = weapon;
+        }
+        field.playback = playback;
+        field.visible = visible;
+        field.update();
+    } else {
+        let field = FieldWeapon {
+            pair: load_pair(assets, actor, item, "field-weapon", None)?,
+            item: weapon,
+            playback,
+            visible,
+        };
+        field.update();
+        pairs.push(field);
+    }
     Ok(())
 }
 
@@ -282,6 +440,179 @@ mod tests {
         scene::CoreScene,
     };
     use std::rc::Rc;
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH; shipped field actions and equipment"]
+    fn shipped_pal3a_field_weapon_gates_pre_attack_and_ghost_hunt_victory() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            crate::GameType::PAL3A,
+        ));
+        let scene = CoreScene::create();
+        let actor =
+            create_mv3_entity(assets.clone(), "101", "c01", "field-owner".into(), true).unwrap();
+        scene.add_entity(actor.clone());
+        scene.load();
+        let owner = RoleController::get_role_controller(actor.clone()).unwrap();
+        let role = owner.inner::<RoleController>();
+        role.set_active(true);
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        let show = |state: &PersistentState, context| {
+            show_field_weapon(&assets, &scene, actor.clone(), role, state, context).unwrap();
+            scene.update(0.);
+        };
+        let adventure = FieldWeaponContext::Adventure;
+        role.play_script_action("z15", -1);
+        show(&state, adventure);
+        assert!(scene.get_component(SYSTEM_ID).is_none());
+
+        role.play_script_action("z03", -1);
+        show(&state, adventure);
+        let system = scene.get_component(SYSTEM_ID).unwrap();
+        let registry = system.inner::<ActorWeapons>();
+        let nodes = registry.field_pairs.borrow()[0].pair.nodes.clone();
+        assert!(nodes[0].visible());
+        assert!(!nodes[1].visible());
+        assert_eq!(
+            nodes[0].transform().borrow().matrix().floats(),
+            role.attachment_transform("tag_weapon1").unwrap().floats()
+        );
+
+        role.play_script_action("z15", 1);
+        show(&state, FieldWeaponContext::GhostHunt);
+        assert!(nodes[0].visible());
+        assert!(!nodes[1].visible());
+        scene.update(10.);
+        assert!(nodes.iter().all(|node| !node.visible()));
+
+        let data = assets.stats_data();
+        let dual_weapon = data
+            .items()
+            .find(|item| item.category == 11 && item.subtype == 3)
+            .unwrap();
+        state
+            .stats_mut()
+            .set_equipment(0, 5, Some(dual_weapon.id), &data);
+        role.play_script_action("z03", -1);
+        show(&state, adventure);
+        let dual_nodes = registry.field_pairs.borrow()[0].pair.nodes.clone();
+        assert!(dual_nodes.iter().all(|node| node.visible()));
+
+        role.play_script_action("z17", -1);
+        show(&state, adventure);
+        assert!(dual_nodes.iter().all(|node| !node.visible()));
+        assert!(role.switch_model("107"));
+        role.play_script_action("z03", -1);
+        show(&state, adventure);
+        assert!(dual_nodes.iter().all(|node| !node.visible()));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; shipped z17 pose and Magic Sword geometry"]
+    fn shipped_pal3_field_weapon_follows_the_kneeling_action_only() {
+        let assets = Rc::new(AssetManager::new(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let scene = CoreScene::create();
+        let actor =
+            create_mv3_entity(assets.clone(), "101", "c01", "field-owner".into(), true).unwrap();
+        scene.add_entity(actor.clone());
+        scene.load();
+        let owner = RoleController::get_role_controller(actor.clone()).unwrap();
+        let role = owner.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        let data = assets.stats_data();
+        assert!(state.add_item(6603, 1, &data));
+        let show = || {
+            show_field_weapon(
+                &assets,
+                &scene,
+                actor.clone(),
+                role,
+                &state,
+                FieldWeaponContext::Adventure,
+            )
+            .unwrap();
+        };
+
+        role.play_script_action("c01", -1);
+        show();
+        assert!(scene.get_component(SYSTEM_ID).is_none());
+
+        role.play_script_action("z17", -1);
+        show();
+        let system = scene.get_component(SYSTEM_ID).unwrap();
+        let registry = system.inner::<ActorWeapons>();
+        let nodes = registry.field_pairs.borrow()[0].pair.nodes.clone();
+        for _ in 0..5 {
+            scene.update(0.1);
+            assert!(!nodes[0].visible());
+            assert!(nodes[1].visible());
+            assert_eq!(
+                nodes[1].transform().borrow().matrix().floats(),
+                role.attachment_transform("tag_weapon2").unwrap().floats()
+            );
+        }
+        let mesh = nodes[1]
+            .get_component(IStaticMeshComponent::uuid())
+            .unwrap();
+        let item = data.item(6603).unwrap();
+        let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+        let texture = &geometries[0].material.textures()[0];
+        assert_eq!(
+            std::path::Path::new(texture.name()).file_stem().unwrap(),
+            format!("{}{}", item.model, item.image).as_str()
+        );
+        assert!(texture.with_image(|image| image.is_some()));
+
+        state.stats_mut().set_jingtian_weapon(6602, &data);
+        role.play_script_action("z17", 2);
+        show_field_weapon(
+            &assets,
+            &scene,
+            actor.clone(),
+            role,
+            &state,
+            FieldWeaponContext::Adventure,
+        )
+        .unwrap();
+        let current = registry.field_pairs.borrow()[0].pair.nodes.clone();
+        assert_ne!(nodes[1].ptr_value(), current[1].ptr_value());
+        assert_eq!(
+            actor
+                .children()
+                .iter()
+                .filter(|child| child.name().starts_with("field-weapon-"))
+                .count(),
+            2
+        );
+        role.replay_anim();
+        scene.update(0.);
+        assert!(current[1].visible());
+
+        role.play_script_action("c01", -1);
+        show_field_weapon(
+            &assets,
+            &scene,
+            actor,
+            role,
+            &state,
+            FieldWeaponContext::Adventure,
+        )
+        .unwrap();
+        scene.update(0.);
+        assert!(current.iter().all(|node| !node.visible()));
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH; original bow/scythe geometry and textures"]
@@ -498,7 +829,7 @@ mod tests {
             attach(&assets, &scene, slot, actor.clone(), item).unwrap();
             scene.load();
             let system = scene.get_component(SYSTEM_ID).unwrap();
-            let system = system.inner::<BattleWeapons>();
+            let system = system.inner::<ActorWeapons>();
             let pairs = system.pairs.borrow();
             let pair = &pairs[0].1;
             assert!(!std::ptr::eq(&*pair.nodes[0], &*pair.nodes[1]));

@@ -1400,6 +1400,24 @@ The spell has no resource effects, so no recovery RNG is drawn. A confirmed
 cure records one use; cancellation or rejection leaves costs, counters,
 proficiency, and RNG unchanged.
 
+### PAL3 / PAL3A field action weapons
+
+`RoleShowAction` uses a field-specific weapon rule (`0x41506a` → `0x41b420`):
+`z04` uses `tag_weapon1`, `z17` uses `tag_weapon2`, model `101` also shows
+`tag_weapon1` in `z01`, and model `104` uses both tags in `z04` and `z17`.
+The field renderer (`0x4124dc`–`0x412583`) draws the equipped weapon POL
+with its selected texture at those tags. In `Q01/xa` procedure 1009,
+Jing Tian's `101/z17` draws the Magic Sword while he kneels during the
+dialogue; scene role 14 is still activated afterward by the script.
+
+PAL3A has its own field selector (`0x4186d1`) and draw (`0x410758`–`0x410803`).
+Its shipped `action.txt` maps action 32 to `z03` and action 49 to `z15`;
+both default to `tag_weapon1`. Only the Ghost Hunt minigame (native mode 4)
+admits `z15` in the field selector, and only its victory path issues that
+one-shot action (`0x517b55`–`0x517b6a`). Weapon subtype 3 enables both tags
+after the action gate, and Nangong Huang's alternate form hides them.
+Ordinary battle weapon rules are separate.
+
 ### PAL3 / PAL3A ordinary movement and camera
 
 Both originals use camera-relative arrows, Right/Up priority on opposing

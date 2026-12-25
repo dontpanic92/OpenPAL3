@@ -10,6 +10,7 @@ pub(super) enum ScriptActionPhase {
 
 #[derive(Debug)]
 pub(super) struct ScriptAction {
+    pub playback: Option<u64>,
     pub repeat: i32,
     pub duration: f32,
     pub elapsed: f32,
@@ -20,6 +21,7 @@ pub(super) struct ScriptAction {
 impl ScriptAction {
     pub fn new(repeat: i32, duration: f32) -> Self {
         Self {
+            playback: None,
             repeat,
             duration: duration.min(10.),
             elapsed: 0.,

@@ -1608,14 +1608,11 @@ impl AdventureDirectorProps {
             }
             if ended {
                 arena.save_campaign_progress();
-                let _ = state.play_sound_with_count(
-                    if arena.result() == Some(GhostHuntResult::Won) {
-                        "wa036"
-                    } else {
-                        "wa037"
-                    },
-                    1,
-                );
+                let won = arena.result() == Some(GhostHuntResult::Won);
+                let _ = state.play_sound_with_count(if won { "wa036" } else { "wa037" }, 1);
+                if won && let Err(error) = arena.play_victory(&assets, &state.persistent_state()) {
+                    log::warn!("Cannot present PAL3A Ghost Hunt victory weapon: {error:#}");
+                }
                 return;
             }
             if arena.switch_running() {

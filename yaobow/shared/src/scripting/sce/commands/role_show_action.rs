@@ -1,5 +1,6 @@
 use crate::{
     openpal3::{
+        combat::{FieldWeaponContext, show_field_weapon},
         comdef::IRoleController,
         directors::SceneManagerExtensions,
         scene::{RoleAnimationRepeatMode, RoleController, RoleState},
@@ -66,9 +67,23 @@ impl SceCommand for SceCommandRoleShowAction {
             if let Some(entity) = scene_manager.get_resolved_role(state, self.role_id) {
                 if let Some(owner) = RoleController::get_role_controller(entity.clone()) {
                     entity.set_visible(true);
-                    owner
-                        .inner::<RoleController>()
-                        .play_script_action(&self.action_name, self.repeat_mode);
+                    let role = owner.inner::<RoleController>();
+                    role.play_script_action(&self.action_name, self.repeat_mode);
+                    if let Some(scene) = scene_manager.scene()
+                        && let Err(error) = show_field_weapon(
+                            state.asset_mgr(),
+                            &scene,
+                            entity,
+                            role,
+                            &state.global_state().persistent_state(),
+                            FieldWeaponContext::Adventure,
+                        )
+                    {
+                        log::warn!(
+                            "SCE: Cannot show weapon for {}: {error:#}",
+                            self.action_name
+                        );
+                    }
                     if RoleController::script_action_waits(self.repeat_mode) {
                         self.native.attach(owner);
                     }

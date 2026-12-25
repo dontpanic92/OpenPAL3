@@ -1992,6 +1992,35 @@ mod assignment_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; shipped Q01 bamboo cutscene"]
+    fn shipped_pal3_bamboo_dialogue_orders_kneeling_and_scene_sword() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 1009);
+        context.program_counter = 0x039b; // Movie 1K, after the earlier sword actor is hidden.
+        let kneel = SceCommandRoleShowAction::new(-1, "z17".into(), -1).debug();
+        let scene_sword = SceCommandRoleActive::new(14, 1).debug();
+        let mut seen = Vec::new();
+        while context.program_counter <= 0x0564 {
+            let offset = context.program_counter;
+            let command = context.decode_next_cmd(false).unwrap().debug();
+            if command == kneel || command == scene_sword || command.starts_with("SceCommandDlg ") {
+                seen.push((offset, command));
+            }
+        }
+        assert_eq!(
+            seen.iter().map(|(offset, _)| *offset).collect::<Vec<_>>(),
+            [0x047e, 0x04a9, 0x04ce, 0x0523, 0x0564]
+        );
+        assert!(seen[0].1.contains("找死啊"));
+        assert_eq!(seen[1].1, kneel);
+        assert!(seen[2].1.contains("怎么……这剑……"));
+        assert_eq!(seen[3].1, scene_sword);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_q11_enables_sword_skill() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;

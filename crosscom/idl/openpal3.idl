@@ -12,7 +12,7 @@ interface IRoleController: IComponent {
 class RoleController: IRoleController {}
 
 [uuid(d91e7272-b3c7-451b-ae5a-963b50b443ed)]
-class BattleWeapons: IComponent {}
+class ActorWeapons: IComponent {}
 
 [uuid(9c6dc3a5-d858-40c0-960b-b3527ad4516f)]
 interface ICvdModel: IComponent {}

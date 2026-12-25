@@ -5,6 +5,7 @@ use std::{
     rc::Rc,
 };
 
+use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::pal3::ghost_hunt::{GhostHuntCatalog, GhostHuntGhost, GhostHuntTrap};
 use radiance::{
@@ -19,7 +20,10 @@ use rand::{Rng, seq::SliceRandom};
 
 use super::{
     asset_manager::AssetManager,
-    combat::target_picking::PickRay,
+    combat::{
+        FieldWeaponContext, action_clips::CombatActionClips, show_field_weapon,
+        target_picking::PickRay,
+    },
     comdef::IScnSceneComponent,
     directors::SceneManagerExtensions,
     loaders::scn_loader::ScnFile,
@@ -585,6 +589,33 @@ impl GhostHuntArena {
         {
             log::warn!("Cannot save PAL3A Ghost Hunt progress: {error:#}");
         }
+    }
+
+    pub(crate) fn play_victory(
+        &self,
+        assets: &AssetManager,
+        state: &PersistentState,
+    ) -> anyhow::Result<()> {
+        let player = self
+            .round
+            .as_ref()
+            .context("Missing Ghost Hunt round")?
+            .tools
+            .role
+            .clone();
+        let owner = RoleController::get_role_controller(player.clone())
+            .context("Missing Ghost Hunt player controller")?;
+        let role = owner.inner::<RoleController>();
+        // 0x517b55..0x517b6a selects ACT_Win and plays it once in the minigame.
+        role.play_script_action(CombatActionClips::PAL3A.win, 1);
+        show_field_weapon(
+            assets,
+            &self.scene,
+            player,
+            role,
+            state,
+            FieldWeaponContext::GhostHunt,
+        )
     }
 
     pub(crate) fn buy_tool(
@@ -2173,6 +2204,19 @@ mod tests {
         arena.round.as_mut().unwrap().boss_health = 0;
         let money = state.money();
         assert!(arena.finish_trap_update());
+        arena.play_victory(&assets, &state).unwrap();
+        let player = &arena.round.as_ref().unwrap().tools.role;
+        let owner = RoleController::get_role_controller(player.clone()).unwrap();
+        assert_eq!(
+            owner.inner::<RoleController>().active_animation_name(),
+            "z15"
+        );
+        assert!(
+            player
+                .children()
+                .iter()
+                .any(|child| { child.name() == "field-weapon-1" && child.visible() })
+        );
         assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Victory));
         assert_eq!(state.money(), money);
         assert_eq!(arena.earnings(), None);

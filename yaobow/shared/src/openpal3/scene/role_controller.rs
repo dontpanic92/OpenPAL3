@@ -587,6 +587,10 @@ impl RoleController {
         if !self.weapon_meshes.borrow().is_empty() {
             return false;
         }
+        self.replace_weapon_meshes(meshes)
+    }
+
+    pub(crate) fn replace_weapon_meshes(&self, meshes: Vec<ComRc<IStaticMeshComponent>>) -> bool {
         for mesh in &meshes {
             if !mesh
                 .inner::<StaticMeshComponent>()
@@ -1146,6 +1150,10 @@ impl RoleController {
         ScriptAction::waits(repeat)
     }
 
+    pub(crate) fn script_action_playback(&self) -> Option<u64> {
+        self.script_action.borrow().as_ref()?.playback
+    }
+
     pub(crate) fn play_script_action(&self, name: &str, repeat: i32) {
         self.overlap_attached.set(true);
         if repeat == 0 {
@@ -1169,8 +1177,9 @@ impl RoleController {
         } else {
             0.
         };
-        self.script_action
-            .replace(Some(ScriptAction::new(repeat, duration)));
+        let mut action = ScriptAction::new(repeat, duration);
+        action.playback = loaded.then(|| self.playback_id());
+        self.script_action.replace(Some(action));
         self.state.replace(RoleState::PlayingAnimation);
     }
 
