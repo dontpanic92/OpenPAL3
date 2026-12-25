@@ -39,7 +39,9 @@ use shared::openpal3::directors::AdventureDirector;
 use shared::openpal3::movie_gallery::{MovieUnlocks, Pal3MovieGallery, record_movie};
 use shared::openpal3::save_slots::{Pal3SaveSlots, record_selected_slot, slot_count_for};
 use shared::openpal3::states::persistent_state::PersistentState;
-use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer, SaveBrowserSound, SaveFont};
+use shared::openpal3::ui::{
+    Pal3StartMenuDirector, Pal3StatusRenderer, Pal3TitleSounds, SaveBrowserSound, SaveFont,
+};
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
 use shared::scripting::sce::fade::FadeController;
 use shared::scripting::sce::vm::SceExecutionOptions;
@@ -64,6 +66,8 @@ pub struct Pal3Service {
     /// re-mount the vfs or re-decode assets.
     asset_managers: RefCell<HashMap<String, Rc<AssetManager>>>,
     fades: Rc<RefCell<FadeController>>,
+    // Keep the accepted click alive when New Game replaces the title director.
+    title_sounds: RefCell<Option<Pal3TitleSounds>>,
     /// Imgui texture cache shared by the generic sprite/atlas loaders
     /// (`create_sprite_service` / `create_ui_atlas`) and the dialog
     /// renderer to upload + frame-gate UI textures. Installed once at
@@ -111,6 +115,7 @@ impl Pal3Service {
             app,
             asset_managers: RefCell::new(HashMap::new()),
             fades: Rc::new(RefCell::new(FadeController::default())),
+            title_sounds: RefCell::new(None),
             texture_cache: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
             last_asset_path: RefCell::new(None),
@@ -147,11 +152,13 @@ impl Pal3Service {
                     Some(source)
                 }
                 Err(error) => {
-                    log::warn!("Cannot load PAL3 save browser sound {name}: {error}");
+                    log::warn!("Cannot load PAL3 title UI sound {name}: {error}");
                     None
                 }
             }
         });
+        let sounds = Rc::new(RefCell::new(sounds));
+        self.title_sounds.replace(Some(sounds.clone()));
         Pal3StartMenuDirector::create_with_save_assets(
             ComRc::from_self(self),
             radiance_scripting::services::InputService::create(self.input_engine_for_director()),

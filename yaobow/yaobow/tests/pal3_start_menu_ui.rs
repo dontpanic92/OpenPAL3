@@ -3,6 +3,7 @@
 //! Native PAL3/PAL3A cover rendering, navigation, and lifecycle regressions.
 
 use crosscom::ComRc;
+use radiance::audio::{AudioMemorySource, AudioSource, AudioSourceState, Codec};
 use radiance::comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayer, IUiLayerImpl};
 use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 use shared::openpal3::comdef::{
@@ -579,7 +580,40 @@ struct CoverHarness {
     calls: std::rc::Rc<MovieCalls>,
     escape: std::rc::Rc<std::cell::Cell<bool>>,
     key: std::rc::Rc<std::cell::Cell<i32>>,
+    ui_sounds: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
 }
+
+struct RecordingSound(
+    &'static str,
+    std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+);
+impl AudioSource for RecordingSound {
+    fn update(&mut self) {}
+    fn play(&mut self, _: bool) {
+        unreachable!("title cues should restart once");
+    }
+    fn restart(&mut self) {
+        unreachable!("title cues should specify the loop mode");
+    }
+    fn restart_with_looping(&mut self, looping: bool) {
+        assert!(!looping);
+        self.1.lock().unwrap().push(self.0);
+    }
+    fn pause(&mut self) {}
+    fn resume(&mut self) {}
+    fn stop(&mut self) {
+        if self.0 == "wa001" {
+            self.1.lock().unwrap().push("stopped wa001");
+        }
+    }
+    fn state(&self) -> AudioSourceState {
+        AudioSourceState::Stopped
+    }
+}
+impl AudioMemorySource for RecordingSound {
+    fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
+}
+
 impl CoverHarness {
     fn new(kind: Option<CoverKind>, intro: bool) -> Self {
         let calls = std::rc::Rc::new(MovieCalls::default());
@@ -591,12 +625,17 @@ impl CoverHarness {
         let service = ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(
             TestPal3Service(calls.clone()),
         );
+        let ui_sounds = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sources = shared::openpal3::ui::SaveBrowserSound::ALL.map(|cue| {
+            Some(Box::new(RecordingSound(cue.asset(), ui_sounds.clone()))
+                as Box<dyn AudioMemorySource>)
+        });
         let director = shared::openpal3::ui::Pal3StartMenuDirector::create_with_save_assets(
             service,
             ComRc::from_object(TestInput(escape.clone(), key.clone())),
             "test-assets",
             None,
-            Default::default(),
+            std::rc::Rc::new(std::cell::RefCell::new(sources)),
             (kind == Some(CoverKind::Pal3a)).then(|| "Inherit the completion save?".into()),
         );
         let layer = director
@@ -612,6 +651,7 @@ impl CoverHarness {
             calls,
             escape,
             key,
+            ui_sounds,
         }
     }
     fn frame(&self, x: f64, y: f64, down: bool, dt: f32) {
@@ -640,6 +680,93 @@ fn cover_key(native: &CoverHarness, key: radiance::input::Key) {
     native.key.set(key as i32);
     native.frame(0., 0., false, 0.016);
     native.key.set(-1);
+}
+
+#[test]
+fn cover_button_sounds_follow_accepted_releases_and_native_rejection() {
+    for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
+        for (index, (x, y)) in [
+            (100., 215.),
+            (600., 215.),
+            (200., 40.),
+            (450., 40.),
+            (200., 500.),
+            (450., 500.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let native = CoverHarness::new(Some(kind), false);
+            native.recorder.set_display_size(800, 600);
+            for _ in 0..18 {
+                native.frame(0., 0., false, 0.1);
+            }
+            native.frame(x, y, false, 0.016);
+            native.frame(x, y, true, 0.016);
+            native.frame(799., 599., false, 0.016);
+            native.frame(x, y, true, 0.016);
+            native.frame(x, y, true, 0.016);
+            assert!(native.ui_sounds.lock().unwrap().is_empty());
+            native.frame(x, y, false, 0.016);
+            native.frame(x, y, false, 0.016);
+            let expected: &[_] = if kind == CoverKind::Pal3a && matches!(index, 1 | 4) {
+                &[]
+            } else {
+                &["wa001"]
+            };
+            assert_eq!(native.ui_sounds.lock().unwrap().as_slice(), expected);
+            if index == 2 {
+                assert!(cover_update(&native));
+                native.director.deactivate();
+                assert_eq!(native.ui_sounds.lock().unwrap().as_slice(), ["wa001"]);
+            } else if index == 5 {
+                assert!(!cover_update(&native));
+                cover_click(&native, 200., 40.);
+                assert_eq!(
+                    native.ui_sounds.lock().unwrap().as_slice(),
+                    ["wa001", "wa004"]
+                );
+                assert_eq!(native.calls.new_games.get(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn title_panel_return_plays_one_sound_only_on_the_accepted_click() {
+    for (kind, open_x, open_y) in [
+        (CoverKind::Pal3, 450., 40.),
+        (CoverKind::Pal3a, 450., 40.),
+        (CoverKind::Pal3, 100., 215.),
+        (CoverKind::Pal3a, 100., 215.),
+        (CoverKind::Pal3, 600., 215.),
+    ] {
+        let native = CoverHarness::new(Some(kind), false);
+        native.recorder.set_display_size(800, 600);
+        for _ in 0..18 {
+            native.frame(0., 0., false, 0.1);
+        }
+        cover_click(&native, open_x, open_y);
+        native.frame(0., 0., false, 0.016);
+        assert_eq!(native.ui_sounds.lock().unwrap().as_slice(), ["wa001"]);
+        native.ui_sounds.lock().unwrap().clear();
+
+        native.frame(780., 560., false, 0.016);
+        native.frame(780., 560., true, 0.016);
+        native.frame(740., 560., false, 0.016);
+        native.frame(780., 560., true, 0.016);
+        native.frame(780., 560., true, 0.016);
+        assert!(native.ui_sounds.lock().unwrap().is_empty());
+        native.frame(780., 560., false, 0.016);
+        native.frame(780., 560., false, 0.016);
+        assert_eq!(native.ui_sounds.lock().unwrap().as_slice(), ["wa001"]);
+
+        cover_click(&native, open_x, open_y);
+        assert_eq!(
+            native.ui_sounds.lock().unwrap().as_slice(),
+            ["wa001", "wa001"]
+        );
+    }
 }
 
 #[test]

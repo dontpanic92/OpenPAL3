@@ -14,6 +14,12 @@ pub(super) enum Snapshot {
     Minigames(ComRc<IPal3MinigameGallery>),
 }
 
+pub(super) enum GalleryAction {
+    None,
+    Play,
+    Return { clicked: bool },
+}
+
 pub(super) struct Gallery {
     snapshot: Option<Snapshot>,
     pub movie: Option<ComRc<IVideoHandle>>,
@@ -48,7 +54,12 @@ impl Gallery {
         self.blocked = false;
     }
 
-    pub fn paint(&mut self, ui: &ComRc<IUiHost>, atlas: &ComRc<IPal3UiAtlas>, escape: bool) -> i32 {
+    pub fn paint(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        atlas: &ComRc<IPal3UiAtlas>,
+        escape: bool,
+    ) -> GalleryAction {
         ui.set_press_latch(-1);
         let down = ui.mouse_down(0);
         let press = down && !self.prev_down;
@@ -65,7 +76,7 @@ impl Gallery {
             1.,
         );
         let Some(c) = Canvas::fitted(ui, Some(atlas)) else {
-            return -2;
+            return GalleryAction::None;
         };
         if let Some(movie) = self.movie.clone() {
             if escape || movie.state() == 0 {
@@ -73,7 +84,7 @@ impl Gallery {
                 self.movie = None;
                 self.held = -1;
                 self.blocked = true;
-                return -2;
+                return GalleryAction::None;
             }
             let w = f64::from(movie.width());
             let h = f64::from(movie.height());
@@ -86,16 +97,16 @@ impl Gallery {
                     [0., 0., 1., 1.],
                 )
             });
-            return -2;
+            return GalleryAction::None;
         }
         if self.blocked && !down {
             self.blocked = false;
         }
         if escape {
-            return -1;
+            return GalleryAction::Return { clicked: false };
         }
         let Some(snapshot) = self.snapshot.clone() else {
-            return -2;
+            return GalleryAction::None;
         };
         let p = Pointer {
             x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
@@ -113,7 +124,7 @@ impl Gallery {
         } else {
             3
         };
-        let mut action = -2;
+        let mut action = GalleryAction::None;
         c.clip([0., 0., 800., 600.], |c| {
             let root = if movies {
                 "ui/menu/qcym/"
@@ -190,7 +201,7 @@ impl Gallery {
                     if release && over && self.held == i {
                         self.selected = i;
                         self.feedback.clear();
-                        action = i;
+                        action = GalleryAction::Play;
                     }
                 }
             }
@@ -219,7 +230,7 @@ impl Gallery {
                     self.held = count;
                 }
                 if release && back && self.held == count {
-                    action = -1;
+                    action = GalleryAction::Return { clicked: true };
                 }
             }
             let exit_sprite = format!("ui/menu/sub_exit{}.tga", variant(back, down));

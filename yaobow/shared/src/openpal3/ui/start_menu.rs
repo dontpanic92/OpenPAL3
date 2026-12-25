@@ -11,9 +11,12 @@ use radiance_scripting::comdef::services::{IAudioSource, IInputService, IVideoHa
 use super::{
     canvas::{Canvas, Pointer},
     cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
-    gallery::{Gallery, Snapshot},
+    gallery::{Gallery, GalleryAction, Snapshot},
     save_font::SaveFont,
-    save_load::{Browser, BrowserKeys, confirmation_no, confirmation_yes, paint_confirmation_text},
+    save_load::{
+        Browser, BrowserKeys, SaveBrowserSound, confirmation_no, confirmation_yes,
+        paint_confirmation_text,
+    },
 };
 use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
 
@@ -60,6 +63,8 @@ struct State {
     batch: Batch,
 }
 
+pub type Pal3TitleSounds = Rc<RefCell<[Option<Box<dyn AudioMemorySource>>; 4]>>;
+
 pub struct Pal3StartMenuDirector {
     service: ComRc<IPal3Service>,
     input: ComRc<IInputService>,
@@ -67,7 +72,7 @@ pub struct Pal3StartMenuDirector {
     atlas: Option<ComRc<IPal3UiAtlas>>,
     art: Option<CoverArt>,
     bgm: Option<ComRc<IAudioSource>>,
-    save_sounds: RefCell<[Option<Box<dyn AudioMemorySource>>; 4]>,
+    sounds: Pal3TitleSounds,
     carryover_text: Option<String>,
     state: RefCell<State>,
 }
@@ -88,7 +93,7 @@ impl Pal3StartMenuDirector {
         input: ComRc<IInputService>,
         asset_path: &str,
         font: Option<Rc<SaveFont>>,
-        save_sounds: [Option<Box<dyn AudioMemorySource>>; 4],
+        sounds: Pal3TitleSounds,
         carryover_text: Option<String>,
     ) -> ComRc<IDirector> {
         let atlas = service.create_ui_atlas(asset_path);
@@ -104,7 +109,7 @@ impl Pal3StartMenuDirector {
             atlas,
             art,
             bgm,
-            save_sounds: RefCell::new(save_sounds),
+            sounds,
             carryover_text,
             state: RefCell::new(State {
                 browser,
@@ -115,13 +120,19 @@ impl Pal3StartMenuDirector {
         })
     }
 
+    fn play_sound(&self, cue: SaveBrowserSound) {
+        if let Some(sound) = &mut self.sounds.borrow_mut()[cue as usize] {
+            sound.restart_with_looping(false);
+        }
+    }
+
     fn dispatch(&self, s: &mut State, wid: i32) {
-        if s.closing
-            || s.credits.active
-            || s.cover_input_blocked
-            || s.carryover_prompt
-            || s.mode != Mode::Main
-        {
+        if s.credits.active || s.cover_input_blocked || s.carryover_prompt || s.mode != Mode::Main {
+            return;
+        }
+        if s.closing {
+            // The cover rejection and the save scrollbar use the same wa004 sample.
+            self.play_sound(SaveBrowserSound::Scroll);
             return;
         }
         match wid {
@@ -139,6 +150,8 @@ impl Pal3StartMenuDirector {
                     .is_some_and(|a| a.has_sprite(PAL3_BUTTON) && a.has_sprite("ui/uilib/zzq.tga"))
                 {
                     s.credits.open();
+                } else {
+                    return;
                 }
             }
             1 => {
@@ -160,6 +173,8 @@ impl Pal3StartMenuDirector {
                     if let Some(bgm) = &self.bgm {
                         bgm.pause();
                     }
+                } else {
+                    return;
                 }
             }
             4 => {
@@ -174,10 +189,13 @@ impl Pal3StartMenuDirector {
                 if let Some(snapshot) = self.service.minigame_gallery(&self.asset_path) {
                     s.minigames.begin(Snapshot::Minigames(snapshot));
                     s.mode = Mode::Bbty;
+                } else {
+                    return;
                 }
             }
-            _ => {}
+            _ => return,
         }
+        self.play_sound(SaveBrowserSound::Select);
     }
 }
 
@@ -234,13 +252,18 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         if let Some(bgm) = &self.bgm {
             bgm.stop();
         }
-        for sound in self.save_sounds.borrow_mut().iter_mut().flatten() {
-            sound.stop();
+        let mut sounds = self.sounds.borrow_mut();
+        for cue in SaveBrowserSound::ALL {
+            if cue != SaveBrowserSound::Select
+                && let Some(sound) = &mut sounds[cue as usize]
+            {
+                sound.stop();
+            }
         }
     }
 
     fn update(&self, _dt: f32) -> Option<ComRc<IDirector>> {
-        for sound in self.save_sounds.borrow_mut().iter_mut().flatten() {
+        for sound in self.sounds.borrow_mut().iter_mut().flatten() {
             sound.update();
         }
         let mut s = self.state.borrow_mut();
@@ -396,21 +419,25 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 } else {
                     s.minigames.paint(&ui, atlas, escape)
                 };
-                if action == -1 {
-                    s.mode = Mode::Main;
-                    s.cover_input_blocked = ui.mouse_down(0) || ui.mouse_down(1);
-                    if movie {
-                        if let Some(bgm) = &self.bgm {
+                match action {
+                    GalleryAction::None => {}
+                    GalleryAction::Return { clicked } => {
+                        if clicked {
+                            self.play_sound(SaveBrowserSound::Select);
+                        }
+                        s.mode = Mode::Main;
+                        s.cover_input_blocked = ui.mouse_down(0) || ui.mouse_down(1);
+                        if movie && let Some(bgm) = &self.bgm {
                             bgm.resume();
                         }
                     }
-                }
-                if action >= 0 {
-                    s.intent = if movie {
-                        Intent::ReplayMovie
-                    } else {
-                        Intent::PlayMinigame
-                    };
+                    GalleryAction::Play => {
+                        s.intent = if movie {
+                            Intent::ReplayMovie
+                        } else {
+                            Intent::PlayMinigame
+                        };
+                    }
                 }
                 return;
             }
@@ -432,9 +459,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 };
                 s.load_prev_down = down;
                 for cue in s.browser.take_sounds() {
-                    if let Some(sound) = &mut self.save_sounds.borrow_mut()[cue as usize] {
-                        sound.restart_with_looping(false);
-                    }
+                    self.play_sound(cue);
                 }
                 let delete = std::mem::take(&mut s.browser.delete_requested);
                 if delete > 0 {

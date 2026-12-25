@@ -459,6 +459,7 @@ impl Browser {
                 [ex, ey, 56., 62.],
             );
             if interactive && p.button(&mut self.held, 104, back) {
+                self.sounds.push(SaveBrowserSound::Select);
                 action = -1;
             }
         }
@@ -791,6 +792,7 @@ impl Browser {
                     64.,
                 );
                 if interactive && p.button(&mut self.held, 104, back) {
+                    self.sounds.push(SaveBrowserSound::Select);
                     action = -1;
                 }
             }
