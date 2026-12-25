@@ -640,6 +640,7 @@ pub(super) fn create_lua_vm(
         cmd!(vm, "npc", "FloatTo", npc_float_to, handle: number, x: number, y: number, z: number);
     }
     cmd!(vm, "npc", "Follow", npc_follow, handle: number, target: number);
+    cmd!(vm, "npc", "FollowPlayer", npc_follow_player, handle: number);
     cmd!(vm, "npc", "SetFollowDist", npc_set_follow_dist, handle: number, dist: number);
     cmd!(vm, "npc", "Stop", npc_stop, a: number);
     cmd!(vm, "npc", "SetVisible", npc_set_visible, a: number, b: number);

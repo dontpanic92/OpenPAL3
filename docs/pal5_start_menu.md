@@ -1121,6 +1121,15 @@ resolution, `npc.Follow`, and `npc.SetFollowDist`, clears follow state on
 `npc.Stop`, scripted movement/patrol overrides, and target `npc.Destroy`, and
 removes both commands from `STUBS`.
 
+`npc.FollowPlayer(npc_id)` uses the same follow task in both games. Its
+executor resolves the NPC and the current leader before calling `Actor::Follow`
+(PAL5 `0x872d10`, PAL5Q `0x8afa40`); neither actor is optional. The
+leader lookup happens when the command executes, not each frame. Yaobow
+keeps player roles separate from NPC handles and reads the bound leader's
+live position and move mode. If that role stops being the active leader,
+the follower idles rather than chasing the replacement. Following the old
+leader as a non-leader actor would require per-role field simulation.
+
 Both binaries also share `map.ChangeFog(start_pct, end_pct, r, g, b, duration_ms)`
 (PAL5 `0x87d1b0` -> opcode `0x1a` at `0x7dd908` -> `FogController::ChangeFog`
 `0x7624d0` / `Update` `0x7625a0`, 33 uncommented Lua callsites; PAL5Q `0x8bd330`

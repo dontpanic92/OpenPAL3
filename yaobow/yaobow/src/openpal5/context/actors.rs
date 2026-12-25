@@ -275,9 +275,32 @@ impl NpcPatrol {
 }
 
 pub(super) struct NpcFollow {
-    target: i32,
+    target: FollowTarget,
     waiting: bool,
     side_pref: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowTarget {
+    Npc(i32),
+    Player(i32),
+}
+
+impl FollowTarget {
+    fn pose(
+        self,
+        npcs: &HashMap<i32, Npc>,
+        leader: Option<(i32, Vec3, i32)>,
+    ) -> Option<(Vec3, i32)> {
+        match self {
+            Self::Npc(handle) => npcs
+                .get(&handle)
+                .map(|npc| (npc.entity.transform().borrow().position(), npc.move_mode)),
+            Self::Player(role) => leader
+                .filter(|&(leader_role, _, _)| role == leader_role)
+                .map(|(_, pos, move_mode)| (pos, move_mode)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -297,7 +320,7 @@ enum FollowStep {
 }
 
 impl NpcFollow {
-    fn new(target: i32) -> Self {
+    fn new(target: FollowTarget) -> Self {
         Self {
             target,
             waiting: true,
@@ -1362,24 +1385,37 @@ impl Pal5ScriptContext {
         }
         let handle = handle.trunc() as i32;
         let target = target.trunc() as i32;
-        if handle == target || !self.npcs.contains_key(&handle) || !self.npcs.contains_key(&target)
-        {
+        if handle == target || !self.npcs.contains_key(&target) {
             return;
         }
-        let already_following = self
-            .npcs
-            .get(&handle)
-            .is_some_and(|npc| npc.follow.is_some());
-        if already_following {
+        self.start_npc_follow(handle, FollowTarget::Npc(target));
+    }
+
+    pub fn npc_follow_player(&mut self, handle: f64) {
+        if !handle.is_finite() {
+            log::warn!("PAL5: invalid npc.FollowPlayer handle {handle}");
+            return;
+        }
+        let Some(&role) = self.party.first() else {
+            log::warn!("PAL5: npc.FollowPlayer({handle}) has no active leader");
+            return;
+        };
+        self.start_npc_follow(handle as i32, FollowTarget::Player(role));
+    }
+
+    fn start_npc_follow(&mut self, handle: i32, target: FollowTarget) {
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            log::warn!("PAL5: could not start following for unknown NPC {handle}");
+            return;
+        };
+        if npc.follow.is_some() {
             // Retail FSM::ChangeState(9, target) is a no-op when already in FollowState.
             return;
         }
-        if let Some(npc) = self.npcs.get_mut(&handle) {
-            npc.move_target = None;
-            npc.patrol = None;
-            npc.turn_target = None;
-            npc.follow = Some(NpcFollow::new(target));
-        }
+        npc.move_target = None;
+        npc.patrol = None;
+        npc.turn_target = None;
+        npc.follow = Some(NpcFollow::new(target));
         self.play_npc_anim(handle, IDLE, true);
     }
 
@@ -1402,9 +1438,13 @@ impl Pal5ScriptContext {
             .filter_map(|(&handle, npc)| npc.follow.is_some().then_some(handle))
             .collect();
         followers.sort_unstable();
+        let leader = self
+            .party
+            .first()
+            .map(|&role| (role, self.player_pos, self.player_move_mode));
 
         for handle in followers {
-            let Some((pos, follow_dist, speed_scale, target_handle)) =
+            let Some((pos, follow_dist, speed_scale, target)) =
                 self.npcs.get(&handle).and_then(|npc| {
                     npc.follow.as_ref().map(|follow| {
                         (
@@ -1418,16 +1458,12 @@ impl Pal5ScriptContext {
             else {
                 continue;
             };
-            let Some((target_pos, target_move_mode)) =
-                self.npcs.get(&target_handle).map(|target| {
-                    (
-                        target.entity.transform().borrow().position(),
-                        target.move_mode,
-                    )
-                })
-            else {
+            let Some((target_pos, target_move_mode)) = target.pose(&self.npcs, leader) else {
                 if let Some(npc) = self.npcs.get_mut(&handle) {
                     npc.follow = None;
+                }
+                if matches!(target, FollowTarget::Player(_)) {
+                    self.play_npc_anim(handle, IDLE, true);
                 }
                 continue;
             };
@@ -1665,7 +1701,7 @@ impl Pal5ScriptContext {
             if npc
                 .follow
                 .as_ref()
-                .is_some_and(|follow| follow.target == handle)
+                .is_some_and(|follow| follow.target == FollowTarget::Npc(handle))
             {
                 npc.follow = None;
             }
@@ -2716,7 +2752,7 @@ mod tests {
 
     #[test]
     fn npc_follow_hysteresis_and_speed_match_retail_follow_state() {
-        let mut follow = NpcFollow::new(401);
+        let mut follow = NpcFollow::new(FollowTarget::Npc(401));
         assert!(follow.waiting);
 
         // Waiting at dist == follow_dist + 10.0 stays waiting and faces the target.
@@ -2781,7 +2817,7 @@ mod tests {
         );
 
         // PAL5 uses 100 u/s run speed (vs PAL5Q's 120 u/s) and does not mirror move_mode on start.
-        let mut pal5_follow = NpcFollow::new(2);
+        let mut pal5_follow = NpcFollow::new(FollowTarget::Npc(2));
         let step = pal5_follow.advance(
             shared::GameType::PAL5,
             Vec3::new(0.0, 0.0, 0.0),
@@ -2845,6 +2881,41 @@ mod tests {
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         }
+    }
+
+    #[test]
+    fn follow_player_tracks_the_bound_leaders_live_pose_and_move_mode() {
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let npcs = HashMap::from([(7, test_npc(42, 1, origin))]);
+        let mut follow = NpcFollow::new(FollowTarget::Player(7));
+        let walk_leader = (7, Vec3::new(80.0, 0.0, 0.0), 0);
+        let (pos, mode) = follow.target.pose(&npcs, Some(walk_leader)).unwrap();
+        assert!(matches!(
+            follow.advance(GameType::PAL5Q, origin, pos, 40.0, mode, 1.0, 0.5),
+            FollowStep::ChaseMove {
+                next_x: 20.0,
+                next_z: 0.0,
+                clip: WALK,
+                sync_move_mode: Some(0),
+                ..
+            }
+        ));
+
+        let run_leader = (7, Vec3::new(0.0, 0.0, 100.0), 1);
+        let (pos, mode) = follow.target.pose(&npcs, Some(run_leader)).unwrap();
+        assert!(matches!(
+            follow.advance(GameType::PAL5Q, origin, pos, 40.0, mode, 1.0, 0.5),
+            FollowStep::ChaseMove {
+                next_x: 0.0,
+                next_z,
+                clip: RUN,
+                ..
+            } if (next_z - 60.0).abs() < 1e-5
+        ));
+        assert!(follow.target.pose(&npcs, None).is_none());
+        assert!(follow.target.pose(&npcs, Some((8, origin, 0))).is_none());
+        let (npc_pos, _) = FollowTarget::Npc(7).pose(&npcs, Some(run_leader)).unwrap();
+        assert_eq!((npc_pos.x, npc_pos.z), (0.0, 0.0));
     }
 
     #[test]
