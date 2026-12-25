@@ -129,6 +129,9 @@ fn set_block_init_function(
 
 pub(super) fn arena_ready(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     let mut scene = vm.vm_context.scene.borrow_mut();
+    if scene.waiting_for_arena_ready {
+        scene.reset_keyboard_walk();
+    }
     scene.waiting_for_arena_ready = false;
     scene.reanchor_field_pet();
     Pal4FunctionState::Completed

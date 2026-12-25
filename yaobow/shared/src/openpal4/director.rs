@@ -709,6 +709,7 @@ impl OpenPAL4Director {
         // the app-context default (locked), since we cancelled the
         // new-game opening script that would normally unlock it.
         app.lock_player(snapshot.player_locked);
+        app.scene.borrow().reset_keyboard_walk();
         app.persistent_state_mut()
             .set_camera_quake(snapshot.camera_quake.clone());
     }

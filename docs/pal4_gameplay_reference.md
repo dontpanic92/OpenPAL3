@@ -5354,6 +5354,80 @@ prepared leap input/support responses, and unrelated UI and script-task
 allocation endpoints. It exercised the real controller dispatch,
 takeoff, clip start, and rate setters, not the game's renderer.
 
+**Keyboard movement across load and unlock.** The field-controller reset
+above is not the whole input handoff. Normal `giArenaLoad` closes the
+arena-ready gate and calls the global input reset `0x00407760` at
+`0x005d245b`. The common tail of `giArenaReady` resets at `0x005d27de`
+before opening the gate at `0x005d29da`; this is not a reset in the
+archive-load request. The common lock/unlock entry also calls the reset
+at `0x00423707`. It clears raw history and reduced action records without
+changing the keyboard map. The outer frame polls at `0x00409234`, before
+the game callback. The adventure callback runs the script before checking
+arena `+0xc4` at `0x0058e128`, so ready or unlock can invalidate input
+already polled on that frame.
+
+An offline replay on both dumps used the native keyboard map setup,
+reset call sites, DirectInput poll wrapper, action reducer, and both
+ordinary walk branches. The adapter supplied keyboard state and clock
+values and replaced load I/O, unrelated controller services, and
+downstream motion. `W` and Up, as distinct keyboard inputs, gave the
+same forward admission:
+
+| Keyboard state after the reset | On reset, before a new poll | Next three polls |
+|---|---|---|
+| Continuously held | No walk | No walk, walk, walk |
+| Released by the first poll, pressed on the second and then held | No walk | No walk, no walk, walk |
+| Released and neutral | No walk | No walk, no walk, no walk |
+
+The stock transitions below agree in both dumps:
+
+- **M14/3 normal load:** `M14::func1004` calls `giArenaLoad` at CSB
+  `00de`. On that frame the outer poll has already run; the syscall
+  closes the gate and resets input. The type-0 load (`0x0058e91d`)
+  schedules `M14_3_init`; its `giArenaReadyRestore` (`0280` or `0294`)
+  returns without a reset because archive `+0x1bc` is zero. After
+  placement and camera preset, `func1004` calls `giArenaReady` at `0168`.
+  That frame's poll is again before the reset. The party pass can run
+  immediately when the gate opens, but sees no eligible keyboard input.
+- **M01/1 save restore:** The local retail slot's `ARENA` record names
+  world `M01`, area `1`, and data `1`. Type-1 loading calls the save
+  manager, whose archive loader (`0x0051aba0`) closes `+0xc4` and sets
+  `+0x1bc`. `M01_1_init` is present; its enqueue takes the `+0xec != 0`
+  branch at `0x0051ad3a`, so the loader does not auto-open the gate.
+  `M01_1_init` calls `giArenaReadyRestore` at `030a` or `031e`.
+  This time the archive flag sends it through `giArenaReady`: poll,
+  reset, ready publication, archive flag clear, then party pass with
+  no eligible keyboard input. This is not a save where no initializer
+  is queued; that branch can open the gate inside the archive loader.
+
+The bounded replays executed the native loader branches and ready and
+party-gate code, supplied slot metadata and the successful initializer
+enqueue at the load boundary, and scheduled the ready calls from the
+shipped CSB. File and scene I/O, unrelated script work, and downstream
+motion were adapted. The recorded order is relative to the ready frame,
+not a count of all engine frames during loading. In both paths, held
+input first moved on the second poll **after ready**; neutral followed
+by a fresh press qualified on its second down poll. A separate control
+shows the closed arena does not prevent the outer poll from requalifying
+a held key; `giArenaReady` clears that buffered result again. PAL4 does
+not need PAL3's release-to-rearm latch. The stock poller identified here
+reads the keyboard and mouse, not a D-pad or analog stick; no delay was
+inferred for OpenPAL4's additional stick mapping.
+
+Both port routes share the physical input source across replacement.
+Before the fix, a headless port probe recorded displacement on the
+first unlocked update for held `W`, and on the first newly pressed
+update for a release/repress sequence. OpenPAL4 now resets the ordinary
+keyboard walk sampler when `giArenaReady` ends a scripted block load
+or a successful save restore applies its snapshot. The port skips the
+ready update's keyboard sample, then requires two down samples of the
+same key before admitting the first keyboard walk. Up is a forward
+alias for `W`, but the two keys qualify independently. Once a key has
+qualified, the normal walk sampler resumes. Stick input, camera, leap,
+and scripted movement retain their existing handling; the fix neither
+runs the native archive initializer on port saves nor changes the
+duration of a load.
+
 A separate descending-owner replay in both retail dumps supplied support
 and segment-hit results, reused the logical actor's loaded animation
 object, and called the next actor prepass (`0x0043ec90` → `0x00442180` →

@@ -3054,6 +3054,14 @@ impl Pal4Scene {
         self.actor_controller.clone()
     }
 
+    pub(super) fn reset_keyboard_walk(&self) {
+        if let Some(controller) = &self.actor_controller {
+            controller
+                .inner::<Pal4PartyController>()
+                .reset_keyboard_walk();
+        }
+    }
+
     pub(super) fn set_active_leader(&self, previous: usize, player_id: usize, in_team: bool) {
         // The native leader swap removes only the outgoing actor, and only if
         // the destination is in the party. Insertion does not clear its hands.
@@ -4788,6 +4796,9 @@ mod tests {
             .find(|entry| gob_name_key(&entry.name) == b"sound001")
             .unwrap();
         input.borrow().press_down(Key::W);
+        tick();
+        assert_eq!(xyz(vm.borrow().vm_context.leader_pos()), xyz(entry));
+        assert!(playing_wb013().is_empty());
         let mut first_in_range = None;
         for scan in 1..=75 {
             random.set_ticks_override(1000 + (scan - 1) * 33);

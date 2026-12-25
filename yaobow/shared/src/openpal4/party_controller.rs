@@ -22,6 +22,8 @@ const KEY_E: i32 = 5;
 const KEY_Q: i32 = 17;
 const KEY_S: i32 = 19;
 const KEY_W: i32 = 23;
+const KEY_UP: i32 = 40;
+const WALK_KEYS: [i32; 5] = [KEY_W, KEY_UP, KEY_S, KEY_A, KEY_D];
 const AXIS_LX: i32 = 0;
 const AXIS_LY: i32 = 1;
 const AXIS_RX: i32 = 2;
@@ -54,6 +56,7 @@ pub(crate) struct Pal4PartyController {
     camera: ComRc<ICameraControl>,
     leap_marker: Option<ComRc<IEntity>>,
     leap_input: Cell<SpacePulse>,
+    keyboard_walk: Cell<KeyboardWalk>,
     locked: Cell<bool>,
     facing: Cell<[f32; 2]>,
     facing_seeded: Cell<bool>,
@@ -78,10 +81,23 @@ impl Pal4PartyController {
             camera,
             leap_marker,
             leap_input: Cell::default(),
+            keyboard_walk: Cell::new(KeyboardWalk::Live),
             locked: Cell::new(true),
             facing: Cell::new([0., 1.]),
             facing_seeded: Cell::new(false),
         })
+    }
+
+    pub(super) fn reset_keyboard_walk(&self) {
+        self.keyboard_walk.set(KeyboardWalk::ResetFrame);
+    }
+
+    fn sample_walk_keys(&self) -> WalkKeys {
+        let keys = WALK_KEYS.map(|key| self.input.key_down(key));
+        let mut state = self.keyboard_walk.get();
+        let keys = state.sample(keys);
+        self.keyboard_walk.set(state);
+        keys
     }
 
     fn leader(&self) -> Option<usize> {
@@ -201,6 +217,7 @@ impl IComponentImpl for Pal4PartyController {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, dt: f32) {
+        let walk_keys = self.sample_walk_keys();
         let mut pulse = self.leap_input.get();
         let input = pulse.sample(self.input.key_down(KEY_SPACE), Instant::now());
         self.leap_input.set(pulse);
@@ -286,7 +303,7 @@ impl IComponentImpl for Pal4PartyController {
             return;
         }
 
-        let [mut lx, mut lz] = match WalkInput::sample(&self.input) {
+        let [mut lx, mut lz] = match WalkInput::sample(walk_keys, &self.input) {
             WalkInput::Idle => [0., 0.],
             WalkInput::Requested(direction) => direction,
         };
@@ -397,15 +414,45 @@ impl IComponentImpl for Pal4PartyController {
     }
 }
 
+type WalkKeys = [bool; WALK_KEYS.len()];
+
+#[derive(Clone, Copy)]
+enum KeyboardWalk {
+    Live,
+    ResetFrame,
+    Requalifying(WalkKeys),
+}
+
+impl KeyboardWalk {
+    fn sample(&mut self, keys: WalkKeys) -> WalkKeys {
+        match *self {
+            Self::Live => keys,
+            Self::ResetFrame => {
+                // Ready runs after this frame's input sample, which retail clears.
+                *self = Self::Requalifying([false; WALK_KEYS.len()]);
+                [false; WALK_KEYS.len()]
+            }
+            Self::Requalifying(previous) => {
+                let accepted = std::array::from_fn(|i| previous[i] && keys[i]);
+                *self = if accepted.iter().any(|&down| down) {
+                    Self::Live
+                } else {
+                    Self::Requalifying(keys)
+                };
+                accepted
+            }
+        }
+    }
+}
+
 enum WalkInput {
     Idle,
     Requested([f32; 2]),
 }
 
 impl WalkInput {
-    fn sample(input: &IInputService) -> Self {
-        let [forward, back, left, right] =
-            [KEY_W, KEY_S, KEY_A, KEY_D].map(|key| input.key_down(key));
+    fn sample([forward, up, back, left, right]: WalkKeys, input: &IInputService) -> Self {
+        let forward = forward || up;
         let [stick_x, stick_y] = [AXIS_LX, AXIS_LY].map(|axis| input.axis(axis));
         let x_active = stick_x > DEADZONE || stick_x < -DEADZONE;
         let y_active = stick_y > DEADZONE || stick_y < -DEADZONE;
@@ -578,6 +625,78 @@ mod tests {
     }
 
     #[test]
+    fn ready_keyboard_walk_requires_two_down_samples_without_waiting_for_release() {
+        for key in [Key::W, Key::Up] {
+            for (samples, expected) in [
+                (
+                    [true, true, true, true, false],
+                    [false, false, true, true, false],
+                ),
+                (
+                    [true, false, true, true, false],
+                    [false, false, false, true, false],
+                ),
+                (
+                    [false, true, true, true, false],
+                    [false, false, true, true, false],
+                ),
+                ([false; 5], [false; 5]),
+            ] {
+                let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+                    RefCell::new(Input),
+                ))));
+                let (controller, _, entities, _) =
+                    setup_with_input(CoreScene::create(), 0., input.clone());
+                controller.lock_control(false);
+                if samples[0] {
+                    input.borrow().press_down(key);
+                    controller.on_updating(0.016);
+                    assert!(entities[0].position_z() < 0.);
+                    input.borrow().end_frame();
+                }
+                controller
+                    .inner::<Pal4PartyController>()
+                    .reset_keyboard_walk();
+
+                let mut held = samples[0];
+                for (scan, (down, moves)) in samples.into_iter().zip(expected).enumerate() {
+                    if down != held {
+                        if down {
+                            input.borrow().press_down(key);
+                        } else {
+                            input.borrow().release(key);
+                        }
+                        held = down;
+                    }
+                    let before = entities[0].position_z();
+                    controller.on_updating(0.016);
+                    assert_eq!(
+                        entities[0].position_z() < before,
+                        moves,
+                        "{key:?}, {samples:?}, scan {scan}"
+                    );
+                    input.borrow().end_frame();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ready_reset_does_not_gate_stick_movement() {
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(Input),
+        ))));
+        input.borrow().set_axis(Axis::LeftStickY, 1.);
+        let (controller, _, entities, _) = setup_with_input(CoreScene::create(), 0., input);
+        controller.lock_control(false);
+        controller
+            .inner::<Pal4PartyController>()
+            .reset_keyboard_walk();
+        controller.on_updating(0.016);
+        assert!(entities[0].position_z() < 0.);
+    }
+
+    #[test]
     fn walk_request_distinguishes_opposing_directions_from_idle_before_projection() {
         for (keys, expected) in [
             (&[][..], None),
@@ -585,8 +704,9 @@ mod tests {
             (&[Key::W, Key::A, Key::S, Key::D][..], Some([0., 0.])),
         ] {
             let (controller, _, _, _) = setup_with_keys(0., keys);
-            let input = &controller.inner::<Pal4PartyController>().input;
-            let request = match WalkInput::sample(input) {
+            let controller = controller.inner::<Pal4PartyController>();
+            let request = match WalkInput::sample(controller.sample_walk_keys(), &controller.input)
+            {
                 WalkInput::Idle => None,
                 WalkInput::Requested(direction) => Some(direction),
             };
