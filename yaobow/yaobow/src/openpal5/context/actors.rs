@@ -46,7 +46,8 @@ pub(super) struct NpcMove {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ScriptedGroundMove {
     side_preference: bool,
-    blocked_for: f32,
+    stalled_for: f32,
+    progress_anchor: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -87,12 +88,26 @@ impl ScriptedGroundMove {
         if player {
             return BlockedScriptedStep::Cancel;
         }
-        self.blocked_for += delta_sec;
-        if self.blocked_for >= 3.0 {
+        if self.stall_timed_out(delta_sec) {
             BlockedScriptedStep::Arrive
         } else {
             BlockedScriptedStep::Retry
         }
+    }
+
+    fn accepted_npc_step_times_out(&mut self, position: Vec3, delta_sec: f32) -> bool {
+        if Vec3::sub(&position, &self.progress_anchor.into()).norm() < 1.0 {
+            self.stall_timed_out(delta_sec)
+        } else {
+            self.progress_anchor = [position.x, position.y, position.z];
+            self.stalled_for = 0.0;
+            false
+        }
+    }
+
+    fn stall_timed_out(&mut self, delta_sec: f32) -> bool {
+        self.stalled_for += delta_sec;
+        self.stalled_for >= 3.0
     }
 }
 
@@ -472,7 +487,7 @@ impl Pal5ScriptContext {
                 continue;
             };
             let target = movement.target;
-            let current = npc.entity.transform().borrow().position();
+            let mut current = npc.entity.transform().borrow().position();
             let step = movement.step_distance(delta_sec);
             if let Some((dx, dz)) = movement.backward_facing(current) {
                 set_npc_facing(npc, dx, dz);
@@ -494,21 +509,21 @@ impl Pal5ScriptContext {
                         step.min(distance),
                         &mut grounded.side_preference,
                     ) {
-                        grounded.blocked_for = 0.0;
-                        npc.entity
-                            .transform()
-                            .borrow_mut()
-                            .set_position(&Vec3::new(x, y, z));
-                        continue;
-                    }
-                    match grounded.on_blocked(false, delta_sec) {
-                        BlockedScriptedStep::Retry => continue,
-                        BlockedScriptedStep::Cancel => {
-                            npc.move_target = None;
-                            movement_done.push(*handle);
+                        current = Vec3::new(x, y, z);
+                        npc.entity.transform().borrow_mut().set_position(&current);
+                        if !grounded.accepted_npc_step_times_out(current, delta_sec) {
                             continue;
                         }
-                        BlockedScriptedStep::Arrive => {}
+                    } else {
+                        match grounded.on_blocked(false, delta_sec) {
+                            BlockedScriptedStep::Retry => continue,
+                            BlockedScriptedStep::Cancel => {
+                                npc.move_target = None;
+                                movement_done.push(*handle);
+                                continue;
+                            }
+                            BlockedScriptedStep::Arrive => {}
+                        }
                     }
                 }
                 let y =
@@ -669,7 +684,6 @@ impl Pal5ScriptContext {
                     scene.server_map(),
                     contacts,
                 ) {
-                    self.player_script_move.ground.blocked_for = 0.0;
                     self.apply_player_position(Vec3::new(x, y, z));
                     self.apply_player_facing(facing);
                     self.set_leader_anim(clip, true);
@@ -2421,6 +2435,30 @@ mod tests {
         assert_eq!(npc.on_blocked(false, 2.75), Retry);
         assert_eq!(npc.on_blocked(false, 0.125), Retry);
         assert_eq!(npc.on_blocked(false, 0.125), Arrive);
+    }
+
+    #[test]
+    fn npc_small_accepted_steps_share_the_full_obstruction_timer() {
+        use BlockedScriptedStep::{Arrive, Retry};
+
+        let mut motion = ScriptedGroundMove::default();
+        assert_eq!(motion.on_blocked(false, 2.5), Retry);
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(0.5, 0.0, 0.0), 0.25));
+        assert!(motion.accepted_npc_step_times_out(Vec3::new(0.25, 0.0, 0.0), 0.25));
+
+        let mut motion = ScriptedGroundMove::default();
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(0.25, 0.0, 0.0), 2.75));
+        assert_eq!(motion.on_blocked(false, 0.25), Arrive);
+    }
+
+    #[test]
+    fn npc_progress_resets_at_one_xyz_unit_from_the_saved_anchor() {
+        let mut motion = ScriptedGroundMove::default();
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 5.0, 20.0), 0.25));
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 5.5, 20.0), 2.75));
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.0), 0.25));
+        assert!(!motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.5), 2.75));
+        assert!(motion.accepted_npc_step_times_out(Vec3::new(10.0, 6.0, 20.5), 0.25));
     }
 
     #[test]

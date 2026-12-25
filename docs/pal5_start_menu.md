@@ -1405,8 +1405,19 @@ arrival handler in both PAL5 (`0x7bb124`–`0x7bb1f4`) and PAL5Q
 by title: both NPC constructors set kind 1 (`0x7e51f2`/`0x80f592`),
 whereas the leader is kind 0. Native formation-controlled NPCs have
 separate recovery branches; the port does not model those here.
-`FloatTo` truncates all three coordinates and moves without a floor ray. Its intermediate Y
-stays fixed when within one unit of the target Y; the final snap uses the
+
+Accepted grounded steps also count toward the same timer when the new
+position is less than one unit from the saved XYZ progress anchor (PAL5
+`0x7baf54`–`0x7bb0d2`; PAL5Q `0x7c263e`–`0x7c2878`). At one unit or
+more, the step replaces the anchor and clears the timer. At three seconds
+of low progress, an ordinary NPC first keeps the accepted position, then
+runs grounded arrival from that height; a leader keeps moving without
+calling either timeout callback. A fresh task starts with a zero anchor.
+The port tracks this within the active move; native pooled-task anchor
+retention on reentry and PAL5Q actor-linked recovery are separate.
+
+`FloatTo` truncates all three coordinates and moves without a floor ray. Its
+intermediate Y stays fixed when within one unit of the target Y; the final snap uses the
 explicit height. It captures the actor's speed scale at command entry against
 a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`).
 
