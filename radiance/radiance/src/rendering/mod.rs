@@ -4,6 +4,7 @@ mod engine;
 mod factory;
 mod frame_plan;
 mod material;
+mod pal4_shadow;
 mod platform;
 mod program;
 mod render_object;
@@ -35,6 +36,10 @@ pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef, LitMaterialDef,
     MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams, SimpleMaterialDef,
     TextureAnimation, decode_texture_data,
+};
+pub use pal4_shadow::{
+    Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex, Pal4WorldShadow,
+    Pal4WorldShadowSource,
 };
 pub use platform::Window;
 pub use program::{

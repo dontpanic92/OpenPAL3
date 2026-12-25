@@ -8,6 +8,7 @@ use super::frame_plan_compiler::{
 use super::image::Image;
 use super::image_view::ImageView;
 use super::logical_target::LogicalRenderPath;
+use super::pal4_shadow_receiver::Pal4WorldShadowCache;
 use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::render_pass::{RenderPass, SceneSplit};
@@ -24,6 +25,7 @@ use super::{
 };
 use crate::scene::{Bloom, Viewport};
 use crate::{imgui::ImguiFrame, rendering::vulkan::imgui::ImguiRenderer};
+use crate::{math::Mat44, rendering::Pal4WorldShadow};
 use ash::prelude::VkResult;
 use ash::vk;
 use std::cell::RefCell;
@@ -37,6 +39,8 @@ pub struct SwapChain {
     physical_device: vk::PhysicalDevice,
     pub(super) device: Rc<Device>,
     allocator: Rc<vk_mem::Allocator>,
+    command_runner: Rc<AdhocCommandRunner>,
+    pal4_world_shadows: Pal4WorldShadowCache,
     pub(super) descriptor_manager: Rc<DescriptorManager>,
     command_pool: vk::CommandPool,
     handle: vk::SwapchainKHR,
@@ -269,6 +273,8 @@ impl SwapChain {
             physical_device,
             device,
             allocator: allocator.clone(),
+            command_runner: command_runner.clone(),
+            pal4_world_shadows: Pal4WorldShadowCache::default(),
             descriptor_manager: descriptor_manager.clone(),
             command_pool,
             handle,
@@ -431,6 +437,7 @@ impl SwapChain {
         main_ubo: &PerFrameUniformBuffer,
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
         scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
+        pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
     ) -> Result<(vk::CommandBuffer, bool), vk::Result> {
         let has_shadow = compiled
             .pre_scene_ops
@@ -953,6 +960,7 @@ impl SwapChain {
                 scatter,
                 reflection_lists.sun,
                 snapshot,
+                pal4_shadows,
             )?;
         } else if fullscreen_composite {
             // Native mode with bloom:
@@ -978,6 +986,7 @@ impl SwapChain {
                 compiled,
                 dub_manager,
                 snapshot,
+                pal4_shadows,
             );
             self.device.cmd_end_render_pass(command_buffer);
             self.record_scatter_source(
@@ -1061,6 +1070,7 @@ impl SwapChain {
                 compiled,
                 dub_manager,
                 snapshot,
+                pal4_shadows,
             );
 
             if native_scatter {
@@ -1230,9 +1240,38 @@ impl SwapChain {
         compiled: &CompiledFramePlan,
         draws: &DrawFrame,
         snapshot: Option<(usize, vk::DescriptorSet)>,
+        pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
     ) {
         let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
         let device = self.device.as_ref();
+        let shadow_pass = snapshot.map_or(target.render_pass, |(index, _)| {
+            self.harbor_water.as_ref().unwrap().snapshots[index]
+                .scene
+                .render_pass()
+                .vk_render_pass()
+        });
+        self.pal4_world_shadows.prepare(
+            image,
+            shadow_pass,
+            pal4_shadows.map_or(&[], |(shadows, _)| shadows),
+            &self.device,
+            self.instance.vk_instance(),
+            self.physical_device,
+            &self.allocator,
+            &self.command_runner,
+        );
+        self.pal4_world_shadows.record_masks(image, command);
+        let record_receivers = || {
+            if let Some((_, world_to_clip)) = pal4_shadows {
+                device.cmd_set_viewport(command, rect);
+                self.pal4_world_shadows.record_receivers(
+                    image,
+                    command,
+                    world_to_clip,
+                    vk::Rect2D::default().extent(target.extent),
+                );
+            }
+        };
         let begin_scene = |pass, clear_values: &[vk::ClearValue]| {
             let begin = vk::RenderPassBeginInfo::default()
                 .render_pass(pass)
@@ -1284,6 +1323,7 @@ impl SwapChain {
                     clear_values,
                 );
             }
+            record_receivers();
             draws.record_quads(device, command, pipelines);
             return;
         };
@@ -1309,6 +1349,7 @@ impl SwapChain {
             rect,
             clear_values,
         );
+        record_receivers();
         let after_draws = compiled.collect_after_refraction_draws(main_draw_list);
         Self::bind_scene_set(
             device,
@@ -1526,6 +1567,7 @@ impl SwapChain {
         scatter: Option<([f32; 8], PerFrameUniformBuffer)>,
         scatter_sun: &[Rc<VulkanRenderObject>],
         snapshot: Option<(usize, vk::DescriptorSet)>,
+        pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
     ) -> Result<(), vk::Result> {
         // SAFETY: caller only enters this branch when `self.logical`
         // is `Some` (checked in `record_command_buffers`).
@@ -1557,6 +1599,7 @@ impl SwapChain {
             compiled,
             dub_manager,
             snapshot,
+            pal4_shadows,
         );
 
         self.device.cmd_end_render_pass(command_buffer);

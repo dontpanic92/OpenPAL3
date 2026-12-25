@@ -1170,6 +1170,7 @@ impl CombatPresentation {
         };
 
         pres.spawn_combatants(sim);
+        pres.publish_world_shadows(sim);
         pres.init_target_ring();
         let origin = Vec3::new(0.0, 0.0, 0.0);
         // combat_prepare creates the ground EFT before starting the intro. Its
@@ -1400,11 +1401,16 @@ impl CombatPresentation {
                 );
             }
 
-            // Ground every party member and monster on the arena floor with a soft
-            // radial `BlendMode::Multiply` contact shadow child entity.
-            let shadow_radius = if c.is_boss { 54.0 } else { 38.0 };
-            if let Some(shadow) = build_combat_shadow_entity(&self.loader, shadow_radius) {
-                entity.attach(shadow);
+            if self
+                .scene
+                .inner::<CoreScene>()
+                .user_data::<super::super::shadow_projector::ShadowReceiverWorld>()
+                .is_none()
+            {
+                let shadow_radius = if c.is_boss { 54.0 } else { 38.0 };
+                if let Some(shadow) = build_combat_shadow_entity(&self.loader, shadow_radius) {
+                    entity.attach(shadow);
+                }
             }
 
             bind_actor_playback_rate(&entity, &self.actor_playback_rate);
@@ -3080,7 +3086,60 @@ impl CombatPresentation {
                 self.screen_flash = None;
             }
         }
+        self.publish_world_shadows(sim);
         time_scale
+    }
+
+    fn publish_world_shadows(&self, sim: &BattleSimulation) {
+        use super::super::shadow_projector::{ShadowProjector, ShadowReceiverWorld};
+        use radiance::rendering::{AddressMode, Pal4WorldShadow};
+
+        let scene = self.scene.inner::<CoreScene>();
+        let Some(world) = scene.user_data::<ShadowReceiverWorld>() else {
+            return;
+        };
+        let mut shadows = Vec::new();
+        for combatant in &sim.combatants {
+            let Some(actor) = self.actors.get(&combatant.id) else {
+                continue;
+            };
+            let (model, _) = actor.active_model();
+            if !model.visible() {
+                continue;
+            }
+            let model_name = actor
+                .alt_model
+                .as_ref()
+                .filter(|(_, alt, _)| alt.visible())
+                .map_or(actor.model_name.as_str(), |(name, _, _)| name);
+            let Some(sphere) = self.loader.actor_local_sphere(model_name) else {
+                continue;
+            };
+            let Some(batches) = self.loader.actor_shadow_batches(model_name) else {
+                continue;
+            };
+            let transform = model.transform();
+            let root = *transform.borrow().matrix();
+            let projector = match ShadowProjector::from_visible_sphere(&root, sphere) {
+                Ok(projector) => projector,
+                Err(error) => {
+                    log::warn!("PAL4 combat shadow camera for {model_name}: {error:#}");
+                    continue;
+                }
+            };
+            // Retail's stock world receiver uses strength 1.0 and no depth fade.
+            let receivers = projector.fallback_receivers(&world, u8::MAX, false);
+            if !receivers.is_empty() {
+                let (view, projection) = projector.mask_view_projection();
+                shadows.push(Pal4WorldShadow {
+                    batches,
+                    actor_to_clip: Mat44::multiplied(&Mat44::multiplied(&projection, &view), &root),
+                    receivers,
+                    filter_address: AddressMode::Clamp,
+                });
+            }
+        }
+        scene.set_user_data(Some(Rc::new(shadows)));
     }
 
     fn amf_eft_owner(&mut self, cast: Option<EftActionId>) -> AmfEftOwner {
@@ -6552,6 +6611,117 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("palobject.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets and Vulkan; set PAL4_ASSET_ROOT"]
+    fn combat_world_shadow_packets_render_only_authored_proxies() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::{
+            gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader_with_factory,
+        };
+        use radiance::rendering::{HeadlessSceneRenderer, Pal4WorldShadow};
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let mut renderer =
+            HeadlessSceneRenderer::try_new(192, 144).expect("Vulkan device required");
+        let gamedata = data.join("gamedata");
+        let vfs = MiniFs::new(false)
+            .mount(
+                "/gamedata/PALActor",
+                mini_fs::LocalFs::new(&gamedata.join("PALActor")),
+            )
+            .mount(
+                "/gamedata/Common",
+                mini_fs::LocalFs::new(&gamedata.join("Common")),
+            )
+            .mount(
+                "/gamedata/PALWorld/CombatWorld/m01",
+                packfs::cpk::CpkFs::new(gamedata.join("PALWorld/CombatWorld/m01.cpk")).unwrap(),
+            );
+        let loader = eft_fixture_loader_with_factory(vfs, renderer.factory());
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            ["101", "101", "101J09"]
+                .into_iter()
+                .enumerate()
+                .map(|(slot, name)| {
+                    let mut actor = Combatant::from_monster(
+                        slot as CombatantId,
+                        slot,
+                        &MonsterDefinition::default(),
+                        0.0,
+                    );
+                    actor.side = CombatSide::Player;
+                    actor.model = name.into();
+                    actor.hp = 100;
+                    actor
+                })
+                .collect(),
+            BattleConfig {
+                combat_scene: "m01".into(),
+                ..Default::default()
+            },
+        );
+        let mut presentation =
+            CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let scene = presentation.scene();
+        scene.load();
+        scene.update(0.0);
+        assert_eq!(presentation.actors.len(), 3);
+        for actor in presentation.actors.values() {
+            assert!(find_named_child(&actor.entity, "combat-actor-shadow").is_none());
+        }
+        let core = scene.inner::<CoreScene>();
+        let packets = core.user_data::<Vec<Pal4WorldShadow>>().unwrap();
+        assert_eq!(packets.len(), 2);
+        assert!(Rc::ptr_eq(
+            &packets[0].batches,
+            &loader.actor_shadow_batches("101").unwrap()
+        ));
+        assert!(Rc::ptr_eq(&packets[0].batches, &packets[1].batches));
+
+        let clear = [0.2, 0.2, 0.2, 1.0];
+        core.set_user_data::<Vec<Pal4WorldShadow>>(None);
+        let unshadowed = renderer.render_scene_rgba(&scene, clear);
+        core.set_user_data(Some(packets.clone()));
+        let shadowed = renderer.render_scene_rgba(&scene, clear);
+        assert_eq!(shadowed, renderer.render_scene_rgba(&scene, clear));
+        assert!(
+            unshadowed
+                .chunks_exact(4)
+                .zip(shadowed.chunks_exact(4))
+                .filter(|(plain, shadow)| plain[0].saturating_sub(shadow[0]) > 8)
+                .count()
+                > 5
+        );
+
+        let moving = &presentation.actors[&0].entity;
+        let transform = moving.transform();
+        let position = transform.borrow().position();
+        transform
+            .borrow_mut()
+            .set_position(&Vec3::new(position.x + 30.0, position.y, position.z));
+        presentation.publish_world_shadows(&sim);
+        let moved = core.user_data::<Vec<Pal4WorldShadow>>().unwrap();
+        assert_eq!(moved.len(), 2);
+        assert!(Rc::ptr_eq(&moved[0].batches, &packets[0].batches));
+        assert!(moved[0].receivers != packets[0].receivers);
+        assert!(moved[1].receivers == packets[1].receivers);
+        let moved_frame = renderer.render_scene_rgba(&scene, clear);
+
+        let proxyless = presentation.actors[&2].entity.clone();
+        presentation.actors.get_mut(&0).unwrap().alt_model =
+            Some(("101J09".into(), proxyless, None));
+        let second = &presentation.actors[&1].entity;
+        second.set_visible(false);
+        presentation.publish_world_shadows(&sim);
+        assert!(core.user_data::<Vec<Pal4WorldShadow>>().unwrap().is_empty());
+        second.set_visible(true);
+        let removed = renderer.render_scene_rgba(&scene, clear);
+        assert_ne!(moved_frame, removed);
     }
 
     fn markerless_item_loader(data: &Path, clip: &str) -> Rc<AssetLoader> {

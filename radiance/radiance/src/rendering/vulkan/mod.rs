@@ -21,6 +21,12 @@ mod instance;
 mod light_scatter;
 mod logical_target;
 mod material;
+// The actor projector will wire this offscreen pass into the frame recorder.
+#[cfg_attr(not(test), allow(dead_code))]
+mod pal4_shadow_filter;
+#[allow(dead_code)] // Not yet called by the gameplay renderer.
+mod pal4_shadow_mask;
+mod pal4_shadow_receiver;
 mod pipeline;
 mod pipeline_layout;
 mod pipeline_manager;

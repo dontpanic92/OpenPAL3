@@ -1171,7 +1171,7 @@ fn eft_strip_triangles(
     Ok(triangles)
 }
 
-fn eft_bin_mesh_triangles(
+pub(crate) fn rw_bin_mesh_strip_triangles(
     geometry: &fileformats::rwbs::geometry::Geometry,
     vertices: usize,
 ) -> anyhow::Result<Option<Vec<Triangle>>> {
@@ -1258,7 +1258,7 @@ fn create_geometry(
     let vertices = geometry.morph_targets[0].vertices.as_ref().unwrap();
     let normals = geometry.morph_targets[0].normals.as_ref();
     let ordered_triangles = if use_eft_bin_mesh {
-        match eft_bin_mesh_triangles(geometry, vertices.len()) {
+        match rw_bin_mesh_strip_triangles(geometry, vertices.len()) {
             Ok(triangles) => triangles,
             Err(error) => {
                 log::warn!("PAL4 EFT BinMesh rejected for {path:?}: {error:#}");
@@ -2547,7 +2547,7 @@ fn try_resolve_normal_map(
     }
 }
 
-fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
+pub(crate) fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
     image::load_from_memory(bytes)
         .or_else(|_| image::load_from_memory_with_format(bytes, image::ImageFormat::Tga))
         .ok()
@@ -2921,7 +2921,7 @@ fn load_lightmap_material_pair(
     )
 }
 
-fn rw_sampler_def(texture: &fileformats::rwbs::material::Texture) -> SamplerDef {
+pub(crate) fn rw_sampler_def(texture: &fileformats::rwbs::material::Texture) -> SamplerDef {
     SamplerDef::with_address_uv(
         rw_filter_mode(texture.filter_mode),
         rw_address_mode(texture.address_mode_u),
@@ -4232,7 +4232,7 @@ mod eft_bin_mesh_tests {
             .join("gamedata/effect/Effect/clump/HY/hudie/hudie.dff");
         let clumps = read_dff(&std::fs::read(path).unwrap()).unwrap();
         let geometry = &clumps[0].geometries[7];
-        let faces = eft_bin_mesh_triangles(geometry, geometry.vertices_count as usize)
+        let faces = rw_bin_mesh_strip_triangles(geometry, geometry.vertices_count as usize)
             .unwrap()
             .unwrap();
         assert_eq!(faces.len(), 80);

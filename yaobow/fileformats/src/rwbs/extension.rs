@@ -223,13 +223,16 @@ impl UserData {
 #[derive(Debug, Serialize)]
 pub struct UserDataPlugin {
     data: HashMap<String, Vec<UserData>>,
+    #[serde(skip)]
+    indexed_strings: Vec<String>,
 }
 
 impl UserDataPlugin {
     pub fn read(cursor: &mut dyn Read, _: ChunkHeader) -> anyhow::Result<Self> {
         let entry_count = cursor.read_u32_le()?;
         let mut data = HashMap::new();
-        for _ in 0..entry_count {
+        let mut indexed_strings = Vec::new();
+        for index in 0..entry_count as usize {
             let entry_name = Self::read_string(cursor)?;
             let ty = cursor.read_u32_le()?;
             let item_count = cursor.read_u32_le()?;
@@ -244,19 +247,34 @@ impl UserDataPlugin {
                 }
             }
 
+            if let Some(UserData::String(value)) = items.get(index) {
+                indexed_strings.push(value.clone());
+            }
             data.insert(entry_name, items);
         }
 
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            indexed_strings,
+        })
     }
 
     pub fn data(&self) -> &HashMap<String, Vec<UserData>> {
         &self.data
     }
 
+    /// String values selected by using each entry's stream index as its item
+    /// index. PAL4's shadow wrapper uses this lookup rather than the entry key.
+    pub fn indexed_strings(&self) -> &[String] {
+        &self.indexed_strings
+    }
+
     #[cfg(test)]
     pub(crate) fn new_for_test(data: HashMap<String, Vec<UserData>>) -> Self {
-        Self { data }
+        Self {
+            data,
+            indexed_strings: Vec::new(),
+        }
     }
 
     fn read_string(cursor: &mut dyn Read) -> anyhow::Result<String> {

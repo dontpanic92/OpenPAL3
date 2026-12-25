@@ -73,6 +73,9 @@ pub mod scene_editor_access;
 pub mod scripting;
 pub mod service;
 pub mod session;
+// Used by the pending actor shadow draw path.
+#[cfg_attr(not(test), allow(dead_code))]
+mod shadow_projector;
 mod start_menu;
 pub mod states;
 mod system_menu;

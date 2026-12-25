@@ -921,6 +921,111 @@ fn gpu_pal5_baked_gloss_uses_map_reflection_without_changing_baked_color() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_world_shadow_multiplies_visible_receivers_without_writing_depth() {
+    use radiance::{
+        math::Mat44,
+        rendering::{
+            AddressMode, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
+            SamplerDef,
+        },
+    };
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    scene.camera_mut().set_orthographic(2.);
+    scene.camera_mut().set_clip_planes(1., 40.);
+    let corners =
+        |left, right, y: f32, z| [[left, -y, z], [right, -y, z], [right, y, z], [left, y, z]];
+    let program = &shared::programs::PAL4_LIGHTMAP_PROGRAM;
+    let mut vb = VertexBuffer::new(program.vertex_components, 4);
+    for (i, position) in corners(-1., -0.5, 0.8, 1.).into_iter().enumerate() {
+        vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+            *p = position
+        });
+        vb.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+            *c = u32::MAX
+        });
+    }
+    let white = TextureStore::get_or_update_straight("pal4_shadow_occluder", || {
+        Some(solid_rgba(255, 255, 255, 255))
+    });
+    let material = MaterialDef::builder(program)
+        .textures(vec![white.clone(), white])
+        .build()
+        .with_blend(BlendMode::Opaque)
+        .with_cull(CullMode::None);
+    attach_quad(
+        &renderer,
+        &scene,
+        "foreground",
+        vb,
+        vec![0, 1, 2, 0, 2, 3],
+        &material,
+    );
+
+    let batches = [Pal4ShadowMaskBatch {
+        vertices: Rc::from(
+            corners(-0.75, 0.75, 0.75, 0.).map(|position| Pal4ShadowMaskVertex {
+                position,
+                uv: [0.5; 2],
+            }),
+        ),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture: None,
+        sampler: SamplerDef::default(),
+        model: Mat44::new_identity(),
+    }];
+    let mut receivers = Vec::new();
+    for (left, right, z, u) in [(-1., 0.5, 0., 0.5), (0., 0.5, -1., 0.5), (0.5, 1., 0., 1.5)] {
+        let positions = corners(left, right, 0.8, z);
+        receivers.extend([0, 1, 2, 0, 2, 3].map(|i| Pal4ShadowReceiverVertex {
+            position: positions[i],
+            uv: [u, 0.5],
+            intensity: 128. / 255.,
+        }));
+    }
+    let clear = [0.8, 0.6, 0.4, 0.75];
+    let baseline = renderer.render_scene_rgba(&scene, clear);
+    let actual = renderer
+        .render_pal4_world_shadow_rgba(
+            &scene,
+            clear,
+            &batches,
+            &Mat44::new_identity(),
+            &receivers,
+            AddressMode::Clamp,
+        )
+        .unwrap();
+    for (x, factor) in [
+        (8, 1.0_f32),
+        (24, 127. / 255.),
+        (40, (127. / 255.0_f32).powi(2)),
+        (56, 1.),
+    ] {
+        let offset = (32 * 64 + x) * 4;
+        if x == 8 {
+            assert_ne!(
+                baseline[offset..offset + 3],
+                baseline[offset + 64..offset + 67],
+                "foreground fixture should cover only the left side",
+            );
+        }
+        for channel in 0..3 {
+            let expected = (f32::from(baseline[offset + channel]) * factor).round() as u8;
+            assert!(
+                actual[offset + channel].abs_diff(expected) <= 1,
+                "x={x}, channel={channel}: {} != {expected}",
+                actual[offset + channel]
+            );
+        }
+        assert_eq!(actual[offset + 3], baseline[offset + 3]);
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
     use radiance::scene::{Fog, FogFalloff};
     use shared::programs::PAL4_LIGHTMAP_PROGRAM;
@@ -1024,6 +1129,77 @@ fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
                 .all(|(actual, want)| actual.abs_diff(want) <= 1),
             "expected {expected:?}, got {pixel:?} at UV {lightmap_u}, brightness {brightness}, fog {fog:?}"
         );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
+fn gpu_pal4_shadow_receiver_multiplies_existing_color_without_writing_depth() {
+    use radiance::rendering::{MipmapMode, SamplerDef};
+    use shared::programs::PAL4_EFFECT_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let surface = SimpleMaterialDef::create_with_image(
+        "gpu_pal4_shadow_receiver_white",
+        Some(solid_rgba(255, 255, 255, 255)),
+    )
+    .with_program(&PAL4_EFFECT_PROGRAM)
+    .with_blend(BlendMode::Opaque)
+    .with_cull(CullMode::None);
+    let mask_texture = TextureStore::get_or_update_raw("gpu_pal4_projected_mask", || {
+        Some(image::RgbaImage::from_fn(2, 1, |x, _| {
+            image::Rgba(if x == 0 {
+                [0, 0, 102, 0]
+            } else {
+                [0, 102, 204, 50]
+            })
+        }))
+    });
+    let mask = MaterialDef::builder(&PAL4_EFFECT_PROGRAM)
+        .textures_with_samplers(
+            vec![mask_texture],
+            vec![SamplerDef {
+                mipmap_mode: MipmapMode::Disabled,
+                anisotropy: false,
+                ..SamplerDef::UI
+            }],
+        )
+        .build()
+        .with_cull(CullMode::None)
+        .with_blend(BlendMode::MultiplyInverseSourceColor);
+
+    let background = [175, 150, 125, 160];
+    for (receiver, mask_z, count, expected) in [
+        (true, 1.0, 1, [175, 120, 50, 160]),
+        (true, -1.0, 1, background),
+        (false, 0.0, 2, [175, 96, 20, 160]),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        if receiver {
+            let (vb, idx) = make_quad_pos_diffuse_uv(0.0, background, false);
+            attach_quad(&renderer, &scene, "receiver", vb, idx, &surface);
+        }
+        // The last case draws two masks at exactly the same depth. A depth
+        // write on the first mask would make the second fail its strict test.
+        for _ in 0..count {
+            let (mut vb, idx) = make_quad_pos_diffuse_uv(mask_z, [255; 4], false);
+            for i in 0..vb.count() {
+                vb.set_component(i, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
+                    *uv = [0.5, 0.5];
+                });
+            }
+            attach_quad(&renderer, &scene, "projected mask", vb, idx, &mask);
+        }
+        let pixel = center_pixel(
+            &renderer
+                .render_scene_rgba(&scene, background.map(|channel| f32::from(channel) / 255.0)),
+            64,
+            64,
+        );
+        assert_eq!(pixel, expected, "receiver={receiver}, mask depth={mask_z}");
     }
 }
 

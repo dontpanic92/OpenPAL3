@@ -34,13 +34,28 @@ impl RenderPass {
         color_format: vk::Format,
         depth_format: vk::Format,
     ) -> Self {
-        Self::new_with_color_final_layout(
-            device,
+        Self::try_new_offscreen(device, color_format, depth_format).unwrap()
+    }
+
+    pub(super) fn try_new_offscreen(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> VkResult<Self> {
+        let render_pass = Self::create_render_pass(
+            &device,
             color_format,
             depth_format,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             false,
-        )
+            None,
+            false,
+            false,
+        )?;
+        Ok(Self {
+            device,
+            render_pass,
+        })
     }
 
     pub(super) fn new_offscreen_scene(
@@ -382,23 +397,30 @@ impl RenderPass {
                     .dst_access_mask(vk::AccessFlags::TRANSFER_READ),
             ]
         } else if color_final_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
-            // The next preview can start while the previous main pass still
-            // samples this image. Order reuse on the GPU, not with queue idle.
+            // The previous pass may still be sampling color or writing depth
+            // when the next offscreen pass reuses these attachments.
+            let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
             vec![
                 vk::SubpassDependency::default()
                     .src_subpass(vk::SUBPASS_EXTERNAL)
                     .dst_subpass(0)
                     .src_stage_mask(
                         vk::PipelineStageFlags::FRAGMENT_SHADER
-                            | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                            | depth_stages,
                     )
                     .src_access_mask(
-                        vk::AccessFlags::SHADER_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::AccessFlags::SHADER_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
                     )
-                    .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+                    .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth_stages)
                     .dst_access_mask(
                         vk::AccessFlags::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
                     ),
                 vk::SubpassDependency::default()
                     .src_subpass(0)

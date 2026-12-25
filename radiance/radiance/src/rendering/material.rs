@@ -23,6 +23,8 @@ pub enum BlendMode {
     AlphaBlend,
     Additive,
     Multiply,
+    /// `dst * (1 - src)` for RGB, leaving destination alpha unchanged.
+    MultiplyInverseSourceColor,
     /// `src + dst * (1 - src)`; the source RGB is not weighted by alpha.
     Screen,
     /// `src * (1 - src.a) + dst * src.a`; requires straight source RGB.
@@ -75,6 +77,7 @@ fn depth_for_blend(blend: BlendMode) -> DepthMode {
         BlendMode::AlphaBlend
         | BlendMode::Additive
         | BlendMode::Multiply
+        | BlendMode::MultiplyInverseSourceColor
         | BlendMode::Screen
         | BlendMode::InverseAlphaBlend
         | BlendMode::SourceDestinationAlpha

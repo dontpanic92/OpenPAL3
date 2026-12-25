@@ -806,7 +806,11 @@ impl BloomPass {
             .size(push_constant_size)];
         let layout_info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
-            .push_constant_ranges(&pc_ranges);
+            .push_constant_ranges(if push_constant_size == 0 {
+                &[]
+            } else {
+                &pc_ranges
+            });
         let pipeline_layout = device.create_pipeline_layout(&layout_info)?;
 
         let entry = CString::new("main").unwrap();

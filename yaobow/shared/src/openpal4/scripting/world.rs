@@ -577,7 +577,11 @@ pub(super) fn gob_reset(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
 }
 
 pub(super) fn enable_shadow(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_enable_shadow :i32);
+    as_params!(vm, enabled: i32);
+    vm.vm_context
+        .scene
+        .borrow()
+        .set_party_shadows_enabled(enabled as u8 != 0);
     Pal4FunctionState::Completed
 }
 

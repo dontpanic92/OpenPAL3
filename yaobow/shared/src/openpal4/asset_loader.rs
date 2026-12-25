@@ -35,7 +35,7 @@ use radiance::{
     },
     input::InputEngine,
     math::{Mat44, Vec3},
-    rendering::{ComponentFactory, Sprite},
+    rendering::{ComponentFactory, Pal4ShadowMaskBatch, Sprite},
     scene::{CoreScene, Fog, FogFalloff},
     utils::{SeekRead, ray_casting::RayCaster},
 };
@@ -282,6 +282,7 @@ pub struct AssetLoader {
     dialog_artwork: OnceCell<Option<Rc<super::native_dialog::DialogArtwork>>>,
     actor_local_spheres: RefCell<HashMap<String, Option<(Vec3, f32)>>>,
     actor_local_bounds: RefCell<HashMap<String, (Vec3, Vec3)>>,
+    actor_shadow_batches: RefCell<HashMap<String, Option<Rc<[Pal4ShadowMaskBatch]>>>>,
 }
 
 pub(super) struct CombatPickAtomic {
@@ -354,6 +355,7 @@ impl AssetLoader {
             combat_catalog: OnceCell::new(),
             dialog_artwork: OnceCell::new(),
             actor_local_spheres: RefCell::new(HashMap::new()),
+            actor_shadow_batches: RefCell::new(HashMap::new()),
             actor_local_bounds: RefCell::new(HashMap::new()),
         })
     }
@@ -433,8 +435,13 @@ impl AssetLoader {
     /// Build the ZJM start-menu scene via the shared PAL4 `World::load`
     /// pipeline (`<stem>.bsp` + optional `_ltMap.cfg` + 5 aux layers & `.uva`).
     fn load_zjm_world(&self) -> anyhow::Result<ComRc<IScene>> {
-        let (scene, _) =
-            self.load_world_bsp(ZJM_WORLD_DIR, ZJM_WORLD_STEM, "zjm_world".to_string(), None)?;
+        let (scene, _) = self.load_world_bsp(
+            ZJM_WORLD_DIR,
+            ZJM_WORLD_STEM,
+            "zjm_world".to_string(),
+            None,
+            false,
+        )?;
         self.attach_world_aux_layers(&scene, ZJM_WORLD_DIR, ZJM_WORLD_STEM, "zjm_", false);
         Ok(scene)
     }
@@ -535,6 +542,34 @@ impl AssetLoader {
         Ok((entity, pick_mesh))
     }
 
+    pub(super) fn actor_shadow_batches(
+        &self,
+        actor_name: &str,
+    ) -> Option<Rc<[Pal4ShadowMaskBatch]>> {
+        use super::shadow_projector::{ShadowHookNames, ShadowProxy};
+
+        if let Some(batches) = self.actor_shadow_batches.borrow().get(actor_name) {
+            return batches.clone();
+        }
+        let model_path = format!("/gamedata/PALActor/{actor_name}/{actor_name}.dff");
+        let batches = (|| {
+            let Some(proxy) = ShadowProxy::load(&self.vfs, Path::new(&model_path))? else {
+                return Ok(None);
+            };
+            let hooks = ShadowHookNames::load(&self.vfs)?;
+            let batches = proxy.mask_batches(&self.vfs, &hooks)?;
+            Ok(Some(Rc::from(batches)))
+        })()
+        .unwrap_or_else(|error: anyhow::Error| {
+            log::warn!("PAL4 shadow proxy {model_path}: {error:#}");
+            None
+        });
+        self.actor_shadow_batches
+            .borrow_mut()
+            .insert(actor_name.to_owned(), batches.clone());
+        batches
+    }
+
     fn load_actor_impl(
         self: &Rc<Self>,
         entity_name: &str,
@@ -626,7 +661,7 @@ impl AssetLoader {
         Ok(EvfFile::read(&mut reader).with_context(|| format!("parsing EVF {}", path))?)
     }
 
-    fn atomic_to_clump(clump: &Clump, mut frame_index: usize) -> Mat44 {
+    pub(super) fn atomic_to_clump(clump: &Clump, mut frame_index: usize) -> Mat44 {
         let mut transform = Mat44::new_identity();
         for _ in 0..clump.frames.len() {
             let Some(frame) = clump.frames.get(frame_index) else {
@@ -636,16 +671,7 @@ impl AssetLoader {
             if frame.parent < 0 || frame.parent as usize == frame_index {
                 break;
             }
-            let mut local = Mat44::new_identity();
-            for (column, vector) in [&frame.right, &frame.up, &frame.at, &frame.pos]
-                .iter()
-                .enumerate()
-            {
-                local.floats_mut()[0][column] = vector.x;
-                local.floats_mut()[1][column] = vector.y;
-                local.floats_mut()[2][column] = vector.z;
-            }
-            transform = Mat44::multiplied(&local, &transform);
+            transform = Mat44::multiplied(&frame_transform(frame), &transform);
             frame_index = frame.parent as usize;
         }
         transform
@@ -722,7 +748,7 @@ impl AssetLoader {
         Self::compute_clump_local_sphere(chunks).map_or(0., |(_, radius)| radius * 2.)
     }
 
-    fn compute_clump_local_sphere(chunks: &[Clump]) -> Option<(Vec3, f32)> {
+    pub(super) fn compute_clump_local_sphere(chunks: &[Clump]) -> Option<(Vec3, f32)> {
         let mut sphere: Option<(Vec3, f32)> = None;
         for clump in chunks {
             // Native DFF loading prepends each atomic to the clump's linked list.
@@ -917,6 +943,7 @@ impl AssetLoader {
         stem: &str,
         entity_name: String,
         camera_collision: Option<&mut super::camera_collision::CameraCollision>,
+        shadow_receivers: bool,
     ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
         let path = format!("{base_dir}/{stem}.bsp");
         use crate::loaders::dff::BspMaterialMode;
@@ -929,6 +956,7 @@ impl AssetLoader {
                     }
                 });
         let scene = CoreScene::create();
+        let mut receivers = None;
         let entity = load_bsp_model(
             &self.component_factory,
             &self.vfs,
@@ -945,8 +973,21 @@ impl AssetLoader {
                 {
                     log::warn!("PAL4 camera BSP {base_dir}/{stem}: {error:#}");
                 }
+                if shadow_receivers && cfg!(vulkan) {
+                    match super::shadow_projector::ShadowReceiverWorld::from_sector(sector) {
+                        Ok(world) => receivers = Some(world),
+                        Err(error) => {
+                            log::warn!("PAL4 shadow receiver BSP {path}: {error:#}");
+                        }
+                    }
+                }
             },
         )?;
+        if let Some(receivers) = receivers {
+            scene
+                .inner::<CoreScene>()
+                .set_user_data(Some(Rc::new(receivers)));
+        }
         scene.add_entity(entity.clone());
         Ok((scene, entity))
     }
@@ -1056,8 +1097,13 @@ impl AssetLoader {
         camera_collision: Option<&mut super::camera_collision::CameraCollision>,
     ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
         let base_dir = Self::field_world_dir(scene_name, block_name);
-        let result =
-            self.load_world_bsp(&base_dir, block_name, "world".to_string(), camera_collision)?;
+        let result = self.load_world_bsp(
+            &base_dir,
+            block_name,
+            "world".to_string(),
+            camera_collision,
+            true,
+        )?;
         if let Some(fog) = self.load_field_fog(&base_dir, block_name) {
             let scene = result.0.inner::<CoreScene>();
             let mut lighting = scene.lighting().clone();
@@ -1153,7 +1199,7 @@ impl AssetLoader {
         };
 
         let (scene, _) =
-            self.load_world_bsp(&base_dir, &stem, format!("combat_world_{stem}"), None)?;
+            self.load_world_bsp(&base_dir, &stem, format!("combat_world_{stem}"), None, true)?;
         self.attach_world_aux_layers(&scene, &base_dir, &stem, "combat_", false);
 
         log::info!("Loaded PAL4 combat arena: {}/{}", base_dir, stem);

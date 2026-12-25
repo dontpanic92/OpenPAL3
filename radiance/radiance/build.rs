@@ -26,6 +26,11 @@ fn main() {
         build_vulkan_shader("light_scatter.frag");
         build_vulkan_shader("bloom_bright.frag");
         build_vulkan_shader("bloom_blur.frag");
+        build_vulkan_shader("pal4_shadow_invert.frag");
+        build_vulkan_shader("pal4_shadow_mask.vert");
+        build_vulkan_shader("pal4_shadow_mask.frag");
+        build_vulkan_shader("pal4_shadow_receiver.vert");
+        build_vulkan_shader("pal4_shadow_receiver.frag");
         build_vulkan_shader("bloom_composite.frag");
         build_vulkan_shader("scene_present.frag");
     }

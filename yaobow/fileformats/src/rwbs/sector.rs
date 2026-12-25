@@ -161,10 +161,72 @@ pub struct AtomicSector {
     pub extensions: Vec<Extension>,
 }
 
+pub struct SectorCollisionTree {
+    min: [f32; 3],
+    max: [f32; 3],
+    branches: Vec<[CollisionChild; 2]>,
+    triangles: Vec<[u16; 3]>,
+}
+
+#[derive(Clone, Copy)]
+struct CollisionChild {
+    flags: u8,
+    count: u8,
+    index: u16,
+    boundary: f32,
+}
+
+impl SectorCollisionTree {
+    /// Visits the streamed collision leaf ranges in traversal order.
+    /// Individual triangles can still lie outside the box.
+    pub fn visit_box_candidates(
+        &self,
+        min: [f32; 3],
+        max: [f32; 3],
+        mut visit: impl FnMut([u16; 3]),
+    ) {
+        if (0..3).any(|axis| max[axis] < self.min[axis] || min[axis] > self.max[axis]) {
+            return;
+        }
+        if self.branches.is_empty() {
+            self.triangles.iter().copied().for_each(visit);
+            return;
+        }
+        let mut pending = vec![CollisionChild {
+            flags: 0,
+            count: u8::MAX,
+            index: 0,
+            boundary: 0.0,
+        }];
+        while let Some(node) = pending.pop() {
+            let index = usize::from(node.index);
+            if node.count == u8::MAX {
+                let [left, right] = self.branches[index];
+                let axis = usize::from((left.flags & 12) >> 2);
+                if max[axis] >= right.boundary {
+                    pending.push(right);
+                }
+                if min[axis] <= left.boundary {
+                    pending.push(left);
+                }
+            } else {
+                self.triangles[index..index + usize::from(node.count)]
+                    .iter()
+                    .copied()
+                    .for_each(&mut visit);
+            }
+        }
+    }
+}
+
 impl AtomicSector {
     /// Triangle references from the modern RenderWare collision plugin.
     /// A sector without the plugin does not take part in world line queries.
     pub fn collision_triangles(&self) -> anyhow::Result<Option<Vec<[u16; 3]>>> {
+        Ok(self.collision_tree()?.map(|tree| tree.triangles))
+    }
+
+    pub fn collision_tree(&self) -> anyhow::Result<Option<SectorCollisionTree>> {
         let Some(plugin) = self
             .extensions
             .iter()
@@ -191,7 +253,21 @@ impl AtomicSector {
             "invalid BSP collision tree chunks"
         );
         let flags = reader.read_u32_le()?;
-        reader.set_position(reader.position() + 24); // tree bounds
+        let mut read_vec = || -> anyhow::Result<[f32; 3]> {
+            Ok([
+                reader.read_f32::<LittleEndian>()?,
+                reader.read_f32::<LittleEndian>()?,
+                reader.read_f32::<LittleEndian>()?,
+            ])
+        };
+        let min = read_vec()?;
+        let max = read_vec()?;
+        ensure!(
+            (0..3).all(|axis| min[axis].is_finite()
+                && max[axis].is_finite()
+                && min[axis] <= max[axis]),
+            "invalid BSP collision tree bounds"
+        );
         let entries = reader.read_u32_le()? as usize;
         let branches = reader.read_u32_le()? as usize;
         let remap = flags & 1 != 0;
@@ -214,7 +290,56 @@ impl AtomicSector {
             bytes.len().checked_sub(start) == Some(remap_len),
             "invalid BSP collision tree size"
         );
-        reader.set_position(start as u64);
+        let mut read_child = || -> anyhow::Result<CollisionChild> {
+            Ok(CollisionChild {
+                flags: reader.read_u8()?,
+                count: reader.read_u8()?,
+                index: reader.read_u16_le()?,
+                boundary: reader.read_f32::<LittleEndian>()?,
+            })
+        };
+        let mut parents = vec![false; branches];
+        let branches = (0..branches)
+            .map(|_| {
+                let children = [read_child()?, read_child()?];
+                ensure!(
+                    children[0].flags & 12 == children[1].flags & 12
+                        && children[0].flags & 12 != 12,
+                    "invalid BSP collision branch axis"
+                );
+                for child in children {
+                    let index = usize::from(child.index);
+                    ensure!(child.boundary.is_finite(), "invalid BSP collision split");
+                    if child.count == u8::MAX {
+                        ensure!(
+                            index != 0 && index < parents.len() && !parents[index],
+                            "invalid BSP collision branch reference"
+                        );
+                        parents[index] = true;
+                    } else {
+                        ensure!(
+                            index + usize::from(child.count) <= entries,
+                            "invalid BSP collision leaf range"
+                        );
+                    }
+                }
+                Ok(children)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if !branches.is_empty() {
+            let mut pending = vec![0];
+            let mut visited = 0;
+            while let Some(index) = pending.pop() {
+                visited += 1;
+                pending.extend(
+                    branches[index]
+                        .iter()
+                        .filter(|child| child.count == u8::MAX)
+                        .map(|child| usize::from(child.index)),
+                );
+            }
+            ensure!(visited == branches.len(), "disconnected BSP collision tree");
+        }
         let triangles = (0..entries)
             .map(|entry| {
                 let index = if remap {
@@ -224,11 +349,25 @@ impl AtomicSector {
                 };
                 self.triangles
                     .get(index)
-                    .map(|triangle| triangle.index)
                     .context("invalid BSP collision triangle")
+                    .and_then(|triangle| {
+                        ensure!(
+                            triangle
+                                .index
+                                .iter()
+                                .all(|&index| usize::from(index) < self.vertices.len()),
+                            "invalid BSP collision vertex index"
+                        );
+                        Ok(triangle.index)
+                    })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(Some(triangles))
+        Ok(Some(SectorCollisionTree {
+            min,
+            max,
+            branches,
+            triangles,
+        }))
     }
 
     pub fn read_header(cursor: &mut dyn Read) -> anyhow::Result<ChunkHeader> {

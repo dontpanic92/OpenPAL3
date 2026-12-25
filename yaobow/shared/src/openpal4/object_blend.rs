@@ -801,7 +801,7 @@ pub(super) mod tests {
 
     pub(in crate::openpal4) fn eft_fixture_loader_with_factory(
         vfs: mini_fs::MiniFs,
-        factory: Rc<Factory>,
+        factory: Rc<dyn radiance::rendering::ComponentFactory>,
     ) -> Rc<crate::openpal4::asset_loader::AssetLoader> {
         use crate::openpal4::asset_loader::AssetLoader;
         use radiance::{

@@ -1,0 +1,59 @@
+use std::rc::Rc;
+
+use super::{AddressMode, SamplerDef};
+use crate::{math::Mat44, scene::CoreScene};
+
+#[repr(C)]
+pub struct Pal4ShadowMaskVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+/// One ordered batch of the ordinary PAL4 shadow proxy path.
+pub struct Pal4ShadowMaskBatch {
+    pub vertices: Rc<[Pal4ShadowMaskVertex]>,
+    pub indices: Vec<u16>,
+    /// `None` represents an opaque black batch; texture RGB is never used.
+    pub texture: Option<Rc<image::RgbaImage>>,
+    pub sampler: SamplerDef,
+    /// From the mesh's local frame to actor space.
+    pub model: Mat44,
+}
+
+/// One world-space vertex of a projected PAL4 collision triangle.
+#[derive(Debug, PartialEq)]
+#[repr(C)]
+pub struct Pal4ShadowReceiverVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    /// Retail's receiver intensity byte normalized to 0–1.
+    pub intensity: f32,
+}
+
+/// One unfogged PAL4 world-triangle projection for the current frame.
+/// Publish a `Vec<Pal4WorldShadow>` or a `Pal4WorldShadowSource` in scene user data.
+pub struct Pal4WorldShadow {
+    /// Keep the same allocation while the proxy model is unchanged.
+    pub batches: Rc<[Pal4ShadowMaskBatch]>,
+    pub actor_to_clip: Mat44,
+    pub receivers: Vec<Pal4ShadowReceiverVertex>,
+    pub filter_address: AddressMode,
+}
+
+impl Pal4WorldShadow {
+    pub fn for_scene(scene: &CoreScene) -> Option<Rc<Vec<Self>>> {
+        scene
+            .user_data::<Pal4WorldShadowSource>()
+            .map(|source| Rc::new((source.0)(scene)))
+            .or_else(|| scene.user_data::<Vec<Self>>())
+    }
+}
+
+/// Produces ordered shadow projections from the world transforms used for this render.
+pub struct Pal4WorldShadowSource(Box<dyn Fn(&CoreScene) -> Vec<Pal4WorldShadow>>);
+
+impl Pal4WorldShadowSource {
+    pub fn new(collect: impl Fn(&CoreScene) -> Vec<Pal4WorldShadow> + 'static) -> Self {
+        Self(Box::new(collect))
+    }
+}

@@ -58,6 +58,8 @@ use super::{
 /// load time so `Pal4Scene` can rediscover them through the generic
 /// `ISceneExt` tag queries instead of keeping a parallel handle `Vec`.
 pub(crate) const TAG_NPC: &str = "pal4_npc";
+
+struct FieldShadowDisabled;
 pub(crate) const TAG_MONSTER: &str = "pal4_monster";
 pub(crate) const TAG_OBJECT: &str = "pal4_object";
 pub(crate) const TAG_FLOOR: &str = "pal4_floor";
@@ -545,6 +547,120 @@ const SHOW_TRIGGER_POINT: bool = false;
 /// the fallback used for GOB entries with an unset `trigger_distance`.
 
 impl Pal4Scene {
+    pub(super) fn set_party_shadows_enabled(&self, enabled: bool) {
+        let disabled = (!enabled).then(|| Rc::new(FieldShadowDisabled));
+        for player in self.players.borrow().iter() {
+            if actor_animation_controller(player).is_some() {
+                player.inner::<CoreEntity>().set_user_data(disabled.clone());
+            }
+        }
+    }
+
+    pub(super) fn install_field_shadows(&self) {
+        use super::shadow_projector::ShadowReceiverWorld;
+        use radiance::rendering::Pal4WorldShadowSource;
+
+        let scene = self.scene.inner::<CoreScene>();
+        let Some(world) = scene.user_data::<ShadowReceiverWorld>() else {
+            return;
+        };
+        let players = Rc::downgrade(&self.players);
+        let party_root = self.party_root.as_ref().map(ComRc::ptr_value);
+        scene.set_user_data(Some(Rc::new(Pal4WorldShadowSource::new(move |scene| {
+            let Some(players) = players.upgrade() else {
+                return Vec::new();
+            };
+            Self::collect_field_shadows(scene, &world, &players, party_root)
+        }))));
+    }
+
+    fn collect_field_shadows(
+        scene: &CoreScene,
+        world: &super::shadow_projector::ShadowReceiverWorld,
+        players: &PlayerEntities,
+        party_root: Option<*const std::ffi::c_void>,
+    ) -> Vec<radiance::rendering::Pal4WorldShadow> {
+        use super::shadow_projector::{ShadowProjector, field_shadow_caster_visible};
+        use radiance::rendering::{AddressMode, Pal4WorldShadow};
+
+        let frustum = scene.camera().frustum();
+        let mut shadows = Vec::new();
+        let project = |actor: &ComRc<IEntity>| {
+            if !actor.visible()
+                || actor
+                    .inner::<CoreEntity>()
+                    .user_data::<FieldShadowDisabled>()
+                    .is_some()
+            {
+                return None;
+            }
+            let controller = actor_animation_controller(actor)?;
+            let (model, loader) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .model_asset();
+            let sphere = loader.actor_local_sphere(model)?;
+            let transform = actor.world_transform();
+            let root = transform.matrix();
+            if !field_shadow_caster_visible(&frustum, root, sphere) {
+                return None;
+            }
+            let batches = loader.actor_shadow_batches(model)?;
+            let projector = match ShadowProjector::from_visible_sphere(root, sphere) {
+                Ok(projector) => projector,
+                Err(error) => {
+                    log::warn!("PAL4 field shadow camera for {model}: {error:#}");
+                    return None;
+                }
+            };
+            let receivers = projector.fallback_receivers(world, u8::MAX, false);
+            (!receivers.is_empty()).then(|| {
+                let (view, projection) = projector.mask_view_projection();
+                Pal4WorldShadow {
+                    batches,
+                    actor_to_clip: Mat44::multiplied(&Mat44::multiplied(&projection, &view), root),
+                    receivers,
+                    filter_address: AddressMode::Clamp,
+                }
+            })
+        };
+        let roots = scene.root_entities();
+        if let Some(party) = party_root {
+            if roots
+                .iter()
+                .any(|root| root.ptr_value() == party && root.visible())
+            {
+                shadows.extend(players.borrow().iter().filter_map(project));
+            }
+        } else {
+            for player in players.borrow().iter().filter(|player| {
+                roots
+                    .iter()
+                    .any(|root| root.ptr_value() == player.ptr_value())
+            }) {
+                shadows.extend(project(player));
+            }
+        }
+        let mut npc_shadows = roots
+            .iter()
+            .filter(|root| root.visible() && root.has_tag(TAG_NPC))
+            .filter_map(|npc| {
+                let shadow = project(npc)?;
+                let name = npc.name();
+                let (key, _, invalid) = encoding_rs::GBK.encode(&name);
+                let key = if invalid {
+                    // Mod names outside the retail encoding have no native byte key.
+                    name.into_bytes()
+                } else {
+                    key.into_owned()
+                };
+                Some((key, shadow))
+            })
+            .collect::<Vec<_>>();
+        npc_shadows.sort_by(|(a, _), (b, _)| a.cmp(b));
+        shadows.extend(npc_shadows.into_iter().map(|(_, shadow)| shadow));
+        shadows
+    }
+
     fn play_obstacle_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -1970,7 +2086,7 @@ impl Pal4SceneLoader {
         let game = game_context.inner::<Pal4GameContext>();
         let player_interaction_diameters = game.player_diameters();
         let platform_rider = game.platform_rider();
-        Ok(Pal4Scene {
+        let field = Pal4Scene {
             scene,
             scene_name: self.scene_name.clone(),
             block_name: self.block_name.clone(),
@@ -1993,7 +2109,9 @@ impl Pal4SceneLoader {
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
             sky_radius: self.sky_radius,
-        })
+        };
+        field.install_field_shadows();
+        Ok(field)
     }
 }
 
@@ -2574,6 +2692,11 @@ impl Pal4Scene {
     pub(super) fn set_script_player_visible(&self, slot: usize, visible: bool) {
         if let Some(actor) = self.try_get_player(slot) {
             self.clear_field_weapons(slot);
+            if visible {
+                actor
+                    .inner::<CoreEntity>()
+                    .set_user_data::<FieldShadowDisabled>(None);
+            }
             self.set_script_actor_visible(&actor, visible);
         }
     }
@@ -8658,6 +8781,58 @@ mod tests {
         scene.tick_field_effects(30., &mut |_| {});
         assert!(effects(&scene, false, 1).is_empty());
         assert!(effects(&scene, true, 1).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original party actor assets; set PAL4_ASSET_ROOT"]
+    fn party_shadow_toggle_is_actor_scoped_and_resets_on_replacement() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            mini_fs::LocalFs::new(&data.join("PALActor")),
+        ));
+        let mut scene = Pal4Scene::new_empty();
+        let tianhe = load_player(&loader, Player::YunTianhe, false).unwrap();
+        let lingsha = load_player(&loader, Player::HanLingsha, false).unwrap();
+        lingsha.set_visible(false);
+        let npc = loader.load_actor("NPC", "101", None).unwrap();
+        npc.add_tag(TAG_NPC);
+        for actor in [&tianhe, &lingsha, &npc] {
+            scene.scene.add_entity(actor.clone());
+        }
+        scene.players.borrow_mut()[..2].clone_from_slice(&[tianhe.clone(), lingsha.clone()]);
+        let disabled = |actor: &ComRc<IEntity>| {
+            actor
+                .inner::<CoreEntity>()
+                .user_data::<FieldShadowDisabled>()
+                .is_some()
+        };
+
+        scene.set_party_shadows_enabled(false);
+        assert!(disabled(&tianhe));
+        assert!(disabled(&lingsha));
+        assert!(!disabled(&npc));
+
+        scene.set_script_player_visible(0, true);
+        assert!(!disabled(&tianhe));
+        assert!(disabled(&lingsha));
+
+        scene.set_party_shadows_enabled(false);
+        scene
+            .reload_player_costume(&loader, 0, true)
+            .unwrap()
+            .unwrap();
+        let replacement = scene.get_player(0);
+        assert_ne!(replacement.ptr_value(), tianhe.ptr_value());
+        assert!(!disabled(&replacement));
+        assert!(disabled(&lingsha));
+
+        scene.set_party_shadows_enabled(true);
+        assert!(!disabled(&lingsha));
+        assert!(!disabled(&replacement));
     }
 
     #[test]

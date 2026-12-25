@@ -1273,6 +1273,17 @@ impl VulkanRenderingEngine {
             only: &self.scratch.reflection_only,
             deferred_skin: &self.scratch.reflection_deferred_skin,
         };
+        let pal4_shadows = scene.and_then(crate::rendering::Pal4WorldShadow::for_scene);
+        let pal4_world_to_clip = pal4_shadows
+            .as_ref()
+            .filter(|shadows| !shadows.is_empty())
+            .and(camera)
+            .map(|camera| {
+                Mat44::multiplied(
+                    camera.projection_matrix(),
+                    &Mat44::inversed(camera.transform().matrix()),
+                )
+            });
         let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -1292,6 +1303,10 @@ impl VulkanRenderingEngine {
                 &ubo,
                 color_visibility.as_ref(),
                 camera.zip(lighting.11),
+                pal4_shadows
+                    .as_deref()
+                    .map(Vec::as_slice)
+                    .zip(pal4_world_to_clip.as_ref()),
             )
             .unwrap();
 

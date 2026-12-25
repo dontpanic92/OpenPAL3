@@ -25,7 +25,7 @@ fn vk_mip_mode(m: MipmapMode) -> vk::SamplerMipmapMode {
     }
 }
 
-fn vk_address(a: AddressMode) -> vk::SamplerAddressMode {
+pub(super) fn vk_address(a: AddressMode) -> vk::SamplerAddressMode {
     match a {
         AddressMode::Repeat => vk::SamplerAddressMode::REPEAT,
         AddressMode::Mirror => vk::SamplerAddressMode::MIRRORED_REPEAT,

@@ -517,6 +517,7 @@ impl FrameScratch {
                     BlendMode::AlphaBlend
                     | BlendMode::Additive
                     | BlendMode::Multiply
+                    | BlendMode::MultiplyInverseSourceColor
                     | BlendMode::Screen
                     | BlendMode::InverseAlphaBlend
                     | BlendMode::SourceDestinationAlpha

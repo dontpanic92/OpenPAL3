@@ -225,6 +225,13 @@ impl Pipeline {
                 vk::BlendFactor::ZERO,
                 vk::BlendFactor::ONE,
             ),
+            BlendMode::MultiplyInverseSourceColor => (
+                true,
+                vk::BlendFactor::ZERO,
+                vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+                vk::BlendFactor::ZERO,
+                vk::BlendFactor::ONE,
+            ),
             BlendMode::Screen => (
                 true,
                 vk::BlendFactor::ONE,
