@@ -1517,6 +1517,18 @@ a base of 100 or 120, respectively (`0x7bb4e0`/`0x7c2dc0`); there is no
 extra dash boost. The port shares this ordinary path, not the native skip
 or replay branches.
 
+PAL5Q's retail speed-scale helper (`0x7b32d0`) also checks the equipped
+title ID (`0x826730`) when actor kind is 0 and world mode is 1. In
+`Config/Data/title.xml`, titles 6057 and 6058 advertise movement bonuses of
+10% and 5%; the helper multiplies by those factors in double precision
+before returning a float. Directional walk/run and grounded script task
+initializers use the adjusted scale before multiplying by their base rates
+(`0x7c1fbe`/`0x7c204e`, `0x7c2d72`/`0x7c2e22`). The port reads the
+current field leader's equipped title for directional movement and captures
+the adjusted scale at issue for scripted `MoveTo`/`MoveBackTo`. The stored
+base scale remains clamped to 3; the bonus is not clamped a second time.
+Discovery alone, NPCs, battles, and PAL5 do not receive the bonus.
+
 Ordinary scripted player steps use the
 raised CTR sweep, BPD admission, and the post-step slope veto, but do not
 consume direct-input's short retry window (`0x7ba9e0`, `0x7bee10`;
@@ -1539,8 +1551,8 @@ equipment slot and ORs the role into the title's wearer mask (`0x82f80c`–
 `0x82f857`); clearing removes just that role (`0x8d86f4`–`0x8d8742`).
 Accordingly, two eligible roles may equip the same title independently.
 `player.GetTitle(role)` queries that role's equipped ID, or 0 if none
-(`0x8aa220`). Selections persist in port saves; passive equipment effects
-such as movement bonuses are not applied by this change.
+(`0x8aa220`). Selections persist in port saves; combat equipment effects
+remain separate from the field movement bonuses above.
 
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
 and `(x, z[, wait])` in PAL5Q (`0x8ae480`), where it addresses the active

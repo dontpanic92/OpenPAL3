@@ -13,7 +13,9 @@ use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::openpal5::ground::{ActorContacts, ActorFootprint};
 
-use super::{CameraMode, Interactable, Npc, Pal5ScriptContext, camera::CameraPullDirection};
+use super::{
+    CameraMode, EquippedTitles, Interactable, Npc, Pal5ScriptContext, camera::CameraPullDirection,
+};
 
 const IDLE: i32 = 200;
 const WALK: i32 = 201;
@@ -64,6 +66,7 @@ pub(super) struct ScriptedGroundMove {
 pub(super) struct PlayerScriptedMove {
     ground: ScriptedGroundMove,
     backward_rate: Option<f32>,
+    title_scale: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -111,7 +114,7 @@ impl ActorCarrier {
 impl PlayerScriptedMove {
     fn backward(game: GameType, scale: f32) -> Self {
         Self {
-            backward_rate: Some(player_locomotion_speed(game, false, scale)),
+            backward_rate: Some(player_locomotion_base(game, false) * scale),
             ..Self::default()
         }
     }
@@ -120,7 +123,10 @@ impl PlayerScriptedMove {
         match self.backward_rate {
             Some(rate) => (rate, WALK_BACK, Vec3::new(-delta.x, 0.0, -delta.z)),
             None => (
-                player_locomotion_speed(game, walk, scale),
+                player_locomotion_base(game, walk)
+                    * self
+                        .title_scale
+                        .unwrap_or_else(|| clamp_player_speed_scale(scale)),
                 player_locomotion_anim(walk),
                 delta,
             ),
@@ -1082,7 +1088,10 @@ impl Pal5ScriptContext {
 
         let direction = camera_relative_move(self.cam_eye, self.cam_look, forward_in, right_in);
 
-        let speed = player_locomotion_speed(self.game, walk_mod, self.player_speed_scale);
+        let speed = player_locomotion_base(self.game, walk_mod)
+            * self
+                .leader_title_scale()
+                .unwrap_or_else(|| clamp_player_speed_scale(self.player_speed_scale));
         if speed <= 0.0 {
             self.directional_movement.stop();
             self.set_leader_anim(IDLE, true);
@@ -1326,7 +1335,14 @@ impl Pal5ScriptContext {
 
     pub fn player_move_to(&mut self, x: f64, z: f64) {
         self.auto_camera_pull.direction = CameraPullDirection::Release;
-        self.start_player_script_move(x, z, PlayerScriptedMove::default());
+        self.start_player_script_move(
+            x,
+            z,
+            PlayerScriptedMove {
+                title_scale: self.leader_title_scale(),
+                ..PlayerScriptedMove::default()
+            },
+        );
     }
 
     fn start_player_script_move(&mut self, x: f64, z: f64, motion: PlayerScriptedMove) {
@@ -1353,9 +1369,23 @@ impl Pal5ScriptContext {
             self.start_player_script_move(
                 x,
                 z,
-                PlayerScriptedMove::backward(self.game, self.player_speed_scale),
+                PlayerScriptedMove::backward(
+                    self.game,
+                    self.leader_title_scale()
+                        .unwrap_or_else(|| clamp_player_speed_scale(self.player_speed_scale)),
+                ),
             );
         }
+    }
+
+    fn leader_title_scale(&self) -> Option<f32> {
+        equipped_field_speed_scale(
+            self.game,
+            self.scene_loaded && self.active_battle.is_none(),
+            self.party.first().copied(),
+            &self.equipped_titles,
+            self.player_speed_scale,
+        )
     }
 
     pub fn player_set_move_mode(&mut self, mode: f64) {
@@ -2686,14 +2716,35 @@ fn player_locomotion_anim(walk: bool) -> i32 {
 }
 
 fn player_locomotion_speed(game: shared::GameType, walk: bool, scale: f32) -> f32 {
-    let base = if walk {
+    player_locomotion_base(game, walk) * clamp_player_speed_scale(scale)
+}
+
+fn player_locomotion_base(game: GameType, walk: bool) -> f32 {
+    if walk {
         ACTOR_WALK_SPEED
     } else if game == shared::GameType::PAL5Q {
         PAL5Q_PLAYER_RUN_SPEED
     } else {
         PAL5_PLAYER_RUN_SPEED
+    }
+}
+
+fn equipped_field_speed_scale(
+    game: GameType,
+    in_field: bool,
+    role: Option<i32>,
+    equipped: &EquippedTitles,
+    scale: f32,
+) -> Option<f32> {
+    if game != GameType::PAL5Q || !in_field {
+        return None;
+    }
+    let multiplier = match equipped.get(role?)? {
+        6057 => 1.10,
+        6058 => 1.05,
+        _ => return None,
     };
-    base * clamp_player_speed_scale(scale)
+    Some((f64::from(clamp_player_speed_scale(scale)) * multiplier) as f32)
 }
 
 fn collect_npc_contact_footprints(
@@ -3241,6 +3292,48 @@ mod tests {
         assert_eq!(clamp_player_speed_scale(f32::NAN), 1.0);
         assert_eq!(clamp_player_speed_scale(-2.0), 0.0);
         assert_eq!(clamp_player_speed_scale(8.0), 3.0);
+    }
+
+    #[test]
+    fn equipped_title_speed_is_per_role_and_only_applies_in_prequel_field() {
+        let equipped = EquippedTitles(HashMap::from([(1, 6057), (2, 6058), (4, 6080)]));
+        let scale = |game, field, role, base| {
+            equipped_field_speed_scale(game, field, role, &equipped, base)
+        };
+        assert_eq!(scale(GameType::PAL5Q, true, Some(1), 1.0), Some(1.10));
+        assert_eq!(scale(GameType::PAL5Q, true, Some(2), 1.0), Some(1.05));
+        assert_eq!(scale(GameType::PAL5Q, true, Some(1), 4.0), Some(3.30));
+        assert_eq!(scale(GameType::PAL5Q, true, Some(2), 3.0), Some(3.15));
+        assert_eq!(scale(GameType::PAL5Q, true, Some(1), 0.0), Some(0.0));
+        assert_eq!(scale(GameType::PAL5Q, true, Some(4), 1.0), None);
+        assert_eq!(scale(GameType::PAL5Q, true, Some(8), 1.0), None);
+        assert_eq!(scale(GameType::PAL5Q, true, None, 1.0), None);
+        assert_eq!(scale(GameType::PAL5Q, false, Some(1), 1.0), None);
+        assert_eq!(scale(GameType::PAL5, true, Some(1), 1.0), None);
+    }
+
+    #[test]
+    fn scripted_moves_keep_the_adjusted_scale_captured_at_issue() {
+        let equipped = EquippedTitles(HashMap::from([(1, 6057)]));
+        let scale = equipped_field_speed_scale(GameType::PAL5Q, true, Some(1), &equipped, 3.0);
+        let forward = PlayerScriptedMove {
+            title_scale: scale,
+            ..PlayerScriptedMove::default()
+        };
+        let backward = PlayerScriptedMove::backward(GameType::PAL5Q, scale.unwrap());
+        let travel = Vec3::new(0.0, 0.0, 10.0);
+        assert_eq!(
+            forward.locomotion(GameType::PAL5Q, true, 0.0, travel).0,
+            132.0
+        );
+        assert_eq!(
+            forward.locomotion(GameType::PAL5Q, false, 0.0, travel).0,
+            396.0
+        );
+        let (rate, clip, facing) = backward.locomotion(GameType::PAL5Q, true, 0.0, travel);
+        assert_eq!(rate, 396.0);
+        assert_eq!(clip, WALK_BACK);
+        assert_eq!(facing.z, -10.0);
     }
 
     #[test]
