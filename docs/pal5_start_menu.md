@@ -1525,6 +1525,16 @@ cancels in place in both titles (`0x7bb1be` → `0x7bb2c0` in PAL5,
 `0x7c2a20` → `0x7c2b60` in PAL5Q), without snapping to its target.
 The separate cutscene-skip path is not modeled by these collision rules.
 
+Prequel's `player.AddTitleList(id, state)` tracks party title progression;
+it does not equip a title. The deferred award updates the entry by ID,
+except that an earned title (state 1) cannot revert to discovered (state 0)
+through this command (`0x8a9a30`, `0x830ed0`). `player.GetTitleStat(id)`
+returns 0 for an unlisted or unrecognized state, 2 for discovered, and 1
+for earned (`0x8aa360`). For example, `xuanguangdianhuanjing.lua` discovers
+6057 and 6058, then `fengyin.lua` awards them based on the trial result.
+The port preserves discovery and awards in its save data; the title screen,
+equip action, and equipped speed bonuses are separate from progression.
+
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
 and `(x, z[, wait])` in PAL5Q (`0x8ae480`), where it addresses the active
 leader. Both queue the grounded movement task and set the backward flag

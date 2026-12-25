@@ -604,6 +604,10 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "AddItem", player_add_item, a: number, b: number);
     cmd!(vm, "player", "AddMoney", player_add_money, a: number);
     cmd!(vm, "player", "AddMagic", player_add_magic, a: number);
+    if prequel {
+        cmd!(vm, "player", "AddTitleList", player_add_title, id: number, state: number);
+        cmd!(vm, "player", "GetTitleStat", player_get_title_status, id: number => num);
+    }
     vm.register_namespaced(
         "player",
         "GetWeaponModelID",

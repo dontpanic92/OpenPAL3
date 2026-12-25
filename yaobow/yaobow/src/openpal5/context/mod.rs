@@ -159,6 +159,42 @@ fn default_player_speed_scale() -> f32 {
     1.0
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct TitleProgress(HashMap<i32, i32>);
+
+impl TitleProgress {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn record(&mut self, id: i32, state: i32) {
+        self.0
+            .entry(id)
+            .and_modify(|previous| {
+                if (*previous, state) != (1, 0) {
+                    *previous = state;
+                }
+            })
+            .or_insert(state);
+    }
+
+    fn status(&self, id: i32) -> i32 {
+        match self.0.get(&id) {
+            Some(1) => 1,
+            Some(0) => 2,
+            _ => 0,
+        }
+    }
+}
+
+fn title_arg(value: f64) -> Option<i32> {
+    let value = value.trunc();
+    (f64::from(i32::MIN)..=f64::from(i32::MAX))
+        .contains(&value)
+        .then_some(value as i32)
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pal5SaveData {
     pub map_id: i32,
@@ -173,6 +209,8 @@ pub struct Pal5SaveData {
     pub party: Vec<i32>,
     #[serde(default)]
     pub player_weapons: HashMap<i32, i32>,
+    #[serde(default, skip_serializing_if = "TitleProgress::is_empty")]
+    title_progress: TitleProgress,
     pub flags: HashMap<i32, i32>,
     #[serde(default)]
     difficulty: difficulty::Difficulty,
@@ -272,6 +310,7 @@ pub struct Pal5ScriptContext {
     player_effects: HashMap<i32, Vec<super::model_effects::MountedModelEffect>>,
     world_effects: Vec<WorldEffect>,
     player_weapons: HashMap<i32, i32>,
+    title_progress: TitleProgress,
     party: Vec<i32>,
     player_pos: Vec3,
     player_facing: Vec3,
@@ -404,6 +443,7 @@ impl Pal5ScriptContext {
             player_effects: HashMap::new(),
             world_effects: Vec::new(),
             player_weapons: HashMap::new(),
+            title_progress: TitleProgress::default(),
             party: Vec::new(),
             player_pos: Vec3::new_zeros(),
             player_facing: Vec3::new(0.0, 0.0, 1.0),
@@ -638,6 +678,7 @@ impl Pal5ScriptContext {
             player_speed_scale: self.player_speed_scale,
             party: self.party.clone(),
             player_weapons: self.player_weapons.clone(),
+            title_progress: self.title_progress.clone(),
             flags: self.flags.clone(),
             difficulty: self.difficulty,
             inventory: self.inventory.clone(),
@@ -749,6 +790,7 @@ impl Pal5ScriptContext {
         self.magics = data.magics;
         self.party = data.party;
         self.player_weapons = data.player_weapons;
+        self.title_progress = data.title_progress;
         self.player_facing = Vec3::new(
             data.player_facing[0],
             data.player_facing[1],
@@ -1200,6 +1242,22 @@ impl Pal5ScriptContext {
         log::info!("[PAL5 script] {}", decode_gbk(text));
     }
 
+    pub fn player_add_title(&mut self, id: f64, state: f64) {
+        let (Some(id), Some(state)) = (title_arg(id), title_arg(state)) else {
+            log::warn!("PAL5Q: invalid player.AddTitleList({id}, {state})");
+            return;
+        };
+        self.title_progress.record(id, state);
+    }
+
+    pub fn player_get_title_status(&self, id: f64) -> f64 {
+        let Some(id) = title_arg(id) else {
+            log::warn!("PAL5Q: invalid player.GetTitleStat({id})");
+            return 0.0;
+        };
+        f64::from(self.title_progress.status(id))
+    }
+
     pub fn global_begin_scene(&mut self) {
         if !self.scene_loaded && self.game != shared::GameType::PAL5Q {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
@@ -1617,6 +1675,21 @@ mod tests {
     }
 
     #[test]
+    fn titles_distinguish_discovery_from_reward_without_downgrading_earned_titles() {
+        let mut titles = TitleProgress::default();
+        assert_eq!(titles.status(6057), 0);
+        titles.record(6057, 0);
+        titles.record(6058, 0);
+        assert_eq!(titles.status(6057), 2);
+        titles.record(6057, 1);
+        titles.record(6057, 0);
+        assert_eq!(titles.status(6057), 1);
+        assert_eq!(titles.status(6058), 2);
+        titles.record(6058, 2);
+        assert_eq!(titles.status(6058), 0);
+    }
+
+    #[test]
     fn pal5_save_data_json_round_trip_preserves_story_state() {
         let mut flags = HashMap::new();
         flags.insert(5001, 17);
@@ -1632,6 +1705,7 @@ mod tests {
             player_speed_scale: 1.2,
             party: vec![1, 2],
             player_weapons: HashMap::from([(2, 2073)]),
+            title_progress: TitleProgress(HashMap::from([(6057, 1), (6058, 0)])),
             flags,
             difficulty: difficulty::Difficulty::Hard,
             inventory,
@@ -1644,9 +1718,11 @@ mod tests {
 
         original.play_time_seconds = None;
         original.thumbnail_png = None;
+        original.title_progress = TitleProgress::default();
         let json = serde_json::to_string(&original).expect("serialize PAL5-shaped save");
         assert!(!json.contains("play_time_seconds"));
         assert!(!json.contains("thumbnail_png"));
+        assert!(!json.contains("title_progress"));
         let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, original);
     }
