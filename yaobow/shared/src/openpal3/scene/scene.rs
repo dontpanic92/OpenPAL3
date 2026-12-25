@@ -9,7 +9,7 @@ use super::{
     script_footprint::{ScriptPathBox, script_box_size},
     script_movement::{
         ScriptFollowPath, ScriptFollowPlanner, ScriptMotionMode, ScriptMotionPose, ScriptStraight,
-        ScriptStraightMotion, ScriptVelocity,
+        ScriptStraightMotion, ScriptVelocity, integrate_capped_step,
     },
     script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask},
     script_path::{
@@ -552,13 +552,38 @@ impl ScnScene {
             );
         }
         if let Some(saved) = saved_states {
-            for (entity, saved_role) in entities.iter().zip(&saved) {
-                if let (Some(entity), Some(saved_role)) = (entity, saved_role) {
-                    if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
-                        controller
-                            .inner::<RoleController>()
-                            .restore_native_role_state(saved_role);
+            let nav = self.script_mutable_navigation().ok();
+            for (ordinal, (entity, saved_role)) in entities.iter().zip(saved).enumerate() {
+                if let (Some(entity), Some(mut saved_role)) = (entity, saved_role)
+                    && let Some(controller) = RoleController::get_role_controller(entity.clone())
+                {
+                    let role = controller.inner::<RoleController>();
+                    if saved_role.presence != 0
+                        && role.monster_roam.get().is_some()
+                        && let Some(nav) = nav.as_deref()
+                    {
+                        let walkable = |state: &super::SavedSceneRole| {
+                            let [x, y, z] = state.position;
+                            self.monster_walkable(
+                                usize::from(state.layer),
+                                &Vec3::new(x, y, z),
+                                Some(nav),
+                            )
+                        };
+                        let spawn = role.capture_native_role_state();
+                        // Older saves can contain positions the native movement gate rejects.
+                        // Restore the authored spawn instead of moving through blocked cells.
+                        if !walkable(&saved_role) && walkable(&spawn) {
+                            log::warn!(
+                                "Restoring blocked roaming monster {ordinal} at its spawn in {}/{}",
+                                self.name(),
+                                self.sub_name()
+                            );
+                            saved_role.position = spawn.position;
+                            saved_role.layer = spawn.layer;
+                        }
                     }
+                    role.restore_native_role_state(&saved_role);
                 }
             }
         } else if let Some(saved) = saved_presence {
@@ -5650,6 +5675,101 @@ impl ScnScene {
         self.step_patrols(delta_sec, true);
     }
 
+    fn monster_walkable(
+        &self,
+        layer: usize,
+        target: &Vec3,
+        nav: Option<&ScriptMutableNavigation>,
+    ) -> bool {
+        self.nav.role_cell(layer, target).is_some_and(|(x, z)| {
+            if let Some(nav) = nav {
+                nav.cell(layer, x, z).is_some_and(|cell| cell.walkable)
+            } else {
+                self.nav
+                    .get(layer, x, z)
+                    .is_some_and(|cell| cell.distance_to_border >= 2)
+            }
+        })
+    }
+
+    fn step_monster_roam(
+        &self,
+        entity: &ComRc<IEntity>,
+        controller: &RoleController,
+        config: MonsterAiConfig,
+        delta_sec: f32,
+    ) {
+        let Some(mut roam) = controller.monster_roam.get() else {
+            return;
+        };
+        let speed = config.walk_speed * 0.5;
+        if !roam.active || delta_sec <= 0. || speed <= 0. {
+            return;
+        }
+        let position = entity.transform().borrow().position();
+        let [fx, _, fz] = controller.forward_vector();
+        let forward = Vec3::normalized(&Vec3::new(fx, 0., fz));
+
+        // Work 1 perturbs a retained heading, then adds a forward bias.
+        let random = || controller.next_wander_rand() * 2. - 1.;
+        let jitter = Vec3::normalized(&Vec3::new(random(), random(), random()));
+        roam.bias = Vec3::normalized(&Vec3::new(
+            roam.bias.x + jitter.x * 0.2,
+            0.,
+            roam.bias.z + jitter.z * 0.2,
+        ));
+        let force = roam.force * 0.5;
+        let mut acceleration = Vec3::scalar_mul(
+            force * 0.2,
+            &Vec3::add(&roam.bias, &Vec3::scalar_mul(1.414, &forward)),
+        );
+        let projected = Vec3::add(&position, &Vec3::scalar_mul(1.4, &roam.velocity));
+        let radial = Vec3::new(
+            projected.x - config.home[0],
+            0.,
+            projected.z - config.home[1],
+        );
+        let excess = radial.norm() - roam.radius;
+        if excess > 0. {
+            let homeward = Vec3::normalized(&Vec3::new(
+                config.home[0] - position.x,
+                0.,
+                config.home[1] - position.z,
+            ));
+            acceleration = Vec3::add(&acceleration, &Vec3::scalar_mul(1.4 * excess, &homeward));
+        }
+        if acceleration.norm() > force {
+            acceleration = Vec3::scalar_mul(force, &Vec3::normalized(&acceleration));
+        }
+        roam.velocity = Vec3::add(&roam.velocity, &Vec3::scalar_mul(delta_sec, &acceleration));
+        if roam.velocity.norm() > speed {
+            roam.velocity = Vec3::scalar_mul(speed, &Vec3::normalized(&roam.velocity));
+        }
+
+        let layer = controller.nav_layer();
+        let target = integrate_capped_step(position, roam.velocity, delta_sec);
+        let nav = self.script_mutable_navigation().ok();
+        if !self.monster_walkable(layer, &target, nav.as_deref()) {
+            // Retail clears movement work without leaving the AI's acquisition state.
+            roam.active = false;
+            roam.velocity = Vec3::new_zeros();
+            roam.bias = Vec3::new_zeros();
+            controller.idle();
+        } else if roam.velocity.norm() > f32::EPSILON {
+            let target = controller.place_script_position(target).unwrap_or_else(|| {
+                Vec3::new(
+                    target.x,
+                    self.nav.role_ground_height(layer, &target) + 1.,
+                    target.z,
+                )
+            });
+            entity.transform().borrow_mut().set_position(&target);
+            controller.set_native_yaw(roam.velocity.x.atan2(roam.velocity.z).to_degrees());
+            controller.walk();
+        }
+        controller.monster_roam.set(Some(roam));
+    }
+
     /// Advance ambient patrols (`dw58 == 2`) and random wanders (`dw58 == 1`)
     /// by `delta_sec`, matching native `Role::UpdateNormal` (`0x417c50`):
     /// - `dw58 == 2` (patrol, `0x417d60`): 4-state ping-pong with 4.0s idle pauses at both ends
@@ -5674,13 +5794,21 @@ impl ScnScene {
             let has_patrol = controller.has_patrol();
             let has_wander = controller.has_wander();
             let monster = controller.monster_ai();
-            if (!has_patrol && !has_wander)
-                || monster.is_some() != monsters
+            if monster.is_some() != monsters
                 || controller.interaction_pauses_patrol()
                 || controller.has_active_script_movement()
                 || (self.nav.native && !controller.is_active())
                 || monster.is_some_and(|(_, state)| state != MonsterAiState::Patrol)
             {
+                continue;
+            }
+            if let Some((config, _)) = monster
+                && self.asset_mgr.game().is_pal3_family()
+            {
+                self.step_monster_roam(&entity, controller, config, delta_sec);
+                continue;
+            }
+            if !has_patrol && !has_wander {
                 continue;
             }
             if has_patrol {
@@ -5920,6 +6048,12 @@ impl ScnScene {
                 let dir = Vec3::new(dx / dist, 0., dz / dist);
                 let mut next = Vec3::add(&pos, &Vec3::scalar_mul(step, &dir));
                 if self.nav.native {
+                    if let Ok(nav) = self.script_mutable_navigation()
+                        && !self.monster_walkable(layer, &next, Some(&nav))
+                    {
+                        controller.idle();
+                        return false;
+                    }
                     if let Some(placed) = controller.place_script_position(next) {
                         next = placed;
                     } else {
@@ -6923,7 +7057,8 @@ impl ScnScene {
                 } else {
                     scene_cfg.npc_walk_speed
                 };
-                if role.dw58 == 1 {
+                let native_monster = role.b1 == 2 && self.asset_mgr.game().is_pal3_family();
+                if role.dw58 == 1 && !native_monster {
                     rc.set_wander(
                         Vec3::new(role.position_x, height, role.position_z),
                         npc_speed,
@@ -6939,11 +7074,18 @@ impl ScnScene {
                     let walk_range = scene_cfg.walk_range(range_class);
                     rc.set_monster_ai(MonsterAiConfig {
                         home: [role.position_x, role.position_z],
-                        return_radius: scene_cfg.attack_range * walk_range,
+                        return_radius: scene_cfg.chase_return_radius(range_class),
                         sight_radius: scene_cfg.find_radius_l,
                         walk_speed: scene_cfg.walk_speed(walk_class),
                         chase_speed: scene_cfg.attack_speed(chase_class),
                     });
+                    if native_monster && role_def.is_some() {
+                        rc.set_monster_roam(
+                            walk_range,
+                            scene_cfg.walk_force,
+                            u32::from(role.index) ^ role.position_x.to_bits(),
+                        );
+                    }
                     match walk_class {
                         0 => 0.,
                         class => scene_cfg.walk_speed(class.min(3)),
@@ -6951,7 +7093,8 @@ impl ScnScene {
                 } else {
                     npc_speed
                 };
-                if role.dw58 == 2
+                if !native_monster
+                    && role.dw58 == 2
                     && role.patrol_path.len() >= 2
                     && let Err(error) = rc.set_patrol(role.patrol_path.clone(), patrol_speed)
                 {
@@ -6997,6 +7140,8 @@ impl ScnScene {
 #[derive(Debug, Clone, Copy)]
 struct MonsterSceneConfig {
     npc_walk_speed: f32,
+    walk_force: f32,
+    player_walk_speed: f32,
     walk_range: [f32; 3],
     walk_speed: [f32; 3],
     find_radius_l: f32,
@@ -7008,8 +7153,10 @@ impl Default for MonsterSceneConfig {
     fn default() -> Self {
         Self {
             npc_walk_speed: 60.,
-            walk_range: [120., 240., 360.],
-            walk_speed: [45., 65., 85.],
+            walk_force: 800.,
+            player_walk_speed: 100.,
+            walk_range: [40., 60., 100.],
+            walk_speed: [30., 50., 100.],
             find_radius_l: 240.,
             attack_speed: [90., 120., 150.],
             attack_range: 1.5,
@@ -7018,6 +7165,11 @@ impl Default for MonsterSceneConfig {
 }
 
 impl MonsterSceneConfig {
+    fn chase_return_radius(&self, class: u8) -> f32 {
+        // Class zero skips free-roam work but shares the small chase range with class one.
+        self.attack_range * self.walk_range(class.max(1))
+    }
+
     fn walk_range(&self, class: u8) -> f32 {
         match class {
             1 => self.walk_range[0],
@@ -7029,10 +7181,11 @@ impl MonsterSceneConfig {
 
     fn walk_speed(&self, class: u8) -> f32 {
         match class {
+            0 => self.player_walk_speed,
             1 => self.walk_speed[0],
             2 => self.walk_speed[1],
             3 => self.walk_speed[2],
-            _ => self.walk_speed[0],
+            _ => self.walk_speed[2],
         }
     }
 
@@ -7086,18 +7239,21 @@ fn parse_monster_scene_config(text: &str) -> MonsterSceneConfig {
             continue;
         };
         if in_role {
-            if key == "WalkSpeed" {
-                cfg.npc_walk_speed = val;
+            match key {
+                "WalkSpeed" => cfg.npc_walk_speed = val,
+                "WalkForce" => cfg.walk_force = val,
+                "PWalkSpeed" => cfg.player_walk_speed = val,
+                _ => {}
             }
             continue;
         }
         match key {
-            "WalkRangeS" => cfg.walk_range[0] = val,
-            "WalkRangeM" => cfg.walk_range[1] = val,
-            "WalkRangeL" => cfg.walk_range[2] = val,
-            "WalkSpeedS" => cfg.walk_speed[0] = val,
-            "WalkSpeedM" => cfg.walk_speed[1] = val,
-            "WalkSpeedL" => cfg.walk_speed[2] = val,
+            "FreeRangeS" => cfg.walk_range[0] = val,
+            "FreeRangeM" => cfg.walk_range[1] = val,
+            "FreeRangeL" => cfg.walk_range[2] = val,
+            "FreeSpeedS" => cfg.walk_speed[0] = val,
+            "FreeSpeedM" => cfg.walk_speed[1] = val,
+            "FreeSpeedL" => cfg.walk_speed[2] = val,
             "FindRadiusL" => cfg.find_radius_l = val,
             "AttackSpeedS" => cfg.attack_speed[0] = val,
             "AttackSpeedM" => cfg.attack_speed[1] = val,

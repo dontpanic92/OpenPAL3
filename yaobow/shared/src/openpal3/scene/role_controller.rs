@@ -199,6 +199,15 @@ pub struct MonsterAiConfig {
     pub chase_speed: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MonsterRoam {
+    pub radius: f32,
+    pub force: f32,
+    pub bias: Vec3,
+    pub velocity: Vec3,
+    pub active: bool,
+}
+
 pub struct RoleController {
     entity: ComRc<IEntity>,
     model_name: RefCell<String>,
@@ -235,6 +244,7 @@ pub struct RoleController {
     wander_wait: Cell<f32>,
     wander_seed: Cell<u32>,
     monster_ai: RefCell<Option<(MonsterAiConfig, MonsterAiState)>>,
+    pub(super) monster_roam: Cell<Option<MonsterRoam>>,
     script_action: RefCell<Option<ScriptAction>>,
     // Native role+500 survives RoleStop independently of the current clip.
     script_held: Cell<bool>,
@@ -409,6 +419,7 @@ impl RoleController {
             wander_wait: Cell::new(0.),
             wander_seed: Cell::new(0x9e37_79b9),
             monster_ai: RefCell::new(None),
+            monster_roam: Cell::new(None),
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
             script_movement: RefCell::new(None),
@@ -2376,8 +2387,35 @@ impl RoleController {
 
     pub fn set_monster_ai_state(&self, state: MonsterAiState) {
         if let Some((_, current)) = &mut *self.monster_ai.borrow_mut() {
+            if *current == MonsterAiState::Patrol
+                && state != MonsterAiState::Patrol
+                && let Some(mut roam) = self.monster_roam.get()
+            {
+                roam.velocity = Vec3::new_zeros();
+                roam.bias = Vec3::new_zeros();
+                self.monster_roam.set(Some(roam));
+            }
+            if *current == MonsterAiState::ReturnHome
+                && state == MonsterAiState::Patrol
+                && let Some(mut roam) = self.monster_roam.get()
+            {
+                roam.active = true;
+                self.monster_roam.set(Some(roam));
+            }
             *current = state;
         }
+    }
+
+    pub(super) fn set_monster_roam(&self, radius: f32, force: f32, seed: u32) {
+        self.monster_roam
+            .set((radius > 0. && force > 0.).then_some(MonsterRoam {
+                radius,
+                force,
+                bias: Vec3::new_zeros(),
+                velocity: Vec3::new_zeros(),
+                active: true,
+            }));
+        self.wander_seed.set(seed.wrapping_mul(2654435761) | 1);
     }
 
     fn active_anim(&self) -> Ref<'_, String, ComRc<IAnimatedMeshComponent>> {

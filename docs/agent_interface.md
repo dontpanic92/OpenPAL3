@@ -519,6 +519,37 @@ stick re-arms when both axes return to the existing movement dead zone. Releases
 and neutral stick samples during staged loading count. This does not gate the
 camera, menus, or script-driven movement.
 
+PAL3 and PAL3A field monsters with a nonzero authored free-range class start
+roaming before they acquire the player. Both shipped `scene.txt` tables use
+`FreeRangeS/M/L` (40/60/100) and `FreeSpeedS/M/L` (30/50/100). Free roam uses
+half the selected speed and steers toward home when the projected position
+exceeds the free radius, separately from the chase leash. A class-zero monster
+does not roam but still uses `FreeRangeS * AttackRange` as its chase leash,
+just like class one (PAL3 `0x417368`–`0x4173d1`, PAL3A `0x414c04`–`0x414cc3`).
+The spawn and boundary paths are PAL3 `0x417334` / `0x41ad40` and PAL3A `0x414bd7` /
+`0x418464`. Yaobow uses its existing walkable navigation grid and per-role
+random stream; exact retail obstacle avoidance and random sequences are not
+reproduced. The NPC patrol change in `f217e8df` stopped initializing fallback
+waypoint patrols for standing-mode monsters (`dw58 == 0`) with waypoints, such
+as PAL3 `M15/2` and PAL3A `m11/4`. Free roam restores their movement without
+reintroducing the waypoint fallback, and also covers monsters that lack NPC
+waypoints.
+
+Retail position installation checks the destination's live navigation cell
+(PAL3 `0x414350` / PAL3A `0x412150`). Yaobow applies the same destination check
+to direct monster chase, repel, and return movement when a verified live grid
+is available. During patrol, a rejected destination clears movement work
+and stops the monster (PAL3 `0x4148aa`,
+PAL3A `0x412614`). It does not bounce off the cell or retry patrol every frame.
+It can still acquire the player, and completing a return home reinitializes
+patrol work.
+
+A checkpoint from an older build can still contain a roaming
+monster on a blocked cell, as in PAL3 `M01/1`. On load, Yaobow uses the authored
+spawn position and layer only if that spawn is walkable, retaining the saved
+presence, facing, and procedure. This is Yaobow save recovery, not a retail
+checkpoint rule.
+
 The in-game PAL3/PAL3A debug window (tilde) has two session-only toggles, both
 off by default. **Skip Combat** suppresses field encounters; scripted battles
 resolve immediately with normal victory rewards, or as defeats if marked

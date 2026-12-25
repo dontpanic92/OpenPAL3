@@ -11284,6 +11284,22 @@ fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pa
             Vec3::sub(&after_pause, &paused_pos).norm2() < 1e-6,
             "paused monster must not keep moving after cancel_script_movement"
         );
+
+        let wall_edge = Vec3::new(30., 1., 18.);
+        controller.sync_external_position(wall_edge);
+        player.transform().borrow_mut().set_position(&start);
+        controller.set_monster_ai_state(MonsterAiState::Chase);
+        scn.step_monsters_with_helpers(
+            0.05,
+            &player,
+            1,
+            EncounterHelpers {
+                repel: true,
+                ..helpers
+            },
+        );
+        let after_repel = monster.transform().borrow().position();
+        assert_eq!([after_repel.x, after_repel.z], [wall_edge.x, wall_edge.z]);
     }
 }
 

@@ -3363,7 +3363,7 @@ impl AdventureDirectorProps {
 
         // Advance patrolling monsters after monster AI state
         // transitions (so locked-input Patrol -> Paused prevents a 1-frame patrol step).
-        {
+        if role_input_counter > 0 {
             let scene_rc = self.scene_manager.scn_scene().unwrap();
             scene_rc
                 .inner::<crate::openpal3::scene::ScnScene>()

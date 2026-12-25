@@ -2512,14 +2512,16 @@ fn parse_monster_scene_config_reads_native_keys() {
     let sample = "\
 BEGIN, role
 WalkSpeed $100&
+WalkForce $700&
+PWalkSpeed $90&
 END
 BEGIN, monster
-WalkRangeS $110&
-WalkRangeM $220&
-WalkRangeL $330&
-WalkSpeedS $40&
-WalkSpeedM $60&
-WalkSpeedL $80&
+FreeRangeS $40&
+FreeRangeM $60&
+FreeRangeL $100&
+FreeSpeedS $30&
+FreeSpeedM $50&
+FreeSpeedL $100&
 FindRadiusL $260&
 AttackSpeedS $95&
 AttackSpeedM $125&
@@ -2529,13 +2531,418 @@ END
 ";
     let cfg = parse_monster_scene_config(sample);
     assert_eq!(cfg.npc_walk_speed, 100.);
-    assert_eq!(cfg.walk_range, [110., 220., 330.]);
-    assert_eq!(cfg.walk_speed, [40., 60., 80.]);
+    assert_eq!(cfg.walk_force, 700.);
+    assert_eq!(cfg.walk_speed(0), 90.);
+    assert_eq!(cfg.walk_range, [40., 60., 100.]);
+    assert_eq!(cfg.walk_speed, [30., 50., 100.]);
     assert_eq!(cfg.find_radius_l, 260.);
     assert_eq!(cfg.attack_speed, [95., 125., 155.]);
     assert_eq!(cfg.attack_range, 1.75);
     assert_eq!(cfg.walk_range(0), 0.);
-    assert_eq!(cfg.walk_range(2), 220.);
+    assert_eq!(cfg.walk_range(2), 60.);
+}
+
+#[test]
+fn monster_free_roam_starts_before_acquisition_and_preserves_stationary_roles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, instances) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (-100., -100.),
+            (0, 0, 0, 0),
+            (0, 0, 0, 0),
+            0.,
+            0,
+        ));
+        let home = Vec3::new(0., 1., 0.);
+        let config = MonsterAiConfig {
+            home: [home.x, home.z],
+            return_radius: 400.,
+            sight_radius: 400.,
+            walk_speed: 50.,
+            chase_speed: 160.,
+        };
+        let (roaming, roaming_rc) = &instances[0];
+        let (stationary, stationary_rc) = &instances[1];
+        let roam = roaming_rc.inner::<RoleController>();
+        let still = stationary_rc.inner::<RoleController>();
+        for (entity, role, range) in [(roaming, roam, 40.), (stationary, still, 0.)] {
+            entity.transform().borrow_mut().set_position(&home);
+            role.set_native_yaw(90.);
+            role.set_monster_ai(config);
+            role.set_monster_roam(range, 800., 37);
+        }
+        // Even authored NPC walk data cannot make a class-zero monster roam.
+        still.set_wander(home, 80., 11);
+
+        scene.step_monster_patrols(0.125);
+        let first = roaming.transform().borrow().position();
+        let distance = Vec3::sub(&first, &home).norm();
+        assert!(distance > 0. && distance <= 25. * 0.125 + 0.001);
+        assert_eq!(stationary.transform().borrow().position().x, home.x);
+        assert_eq!(stationary.transform().borrow().position().z, home.z);
+
+        let outside = Vec3::new(70., 1., 0.);
+        roaming.transform().borrow_mut().set_position(&outside);
+        let mut motion = roam.monster_roam.get().unwrap();
+        motion.velocity = Vec3::new(25., 0., 0.);
+        roam.monster_roam.set(Some(motion));
+        scene.step_monster_patrols(0.25);
+        assert!(roam.monster_roam.get().unwrap().velocity.x < 25.);
+
+        let mut motion = roam.monster_roam.get().unwrap();
+        motion.velocity = Vec3::new_zeros();
+        roam.monster_roam.set(Some(motion));
+        roaming.transform().borrow_mut().set_position(&home);
+        roam.set_monster_ai_state(MonsterAiState::Chase);
+        scene.step_monster_patrols(1.);
+        assert_eq!(roaming.transform().borrow().position().x, home.x);
+        roam.set_monster_ai_state(MonsterAiState::Patrol);
+        scene.step_monster_patrols(0.125);
+        assert!(Vec3::sub(&roaming.transform().borrow().position(), &home).norm() > 0.);
+    }
+}
+
+#[test]
+fn class_zero_monster_stays_at_spawn_but_can_acquire_the_player() {
+    let cfg = MonsterSceneConfig {
+        attack_range: 10.,
+        find_radius_l: 400.,
+        ..MonsterSceneConfig::default()
+    };
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, actors) = fixture(game);
+        let (entity, controller) = &actors[0];
+        let role = controller.inner::<RoleController>();
+        let home = Vec3::new(0., 0., 0.);
+        entity.transform().borrow_mut().set_position(&home);
+        role.set_native_yaw(0.);
+        role.set_monster_ai(MonsterAiConfig {
+            home: [home.x, home.z],
+            return_radius: cfg.chase_return_radius(0),
+            sight_radius: cfg.find_radius_l,
+            walk_speed: cfg.walk_speed(0),
+            chase_speed: cfg.attack_speed(1),
+        });
+        role.set_monster_roam(cfg.walk_range(0), cfg.walk_force, 37);
+        assert!(role.monster_roam.get().is_none());
+        scene.step_monster_patrols(0.25);
+        assert_eq!(entity.transform().borrow().position().z, home.z);
+
+        let (player, _) = &actors[2];
+        for (z, expected) in [
+            (328., MonsterAiState::Patrol),
+            (100., MonsterAiState::Chase),
+        ] {
+            player
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(0., 0., z));
+            scene.step_monsters(1. / 60., player, 1);
+            assert_eq!(role.monster_ai().unwrap().1, expected, "{game:?}, z={z}");
+        }
+        scene.step_monsters(0.2, player, 1);
+        assert!(entity.transform().borrow().position().z > home.z);
+    }
+}
+
+#[test]
+fn monster_free_roam_stops_on_blocked_step_until_returning_home() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (3, 2, 4, 3),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        let mut clearances = vec![3; 256];
+        clearances[2 * 16 + 3] = 0;
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+
+        let (entity, controller) = &actors[0];
+        let role = controller.inner::<RoleController>();
+        let home = Vec3::new(30., 1., 30.);
+        entity.transform().borrow_mut().set_position(&home);
+        role.set_native_presence(1);
+        role.set_native_yaw(90.);
+        role.set_monster_ai(MonsterAiConfig {
+            home: [home.x, home.z],
+            return_radius: 400.,
+            sight_radius: 200.,
+            walk_speed: 50.,
+            chase_speed: 100.,
+        });
+        role.set_monster_roam(40., 800., 37);
+        scene.step_monster_patrols(0.1);
+        assert!(entity.transform().borrow().position().x > home.x);
+
+        let before = Vec3::new(35.5, 1., 30.);
+        entity.transform().borrow_mut().set_position(&before);
+        role.set_native_yaw(90.);
+        let mut roam = role.monster_roam.get().unwrap();
+        roam.velocity = Vec3::new(25., 0., 0.);
+        role.monster_roam.set(Some(roam));
+        scene.step_monster_patrols(0.1);
+        assert_eq!(
+            Vec3::sub(&entity.transform().borrow().position(), &before).norm(),
+            0.
+        );
+        assert_eq!(role.state(), RoleState::Idle);
+        assert_eq!(role.monster_ai().unwrap().1, MonsterAiState::Patrol);
+
+        // Opening the cell does not restart retired work.
+        clearances[2 * 16 + 3] = 3;
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+        for _ in 0..60 {
+            scene.step_monster_patrols(1. / 60.);
+        }
+        assert_eq!(
+            Vec3::sub(&entity.transform().borrow().position(), &before).norm(),
+            0.
+        );
+
+        let (player, player_controller) = &actors[2];
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(30., 1., 90.));
+        scene.step_monsters(0.1, player, 1);
+        assert_eq!(role.monster_ai().unwrap().1, MonsterAiState::Chase);
+
+        player_controller.inner::<RoleController>().set_nav_layer(1);
+        scene.step_monsters(0.1, player, 1);
+        assert_eq!(role.monster_ai().unwrap().1, MonsterAiState::ReturnHome);
+        scene.step_monsters(0.2, player, 1);
+        assert_eq!(role.monster_ai().unwrap().1, MonsterAiState::Patrol);
+        let returned = entity.transform().borrow().position();
+        scene.step_monster_patrols(0.1);
+        assert!(Vec3::sub(&entity.transform().borrow().position(), &returned).norm() > 0.);
+    }
+}
+
+#[test]
+fn blocked_monster_checkpoint_recovers_only_roaming_roles_on_blocked_cells() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (3, 2, 4, 3),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        let mut clearances = vec![3; 256];
+        clearances[2 * 16 + 3] = 0;
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+
+        let spawn = Vec3::new(30., 1., 30.);
+        let blocked = Vec3::new(42., 1., 30.);
+        let passable = Vec3::new(18., 1., 30.);
+        let config = MonsterAiConfig {
+            home: [spawn.x, spawn.z],
+            return_radius: 400.,
+            sight_radius: 200.,
+            walk_speed: 50.,
+            chase_speed: 100.,
+        };
+        let mut state = PersistentState::new(game.app_name().into());
+        scene.bind_role_presence(&mut state);
+        for (index, ((entity, controller), position)) in
+            actors.iter().zip([blocked, passable, blocked]).enumerate()
+        {
+            let role = controller.inner::<RoleController>();
+            role.set_native_presence(1);
+            if index < 2 {
+                role.set_monster_ai(config);
+                role.set_monster_roam(40., 800., 37);
+            }
+            entity.transform().borrow_mut().set_position(&position);
+            role.set_native_yaw(90.);
+            role.set_proc_id(123);
+        }
+        let saved: PersistentState =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+
+        for (entity, controller) in &actors {
+            entity.transform().borrow_mut().set_position(&spawn);
+            controller.inner::<RoleController>().set_native_yaw(0.);
+            controller.inner::<RoleController>().set_proc_id(0);
+        }
+        scene.restore_role_presence(&saved).unwrap();
+        for ((entity, controller), expected) in actors.iter().zip([spawn, passable, blocked]) {
+            let position = entity.transform().borrow().position();
+            let role = controller.inner::<RoleController>();
+            assert_eq!([position.x, position.z], [expected.x, expected.z]);
+            assert!((role.native_yaw() - 90.).abs() < 0.01);
+            assert_eq!(role.proc_id(), 123);
+        }
+        scene.step_monster_patrols(1. / 60.);
+        let position = actors[0].0.transform().borrow().position();
+        assert!(Vec3::sub(&position, &spawn).norm() > 0.001);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_REPLAY_SAVE pointing to a copied blocked-monster save"]
+fn blocked_monster_checkpoint_replays_saved_scene() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let saved: PersistentState =
+        serde_json::from_slice(&std::fs::read(std::env::var("PAL3_REPLAY_SAVE").unwrap()).unwrap())
+            .unwrap();
+    let assets = Rc::new(AssetManager::new_for_game(
+        super::super::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3,
+    ));
+    let root = assets.load_scn(
+        &saved.scene_name().unwrap(),
+        &saved.sub_scene_name().unwrap(),
+    );
+    root.load();
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    let scene = component.inner::<ScnScene>();
+    scene.restore_mechanisms(&saved);
+    scene.restore_role_presence(&saved).unwrap();
+    let nav = scene.script_mutable_navigation().unwrap();
+    let candidates: Vec<_> = scene
+        .source_role_entities
+        .borrow()
+        .iter()
+        .zip(saved.scene_role_states().unwrap())
+        .enumerate()
+        .filter_map(|(ordinal, (entity, saved))| {
+            let saved = saved?;
+            let entity = entity.as_ref()?;
+            let rc = RoleController::get_role_controller(entity.clone())?;
+            let role = rc.inner::<RoleController>();
+            let [x, y, z] = saved.position;
+            if saved.presence == 0
+                || role.monster_roam.get().is_none()
+                || scene.monster_walkable(usize::from(saved.layer), &Vec3::new(x, y, z), Some(&nav))
+            {
+                return None;
+            }
+            let position = entity.transform().borrow().position();
+            assert!(
+                scene.monster_walkable(role.nav_layer(), &position, Some(&nav)),
+                "actor {ordinal}"
+            );
+            Some((ordinal, entity.clone(), position))
+        })
+        .collect();
+    assert!(
+        !candidates.is_empty(),
+        "the save must contain blocked roaming monsters"
+    );
+    drop(nav);
+    for _ in 0..60 {
+        scene.step_monster_patrols(1. / 60.);
+    }
+    for (ordinal, entity, before) in candidates {
+        let after = entity.transform().borrow().position();
+        assert!(
+            (after.x - before.x).hypot(after.z - before.z) > 1.,
+            "actor {ordinal}"
+        );
+    }
+    root.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH; CPU scenes only"]
+fn shipped_monsters_roam_with_or_without_npc_waypoints_in_stand_mode() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    for (game, path, maps) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            [("m01", "1"), ("m25", "1"), ("m15", "2")],
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            [("m06", "3"), ("m12", "1"), ("m11", "4")],
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+            game,
+        ));
+        let config = load_monster_scene_config(&assets);
+        assert_eq!(config.walk_range, [40., 60., 100.]);
+        assert_eq!(config.walk_speed, [30., 50., 100.]);
+        assert_eq!(config.attack_range, 10.);
+        let mut moved = [false; 2];
+        for (map, block) in maps {
+            let root = assets.load_scn(map, block);
+            root.load();
+            let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+            let scene = component.inner::<ScnScene>();
+            let candidates: Vec<_> = scene
+                .source_role_entities
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter_map(|(ordinal, entity)| {
+                    let entity = entity.as_ref()?;
+                    let controller = RoleController::get_role_controller(entity.clone())?;
+                    let role = controller.inner::<RoleController>();
+                    let source = &scene.scn_file.roles[ordinal];
+                    (source.b1 == 2
+                        && source.dw58 == 0
+                        && role.is_active()
+                        && role.monster_roam.get().is_some())
+                    .then(|| {
+                        let had_waypoint_fallback = source.sce_proc_id == 0
+                            && source.patrol_path.iter().any(|point| {
+                                (point.x - source.position_x).hypot(point.z - source.position_z)
+                                    > 1.
+                            })
+                            && source.patrol_path.len() >= 2;
+                        (
+                            entity.clone(),
+                            entity.transform().borrow().position(),
+                            had_waypoint_fallback,
+                        )
+                    })
+                })
+                .collect();
+            for _ in 0..60 {
+                scene.step_monster_patrols(1. / 60.);
+            }
+            for (entity, before, had_waypoint_fallback) in candidates {
+                let after = entity.transform().borrow().position();
+                moved[usize::from(had_waypoint_fallback)] |=
+                    (after.x - before.x).hypot(after.z - before.z) > 1.;
+            }
+            root.unload();
+            if moved == [true; 2] {
+                break;
+            }
+        }
+        assert_eq!(
+            moved, [true; 2],
+            "{game:?}: roaming without and with the old waypoint fallback"
+        );
+    }
 }
 
 #[test]
