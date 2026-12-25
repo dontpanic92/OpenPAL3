@@ -14,6 +14,7 @@ use crate::loaders::cegui::ui_tree::build_ui_tree;
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
     native_ui::{NativeLayout, Rect, SaveRows, end_press, track_press},
+    service::Pal4Service,
     ui_action::ui_action,
 };
 
@@ -204,7 +205,7 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                     if let (Some(layout), Some(tree)) =
                         (&load_layout, load_tree.borrow_mut().as_mut())
                     {
-                        paint_load(&paint_ui, layout, tree, &rows, &state);
+                        paint_load(&paint_ui, layout, tree, &rows, &state, &service);
                     } else {
                         missing(
                             &paint_ui,
@@ -236,6 +237,12 @@ fn fit(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>) -> (Rect, f32) {
     Rect::viewport(ui).fit(layout.native_width() as f32, layout.native_height() as f32)
 }
 
+fn play_button_click(layout: &ComRc<IUiLayoutHandle>, id: u32, service: &ComRc<IPal4Service>) {
+    if layout.window_type(id as i32) == "OiramLook/Button" {
+        service.inner::<Pal4Service>().play_title_cue("WA01");
+    }
+}
+
 fn paint_main(
     ui: &ComRc<IUiHost>,
     layout: &ComRc<IUiLayoutHandle>,
@@ -250,11 +257,15 @@ fn paint_main(
     }
     let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
     for event in events {
-        if let UiEvent::Clicked { name, .. } = event {
+        if let UiEvent::Clicked { id, name } = event {
+            if name == "BtnLoadGame" && !load_available {
+                continue;
+            }
             let mut state = state.borrow_mut();
             if state.main_click(&name, load_available) {
                 state.slots = Some(service.save_slots());
             }
+            play_button_click(layout, id, service);
         }
     }
 }
@@ -265,6 +276,7 @@ fn paint_load(
     tree: &mut UiTree,
     rows: &SaveRows,
     state: &RefCell<State>,
+    service: &ComRc<IPal4Service>,
 ) {
     let (fitted, scale) = fit(ui, layout);
     if scale <= 0. {
@@ -277,8 +289,9 @@ fn paint_load(
     let down = ui.mouse_down(0);
     let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
     for event in events {
-        if let UiEvent::Clicked { name, .. } = event {
+        if let UiEvent::Clicked { id, name } = event {
             state.borrow_mut().load_click(&name);
+            play_button_click(layout, id, service);
         }
     }
 

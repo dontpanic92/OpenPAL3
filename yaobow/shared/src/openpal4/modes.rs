@@ -193,6 +193,12 @@ impl Pal4ModeRegistry {
                                 );
                             })
                             .ok();
+                        if snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| !snapshot.scene_name.is_empty())
+                        {
+                            service.play_title_cue("WA10");
+                        }
 
                         let story_rc = ComRc::<IDirector>::from_object(story);
 

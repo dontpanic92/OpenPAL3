@@ -30,7 +30,9 @@ use std::rc::Rc;
 use agent_server::protocol::{AgentCommand, AgentError, AgentResponse, SlotParams, StateSnapshot};
 use crosscom::ComRc;
 use packfs::init_virtual_fs;
-use radiance::audio::Codec;
+use radiance::audio::{
+    AudioChannel, AudioMemorySource, AudioSourceState, Codec, create_mixed_source,
+};
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
 #[cfg(feature = "agent")]
 use radiance::input::{InputEngine, SyntheticInputBridge};
@@ -79,6 +81,7 @@ pub struct Pal4Service {
     /// and `AssetLoader` is immutable after construction, so a single
     /// instance is mounted once and never remounted.
     launch_loader: RefCell<Option<Rc<AssetLoader>>>,
+    title_cue: RefCell<Option<Box<dyn AudioMemorySource>>>,
 
     /// Imgui texture cache used by `open_layout` to upload imageset
     /// atlases. Set once at boot by `YaobowApplicationLoader` after
@@ -131,6 +134,9 @@ ComObject_Pal4Service!(super::Pal4Service);
 
 impl Pal4Service {
     pub fn pump_pre_update(&self) {
+        if let Some(sound) = self.title_cue.borrow_mut().as_mut() {
+            sound.update();
+        }
         self.pump_system_menu();
     }
 
@@ -145,6 +151,7 @@ impl Pal4Service {
             agent_bridge: RefCell::new(None),
             factory: RefCell::new(None),
             launch_loader: RefCell::new(None),
+            title_cue: RefCell::new(None),
             texture_cache: RefCell::new(None),
             save_preview_uploader: RefCell::new(None),
             summary_scratch: RefCell::new(String::new()),
@@ -153,6 +160,37 @@ impl Pal4Service {
             launch_asset_path: RefCell::new(None),
             loading_overlay: RefCell::new(None),
         })
+    }
+
+    pub(super) fn play_title_cue(&self, name: &str) {
+        let mut active = self.title_cue.borrow_mut();
+        // Retail's UI sound helper drops non-interrupting requests while its cue is playing.
+        if active
+            .as_ref()
+            .is_some_and(|sound| sound.state() == AudioSourceState::Playing)
+        {
+            return;
+        }
+        let Some(loader) = self.launch_loader.borrow().clone() else {
+            log::warn!("PAL4 title cue {name}.wav has no mounted asset loader");
+            return;
+        };
+        let data = match loader.load_sound(name, "wav") {
+            Ok(data) => data,
+            Err(err) => {
+                log::warn!("PAL4 title cue {name}.wav: {err:#}");
+                return;
+            }
+        };
+        let mut sound = create_mixed_source(
+            loader.audio_engine().as_ref(),
+            &loader.audio_mix(),
+            AudioChannel::Sound,
+        );
+        sound.set_relative(true);
+        sound.set_data(data, Codec::Wav);
+        sound.play(false);
+        *active = Some(sound);
     }
 
     /// Clone the shared session handle. Used by `build_story_director`

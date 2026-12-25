@@ -3442,6 +3442,64 @@ The owned process, exclusive fixture/result slots, credentials,
 configuration, bytecode cache and temporary helper were cleaned up;
 screenshots and validation logs remain.
 
+### Title and load-browser audio dispatch
+
+The two owned retail dumps agree on the title, load-browser and UI sound
+dispatch instructions. `MainWindow.xml` and `loadWindow.xml` declare
+their title, page and close buttons as `OiramLook/Button`, without
+per-button sound assets. `CEGUIBase.dll` RVA `0x87760` admits a left-button
+release on the same pressed button. `OIRAMLOOK.dll` RVA `0x16a60` first
+calls the ordinary `Clicked` handler, then calls the UI sound player
+with `SoundClicked`. An off-target release calls neither. If
+`isDisabled(false)` returns true or the button byte at `+0x4b2` is set,
+the handler instead checks for a same-target release and an attached
+sound player before dispatching `SoundClickDeny` (RVA `0x87806`). An
+unheld, enabled button with that byte clear does not dispatch a cue.
+The executable registers `wa01.wav` for `SoundClicked` (`0x004c2c32`,
+`0x004c2cbd`), `wa05.wav` for `SoundClickDeny` (`0x004c2d14`,
+`0x004c2d96`), and `wa02.wav` for the separate list-selection event
+(`0x004c2de7`, `0x004c2e54`). Despite the name, the list cue is not
+emitted by `onSelectionChanged`. `MultiColumnList::onMouseClicked`
+(RVA `0x78650`) emits the mouse-click callback first, then requests
+`SoundSelectChanged` if a sound player and a first selected item
+remain (`0x786c7..0x786e9`). The title's `OiramLook/MultiColumnList`
+routes mouse clicks to its hover-based archive handler; a hovered
+archive record is not itself proof that the selected-item gate passes.
+All three WAVs ship in `gamedata/PALSound`.
+The shared player (`0x004c2f80`) calls `PlaySound(name, 1)` at
+`0x004c2fe1`; that call declines a new request while its existing UI
+sound handle is playing (`0x004abd4e..0x004abd5d`). It is not a source
+owned by the button, outgoing window or title music.
+
+The root New Game (`0x00448090`) and Load Game (`0x00448220`) handlers
+do not directly request a cue. Neither does the browser Close handler
+(`0x0044bb60`), which is also called directly by Escape (`0x00447625`),
+without a pushbutton release. The title browser's real slot handler
+(`0x004474f0`, not the picture-preview handler `0x0044bbe0`) checks for
+a valid hovered archive and opens confirmation. Its result handler
+(`0x004477b0`) accepts only result 1 before storing the slot, closing
+the title, and requesting mode 6 at `0x004479d1`. The loading mode's
+vtable `0x00849614` identifies itself as mode 6 via `0x0058e9e0` and
+runs `0x0058e8d0`; its archive branch passes mode 0 to the archive
+reader at `0x0058e8fc`. A rejected or
+canceled slot action does not start archive loading. Preview reads
+pass mode 1 to `0x005cbcd0` (`0x00447330..0x0044733e`), bypassing
+its sound and restore branch. The full archive loader requests
+`wa10.wav` via the same non-interrupting helper at `0x005cbe35`,
+after opening and reading the archive header, before arena restore.
+This is not a click or a row-selection cue.
+
+OpenPAL4 now requests `WA01.wav` on accepted release of an authored
+`OiramLook/Button` in either title layout and `WA10.wav` once a title
+archive has yielded a usable snapshot. The launch service retains the
+active listener-relative sound across title-to-story and loading director swaps without
+changing `p01-1` BGM ownership. This does not change the port's slot
+selection and confirmation UX or synthesize button sounds for its
+custom rows, scroll arrows, or missing-layout fallback. The native
+deny and list-selection cue mappings above do not imply those
+controls are equivalent to the port's custom ones. Audible onset,
+overlap and mix still require a retail audio capture.
+
 ### Title load list and confirmation cue eligibility
 
 Both retail dumps agree on the title list, dialog, and sound-player
