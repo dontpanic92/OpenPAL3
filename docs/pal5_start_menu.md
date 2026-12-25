@@ -1352,6 +1352,43 @@ Y=10,000, with Y=0 on an authored miss (PAL5 `0x86d770`, `0x86ef90`,
 NPC placement, `player.Add`, agent teleport, and save restore keep their
 separate placement rules.
 
+Grounded Lua movement (`player.MoveTo`, `npc.MoveTo`/`RunTo`/`MoveBackTo`)
+uses the same initial endpoint query (PAL5 `0x86f690`, `0x876310`,
+`0x8765b0`, `0x871c90`; PAL5Q `0x8ab020`, `0x8b4c80`, `0x8b5040`,
+`0x8ae2c0`). This does not change NPC patrols.
+
+The ordinary `CMoveTo` arrival snaps to the exact target X/Z and starts with
+the actor's current Y, not the height captured at command issue. PAL5 rays
+from current Y + 20 (`0x7bb300`); PAL5Q uses current Y + 10,000 and rejects
+the hit if the absolute difference between the two truncated heights exceeds
+10 (`0x7c2ba0`). A miss retains current Y. When authored collision is present,
+the port applies this height rule to both player and grounded NPC arrivals.
+Ordinary NPC `MoveTo`/`RunTo`/`MoveBackTo` now measure horizontal distance,
+finish within one unit, and reuse the patrol CTR step and off-axis recovery
+between endpoints. When an ordinary step and its retries fail, PAL5 cancels
+the move in place (`0x7bb0d7`), while PAL5Q waits for three seconds of blocked
+updates before running its arrival handler (`0x7c287d`). `FloatTo` truncates
+all three coordinates and moves without a floor ray. Its intermediate Y
+stays fixed when within one unit of the target Y; the final snap uses the
+explicit height. It captures the actor's speed scale at command entry against
+a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`). PAL5Q's
+optional fifth argument registers the action for cutscene replay, not move
+duration (`0x8b5dcf`).
+
+Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
+the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;
+PAL5Q `0x8b5040`/`0x8b5460`). The task captures the actor speed scale against
+a base of 100 or 120, respectively (`0x7bb4e0`/`0x7c2dc0`); there is no
+extra dash boost. The port shares this ordinary path, not the native skip
+or replay branches.
+
+Ordinary scripted player steps use the
+raised CTR sweep, BPD admission, and the post-step slope veto, but do not
+consume direct-input's short retry window (`0x7ba9e0`, `0x7bee10`;
+`0x7c20a0`, `0x7c6900`). The blocked player move waits up to three seconds
+before arrival in PAL5 (`0x7bb0d7`) and cancels in place in PAL5Q (`0x7c287d`).
+The separate cutscene-skip path is not modeled by these collision rules.
+
 The scene loads named camera tracks from `Map/<map>/PathFile.pth`, preferring
 the loose file before the mounted package. `ChangeCameraPath(eye, guide)`
 binds both names for mode 3. It projects the live leader's XZ onto the bounded

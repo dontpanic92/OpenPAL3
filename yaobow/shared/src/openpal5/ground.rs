@@ -132,6 +132,28 @@ impl GroundCollision {
             .unwrap_or(0.0)
     }
 
+    pub fn scripted_walk_arrival_height(
+        &self,
+        x: f32,
+        z: f32,
+        current_y: f32,
+        game: crate::GameType,
+    ) -> f32 {
+        let prequel = game == crate::GameType::PAL5Q;
+        let ray_offset = if prequel {
+            SCRIPT_PLACEMENT_RAY_TOP
+        } else {
+            GROUND_RAY_Y_OFFSET
+        };
+        let Some(y) = self.height_at(x, z, current_y + ray_offset) else {
+            return current_y;
+        };
+        if prequel && (y as i32).abs_diff(current_y as i32) > 10 {
+            return current_y;
+        }
+        y
+    }
+
     /// Highest eligible front-face intersection along the retail vertical segment.
     pub fn height_at(&self, x: f32, z: f32, ray_top: f32) -> Option<f32> {
         self.ground_hit(x, z, ray_top).map(|hit| hit.y)
@@ -282,20 +304,51 @@ impl GroundCollision {
         }
         let dir = [dx / step_dist, 0.0, dz / step_dist];
         let can_retry = movement.can_retry(current, dir, dt);
+        self.resolve_player_step(
+            current,
+            delta_xz,
+            can_retry.then_some(&mut movement.side_pref),
+            server_map,
+            bypass,
+        )
+    }
+
+    pub fn resolve_scripted_player_step(
+        &self,
+        current: [f32; 3],
+        delta_xz: [f32; 2],
+        side_preference: &mut bool,
+        server_map: Option<&ServerMapFile>,
+    ) -> Option<[f32; 3]> {
+        self.resolve_player_step(
+            current,
+            delta_xz,
+            Some(side_preference),
+            server_map,
+            Default::default(),
+        )
+    }
+
+    fn resolve_player_step(
+        &self,
+        current: [f32; 3],
+        delta_xz: [f32; 2],
+        retry_side: Option<&mut bool>,
+        server_map: Option<&ServerMapFile>,
+        bypass: MovementBypass,
+    ) -> Option<[f32; 3]> {
+        let [dx, dz] = delta_xz;
+        let step_dist = dx.hypot(dz);
+        if !current.into_iter().all(f32::is_finite) || !step_dist.is_finite() || step_dist <= 1e-6 {
+            return None;
+        }
+        let dir = [dx / step_dist, 0.0, dz / step_dist];
         let check = |xz| self.check_directional_step(current, xz, server_map, bypass);
         let xz = [current[0] + dx, current[2] + dz];
         let accepted = match check(xz) {
             StepCheck::Clear(y) => [xz[0], y, xz[1]],
             StepCheck::Blocked => return None,
-            _ if !can_retry => return None,
-            blocked => retry_step(
-                current,
-                dir,
-                step_dist,
-                &mut movement.side_pref,
-                blocked,
-                check,
-            )?,
+            blocked => retry_step(current, dir, step_dist, retry_side?, blocked, check)?,
         };
         self.finish_directional_step(accepted, dir, bypass.global)
     }
@@ -1121,6 +1174,28 @@ mod tests {
     }
 
     #[test]
+    fn scripted_walk_arrival_rechecks_ground_from_the_actor_height() {
+        use crate::GameType::{PAL5, PAL5Q};
+
+        let mut leaf = leaf();
+        face(&mut leaf, 60., 2, false);
+        face(&mut leaf, 10., 2, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        assert_eq!(ground.scripted_walk_arrival_height(2., 2., 8., PAL5), 10.);
+        assert_eq!(ground.scripted_walk_arrival_height(2., 2., 8., PAL5Q), 8.);
+        assert_eq!(
+            ground.scripted_walk_arrival_height(2., 2., 50.1, PAL5Q),
+            60.
+        );
+        assert_eq!(
+            ground.scripted_walk_arrival_height(2., 2., 49.9, PAL5Q),
+            49.9
+        );
+        assert_eq!(ground.scripted_walk_arrival_height(20., 20., 8., PAL5), 8.);
+        assert_eq!(ground.scripted_walk_arrival_height(20., 20., 8., PAL5Q), 8.);
+    }
+
+    #[test]
     fn grid_uses_the_authored_patch_subrange_and_triangle_diagonal() {
         let mut leaf = leaf();
         leaf.patch_x = 0;
@@ -1353,6 +1428,12 @@ mod tests {
         assert!(recovered[2] > current[2]);
         assert!(step(&mut movement, 0.2).is_some());
         assert!(step(&mut movement, 0.001).is_none());
+        let mut side_preference = false;
+        let recovered = ground
+            .resolve_scripted_player_step(current, [2., 4.], &mut side_preference, None)
+            .expect("scripted movement can still recover at the same ledge");
+        assert_eq!(recovered[0], current[0]);
+        assert!(recovered[2] > current[2]);
         movement.stop();
         assert!(step(&mut movement, 0.01).is_some());
 
