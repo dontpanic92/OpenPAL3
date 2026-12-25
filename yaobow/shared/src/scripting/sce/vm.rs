@@ -6,11 +6,11 @@ use crate::openpal3::{
     directors::SceneManagerExtensions,
     scene::{CameraTweenTarget, ScnScene},
 };
+#[cfg(test)]
 use crate::scripting::sce::SceCommandDebug;
 
 use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
 use crosscom::ComRc;
-use imgui::*;
 use log::{debug, error};
 use radiance::comdef::{IDirector, ISceneExt, ISceneManager};
 use radiance::radiance::UiManager;
@@ -52,11 +52,6 @@ pub struct SceVm {
     active_commands: Vec<Box<dyn SceCommand>>,
     ui: Rc<UiManager>,
     scene_manager: ComRc<ISceneManager>,
-
-    debug_proc: String,
-    debug_scn_name: String,
-    debug_scn_subname: String,
-    debug_main_story: String,
 }
 
 impl SceVm {
@@ -117,10 +112,6 @@ impl SceVm {
             active_commands: vec![],
             ui,
             scene_manager,
-            debug_proc: String::from(""),
-            debug_scn_name: String::from(""),
-            debug_scn_subname: String::from(""),
-            debug_main_story: String::from(""),
         }
     }
 
@@ -262,44 +253,6 @@ impl SceVm {
         }
 
         self.state_mut().render_curtain();
-    }
-
-    pub fn render_debug(&mut self, _scene_manager: ComRc<ISceneManager>, ui: &Ui) {
-        ui.text(format!("Active commands: {}", self.active_commands.len()));
-
-        imgui::InputText::new(ui, "Sce Proc Id", &mut self.debug_proc).build();
-        if ui.button("Execute") {
-            println!("{}", self.debug_proc);
-            if let Ok(id) = self.debug_proc.parse::<u32>() {
-                self.call_proc(id);
-            }
-        }
-
-        imgui::InputText::new(ui, "Target Scn Name", &mut self.debug_scn_name).build();
-        imgui::InputText::new(ui, "Target Scn SubName", &mut self.debug_scn_subname).build();
-        if ui.button("Load") {
-            self.active_commands.push(Box::new(SceCommandLoadScene::new(
-                self.debug_scn_name.to_string(),
-                self.debug_scn_subname.to_string(),
-            )));
-        }
-
-        imgui::InputText::new(ui, "Main Story", &mut self.debug_main_story).build();
-        if ui.button("Set") {
-            if let Ok(value) = self.debug_main_story.parse::<i32>() {
-                self.active_commands
-                    .push(Box::new(SceCommandLet::new(-32768, value)));
-            }
-        }
-
-        let commands = self
-            .active_commands
-            .iter()
-            .fold("".to_string(), |acc, next| {
-                let debug: &dyn SceCommandDebug = next.as_ref();
-                format!("{}\n{}", acc, debug.debug())
-            });
-        ui.text(format!("{}", commands));
     }
 
     pub fn call_proc(&mut self, proc_id: u32) {

@@ -512,6 +512,13 @@ uses `PAL3A_Softstar.gdb`, not the PAL3 database also present in its archive;
 PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
 PAL3A enables Status, Inventory, Equipment, Magic, Formation, RWTS and System.
+
+The in-game PAL3/PAL3A debug window (tilde) has two session-only toggles, both
+off by default. **Skip Combat** suppresses field encounters; scripted battles
+resolve immediately with normal victory rewards, or as defeats if marked
+must-fail. **Fast Forward** applies the existing SCE fast-forward behavior
+to dialogue, movies, waits, and supported cutscene transitions.
+
 Both retail games use `Prop/List_Grid.tga` for inventory rows (PAL3 `0x49f1ef`,
 PAL3A `0x498e9b`) and `Equip/List_Grid.tga` for equipment rows (PAL3
 `0x4960a2`, PAL3A `0x4909a3`). Both textures are present in each title's atlas.

@@ -878,7 +878,11 @@ impl IDirectorImpl for AdventureDirector {
                 .persistent_state_mut()
                 .advance_play_time(effective_dt);
         }
-        props.sce_vm.state_mut().set_fast_forward(fast_forward);
+        let debug_fast_forward = props.sce_vm.global_state().debug_fast_forward();
+        props
+            .sce_vm
+            .state_mut()
+            .set_fast_forward(fast_forward || debug_fast_forward);
         let was_loading = props.sce_vm.is_loading();
         let scenes = props.scene_manager.clone();
         props
@@ -1198,7 +1202,9 @@ impl AdventureDirectorProps {
         if self.row.is_none() {
             return true;
         }
-        if let Some((count, palette, owner)) = self.row.as_mut().unwrap().poll_encounter() {
+        if !self.sce_vm.global_state().debug_skip_combat()
+            && let Some((count, palette, owner)) = self.row.as_mut().unwrap().poll_encounter()
+        {
             match self.sce_vm.global_state_mut().request_ordinary_encounter(
                 count,
                 palette,
@@ -2738,7 +2744,7 @@ impl AdventureDirectorProps {
             moving_direction,
             delta_sec,
             keyboard.map(|(_, walking)| if walking { 100. } else { 200. }),
-            self.sce_vm.global_state().pass_through_wall(),
+            false,
             Some(controller),
         );
 
@@ -3342,7 +3348,7 @@ impl AdventureDirectorProps {
             }
         }
 
-        if monsters_active {
+        if monsters_active && !self.sce_vm.global_state().debug_skip_combat() {
             let trigger = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)

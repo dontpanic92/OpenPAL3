@@ -1281,6 +1281,15 @@ impl BattleState {
         self.actors.get(slot)?.as_ref()
     }
 
+    pub(super) fn defeat_enemies_for_debug_settlement(&mut self) {
+        for actor in self.actors[5..].iter_mut().flatten() {
+            if !actor.vitals.removed {
+                actor.vitals.current.hp = 0;
+                actor.vitals.enabled = false;
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn actor_mut_for_test(&mut self, slot: usize) -> Option<&mut PhysicalActor> {
         self.actors.get_mut(slot)?.as_mut()

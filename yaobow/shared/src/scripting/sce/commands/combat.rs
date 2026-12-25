@@ -35,7 +35,9 @@ impl SceCommandCombatBoss {
 }
 
 fn enabled(state: &SceState) -> bool {
-    state.asset_mgr().game().is_pal3_family() && state.global_state().story_battle().trial_enabled()
+    let global = state.global_state();
+    state.asset_mgr().game().is_pal3_family()
+        && (global.story_battle().trial_enabled() || global.debug_skip_combat())
 }
 
 #[derive(Debug, Clone)]

@@ -82,6 +82,73 @@ impl AudioMemorySource for SilentSource {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn debug_skip_settles_scripted_battles_without_loading_an_arena() {
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+    for (game, path, enemy) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", 7301),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", 719),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+            game,
+        ));
+        let mut state = GlobalState::new(
+            assets,
+            Rc::new(SilentAudio),
+            Rc::new(RefCell::new(PersistentState::new(game.app_name().into()))),
+        );
+        *state.debug_skip_combat_mut() = true;
+        state.set_adv_input_enabled(true);
+        let mut trial = StoryBattleTrial::default();
+        let enemies = [enemy, 0, 0, 0, 0, 0];
+        let experience = |state: &GlobalState| {
+            state
+                .persistent_state()
+                .stats()
+                .character(0)
+                .unwrap()
+                .experience()
+        };
+        let before = experience(&state);
+        state.request_story_battle(enemies).unwrap();
+        let ui = context.frame();
+        assert!(trial.update(&mut state, &scenes, ui, 0.));
+        assert!(!trial.update(&mut state, &scenes, ui, 0.));
+        context.render();
+        assert!(scenes.scene().is_none());
+        assert_eq!(state.story_battle().script_result(), Some(true));
+        assert!(state.adv_input_enabled());
+        let won = experience(&state);
+        assert!(won > before, "{game:?}: victory must grant EXP");
+
+        state
+            .story_battle_mut()
+            .configure(BattleSettings {
+                must_fail: true,
+                game_over_enabled: false,
+                ..BattleSettings::default()
+            })
+            .unwrap();
+        state
+            .request_story_battle_with_music(enemies, "P31".into())
+            .unwrap();
+        assert!(trial.update(&mut state, &scenes, context.frame(), 0.));
+        context.render();
+        assert!(!trial.is_game_over());
+        assert_eq!(state.story_battle().script_result(), Some(false));
+        assert!(state.adv_input_enabled());
+        assert_eq!(experience(&state), won, "defeat must not grant EXP");
+        assert_eq!(state.story_battle().settings(), BattleSettings::default());
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_ENCOUNTER_RETURN_ORACLE; controlled settlement"]
 fn original_battle_owner_host_handoffs_match_without_retiring_on_failed_requests_or_commits() {
     let vfs = Rc::new(packfs::init_virtual_fs(

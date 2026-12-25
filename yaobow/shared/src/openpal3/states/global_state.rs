@@ -83,7 +83,8 @@ pub struct GlobalState {
     #[cfg(not(vita))]
     rendering_engine: Option<Rc<RefCell<dyn radiance::rendering::RenderingEngine>>>,
 
-    pass_through_wall: bool,
+    debug_skip_combat: bool,
+    debug_fast_forward: bool,
 }
 
 impl GlobalState {
@@ -138,7 +139,8 @@ impl GlobalState {
             audio_mix,
             #[cfg(not(vita))]
             rendering_engine: None,
-            pass_through_wall: false,
+            debug_skip_combat: false,
+            debug_fast_forward: false,
         }
     }
 
@@ -678,12 +680,20 @@ impl GlobalState {
             .retain(|s| s.borrow().state() != AudioSourceState::Stopped);
     }
 
-    pub fn pass_through_wall(&self) -> bool {
-        self.pass_through_wall
+    pub fn debug_skip_combat(&self) -> bool {
+        self.debug_skip_combat
     }
 
-    pub fn pass_through_wall_mut(&mut self) -> &mut bool {
-        &mut self.pass_through_wall
+    pub fn debug_skip_combat_mut(&mut self) -> &mut bool {
+        &mut self.debug_skip_combat
+    }
+
+    pub fn debug_fast_forward(&self) -> bool {
+        self.debug_fast_forward
+    }
+
+    pub fn debug_fast_forward_mut(&mut self) -> &mut bool {
+        &mut self.debug_fast_forward
     }
 }
 

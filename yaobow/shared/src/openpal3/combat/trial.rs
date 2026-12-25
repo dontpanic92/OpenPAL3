@@ -7,6 +7,7 @@ use radiance::comdef::{IScene, ISceneExt, ISceneManager};
 
 use crate::openpal3::{
     directors::SceneManagerExtensions,
+    loaders::stats::StatsData,
     scene::{ScnScene, create_mv3_entity},
     states::global_state::GlobalState,
 };
@@ -102,6 +103,13 @@ impl StoryBattleTrial {
             let Some(request) = state.story_battle().current().cloned() else {
                 return false;
             };
+            if state.debug_skip_combat() && request.ordinary_approach.is_none() {
+                match Self::skip_scripted_battle(state, &request) {
+                    Ok(action) => self.game_over = action == BattleReturn::GameOver,
+                    Err(error) => self.stop(state, scenes, error),
+                }
+                return true;
+            }
             if let Some(error) = &self.ui_error {
                 self.stop(state, scenes, anyhow::anyhow!(error.clone()));
                 return true;
@@ -157,6 +165,32 @@ impl StoryBattleTrial {
         true
     }
 
+    fn skip_scripted_battle(
+        state: &mut GlobalState,
+        request: &StoryBattleRequest,
+    ) -> Result<BattleReturn> {
+        let data = state.asset_mgr().stats_data();
+        let mut setup = prepare_battle_setup(state, request, &data)?;
+        let outcome = if request.settings.must_fail {
+            BattleOutcome::Defeat
+        } else {
+            setup.battle.defeat_enemies_for_debug_settlement();
+            BattleOutcome::Victory
+        };
+        let lifecycle = state.story_battle_mut();
+        lifecycle
+            .begin(request.id)
+            .and_then(|()| lifecycle.finish_presentation(request.id, outcome))
+            .map_err(|error| anyhow::anyhow!("Cannot resolve skipped battle: {error:?}"))?;
+        state
+            .settle_story_battle(request.id, &setup.battle, true)
+            .map_err(|error| anyhow::anyhow!("Cannot settle skipped battle: {error:?}"))?;
+        state
+            .take_battle_return(request.id)
+            .map_err(|error| anyhow::anyhow!("Cannot return from skipped battle: {error:?}"))?
+            .context("Missing skipped battle return")
+    }
+
     fn stop(
         &mut self,
         state: &mut GlobalState,
@@ -173,6 +207,68 @@ impl StoryBattleTrial {
     }
 }
 
+fn prepare_battle_setup(
+    state: &GlobalState,
+    request: &StoryBattleRequest,
+    data: &StatsData,
+) -> Result<BattleSetup> {
+    if request.enemies.iter().all(Option::is_none) {
+        bail!("The combat trial requires an authored enemy formation");
+    }
+    let mut setup = {
+        let persistent = state.persistent_state();
+        // Asset fixtures need reproducible outcomes; live battles stay random.
+        let rng = CombatRng::new(if cfg!(test) { 6 } else { rand::random() });
+        let mut setup = match request.ordinary_approach {
+            Some(approach) => BattleSetup::ordinary(
+                persistent.party(),
+                persistent.stats(),
+                persistent.magic(),
+                data,
+                request.enemies,
+                approach,
+                rng,
+                persistent.money(),
+            ),
+            None => BattleSetup::new(
+                persistent.party(),
+                persistent.stats(),
+                persistent.magic(),
+                data,
+                request.enemies,
+                Opening::Normal,
+                rng,
+                persistent.money(),
+            ),
+        }
+        .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
+        if data.game() == crate::GameType::PAL3 {
+            setup
+                .battle
+                .set_magic_sword_cultivation(persistent.sword_cultivation_count());
+        }
+        let favor = persistent.battle_fields().favor;
+        for (role, value) in favor.into_iter().enumerate() {
+            setup.battle.set_actor_favor(role, value);
+        }
+        if persistent.encounter_helpers().refining {
+            setup.battle.apply_refining_exp_bonus();
+        }
+        setup
+            .battle
+            .set_five_wheel_charges(persistent.five_wheel_charges());
+        setup
+    };
+    setup.battle.set_game(data.game());
+    if data.game() == crate::GameType::PAL3A
+        && let Some(losses) = request.m19_bonus
+        && !setup.battle.apply_m19_carryover(losses)
+    {
+        bail!("The M19 carryover battle is missing enemy 722");
+    }
+    Ok(setup)
+}
+
 impl ActiveTrial {
     fn prepare(
         state: &mut GlobalState,
@@ -180,66 +276,13 @@ impl ActiveTrial {
         ui: &Ui,
         request: &StoryBattleRequest,
     ) -> Result<Self> {
-        if request.enemies.iter().all(Option::is_none) {
-            bail!("The combat trial requires an authored enemy formation");
-        }
         let adventure = scenes.scene().context("Missing adventure scene")?;
         let component = scenes.scn_scene().context("Missing adventure SCN")?;
         let scn = component.inner::<ScnScene>();
         let assets = state.asset_mgr();
         let data = assets.stats_data();
-        let mut setup = {
-            let persistent = state.persistent_state();
-            // Asset fixtures need reproducible outcomes; live battles stay random.
-            let rng = CombatRng::new(if cfg!(test) { 6 } else { rand::random() });
-            let mut setup = match request.ordinary_approach {
-                Some(approach) => BattleSetup::ordinary(
-                    persistent.party(),
-                    persistent.stats(),
-                    persistent.magic(),
-                    &data,
-                    request.enemies,
-                    approach,
-                    rng,
-                    persistent.money(),
-                ),
-                None => BattleSetup::new(
-                    persistent.party(),
-                    persistent.stats(),
-                    persistent.magic(),
-                    &data,
-                    request.enemies,
-                    Opening::Normal,
-                    rng,
-                    persistent.money(),
-                ),
-            }
-            .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
-            if data.game() == crate::GameType::PAL3 {
-                setup
-                    .battle
-                    .set_magic_sword_cultivation(persistent.sword_cultivation_count());
-            }
-            let favor = persistent.battle_fields().favor;
-            for (role, value) in favor.into_iter().enumerate() {
-                setup.battle.set_actor_favor(role, value);
-            }
-            if persistent.encounter_helpers().refining {
-                setup.battle.apply_refining_exp_bonus();
-            }
-            setup
-                .battle
-                .set_five_wheel_charges(persistent.five_wheel_charges());
-            setup
-        };
+        let mut setup = prepare_battle_setup(state, request, &data)?;
         let action_clips = super::action_clips::CombatActionClips::for_game(assets.game());
-        setup.battle.set_game(assets.game());
-        if assets.game() == crate::GameType::PAL3A
-            && let Some(losses) = request.m19_bonus
-            && !setup.battle.apply_m19_carryover(losses)
-        {
-            bail!("The M19 carryover battle is missing enemy 722");
-        }
         if assets.game() == crate::GameType::PAL3A && request.starts_in_wolf_form {
             setup.battle.start_in_wolf_form();
         }
