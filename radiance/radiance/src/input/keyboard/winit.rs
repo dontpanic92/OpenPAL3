@@ -50,11 +50,9 @@ fn apply_key(states: &mut [KeyState], state: ElementState, code: KeyCode) {
     let key = map_keycode(code);
     match state {
         ElementState::Pressed => {
-            if states[key as usize].is_down() {
-                states[key as usize].record_press(true);
-            }
-            states[key as usize].set_down(true);
-            states[key as usize].set_pressed(true);
+            let state = &mut states[key as usize];
+            state.record_press(state.is_down());
+            state.set_down(true);
         }
         ElementState::Released => {
             states[key as usize].set_down(false);
@@ -139,6 +137,27 @@ mod tests {
         assert!(states[Key::Right as usize].repeated());
         states[Key::Right as usize].reset_action();
         assert!(!states[Key::Right as usize].repeated());
+    }
+
+    #[test]
+    fn field_keys_do_not_report_held_repeats_as_fresh_presses() {
+        for (code, key) in [(KeyCode::KeyF, Key::F), (KeyCode::Space, Key::Space)] {
+            let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+            let index = key as usize;
+            apply_key(&mut states, ElementState::Pressed, code);
+            apply_key(&mut states, ElementState::Pressed, code);
+            assert!(states[index].pressed() && states[index].repeated());
+            states[index].reset_action();
+
+            apply_key(&mut states, ElementState::Pressed, code);
+            assert!(states[index].is_down() && states[index].repeated());
+            assert!(!states[index].pressed());
+
+            states[index].reset_action();
+            apply_key(&mut states, ElementState::Released, code);
+            apply_key(&mut states, ElementState::Pressed, code);
+            assert!(states[index].pressed() && !states[index].repeated());
+        }
     }
 
     #[test]
