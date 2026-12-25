@@ -3442,6 +3442,72 @@ The owned process, exclusive fixture/result slots, credentials,
 configuration, bytecode cache and temporary helper were cleaned up;
 screenshots and validation logs remain.
 
+### Title load list and confirmation cue eligibility
+
+Both retail dumps agree on the title list, dialog, and sound-player
+instruction windows below. The UI manager installs its shared player
+as the `WindowManager` default at `0x004bd878..0x004bd884`; the CEGUI
+window constructor copies that default into each window's `+0x4ac`
+(`CEGUIBase.dll` RVA `0xf02da..0xf02e5`). This covers the stock title
+list and `CommonDialog` buttons without per-control sound properties.
+
+The stock `loadWindow.xml` list uses `OiramLook/MultiColumnList`.
+Its vtable at `OIRAMLOOK.dll` RVA `0x1696d0` uses the CEGUI
+`MultiColumnList` mouse-down and click handlers (slots `+0xbc` and
+`+0xc4`). On an ordinary left press the down handler clears old
+selection, hit-tests the cell, and selects its item (CEGUI RVAs
+`0x784a8`, `0x784ef`, `0x78559`). The title rebuild inserts an item
+even for a failed or empty preview (`0x0044734a..0x004473e2`), so
+archive readability is not a selection requirement. On a left click
+inside the list render area the widget first fires `EventMouseClick`,
+then requests `WA02` if a first selected item remains (RVA
+`0x786c4..0x786e9`). The title callback at `0x004474d0` uses the
+hovered item's archive payload, not selection, and neither rejection
+nor opening the dialog clears the list. Thus an empty row can request
+`WA02` without opening confirmation; a click in bare list space
+without a selected item cannot. Hover, keyboard navigation, and
+selection-changed notification alone do not request `WA02`.
+
+`WA05` is pushbutton release denial, not archive rejection. The byte
+at button `+0x4b2` is `SelectedState` (`ButtonBase::setSelected`,
+CEGUI RVA `0x445c0`). The release handler branches to denial when
+disabled or selected, and still requires that the release target be
+the same button with an attached player (RVA `0x87806..0x87826`).
+The stock title, load-page, and dialog buttons declare
+`SelectedState=False`. The title browser disables `ImgSelectMask`,
+not the current page button (`0x004470b8..0x004470c3`), and moves the
+mask between page buttons (`0x00447284..0x004472d4`). The traced
+stock title/browser path does not establish an actionable `WA05`
+target. In particular, clicking an empty archive or the current
+page is not grounds for synthesizing denial.
+
+An archive-bearing hovered row, activated by click or Enter
+(`0x00447777`), opens `CommonDialog` with mask 3 and GameString 229
+(`0x00447556..0x004475a6`). The show path
+`0x004aa2b0` → `0x004aa510` hides `BtOk`, shows `BtYes` and
+`BtNo`, and requests non-interrupting `WA03` at `0x004aa5e8`.
+On a row click this request precedes the list's `WA02`, so it can
+occupy the shared sound handle and suppress the list cue; Enter
+does not dispatch the list click at all. `BtYes` and `BtNo` are
+authored `OiramLook/Button` windows with result IDs 1 and 2
+(`0x004a9e01`, `0x004a9f2a`). Their `Clicked` handler
+(`0x004aa6e0`) detaches the dialog and calls the result callback
+before the widget requests `WA01`. Only Yes queues the archive load;
+the subsequent `WA10` request uses the same non-interrupting handle.
+The dialog's direct Escape path (`0x004aa8a0`) sends a cancellation
+result without invoking the button click, so it does not request
+`WA01`. Request order is established offline; audible timing and
+which requests survive in a live run are not.
+
+OpenPAL4's title browser currently uses two-click synthetic rows,
+not native list selection followed by a Yes/No presenter. Its
+highlighted/armed row is not the widget's first selected item, and
+the second click is not an authored confirmation-button release.
+Keep those controls silent rather than attaching approximate cues.
+Matching the list and confirmation audio requires matching their
+interaction events first, then routing their requests through the
+same non-interrupting UI player.
+
 ### Portable-save browser return lifecycle
 
 The original SaveWindow constructor `0x0044c490` installs vtable
