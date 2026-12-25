@@ -749,6 +749,12 @@ the last waypoint instead of inventing a return leg to the door. Ordinary
 patrol motion still uses the scene's collision data. Base PAL5's arrival
 routine (`0x7bd920`–`0x7bdab1`) does not implement type 10.
 
+`npc.AddPatrolPoint` stores the point and attempts patrol admission (PAL5
+`0x873b5b`–`0x873b7b`, PAL5Q `0x8b0a98`–`0x8b0ab8`). Registration and
+resume both use the same count gate: a route needs at least two points
+regardless of patrol type (`0x7e5ef1`/`0x810a91`). A lone point is kept but
+never starts movement.
+
 Both games expose `npc.StopPatrol(handle)` and `npc.ContinuePatrol(handle)`.
 Stop idles an active patrol task and latches the pause without discarding
 the route or its next waypoint (PAL5 `0x7e5fb0`, PAL5Q `0x810b50`).

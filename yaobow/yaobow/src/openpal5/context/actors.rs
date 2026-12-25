@@ -242,7 +242,7 @@ enum PatrolStep {
 
 impl NpcPatrol {
     fn set_paused(&mut self, paused: bool) -> bool {
-        let stopped = paused && !self.paused && !self.resume_pending && !self.points.is_empty();
+        let stopped = paused && !self.paused && !self.resume_pending && self.points.len() >= 2;
         if self.paused && !paused {
             self.resume_pending = true;
         }
@@ -253,13 +253,10 @@ impl NpcPatrol {
     fn advance(&mut self, pos: Vec3, dt: f32, speed: f32) -> Option<PatrolStep> {
         let count = self.points.len();
         let ping_pong = matches!(self.mode, PatrolMode::Ascending | PatrolMode::Descending);
-        if self.paused || count == 0 || (ping_pong && count < 2) {
+        if self.paused || count < 2 {
             return None;
         }
         if self.resume_pending {
-            if self.points.len() < 2 {
-                return None;
-            }
             self.resume_pending = false;
             self.wait = 0.0;
         }
@@ -2609,7 +2606,7 @@ mod tests {
     #[test]
     fn npc_patrol_advances_at_retail_walk_base_speed() {
         let mut patrol = NpcPatrol {
-            points: vec![[100.0, 0.0, 0.0]],
+            points: vec![[100.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
             ..NpcPatrol::default()
         };
         match patrol.advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED) {
@@ -2621,6 +2618,32 @@ mod tests {
                 assert!((step_dist - 30.0).abs() < 1e-5);
             }
             _ => panic!("expected patrol movement step"),
+        }
+    }
+
+    #[test]
+    fn patrol_registration_waits_for_the_second_point_in_every_mode() {
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+        for mode in [
+            PatrolMode::Loop,
+            PatrolMode::Ascending,
+            PatrolMode::Descending,
+            PatrolMode::Once,
+        ] {
+            let mut patrol = NpcPatrol {
+                mode,
+                ..NpcPatrol::default()
+            };
+            patrol.points.push([30.0, 0.0, 0.0]);
+            assert!(patrol.advance(pos, 1.0, NPC_PATROL_SPEED).is_none());
+            assert!(!patrol.set_paused(true));
+            patrol.set_paused(false);
+            assert!(patrol.advance(pos, 1.0, NPC_PATROL_SPEED).is_none());
+            patrol.points.push([60.0, 0.0, 0.0]);
+            assert!(matches!(
+                patrol.advance(pos, 0.5, NPC_PATROL_SPEED),
+                Some(PatrolStep::Move(15.0, 0.0, 30.0, 0.0, 15.0))
+            ));
         }
     }
 
