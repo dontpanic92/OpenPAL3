@@ -573,6 +573,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetAtPos", player_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
+    cmd!(vm, "player", "AttachNpc", player_attach_npc, handle: number);
+    cmd!(vm, "player", "DetachNpc", player_detach_npc);
     cmd!(vm, "player", "IsArrive", player_is_arrive, x: number, z: number => num);
     if prequel {
         cmd!(vm, "player", "__MoveTo", player_move_to, x: number, z: number);

@@ -1482,7 +1482,20 @@ task without requesting idle (`0x7ba772`); Prequel calls `Actor::Stop`
 before clearing the task (`0x7c1e2c`). Its idle request uses the NPC
 definition's nonzero default action, otherwise clip 200
 (`0x7abaff`, `0x80f4bd`–`0x80f525`). The port keeps this distinction
-without implementing skip or player-to-NPC attachment here.
+without implementing the native skip branch.
+
+`player.AttachNpc` resolves the NPC handle, captures the leader's world-space
+XYZ offset from that NPC, and stops the leader, not the NPC (PAL5 `0x8030c0`,
+PAL5Q `0x8340c0`). A missing NPC leaves any existing attachment in place.
+The leader update adds that fixed offset to the carrier's current position
+without inheriting yaw or probing the floor (`0x7fb317` / `0x82a97c`).
+`player.DetachNpc` clears the link without changing the last carried pose
+(`0x803200` / `0x834200`). Prequel's `chiyouyiji3` bridge scripts disable
+player control separately, then attach, start `npc.FloatTo`, wait for the
+NPC's XYZ arrival, detach, and restore the free camera. The port publishes
+the rider position after NPC motion and before camera and effect updates.
+It clears the link on carrier removal or replacement and on scene reload;
+attachment itself does not change player control or collision settings.
 
 Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
 the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;

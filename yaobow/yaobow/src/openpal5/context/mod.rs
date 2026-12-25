@@ -282,6 +282,7 @@ pub struct Pal5ScriptContext {
     cinematic_lighting: bool,
     player_move_target: Option<Vec3>,
     player_script_move: actors::PlayerScriptedMove,
+    player_carrier: Option<actors::PlayerCarrier>,
     player_anim: Option<i32>,
     player_light: Option<point_light::PlayerPointLight>,
 
@@ -413,6 +414,7 @@ impl Pal5ScriptContext {
             cinematic_lighting: false,
             player_move_target: None,
             player_script_move: Default::default(),
+            player_carrier: None,
             player_anim: None,
             player_light: None,
             map_events: Vec::new(),
@@ -736,6 +738,7 @@ impl Pal5ScriptContext {
         self.finished = false;
         self.sleep_sec = 0.0;
         self.player_move_target = None;
+        self.player_carrier = None;
         self.lerp = None;
         self.shake.clear();
 
@@ -930,6 +933,7 @@ impl Pal5ScriptContext {
     pub(super) fn finish_world_frame(&mut self, delta_sec: f32, mode: WorldFrameMode) {
         let world_dt = delta_sec * self.motion_speed;
         self.update_npcs(world_dt);
+        self.update_player_carrier();
         match mode {
             WorldFrameMode::Passive { .. } => {
                 self.update_audio(world_dt);
@@ -1169,6 +1173,7 @@ impl Pal5ScriptContext {
                 }
                 self.scene_title = None;
                 self.npcs.clear();
+                self.player_carrier = None;
                 self.npc_contact_order.clear();
                 self.world_effects.clear();
                 self.player_effects.clear();

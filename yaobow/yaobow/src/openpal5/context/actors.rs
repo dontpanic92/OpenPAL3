@@ -66,6 +66,31 @@ pub(super) struct PlayerScriptedMove {
     backward_rate: Option<f32>,
 }
 
+pub(super) struct PlayerCarrier {
+    handle: i32,
+    offset: Vec3,
+}
+
+impl PlayerCarrier {
+    fn attach(handle: i32, player_pos: Vec3, npcs: &HashMap<i32, Npc>) -> Option<Self> {
+        let carrier_pos = npcs.get(&handle)?.entity.transform().borrow().position();
+        Some(Self {
+            handle,
+            offset: Vec3::sub(&player_pos, &carrier_pos),
+        })
+    }
+
+    fn rider_position(&self, npcs: &HashMap<i32, Npc>) -> Option<Vec3> {
+        let carrier_pos = npcs
+            .get(&self.handle)?
+            .entity
+            .transform()
+            .borrow()
+            .position();
+        Some(Vec3::add(&carrier_pos, &self.offset))
+    }
+}
+
 impl PlayerScriptedMove {
     fn backward(game: GameType, scale: f32) -> Self {
         Self {
@@ -1242,6 +1267,44 @@ impl Pal5ScriptContext {
         self.set_leader_anim(200, true);
     }
 
+    pub fn player_attach_npc(&mut self, handle: f64) {
+        let handle_id = handle.trunc();
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&handle_id) {
+            log::warn!("PAL5: invalid player.AttachNpc handle {handle}");
+            return;
+        }
+        let Some(carrier) = PlayerCarrier::attach(handle_id as i32, self.player_pos, &self.npcs)
+        else {
+            log::warn!("PAL5: player.AttachNpc could not find NPC {handle}");
+            return;
+        };
+        if !self.players.contains_key(&self.leader_role_id()) {
+            log::warn!("PAL5: player.AttachNpc has no active leader");
+            return;
+        }
+        self.player_carrier = Some(carrier);
+        self.player_move_target = None;
+        self.directional_movement.stop();
+        self.set_leader_anim(200, true);
+    }
+
+    pub fn player_detach_npc(&mut self) {
+        self.player_carrier = None;
+    }
+
+    pub(super) fn update_player_carrier(&mut self) {
+        let Some(carrier) = &self.player_carrier else {
+            return;
+        };
+        if let Some(position) = carrier.rider_position(&self.npcs) {
+            if self.players.contains_key(&self.leader_role_id()) {
+                self.apply_player_position(position);
+            }
+        } else {
+            self.player_detach_npc();
+        }
+    }
+
     pub fn player_move_to(&mut self, x: f64, z: f64) {
         self.auto_camera_pull.direction = CameraPullDirection::Release;
         self.start_player_script_move(x, z, PlayerScriptedMove::default());
@@ -2063,6 +2126,13 @@ impl Pal5ScriptContext {
 
     pub fn npc_destroy(&mut self, handle: f64) {
         let handle = handle as i32;
+        if self
+            .player_carrier
+            .as_ref()
+            .is_some_and(|carrier| carrier.handle == handle)
+        {
+            self.player_detach_npc();
+        }
         self.interactables.retain(|item| item.handle != handle);
         for npc in self.npcs.values_mut() {
             if npc
@@ -3378,6 +3448,31 @@ mod tests {
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         }
+    }
+
+    #[test]
+    fn player_carrier_tracks_float_to_xyz_without_inheriting_yaw() {
+        let origin = Vec3::new(10.0, 20.0, 30.0);
+        let rider = Vec3::new(13.0, 24.0, 25.0);
+        let target = Vec3::new(50.0, 120.0, -30.0);
+        let mut npcs = HashMap::from([(101, test_npc(101, 1, origin))]);
+        let carrier = PlayerCarrier::attach(101, rider, &npcs).unwrap();
+        assert!(PlayerCarrier::attach(102, rider, &npcs).is_none());
+        let npc = npcs.get_mut(&101).unwrap();
+        npc.entity
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2);
+        npc.start_scripted_move(NpcMove {
+            target,
+            speed: 500.0,
+            grounded: None,
+        });
+        npc.advance_float_move(origin, target, 500.0, GameType::PAL5Q, || None);
+        let position = carrier.rider_position(&npcs).unwrap();
+        assert_eq!([position.x, position.y, position.z], [53.0, 124.0, -35.0]);
+        npcs.remove(&101);
+        assert!(carrier.rider_position(&npcs).is_none());
     }
 
     #[test]
