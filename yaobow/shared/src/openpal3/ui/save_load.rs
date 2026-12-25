@@ -1251,6 +1251,26 @@ mod tests {
     }
 
     #[test]
+    fn canceling_a_save_confirmation_never_requests_a_save_in_either_title() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let c = Canvas::fitted(&ui, None).unwrap();
+        for pal3 in [true, false] {
+            let mut browser = Browser::new(pal3);
+            browser.begin(
+                ComRc::from_object(Slots(if pal3 { 36 } else { 99 }, 12)),
+                true,
+            );
+            browser.activate(13);
+            assert!(browser.is_modal());
+            browser.keys.cancel = true;
+            assert_eq!(frame(&c, &mut browser, 0., 0., 0), 0);
+            assert!(!browser.is_modal());
+            assert_eq!(frame(&c, &mut browser, 0., 0., 0), 0);
+        }
+    }
+
+    #[test]
     fn native_browser_click_cycle_uses_released_idle_strict_boundary_and_wrapping_clock() {
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);

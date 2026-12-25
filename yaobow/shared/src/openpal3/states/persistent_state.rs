@@ -2,7 +2,7 @@ use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::openpal3::combat::{lifecycle::BattleOutcome, timeline::Opening};
@@ -13,6 +13,7 @@ use crate::openpal3::completion::{
 };
 use crate::openpal3::hockshop_buy::HockShopSnapshot;
 use crate::openpal3::loaders::stats::StatsData;
+use crate::openpal3::save_slots::{is_completion_slot, record_selected_slot_in, slot_count_for};
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::openpal3::task_journal::TaskJournal;
 use crate::openpal3::ui::minimap::MapExploration;
@@ -555,22 +556,21 @@ impl PersistentState {
         damage
     }
 
-    fn get_data_dir(app_name: &str) -> PathBuf {
-        ydirs::save_dir().join(app_name)
+    fn save_directory(app_name: &str) -> PathBuf {
+        ydirs::save_dir().join(app_name).join("Save")
     }
 
-    fn ordinary_save_path(app_name: &str, slot: i32) -> anyhow::Result<PathBuf> {
+    fn ordinary_save_path(app_name: &str, directory: &Path, slot: i32) -> anyhow::Result<PathBuf> {
         anyhow::ensure!(
-            !super::super::save_slots::is_completion_slot(app_name, slot),
+            !is_completion_slot(app_name, slot),
             "PAL3A completion slot is reserved"
         );
-        Ok(Self::get_data_dir(app_name)
-            .join("Save")
-            .join(format!("{slot}.json")))
+        Ok(directory.join(format!("{slot}.json")))
     }
 
     pub fn try_load(app_name: &str, slot: i32) -> anyhow::Result<Self> {
-        Self::load_from_path(app_name, &Self::ordinary_save_path(app_name, slot)?)
+        let path = Self::ordinary_save_path(app_name, &Self::save_directory(app_name), slot)?;
+        Self::load_from_path(app_name, &path)
     }
 
     pub(crate) fn load_from_path(app_name: &str, path: &std::path::Path) -> anyhow::Result<Self> {
@@ -586,8 +586,24 @@ impl PersistentState {
     }
 
     pub fn try_save(&self, slot: i32) -> anyhow::Result<()> {
+        self.try_save_in(&Self::save_directory(&self.app_name), slot)
+    }
+
+    pub(in crate::openpal3) fn try_save_in(
+        &self,
+        directory: &Path,
+        slot: i32,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(slot >= 0, "Invalid save slot");
-        self.save_to_path(&Self::ordinary_save_path(&self.app_name, slot)?)
+        self.save_to_path(&Self::ordinary_save_path(&self.app_name, directory, slot)?)?;
+        if (1..=slot_count_for(&self.app_name)).contains(&slot) {
+            if let Err(error) = record_selected_slot_in(&self.app_name, directory, slot) {
+                log::warn!(
+                    "Saved slot {slot}, but could not remember it for the save browser: {error}"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn set_thumbnail(&mut self, png: Option<Vec<u8>>) {
@@ -2262,11 +2278,16 @@ mod gameplay_tests {
                 .as_nanos()
         ));
         let path = directory.join("99.completion.json");
+        ending.try_save_in(&directory, 12).unwrap();
         assert!(CompletionSave::read(&path).unwrap().is_none());
         payload.write_to(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.join("last-loaded-slot")).unwrap(),
+            "12",
+            "writing PAL3A slot 99 must not replace the ordinary selection"
+        );
         let payload = CompletionSave::read(&path).unwrap().unwrap();
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
 
         let mut fresh = PersistentState::new(app);
         fresh.apply_completion_save(payload);

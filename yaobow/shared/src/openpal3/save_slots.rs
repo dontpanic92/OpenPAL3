@@ -32,22 +32,26 @@ fn selected_slot_in(directory: &Path, count: i32) -> i32 {
         .clamp(1, count)
 }
 
-pub fn record_loaded_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
-    if is_completion_slot(app_name, slot) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "completion save is not an ordinary load slot",
-        ));
-    }
-    record_loaded_slot_in(
+pub fn record_selected_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
+    record_selected_slot_in(
+        app_name,
         &crate::ydirs::save_dir().join(app_name).join("Save"),
         slot,
-        slot_count_for(app_name),
     )
 }
 
-fn record_loaded_slot_in(directory: &Path, slot: i32, count: i32) -> std::io::Result<()> {
-    if !(1..=count).contains(&slot) {
+pub(super) fn record_selected_slot_in(
+    app_name: &str,
+    directory: &Path,
+    slot: i32,
+) -> std::io::Result<()> {
+    if is_completion_slot(app_name, slot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "completion save is not an ordinary save/load slot",
+        ));
+    }
+    if !(1..=slot_count_for(app_name)).contains(&slot) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid save slot",
@@ -291,18 +295,18 @@ mod tests {
         let pal3 = crate::GameType::PAL3.app_name();
         let pal3a = crate::GameType::PAL3A.app_name();
         assert_eq!(selected_slot_in(&directory, 36), 1);
-        record_loaded_slot_in(&directory, 98, 99).unwrap();
+        record_selected_slot_in(pal3a, &directory, 98).unwrap();
         let snapshot = Pal3SaveSlots::snapshot_in(pal3a, &directory);
         assert_eq!((snapshot.slot_count(), snapshot.selected_slot()), (99, 98));
         let snapshot = Pal3SaveSlots::snapshot_in(pal3, &directory);
         assert_eq!((snapshot.slot_count(), snapshot.selected_slot()), (36, 36));
-        record_loaded_slot_in(&directory, 35, 36).unwrap();
+        record_selected_slot_in(pal3, &directory, 35).unwrap();
         assert_eq!(
             selected_slot_in(&directory, 36),
             35,
             "repeated loads replace existing metadata"
         );
-        assert!(record_loaded_slot_in(&directory, 37, 36).is_err());
+        assert!(record_selected_slot_in(pal3, &directory, 37).is_err());
         assert_eq!(selected_slot_in(&directory, 36), 35);
         for text in ["broken", "-1", "0"] {
             std::fs::write(directory.join("last-loaded-slot"), text).unwrap();
@@ -326,13 +330,68 @@ mod tests {
         );
         std::fs::remove_file(directory.join("last-loaded-slot")).unwrap();
         std::fs::create_dir(directory.join("last-loaded-slot")).unwrap();
-        assert!(record_loaded_slot_in(&directory, 1, 36).is_err());
+        assert!(record_selected_slot_in(pal3, &directory, 1).is_err());
         assert!(
             !directory
                 .join(format!("last-loaded-slot.{}.tmp", std::process::id()))
                 .exists()
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn save_browser_reopens_on_the_last_successfully_saved_or_loaded_slot() {
+        let root = std::env::temp_dir().join(format!(
+            "pal3-browser-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let pal3 = crate::GameType::PAL3.app_name();
+        let pal3a = crate::GameType::PAL3A.app_name();
+        for (app, slot) in [(pal3, 12), (pal3a, 98)] {
+            let directory = root.join(app).join("Save");
+            let mut state = PersistentState::new(app.into());
+            state.set_scene_name("test".into(), "1".into());
+            assert_eq!(
+                Pal3SaveSlots::snapshot_in(app, &directory).selected_slot(),
+                1
+            );
+            state.try_save_in(&directory, slot).unwrap();
+            let reopened = Pal3SaveSlots::snapshot_in(app, &directory);
+            assert_eq!(reopened.selected_slot(), slot);
+            assert_eq!(reopened.status(slot), 1);
+
+            std::fs::create_dir(directory.join("2.json")).unwrap();
+            assert!(state.try_save_in(&directory, 2).is_err());
+            if app == pal3a {
+                assert!(
+                    state
+                        .try_save_in(&directory, PAL3A_COMPLETION_SLOT)
+                        .is_err()
+                );
+                assert!(record_selected_slot_in(app, &directory, PAL3A_COMPLETION_SLOT).is_err());
+            }
+            assert_eq!(
+                Pal3SaveSlots::snapshot_in(app, &directory).selected_slot(),
+                slot
+            );
+
+            state.try_save_in(&directory, 3).unwrap();
+            assert_eq!(
+                Pal3SaveSlots::snapshot_in(app, &directory).selected_slot(),
+                3
+            );
+            PersistentState::load_from_path(app, &directory.join(format!("{slot}.json"))).unwrap();
+            record_selected_slot_in(app, &directory, slot).unwrap();
+            assert_eq!(
+                Pal3SaveSlots::snapshot_in(app, &directory).selected_slot(),
+                slot
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

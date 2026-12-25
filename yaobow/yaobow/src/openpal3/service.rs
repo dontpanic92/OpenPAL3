@@ -37,7 +37,7 @@ use shared::openpal3::comdef::{
 use shared::openpal3::dialog::Pal3DialogRenderer;
 use shared::openpal3::directors::AdventureDirector;
 use shared::openpal3::movie_gallery::{MovieUnlocks, Pal3MovieGallery, record_movie};
-use shared::openpal3::save_slots::{Pal3SaveSlots, record_loaded_slot, slot_count_for};
+use shared::openpal3::save_slots::{Pal3SaveSlots, record_selected_slot, slot_count_for};
 use shared::openpal3::states::persistent_state::PersistentState;
 use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer, SaveBrowserSound, SaveFont};
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
@@ -695,7 +695,7 @@ impl IPal3ServiceImpl for Pal3Service {
         if let Some(cache) = self.texture_cache.borrow().as_ref() {
             adv.sce_vm().state().install_menu_preview(cache.clone());
         }
-        if let Err(error) = record_loaded_slot(self.last_game.get().app_name(), slot) {
+        if let Err(error) = record_selected_slot(self.last_game.get().app_name(), slot) {
             log::warn!("Failed to remember loaded save slot: {error}");
         }
         Some(ComRc::<IDirector>::from_object(adv))
