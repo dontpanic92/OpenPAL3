@@ -1358,7 +1358,7 @@ impl SwapChain {
             mask_set,
             [main_draw_list, &[], &[]],
         );
-        Self::draw_bucket(
+        Self::draw_base_bucket(
             device,
             &mut capture.mask,
             command,
@@ -1528,7 +1528,7 @@ impl SwapChain {
             clear_values,
         );
         let after_draws = compiled.collect_after_refraction_draws(main_draw_list);
-        Self::draw_bucket(
+        Self::draw_base_bucket(
             &self.device,
             &mut pass.mask_pipelines,
             command,

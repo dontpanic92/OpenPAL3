@@ -1135,6 +1135,360 @@ fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_ordinary_lighting_applies_ambient_and_prelight_before_texture() {
+    use shared::programs::{PAL4_ACTOR_LIT_PROGRAM, PAL4_PROP_PRELIT_PROGRAM};
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
+        .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let texture = TextureStore::get_or_update_straight("gpu_pal4_prop_prelight", || {
+        Some(solid_rgba(200, 160, 120, 255))
+    });
+    for (program, mode, ambient, coefficient, tint, expected) in [
+        (
+            &PAL4_PROP_PRELIT_PROGRAM,
+            0.0,
+            [1.0; 3],
+            1.0,
+            [1.0; 4],
+            [200, 160, 120, 255],
+        ),
+        (
+            &PAL4_PROP_PRELIT_PROGRAM,
+            0.0,
+            [0.75, 0.5, 0.25],
+            0.5,
+            [0.5, 1.0, 1.0, 1.0],
+            [118, 120, 15, 255],
+        ),
+        (
+            &PAL4_ACTOR_LIT_PROGRAM,
+            1.0,
+            [0.75, 0.5, 0.25],
+            0.5,
+            [0.5, 1.0, 1.0, 0.5],
+            [38, 40, 15, 128],
+        ),
+        (
+            &PAL4_ACTOR_LIT_PROGRAM,
+            2.0,
+            [0.75, 0.5, 0.25],
+            0.5,
+            [0.5, 1.0, 1.0, 0.5],
+            [118, 120, 15, 64],
+        ),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene.set_lighting(SceneLighting::new(ambient, vec![]));
+        let mut vb = VertexBuffer::new(program.vertex_components, 4);
+        for (i, position) in [
+            [-20.0, -20.0, 0.0],
+            [20.0, -20.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [-20.0, 20.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = position
+            });
+            vb.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = 0x80_cc_80_00
+            });
+        }
+        let material = MaterialDef::builder(program)
+            .textures(vec![texture.clone()])
+            .params(MaterialParams {
+                tint,
+                ambient: [coefficient, mode, 0.0, 0.0],
+                ..Default::default()
+            })
+            .cull(CullMode::None)
+            .build()
+            .with_blend(BlendMode::Opaque);
+        attach_quad(
+            &renderer,
+            &scene,
+            "field prop",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64);
+        assert!(
+            pixel
+                .into_iter()
+                .zip(expected)
+                .all(|(actual, want)| actual.abs_diff(want) <= 1),
+            "expected {expected:?}, got {pixel:?} at ambient {ambient:?}, mode {mode}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
+fn gpu_pal4_environment_projects_camera_normals_and_keeps_alpha_pass_adjacent() {
+    use radiance::{
+        rendering::{FilterMode, MipmapMode, SamplerDef},
+        scene::{Fog, FogFalloff},
+    };
+    use shared::programs::PAL4_ENVIRONMENT_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let opaque = TextureStore::get_or_update_straight("gpu_pal4_env_opaque", || {
+        Some(solid_rgba(80, 120, 160, 255))
+    });
+    let transparent = TextureStore::get_or_update_straight("gpu_pal4_env_transparent", || {
+        Some(solid_rgba(0, 255, 0, 0))
+    });
+    let reflection = TextureStore::get_or_update_raw("gpu_pal4_env_quadrants", || {
+        Some(image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba(match (x, y) {
+                (0, 0) => [255, 0, 0, 255],
+                (1, 0) => [0, 255, 0, 255],
+                _ => [0, 0, 255, 255],
+            })
+        }))
+    });
+    let sampler = SamplerDef {
+        min_filter: FilterMode::Nearest,
+        mag_filter: FilterMode::Nearest,
+        mipmap_mode: MipmapMode::Disabled,
+        anisotropy: false,
+        ..SamplerDef::DEFAULT
+    };
+    for (base_blend, rotated, foreground, fog, expected) in [
+        (BlendMode::Opaque, false, None, false, [40, 111, 80]),
+        (BlendMode::Opaque, true, None, false, [91, 60, 80]),
+        (BlendMode::AlphaTest, true, None, false, [91, 60, 80]),
+        (BlendMode::AlphaBlend, true, None, true, [26, 0, 0]),
+        (
+            BlendMode::AlphaBlend,
+            true,
+            Some(BlendMode::AlphaBlend),
+            false,
+            [25, 0, 100],
+        ),
+        (
+            BlendMode::AlphaBlend,
+            true,
+            Some(BlendMode::Opaque),
+            false,
+            [0, 0, 200],
+        ),
+    ] {
+        let mode = f32::from(base_blend == BlendMode::Opaque);
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        if rotated {
+            scene
+                .camera_mut()
+                .transform_mut()
+                .set_position(&Vec3::new(12.0, 0.0, 16.0))
+                .look_at(&Vec3::new(0.0, 0.0, 0.0));
+        }
+        let mut lighting = SceneLighting::new([1.0; 3], vec![]);
+        if fog {
+            lighting.fog = Some(Fog {
+                color: [0.0, 1.0, 0.0],
+                falloff: FogFalloff::Linear {
+                    start: 10.0,
+                    end: 30.0,
+                },
+            });
+        }
+        scene.set_lighting(lighting);
+        let (mut vertices, indices) = make_quad_pos_diffuse_uv(0.0, [255; 4], true);
+        for i in 0..4 {
+            vertices.set_component(i, VertexComponents::NORMAL, |normal: &mut [f32; 3]| {
+                *normal = [0.2, 0.6, 0.7745967];
+            });
+        }
+        let params = MaterialParams {
+            ambient: [0.5, mode, 51.0 / 255.0, 0.0],
+            ..Default::default()
+        };
+        let base = MaterialDef::builder(&PAL4_ENVIRONMENT_PROGRAM)
+            .textures_with_samplers(
+                vec![
+                    if base_blend == BlendMode::AlphaBlend {
+                        transparent.clone()
+                    } else {
+                        opaque.clone()
+                    },
+                    reflection.clone(),
+                ],
+                vec![sampler; 2],
+            )
+            .params(params)
+            .cull(CullMode::None)
+            .blend(base_blend)
+            .build();
+        let base = if mode == 0.0 {
+            let mut overlay_params = params;
+            overlay_params.ambient[1] = 2.0;
+            let overlay = base
+                .clone()
+                .with_blend(BlendMode::Additive)
+                .with_depth(DepthMode::TestOnlyLessEqual)
+                .with_params(overlay_params);
+            base.with_follow_up(overlay)
+        } else {
+            base
+        };
+        attach_quad(
+            &renderer,
+            &scene,
+            "environment base",
+            vertices,
+            indices,
+            &base,
+        );
+
+        if let Some(blend) = foreground {
+            let rgba = [
+                0,
+                0,
+                200,
+                if blend == BlendMode::Opaque { 255 } else { 128 },
+            ];
+            let material = MaterialDef::builder(&shared::programs::PAL4_EFFECT_PROGRAM)
+                .textures(vec![TextureStore::get_or_update_straight(
+                    &format!("gpu_pal4_env_cover_{blend:?}"),
+                    || Some(solid_rgba(rgba[0], rgba[1], rgba[2], rgba[3])),
+                )])
+                .cull(CullMode::None)
+                .blend(blend)
+                .build();
+            let z = if blend == BlendMode::Opaque { 1.0 } else { 0.0 };
+            let (vertices, indices) = make_quad_pos_diffuse_uv(z, [255; 4], false);
+            attach_quad(
+                &renderer,
+                &scene,
+                "later base",
+                vertices,
+                indices,
+                &material,
+            );
+        }
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64);
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "base {base_blend:?}, rotated {rotated}, foreground {foreground:?}, fog {fog}: {pixel:?} != {expected:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
+fn gpu_pal4_bump_reflection_samples_authored_mips_and_combines_in_retail_order() {
+    use radiance::rendering::{FilterMode, MipmapMode, SamplerDef};
+    use shared::programs::PAL4_BUMP_REFLECTION_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let base = TextureStore::get_or_update_straight("gpu_pal4_bump_base", || {
+        Some(solid_rgba(64, 128, 64, 255))
+    });
+    let normal = TextureStore::get_or_create_raw_mip_chain("gpu_pal4_bump_normal", || {
+        Ok(vec![
+            solid_rgba(0, 0, 128, 255),
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 128, 255])),
+            image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 128, 255])),
+        ])
+    })
+    .unwrap();
+    let reflection = TextureStore::get_or_update_raw("gpu_pal4_bump_reflection", || {
+        Some(image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba(match (x, y) {
+                (0, 0) => [0, 255, 0, 0],
+                (1, 1) => [255, 0, 0, 0],
+                _ => [0, 0, 255, 0],
+            })
+        }))
+    });
+    let reflection_sampler = SamplerDef {
+        mag_filter: FilterMode::Nearest,
+        min_filter: FilterMode::Nearest,
+        mipmap_mode: MipmapMode::Disabled,
+        anisotropy: false,
+        ..SamplerDef::UI
+    };
+    for (uv_range, modulate, expected) in [
+        (1.0, 0.0, [13, 153, 13, 255]),
+        (1.0, 1.0, [13, 90, 13, 255]),
+        (1024.0, 0.0, [192, 128, 64, 255]),
+        (1024.0, 1.0, [96, 128, 64, 255]),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        let mut vb = VertexBuffer::new(PAL4_BUMP_REFLECTION_PROGRAM.vertex_components, 4);
+        for (i, (position, uv)) in [
+            ([-20.0, -20.0, 0.0], [0.0, uv_range]),
+            ([20.0, -20.0, 0.0], [uv_range, uv_range]),
+            ([20.0, 20.0, 0.0], [uv_range, 0.0]),
+            ([-20.0, 20.0, 0.0], [0.0, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = position
+            });
+            vb.set_component(i, VertexComponents::NORMAL, |n: &mut [f32; 3]| {
+                *n = [0.0, 0.0, 1.0]
+            });
+            vb.set_component(i, VertexComponents::TANGENT, |t: &mut [f32; 3]| {
+                *t = [1.0, 0.0, 0.0]
+            });
+            vb.set_component(i, VertexComponents::TEXCOORD, |t: &mut [f32; 2]| *t = uv);
+        }
+        let material = MaterialDef::builder(&PAL4_BUMP_REFLECTION_PROGRAM)
+            .textures_with_samplers(
+                vec![base.clone(), normal.clone(), reflection.clone()],
+                vec![
+                    SamplerDef::DEFAULT,
+                    SamplerDef {
+                        mipmap_mode: MipmapMode::Nearest,
+                        anisotropy: false,
+                        ..SamplerDef::DEFAULT
+                    },
+                    reflection_sampler,
+                ],
+            )
+            .params(MaterialParams {
+                ambient: [0.2, 1.5, 0.5, modulate],
+                ..Default::default()
+            })
+            .build()
+            .with_cull(CullMode::None);
+        attach_quad(
+            &renderer,
+            &scene,
+            "bump",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64);
+        assert!(
+            pixel
+                .into_iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "UV range {uv_range}, modulation {modulate}: expected {expected:?}, got {pixel:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_shadow_receiver_multiplies_existing_color_without_writing_depth() {
     use radiance::rendering::{MipmapMode, SamplerDef};
     use shared::programs::PAL4_EFFECT_PROGRAM;

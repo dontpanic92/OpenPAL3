@@ -301,6 +301,10 @@ impl BinMeshPlugin {
         (self.flag == 1).then_some(self.meshes.as_slice())
     }
 
+    pub fn triangle_lists(&self) -> Option<&[BinMesh]> {
+        (self.flag == 0).then_some(self.meshes.as_slice())
+    }
+
     pub fn read(cursor: &mut dyn Read, _: ChunkHeader) -> anyhow::Result<Self> {
         let flag = cursor.read_u32_le()?;
         let mesh_count = cursor.read_u32_le()?;

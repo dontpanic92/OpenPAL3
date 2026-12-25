@@ -26,6 +26,11 @@ pub mod uv_anim;
 pub mod video_handle;
 
 pub trait TextureResolver: Send + Sync {
+    /// Name visible to asset-side lookups, excluding any renderer cache namespace.
+    fn source_texture_name<'a>(&self, texture_name: &'a str) -> &'a str {
+        texture_name
+    }
+
     fn resolve_texture(
         &self,
         vfs: &MiniFs,

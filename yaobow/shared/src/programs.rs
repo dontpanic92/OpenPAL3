@@ -42,6 +42,37 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
+#[cfg(all(feature = "pal4", vulkan))]
+pub static PAL4_PROP_PRELIT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.prop_prelit",
+    color_override: ColorOverridePolicy::Unsupported,
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_prop_prelit.vert.spv")),
+        frag: PAL4_EFFECT_FRAG,
+    },
+    ..PAL4_EFFECT_PROGRAM
+};
+
+#[cfg(all(feature = "pal4", vulkan))]
+pub static PAL4_ACTOR_LIT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.actor_lit",
+    color_override: ColorOverridePolicy::PrelitTintFlag,
+    ..PAL4_PROP_PRELIT_PROGRAM
+};
+
+#[cfg(all(feature = "pal4", vulkan))]
+pub static PAL4_ENVIRONMENT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.environment",
+    vertex_components: PAL4_EFFECT_PROGRAM
+        .vertex_components
+        .union(VertexComponents::NORMAL),
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_environment.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_environment.frag.spv")),
+    },
+    ..PAL4_PROP_PRELIT_PROGRAM
+};
+
 #[cfg(feature = "renderware")]
 pub static PAL4_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.lightmap",
@@ -62,6 +93,32 @@ pub static PAL4_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_lightmap.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_lightmap.frag.spv")),
+    },
+    #[cfg(not(vulkan))]
+    vulkan: VulkanProgramArtifacts::Unsupported,
+    vitagl: VitaGlProgramArtifacts::Unsupported,
+};
+
+#[cfg(feature = "renderware")]
+pub static PAL4_BUMP_REFLECTION_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.bump_reflection",
+    vertex_components: VertexComponents::POSITION
+        .union(VertexComponents::NORMAL)
+        .union(VertexComponents::TEXCOORD)
+        .union(VertexComponents::TANGENT),
+    blend_alpha: BlendAlphaPolicy::StraightAlpha,
+    alpha_test_disables_blend: false,
+    billboard: BillboardMode::None,
+    supports_actor_alpha_tint: false,
+    uses_instance_lights: false,
+    shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
+    color_override: ColorOverridePolicy::Unsupported,
+    surface_role: SurfaceRole::Standard,
+    custom_spec_constants: &[],
+    #[cfg(vulkan)]
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_bump_reflection.vert.spv")),
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_bump_reflection.frag.spv")),
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,

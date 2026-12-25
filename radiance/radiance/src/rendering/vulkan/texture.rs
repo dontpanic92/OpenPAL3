@@ -43,6 +43,9 @@ impl VulkanTexture {
         // which case falling back to the missing-texture sentinel keeps
         // rendering correct (just visually wrong for that one texture).
         let owned_image = def.take_image();
+        if let Some((base, mips)) = owned_image.as_ref().zip(def.take_authored_mips()) {
+            return Self::from_mip_chain(base, &mips, device, allocator, command_runner);
+        }
         let texture_missing =
             image::load_from_memory(radiance_assets::TEXTURE_MISSING_TEXTURE_FILE)
                 .unwrap()
@@ -58,6 +61,70 @@ impl VulkanTexture {
             allocator,
             command_runner,
         )
+    }
+
+    fn from_mip_chain(
+        base: &image::RgbaImage,
+        mips: &[image::RgbaImage],
+        device: &Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        command_runner: &Rc<AdhocCommandRunner>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let level_count = 1 + mips.len() as u32;
+        let mut image =
+            Image::new_color_image(allocator, base.width(), base.height(), level_count)?;
+        let mut pixels = Vec::new();
+        let regions: Vec<_> = std::iter::once(base)
+            .chain(mips)
+            .enumerate()
+            .map(|(level, mip)| {
+                let offset = pixels.len() as u64;
+                pixels.extend_from_slice(mip.as_raw());
+                vk::BufferImageCopy::default()
+                    .buffer_offset(offset)
+                    .image_extent(vk::Extent3D {
+                        width: mip.width(),
+                        height: mip.height(),
+                        depth: 1,
+                    })
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .mip_level(level as u32)
+                            .layer_count(1),
+                    )
+            })
+            .collect();
+        let staging = Buffer::new_staging_buffer_with_data(allocator, &pixels)?;
+        command_runner.run_commands_batched_with_staging(staging, |dev, cb, staging| {
+            image.record_transit_layout_range(
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                0,
+                level_count,
+                dev,
+                cb,
+            );
+            dev.cmd_copy_buffer_to_image(
+                *cb,
+                staging.vk_buffer(),
+                image.vk_image(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &regions,
+            );
+            image.record_transit_layout_range(
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                0,
+                level_count,
+                dev,
+                cb,
+            );
+        })?;
+        let image_view =
+            ImageView::new_color_image_view(device.clone(), image.vk_image(), format, level_count)?;
+        Ok(Self { image, image_view })
     }
 
     /// Upload `image_buffer` (`R8G8B8A8_UNORM`) into a Vulkan image

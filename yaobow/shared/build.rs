@@ -33,8 +33,11 @@ fn main() {
         for shader in [
             "openpal4/pal4_effect.vert",
             "openpal4/pal4_effect.frag",
+            "openpal4/pal4_prop_prelit.vert",
             "openpal4/pal4_lightmap.vert",
             "openpal4/pal4_lightmap.frag",
+            "openpal4/pal4_bump_reflection.vert",
+            "openpal4/pal4_bump_reflection.frag",
             "openpal5/pal5_actor_lit.vert",
             "openpal5/pal5_actor_lit.frag",
             "openpal5/pal5_normal_lit.vert",
@@ -46,6 +49,10 @@ fn main() {
         ] {
             build_vulkan_shader(shader);
         }
+    }
+    if cfg!(feature = "pal4") && radiance_shader_build::target_supports_vulkan() {
+        build_vulkan_shader("openpal4/pal4_environment.vert");
+        build_vulkan_shader("openpal4/pal4_environment.frag");
     }
     if cfg!(feature = "pal5-runtime") && radiance_shader_build::target_supports_vulkan() {
         for shader in [

@@ -2436,7 +2436,7 @@ impl Pal4Scene {
                 );
                 continue;
             };
-            let Some(model) = load_weapon_entity(loader, asset, &equip.texture, hand) else {
+            let Some(model) = load_weapon_entity(loader, asset, &equip.texture, hand, true) else {
                 log::warn!("Could not load PAL4 field weapon {asset:?}");
                 continue;
             };
@@ -8638,6 +8638,67 @@ mod tests {
         assert_eq!(replacement.position_x(), 900.);
         scene.refresh_field_pet(&loader, false, 0).unwrap();
         assert!(!scene.has_field_pet());
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 weapons and reflection maps; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_environment_tracks_field_weapon_texture_replacement() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use crate::programs::PAL4_ENVIRONMENT_PROGRAM;
+        use radiance::components::mesh::static_mesh::StaticMeshComponent;
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        for (model, override_name, field, expected) in [
+            ("WTA", "", true, Some(("WTA1", 13_u8))),
+            ("WTA", "WTA2", true, Some(("WTA2", 36))),
+            ("WTA", "missing_stock_texture", true, Some(("WTA1", 13))),
+            ("WL05", "", true, None),
+            ("WTA", "WTA2", false, None),
+        ] {
+            let mut entities = vec![
+                load_weapon_entity(&loader, model, override_name, "hook_LHWeapon", field).unwrap(),
+            ];
+            let mut found = false;
+            let mut geometry_count = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else {
+                    continue;
+                };
+                for geometry in component
+                    .inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                {
+                    geometry_count += 1;
+                    let base = &geometry.material;
+                    if base.program() != &PAL4_ENVIRONMENT_PROGRAM {
+                        continue;
+                    }
+                    let (texture, gain) = expected.expect("unexpected weapon reflection");
+                    assert_eq!(base.params().ambient[2], f32::from(gain) / 255.0);
+                    assert!(
+                        base.textures()[1]
+                            .name()
+                            .to_ascii_lowercase()
+                            .ends_with("/003.png")
+                    );
+                    if base.textures()[0]
+                        .name()
+                        .split_once('|')
+                        .is_some_and(|(key, _)| key.ends_with(texture))
+                    {
+                        found = true;
+                    }
+                }
+            }
+            assert_ne!(geometry_count, 0, "{model}");
+            assert_eq!(found, expected.is_some(), "{model}/{override_name}");
+        }
     }
 
     #[test]

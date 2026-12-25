@@ -169,7 +169,7 @@ impl ColorVisibilityTarget {
                                 );
                                 set_bound = true;
                             }
-                            SwapChain::draw_bucket(
+                            SwapChain::draw_base_bucket(
                                 &self.device,
                                 &mut self.pipelines,
                                 command,

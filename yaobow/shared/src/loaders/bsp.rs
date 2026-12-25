@@ -302,5 +302,7 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         false,
         false,
         None,
+        None,
+        false,
     );
 }

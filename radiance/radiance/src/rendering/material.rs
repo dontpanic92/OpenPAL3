@@ -236,6 +236,7 @@ pub struct MaterialDef {
     depth: DepthMode,
     cull: CullMode,
     texture_animation: Option<TextureAnimation>,
+    follow_up: Option<Arc<MaterialDef>>,
     /// Optional nonce that opts this material out of the renderer's
     /// `MaterialIdentity` cache. When `Some`, two `MaterialDef`s that
     /// are otherwise identical (same textures, same params) still
@@ -305,6 +306,22 @@ impl MaterialDef {
         assert!(animation.slot < self.textures.len());
         self.texture_animation = Some(animation);
         self
+    }
+
+    /// An additional color draw using this object's vertices and indices.
+    /// It is recorded immediately after the base draw, not sorted separately.
+    pub fn with_follow_up(mut self, material: MaterialDef) -> Self {
+        assert!(material.follow_up.is_none() && material.texture_animation.is_none());
+        assert_eq!(
+            self.program_desc().vertex_components,
+            material.program_desc().vertex_components
+        );
+        self.follow_up = Some(Arc::new(material));
+        self
+    }
+
+    pub fn follow_up(&self) -> Option<&MaterialDef> {
+        self.follow_up.as_deref()
     }
 
     /// Per-texture-binding sampler descriptions. Always the same length
@@ -559,6 +576,7 @@ impl MaterialDefBuilder {
             depth: self.depth,
             cull: self.cull,
             texture_animation: None,
+            follow_up: None,
             unique_nonce: None,
         }
     }

@@ -48,6 +48,7 @@ use crate::{
         dff::{
             DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
+            create_pal4_field_world_layer_from_dff_chunks,
             create_pal4_object_entity_from_dff_chunks, frame_transform,
         },
         smp::load_smp,
@@ -527,7 +528,7 @@ impl AssetLoader {
         actor_name: &str,
         default_act: Option<&str>,
     ) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_actor_impl(entity_name, actor_name, default_act, None)
+        self.load_actor_impl(entity_name, actor_name, default_act, None, true)
     }
 
     pub(super) fn load_combat_actor(
@@ -537,9 +538,22 @@ impl AssetLoader {
         default_act: Option<&str>,
     ) -> anyhow::Result<(ComRc<IEntity>, Vec<CombatPickAtomic>)> {
         let mut pick_mesh = Vec::new();
-        let entity =
-            self.load_actor_impl(entity_name, actor_name, default_act, Some(&mut pick_mesh))?;
+        let entity = self.load_actor_impl(
+            entity_name,
+            actor_name,
+            default_act,
+            Some(&mut pick_mesh),
+            false,
+        )?;
         Ok((entity, pick_mesh))
+    }
+
+    pub(super) fn load_combat_alternate_actor(
+        self: &Rc<Self>,
+        entity_name: &str,
+        actor_name: &str,
+    ) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_actor_impl(entity_name, actor_name, None, None, false)
     }
 
     pub(super) fn actor_shadow_batches(
@@ -576,6 +590,7 @@ impl AssetLoader {
         actor_name: &str,
         default_act: Option<&str>,
         pick_mesh: Option<&mut Vec<CombatPickAtomic>>,
+        field: bool,
     ) -> anyhow::Result<ComRc<IEntity>> {
         let model_path = format!("/gamedata/PALActor/{}/{}.dff", actor_name, actor_name);
         let bytes = self
@@ -602,6 +617,7 @@ impl AssetLoader {
             entity_name.to_string(),
             &DffLoaderConfig::new(&self.texture_resolver),
             &chunks,
+            field,
         );
 
         let armature = entity
@@ -1002,13 +1018,13 @@ impl AssetLoader {
         base_dir: &str,
         stem: &str,
         entity_prefix: &str,
-        skip_clip: bool,
+        field: bool,
     ) -> Option<f32> {
         let mut sky_radius = None;
         let config = DffLoaderConfig::new(&self.texture_resolver);
 
         for suffix in WORLD_AUX_LAYERS {
-            if skip_clip && suffix == "clip" {
+            if field && cfg!(vita) && suffix == "clip" {
                 continue;
             }
             let dff_path = format!("{base_dir}/{stem}_{suffix}.dff");
@@ -1045,15 +1061,27 @@ impl AssetLoader {
                 })
                 .ok();
             }
-            let entity = create_entity_from_dff_chunks_ref(
-                &self.component_factory,
-                &self.vfs,
-                Path::new(&dff_path),
-                format!("{entity_prefix}{suffix}"),
-                true,
-                &config,
-                &chunks,
-            );
+            let name = format!("{entity_prefix}{suffix}");
+            let entity = if field {
+                create_pal4_field_world_layer_from_dff_chunks(
+                    &self.component_factory,
+                    &self.vfs,
+                    Path::new(&dff_path),
+                    name,
+                    &config,
+                    &chunks,
+                )
+            } else {
+                create_entity_from_dff_chunks_ref(
+                    &self.component_factory,
+                    &self.vfs,
+                    Path::new(&dff_path),
+                    name,
+                    true,
+                    &config,
+                    &chunks,
+                )
+            };
             scene.add_entity(entity.clone());
 
             let uva_path = format!("{base_dir}/{stem}_{suffix}.uva");
@@ -1087,7 +1115,7 @@ impl AssetLoader {
         block_name: &str,
     ) -> Option<f32> {
         let base_dir = Self::field_world_dir(scene_name, block_name);
-        self.attach_world_aux_layers(scene, &base_dir, block_name, "", cfg!(vita))
+        self.attach_world_aux_layers(scene, &base_dir, block_name, "", true)
     }
 
     pub(super) fn load_scene(
@@ -1104,12 +1132,11 @@ impl AssetLoader {
             camera_collision,
             true,
         )?;
-        if let Some(fog) = self.load_field_fog(&base_dir, block_name) {
-            let scene = result.0.inner::<CoreScene>();
-            let mut lighting = scene.lighting().clone();
-            lighting.fog = Some(fog);
-            scene.set_lighting(lighting);
-        }
+        let scene = result.0.inner::<CoreScene>();
+        let mut lighting = scene.lighting().clone();
+        lighting.ambient = [1.0; 3];
+        lighting.fog = self.load_field_fog(&base_dir, block_name);
+        scene.set_lighting(lighting);
         println!("Loaded scene: {} {}", scene_name, block_name);
         Ok(result)
     }
@@ -1721,6 +1748,63 @@ mod tests {
             !WORLD_AUX_LAYERS.contains(&"floor"),
             "_floor.dff is collision-only and must not be rendered as a visible layer"
         );
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_field_world_layers_keep_prelight_and_uv_animation() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use crate::programs::PAL4_PROP_PRELIT_PROGRAM;
+        use radiance::{
+            comdef::{IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
+            components::mesh::static_mesh::StaticMeshComponent,
+            rendering::VertexComponents,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        let scene = CoreScene::create();
+        loader.attach_field_world_aux_layers(&scene, "Q04", "CN03");
+        let mut entities = scene
+            .root_entities()
+            .into_iter()
+            .filter(|entity| entity.name() == "clipNA")
+            .collect::<Vec<_>>();
+        let mut authored_colors = false;
+        while let Some(entity) = entities.pop() {
+            entities.extend(entity.children());
+            let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) else {
+                continue;
+            };
+            for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
+                if geometry.material.program() != &PAL4_PROP_PRELIT_PROGRAM {
+                    continue;
+                }
+                let vertices = &geometry.vertices;
+                let offset = vertices
+                    .layout()
+                    .get_offset(VertexComponents::DIFFUSE_ARGB)
+                    .unwrap();
+                authored_colors |= vertices
+                    .data()
+                    .chunks_exact(vertices.layout().size())
+                    .any(|v| v[offset..offset + 4] != [255; 4]);
+            }
+        }
+        assert!(authored_colors, "CN03 clipNA lost its authored prelight");
+
+        let scene = CoreScene::create();
+        loader.attach_field_world_aux_layers(&scene, "M01", "2");
+        let layer = scene
+            .root_entities()
+            .into_iter()
+            .find(|entity| entity.name() == "clipNA")
+            .unwrap();
+        assert!(layer.get_component(IUvAnimationComponent::uuid()).is_some());
     }
 
     #[test]

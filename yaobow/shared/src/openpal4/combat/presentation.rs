@@ -44,6 +44,7 @@ use crate::{
         dff::{
             DffLoaderConfig, PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG,
             create_entity_from_dff_chunks, create_pal4_actor_entity_from_dff_chunks,
+            create_pal4_field_weapon_from_dff_chunks,
         },
     },
     openpal4::{
@@ -5127,7 +5128,10 @@ impl CombatPresentation {
                         self.eft_player.detach_weapon_hefs(&old_ent);
                     }
                     let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
-                    if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
+                    if let Ok(alt_ent) = self
+                        .loader
+                        .load_combat_alternate_actor(&alt_ent_name, &alt_name)
+                    {
                         bind_actor_playback_rate(&alt_ent, &self.actor_playback_rate);
                         let alt_ctrl = alt_ent
                             .get_component(IPal4ActorAnimationController::uuid())
@@ -5809,7 +5813,9 @@ fn attach_weapon_to_actor(
         if hook_model.is_empty() {
             continue;
         }
-        if let Some(weapon_entity) = load_weapon_entity(loader, hook_model, texture, hook_name) {
+        if let Some(weapon_entity) =
+            load_weapon_entity(loader, hook_model, texture, hook_name, false)
+        {
             hook_entity.attach(weapon_entity.clone());
             attached_entities.push(weapon_entity);
             if weapon_kind != EquipmentType::DualSwords {
@@ -5927,6 +5933,7 @@ pub(in crate::openpal4) fn load_weapon_entity(
     model: &str,
     texture: &str,
     hook_name: &str,
+    field: bool,
 ) -> Option<ComRc<IEntity>> {
     let valid = |name: &str| {
         name.chars()
@@ -5945,8 +5952,23 @@ pub(in crate::openpal4) fn load_weapon_entity(
     }
     let bytes = vfs.read_to_end(&path).ok()?;
     let mut chunks = read_dff(&bytes).ok()?;
-    if !texture.is_empty() {
-        let key = format!("pal4-combat-wp:{path}#{texture}");
+    let factory = loader.component_factory();
+    let resolver = WeaponTextureResolver;
+    let config = DffLoaderConfig::new(&resolver);
+    let replacement = (!texture.is_empty()).then(|| format!("pal4-combat-wp:{path}#{texture}"));
+    let name = format!("combat-weapon-{model}-{hook_name}");
+    if field {
+        return Some(create_pal4_field_weapon_from_dff_chunks(
+            &factory,
+            vfs,
+            Path::new(&path),
+            name,
+            &config,
+            &mut chunks,
+            replacement.as_deref(),
+        ));
+    }
+    if let Some(key) = replacement {
         for chunk in &mut chunks {
             for geometry in &mut chunk.geometries {
                 for material in &mut geometry.materials {
@@ -5957,16 +5979,14 @@ pub(in crate::openpal4) fn load_weapon_entity(
             }
         }
     }
-    let factory = loader.component_factory();
-    let resolver = WeaponTextureResolver;
-    let config = DffLoaderConfig::new(&resolver);
     Some(create_pal4_actor_entity_from_dff_chunks(
         &factory,
         vfs,
         Path::new(&path),
-        format!("combat-weapon-{model}-{hook_name}"),
+        name,
         &config,
         &chunks,
+        false,
     ))
 }
 
@@ -6141,9 +6161,12 @@ fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
 struct WeaponTextureResolver;
 
 impl TextureResolver for WeaponTextureResolver {
+    fn source_texture_name<'a>(&self, name: &'a str) -> &'a str {
+        name.rsplit_once('#').map_or(name, |(_, name)| name)
+    }
+
     fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
-        let name = name.rsplit_once('#').map_or(name, |(_, name)| name);
-        Pal4TextureResolver.resolve_texture(vfs, path, name)
+        Pal4TextureResolver.resolve_texture(vfs, path, self.source_texture_name(name))
     }
 }
 

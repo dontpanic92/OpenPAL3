@@ -78,6 +78,7 @@ pub struct TextureDef {
     /// is safe to drain because `VulkanTextureStore` already caches
     /// `Rc<VulkanTexture>` by asset name and alpha handling.
     image: Mutex<Option<RgbaImage>>,
+    authored_mips: Mutex<Option<Vec<RgbaImage>>>,
     alpha_kind: AlphaKind,
     loaded: bool,
 }
@@ -115,6 +116,7 @@ impl TextureDef {
             name,
             cache_key,
             image: Mutex::new(image),
+            authored_mips: Mutex::new(None),
             alpha_kind,
             loaded,
         }
@@ -141,6 +143,11 @@ impl TextureDef {
     /// was ever set).
     pub fn take_image(&self) -> Option<RgbaImage> {
         self.image.lock().unwrap().take()
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn take_authored_mips(&self) -> Option<Vec<RgbaImage>> {
+        self.authored_mips.lock().unwrap().take()
     }
 
     pub fn alpha_kind(&self) -> AlphaKind {
@@ -314,6 +321,43 @@ impl TextureStore {
         update: impl FnOnce() -> Option<RgbaImage>,
     ) -> Arc<TextureDef> {
         Self::get_or_update_inner(name, update, AlphaHandling::Raw)
+    }
+
+    /// Cache raw texture data with authored mip levels, including level zero.
+    /// The backend uploads these levels verbatim instead of blitting level zero.
+    pub fn get_or_create_raw_mip_chain(
+        name: &str,
+        load: impl FnOnce() -> anyhow::Result<Vec<RgbaImage>>,
+    ) -> anyhow::Result<Arc<TextureDef>> {
+        let cache_key = format!("raw-mip-chain:{name}");
+        let mut store = TEXTURE_STORE.write().unwrap();
+        if let Some(texture) = store.get(&cache_key) {
+            return Ok(texture.clone());
+        }
+
+        let mut levels = load()?.into_iter();
+        let base = levels
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("empty mip chain for {name}"))?;
+        let mut size = base.dimensions();
+        anyhow::ensure!(size.0 > 0 && size.1 > 0, "empty base image for {name}");
+        let mut mips = Vec::new();
+        for image in levels {
+            anyhow::ensure!(size != (1, 1), "excess mip levels for {name}");
+            size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+            anyhow::ensure!(image.dimensions() == size, "invalid mip size for {name}");
+            mips.push(image);
+        }
+        let mut texture = TextureDef::new(
+            name.to_owned(),
+            cache_key.clone(),
+            Some(base),
+            AlphaHandling::Raw,
+        );
+        texture.authored_mips = Mutex::new(Some(mips));
+        let texture = Arc::new(texture);
+        store.put(cache_key, texture.clone());
+        Ok(texture)
     }
 
     /// Cache a resolved texture under a source-scoped request key, while

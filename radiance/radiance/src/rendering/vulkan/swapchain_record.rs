@@ -192,6 +192,41 @@ impl SwapChain {
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
     ) {
+        Self::draw_bucket_impl(
+            device,
+            pipelines,
+            command_buffer,
+            objects,
+            dub_manager,
+            true,
+        );
+    }
+
+    pub(super) fn draw_base_bucket<'a>(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
+        dub_manager: &DrawFrame,
+    ) {
+        Self::draw_bucket_impl(
+            device,
+            pipelines,
+            command_buffer,
+            objects,
+            dub_manager,
+            false,
+        );
+    }
+
+    fn draw_bucket_impl<'a>(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
+        dub_manager: &DrawFrame,
+        color: bool,
+    ) {
         let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
@@ -199,9 +234,18 @@ impl SwapChain {
         let mut last_index_buffer: vk::Buffer = vk::Buffer::null();
 
         for object in objects {
-            let split = pipelines.skin_alpha_split(object.material()).is_some();
-            for split_tail in [false, true].into_iter().take(if split { 2 } else { 1 }) {
-                let object_material = object.material();
+            let base = object.material();
+            let split = pipelines.skin_alpha_split(base).is_some();
+            let texture_set = dub_manager.texture_set(object);
+            let base_draws = [false, true]
+                .into_iter()
+                .take(if split { 2 } else { 1 })
+                .map(|tail| (base, texture_set, tail));
+            let follow_up = object
+                .follow_up()
+                .filter(|_| color)
+                .map(|(material, set)| (material.as_ref(), *set, false));
+            for (object_material, texture_set, split_tail) in base_draws.chain(follow_up) {
                 let key = pipelines.pipeline_key(object_material, split_tail);
                 if Some(key) != last_key {
                     let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);
@@ -245,10 +289,7 @@ impl SwapChain {
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline_layout,
                     1,
-                    &[
-                        dub_manager.descriptor_set(),
-                        dub_manager.texture_set(object),
-                    ],
+                    &[dub_manager.descriptor_set(), texture_set],
                     &[dub_manager.get_offset(object.dub_index()) as u32],
                 );
                 device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);

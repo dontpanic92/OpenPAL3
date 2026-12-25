@@ -319,7 +319,7 @@ impl LightScatterPass {
                 &[set],
                 &[],
             );
-            SwapChain::draw_bucket(&self.device, &mut self.pipelines, cmd, draws, frame);
+            SwapChain::draw_base_bucket(&self.device, &mut self.pipelines, cmd, draws, frame);
         }
         self.device.cmd_end_render_pass(cmd);
         self.device.cmd_pipeline_barrier(

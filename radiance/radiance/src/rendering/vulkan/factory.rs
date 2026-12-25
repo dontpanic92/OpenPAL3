@@ -269,20 +269,24 @@ impl ComponentFactory for VulkanComponentFactory {
         host_dynamic: bool,
     ) -> RenderObjectHandle {
         let material = self.get_or_create_material(material_def);
-        let vro = Rc::new(
-            VulkanRenderObject::new(
-                vertices,
-                indices,
-                material,
-                host_dynamic,
-                &self.allocator,
-                &self.command_runner,
-                &self.dub_manager,
-                &self.descriptor_manager,
-            )
-            .unwrap(),
-        );
-        RenderObjectHandle::from_vulkan(vro)
+        let vro = VulkanRenderObject::new(
+            vertices,
+            indices,
+            material,
+            host_dynamic,
+            &self.allocator,
+            &self.command_runner,
+            &self.dub_manager,
+            &self.descriptor_manager,
+        )
+        .unwrap();
+        let vro = if let Some(follow_up) = material_def.follow_up() {
+            vro.with_follow_up(self.get_or_create_material(follow_up))
+                .expect("allocate ordered material pass")
+        } else {
+            vro
+        };
+        RenderObjectHandle::from_vulkan(Rc::new(vro))
     }
 
     fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent {

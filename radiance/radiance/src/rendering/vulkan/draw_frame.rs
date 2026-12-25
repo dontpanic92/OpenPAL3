@@ -629,6 +629,10 @@ impl DrawFrame {
         let material = object.material_rc();
         self.try_prepare_material(material)
             .expect("prepare frame material");
+        if let Some((material, _)) = object.follow_up() {
+            self.try_prepare_material(material)
+                .expect("prepare ordered material pass");
+        }
     }
 
     fn prepare_shadow_vertices(&mut self, object: &VulkanRenderObject) {

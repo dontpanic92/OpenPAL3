@@ -415,8 +415,12 @@ pub(super) mod tests {
         }
 
         fn supports_color_override(&self, material: &MaterialDef) -> bool {
-            (material.program() == &TEXTURED_NO_LIGHT_PROGRAM
-                || material.program() == &TEXTURED_LIGHTMAP_PROGRAM)
+            let supported = material.program() == &TEXTURED_NO_LIGHT_PROGRAM
+                || material.program() == &TEXTURED_LIGHTMAP_PROGRAM;
+            #[cfg(vulkan)]
+            let supported =
+                supported || material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM;
+            supported
                 && matches!(
                     material.blend(),
                     BlendMode::Opaque

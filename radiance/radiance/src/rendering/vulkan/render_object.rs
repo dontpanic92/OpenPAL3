@@ -24,6 +24,7 @@ pub struct VulkanRenderObject {
     vertex_buffer: Option<Buffer>,
     index_buffer: Buffer,
     material: Rc<VulkanMaterial>,
+    follow_up: Option<(Rc<VulkanMaterial>, vk::DescriptorSet)>,
     camera_clip: OnceCell<CameraClip>,
     actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
@@ -288,6 +289,7 @@ impl VulkanRenderObject {
             vertices: RefCell::new(vertices),
             _indices: indices,
             material,
+            follow_up: None,
             camera_clip: OnceCell::new(),
             actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
@@ -325,6 +327,21 @@ impl VulkanRenderObject {
 
     pub fn vertex_buffer(&self) -> Option<&Buffer> {
         self.vertex_buffer.as_ref()
+    }
+
+    pub(super) fn with_follow_up(
+        mut self,
+        material: Rc<VulkanMaterial>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let set = self
+            .descriptor_manager
+            .allocate_per_object_descriptor_set(&material)?;
+        self.follow_up = Some((material, set));
+        Ok(self)
+    }
+
+    pub(super) fn follow_up(&self) -> Option<&(Rc<VulkanMaterial>, vk::DescriptorSet)> {
+        self.follow_up.as_ref()
     }
 
     pub fn vertices(&self) -> Ref<'_, VertexBuffer> {
@@ -481,6 +498,9 @@ impl VulkanRenderObject {
 
 impl Drop for VulkanRenderObject {
     fn drop(&mut self) {
+        if let Some((_, set)) = self.follow_up.as_ref() {
+            self.descriptor_manager.free_per_object_descriptor_set(*set);
+        }
         self.descriptor_manager
             .free_per_object_descriptor_set(self.per_object_descriptor_set);
         self.dub_manager.deallocate_buffer(self.dub_index);
