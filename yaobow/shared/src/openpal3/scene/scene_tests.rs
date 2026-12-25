@@ -7,6 +7,16 @@ use radiance::{
 };
 
 fn camera_entry_scene(game: crate::GameType, map: &str, block: &str, scene_type: u32) -> ScnScene {
+    field_test_scene(game, map, block, scene_type, vec![])
+}
+
+fn field_test_scene(
+    game: crate::GameType,
+    map: &str,
+    block: &str,
+    scene_type: u32,
+    nodes: Vec<ScnNode>,
+) -> ScnScene {
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(super::super::mechanism_tests::UnusedFactory),
         Rc::new(mini_fs::MiniFs::new(true)),
@@ -25,7 +35,7 @@ fn camera_entry_scene(game: crate::GameType, map: &str, block: &str, scene_type:
             is_night: false,
             skybox_id: 0,
             roles: vec![],
-            nodes: vec![],
+            nodes,
         },
         NavFile {
             version: 1,
@@ -40,7 +50,9 @@ fn pal3_family_npc_dispatch_precedes_objects_and_only_falls_through_when_allowed
     use crate::GameType::{PAL3, PAL3A};
 
     for game in [PAL3, PAL3A] {
-        let scene = camera_entry_scene(game, "q05", "1", 0);
+        let mut trigger = super::super::mechanism_tests::node(3, ScnNodeTypes::AABB_TRIGGER, 0);
+        trigger.sce_proc_id = 902;
+        let scene = field_test_scene(game, "q05", "1", 0, vec![trigger]);
         add_field_test_role(&scene, 0, Vec3::new_zeros());
         let (npc, controller) = add_field_test_role(&scene, 6, Vec3::new_zeros());
         let role = controller.inner::<RoleController>();
@@ -100,6 +112,81 @@ fn add_field_test_role(
     );
     scene.scene.add_entity(entity.clone());
     (entity, controller)
+}
+
+#[test]
+fn pal3a_type20_keyboard_selection_competes_with_existing_field_objects() {
+    use super::super::mechanism_tests::node;
+
+    let mut trigger = node(3, ScnNodeTypes::AABB_TRIGGER, 0);
+    trigger.position = Vec3::new(30., 0., 0.);
+    trigger.sce_proc_id = 5031;
+    let mut ladder = node(4, ScnNodeTypes::LADDER, 0);
+    ladder.position = Vec3::new(20., 0., 0.);
+    ladder.sce_proc_id = 5032;
+    let scene = field_test_scene(
+        crate::GameType::PAL3A,
+        "q07",
+        "n04",
+        0,
+        vec![trigger, ladder],
+    );
+    let (player, _) = add_field_test_role(&scene, 0, Vec3::new_zeros());
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+
+    assert!(matches!(
+        scene.select_world_interaction(0, &Vec3::new_zeros(), 0),
+        Some(WorldInteraction::Procedure(5032))
+    ));
+    let position = Vec3::new(30., 0., 0.);
+    player.transform().borrow_mut().set_position(&position);
+    assert!(matches!(
+        scene.select_world_interaction(0, &position, 0),
+        Some(WorldInteraction::Procedure(5031))
+    ));
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH; CPU scene only"]
+fn shipped_pal3a_q07_type20_keyboard_selection_uses_the_object_origin() {
+    use crate::{GameType::PAL3A, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        PAL3A,
+    ));
+    let root = assets.load_scn("q07", "n04");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    for entity in scene.scene.entities() {
+        if RoleController::get_role_controller(entity.clone()).is_some() {
+            entity.set_visible(false);
+        }
+    }
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<RoleController>();
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+
+    let near = Vec3::new(1.5, 1., 0.);
+    let far = Vec3::new(1.5, 1., 145.);
+    let select = |position: Vec3| {
+        player.transform().borrow_mut().set_position(&position);
+        controller.face_interaction_point(Vec3::new(position.x, position.y, position.z + 1.));
+        scene.select_world_interaction(0, &position, 0)
+    };
+    assert!(matches!(
+        select(near),
+        Some(WorldInteraction::Procedure(5031))
+    ));
+    assert_eq!(scene.test_aabb_trigger(&far), Some(5031));
+    assert!(select(far).is_none());
 }
 
 #[test]

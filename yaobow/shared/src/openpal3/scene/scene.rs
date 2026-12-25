@@ -1636,8 +1636,9 @@ impl ScnScene {
         }
         // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let ladder = self.climb_candidate(layer, frame, player_controller);
-        if let Some((node, distance, radius, ordinal)) = ladder {
+        if let Some((node, distance, radius, ordinal)) =
+            self.field_node_candidate(layer, frame, player_controller)
+        {
             let wins = candidates.first().is_none_or(|&(index, nearest, _)| {
                 distance < nearest
                     || (distance == nearest
@@ -1646,8 +1647,13 @@ impl ScnScene {
                             .all(|source| source.index != mechanisms[index].id))
             });
             if wins {
-                return (distance - radius * radius < 10000.)
-                    .then(|| self.begin_climb(node, layer, *position));
+                return (distance - radius * radius < 10000.).then(|| {
+                    if node.node_type == ScnNodeTypes::AABB_TRIGGER {
+                        (node.sce_proc_id != 0).then_some(node.sce_proc_id)
+                    } else {
+                        self.begin_climb(node, layer, *position)
+                    }
+                });
             }
         }
         let consumes_press = candidates
@@ -4076,11 +4082,14 @@ impl ScnScene {
         position: &Vec3,
         controlled_role: i32,
     ) -> Option<WorldInteraction> {
+        let game = self.asset_mgr.game();
         let authored_object = || {
-            self.test_aabb_trigger(position)
+            (game != crate::GameType::PAL3A)
+                .then(|| self.test_aabb_trigger(position))
+                .flatten()
                 .or_else(|| self.test_item_trigger(position))
         };
-        let pal3_family = self.asset_mgr.game().is_pal3_family();
+        let pal3_family = game.is_pal3_family();
         if !pal3_family {
             if let Some(proc) =
                 authored_object().or_else(|| self.test_role_trigger(position, controlled_role))
@@ -4236,16 +4245,17 @@ impl ScnScene {
         }
     }
 
-    fn climb_candidate(
+    fn field_node_candidate(
         &self,
         layer: usize,
         frame: Vec3,
         player: Option<&RoleController>,
     ) -> Option<(&ScnNode, f32, f32, usize)> {
-        if !self.asset_mgr.game().is_pal3_family() {
+        let game = self.asset_mgr.game();
+        if !game.is_pal3_family() {
             return None;
         }
-        self.mechanism_player.borrow().as_ref()?;
+        let has_player = self.mechanism_player.borrow().is_some();
         let live = self.script_mutable_navigation().ok();
         let models = self.script_object_models.borrow();
         self.scn_file
@@ -4253,7 +4263,10 @@ impl ScnScene {
             .iter()
             .enumerate()
             .filter_map(|(slot, node)| {
-                if node.node_type != ScnNodeTypes::LADDER
+                let ladder = node.node_type == ScnNodeTypes::LADDER && has_player;
+                let script_trigger =
+                    game == crate::GameType::PAL3A && node.node_type == ScnNodeTypes::AABB_TRIGGER;
+                if !(ladder || script_trigger)
                     || node.nav_layer as u8 as usize != layer
                     || node.remaining_triggers == 0
                     || !live.as_ref().and_then(|nav| nav.object(slot)).map_or_else(
@@ -4270,7 +4283,9 @@ impl ScnScene {
                 let radius = models[slot]
                     .as_ref()
                     .and_then(|model| model.bounds.as_ref())
-                    .map_or(1., |bounds| 0.5 * bounds.size.x.hypot(bounds.size.z));
+                    .map_or(if ladder { 1. } else { 0. }, |bounds| {
+                        0.5 * bounds.size.x.hypot(bounds.size.z)
+                    });
                 Some((node, distance, radius, slot))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))

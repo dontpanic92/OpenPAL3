@@ -1920,6 +1920,44 @@ origin at Y=0. Only the nearest eligible candidate is tested against
 100 units is rejected. A failed cutoff or approach does not retry a
 farther object on the same press. PAL3A's alternate selector mode has a
 separate cutoff and is not used for normal field interaction.
+
+The keyboard bit (`0x02`) is computed at object initialization from the
+authored kind byte (SCN `+0x48`), not read as a separate authored flag.
+PAL3 computes it at `0x422430`; PAL3A's `0x4221cb` calls the installed
+`PAL3Aunpack.dll` classifier at `0x10006e40`. The selectors require that bit,
+nonzero live active and remaining-trigger bytes, and a matching NAV layer.
+The separate contact bit (`0x01`) is not keyboard admission.
+
+| Title | Keyboard kinds in the installed build | Shipped SCN census |
+| --- | --- | --- |
+| PAL3 | 11, 12, 14, 15, 16, 19, 20, 23, 24, 26, 27, 41, 42 | 533 scenes, 4,958 objects; all listed kinds present |
+| PAL3A | Same set plus 2, 45, 50, 55, 57, 58, 59 | 367 scenes, 5,106 objects; kinds 11, 12, 19, 23 and 50 absent at load |
+
+Both titles route a selected kind 14 through a special NAV-cell branch
+instead of the generic object action (`0x417ac0` / `0x415e05`). The port's
+explicit ladder candidate is kind 15; some kind-14 content already has
+separate contact behavior, which is not proof of manual parity. Kind 42
+uses the save-point flow described above and is not in host keyboard
+ranking. PAL3A kinds 2, 45 and 55 have distinct manual branches
+(`0x425565`, `0x4269da`, `0x427266`). Kinds 57 and 58 go to generic
+procedure lookup and all eight shipped records have procedure zero.
+Kind 59 can enter ranking, but its handler at `0x426863` rejects
+keyboard action mode 1 and requires mode 2. A selectable target need not
+perform a manual action; it can still occupy the one selection slot.
+
+PAL3A kind-20 script triggers now compete with other field objects on a
+keyboard press instead of using the early 50-unit sphere/AABB test.
+Using the shipped `Q07/n04` records at controlled layer-0 poses facing +Z,
+retail and the port select node 3 at `(1.5, 1, 0)` and select nothing at
+`(1.5, 1, 145)`. The old AABB predicate admitted both poses and returned
+procedure `5031`. This change preserves the port's existing procedure
+handoff and does not change PAL3's AABB path. The comparison is offline;
+physical-input reachability of the test poses was not established.
+The port also admits legacy item triggers before ranking, including kind
+33, which has the native contact bit but not the keyboard bit. Port
+keyboard candidates still list kinds 5 and 29, which have no native
+keyboard bit; individual host/contact gates can suppress those routes.
+
 PAL3 kind-24 pickups and kind-41 loot
 containers queue a direct walk toward the authored object position
 (`0x425f33`, `0x426ba0`, `0x42ee39`). A blocked step retires the walk and
