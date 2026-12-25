@@ -422,8 +422,14 @@ impl Pal4PersistentState {
     }
 
     pub(crate) fn save_to_path(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        Self::write_save_data(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub(in crate::openpal4) fn write_save_data(
+        path: &std::path::Path,
+        content: &[u8],
+    ) -> anyhow::Result<()> {
         use std::io::Write;
-        let content = serde_json::to_vec_pretty(self)?;
         std::fs::create_dir_all(
             path.parent()
                 .ok_or_else(|| anyhow::anyhow!("No save directory"))?,
@@ -431,7 +437,7 @@ impl Pal4PersistentState {
         let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let result = (|| -> anyhow::Result<()> {
             let mut file = std::fs::File::create(&temporary)?;
-            file.write_all(&content)?;
+            file.write_all(content)?;
             file.sync_all()?;
             drop(file);
             std::fs::rename(&temporary, path)?;

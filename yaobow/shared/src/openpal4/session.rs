@@ -25,6 +25,7 @@ use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
 use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
 use super::gameplay::GameplayCatalog;
+use super::save_slots::BrowserMemory;
 use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
 
 /// Staged combat parameters accumulated by `giAddCombatMonster` and
@@ -258,6 +259,7 @@ pub(super) enum MinimapUpdate {
 /// the save / load policy for it.
 pub struct Pal4Session {
     state: Pal4PersistentState,
+    pub(super) save_browser: Rc<BrowserMemory>,
     transient: Pal4SessionTransient,
     catalog: Option<Rc<GameplayCatalog>>,
     session_play_seconds: f64,
@@ -667,6 +669,7 @@ impl Pal4Session {
     pub fn new() -> Self {
         Self {
             state: Pal4PersistentState::new(PAL4_APP_NAME.to_string()),
+            save_browser: Rc::default(),
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
@@ -678,6 +681,7 @@ impl Pal4Session {
     pub fn from_state(state: Pal4PersistentState) -> Self {
         Self {
             state,
+            save_browser: Rc::default(),
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,

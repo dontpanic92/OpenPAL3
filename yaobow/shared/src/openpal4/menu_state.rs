@@ -560,11 +560,12 @@ impl Pal4MenuState {
 
 impl IPal4MenuStateImpl for Pal4MenuState {
     fn refresh_slots(&self) {
-        let app_name = self.session.borrow().app_name().to_owned();
+        let session = self.session.borrow();
         *self.slots.borrow_mut() = super::save_slots::Pal4SaveSlots::snapshot(
-            &app_name,
+            session.app_name(),
             Some(&self.catalog),
             self.thumbnail_uploader.borrow().as_ref(),
+            session.save_browser.clone(),
         );
     }
 

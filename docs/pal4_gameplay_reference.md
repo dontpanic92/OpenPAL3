@@ -852,6 +852,48 @@ creation, overwrite cancel/accept, successful position restoration, failed
 scene loading with the original world still rendered, unwritable destinations,
 audio persistence, and return-to-title. Existing user saves are not overwritten.
 
+#### Save browser selection memory
+
+Both owned retail builds share one browser cursor across title Load, System
+Save/Load, and standalone Save. The save manager (`0x005cbf70`) holds a
+zero-based slot at `+0x28` and the vertical scrollbar position at `+0x2c`.
+The latter is a float, not a second row index: `CEGUIBase.dll`'s
+`Scrollbar::getScrollPosition` (RVA `0xa1c10`) reads the `+0x4c0` field
+copied by the confirmation callbacks. Both values default to zero
+(`0x005cd261..0x005cd264`). `0x005cc710` writes them to `pal4.set`
+(`0x005cc78a..0x005cc79d`, `0x005cc7e7..0x005cc809`); startup calls
+`0x005ccc40` at `0x005b5440` to restore them. Save timestamps and the
+contents of individual archives do not choose the opening page.
+
+Title show (`0x00446d00`), standalone Save show (`0x0044c500`), and the
+shared System panel setup (`0x0047f640`, called by mode handlers
+`0x00480850` and `0x00480a80`) rebuild `slot / 10` with restoration enabled.
+The respective rebuilds (`0x00447230`, `0x0044cab0`, `0x0047fa30`)
+restore hover row `slot % 10` when it exists, then restore scroll. Thus
+zero-based slots 0, 9, 10, and 99 reopen at page/row 0/0, 0/9, 1/0,
+and 9/9. A page-button rebuild passes restoration off; navigation,
+preview, and closing do not publish a new cursor.
+
+Title Load (`0x004477b0`), System Load (`0x004811a0`), System Save
+(`0x00481110`), and standalone Save (`0x0044d090`) persist the cursor
+only after an admitted confirmation. The load paths require a usable
+preview record to offer confirmation; there is no cursor write on cancel
+or on an empty/unreadable preview. A valid preview followed by an archive
+failure is different: the cursor write precedes the archive operation.
+Save also records an admitted empty-slot target, before attempting to
+write the save itself. This is last confirmed target, not last successful
+save or load. The traced browser and settings instruction ranges match
+byte-for-byte between the two dumps.
+
+OpenPAL4 stores the equivalent slot and the first visible row of its
+discrete list in `Save/browser-position.json`, separately from progress
+and audio settings. Both browsers restore it on entry, including System
+Save/Load pane switches. It survives playthrough replacement and restart;
+if only the metadata write fails, the current launch still remembers the
+target. The port's existing confirmation controls and archive admission
+rules are unchanged. This trace does not establish live pixel or audio
+parity, or fractional scrolling in the port.
+
 #### Native audio-slider artwork
 
 The owned `SystemSetting.xml` places `ScroolAudio1` at (254,38), size

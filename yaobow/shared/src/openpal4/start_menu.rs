@@ -14,6 +14,7 @@ use crate::loaders::cegui::ui_tree::build_ui_tree;
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
     native_ui::{NativeLayout, Rect, SaveRows, end_press, track_press},
+    save_slots::Pal4SaveSlots,
     service::Pal4Service,
     ui_action::ui_action,
 };
@@ -36,7 +37,10 @@ enum Intent {
     None,
     NewGame,
     Exit,
-    Load(i32),
+    Load {
+        slot: i32,
+        first: i32,
+    },
 }
 
 #[derive(Default)]
@@ -46,6 +50,7 @@ struct State {
     page: i32,
     first: i32,
     selected: i32,
+    row_armed: bool,
     slots: Option<ComRc<IPal4SaveSlots>>,
 }
 
@@ -56,13 +61,29 @@ impl State {
             "BtnExit" => self.intent = Intent::Exit,
             "BtnLoadGame" if load_available => {
                 self.load = true;
-                self.selected = -1;
-                self.first = 0;
                 return true;
             }
             _ => {}
         }
         false
+    }
+
+    fn open_load(&mut self, slots: ComRc<IPal4SaveSlots>) {
+        (self.page, self.selected, self.first) = slots.inner::<Pal4SaveSlots>().browser_position();
+        self.row_armed = false;
+        self.slots = Some(slots);
+    }
+
+    fn click_row(&mut self, row: i32, slot: i32, readable: bool) {
+        if self.row_armed && self.selected == row && readable {
+            self.intent = Intent::Load {
+                slot,
+                first: self.first,
+            };
+        } else {
+            self.selected = row;
+            self.row_armed = true;
+        }
     }
 
     fn load_click(&mut self, name: &str) {
@@ -76,6 +97,7 @@ impl State {
             self.page = page as i32;
             self.first = 0;
             self.selected = -1;
+            self.row_armed = false;
         }
     }
 }
@@ -170,7 +192,17 @@ impl IDirectorImpl for Pal4StartMenuDirector {
         match intent {
             Intent::None => None,
             Intent::NewGame => Some(self.service.enter_new_game(&self.asset_path)),
-            Intent::Load(slot) => Some(self.service.enter_load_game(&self.asset_path, slot)),
+            Intent::Load { slot, first } => {
+                {
+                    let state = self.state.borrow();
+                    if let Some(slots) = &state.slots {
+                        slots
+                            .inner::<Pal4SaveSlots>()
+                            .remember_browser_position(slot, first);
+                    }
+                }
+                Some(self.service.enter_load_game(&self.asset_path, slot))
+            }
             Intent::Exit => {
                 self.app.request_exit();
                 None
@@ -263,7 +295,7 @@ fn paint_main(
             }
             let mut state = state.borrow_mut();
             if state.main_click(&name, load_available) {
-                state.slots = Some(service.save_slots());
+                state.open_load(service.save_slots());
             }
             play_button_click(layout, id, service);
         }
@@ -308,12 +340,9 @@ fn paint_load(
         let slot = page * 10 + index + 1;
         let rect = SaveRows::row(list, visible);
         track_press(ui, SLOT_KEY + slot, rect.contains(x, y), down, || {
-            let mut state = state.borrow_mut();
-            if state.selected == index && slots.status(slot) == 1 {
-                state.intent = Intent::Load(slot);
-            } else {
-                state.selected = index;
-            }
+            state
+                .borrow_mut()
+                .click_row(index, slot, slots.status(slot) == 1);
         });
     }
     for direction in 0..2 {
@@ -392,5 +421,21 @@ mod tests {
         assert!(matches!(state.intent, Intent::NewGame));
         state.main_click("BtnExit", true);
         assert!(matches!(state.intent, Intent::Exit));
+    }
+
+    #[test]
+    fn remembered_row_does_not_bypass_title_load_activation() {
+        let mut state = State::default();
+        state.open_load(Pal4SaveSlots::empty());
+        assert_eq!((state.page, state.selected, state.first), (0, 0, 0));
+        state.click_row(0, 1, false);
+        state.click_row(0, 1, false);
+        assert!(matches!(state.intent, Intent::None));
+
+        state.open_load(Pal4SaveSlots::empty());
+        state.click_row(0, 1, true);
+        assert!(matches!(state.intent, Intent::None));
+        state.click_row(0, 1, true);
+        assert!(matches!(state.intent, Intent::Load { slot: 1, first: 0 }));
     }
 }

@@ -204,11 +204,13 @@ impl Pal4Service {
     /// so every existing handle observes the reset. Called when a new
     /// playthrough begins (New Game) or the player returns to title.
     pub fn reset_session(&self) {
-        let fresh = Pal4Session::new();
+        let mut session = self.session.borrow_mut();
+        let mut fresh = Pal4Session::new();
+        fresh.save_browser = session.save_browser.clone();
         if let Some(cache) = self.texture_cache.borrow().clone() {
             fresh.set_texture_cache(cache);
         }
-        *self.session.borrow_mut() = fresh;
+        *session = fresh;
     }
 
     /// Install the imgui texture cache so `open_layout` can upload
@@ -1095,6 +1097,7 @@ impl IPal4ServiceImpl for Pal4Service {
             PAL4_APP_NAME,
             catalog.as_deref(),
             uploader.as_ref(),
+            self.session.borrow().save_browser.clone(),
         )
     }
     fn open_layout(&self, vfs_path: &str) -> Option<ComRc<IUiLayoutHandle>> {

@@ -14,6 +14,7 @@ use crate::loaders::cegui::ui_tree::{
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
     native_ui::{NativeLayout, Rect, SaveRows},
+    save_slots::Pal4SaveSlots,
     ui_action::ui_action,
 };
 
@@ -135,6 +136,13 @@ impl Pal4SystemMenu {
     fn set_mode(&self, state: &mut State, mode: i32) {
         state.mode = mode;
         state.setting_focus = -1;
+        if matches!(mode, 0 | 1) {
+            (state.page, state.selected, state.first) = self
+                .game
+                .save_slots()
+                .inner::<Pal4SaveSlots>()
+                .browser_position();
+        }
         if mode == 2 {
             state.audio_focus = 0;
             state.music_highlight = true;
@@ -169,10 +177,14 @@ impl Pal4SystemMenu {
     }
 
     fn submit(&self, state: &mut State, action: i32) {
-        if self
-            .game
-            .system_action(action, state.page * 10 + state.selected + 1)
-        {
+        let slot = state.page * 10 + state.selected + 1;
+        if self.game.system_action(action, slot) {
+            if matches!(action, 0 | 1) {
+                self.game
+                    .save_slots()
+                    .inner::<Pal4SaveSlots>()
+                    .remember_browser_position(slot, state.first);
+            }
             state.waiting = true;
             state.modal = -1;
             state.feedback.clear();
@@ -1156,7 +1168,12 @@ mod tests {
                 },
             );
         }
-        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let session = Rc::new(RefCell::new(Pal4Session::from_state(
+            super::super::states::persistent_state::Pal4PersistentState::new(format!(
+                "OpenPAL4-system-menu-test-{}",
+                std::process::id()
+            )),
+        )));
         session
             .borrow_mut()
             .install_catalog(Rc::new(catalog))
