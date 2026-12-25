@@ -65,6 +65,7 @@ fn field_footstep_cue(
     role: i32,
     movement: RoleState,
     terrain: Option<u8>,
+    field_movement_locked: bool,
 ) -> Option<&'static str> {
     use crate::GameType::{PAL3, PAL3A};
     match (game, movement) {
@@ -82,8 +83,10 @@ fn field_footstep_cue(
             };
             Some(bank[surface])
         }
-        (PAL3A, RoleState::Walking) => Some("we007"),
-        (PAL3A, RoleState::Running) => Some(if role == 2 { "we045" } else { "we008" }),
+        (PAL3A, RoleState::Walking) if !field_movement_locked => Some("we007"),
+        (PAL3A, RoleState::Running) if !field_movement_locked => {
+            Some(if role == 2 { "we045" } else { "we008" })
+        }
         _ => None,
     }
 }
@@ -256,32 +259,62 @@ mod tests {
             (Some(13), "we021a", "we022a"),
         ] {
             assert_eq!(
-                field_footstep_cue(PAL3, 0, RoleState::Walking, terrain),
+                field_footstep_cue(PAL3, 0, RoleState::Walking, terrain, false),
                 Some(walk)
             );
             assert_eq!(
-                field_footstep_cue(PAL3, 2, RoleState::Running, terrain),
+                field_footstep_cue(PAL3, 2, RoleState::Running, terrain, false),
                 Some(run)
             );
             assert_eq!(
-                field_footstep_cue(PAL3A, 2, RoleState::Walking, terrain),
+                field_footstep_cue(PAL3A, 2, RoleState::Walking, terrain, false),
                 Some("we007")
             );
             assert_eq!(
-                field_footstep_cue(PAL3A, 2, RoleState::Running, terrain),
+                field_footstep_cue(PAL3A, 2, RoleState::Running, terrain, false),
                 Some("we045")
             );
             assert_eq!(
-                field_footstep_cue(PAL3A, 0, RoleState::Running, terrain),
+                field_footstep_cue(PAL3A, 0, RoleState::Running, terrain, false),
                 Some("we008")
             );
         }
         for game in [PAL3, PAL3A] {
-            assert_eq!(field_footstep_cue(game, 0, RoleState::Idle, Some(7)), None);
             assert_eq!(
-                field_footstep_cue(game, 0, RoleState::PlayingAnimation, Some(7)),
+                field_footstep_cue(game, 0, RoleState::Idle, Some(7), false),
                 None
             );
+            assert_eq!(
+                field_footstep_cue(game, 0, RoleState::PlayingAnimation, Some(7), false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn field_footsteps_respect_each_titles_input_lock() {
+        use crate::GameType::{PAL3, PAL3A};
+        for (terrain, walk, run) in [
+            (None, "we021a", "we022a"),
+            (Some(7), "we021b", "we022b"),
+            (Some(5), "we021c", "we022c"),
+            (Some(11), "we021d", "we022d"),
+        ] {
+            for (movement, pal3_cue, pal3a_cue) in [
+                (RoleState::Walking, Some(walk), Some("we007")),
+                (RoleState::Running, Some(run), Some("we045")),
+                (RoleState::Idle, None, None),
+            ] {
+                assert_eq!(
+                    field_footstep_cue(PAL3, 2, movement, terrain, true),
+                    pal3_cue
+                );
+                assert_eq!(field_footstep_cue(PAL3A, 2, movement, terrain, true), None);
+                assert_eq!(
+                    field_footstep_cue(PAL3A, 2, movement, terrain, false),
+                    pal3a_cue
+                );
+            }
         }
     }
 
@@ -3285,7 +3318,23 @@ impl AdventureDirectorProps {
             let mechanism_locked = scene.mechanism_input_locked();
             // Ambient roles keep ticking when only player input is locked.
             scene.step_ambient_patrols(delta_sec);
-            if self.update_npc_interaction(delta_sec, mechanism_locked) {
+            let interaction_locked = self.update_npc_interaction(delta_sec, mechanism_locked);
+            if (interaction_locked || !adv_enabled || mechanism_locked)
+                && let Some((entity, _)) = &player
+                && let Some(controller) = RoleController::get_role_controller(entity.clone())
+            {
+                // PAL3 samples the controlled role's current gait even without field input.
+                let controller = controller.inner::<RoleController>();
+                let position = entity.transform().borrow().position();
+                *footstep_cue = field_footstep_cue(
+                    game,
+                    self.sce_vm.global_state().role_controlled(),
+                    controller.state(),
+                    scene.field_terrain_at_position(controller.nav_layer(), &position),
+                    true,
+                );
+            }
+            if interaction_locked {
                 if let Some((entity, _)) = &player
                     && self.sce_vm.has_active_script()
                 {
@@ -3487,6 +3536,7 @@ impl AdventureDirectorProps {
             self.sce_vm.global_state().role_controlled(),
             controller.state(),
             scn.field_terrain_at_position(nav_layer, &position),
+            false,
         );
         if !scn.treasure_mouse_active() {
             if !native_camera {

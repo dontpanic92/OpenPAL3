@@ -651,7 +651,10 @@ of animation events. PAL3 (`0x41eb50`, `0x41eb80`, `0x41ed00`) walks with
 select `b`, `c`, and `d`, and the default is `a`. PAL3A (`0x41c804`,
 `0x41c952`) walks with `we007` and runs with `we008`, except controlled role
 2 runs with `we045`. The same cue is not restarted each frame; a cue change
-replaces the loop, and idle or leaving controlled field movement stops it.
+replaces the loop, and idle or leaving the active field stops it. PAL3 keeps
+sampling the controlled role's gait during scripted field movement, even
+after `RoleInput 0`. In PAL3A, `RoleInput 0` stops the loop and disables
+automatic footsteps; `RoleInput 1` enables them again.
 `RoleActAutoStand` (207) treats any nonzero operand as enabled in both titles,
 not just 1 (native PAL3 `0x4350f0` / PAL3A `0x43dd34`).
 `GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
