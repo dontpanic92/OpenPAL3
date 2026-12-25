@@ -10,7 +10,7 @@ use radiance::input::Key;
 use radiance::math::{Mat44, Quaternion, Transform, Vec3};
 use shared::loaders::anm::load_anm;
 
-use super::{CameraMode, Interactable, Npc, Pal5ScriptContext};
+use super::{CameraMode, Interactable, Npc, Pal5ScriptContext, camera::CameraPullDirection};
 
 const IDLE: i32 = 200;
 const WALK: i32 = 201;
@@ -450,6 +450,9 @@ impl Pal5ScriptContext {
 
         if forward_in == 0.0 && right_in == 0.0 {
             self.directional_movement.stop();
+            if matches!(self.player_anim, Some(WALK | RUN)) {
+                self.auto_camera_pull.direction = CameraPullDirection::Grow;
+            }
             self.set_leader_anim(200, true);
             return;
         }
@@ -462,6 +465,7 @@ impl Pal5ScriptContext {
             self.set_leader_anim(IDLE, true);
             return;
         }
+        self.auto_camera_pull.direction = CameraPullDirection::Release;
         let delta = [
             direction.x * speed * delta_sec,
             direction.z * speed * delta_sec,
@@ -535,6 +539,7 @@ impl Pal5ScriptContext {
 
     pub fn player_create(&mut self, role_id: f64, x: f64, z: f64) {
         let role_id = role_id as i32;
+        let first_leader = self.party.is_empty();
         if !self.party.contains(&role_id) {
             self.party.push(role_id);
         }
@@ -550,6 +555,9 @@ impl Pal5ScriptContext {
         }
         if !is_leader || !vis {
             return;
+        }
+        if first_leader {
+            self.initialize_leader_camera(self.player_pos);
         }
         if let Some(e) = self.spawn_player_model(role_id, x as f32, z as f32) {
             e.set_visible(true);
@@ -574,19 +582,39 @@ impl Pal5ScriptContext {
         self.apply_player_position(Vec3::new(x as f32, y, z as f32));
     }
 
-    pub fn player_set_at(&mut self, _role_id: f64, dx: f64, dz: f64) {
-        self.apply_player_facing(Vec3::new(dx as f32, 0.0, dz as f32));
-        // Point follow camera behind the player's new facing direction.
-        let len = (dx * dx + dz * dz).sqrt();
-        if len > 1e-4 {
-            self.follow_yaw = (dx as f32).atan2(dz as f32);
+    pub fn player_set_at(&mut self, role_id: f64, dx: f64, dz: f64) {
+        if role_id as i32 == self.leader_role_id() {
+            self.player_set_leader_at(dx, dz);
+        }
+    }
+
+    pub fn player_set_leader_at(&mut self, dx: f64, dz: f64) {
+        if !dx.is_finite() || !dz.is_finite() {
+            log::warn!("PAL5: invalid player.SetAt direction ({dx}, {dz})");
+            return;
+        }
+        let facing = Vec3::new(dx as i32 as f32, 0.0, dz as i32 as f32);
+        if facing.x == 0.0 && facing.z == 0.0 {
+            return;
+        }
+        self.apply_player_facing(facing);
+        if self.players.contains_key(&self.leader_role_id()) {
+            self.recenter_optional_follow_camera(self.player_facing);
         }
     }
 
     pub fn player_set_at_pos(&mut self, role_id: f64, x: f64, z: f64) {
-        let dx = x - self.player_pos.x as f64;
-        let dz = z - self.player_pos.z as f64;
-        self.player_set_at(role_id, dx, dz);
+        if !x.is_finite() || !z.is_finite() {
+            log::warn!("PAL5: invalid player.SetAtPos position ({x}, {z})");
+            return;
+        }
+        if role_id as i32 == self.leader_role_id() {
+            self.apply_player_facing(Vec3::new(
+                x as i32 as f32 - self.player_pos.x,
+                0.0,
+                z as i32 as f32 - self.player_pos.z,
+            ));
+        }
     }
 
     pub fn player_control(&mut self, on: f64) {
@@ -602,10 +630,12 @@ impl Pal5ScriptContext {
 
     pub fn player_stop(&mut self) {
         self.player_move_target = None;
+        self.auto_camera_pull.direction = CameraPullDirection::Grow;
         self.set_leader_anim(200, true);
     }
 
     pub fn player_move_to(&mut self, x: f64, z: f64) {
+        self.auto_camera_pull.direction = CameraPullDirection::Release;
         let y = self
             .scene
             .as_ref()

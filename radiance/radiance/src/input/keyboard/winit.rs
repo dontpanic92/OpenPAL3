@@ -111,6 +111,7 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::F1 => Key::F1,
         KeyCode::F2 => Key::F2,
         KeyCode::F3 => Key::F3,
+        KeyCode::F9 => Key::F9,
         KeyCode::PageUp => Key::PageUp,
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Comma => Key::Comma,

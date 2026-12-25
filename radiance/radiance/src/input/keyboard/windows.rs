@@ -77,6 +77,7 @@ impl KeyboardInput {
             vk::VK_F1 => Key::F1,
             vk::VK_F2 => Key::F2,
             vk::VK_F3 => Key::F3,
+            vk::VK_F9 => Key::F9,
             vk::VK_PRIOR => Key::PageUp,
             vk::VK_NEXT => Key::PageDown,
             vk::VK_CONTROL | vk::VK_LCONTROL | vk::VK_RCONTROL => Key::Control,
@@ -90,6 +91,21 @@ impl KeyboardInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f9_delivers_press_and_release_to_the_engine() {
+        let mut keyboard = KeyboardInput;
+        let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+        let mut msg: winuser::MSG = unsafe { std::mem::zeroed() };
+        msg.wParam = vk::VK_F9 as usize;
+        msg.message = winuser::WM_KEYDOWN;
+        keyboard.process_message(&mut states, &msg);
+        assert!(states[Key::F9 as usize].pressed());
+
+        msg.message = winuser::WM_KEYUP;
+        keyboard.process_message(&mut states, &msg);
+        assert!(states[Key::F9 as usize].released());
+    }
 
     #[test]
     fn punctuation_scan_codes_deliver_held_state_independently_of_layout() {

@@ -483,7 +483,7 @@ pub(super) fn create_lua_vm(
 
     // ---- global ----
     cmd!(vm, "global", "Print", global_print, t: string);
-    cmd!(vm, "global", "BeginScene", global_begin_scene, a: number);
+    cmd!(vm, "global", "BeginScene", global_begin_scene);
     cmd!(vm, "global", "EndScene", global_end_scene);
     cmd!(vm, "global", "SetMotionSpeed", global_set_motion_speed, speed: number);
     cmd!(vm, "global", "SetWideScreen", global_set_wide_screen, a: number);
@@ -517,7 +517,11 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "Create", player_create, a: number, b: number, c: number);
     cmd!(vm, "player", "Add", player_add, a: number);
     cmd!(vm, "player", "SetPos", player_set_pos, a: number, b: number);
-    cmd!(vm, "player", "SetAt", player_set_at, a: number, b: number, c: number);
+    if prequel {
+        cmd!(vm, "player", "SetAt", player_set_leader_at, dx: number, dz: number);
+    } else {
+        cmd!(vm, "player", "SetAt", player_set_at, a: number, b: number, c: number);
+    }
     cmd!(vm, "player", "SetAtPos", player_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
@@ -609,6 +613,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "camera", "ChangeCameraStaticToNpc", camera_change_static_to_npc,
         a: number, b: number, c: number, d: number);
     cmd!(vm, "camera", "ChangeCameraPath", camera_change_path, a: string, b: string);
+    cmd!(vm, "camera", "ChangeCameraAutoPath", camera_change_auto_path,
+        look: string, eye: string, seconds: number);
     cmd!(vm, "camera", "ChangeCameraFixDegree", camera_change_fix_degree, a: number, b: number, c: number);
     cmd!(vm, "camera", "Save", camera_save);
     cmd!(vm, "camera", "Resume", camera_resume);
@@ -617,7 +623,11 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "camera", "SetBindNpcOffset", camera_set_bind_npc_offset,
         a: number, b: number, c: number);
     cmd!(vm, "camera", "ResetLerp", camera_reset_lerp, a: number);
-    cmd!(vm, "camera", "ResetLerpS", camera_reset_lerp_speed, a: number);
+    if prequel {
+        cmd!(vm, "camera", "ResetLerpS", camera_reset_lerp_speed, a: number);
+        cmd!(vm, "camera", "LockWheel", camera_lock_wheel, a: number);
+        cmd!(vm, "camera", "SetTargetYOffset", camera_set_target_y_offset, a: number);
+    }
     cmd!(vm, "camera", "ChangeCameraFree", camera_change_free);
     cmd!(vm, "camera", "Shake", camera_shake, duration: number, amplitude: number);
 

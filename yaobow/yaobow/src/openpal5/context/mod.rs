@@ -51,6 +51,7 @@ struct CameraLerp {
     to_look: Vec3,
     duration: f32,
     elapsed: f32,
+    retail_speed: bool,
 }
 
 struct Dialog {
@@ -201,7 +202,10 @@ struct Interactable {
 enum CameraMode {
     Static,
     FollowPlayer,
+    DebugFree(Box<SavedCamera>, camera::DebugView),
+    FixedDegree,
     Path(Rc<path_camera::PathCamera>),
+    TimedPath(Rc<path_camera::TimedPathCamera>, std::time::Instant),
     BindNpc {
         handle: i32,
         offset: [f32; 3],
@@ -214,6 +218,9 @@ struct SavedCamera {
     eye: Vec3,
     look: Vec3,
     mode: CameraMode,
+    live_blend: Option<camera::LiveCameraBlend>,
+    fixed_offset: Vec3,
+    free_recovery: camera::FreeCameraRecovery,
 }
 
 #[derive(Clone, Debug)]
@@ -288,6 +295,16 @@ pub struct Pal5ScriptContext {
     cam_look: Vec3,
     cam_mode: CameraMode,
     saved_camera: Option<SavedCamera>,
+    live_camera_blend: Option<camera::LiveCameraBlend>,
+    fixed_camera_offset: Vec3,
+    free_camera_recovery: camera::FreeCameraRecovery,
+    free_camera_wheel: bool,
+    camera_wheel_locked: bool,
+    camera_target_y_offset: f32,
+    free_camera_lens_scale: f32,
+    debug_camera_enabled: bool,
+    live_camera_zoom: f32,
+    auto_camera_pull: camera::AutoCameraPull,
     follow_yaw: f32,
     follow_pitch: f32,
     follow_distance: f32,
@@ -354,6 +371,8 @@ impl Pal5ScriptContext {
         let video_player = component_factory.create_video_player();
         let dialog_layouts = ui::load_dialog_layouts(asset_loader.vfs());
         let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
+        let config = shared::config::YaobowConfig::load();
+        let camera_settings = config.game.get(game.config_key());
         Self {
             game,
             game_cycle,
@@ -401,11 +420,21 @@ impl Pal5ScriptContext {
             pause_status_msg: None,
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
             cam_look: Vec3::new(0.0, 0.0, 1.0),
-            cam_mode: CameraMode::Static,
+            cam_mode: CameraMode::FollowPlayer,
             saved_camera: None,
-            follow_yaw: 0.0,
-            follow_pitch: 0.38,
-            follow_distance: 260.0,
+            live_camera_blend: None,
+            fixed_camera_offset: Vec3::new(0., 0., 0.),
+            free_camera_recovery: camera::FreeCameraRecovery::default(),
+            free_camera_wheel: camera_settings.is_some_and(|settings| settings.free_camera),
+            camera_wheel_locked: false,
+            camera_target_y_offset: 0.0,
+            free_camera_lens_scale: 1.0,
+            debug_camera_enabled: camera_settings.is_some_and(|settings| settings.debug_camera),
+            live_camera_zoom: 0.,
+            auto_camera_pull: Default::default(),
+            follow_yaw: camera::DEFAULT_FOLLOW_YAW,
+            follow_pitch: camera::DEFAULT_FOLLOW_PITCH,
+            follow_distance: camera::DEFAULT_FOLLOW_DISTANCE,
             pending_lerp: None,
             lerp: None,
             shake: camera::CameraShake::default(),
@@ -533,6 +562,7 @@ impl Pal5ScriptContext {
     pub(super) fn attach_passive_scene(&mut self, scene: Pal5Scene, map_id: i32) {
         self.scene = Some(scene);
         self.current_map_id = Some(map_id);
+        self.cam_mode = CameraMode::Static;
         self.play_time_seconds = None;
         self.script_active = false;
     }
@@ -861,13 +891,23 @@ impl Pal5ScriptContext {
         }
         let free_roam = can_free_roam && !self.pause_menu_open;
         if free_roam {
-            self.update_player_exploration(world_dt);
-            if self.pending_script.is_none() {
-                self.update_map_triggers();
+            self.update_debug_camera_toggle();
+        }
+        self.update_camera_zoom();
+        if free_roam {
+            self.update_free_camera_drag();
+            if matches!(self.cam_mode, CameraMode::DebugFree(..)) {
+                self.directional_movement.stop();
+            } else {
+                self.update_player_exploration(world_dt);
+                if self.pending_script.is_none() {
+                    self.update_map_triggers();
+                }
             }
         } else {
             self.directional_movement.stop();
         }
+        self.translate_debug_camera(free_roam, delta_sec);
 
         self.actdrop.update(self.ui.ui(), world_dt);
         self.update_audio(world_dt);
@@ -893,21 +933,21 @@ impl Pal5ScriptContext {
         }
         self.update_world_and_player_effects(world_dt);
         self.update_player_point_light(world_dt);
+        self.advance_camera_pull(world_dt);
         self.update_camera_lerp(world_dt);
         if self.lerp.is_none() {
             match self.cam_mode {
                 CameraMode::FollowPlayer => self.update_follow_camera(world_dt),
-                CameraMode::Path(ref path) => {
-                    if let Some(actor) = self.leader_position() {
-                        let (eye, look) = path.pose(actor);
-                        self.apply_camera(eye, look);
-                    }
+                CameraMode::FixedDegree | CameraMode::Path(_) => {
+                    self.update_live_camera(world_dt);
                 }
+                CameraMode::TimedPath(..) => self.update_timed_camera(),
                 CameraMode::BindNpc {
                     handle,
                     offset,
                     look_offset,
                 } => self.update_bind_npc_camera(handle, offset, look_offset),
+                CameraMode::DebugFree(..) => self.publish_debug_camera(),
                 CameraMode::Static => {}
             }
         }
@@ -1094,6 +1134,7 @@ impl Pal5ScriptContext {
         };
         match Pal5Scene::load(&self.asset_loader, &scene_name) {
             Ok(scene) => {
+                self.exit_debug_camera();
                 if self.cinematic_lighting {
                     scene.apply_cinematic_lighting(&self.asset_loader, false);
                 }
@@ -1101,15 +1142,24 @@ impl Pal5ScriptContext {
                     self.scene_manager.pop_scene();
                 }
                 self.scene = None;
-                if matches!(self.cam_mode, CameraMode::Path(_)) {
+                self.free_camera_recovery = camera::FreeCameraRecovery::default();
+                if matches!(
+                    self.cam_mode,
+                    CameraMode::Path(_) | CameraMode::TimedPath(..)
+                ) {
                     self.cam_mode = CameraMode::FollowPlayer;
+                    self.live_camera_blend = None;
                 }
-                if self
-                    .saved_camera
-                    .as_ref()
-                    .is_some_and(|saved| matches!(saved.mode, CameraMode::Path(_)))
-                {
+                if self.saved_camera.as_ref().is_some_and(|saved| {
+                    matches!(
+                        saved.mode,
+                        CameraMode::Path(_) | CameraMode::TimedPath(..) | CameraMode::DebugFree(..)
+                    )
+                }) {
                     self.saved_camera = None;
+                }
+                if let Some(saved) = &mut self.saved_camera {
+                    saved.free_recovery = camera::FreeCameraRecovery::default();
                 }
                 self.scene_title = None;
                 self.npcs.clear();
@@ -1122,6 +1172,7 @@ impl Pal5ScriptContext {
                 self.player_light = None;
                 self.scene_manager.push_scene(scene.scene.clone());
                 self.scene = Some(scene);
+                self.apply_free_camera_lens();
                 self.sync_scene_time_scale();
                 self.scene_loaded = true;
                 self.current_map_id = Some(map_id);
@@ -1136,7 +1187,7 @@ impl Pal5ScriptContext {
         log::info!("[PAL5 script] {}", decode_gbk(text));
     }
 
-    pub fn global_begin_scene(&mut self, _scene_id: f64) {
+    pub fn global_begin_scene(&mut self) {
         if !self.scene_loaded && self.game != shared::GameType::PAL5Q {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
         }

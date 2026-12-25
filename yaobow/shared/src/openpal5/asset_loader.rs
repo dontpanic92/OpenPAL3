@@ -116,6 +116,7 @@ pub struct AssetLoader {
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
+    map_indoor_flags: HashMap<i32, i32>,
     terrain_textures: Option<HashMap<i32, String>>,
     battle_teams: HashMap<u32, BattleTeam>,
     weapon_models: HashMap<i32, [u32; 2]>,
@@ -178,7 +179,7 @@ impl AssetLoader {
         };
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
-        let (map_names, map_scripts) = load_map_info(&vfs);
+        let (map_names, map_scripts, map_indoor_flags) = load_map_info(&vfs);
         let terrain_textures = load_terrain_textures(&vfs);
         let battle_teams = load_battle_teams(&vfs);
         let weapon_models = vfs
@@ -206,6 +207,7 @@ impl AssetLoader {
             npc_names,
             map_names,
             map_scripts,
+            map_indoor_flags,
             terrain_textures,
             battle_teams,
             weapon_models,
@@ -484,6 +486,10 @@ impl AssetLoader {
 
     pub fn map_name(&self, map_id: i32) -> Option<&str> {
         self.map_names.get(&map_id).map(String::as_str)
+    }
+
+    pub fn map_indoor_flag(&self, map_id: i32) -> i32 {
+        self.map_indoor_flags.get(&map_id).copied().unwrap_or(0)
     }
 
     pub fn map_script_id(&self, map_id: i32) -> Option<u32> {
@@ -1125,47 +1131,60 @@ fn load_server_map(
         .map(Some)
 }
 
-fn load_map_info(vfs: &MiniFs) -> (HashMap<i32, String>, HashMap<i32, u32>) {
+type MapInfoIndex = (HashMap<i32, String>, HashMap<i32, u32>, HashMap<i32, i32>);
+
+fn load_map_info(vfs: &MiniFs) -> MapInfoIndex {
     let Ok(raw) = vfs.read_to_end("/Config/Data/MapInfo.ini") else {
-        return (HashMap::new(), HashMap::new());
+        return MapInfoIndex::default();
     };
     parse_map_info(&decode_gbk(raw))
 }
 
-fn parse_map_info(text: &str) -> (HashMap<i32, String>, HashMap<i32, u32>) {
+fn parse_map_info(text: &str) -> MapInfoIndex {
     let mut maps = HashMap::new();
     let mut scripts = HashMap::new();
+    let mut indoor_flags = HashMap::new();
     let mut id = None;
     let mut name = None;
     let mut script_id = None;
-    let mut flush =
-        |id: &mut Option<i32>, name: &mut Option<String>, script_id: &mut Option<u32>| {
-            if let Some(map_id) = id.take() {
-                if let Some(map_name) = name.take() {
-                    maps.insert(map_id, map_name);
-                }
-                if let Some(sid) = script_id.take() {
-                    scripts.insert(map_id, sid);
-                }
-            } else {
-                *name = None;
-                *script_id = None;
+    let mut indoor = 0;
+    let mut flush = |id: &mut Option<i32>,
+                     name: &mut Option<String>,
+                     script_id: &mut Option<u32>,
+                     indoor: &mut i32| {
+        let indoor = std::mem::take(indoor);
+        if let Some(map_id) = id.take() {
+            if let Some(map_name) = name.take() {
+                maps.insert(map_id, map_name);
             }
-        };
+            if let Some(sid) = script_id.take() {
+                scripts.insert(map_id, sid);
+            }
+            if indoor != 0 {
+                indoor_flags.insert(map_id, indoor);
+            } else {
+                indoor_flags.remove(&map_id);
+            }
+        } else {
+            *name = None;
+            *script_id = None;
+        }
+    };
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') && line.ends_with(']') {
-            flush(&mut id, &mut name, &mut script_id);
+            flush(&mut id, &mut name, &mut script_id, &mut indoor);
         } else if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
                 "ID" => id = value.trim().parse().ok(),
                 "Name" => name = Some(value.trim().to_string()),
                 "scriptID" => script_id = value.trim().parse().ok(),
+                "indoor" => indoor = value.trim().parse().unwrap_or(0),
                 _ => {}
             }
         }
     }
-    flush(&mut id, &mut name, &mut script_id);
-    (maps, scripts)
+    flush(&mut id, &mut name, &mut script_id, &mut indoor);
+    (maps, scripts, indoor_flags)
 }
 
 fn load_battle_teams(vfs: &MiniFs) -> HashMap<u32, BattleTeam> {
@@ -1885,18 +1904,25 @@ mod tests {
 ID=14
 Name=kuangfengshanlu
 scriptID=1112
+indoor=1
 
 [20]
 ID=24
 Name=kuangfengzhai
 scriptID=1118
+
+[25]
+ID=26
+Name=example
+indoor=2
 ";
-        let (maps, scripts) = parse_map_info(ini);
+        let (maps, scripts, indoor_flags) = parse_map_info(ini);
         assert_eq!(maps.get(&14).map(String::as_str), Some("kuangfengshanlu"));
         assert_eq!(scripts.get(&14), Some(&1112));
         assert_eq!(maps.get(&24).map(String::as_str), Some("kuangfengzhai"));
         assert_eq!(scripts.get(&24), Some(&1118));
         assert!(!maps.contains_key(&12));
+        assert_eq!(indoor_flags, [(14, 1), (26, 2)].into_iter().collect());
     }
 
     #[test]

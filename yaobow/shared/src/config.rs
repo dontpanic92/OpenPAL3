@@ -12,6 +12,12 @@ const ENV_OVERRIDE: &str = "YAOBOW_CONFIG";
 pub struct GameConfig {
     #[serde(default)]
     pub asset_path: String,
+    /// Use the retail `freeCamera` wheel behavior in PAL5 or PAL5Q.
+    #[serde(default)]
+    pub free_camera: bool,
+    /// Enable the retail F9 debug camera handoff in PAL5 or PAL5Q.
+    #[serde(default)]
+    pub debug_camera: bool,
 }
 
 /// Per-app UI preferences. Currently just the imgui theme name.

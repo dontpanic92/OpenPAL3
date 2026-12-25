@@ -1,4 +1,4 @@
-//! PAL5/PAL5Q movement queries over authored map collision.
+//! PAL5/PAL5Q movement and camera queries over authored map collision.
 
 use anyhow::{Context, Result, ensure};
 use fileformats::pal5::{
@@ -16,6 +16,7 @@ const RAY_BOTTOM: f32 = -65535.0;
 const NPC_PLACEMENT_RAY_TOP: f32 = 10_000.0;
 const GROUND_MASK: u32 = 7;
 const WALL_MASK: u32 = 6;
+const CAMERA_MASK: u32 = 0x13;
 const DISABLED_FACE: u32 = 0x8000_0000;
 const DYNAMIC_FACE_MASK: u32 = 0x0ff0_0000;
 const GROUND_RAY_Y_OFFSET: f32 = 20.0;
@@ -40,8 +41,7 @@ struct GroundBlock {
 
 struct GroundLeaf {
     grid: Option<Grid>,
-    faces: Vec<[[f32; 3]; 3]>,
-    mask6_faces: Vec<([[f32; 3]; 3], u32)>,
+    faces: Vec<([[f32; 3]; 3], u32)>,
 }
 
 struct Grid {
@@ -135,6 +135,92 @@ impl GroundCollision {
         self.ground_hit(x, z, ray_top).map(|hit| hit.y)
     }
 
+    /// Constrain the eye along the look-to-eye segment and report any sphere contact.
+    pub fn clear_camera_eye(
+        &self,
+        look: [f32; 3],
+        eye: [f32; 3],
+        near_clip: f32,
+        recover_distance: impl FnOnce(f32) -> f32,
+    ) -> ([f32; 3], bool) {
+        let delta = sub3(eye, look);
+        let requested = dot3(delta, delta).sqrt();
+        if !requested.is_finite() || requested <= 10. || !near_clip.is_finite() || near_clip <= 0. {
+            return (eye, false);
+        }
+        let dir = delta.map(|d| d / requested);
+        let at = |distance| std::array::from_fn(|i| look[i] + dir[i] * distance);
+        let available = self.camera_ray_distance(look, eye).unwrap_or(requested);
+        let limit = recover_distance(available).clamp(10., available.max(10.));
+        let mut clear = limit;
+        let radius = near_clip * 1.5;
+        let mut sphere_contact = false;
+
+        while clear - 10. > 1. {
+            let Some((normal, distance)) = self.camera_sphere_hit(at(clear), radius) else {
+                break;
+            };
+            sphere_contact = true;
+            let penetration = radius - distance;
+            if penetration <= 0.1 {
+                break;
+            }
+            let alignment = dot3(normal, dir).abs();
+            clear = if alignment > 0.001 {
+                (clear - penetration / alignment).max(10.)
+            } else {
+                (10. + clear) * 0.5
+            };
+        }
+        let mut step = (limit - clear) * 0.5;
+        while step > 0.1 {
+            if self.camera_sphere_hit(at(clear + step), radius).is_some() {
+                sphere_contact = true;
+                step *= 0.5;
+            } else {
+                clear += step;
+                if limit - clear < 0.1 {
+                    break;
+                }
+            }
+        }
+        (at(clear), sphere_contact)
+    }
+
+    fn camera_ray_distance(&self, from: [f32; 3], to: [f32; 3]) -> Option<f32> {
+        let delta = sub3(to, from);
+        let length = dot3(delta, delta).sqrt();
+        if !from.into_iter().chain(to).all(f32::is_finite) || !length.is_finite() || length == 0. {
+            return None;
+        }
+        self.blocks
+            .iter()
+            .filter_map(|block| {
+                block.segment_hit(from, to, CAMERA_MASK, |flags| {
+                    flags & DYNAMIC_FACE_MASK == 0
+                })
+            })
+            .map(|(fraction, _)| fraction * length)
+            .filter(|&distance| length - distance > 0.0001)
+            .min_by(f32::total_cmp)
+    }
+
+    fn camera_sphere_hit(&self, center: [f32; 3], radius: f32) -> Option<([f32; 3], f32)> {
+        if !center.into_iter().all(f32::is_finite) || !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        self.blocks
+            .iter()
+            .filter_map(|block| {
+                block.sphere_hit(center, radius, CAMERA_MASK, |face| {
+                    let (normal, _, distance_sq) = sphere_triangle_hit(center, radius, face)?;
+                    let distance = distance_sq.sqrt();
+                    (distance < radius).then_some((normal, distance))
+                })
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     fn ground_hit(&self, x: f32, z: f32, ray_top: f32) -> Option<GroundHit> {
         if ![x, z, ray_top].into_iter().all(f32::is_finite) || ray_top < RAY_BOTTOM {
             return None;
@@ -161,8 +247,11 @@ impl GroundCollision {
         }
         let mut best: Option<([f32; 3], f32)> = None;
         for block in &self.blocks {
-            if let Some((normal, dist)) = block.sphere_wall_hit(center, radius, move_dir)
-                && best.is_none_or(|(_, prior)| dist < prior)
+            if let Some((normal, dist)) = block.sphere_hit(center, radius, WALL_MASK, |face| {
+                let (normal, plane_distance, _) = sphere_triangle_hit(center, radius, face)?;
+                (dot3(move_dir, normal) < WALL_FACING_DOT_THRESHOLD)
+                    .then_some((normal, plane_distance))
+            }) && best.is_none_or(|(_, prior)| dist < prior)
             {
                 best = Some((normal, dist));
             }
@@ -227,7 +316,7 @@ impl GroundCollision {
             if let Some((_, normal)) = self
                 .blocks
                 .iter()
-                .filter_map(|block| block.sweep_mask6(from, to))
+                .filter_map(|block| block.segment_hit(from, to, WALL_MASK, |_| true))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
             {
                 return StepCheck::WallBlocked(normal);
@@ -524,10 +613,9 @@ impl GroundBlock {
             };
             let grid = Grid::new(&leaf, patch)?;
             let mut faces = Vec::new();
-            let mut mask6_faces = Vec::new();
             for triangle in leaf.triangles {
                 let flags = (triangle.color & 0xff00_ffff) | ((triangle.color & 0x00ff_0000) >> 4);
-                if flags & GROUND_MASK == 0 || flags & DISABLED_FACE != 0 {
+                if flags & (GROUND_MASK | CAMERA_MASK) == 0 || flags & DISABLED_FACE != 0 {
                     continue;
                 }
                 let vertex = |index: u16| -> Result<_> {
@@ -552,17 +640,11 @@ impl GroundBlock {
                 };
                 let [a, b, c] = triangle.indices;
                 let face = [vertex(a)?, vertex(b)?, vertex(c)?];
-                faces.push(face);
-                if flags & WALL_MASK != 0 {
-                    mask6_faces.push((face, flags));
-                }
+                faces.push((face, flags));
             }
             if grid.is_some() || !faces.is_empty() {
-                leaves[leaf.tile_z as usize * edge + leaf.tile_x as usize] = Some(GroundLeaf {
-                    grid,
-                    faces,
-                    mask6_faces,
-                });
+                leaves[leaf.tile_z as usize * edge + leaf.tile_x as usize] =
+                    Some(GroundLeaf { grid, faces });
             }
         }
         Ok(Self {
@@ -590,7 +672,11 @@ impl GroundBlock {
                     .iter()
                     .flat_map(|grid| grid.faces_at(x, z))
                     .flatten();
-                for face in grid.chain(leaf.faces.iter().copied()) {
+                let faces = leaf
+                    .faces
+                    .iter()
+                    .filter_map(|&(face, flags)| (flags & GROUND_MASK != 0).then_some(face));
+                for face in grid.chain(faces) {
                     if let Some(y) = face_height(face, x, z)
                         && (RAY_BOTTOM..=ray_top).contains(&y)
                         && best.is_none_or(|prior: GroundHit| y > prior.y)
@@ -603,7 +689,13 @@ impl GroundBlock {
         best
     }
 
-    fn sweep_mask6(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, [f32; 3])> {
+    fn segment_hit(
+        &self,
+        from: [f32; 3],
+        to: [f32; 3],
+        mask: u32,
+        include: impl Fn(u32) -> bool,
+    ) -> Option<(f32, [f32; 3])> {
         let span = BLOCK_WORLD_SIZE / self.edge as f32;
         let tiles = |a: f32, b: f32, origin: f32| {
             let min = ((a.min(b) - origin) / span).ceil() as i32;
@@ -617,8 +709,10 @@ impl GroundBlock {
                 let Some(leaf) = &self.leaves[row as usize * self.edge + col as usize] else {
                     continue;
                 };
-                for &(face, _) in &leaf.mask6_faces {
-                    if let Some(hit) = segment_face_hit(from, dir, face)
+                for &(face, flags) in &leaf.faces {
+                    if flags & mask != 0
+                        && include(flags)
+                        && let Some(hit) = segment_face_hit(from, dir, face)
                         && best.is_none_or(|(t, _)| hit.0 < t)
                     {
                         best = Some(hit);
@@ -629,11 +723,12 @@ impl GroundBlock {
         best
     }
 
-    fn sphere_wall_hit(
+    fn sphere_hit(
         &self,
         center: [f32; 3],
         radius: f32,
-        move_dir: [f32; 3],
+        mask: u32,
+        hit_face: impl Fn([[f32; 3]; 3]) -> Option<([f32; 3], f32)>,
     ) -> Option<([f32; 3], f32)> {
         let span = BLOCK_WORLD_SIZE / self.edge as f32;
         let last = self.edge as i32 - 1;
@@ -648,16 +743,13 @@ impl GroundBlock {
                 let Some(leaf) = &self.leaves[row as usize * self.edge + col as usize] else {
                     continue;
                 };
-                for &(face, flags) in &leaf.mask6_faces {
-                    if flags & DYNAMIC_FACE_MASK != 0 {
+                for &(face, flags) in &leaf.faces {
+                    if flags & mask == 0 || flags & DYNAMIC_FACE_MASK != 0 {
                         continue;
                     }
-                    let Some((normal, dist)) = sphere_triangle_hit(center, radius, face) else {
+                    let Some((normal, dist)) = hit_face(face) else {
                         continue;
                     };
-                    if dot3(move_dir, normal) >= WALL_FACING_DOT_THRESHOLD {
-                        continue;
-                    }
                     if best.is_none_or(|(_, prior)| dist < prior) {
                         best = Some((normal, dist));
                     }
@@ -841,7 +933,7 @@ fn sphere_triangle_hit(
     center: [f32; 3],
     radius: f32,
     [a, b, c]: [[f32; 3]; 3],
-) -> Option<([f32; 3], f32)> {
+) -> Option<([f32; 3], f32, f32)> {
     let raw_n = cross3(sub3(b, a), sub3(c, a));
     let len_sq = dot3(raw_n, raw_n);
     if len_sq <= 1e-12 {
@@ -855,7 +947,8 @@ fn sphere_triangle_hit(
     }
     let closest = closest_point_on_triangle(center, [a, b, c]);
     let delta = sub3(center, closest);
-    (dot3(delta, delta) <= radius * radius).then_some((normal, signed_dist))
+    let distance_sq = dot3(delta, delta);
+    (distance_sq <= radius * radius).then_some((normal, signed_dist, distance_sq))
 }
 
 fn direction_octant(dir: [f32; 3]) -> i32 {
@@ -933,6 +1026,86 @@ mod tests {
         assert_eq!(ground.height_at(2., 2., 20.), Some(10.));
         assert_eq!(ground.height_at(2., 2., 9.), None);
         assert_eq!(ground.height_at(20., 20., 50.), None);
+    }
+
+    #[test]
+    fn camera_ray_selects_nearest_camera_face_without_affecting_ground_queries() {
+        let mut leaf = leaf();
+        face(&mut leaf, 10., 2, false);
+        face(&mut leaf, 20., 0x10, false);
+        face(&mut leaf, 25., 4, false);
+        face(&mut leaf, 30., 0x0100_0002, false);
+        face(&mut leaf, 35., 0x8000_0010, false);
+        face(&mut leaf, 40., 0x10, true);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let hit = ground
+            .camera_ray_distance([2., 50., 2.], [2., 0., 2.])
+            .unwrap();
+        assert!((hit - 30.).abs() < 1e-5);
+        assert_eq!(ground.height_at(2., 2., 23.), Some(10.));
+    }
+
+    #[test]
+    fn camera_sphere_uses_edge_distance_and_excludes_dynamic_and_movement_only_faces() {
+        let mut leaf = leaf();
+        face(&mut leaf, 20., 0x10, false);
+        face(&mut leaf, 22., 4, false);
+        face(&mut leaf, 22., 0x0100_0002, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let center = [12., 22., 12.];
+        assert!(ground.camera_sphere_hit(center, 3.).is_none());
+        let (normal, distance) = ground.camera_sphere_hit(center, 4.).unwrap();
+        assert_eq!(normal, [0., 1., 0.]);
+        assert!((distance - 12_f32.sqrt()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn camera_clearance_pulls_the_eye_in_front_of_the_blocking_face() {
+        let mut leaf = leaf();
+        face(&mut leaf, 20., 0x10, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let look = [2., 50., 2.];
+        let (eye, contact) =
+            ground.clear_camera_eye(look, [2., 0., 2.], 4., std::convert::identity);
+        assert!((eye[1] - 26.).abs() <= 0.1);
+        assert!(contact);
+        let recovering = ground.clear_camera_eye(look, [2., 0., 2.], 4., |limit| limit.min(15.));
+        assert_eq!(recovering, ([2., 35., 2.], false));
+        let clear_eye = [40., 10., 40.];
+        assert_eq!(
+            ground.clear_camera_eye([40., 50., 40.], clear_eye, 4., std::convert::identity),
+            (clear_eye, false)
+        );
+    }
+
+    #[test]
+    fn camera_clearance_reports_grazing_contact_even_without_retraction() {
+        let mut leaf = leaf();
+        face(&mut leaf, 20., 0x10, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let eye = [2., 25.95, 2.];
+        let (cleared, contact) =
+            ground.clear_camera_eye([2., 50., 2.], eye, 4., std::convert::identity);
+        assert_eq!(cleared, eye);
+        assert!(contact);
+    }
+
+    #[test]
+    fn camera_parallel_to_a_face_reprobes_outward_after_midpoint_retraction() {
+        let mut leaf = leaf();
+        face(&mut leaf, 20., 0x10, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let look = [40., 24., 10.];
+        let eye = [10., 24., 10.];
+        assert_eq!(ground.camera_ray_distance(look, eye), None);
+        let (cleared, contact) = ground.clear_camera_eye(look, eye, 4., std::convert::identity);
+        assert!(contact);
+        let edge_clearance = 10. + 40_f32.sqrt();
+        assert!(
+            (edge_clearance..=edge_clearance + 0.2).contains(&cleared[0]),
+            "{cleared:?}"
+        );
+        assert!(ground.camera_sphere_hit(cleared, 6.).is_none());
     }
 
     #[test]

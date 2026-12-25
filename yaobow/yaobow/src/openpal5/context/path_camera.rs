@@ -2,7 +2,7 @@ use fileformats::pal5::pth::CameraTrack;
 use radiance::math::Vec3;
 
 const SUBDIVISIONS: usize = 30;
-const LOOK_HEIGHT: f32 = 30.0;
+pub(super) const LOOK_HEIGHT: f32 = 30.0;
 
 pub(super) struct PathCamera {
     eye: SampledTrack,
@@ -10,6 +10,29 @@ pub(super) struct PathCamera {
     guide_axis: Vec3,
     guide_axis_squared: f32,
     guide_remap: Vec<[f32; 2]>,
+}
+
+pub(super) struct TimedPathCamera {
+    eye: SampledTrack,
+    look: SampledTrack,
+    duration: f32,
+}
+
+impl TimedPathCamera {
+    pub(super) fn new(eye: &CameraTrack, look: &CameraTrack, seconds: f64) -> Option<Self> {
+        let duration = seconds.trunc();
+        (duration >= 1. && duration <= f64::from(i32::MAX)).then_some(())?;
+        Some(Self {
+            eye: SampledTrack::new(eye)?,
+            look: SampledTrack::new(look)?,
+            duration: duration as f32,
+        })
+    }
+
+    pub(super) fn pose(&self, elapsed_seconds: f32) -> (Vec3, Vec3) {
+        let progress = (elapsed_seconds / self.duration).min(1.);
+        (self.eye.sample(progress), self.look.sample(progress))
+    }
 }
 
 impl PathCamera {
@@ -157,6 +180,27 @@ mod tests {
         assert!((curve.sample(0.).x - 29.).abs() < 0.001);
         assert!((curve.sample(0.5).x - 43.5).abs() < 0.001);
         assert!((curve.sample(1.).x - 58.).abs() < 0.001);
+    }
+
+    #[test]
+    fn timed_path_samples_independent_remaps_and_holds_the_endpoint() {
+        let mut eye = straight([[0., 0., 0.], [30., 0., 0.], [60., 0., 0.], [90., 0., 0.]]);
+        eye.remap.insert(1, [0.5, 0.75]);
+        let mut look = straight([[0., 0., 0.], [0., 0., 30.], [0., 0., 60.], [0., 0., 90.]]);
+        look.remap.insert(1, [0.5, 0.25]);
+        let camera = TimedPathCamera::new(&eye, &look, 2.9).unwrap();
+        let (start_eye, start_look) = camera.pose(0.);
+        assert!((start_eye.x - 29.).abs() < 0.001);
+        assert!((start_look.z - 29.).abs() < 0.001);
+        let (mid_eye, mid_look) = camera.pose(1.);
+        assert!((mid_eye.x - 50.75).abs() < 0.001);
+        assert!((mid_look.z - 36.25).abs() < 0.001);
+        for elapsed in [2., 10.] {
+            let (end_eye, end_look) = camera.pose(elapsed);
+            assert!((end_eye.x - 58.).abs() < 0.001);
+            assert!((end_look.z - 58.).abs() < 0.001);
+        }
+        assert!(TimedPathCamera::new(&eye, &look, 0.9).is_none());
     }
 
     #[test]

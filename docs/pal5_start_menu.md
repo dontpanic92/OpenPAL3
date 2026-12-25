@@ -397,6 +397,13 @@ PAL5 and PAL5Q dialogue and sound effects use the codec indicated by their `soun
 
 Prequel's first scene (`m001_1.lua`) moves the actor to `(2705, 1103)` and waits at `(2705, 1100)`. Retail's wait predicate (`0x804b42`–`0x804b8a`) uses a strict five-unit distance, ignoring height for the planar command. `m001_1.lua` and `m001_2.lua` also use scripted head turns, view-range changes, and speed-based camera interpolation. Retail `ResetLerpS` divides the greater of the eye and look distances by the requested speed (`0x5755fe`–`0x575667`); the head-turn callbacks default to 100% of 180 degrees per second and can wait for completion.
 
+PAL5Q's `ResetLerpS` truncates its speed to a signed integer and captures
+the current eye and look. The latch is consumed in static camera mode
+(`0x8c26e0`, `0x577d70`, `0x57551c`–`0x575667`). The static blend
+samples before advancing in field and cutscene, and publishes the look
+directly when it is within two units of the captured look
+(`0x57566f`–`0x575844`). PAL5 does not register this Lua command.
+
 The Mingzhou map script uses `battle.GetRndNumber` to select ambient townspeople. Ambient NPC patrols and following, and the tutorial pop-ups at the end of the opening, remain deferred.
 
 The opening's ordinary `npc.MoveTo` walk uses `40.0 * actor speed scale`.
@@ -1342,5 +1349,146 @@ Both titles generate 30 uniform cubic B-spline samples per four-point span;
 the distance sampler interpolates from the leading sample using a signed
 fraction measured from the segment end (PAL5 `0x7a24f0`, `0x7a2b90`; PAL5Q
 `0x7a60f0`, `0x7a6790`). The look target is the live leader position plus the
-retail base Y offset of 30. Additional controller offsets, conditional pose
-corrections, obstruction, and mode transitions are not yet modeled.
+retail base Y offset of 30.
+
+`ChangeCameraAutoPath(look, eye, seconds)` instead selects mode 6. Both
+tracks sample the same elapsed fraction using their own remaps, without
+the leader position, live `ResetLerp`, or field eye pull. The duration is
+truncated to whole seconds and measured by a monotonic wall clock. The
+Lua command keeps the mode at the final pose until another camera command
+takes over (PAL5 `0x7dc9a9`, `0x576706`; PAL5Q `0x8064f3`, `0x5770c3`).
+
+`ChangeCameraFixDegree(x, y, z)` selects mode 7. Its arguments are a
+world-space eye offset from the same live leader look point, not orbit
+distance or angles. The setter changes the stored vector only when the
+requested offset differs by more than one unit (PAL5 `0x577d20`, PAL5Q
+`0x5788b0`). Both path and fixed-degree entry evaluate the pose immediately
+without advancing blend time. `ChangeCameraFree` selects mode 1; it does not
+publish the fixed/path blend or use the fixed-degree command's offset
+(PAL5 `0x7dc1d3`, PAL5Q `0x805d1d`). The native opcode updates the existing
+eye/look pair at zero delta, rather than immediately rebuilding the orbit
+around the leader. The port retains the published pose until the next free
+update and keeps the free obstruction history independent of script cameras.
+
+PAL5Q `SetTargetYOffset` adds a truncated signed Y offset only to the
+look in mode 3, and to both eye and look in mode 7. A new
+`ChangeCameraFixDegree` clears that offset even when its Cartesian offset
+is unchanged (`0x8c2150`, `0x5762c4`, `0x576c0c`, `0x578964`).
+
+On mode-3 or mode-7 `ResetLerp`, the port blends from the captured pose toward each
+frame's newly sampled target. It samples elapsed time before advancing it
+and stops blending the look target once it comes within two units of the
+captured look position (PAL5 `0x576431`–`0x576689`, PAL5Q
+`0x576df0`–`0x577046` for mode 3; PAL5 `0x575abf`–`0x575d17`, PAL5Q
+`0x57648a`–`0x5766a3` for mode 7). Blend time advances only in field and
+cutscene world states (native modes 1 and 3; `BeginScene`/`EndScene` toggle
+them). Shipped Prequel scripts can call `BeginScene()` without arguments.
+A reset duration truncated to zero or below cancels the blend, 1–10
+gives one second, and larger values are milliseconds.
+
+With `freeCamera` disabled, the wheel changes the field zoom factor by 0.05
+in the sign of the truncated `6 * delta / 120`, capped at 0.8. Raw deltas
+below 20 in magnitude do nothing. Retail processes wheel events separately;
+the port applies this rule to the engine's frame-accumulated delta (PAL5
+`0x824d4f`, `0x577ed0`; PAL5Q `0x85a825`, `0x578a60`).
+Path and fixed-degree cameras apply it before
+blending, pulling the eye toward the look point without changing the look
+point itself. The field applies the correction even with a hidden leader;
+cutscenes require a visible leader and skip it while the camera is saved
+(PAL5 `0x57593d`, `0x5762af`, `0x577483`; PAL5Q `0x5762fa`).
+
+The field updates an automatic envelope in that same zoom factor. Stopping
+the player grows it to 0.25 over 2.4 seconds; directional movement and
+`player.MoveTo` release it at 0.25 per second. Growth removes any overshoot.
+On the last release frame the retail routine adds the negative envelope
+remainder again, before clamping the shared zoom factor. Cutscenes use the
+stored factor without advancing the envelope (PAL5 `0x574a83`–`0x574cab`,
+`0x7a9d8a`, `0x7f4554`, `0x827cc2`; PAL5Q `0x5752cd`–`0x5754f5`,
+`0x7adffa`, `0x8223b5`, `0x85dd82`).
+
+In controllable field scenes, holding the right mouse button rotates the
+free camera. Both retail handlers use 0.15 degrees per pixel, negate the
+horizontal delta, and reject each proposed rotation whose normalized
+look direction has an absolute vertical component above 0.9. The port
+uses frame-accumulated deltas and keeps the existing Q/E controls (PAL5
+`0x82367c`, `0x574910`, `0x57cb10`; PAL5Q `0x8588d0`, `0x575090`,
+`0x57d720`).
+
+For free orbit, both titles query authored collision with mask `0x13`, not
+the player wall mask `6`. The port uses that mask to shorten the look-to-eye
+segment, then checks clearance with a sphere of radius 1.5 times the near
+plane, down to a minimum eye distance of 10 (PAL5 `0x57bb20`–`0x57c6d4`,
+PAL5Q `0x57c730` onward). This replaces the eye-height clamp where authored
+collision is loaded. When clearance opens, recovery starts at 200 units per
+second, accelerates by 1000 per second, and caps at 1000 units per second;
+look motion along the orbit direction selects a separate distance rule
+(PAL5 `0x57bd34`–`0x57bf35`, PAL5Q `0x57c944`–`0x57cb45`). A new
+obstruction still pulls the eye in immediately. A sphere hit resets recovery
+speed even when penetration is within the 0.1-unit tolerance. When the face
+normal is nearly perpendicular to the orbit, the solver retracts to the
+midpoint toward the distance floor, then probes outward up to the recovery
+limit. Both retail builds project two identical candidate points in the
+apparent side-plane crossing branch, so it cannot produce opposite signs
+(PAL5 `0x57c1d2`–`0x57c3b8`, PAL5Q `0x57cde2`–`0x57cfc8`).
+
+Both retail actor-creation paths initialize the ordinary field camera
+with its look at the first player's position and its eye offset by
+`(0, 200, 200)` (PAL5 `0x7fbebc`–`0x7fbf5c`; PAL5Q `0x82b7d4`–`0x82b838`).
+The interactive camera starts in mode 1. In a live retail Prequel
+New Game sample, the first leader anchored the camera at `(0, -500, 0)`
+with the eye at `(0, -300, 200)`, before the first scripted static pose.
+Yaobow likewise initializes follow framing at first party creation, not
+on scene reload or when returning from another camera mode.
+The live anchor also uses the actor position without an added height
+(PAL5 `0x823721`–`0x823760`; PAL5Q `0x8589ba`–`0x8589f9`).
+In ordinary follow, `player.SetAt` recenters the orbit only with optional
+`freeCamera` enabled: 201 units behind the facing and 100 above the player, or in
+PAL5Q on a nonzero `indoor` map, 101 behind and 30 above (`0x82bf10`,
+`0x8626f0`). `player.SetAtPos` does not recenter in either title.
+The Lua `SetAt` signature is `(role, dx, dz)` in PAL5 and `(dx, dz)` in PAL5Q.
+
+PAL5's optional mode-5 wheel writes the native wrapper's eye, not the
+independently stored debug frame (`0x824d48` → `0x57f2e0`). The frame
+update then republishes eye and look from that debug frame
+(`0x7e4caa`–`0x7e4da5`), so the port does not store a debug-mode dolly.
+
+To enable retail `freeCamera` wheel behavior in Yaobow, set
+`free_camera = true` under `[game.pal5]` or `[game.pal5q]` in `yaobow.toml`
+and restart the game. With it enabled, PAL5 moves the free-camera eye along
+its view direction by truncated `12 * delta / 120`, keeping the look point
+fixed and clamping orbit distance to 5–600 before the usual clearance pass
+(`0x824cfb`, `0x57f475`, `0x57d07b`). PAL5 map entry suppresses the
+optional wheel behavior when the destination's `MapInfo.ini` has
+`indoor=1` (`0x8201d3`–`0x820218`), so the wheel uses the standard
+field pull there. The native settings-reload path separately checks for
+any nonzero value (`0x7684a9`); Yaobow reads its setting at startup.
+PAL5Q has no indoor override at map entry (`0x854d57`) and does not
+dolly the eye: it subtracts `0.05 * trunc(delta / 120)` from a lens factor
+clamped to 0.3–1.3, then sets the vertical RenderWare view-window half span
+to `0.375 * factor` and derives the horizontal span from the viewport aspect
+ratio (`0x85a7f6`, `0x578b10`, `0x57fda0`).
+PAL5Q's `LockWheel` disables both wheel paths when its integer argument
+is nonzero and re-enables them on zero (`0x8c1ba0`, `0x85a7e8`).
+
+Both games gate debug mode 5 separately on field state and `debugCamera`
+(`0x8261dd`, `0x85bfa3`). Their DirectInput tables map F9 (scan code `0x43`)
+to action `0x89` (`0x974e40`, `0x9c2fd8`). To enable the port's handoff, set
+`debug_camera = true` under the title's `[game.*]` section and restart.
+F9 in controllable field gameplay copies the current camera frame into a
+separate debug view; F9 again restores the previous camera. Retail
+temporarily selects the ordinary camera to fetch its existing frame; the
+mode setter does not run a fresh follow update (PAL5 `0x826282`,
+`0x577140`; PAL5Q `0x85c048`, `0x577bc0`). Right
+drag in that view pitches about the camera's right axis, then yaws about
+world up, at 0.4 degrees per pixel without moving the eye (PAL5 `0x823699`,
+`0x7e4630`, `0x7e4840`; PAL5Q `0x8588ed`, `0x80e7f0`, `0x80ea00`).
+In mode 5, WASD translates the debug frame instead of the player. Both
+titles use the pitched forward basis at 320 units/sec and the frame's
+strafe basis at 240 units/sec, with no diagonal normalization (PAL5
+`0x826339`–`0x8263cd`, `0x7e4a40`; PAL5Q `0x85c0c4`–`0x85c158`,
+`0x80ec00`). Pressing a direction replaces that axis's previous velocity;
+releasing either key on the axis clears it. Yaobow sees frame-level edges,
+so simultaneous opposing presses use a fixed tie-break.
+The debug frame is kept separately from the rendered camera and publishes
+a look point 100 units ahead, as both native mode-5 updates do.
+These rules have not been compared against matched live retail.

@@ -123,6 +123,7 @@ pub enum Key {
     Comma,
     Period,
     Control,
+    F9,
     Unknown,
 }
 
@@ -198,6 +199,7 @@ impl Key {
             "f1" => Self::F1,
             "f2" => Self::F2,
             "f3" => Self::F3,
+            "f9" => Self::F9,
             _ => return None,
         })
     }
