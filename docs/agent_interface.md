@@ -513,6 +513,12 @@ PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
 PAL3A enables Status, Inventory, Equipment, Magic, Formation, RWTS and System.
 
+On PAL3/PAL3A field scene replacement, held movement keys and D-pad directions
+must be released individually before they can move the party again. A held left
+stick re-arms when both axes return to the existing movement dead zone. Releases
+and neutral stick samples during staged loading count. This does not gate the
+camera, menus, or script-driven movement.
+
 The in-game PAL3/PAL3A debug window (tilde) has two session-only toggles, both
 off by default. **Skip Combat** suppresses field encounters; scripted battles
 resolve immediately with normal victory rewards, or as defeats if marked

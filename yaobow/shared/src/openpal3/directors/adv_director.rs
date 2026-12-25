@@ -39,7 +39,7 @@ use crate::{
         fade::FadeController,
         vm::{SceExecutionOptions, SceVm, ScriptInstanceId},
     },
-    utils::{get_camera_rotation, get_moving_direction, get_moving_direction_with_basis},
+    utils::{MovementInput, get_camera_rotation, get_moving_direction},
 };
 
 use crosscom::ComRc;
@@ -143,32 +143,19 @@ fn pal3_arrow_motion(
 }
 
 fn pal3_keyboard_motion(
-    input: &dyn InputEngine,
+    input: MovementInput,
     camera_basis: &Mat44,
     was_running: bool,
 ) -> Option<(Vec3, bool)> {
-    let arrows = [Key::Left, Key::Right, Key::Up, Key::Down].map(|key| {
-        let state = input.get_key_state(key);
-        state.is_down().then(|| state.pressed())
-    });
-    if arrows.iter().all(Option::is_none)
-        || [
-            Key::GamePadDPadLeft,
-            Key::GamePadDPadRight,
-            Key::GamePadDPadUp,
-            Key::GamePadDPadDown,
-        ]
-        .into_iter()
-        .any(|key| input.get_key_state(key).is_down())
-        || [Axis::LeftStickX, Axis::LeftStickY]
-            .into_iter()
-            .any(|axis| input.get_axis_state(axis).value().abs() >= 0.1)
+    if input.arrows.iter().all(Option::is_none)
+        || input.dpad.contains(&true)
+        || input.stick != [0.; 2]
     {
         return None;
     }
 
     pal3_arrow_motion(
-        arrows,
+        input.arrows,
         Vec3::new(camera_basis[0][0], camera_basis[1][0], camera_basis[2][0]),
         Vec3::new(
             -camera_basis[0][2],
@@ -177,6 +164,42 @@ fn pal3_keyboard_motion(
         ),
         was_running,
     )
+}
+
+#[derive(Default)]
+struct SceneMovementGate {
+    arrows: [bool; 4],
+    dpad: [bool; 4],
+    stick: bool,
+}
+
+impl SceneMovementGate {
+    fn latch(&mut self, input: MovementInput) {
+        self.arrows = input.arrows.map(|key| key.is_some());
+        self.dpad = input.dpad;
+        self.stick = input.stick != [0.; 2];
+    }
+
+    fn observe(&mut self, input: MovementInput) {
+        for i in 0..4 {
+            self.arrows[i] &= input.arrows[i].is_some();
+            self.dpad[i] &= input.dpad[i];
+        }
+        self.stick &= input.stick != [0.; 2];
+    }
+
+    fn filter(&self, mut input: MovementInput) -> MovementInput {
+        for i in 0..4 {
+            if self.arrows[i] {
+                input.arrows[i] = None;
+            }
+            input.dpad[i] &= !self.dpad[i];
+        }
+        if self.stick {
+            input.stick = [0.; 2];
+        }
+        input
+    }
 }
 
 fn adventure_jump_input(ui_clicked: bool, physical_pressed: bool, ui_captured: bool) -> bool {
@@ -268,6 +291,49 @@ mod tests {
         assert!(adventure_jump_input(false, true, false));
         assert!(!adventure_jump_input(true, true, true));
         assert!(!adventure_jump_input(false, false, false));
+    }
+
+    #[test]
+    fn scene_movement_gate_rearms_keyboard_and_dpad_independently() {
+        let mut gate = SceneMovementGate::default();
+        let mut input = MovementInput {
+            arrows: [None, Some(false), None, None],
+            dpad: [true, false, false, false],
+            stick: [0.; 2],
+        };
+        let basis = Mat44::new_identity();
+        // The directions cancel at the handoff but must both be latched.
+        gate.latch(input);
+        assert!(gate.filter(input).world_direction(&basis).norm() < 0.01);
+        input.arrows[1] = None;
+        gate.observe(input);
+        assert!(gate.filter(input).world_direction(&basis).norm() < 0.01);
+        input.arrows[1] = Some(true);
+        gate.observe(input);
+        let (direction, walking) = pal3_keyboard_motion(gate.filter(input), &basis, false).unwrap();
+        assert!(direction.x > 0.99 && walking);
+    }
+
+    #[test]
+    fn scene_movement_gate_requires_whole_stick_neutral() {
+        let mut gate = SceneMovementGate::default();
+        let mut input = MovementInput {
+            arrows: [None; 4],
+            dpad: [false; 4],
+            stick: [1., 0.],
+        };
+        let basis = Mat44::new_identity();
+        gate.latch(input);
+        input.stick = [0., -0.5];
+        gate.observe(input);
+        assert!(gate.filter(input).world_direction(&basis).norm() < 0.01);
+        input.dpad[2] = true;
+        assert!(gate.filter(input).world_direction(&basis).z < -0.99);
+        input.dpad[2] = false;
+        input.stick = [0.; 2];
+        gate.observe(input);
+        input.stick = [0., -0.5];
+        assert!(gate.filter(input).world_direction(&basis).z > 0.99);
     }
 
     #[test]
@@ -475,6 +541,7 @@ impl AdventureDirector {
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
                 footsteps: FieldFootsteps::default(),
+                scene_movement_gate: SceneMovementGate::default(),
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
@@ -612,6 +679,7 @@ impl AdventureDirector {
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
                 footsteps: FieldFootsteps::default(),
+                scene_movement_gate: SceneMovementGate::default(),
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
@@ -793,6 +861,8 @@ impl IDirectorImpl for AdventureDirector {
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         {
             let mut props = self.props_mut();
+            let movement = MovementInput::sample(&*props.input_engine.borrow());
+            props.scene_movement_gate.observe(movement);
             if let Some(phase) = props.pending_load {
                 props.update_field_footsteps(None);
                 props.finish_npc_interaction();
@@ -1067,6 +1137,7 @@ struct AdventureDirectorProps {
     camera_rotation: f32,
     hazard_cooldown: f32,
     footsteps: FieldFootsteps,
+    scene_movement_gate: SceneMovementGate,
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
@@ -2624,6 +2695,31 @@ impl AdventureDirectorProps {
         }
         self.scene_manager.unload_all_scenes();
         self.scene_manager.push_scene(scene);
+        self.latch_scene_movement();
+    }
+
+    fn latch_scene_movement(&mut self) {
+        if self.sce_vm.state().asset_mgr().game().is_pal3_family() {
+            self.scene_movement_gate
+                .latch(MovementInput::sample(&*self.input_engine.borrow()));
+        }
+    }
+
+    fn field_movement_input(&self) -> MovementInput {
+        self.scene_movement_gate
+            .filter(MovementInput::sample(&*self.input_engine.borrow()))
+    }
+
+    fn update_field_script(&mut self, delta_sec: f32) {
+        let previous = self.scene_manager.scn_scene();
+        self.sce_vm.update(delta_sec);
+        if let Some(current) = self.scene_manager.scn_scene()
+            && previous
+                .as_ref()
+                .is_none_or(|scene| scene.ptr_value() != current.ptr_value())
+        {
+            self.latch_scene_movement();
+        }
     }
 
     fn restore_scene(&mut self) {
@@ -2718,25 +2814,15 @@ impl AdventureDirectorProps {
         } else {
             None
         };
+        let basis = camera_basis.unwrap_or_else(|| scene.camera().transform().matrix().clone());
+        let input = self.field_movement_input();
         let keyboard = if game.is_pal3_family() {
-            pal3_keyboard_motion(
-                &*self.input_engine.borrow(),
-                &camera_basis.unwrap_or_else(|| scene.camera().transform().matrix().clone()),
-                controller.state() == RoleState::Running,
-            )
+            pal3_keyboard_motion(input, &basis, controller.state() == RoleState::Running)
         } else {
             None
         };
-        let (moving_direction, walking) = keyboard.unwrap_or_else(|| {
-            (
-                if let Some(basis) = camera_basis {
-                    get_moving_direction_with_basis(self.input_engine.clone(), &basis)
-                } else {
-                    get_moving_direction(self.input_engine.clone(), scene)
-                },
-                false,
-            )
-        });
+        let (moving_direction, walking) =
+            keyboard.unwrap_or_else(|| (input.world_direction(&basis), false));
         let nav_layer = controller.nav_layer();
         let target_position = scn.player_movement_target(
             nav_layer,
@@ -2854,34 +2940,21 @@ impl AdventureDirectorProps {
     }
 
     fn update_npc_interaction(&mut self, delta_sec: f32, blocked: bool) -> bool {
-        let Some(owner) = &mut self.npc_interaction else {
+        let Some(owner) = &self.npc_interaction else {
             return false;
         };
         if owner.script.is_some() {
             return true;
         }
-        let manual_movement = {
-            let input = self.input_engine.borrow();
-            [
-                Key::Left,
-                Key::Right,
-                Key::Up,
-                Key::Down,
-                Key::GamePadDPadLeft,
-                Key::GamePadDPadRight,
-                Key::GamePadDPadUp,
-                Key::GamePadDPadDown,
-            ]
-            .into_iter()
-            .any(|key| input.get_key_state(key).is_down())
-                || [Axis::LeftStickX, Axis::LeftStickY]
-                    .into_iter()
-                    .any(|axis| input.get_axis_state(axis).value().abs() >= 0.1)
-        };
+        let input = self.field_movement_input();
+        let manual_movement = input.arrows.iter().any(Option::is_some)
+            || input.dpad.contains(&true)
+            || input.stick != [0.; 2];
         if blocked || self.sce_vm.is_busy() || manual_movement {
             self.finish_npc_interaction();
             return false;
         }
+        let owner = self.npc_interaction.as_mut().unwrap();
         let scn = owner.scene.inner::<ScnScene>();
         match scn.step_npc_approach(&mut owner.interaction, delta_sec) {
             NpcApproach::Moving => {
@@ -2937,7 +3010,7 @@ impl AdventureDirectorProps {
             return None;
         }
         if self.update_row(delta_sec) {
-            self.sce_vm.update(delta_sec);
+            self.update_field_script(delta_sec);
             return None;
         }
         if self.update_encampment(delta_sec) {
@@ -2955,7 +3028,7 @@ impl AdventureDirectorProps {
             return None;
         }
         let was_loading = self.sce_vm.is_loading();
-        self.sce_vm.update(delta_sec);
+        self.update_field_script(delta_sec);
         self.check_npc_interaction_owner();
         if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
             match crate::openpal3::row::RowArena::enter(

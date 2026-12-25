@@ -74,49 +74,53 @@ pub fn get_moving_direction_with_basis(
     input: Rc<RefCell<dyn InputEngine>>,
     camera_mat: &Mat44,
 ) -> Vec3 {
-    let input = input.borrow_mut();
-    let mut local_direction = Vec3::new(0., 0., 0.);
+    MovementInput::sample(&*input.borrow()).world_direction(camera_mat)
+}
 
-    if input.get_key_state(Key::Up).is_down() || input.get_key_state(Key::GamePadDPadUp).is_down() {
-        local_direction = Vec3::add(&local_direction, &Vec3::new(0., 0., -1.));
+#[derive(Clone, Copy)]
+pub(crate) struct MovementInput {
+    pub arrows: [Option<bool>; 4],
+    pub dpad: [bool; 4],
+    pub stick: [f32; 2],
+}
+
+impl MovementInput {
+    pub(crate) fn sample(input: &dyn InputEngine) -> Self {
+        Self {
+            arrows: [Key::Left, Key::Right, Key::Up, Key::Down].map(|key| {
+                let state = input.get_key_state(key);
+                state.is_down().then(|| state.pressed())
+            }),
+            dpad: [
+                Key::GamePadDPadLeft,
+                Key::GamePadDPadRight,
+                Key::GamePadDPadUp,
+                Key::GamePadDPadDown,
+            ]
+            .map(|key| input.get_key_state(key).is_down()),
+            stick: [Axis::LeftStickX, Axis::LeftStickY].map(|axis| {
+                let value = input.get_axis_state(axis).value();
+                if value.abs() < 0.1 { 0. } else { value }
+            }),
+        }
     }
 
-    if input.get_key_state(Key::Down).is_down()
-        || input.get_key_state(Key::GamePadDPadDown).is_down()
-    {
-        local_direction = Vec3::add(&local_direction, &Vec3::new(0., 0., 1.));
+    pub(crate) fn world_direction(self, camera_mat: &Mat44) -> Vec3 {
+        let [left, right, up, down] =
+            std::array::from_fn(|i| f32::from(self.arrows[i].is_some() || self.dpad[i]));
+        let mut local_direction =
+            Vec3::new(right - left + self.stick[0], 0., down - up - self.stick[1]);
+        local_direction.normalize();
+
+        let mut world_direction_mat = Mat44::new_zero();
+        world_direction_mat[0][3] = local_direction.x;
+        world_direction_mat[1][3] = local_direction.y;
+        world_direction_mat[2][3] = local_direction.z;
+        let world_direction_mat = Mat44::multiplied(camera_mat, &world_direction_mat);
+
+        let world_direction = Vec3::new(world_direction_mat[0][3], 0., world_direction_mat[2][3]);
+        Vec3::normalized(&world_direction)
     }
-
-    let left_y = input.get_axis_state(Axis::LeftStickY).value();
-    let left_y = if left_y.abs() < 0.1 { 0. } else { left_y };
-    local_direction = Vec3::add(&local_direction, &Vec3::new(0., 0., -left_y));
-
-    if input.get_key_state(Key::Left).is_down()
-        || input.get_key_state(Key::GamePadDPadLeft).is_down()
-    {
-        local_direction = Vec3::add(&local_direction, &Vec3::new(-1., 0., 0.));
-    }
-
-    if input.get_key_state(Key::Right).is_down()
-        || input.get_key_state(Key::GamePadDPadRight).is_down()
-    {
-        local_direction = Vec3::add(&local_direction, &Vec3::new(1., 0., 0.));
-    }
-
-    let left_x = input.get_axis_state(Axis::LeftStickX).value();
-    let left_x = if left_x.abs() < 0.1 { 0. } else { left_x };
-
-    local_direction = Vec3::add(&local_direction, &Vec3::new(left_x, 0., 0.));
-    local_direction.normalize();
-
-    let mut world_direction_mat = Mat44::new_zero();
-    world_direction_mat[0][3] = local_direction.x;
-    world_direction_mat[1][3] = local_direction.y;
-    world_direction_mat[2][3] = local_direction.z;
-    let world_direction_mat = Mat44::multiplied(camera_mat, &world_direction_mat);
-
-    let world_direction = Vec3::new(world_direction_mat[0][3], 0., world_direction_mat[2][3]);
-    Vec3::normalized(&world_direction)
 }
 
 pub fn get_camera_rotation(
