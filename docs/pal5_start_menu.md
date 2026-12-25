@@ -767,6 +767,16 @@ as Prequel's `animalsound\n5038_touch.lua` use the pair to hold an NPC
 in place while it turns. Completed Prequel type-10 patrols also latch
 the pause; appending a new route alone does not resume them (`0x7c545a`).
 
+`npc.Stop(handle)` is different: its deferred handler stops the current task
+and enters idle without changing the route, cursor or pause latch (PAL5
+`0x8749c7` → `0x7a9ea0`, PAL5Q `0x8b1a97` → `0x7ae130`). It does not
+re-admit the patrol itself. The regular admission pass may restart an idle
+NPC's unpaused route from the saved cursor with fresh dwell (`0x7e9ae4`/
+`0x814bc4`), subject to the actor's queued work (`0x7db030`/`0x804840`).
+Yaobow keeps the route pending for its normal patrol update and defers
+it while a modeled move, turn, or follow owns the NPC; it does not recreate
+the native command queue. An explicitly paused route stays paused.
+
 Both titles also support ping-pong patrols: `npc.SetPatrolType` takes
 mode 1 for ascending indices or 2 for descending indices without
 resetting the next waypoint (PAL5 `0x873dcd`, PAL5Q `0x8b0d0d`).

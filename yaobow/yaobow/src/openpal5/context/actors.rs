@@ -312,6 +312,28 @@ impl NpcPatrol {
     }
 }
 
+impl Npc {
+    fn stop_motion(&mut self) {
+        self.move_target = None;
+        self.turn_target = None;
+        self.follow = None;
+        if let Some(patrol) = &mut self.patrol {
+            patrol.resume_pending = true;
+        }
+    }
+
+    fn advance_patrol(&mut self, dt: f32) -> Option<PatrolStep> {
+        let patrol = self.patrol.as_mut()?;
+        if self.move_target.is_some()
+            || (patrol.resume_pending && (self.turn_target.is_some() || self.follow.is_some()))
+        {
+            return None;
+        }
+        let pos = self.entity.transform().borrow().position();
+        patrol.advance(pos, dt, NPC_PATROL_SPEED)
+    }
+}
+
 pub(super) struct NpcFollow {
     target: FollowTarget,
     waiting: bool,
@@ -1331,16 +1353,7 @@ impl Pal5ScriptContext {
     fn update_patrols(&mut self, dt: f32) {
         let mut steps = Vec::new();
         for (&handle, npc) in &mut self.npcs {
-            let Some(patrol) = &mut npc.patrol else {
-                continue;
-            };
-            if npc.move_target.is_some()
-                || (patrol.resume_pending && (npc.turn_target.is_some() || npc.follow.is_some()))
-            {
-                continue;
-            }
-            let pos = npc.entity.transform().borrow().position();
-            if let Some(step) = patrol.advance(pos, dt, NPC_PATROL_SPEED) {
+            if let Some(step) = npc.advance_patrol(dt) {
                 steps.push((handle, step));
             }
         }
@@ -1609,10 +1622,7 @@ impl Pal5ScriptContext {
 
     pub fn npc_stop(&mut self, handle: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            npc.move_target = None;
-            npc.turn_target = None;
-            npc.patrol = None;
-            npc.follow = None;
+            npc.stop_motion();
         }
         self.play_npc_anim(handle as i32, IDLE, true);
     }
@@ -3052,6 +3062,51 @@ mod tests {
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         }
+    }
+
+    #[test]
+    fn npc_stop_preserves_patrol_cursor_and_waits_for_readmission() {
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+        let mut npc = test_npc(42, 1, pos);
+        npc.patrol = Some(NpcPatrol {
+            points: vec![[0.0, 0.0, 5.0], [30.0, 0.0, 0.0]],
+            ..NpcPatrol::default()
+        });
+        assert!(matches!(
+            npc.advance_patrol(0.1),
+            Some(PatrolStep::Arrive(0.0, 0.0, true))
+        ));
+        let target = Vec3::new(60.0, 0.0, 0.0);
+        npc.move_target = Some(NpcMove::locomotion(target, GameType::PAL5, RUN, 1.0));
+        npc.follow = Some(NpcFollow::new(FollowTarget::Npc(43)));
+        npc.turn_target = Some(0.5);
+        npc.stop_motion();
+        assert!(npc.move_target.is_none() && npc.follow.is_none() && npc.turn_target.is_none());
+
+        npc.turn_target = Some(1.0);
+        assert!(npc.advance_patrol(0.5).is_none());
+        npc.turn_target = None;
+        assert!(matches!(
+            npc.advance_patrol(0.5),
+            Some(PatrolStep::Move(15.0, 0.0, 30.0, 0.0, 15.0))
+        ));
+    }
+
+    #[test]
+    fn npc_stop_does_not_unpause_an_explicitly_paused_patrol() {
+        let mut npc = test_npc(42, 1, Vec3::new(0.0, 0.0, 0.0));
+        npc.patrol = Some(NpcPatrol {
+            points: vec![[30.0, 0.0, 0.0], [60.0, 0.0, 0.0]],
+            ..NpcPatrol::default()
+        });
+        npc.patrol.as_mut().unwrap().set_paused(true);
+        npc.stop_motion();
+        assert!(npc.advance_patrol(10.0).is_none());
+        npc.patrol.as_mut().unwrap().set_paused(false);
+        assert!(matches!(
+            npc.advance_patrol(0.5),
+            Some(PatrolStep::Move(15.0, 0.0, 30.0, 0.0, 15.0))
+        ));
     }
 
     #[test]
