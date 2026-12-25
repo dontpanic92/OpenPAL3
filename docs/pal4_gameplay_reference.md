@@ -5886,6 +5886,45 @@ no repeat while touching, re-entry, visibility reset, and an overlapping
 missing callback. A separate overlap regression checks rejection of an
 active key and admission of a distinct callback later in the scan.
 
+#### Control ownership versus movement EVF dispatch
+
+Script occupancy and input lock are separate. In both retail builds,
+`giPlayerLock` stores mode 0 through `0x004236b0`; the ordinary input
+controller exits at `0x00424369` before its arena-ready check, walking,
+and action/interaction selection. This does not disable the EVF collision
+registry. When a movement scan is supplied, the class-1 contact virtual
+(`0x005a8dd0`) checks the prior contact value and the exact `scene[function]`
+registry key (`0x007dc8f0`), not player mode or whether some other context
+is present. This differs from TimeScript and GOB script-task admission.
+
+An isolated replay in both dumps used `M08/3`'s `cameraChange1_1` →
+`M08[func7006]`. It supplied the two body-sphere misses and the lower
+feet-ray hit corresponding to the authored triangles at XZ `(-611, 383)`,
+and ran the native collision scan, callback, context insertion and executor
+selection/retirement. With the registry empty, a suspended field context,
+or a suspended GOB task context, the first hit preserved the supplied step
+and registered the EVF without executing it inline. The next executor tick
+selected the EVF ahead of the older context. Continued contact did not
+repeat; exit and re-entry while the same key was registered rejected the
+duplicate but latched the new contact. Retiring the wrapper did not retry
+that contact: another exit and re-entry was necessary. The dispatcher
+writes the latch at `0x005fea77` / `0x005feaf1` regardless of admission and
+clears it on a miss at `0x005feb1e`. In a separate locked/busy control, a
+direct barrier hit cancelled displacement and stopped the scan before
+script admission.
+
+The replay supplied geometry query results, string/runtime boundaries and
+script-wrapper execution results. Running the collision routine directly
+with mode 0 proves dispatch behavior **if scanned**, not that locked manual
+movement or script-driven position changes produce a scan. The port's
+movement scan at the same M08 point against the real EVF triangles matched
+the contact/duplicate/re-entry sequence. Its scheduler separately verifies
+next-tick selection ahead of a suspended context; its party controller
+blocks ordinary movement on control lock rather than gating class-1
+admission on VM occupancy. No runtime change was needed for this case; a
+live approach, the authored callback's side effects, and visuals were not
+verified by this replay.
+
 EVF clump boundaries are now computed from the nested RenderWare chunk
 headers. Atomic plugin headers are serialized, but their declared payloads
 are omitted. The surveyed loose retail set contains 287 EVFs with 16, 24,
