@@ -936,9 +936,14 @@ impl Pal5ScriptContext {
     }
 
     pub fn player_at(&self, x: f64, z: f64) -> bool {
-        self.player_move_target.is_none()
-            || ((self.player_pos.x - x as f32).abs() < 2.0
-                && (self.player_pos.z - z as f32).abs() < 2.0)
+        position_wait_ready(
+            Some(self.player_pos),
+            self.player_move_target.is_some(),
+            x,
+            None,
+            z,
+            1.0,
+        )
     }
 
     pub fn player_get_main_player(&mut self) -> f64 {
@@ -1573,16 +1578,15 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_at(&self, handle: f64, x: f64, y: Option<f64>, z: f64) -> bool {
-        let Some(npc) = self.npcs.get(&(handle as i32)) else {
-            return true;
-        };
-        let position = npc.entity.transform().borrow().position();
-        if self.game == shared::GameType::PAL5Q {
-            return npc.move_target.is_none() && prequel_npc_near(position, x, y, z);
-        }
-        (position.x - x as f32).abs() < 1.0
-            && y.is_none_or(|y| y == 0.0 || (position.y - y as f32).abs() < 1.0)
-            && (position.z - z as f32).abs() < 1.0
+        let npc = self.npcs.get(&((handle as f32).trunc() as i32));
+        position_wait_ready(
+            npc.map(|npc| npc.entity.transform().borrow().position()),
+            npc.is_some_and(|npc| npc.move_target.is_some()),
+            x,
+            y,
+            z,
+            5.0,
+        )
     }
 
     pub fn npc_animation_done(&self, handle: f64) -> bool {
@@ -1892,9 +1896,23 @@ fn has_facing(x: f32, z: f32) -> bool {
     length_squared.is_finite() && length_squared > 1e-8
 }
 
-fn prequel_npc_near(position: Vec3, x: f64, y: Option<f64>, z: f64) -> bool {
-    let target = Vec3::new(x as f32, y.map_or(position.y, |y| y as f32), z as f32);
-    Vec3::sub(&target, &position).norm() < 5.0
+fn position_wait_ready(
+    position: Option<Vec3>,
+    moving: bool,
+    x: f64,
+    y: Option<f64>,
+    z: f64,
+    radius: f32,
+) -> bool {
+    let Some(position) = position.filter(|_| !moving) else {
+        return false;
+    };
+    let y = y
+        .map(|y| (y as f32).trunc())
+        .filter(|&y| y > -99_998.0)
+        .unwrap_or(position.y);
+    let target = Vec3::new((x as f32).trunc(), y, (z as f32).trunc());
+    Vec3::sub(&target, &position).norm() < radius
 }
 
 fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
@@ -2133,12 +2151,52 @@ mod tests {
     }
 
     #[test]
-    fn prequel_npc_wait_uses_a_strict_five_unit_radius() {
-        let end = Vec3::new(2705.0, 20.0, 1103.0);
-        assert!(prequel_npc_near(end, 2705.0, None, 1100.0));
-        assert!(!prequel_npc_near(end, 2709.0, None, 1100.0));
-        assert!(!prequel_npc_near(end, 2705.0, Some(0.0), 1103.0));
-        assert!(prequel_npc_near(end, 2705.0, Some(20.0), 1103.0));
+    fn npc_position_wait_uses_a_strict_radius_and_keeps_explicit_zero_height() {
+        let end = Some(Vec3::new(2705.0, 20.0, 1103.0));
+        assert!(position_wait_ready(end, false, 2705.0, None, 1100.0, 5.0));
+        assert!(!position_wait_ready(end, false, 2709.0, None, 1100.0, 5.0));
+        assert!(!position_wait_ready(
+            end,
+            false,
+            2705.0,
+            Some(0.0),
+            1103.0,
+            5.0
+        ));
+        assert!(position_wait_ready(
+            end,
+            false,
+            2705.0,
+            Some(-99_998.0),
+            1103.0,
+            5.0
+        ));
+        assert!(!position_wait_ready(
+            end,
+            false,
+            2705.0,
+            Some(-99_997.0),
+            1103.0,
+            5.0
+        ));
+        assert!(!position_wait_ready(None, false, 2705.0, None, 1103.0, 5.0));
+        assert!(!position_wait_ready(end, true, 2705.0, None, 1103.0, 5.0));
+    }
+
+    #[test]
+    fn player_position_wait_requires_movement_to_finish_within_one_unit() {
+        let end = Some(Vec3::new(-3.0, 20.0, 4.0));
+        assert!(position_wait_ready(end, false, -3.9, None, 4.9, 1.0));
+        assert!(!position_wait_ready(end, true, -3.0, None, 4.0, 1.0));
+        assert!(!position_wait_ready(end, false, -4.0, None, 4.0, 1.0));
+        assert!(!position_wait_ready(
+            Some(Vec3::new(-3.8, 20.0, 4.8)),
+            false,
+            -3.0,
+            None,
+            4.0,
+            1.0,
+        ));
     }
 
     #[test]

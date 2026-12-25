@@ -1399,6 +1399,19 @@ the facing vector without reversing the displacement
 without requesting the forward command's camera release. Non-leader PAL5
 tasks and PAL5Q replay registration are not implemented here.
 
+`global.WaitForPlayerPos`, `WaitForNpcPos`, and `WaitForNpcPos3D` queue
+command 44 in both titles (PAL5 `0x87b460`/`0x879700`/`0x879860`, PAL5Q
+`0x8bad70`/`0x8b8740`/`0x8b88a0`). The scheduler truncates its float
+arguments to integers before the wait check (PAL5 `0x7de23a`, PAL5Q
+`0x807e7f`). Its pollers (`0x7db1e0`/`0x804a30`) require the leader to be
+strictly within one unit in XZ and in movement state 0. An NPC must exist
+and be strictly within five units; Y is ignored for the 2D wait or when
+the truncated Y is at most -99,998. Zero is an explicit 3D height. PAL5
+requires NPC movement state 0; PAL5Q also permits state 1. For the port's
+modeled position tasks, the wait checks distance and requires no active
+move target. Native per-tick scheduling and additional actor states are
+not replicated by the Lua polling harness.
+
 For dynamic actor contact, both retail titles read the integer
 `碰撞面积长` (length) and `碰撞面积宽` (width) from `npcdata.xml`
 (PAL5 `0x7ea938`/`0x7ea94f`; PAL5Q `0x815af7`/`0x815b0d`). NPC shape
