@@ -11,7 +11,7 @@ pub struct PathFile {
 #[derive(Debug)]
 pub struct CameraTrack {
     pub points: Vec<[f32; 3]>,
-    /// Authored pairs of curve parameter and normalized guide progress.
+    /// Authored pairs of normalized track progress and distance fraction.
     pub remap: Vec<[f32; 2]>,
 }
 

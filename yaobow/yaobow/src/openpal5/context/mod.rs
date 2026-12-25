@@ -14,6 +14,7 @@ mod actors;
 mod attachments;
 mod camera;
 mod difficulty;
+mod path_camera;
 pub(super) mod point_light;
 mod scene_title;
 mod ui;
@@ -196,10 +197,11 @@ struct Interactable {
     script_id: u32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone)]
 enum CameraMode {
     Static,
     FollowPlayer,
+    Path(Rc<path_camera::PathCamera>),
     BindNpc {
         handle: i32,
         offset: [f32; 3],
@@ -207,7 +209,7 @@ enum CameraMode {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SavedCamera {
     eye: Vec3,
     look: Vec3,
@@ -487,7 +489,7 @@ impl Pal5ScriptContext {
 
     pub fn set_script_active(&mut self, active: bool) {
         self.script_active = active;
-        if !active && self.player_control && self.cam_mode == CameraMode::Static {
+        if !active && self.player_control && matches!(self.cam_mode, CameraMode::Static) {
             self.cam_mode = CameraMode::FollowPlayer;
         }
     }
@@ -895,6 +897,12 @@ impl Pal5ScriptContext {
         if self.lerp.is_none() {
             match self.cam_mode {
                 CameraMode::FollowPlayer => self.update_follow_camera(world_dt),
+                CameraMode::Path(ref path) => {
+                    if let Some(actor) = self.leader_position() {
+                        let (eye, look) = path.pose(actor);
+                        self.apply_camera(eye, look);
+                    }
+                }
                 CameraMode::BindNpc {
                     handle,
                     offset,
@@ -1093,6 +1101,16 @@ impl Pal5ScriptContext {
                     self.scene_manager.pop_scene();
                 }
                 self.scene = None;
+                if matches!(self.cam_mode, CameraMode::Path(_)) {
+                    self.cam_mode = CameraMode::FollowPlayer;
+                }
+                if self
+                    .saved_camera
+                    .as_ref()
+                    .is_some_and(|saved| matches!(saved.mode, CameraMode::Path(_)))
+                {
+                    self.saved_camera = None;
+                }
                 self.scene_title = None;
                 self.npcs.clear();
                 self.world_effects.clear();

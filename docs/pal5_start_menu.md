@@ -1322,13 +1322,25 @@ destination's loaded byte-grid cell and casts a separate mask-7 floor ray from
 current Y + 20. The grid check does not supply height. A missing grid or
 out-of-range cell lets the floor query proceed; a drop of 50 units or more
 stops the step without retrying. The directional action can retry blocked
-steps while armed and checks the accepted floor normal before publishing the
-new position. NPC patrols retain their existing policy. Legacy packed grids
-and the retail neighbor-cell mask for choosing recovery directions on a
-floor miss are not modeled by the player controller.
+steps while armed. After a step succeeds, a second floor ray starts at the
+accepted Y + 10 to check for movement into a steep slope. Its hit height does
+not replace the first ray's accepted Y, even when it hits an upper surface
+(PAL5 `0x7ba3a3`–`0x7ba54f`, PAL5Q `0x7c1a23`–`0x7c1bcf`).
+A destination-cell rejection or a floor ray miss uses the
+current cell's 3-by-3 blocked-neighbor mask, with the four two-cell cardinal
+probes folded into it, to select an octant-specific recovery direction.
+Retail uses an empty mask within two cells of the grid edge or when the grid
+is missing. NPC patrols retain their existing policy; legacy packed grids
+are not used by the port's player controller.
 
-The scene loads optional named camera tracks from `Map/<map>/PathFile.pth`,
-preferring the loose file before the mounted package. The tracks retain their
-authored XYZ control points and parameter pairs. This only establishes asset
-loading and lookup; camera mode 3 still needs its distance-based spline
-sampler, live actor anchoring, and pose transition logic.
+The scene loads named camera tracks from `Map/<map>/PathFile.pth`, preferring
+the loose file before the mounted package. `ChangeCameraPath(eye, guide)`
+binds both names for mode 3. It projects the live leader's XZ onto the bounded
+line between the sampled guide endpoints, inverts the guide's distance
+remap, then applies the eye track's remap to sample the eye by 3D distance.
+Both titles generate 30 uniform cubic B-spline samples per four-point span;
+the distance sampler interpolates from the leading sample using a signed
+fraction measured from the segment end (PAL5 `0x7a24f0`, `0x7a2b90`; PAL5Q
+`0x7a60f0`, `0x7a6790`). The look target is the live leader position plus the
+retail base Y offset of 30. Additional controller offsets, conditional pose
+corrections, obstruction, and mode transitions are not yet modeled.

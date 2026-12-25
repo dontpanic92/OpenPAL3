@@ -593,7 +593,7 @@ impl Pal5ScriptContext {
         self.player_control = on != 0.0;
         if self.player_control {
             self.player_move_target = None;
-            if self.cam_mode == CameraMode::Static {
+            if matches!(self.cam_mode, CameraMode::Static) {
                 self.cam_mode = CameraMode::FollowPlayer;
             }
             self.set_leader_anim(200, true);

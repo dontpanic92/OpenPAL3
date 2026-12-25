@@ -1,10 +1,11 @@
-use std::os::raw::c_char;
+use std::{ffi::CStr, os::raw::c_char, rc::Rc};
 
 use radiance::comdef::IEntityExt;
 use radiance::math::Vec3;
 use radiance::scene::CoreScene;
 use rand::Rng;
 
+use super::path_camera::PathCamera;
 use super::{CameraLerp, CameraMode, Pal5ScriptContext, SavedCamera};
 
 pub(super) enum LerpTiming {
@@ -166,9 +167,27 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn camera_change_path(&mut self, _cam: *const c_char, _path: *const c_char) {
+    pub fn camera_change_path(&mut self, cam: *const c_char, path: *const c_char) {
+        if cam.is_null() || path.is_null() {
+            log::warn!("PAL5: ChangeCameraPath requires both track names");
+            return;
+        }
+        let (cam, path) = unsafe { (CStr::from_ptr(cam), CStr::from_ptr(path)) };
+        let Some((eye, guide)) = self.scene.as_ref().and_then(|scene| {
+            Some((
+                scene.camera_track(cam.to_bytes())?,
+                scene.camera_track(path.to_bytes())?,
+            ))
+        }) else {
+            log::warn!("PAL5: missing camera tracks {cam:?} and/or {path:?}");
+            return;
+        };
+        let Some(camera) = PathCamera::new(eye, guide) else {
+            log::warn!("PAL5: unusable camera track pair {cam:?}, {path:?}");
+            return;
+        };
         self.lerp = None;
-        self.cam_mode = CameraMode::FollowPlayer;
+        self.cam_mode = CameraMode::Path(Rc::new(camera));
     }
 
     pub fn camera_change_fix_degree(&mut self, dist: f64, pitch_deg: f64, yaw_deg: f64) {
@@ -185,7 +204,7 @@ impl Pal5ScriptContext {
         self.saved_camera = Some(SavedCamera {
             eye: self.cam_eye,
             look: self.cam_look,
-            mode: self.cam_mode,
+            mode: self.cam_mode.clone(),
         });
     }
 
