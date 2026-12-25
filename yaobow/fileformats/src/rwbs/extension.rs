@@ -225,6 +225,8 @@ pub struct UserDataPlugin {
     data: HashMap<String, Vec<UserData>>,
     #[serde(skip)]
     indexed_strings: Vec<String>,
+    #[serde(skip)]
+    first_string: Option<String>,
 }
 
 impl UserDataPlugin {
@@ -232,6 +234,7 @@ impl UserDataPlugin {
         let entry_count = cursor.read_u32_le()?;
         let mut data = HashMap::new();
         let mut indexed_strings = Vec::new();
+        let mut first_string = None;
         for index in 0..entry_count as usize {
             let entry_name = Self::read_string(cursor)?;
             let ty = cursor.read_u32_le()?;
@@ -250,12 +253,16 @@ impl UserDataPlugin {
             if let Some(UserData::String(value)) = items.get(index) {
                 indexed_strings.push(value.clone());
             }
+            if index == 0 {
+                first_string = items.first().and_then(UserData::get_string);
+            }
             data.insert(entry_name, items);
         }
 
         Ok(Self {
             data,
             indexed_strings,
+            first_string,
         })
     }
 
@@ -274,6 +281,7 @@ impl UserDataPlugin {
         Self {
             data,
             indexed_strings: Vec::new(),
+            first_string: None,
         }
     }
 
@@ -281,6 +289,15 @@ impl UserDataPlugin {
         let length = cursor.read_u32_le()?;
         cursor.read_string(length as usize)
     }
+}
+
+/// String value zero of UserData array zero, regardless of the array name.
+pub fn first_userdata_string(extensions: &[Extension]) -> Option<&str> {
+    let plugin = extensions.iter().find_map(|extension| match extension {
+        Extension::UserDataPlugin(plugin) => Some(plugin),
+        _ => None,
+    })?;
+    plugin.first_string.as_deref()
 }
 
 #[derive(Debug, Serialize)]

@@ -6,7 +6,7 @@ use crosscom::ComRc;
 use fileformats::rwbs::{
     Matrix44f, TexCoord, Triangle, Vec3f,
     clump::Clump,
-    extension::{Extension, SkinPlugin, UserData},
+    extension::{Extension, SkinPlugin, UserData, first_userdata_string},
     frame::Frame,
     geometry::Geometry,
     material::Material,
@@ -885,8 +885,11 @@ fn load_clump(
                 .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
         }
         let hidden_hook = is_untextured_hook_marker(frame, geometry);
-        if frame_prt(frame).as_deref().is_some_and(is_hidden_prt)
-            || (config.pal5_material_rules && is_pal5_geometry_helper(&geometry.extensions))
+        let hidden_frame = frame_prt(frame).as_deref().is_some_and(|tag| {
+            is_hidden_prt(tag) && (!config.pal5_material_rules || !tag.starts_with("[^"))
+        });
+        if hidden_frame
+            || (config.pal5_material_rules && is_pal5_collision_atomic(frame, &geometry.materials))
             || hidden_mount
             || hidden_hook
         {
@@ -1055,7 +1058,7 @@ fn geometry_has_texture(geometry: &fileformats::rwbs::geometry::Geometry) -> boo
 /// Decide whether an atomic's frame is a **non-renderable helper** that
 /// must be skipped at load time.
 ///
-/// PAL5 stamps a UserData tag on frames and geometry. A leading
+/// PAL5 stamps a UserData tag on frames and materials. A leading
 /// bracket token classifies the frame; the meanings observed across
 /// PAL5 assets are:
 ///
@@ -1092,21 +1095,29 @@ fn is_hidden_prt(tag: &str) -> bool {
     matches!(tag.as_bytes(), [b'[', b'^' | b'~' | b'S', ..])
 }
 
-fn is_pal5_geometry_helper(extensions: &[Extension]) -> bool {
-    let tag = |key| {
-        extensions.iter().find_map(|extension| {
-            let Extension::UserDataPlugin(data) = extension else {
-                return None;
-            };
-            match data.data().get(key)?.first()? {
-                UserData::String(tag) if !tag.is_empty() => Some(tag.as_str()),
-                _ => None,
-            }
-        })
+fn is_pal5_collision_atomic(frame: &Frame, materials: &[Material]) -> bool {
+    first_userdata_string(frame.extensions()).is_some_and(has_pal5_caret_tag)
+        || materials
+            .iter()
+            .filter_map(|material| material.first_userdata_string.as_deref())
+            .any(has_pal5_caret_tag)
+}
+
+fn has_pal5_caret_tag(tag: &str) -> bool {
+    let Some(tag) = tag.strip_prefix('[') else {
+        return false;
     };
-    tag("prt")
-        .or_else(|| tag("name"))
-        .is_some_and(is_hidden_prt)
+    let mut bytes = tag.bytes().take_while(|byte| !matches!(byte, b']' | 0));
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'^' => return true,
+            b'@' => {
+                bytes.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn has_part_slot(tag: &str) -> bool {
@@ -5467,13 +5478,19 @@ mod foliage_tag_tests {
     }
 
     fn tag_extension(key: &str, tag: &str) -> super::Extension {
-        let mut data = 1u32.to_le_bytes().to_vec();
-        data.extend_from_slice(&(key.len() as u32).to_le_bytes());
-        data.extend_from_slice(key.as_bytes());
-        data.extend_from_slice(&3u32.to_le_bytes());
-        data.extend_from_slice(&1u32.to_le_bytes());
-        data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
-        data.extend_from_slice(tag.as_bytes());
+        tag_extensions(&[(key, tag)])
+    }
+
+    fn tag_extensions(tags: &[(&str, &str)]) -> super::Extension {
+        let mut data = (tags.len() as u32).to_le_bytes().to_vec();
+        for (key, tag) in tags {
+            data.extend_from_slice(&(key.len() as u32).to_le_bytes());
+            data.extend_from_slice(key.as_bytes());
+            data.extend_from_slice(&3u32.to_le_bytes());
+            data.extend_from_slice(&1u32.to_le_bytes());
+            data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            data.extend_from_slice(tag.as_bytes());
+        }
         let header = ChunkHeader {
             ty: ChunkType::PLUGIN_USERDATA,
             length: data.len() as u32,
@@ -5492,18 +5509,33 @@ mod foliage_tag_tests {
     }
 
     #[test]
-    fn pal5_geometry_tags_hide_collision_shapes_without_hiding_hulls() {
+    fn pal5_collision_tags_use_the_first_frame_or_material_userdata_string() {
+        let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
+        frame.extensions.push(tag_extensions(&[
+            ("arbitrary", "ship"),
+            ("prt", "[^]not the first array"),
+        ]));
         for (key, tag, hidden) in [
-            ("name", "[^~]Object02Shape", true),
-            ("prt", "[^]Object03Shape", true),
-            ("name", "[$OG]objobjboat07Shape", false),
-            ("prt", "[($]objobjboat07Shape", false),
+            ("name", "[^~{3}]24 - Default", true),
+            ("prt", "[^{3}]24 - Default", true),
+            ("anything", "[~^]helper", true),
+            ("name", "[$OG]hull", false),
+            ("prt", "[($]sail^suffix", false),
+            ("prt", "[@^]not a collision tag", false),
         ] {
+            let extensions = [tag_extension(key, tag)];
+            let material = super::Material {
+                first_userdata_string: super::first_userdata_string(&extensions).map(str::to_owned),
+                ..Default::default()
+            };
             assert_eq!(
-                super::is_pal5_geometry_helper(&[tag_extension(key, tag)]),
-                hidden
+                super::is_pal5_collision_atomic(&frame, &[material]),
+                hidden,
+                "{tag}",
             );
         }
+        frame.extensions[0] = tag_extension("arbitrary", "[^]frame");
+        assert!(super::is_pal5_collision_atomic(&frame, &[]));
     }
 
     #[test]

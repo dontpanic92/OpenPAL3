@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::rwbs::{ChunkHeader, ChunkType, check_ty, extension::Extension};
 
-use super::extension::UserData;
+use super::extension::{UserData, first_userdata_string};
 #[derive(Debug, Serialize, Clone, Default)]
 pub struct Texture {
     pub filter_mode: u32,
@@ -75,6 +75,9 @@ pub struct Material {
     pub has_uv_anim: bool,
     /// PAL5 material render tags from the separate `PLUGIN_USERDATA prt` entry.
     pub prt: Option<String>,
+    /// Positional PAL5 render tag read independently of the UserData key.
+    #[serde(skip)]
+    pub first_userdata_string: Option<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
     /// EXTENSION chunk (`extension::LightMapPlugin`, MatFX type 4 / Dual).
     /// The texture's `name` is the atlas (e.g. `"Cylinder1746LightingMap"`);
@@ -128,6 +131,7 @@ impl Material {
         let has_uv_anim = uv_anim_name.is_some();
         let userdata_name = userdata_string(&extensions, "name").or(uv_anim_name);
         let prt = userdata_string(&extensions, "prt");
+        let first_userdata_string = first_userdata_string(&extensions).map(str::to_owned);
         let matfx_type = extensions.iter().find_map(|extension| match extension {
             Extension::LightMapPlugin(plugin) => plugin.matfx_type(),
             _ => None,
@@ -151,6 +155,7 @@ impl Material {
             userdata_name,
             has_uv_anim,
             prt,
+            first_userdata_string,
             lightmap,
             matfx_type,
             bump_map,
@@ -384,6 +389,10 @@ mod tests {
         let mat = Material::read(&mut cursor).expect("parse material");
         assert_eq!(mat.userdata_name.as_deref(), Some("Material #6662438"));
         assert_eq!(mat.prt.as_deref(), Some("[C$*]wake"));
+        assert_eq!(
+            mat.first_userdata_string.as_deref(),
+            Some("Material #6662438")
+        );
     }
 
     #[test]

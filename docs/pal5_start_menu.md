@@ -752,12 +752,17 @@ clamps it, and applies the authored keyframe opacity. Placement and
 ordinary alpha and additive tracks are unchanged.
 
 The opening dock pan exposed the blue/yellow missing-texture image on
-the ships' collision geometry. `jz_mingzhou_chuan04.dff` puts `[^]` and
-`[^~]` on geometry UserData `name`; `jz_mingzhou_chuan05.dff` puts the
-same tags on geometry `prt`. The hull and sails have separate visible
-tags. The PAL5 DFF renderer now recognizes both geometry tag keys in
-addition to filtering helper tags on frames. This does not change ship
-placement, textures, or animation.
+the ships' collision atomics. Retail reads string zero of UserData array
+zero on each material and the atomic's frame, not the geometry's name or
+shape. A caret in the leading bracket sets `0x80000000`; the ordinary
+draw traversal rejects the whole atomic when that bit is set (Prequel
+`0x55e88f`, `0x55ef05`, `0x55f037`, `0x6ad949`; PAL5 `0x55e13f`,
+`0x55e7b5`, `0x55e8e7`, `0x6ac3b9`). In `jz_mingzhou_chuan04.dff`
+the first material array is named `name`, and in `jz_mingzhou_chuan05.dff`
+it is named `prt`; both carry the caret in the same positionally read
+string. The hull and sails do not carry the bit. Yaobow now rejects
+caret-marked atomics before mesh creation without consulting either key
+or the geometry's duplicate tag.
 
 The Prequel environment loader reads the camera-relative sky height from the
 footer after the versioned water records (`0x765d64`–`0x765d79`). Retail's
