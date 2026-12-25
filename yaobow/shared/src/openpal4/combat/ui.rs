@@ -28,6 +28,7 @@ use super::{
     },
 };
 use crate::loaders::cegui::imageset as cegui_imageset;
+use crate::openpal4::native_ui::{ListChrome, Rect};
 use crate::openpal4::states::persistent_state::Pal4PersistentState;
 
 /// Uploaded PAL4 combat portrait atlas (`zhangdouxiaotouxiang_0.imageset`).
@@ -529,6 +530,13 @@ fn popup_opacity(kind: PopupKind, age: f32, lifetime: f32) -> f32 {
 }
 
 #[derive(Debug, Default)]
+struct CombatListCursor {
+    hover: usize,
+    selected: Option<usize>,
+    pressed: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct CombatHudState {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
@@ -537,6 +545,8 @@ pub struct CombatHudState {
     pub submenu_nav_delta: i32,
     pub submenu_tab_delta: i32,
     pub submenu_confirm: bool,
+    list_cursor: CombatListCursor,
+    last_list_pointer: Option<(f32, f32)>,
     pub magic_element_filter: Option<usize>,
     pub item_category_filter: Option<i32>,
     pub(super) selector_target: Option<CombatantId>,
@@ -629,6 +639,7 @@ impl CombatHudState {
             self.submenu = CommandSubmenu::Root;
             self.selector_target = None;
             self.submenu_scroll = 0;
+            self.list_cursor = CombatListCursor::default();
             self.magic_element_filter = None;
             self.item_category_filter = None;
         }
@@ -640,6 +651,7 @@ impl CombatHudState {
             self.selector_target = None;
             self.submenu_scroll = 0;
             self.submenu_selected = 0;
+            self.list_cursor = CombatListCursor::default();
             self.submenu_nav_delta = 0;
             self.submenu_tab_delta = 0;
             self.submenu_confirm = false;
@@ -2224,6 +2236,7 @@ fn render_command_panel(
     let actor = sim.combatant(actor_id)?;
     let x0 = 16.0;
     let panel_w = 212.0;
+    let pointer_moved = hud.last_list_pointer.replace((mx, my)) != Some((mx, my));
 
     // Right-click cancels any open combat submenu back to the root action console.
     if hud.submenu != CommandSubmenu::Root && ui.mouse_clicked(1) {
@@ -2509,6 +2522,7 @@ fn render_command_panel(
                     active_elem = next;
                     hud.submenu_scroll = 0;
                     hud.submenu_selected = 0;
+                    hud.list_cursor = CombatListCursor::default();
                 }
             }
             hud.magic_element_filter = Some(active_elem);
@@ -2555,6 +2569,7 @@ fn render_command_panel(
                     if hov && clicked && active_elem != elem_idx {
                         hud.magic_element_filter = Some(elem_idx);
                         hud.submenu_scroll = 0;
+                        hud.list_cursor = CombatListCursor::default();
                     }
                 }
                 let r = find_window_rect(ml, "List", w, h)
@@ -2644,8 +2659,9 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                using_cegui,
-                hud.bust_portraits.as_ref(),
+                magic_layout.and_then(|layout| layout.list_chrome.as_ref()),
+                &mut hud.list_cursor,
+                pointer_moved,
                 "没有符合条件的仙术",
             );
             let desc_idx = hovered_idx.or_else(|| {
@@ -2833,8 +2849,9 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                using_cegui,
-                hud.bust_portraits.as_ref(),
+                stunt_layout.and_then(|layout| layout.list_chrome.as_ref()),
+                &mut hud.list_cursor,
+                pointer_moved,
                 "没有可用特技",
             );
             let desc_idx = hovered_idx.or_else(|| {
@@ -2912,6 +2929,7 @@ fn render_command_panel(
                     active_cat = next;
                     hud.submenu_scroll = 0;
                     hud.submenu_selected = 0;
+                    hud.list_cursor = CombatListCursor::default();
                 }
             }
             hud.item_category_filter = Some(active_cat);
@@ -2950,6 +2968,7 @@ fn render_command_panel(
                     if hov && clicked && !active {
                         hud.item_category_filter = Some(cat);
                         hud.submenu_scroll = 0;
+                        hud.list_cursor = CombatListCursor::default();
                     }
                 }
                 let r = find_window_rect(pl, "List", w, h)
@@ -3017,8 +3036,9 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                using_cegui,
-                hud.bust_portraits.as_ref(),
+                prop_layout.and_then(|layout| layout.list_chrome.as_ref()),
+                &mut hud.list_cursor,
+                pointer_moved,
                 "没有可用战斗物品",
             );
             let desc_idx = hovered_idx.or_else(|| {
@@ -4577,13 +4597,15 @@ fn render_scrollable_list(
     mx: f32,
     my: f32,
     clicked: bool,
-    using_cegui: bool,
-    gy0_atlas: Option<&CombatChromeAtlas>,
+    chrome: Option<&ListChrome>,
+    cursor: &mut CombatListCursor,
+    pointer_moved: bool,
     empty_label: &str,
 ) -> (Option<usize>, Option<usize>) {
     if items.is_empty() {
         *scroll = 0;
         *selected = 0;
+        *cursor = CombatListCursor::default();
         ui.text_at_small(x + 6.0, y + 14.0, 0.12, 0.18, 0.26, 0.95, empty_label);
         return (None, None);
     }
@@ -4594,7 +4616,20 @@ fn render_scrollable_list(
     if *scroll > max_scroll {
         *scroll = max_scroll;
     }
-    step_submenu_selection(selected, scroll, items.len(), visible, nav_delta);
+    if chrome.is_some() {
+        cursor.hover = cursor.hover.min(items.len() - 1);
+        cursor.selected = cursor.selected.filter(|&idx| idx < items.len());
+        let next = cursor
+            .hover
+            .saturating_add_signed(nav_delta as isize)
+            .min(items.len() - 1);
+        if next != cursor.hover {
+            cursor.hover = next;
+            *scroll = (*scroll).clamp((next + 1).saturating_sub(visible), next);
+        }
+    } else {
+        step_submenu_selection(selected, scroll, items.len(), visible, nav_delta);
+    }
 
     // Mouse-wheel scrolling when pointer is over the list region.
     let over_list = mx >= x && mx <= x + w && my >= y && my <= y + h;
@@ -4614,38 +4649,62 @@ fn render_scrollable_list(
     let mut picked = None;
     let mut hovered = None;
     let end = (*scroll + visible).min(items.len());
+    let down = chrome.is_some() && ui.mouse_down(0);
+    if let Some(chrome) = chrome {
+        let over_body = over_list && mx <= x + item_w;
+        let hit = over_body
+            .then(|| *scroll + ((my - y) / row_step) as usize)
+            .filter(|&idx| idx < end);
+        if pointer_moved && let Some(idx) = hit {
+            cursor.hover = idx;
+        }
+        if clicked && over_body {
+            cursor.selected = hit;
+        }
+        let released = cursor.pressed && !down;
+        cursor.pressed = down && (cursor.pressed || (clicked && over_body));
+        hovered = Some(cursor.hover);
+        if (kb_confirm || (released && over_body)) && items[cursor.hover].2 {
+            picked = hovered;
+        }
+        for vis_idx in 0..end - *scroll {
+            let ry = y + vis_idx as f32 * row_step;
+            chrome.row_sep.draw(
+                ui,
+                Rect {
+                    x,
+                    y: ry + row_h,
+                    w: item_w,
+                    h: row_step - row_h,
+                },
+                0.0,
+                0.0,
+                1.0,
+            );
+        }
+    }
     for (vis_idx, idx) in (*scroll..end).enumerate() {
         let (left_col, right_col, enabled) = items[idx];
         let ry = y + vis_idx as f32 * row_step;
         let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
-        if is_hov {
+        if chrome.is_none() && is_hov {
             hovered = Some(idx);
             *selected = idx;
         }
         let is_selected = *selected == idx;
-        if using_cegui {
-            // Native `OiramLook/MultiColumnList` (`CombatPropertySelectWindow.xml` /
-            // `CombatMagicSelectWindow.xml` / `CombatStuntSelectWindow.xml`):
-            // transparent unselected rows over `zhangdoukuan` with a subtle row divider,
-            // and `gy0:xuanzhekuang` highlight ONLY on the active/hovered row.
-            if is_selected || is_hov {
-                let drew_hl = gy0_atlas.is_some_and(|atlas| {
-                    atlas.draw(ui, "xuanzhekuang", x, ry, x + item_w, ry + row_h)
-                });
-                if !drew_hl {
-                    ui.fill_rect(x, ry, x + item_w, ry + row_h, 0.22, 0.50, 0.72, 0.36);
-                }
+        if let Some(chrome) = chrome {
+            let row = Rect {
+                x,
+                y: ry,
+                w: item_w,
+                h: row_h,
+            };
+            if cursor.selected == Some(idx) {
+                chrome.selection.draw(ui, row, 0.0, 0.0, 1.0);
             }
-            ui.fill_rect(
-                x + 4.0,
-                ry + row_h,
-                x + item_w - 4.0,
-                ry + row_h + 1.0,
-                0.22,
-                0.38,
-                0.52,
-                0.22,
-            );
+            if cursor.hover == idx {
+                chrome.hover.draw(ui, row, 0.0, 0.0, 1.0);
+            }
             let (tr, tg, tb, ta) = if !enabled {
                 (0.42, 0.48, 0.55, 0.88)
             } else {
@@ -4656,9 +4715,6 @@ fn render_scrollable_list(
                 let rw = estimate_small_text_width(right_col);
                 let rx = (x + item_w - rw - 10.0).max(x + item_w * 0.56);
                 ui.text_at_small(rx, ry + 4.0, tr, tg, tb, ta, right_col);
-            }
-            if enabled && is_hov && clicked {
-                picked = Some(idx);
             }
         } else {
             let combined = if right_col.is_empty() {
@@ -4683,11 +4739,48 @@ fn render_scrollable_list(
             }
         }
     }
-    if picked.is_none() && kb_confirm && items.get(*selected).is_some_and(|&(_, _, ok)| ok) {
+    if chrome.is_none()
+        && picked.is_none()
+        && kb_confirm
+        && items.get(*selected).is_some_and(|&(_, _, ok)| ok)
+    {
         picked = Some(*selected);
     }
 
-    if need_bar {
+    if need_bar && let Some(chrome) = chrome {
+        let bx = x + w - bar_w;
+        let button_h = 18.0;
+        let up = Rect {
+            x: bx,
+            y,
+            w: bar_w,
+            h: button_h,
+        };
+        let down_button = Rect {
+            y: y + h - button_h,
+            ..up
+        };
+        let track = Rect {
+            y: y + button_h,
+            h: h - 2.0 * button_h,
+            ..up
+        };
+        chrome.track.draw(ui, track, 0.0, 0.0, 1.0);
+        for (rect, art, delta) in [(up, &chrome.up, -1), (down_button, &chrome.down, 1)] {
+            let over = rect.contains(mx, my);
+            art[if over && down { 2 } else { usize::from(over) }].draw(ui, rect, 0.0, 0.0, 1.0);
+            if over && clicked {
+                *scroll = scroll.saturating_add_signed(delta).min(max_scroll);
+            }
+        }
+        let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12.0, track.h);
+        let thumb = Rect {
+            y: track.y + (track.h - thumb_h) * (*scroll as f32 / max_scroll as f32),
+            h: thumb_h,
+            ..track
+        };
+        chrome.draw_thumb(ui, thumb, 4.0, thumb.contains(mx, my), 0.0, 0.0, 1.0);
+    } else if need_bar {
         let bx = x + w - bar_w;
         let btn_h = 18.0;
         if draw_button(
@@ -4774,6 +4867,109 @@ fn short_status(kind: StatusKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat layouts and atlases"]
+    fn stock_combat_lists_keep_hover_separate_and_paint_rows_before_scrollbar() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::native_ui::NativeLayout;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let (recording, ui) = RecordingUiHost::create();
+        for (name, selection_set, selection_image) in [
+            ("Magic", "gy0", "xuanzhekuang"),
+            ("Stunt", "OiramLook", "MultiListSelectionBrush"),
+            ("Property", "OiramLook", "MultiListSelectionBrush"),
+        ] {
+            let handle = UiLayoutHandle::try_create(
+                &vfs,
+                &format!("/gamedata/ui/layouts/Combat{name}SelectWindow.xml"),
+                cache.clone(),
+            )
+            .unwrap();
+            let art = NativeLayout(Some(handle.clone()));
+            let layout = super::super::cegui_layouts::CombatLayout::from_handle(handle);
+            let chrome = layout.list_chrome.as_ref().unwrap();
+            let texture = |set, image| {
+                let id = art.sprite(set, image).texture();
+                assert_ne!(id, 0, "{name}: {set}:{image}");
+                id
+            };
+            let selection = texture(selection_set, selection_image);
+            let hover = texture("gy0", "xuanzhekuang");
+            let dividers = texture("MultiList0", "xian");
+            let track = texture("MultiList0", "tiao");
+
+            for (width, height) in [(800.0, 600.0), (1440.0, 900.0)] {
+                let list = find_window_rect(&layout, "List", width, height).unwrap();
+                let mut cursor = CombatListCursor::default();
+                let (mut scroll, mut selected) = (0, 0);
+                let mut rows = vec![("other row", "", true); 32];
+                rows[..3].copy_from_slice(&[
+                    ("first", "", true),
+                    ("second", "", true),
+                    ("disabled", "", false),
+                ]);
+                let mut frame = |nav, confirm, moved, pressed, held| {
+                    recording.set_mouse_down(held);
+                    render_scrollable_list(
+                        &ui,
+                        list.x,
+                        list.y,
+                        list.w,
+                        list.h,
+                        &rows,
+                        &mut scroll,
+                        &mut selected,
+                        nav,
+                        confirm,
+                        list.x + 10.0,
+                        list.y + 8.0,
+                        pressed,
+                        Some(chrome),
+                        &mut cursor,
+                        moved,
+                        "",
+                    )
+                };
+                assert_eq!(frame(-1, false, true, false, false), (None, Some(0)));
+                assert_eq!(frame(1, false, false, false, false), (None, Some(1)));
+                recording.calls.borrow_mut().clear();
+                assert_eq!(frame(0, false, false, true, true), (None, Some(1)));
+                {
+                    let calls = recording.calls.borrow();
+                    let find = |predicate: &dyn Fn(&UiCall) -> bool| {
+                        calls.iter().position(predicate).unwrap()
+                    };
+                    let image = |id, y: f32| {
+                        find(&|call| {
+                            matches!(call, UiCall::ImageRect { texture_com_id, y0, .. }
+                                if *texture_com_id == id && (*y0 - y).abs() < 0.01)
+                        })
+                    };
+                    let text = |label| {
+                        find(&|call| matches!(call, UiCall::TextAt { s, .. } if s == label))
+                    };
+                    let first_brush = image(selection, list.y);
+                    let second_brush = image(hover, list.y + 24.0);
+                    let last_divider = image(dividers, list.y + 46.0);
+                    let scroll_track = image(track, list.y + 18.0);
+                    assert!(last_divider < first_brush && first_brush < text("first"));
+                    assert!(text("first") < second_brush && second_brush < text("second"));
+                    assert!(text("other row") < scroll_track);
+                }
+                assert_eq!(frame(0, false, false, false, false), (Some(1), Some(1)));
+                assert_eq!(frame(1, true, false, false, false), (None, Some(2)));
+                assert_eq!(frame(-1, true, false, false, false), (Some(1), Some(1)));
+                assert_eq!(frame(1, false, true, false, false), (None, Some(0)));
+            }
+        }
+    }
+
     use super::*;
     use crate::openpal4::gameplay::{
         GameplayCatalog, MagicDefinition, PropertyDefinition, StuntDefinition,

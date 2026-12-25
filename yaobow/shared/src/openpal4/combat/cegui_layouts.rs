@@ -25,6 +25,8 @@ use radiance_scripting::{
 
 use crate::loaders::cegui::{ui_layout_handle::UiLayoutHandle, ui_tree::build_ui_tree};
 
+use super::super::native_ui::{ListChrome, NativeLayout};
+
 /// Scaled screen-space rectangle `(x, y, w, h)` in pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct ScreenRect {
@@ -59,6 +61,7 @@ pub struct CombatLayout {
     native_size: [f32; 2],
     window_rects: HashMap<String, UiRect>,
     name_to_id: HashMap<String, u32>,
+    pub(super) list_chrome: Option<ListChrome>,
     _atlas_owner: ComRc<IUiLayoutHandle>,
 }
 
@@ -85,11 +88,16 @@ impl CombatLayout {
         }
         let mut name_to_id = HashMap::new();
         collect_node_ids(tree.roots(), &mut name_to_id);
+        let art = NativeLayout(Some(handle.clone()));
+        let list_chrome = art
+            .find("List")
+            .map(|_| ListChrome::from_window(&art, "List"));
         Self {
             tree: RefCell::new(tree),
             native_size,
             window_rects,
             name_to_id,
+            list_chrome,
             _atlas_owner: handle,
         }
     }

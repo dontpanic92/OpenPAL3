@@ -9744,6 +9744,33 @@ split and draw submission order in a recording host at 800x600 and
 1440x900. This is offline submission evidence, not a live image or
 audio comparison.
 
+#### Combat spell, stunt, and item list hover and paint order
+
+Both owned retail builds route Up/Down through CEGUI
+`MultiColumnList::upHoverItem` / `downHoverItem` (IAT `0x842148` /
+`0x84214c`, DLL RVAs `0x77b50` / `0x77be0`). The cursor stops at the
+first or last row rather than wrapping, and navigation reveals the
+newly hovered row. A populated refresh sets the initial hover at
+`0x5524a8` (Magic), `0x5532ba` (Property), and `0x554297` (Stunt),
+without mouse selection. The widget's selected row is separate. Click
+and Enter converge on the same combat handler (`0x552610`, `0x5533e0`,
+`0x554320`): each reads `getHoverItem` through `0x842150` and rejects
+a missing or disabled hover item, regardless of the row marked on
+mouse-down. A stationary pointer therefore does not override keyboard
+navigation, and pressing a row does not by itself dispatch a command.
+
+The three stock combat layouts use `gy0:xuanzhekuang` for hover.
+Magic also authors it for selection; Stunt and Property instead use
+`OiramLook:MultiListSelectionBrush`. Their row separator and scrollbar
+art come from `MultiList0`. The shared Rust combat renderer now reads
+those properties and submits row separators first, then selection,
+hover, and cells per row, with scrollbar art last over the list's
+existing geometry. This matches the relative ordering in the shared
+OIRAMLOOK list cache and CEGUI parent/child render path above. The
+recording-host regression uses all three stock layouts and compares
+submission order and activation at two viewport sizes. Exact native
+layout geometry and live visual/audio parity are not established here.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now
