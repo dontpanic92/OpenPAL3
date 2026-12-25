@@ -125,14 +125,15 @@ const NPC_INTERACTION_REACH: f32 = 12. * 5.;
 pub(crate) enum WorldInteraction {
     Procedure(u32),
     NpcProcedure(u32),
-    Npc(ComRc<IEntity>, u32),
+    Npc(ComRc<IEntity>, Option<u32>),
+    ConsumedNpc,
     Mechanism,
 }
 
 pub(crate) struct NpcInteraction {
     pub(crate) leader: ComRc<IEntity>,
     pub(crate) target: ComRc<IEntity>,
-    pub(crate) procedure: u32,
+    pub(crate) procedure: Option<u32>,
     saved_facing: Option<super::role_controller::NpcFacingState>,
     approach: Vec<Vec3>,
 }
@@ -1582,12 +1583,29 @@ impl ScnScene {
         }
         let plate_uses_contact = self.asset_mgr.game() == crate::GameType::PAL3
             && self.script_mutable_navigation().is_ok();
+        let pal3_family = self.asset_mgr.game().is_pal3_family();
+        let player_controller = self
+            .mechanism_player
+            .borrow()
+            .as_ref()
+            .and_then(|(player, _)| RoleController::get_role_controller(player.clone()));
+        let player_controller = player_controller
+            .as_ref()
+            .map(|owner| owner.inner::<RoleController>());
+        let frame = player_controller.map_or(*position, RoleController::physical_position);
         let mut mechanisms = self.mechanisms.borrow_mut();
         let mut candidates = Vec::new();
         for (index, mechanism) in mechanisms.iter().enumerate() {
             if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
                 || mechanism.layer as usize != layer
                 || (mechanism.kind == 29 && plate_uses_contact)
+                || (pal3_family && (mechanism.state.remaining == 0 || mechanism.pickup_claimed()))
+                || (pal3_family
+                    && mechanism.kind == 26
+                    && !matches!(
+                        mechanism.state.chest.as_ref().map(|chest| &chest.phase),
+                        Some(ChestPhase::Closed)
+                    ))
             {
                 continue;
             }
@@ -1602,36 +1620,43 @@ impl ScnScene {
                     .as_ref()
                     .and_then(Self::mechanism_interaction_radius)
                     .unwrap_or(0.);
-                if self.asset_mgr.game().is_pal3_family() {
-                    // PAL3 41a070/420cd0: 435 outer cone, 96 facing exemption,
-                    // and 100² remaining after the model radius is squared.
-                    if distance > 435. || distance * distance >= 10000. + radius * radius {
+                if pal3_family && mechanism.kind != 29 {
+                    let Some(distance) =
+                        Self::field_object_distance(frame, center, player_controller)
+                    else {
                         continue;
-                    }
-                    if distance >= 96.
-                        && let Some((player, _)) = self.mechanism_player.borrow().as_ref()
-                        && let Some(controller) =
-                            RoleController::get_role_controller(player.clone())
-                    {
-                        let facing = controller.inner::<RoleController>().horizontal_facing();
-                        if (direction.x * facing.x + direction.z * facing.z) / distance <= 0.87 {
-                            continue;
-                        }
-                    }
-                } else if direction.norm2() >= 200. * 200. {
-                    continue;
+                    };
+                    candidates.push((index, distance, radius));
+                } else if (pal3_family && distance * distance < 10000. + radius * radius)
+                    || (!pal3_family && direction.norm2() < 200. * 200.)
+                {
+                    candidates.push((index, distance * distance, radius));
                 }
-                candidates.push((index, distance * distance));
             }
         }
         // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let ladder = self.climb_candidate(layer, position);
-        for (index, distance) in candidates {
-            if let Some((node, ladder_distance)) = ladder
-                && ladder_distance < distance
-            {
-                return Some(self.begin_climb(node, layer, *position));
+        let ladder = self.climb_candidate(layer, frame, player_controller);
+        if let Some((node, distance, radius, ordinal)) = ladder {
+            let wins = candidates.first().is_none_or(|&(index, nearest, _)| {
+                distance < nearest
+                    || (distance == nearest
+                        && self.scn_file.nodes[..ordinal]
+                            .iter()
+                            .all(|source| source.index != mechanisms[index].id))
+            });
+            if wins {
+                return (distance - radius * radius < 10000.)
+                    .then(|| self.begin_climb(node, layer, *position));
+            }
+        }
+        let consumes_press = candidates
+            .first()
+            .is_some_and(|&(index, _, _)| mechanisms[index].kind != 29);
+        let candidate_count = if pal3_family { 1 } else { candidates.len() };
+        for (index, distance, radius) in candidates.into_iter().take(candidate_count) {
+            if pal3_family && mechanisms[index].kind != 29 && distance - radius * radius >= 10000. {
+                return None;
             }
             let mechanism = &mut mechanisms[index];
             let target = self.mechanism_approach_target(mechanism, position);
@@ -1892,7 +1917,31 @@ impl ScnScene {
                 }
             }
         }
-        ladder.map(|(node, _)| self.begin_climb(node, layer, *position))
+        // A selected object owns the press even if its action cannot start.
+        (pal3_family && consumes_press).then_some(None)
+    }
+
+    fn field_object_distance(
+        frame: Vec3,
+        center: Vec3,
+        player: Option<&RoleController>,
+    ) -> Option<f32> {
+        // Retail gates and ranks the node's XZ origin at Y=0 against the role frame.
+        let offset = Vec3::new(center.x - frame.x, -frame.y, center.z - frame.z);
+        let squared = offset.norm2();
+        if !(squared <= (0.87_f32 * 500.).powi(2)) {
+            return None;
+        }
+        if squared >= 96_f32.powi(2)
+            && let Some(player) = player
+        {
+            let [x, y, z] = player.forward_vector();
+            let forward = Vec3::normalized(&Vec3::new(x, y, z));
+            if !(Vec3::dot(&forward, &offset) / squared.sqrt() > 0.87) {
+                return None;
+            }
+        }
+        Some(squared)
     }
 
     fn mechanism_approach_target(&self, mechanism: &Mechanism, position: &Vec3) -> Vec3 {
@@ -3890,23 +3939,10 @@ impl ScnScene {
     }
 
     pub fn test_role_trigger(&self, coord: &Vec3, exclude_role: i32) -> Option<u32> {
-        self.role_interaction_trigger(coord, exclude_role, None)
-            .map(|(_, proc_id)| proc_id)
-    }
-
-    fn role_interaction_trigger(
-        &self,
-        coord: &Vec3,
-        exclude_role: i32,
-        layer: Option<usize>,
-    ) -> Option<(ComRc<IEntity>, u32)> {
         const D: f32 = 100.;
+        let excluded = format!("ROLE_{exclude_role}");
         for role in self.scene.entities() {
-            if role.name() == format!("ROLE_{}", exclude_role) {
-                continue;
-            }
-
-            if !role.visible() {
+            if role.name() == excluded || !role.visible() {
                 continue;
             }
 
@@ -3916,10 +3952,9 @@ impl ScnScene {
                     continue;
                 };
 
-                let controller = role_model.inner::<RoleController>();
-                let proc_id = controller.proc_id();
-                if proc_id > 0 && layer.is_none_or(|layer| controller.nav_layer() == layer) {
-                    return Some((role, proc_id as u32));
+                let proc_id = role_model.inner::<RoleController>().proc_id();
+                if proc_id > 0 {
+                    return Some(proc_id as u32);
                 }
             }
         }
@@ -3927,7 +3962,97 @@ impl ScnScene {
         None
     }
 
-    /// Resolve an authored F interaction, preserving role/item triggers ahead of
+    fn select_field_npc(
+        &self,
+        layer: usize,
+        position: &Vec3,
+        controlled_role: i32,
+    ) -> Option<(ComRc<IEntity>, u32)> {
+        let player = self.get_role_entity(controlled_role)?;
+        let player_ctrl = RoleController::get_role_controller(player.clone())?;
+        let player_ctrl = player_ctrl.inner::<RoleController>();
+        let frame_position = player_ctrl.physical_position();
+        let [fx, fy, fz] = player_ctrl.forward_vector();
+        let forward = Vec3::normalized(&Vec3::new(fx, fy, fz));
+        let close = if self.asset_mgr.game() == crate::GameType::PAL3A {
+            72.
+        } else {
+            24.
+        };
+        let entities = self.scene.entities();
+        let mut nearest = None;
+        let mut nearest_distance = f32::MAX;
+
+        // Both retail selectors scan authored roles before the five party slots.
+        for party in [false, true] {
+            for entity in &entities {
+                if entity.ptr_value() == player.ptr_value() || !entity.visible() {
+                    continue;
+                }
+                let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
+                    continue;
+                };
+                let role = owner.inner::<RoleController>();
+                if !role.is_active()
+                    || role.is_field_party_member() != party
+                    || (party && entity.name() == "ROLE_5")
+                    || (!party && role.nav_layer() != layer)
+                {
+                    continue;
+                }
+
+                let target = role.physical_position();
+                let offset = Vec3::sub(&target, &frame_position);
+                let distance = offset.norm();
+                if !distance.is_finite() || distance > 435. {
+                    continue;
+                }
+                let close = if party { 96. } else { close };
+                if distance >= close {
+                    let facing = Vec3::dot(&forward, &offset) / distance;
+                    if !facing.is_finite() || facing <= 0.87 {
+                        continue;
+                    }
+                    if !party && !self.npc_line_visible(layer, &frame_position, &target) {
+                        continue;
+                    }
+                }
+
+                let center = entity.transform().borrow().position();
+                let distance = Vec3::sub(position, &center).norm();
+                if distance < nearest_distance {
+                    nearest_distance = distance;
+                    nearest = Some((
+                        entity.clone(),
+                        role.proc_id().max(0) as u32,
+                        role.separation_radius(),
+                    ));
+                }
+            }
+        }
+
+        let (entity, proc, radius) = nearest?;
+        (nearest_distance - radius <= 54.).then_some((entity, proc))
+    }
+
+    fn npc_line_visible(&self, layer: usize, from: &Vec3, to: &Vec3) -> bool {
+        let Some((from, to)) = self
+            .nav
+            .role_cell(layer, from)
+            .zip(self.nav.role_cell(layer, to))
+        else {
+            return false;
+        };
+        match self.script_live_line_visible(layer, from, to) {
+            Ok(visible) => visible,
+            Err(error) => {
+                log::warn!("Cannot check PAL3 field NPC visibility: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Resolve an authored field interaction, preserving role/item triggers ahead of
     /// physical mechanisms that can consume input while walking into position.
     pub fn interact_world(
         &self,
@@ -3937,10 +4062,11 @@ impl ScnScene {
     ) -> Option<Option<u32>> {
         self.select_world_interaction(layer, position, controlled_role)
             .map(|trigger| match trigger {
-                WorldInteraction::Procedure(proc)
-                | WorldInteraction::NpcProcedure(proc)
-                | WorldInteraction::Npc(_, proc) => Some(proc),
-                WorldInteraction::Mechanism => None,
+                WorldInteraction::Procedure(proc) | WorldInteraction::NpcProcedure(proc) => {
+                    Some(proc)
+                }
+                WorldInteraction::Npc(_, proc) => proc,
+                WorldInteraction::Mechanism | WorldInteraction::ConsumedNpc => None,
             })
     }
 
@@ -3950,25 +4076,40 @@ impl ScnScene {
         position: &Vec3,
         controlled_role: i32,
     ) -> Option<WorldInteraction> {
-        if let Some(proc) = self
-            .test_aabb_trigger(position)
-            .or_else(|| self.test_item_trigger(position))
-        {
-            return Some(WorldInteraction::Procedure(proc));
-        }
+        let authored_object = || {
+            self.test_aabb_trigger(position)
+                .or_else(|| self.test_item_trigger(position))
+        };
         let pal3_family = self.asset_mgr.game().is_pal3_family();
-        if let Some((entity, proc)) =
-            self.role_interaction_trigger(position, controlled_role, pal3_family.then_some(layer))
+        if !pal3_family {
+            if let Some(proc) =
+                authored_object().or_else(|| self.test_role_trigger(position, controlled_role))
+            {
+                return Some(WorldInteraction::Procedure(proc));
+            }
+        } else if let Some((entity, proc)) = self.select_field_npc(layer, position, controlled_role)
         {
             let controller = RoleController::get_role_controller(entity.clone())?;
             let controller = controller.inner::<RoleController>();
-            if pal3_family && controller.uses_npc_interaction() {
-                return Some(WorldInteraction::Npc(entity, proc));
+            if !controller.allows_object_interaction_fallback() {
+                if self.asset_mgr.game() == crate::GameType::PAL3A
+                    && controller.uses_pal3a_companion_interaction()
+                {
+                    return Some(WorldInteraction::Npc(entity, None));
+                }
+                if proc == 0 || controller.is_field_monster() {
+                    return Some(WorldInteraction::ConsumedNpc);
+                }
+                if controller.uses_npc_interaction() {
+                    return Some(WorldInteraction::Npc(entity, Some(proc)));
+                }
+                if self.asset_mgr.game() == crate::GameType::PAL3A {
+                    return Some(WorldInteraction::NpcProcedure(proc));
+                }
+                return Some(WorldInteraction::Procedure(proc));
             }
-            if self.asset_mgr.game() == crate::GameType::PAL3A && controller.counts_as_npc_target()
-            {
-                return Some(WorldInteraction::NpcProcedure(proc));
-            }
+        }
+        if pal3_family && let Some(proc) = authored_object() {
             return Some(WorldInteraction::Procedure(proc));
         }
         self.interact_mechanism(layer, position)
@@ -3979,7 +4120,7 @@ impl ScnScene {
         &self,
         leader: ComRc<IEntity>,
         target: ComRc<IEntity>,
-        procedure: u32,
+        procedure: Option<u32>,
     ) -> Option<NpcInteraction> {
         let owner = RoleController::get_role_controller(target.clone())?;
         let npc = owner.inner::<RoleController>();
@@ -4095,20 +4236,19 @@ impl ScnScene {
         }
     }
 
-    fn climb_candidate(&self, layer: usize, position: &Vec3) -> Option<(&ScnNode, f32)> {
+    fn climb_candidate(
+        &self,
+        layer: usize,
+        frame: Vec3,
+        player: Option<&RoleController>,
+    ) -> Option<(&ScnNode, f32, f32, usize)> {
         if !self.asset_mgr.game().is_pal3_family() {
             return None;
         }
-        let player = self.mechanism_player.borrow();
-        let (player, _) = player.as_ref()?;
-        let transform = player.transform();
-        let transform = transform.borrow();
-        let matrix = transform.matrix();
-        let forward = Vec3::normalized(&Vec3::new(-matrix[0][2], 0., -matrix[2][2]));
+        self.mechanism_player.borrow().as_ref()?;
         let live = self.script_mutable_navigation().ok();
         let models = self.script_object_models.borrow();
-        let (node, distance, radius) = self
-            .scn_file
+        self.scn_file
             .nodes
             .iter()
             .enumerate()
@@ -4126,26 +4266,14 @@ impl ScnScene {
                 {
                     return None;
                 }
-                let offset = Vec3::new(
-                    node.position.x - position.x,
-                    0.,
-                    node.position.z - position.z,
-                );
-                let distance = offset.norm2();
-                if distance > (0.87_f32 * 500.).powi(2)
-                    || (distance >= 96_f32.powi(2)
-                        && Vec3::dot(&forward, &offset) <= 0.87 * distance.sqrt())
-                {
-                    return None;
-                }
+                let distance = Self::field_object_distance(frame, node.position, player)?;
                 let radius = models[slot]
                     .as_ref()
                     .and_then(|model| model.bounds.as_ref())
                     .map_or(1., |bounds| 0.5 * bounds.size.x.hypot(bounds.size.z));
-                Some((node, distance, radius))
+                Some((node, distance, radius, slot))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (distance < radius * radius + 10000.).then_some((node, distance))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     fn begin_climb(&self, node: &ScnNode, layer: usize, position: Vec3) -> Option<u32> {

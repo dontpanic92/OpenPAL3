@@ -6340,10 +6340,8 @@ fn shipped_chest_world_interaction_settles_and_releases_control() {
     };
     assert!(matches!(chest().phase, ChestPhase::Closed));
     for attempt in 0..3 {
-        assert_eq!(
-            scene.interact_world(0, &player.transform().borrow().position(), 0),
-            Some(None),
-        );
+        let position = player.transform().borrow().position();
+        assert_eq!(scene.interact_world(0, &position, 0), Some(None));
         assert!(
             matches!(
                 chest().phase,
@@ -6362,10 +6360,7 @@ fn shipped_chest_world_interaction_settles_and_releases_control() {
         let state = chest();
         assert!(!scene.mechanism_input_locked(), "{state:?}");
         if matches!(state.phase, ChestPhase::Opened) {
-            assert_eq!(
-                scene.take_chest_rewards().len(),
-                usize::from(state.attempts < 3),
-            );
+            assert_eq!(scene.take_chest_rewards(), vec![state.reward(0)]);
             scene.update_mechanisms(1.);
             assert!(scene.take_chest_rewards().is_empty());
             return;
@@ -12856,12 +12851,71 @@ fn ordinary_pickup_and_chest_do_not_interact_when_hidden_or_exhausted() {
 }
 
 #[test]
+fn pal3_family_object_selection_checks_only_the_nearest_eligible_target() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut pickup = node(15, 24, u16::MAX);
+        pickup.position.x = 101.;
+        pickup.sce_proc_id = 901;
+        let mut container = node(83, 41, u16::MAX);
+        container.position.x = 110.;
+        let scene = scene_with_nav(
+            vec![pickup, container],
+            "m01",
+            NavFile {
+                version: 1,
+                maps: vec![],
+                unknown2: vec![],
+            },
+            game,
+        );
+        let position = Vec3::new_zeros();
+        cache_player(&scene, position);
+        let owner = scene.get_role_entity(0).unwrap();
+        let (controller, _) = super::role_action_fixture_for_game(owner.clone(), game);
+        owner.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+        controller
+            .inner::<super::RoleController>()
+            .face_interaction_point(Vec3::new(110., 0., 0.));
+        let container = scene.get_root_object(83).unwrap();
+        attach_bounds(&container, Vec3::new(-60., 0., 0.), Vec3::new(60., 12., 0.));
+        assert_eq!(scene.interact_mechanism(0, &position), None);
+        assert!(!scene.mechanism_input_locked());
+
+        scene.get_root_object(15).unwrap().set_visible(false);
+        assert_eq!(scene.interact_mechanism(0, &position), Some(None));
+        assert!(scene.mechanism_input_locked());
+    }
+}
+
+#[test]
 fn authored_role_interaction_precedes_walk_to_switch_mechanism() {
     let mut switch = node(23, 23, u16::MAX);
     switch.ladder_nav_coord1.1 = 0;
-    let scene = scene(vec![switch]);
-    let role = scene.get_role_entity(0).unwrap();
+    let core = CoreScene::create();
+    let scene = scene_with_nav_on(
+        core.clone(),
+        vec![switch],
+        "m17",
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+        crate::GameType::PAL3,
+    );
+    let leader = scene.get_role_entity(0).unwrap();
+    let role = CoreEntity::create("ROLE_6".into(), true);
+    core.add_entity(role.clone());
     cache_player(&scene, Vec3::new(0., 10., 0.));
+    let (controller, _) =
+        super::role_action_fixture_for_game(leader.clone(), crate::GameType::PAL3);
+    leader.add_component(
+        crate::openpal3::comdef::IRoleController::uuid(),
+        controller.query_interface::<IComponent>().unwrap(),
+    );
     let (controller, _) = super::role_action_fixture_for_game(role.clone(), crate::GameType::PAL3);
     role.add_component(
         crate::openpal3::comdef::IRoleController::uuid(),
@@ -12870,8 +12924,16 @@ fn authored_role_interaction_precedes_walk_to_switch_mechanism() {
     controller.inner::<super::RoleController>().set_proc_id(901);
 
     assert!(matches!(
-        scene.select_world_interaction(0, &Vec3::new(0., 10., 0.), -1),
-        Some(super::WorldInteraction::Npc(_, 901))
+        scene.select_world_interaction(0, &Vec3::new(0., 10., 0.), 0),
+        Some(super::WorldInteraction::Npc(_, Some(901)))
+    ));
+    assert!(!scene.mechanism_input_locked());
+    controller
+        .inner::<super::RoleController>()
+        .set_native_control_mode(7);
+    assert!(matches!(
+        scene.select_world_interaction(0, &Vec3::new(0., 10., 0.), 0),
+        Some(super::WorldInteraction::Mechanism)
     ));
 }
 
@@ -12891,7 +12953,7 @@ fn pickup_cancels_cleanly_when_player_disappears() {
 
 #[test]
 fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_back() {
-    use super::{NpcApproach, WorldInteraction};
+    use super::NpcApproach;
     use crate::GameType;
     let make_scene = |core, game, blocked: bool| {
         let open = NavMapPoint {
@@ -12950,22 +13012,6 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let owner = super::RoleController::get_role_controller(npc.clone()).unwrap();
         let role = owner.inner::<super::RoleController>();
         role.set_proc_id(6001);
-        if game == GameType::PAL3A && !blocked {
-            let position = leader.transform().borrow().position();
-            for kind in [1, 5] {
-                role.set_script_movement_source(kind, 0);
-                assert!(matches!(
-                    scene.select_world_interaction(0, &position, 0),
-                    Some(WorldInteraction::NpcProcedure(6001))
-                ));
-            }
-            role.set_script_movement_source(2, 0);
-            assert!(matches!(
-                scene.select_world_interaction(0, &position, 0),
-                Some(WorldInteraction::Procedure(6001))
-            ));
-            role.set_script_movement_source(0, 0);
-        }
         role.start_team_movement(Vec3::new(150., 1., 18.), false)
             .unwrap();
         assert!(role.script_task_active());
@@ -12973,13 +13019,8 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let original_yaw = role.native_yaw();
         let start = leader.transform().borrow().position();
         let radius = role.encounter_radius();
-        let Some(WorldInteraction::Npc(target, proc)) =
-            scene.select_world_interaction(0, &start, 0)
-        else {
-            panic!("expected an NPC interaction");
-        };
-        assert_eq!(target.ptr_value(), npc.ptr_value());
-        let interaction = scene.begin_npc_interaction(leader.clone(), target, proc);
+        let proc = Some(6001);
+        let interaction = scene.begin_npc_interaction(leader.clone(), npc.clone(), proc);
         if blocked {
             assert!(interaction.is_none());
             assert!(Vec3::sub(&leader.transform().borrow().position(), &start).norm2() < 0.001);
@@ -12987,7 +13028,7 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
             continue;
         }
         let mut interaction = interaction.unwrap();
-        assert_eq!(interaction.procedure, 6001);
+        assert_eq!(interaction.procedure, Some(6001));
         assert!(role.interaction_pauses_patrol());
         assert!(!role.script_task_active());
         assert!(role.forward_vector()[0] < -0.99);

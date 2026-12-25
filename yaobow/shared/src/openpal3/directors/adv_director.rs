@@ -209,6 +209,12 @@ fn adventure_jump_input(ui_clicked: bool, physical_pressed: bool, ui_captured: b
     !ui_captured && (ui_clicked || physical_pressed)
 }
 
+fn field_interact_pressed(game: crate::GameType, mut pressed: impl FnMut(Key) -> bool) -> bool {
+    pressed(Key::F) || (game.is_pal3_family() && pressed(Key::Space)) || pressed(Key::GamePadEast)
+}
+
+const FIELD_JUMP_KEY: Key = Key::J;
+
 fn apply_pickup_rewards(
     persistent: &mut PersistentState,
     data: &StatsData,
@@ -247,6 +253,22 @@ fn apply_pickup_rewards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3_field_interaction_accepts_either_alias_but_not_jump() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for keys in [
+                &[Key::F][..],
+                &[Key::Space][..],
+                &[Key::GamePadEast][..],
+                &[Key::F, Key::Space, Key::GamePadEast][..],
+            ] {
+                assert!(field_interact_pressed(game, |key| keys.contains(&key)));
+            }
+            assert!(!field_interact_pressed(game, |key| key == FIELD_JUMP_KEY));
+        }
+        assert!(!field_interact_pressed(crate::GameType::PAL4, |key| key == Key::Space));
+    }
 
     #[test]
     fn field_footsteps_match_retail_gaits_and_surface_or_role_selection() {
@@ -2996,7 +3018,13 @@ impl AdventureDirectorProps {
                     .set_position(position);
             }
             NpcApproach::Ready => {
-                let proc = owner.interaction.procedure;
+                let Some(proc) = owner.interaction.procedure else {
+                    log::debug!(
+                        "PAL3A kind-5 NPC reached; retail screen mode 16 is not implemented"
+                    );
+                    self.finish_npc_interaction();
+                    return true;
+                };
                 owner.script = self.sce_vm.start_interaction_proc(proc);
                 if owner.script.is_none() {
                     log::debug!("NPC procedure {proc} is not loaded");
@@ -3058,6 +3086,10 @@ impl AdventureDirectorProps {
             return None;
         }
         let was_loading = self.sce_vm.is_loading();
+        // A Space edge used to close a script or menu must not also reach the field.
+        let field_interact_was_available = !self.sce_vm.is_busy()
+            && self.npc_interaction.is_none()
+            && !self.sce_vm.state().status_renderer().is_menu_open();
         self.update_field_script(delta_sec);
         self.check_npc_interaction_owner();
         if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
@@ -3308,7 +3340,9 @@ impl AdventureDirectorProps {
                     ui.io().want_capture_mouse,
                 ) {
                     scene.begin_mouse_jump(entity.clone(), ui.io().display_size, ui.io().mouse_pos);
-                } else if input.get_key_state(Key::Space).pressed() {
+                } else if !ui.io().want_capture_keyboard
+                    && input.get_key_state(FIELD_JUMP_KEY).pressed()
+                {
                     scene.begin_keyboard_jump(entity.clone());
                 }
             }
@@ -3556,7 +3590,11 @@ impl AdventureDirectorProps {
 
         let interact_pressed = {
             let input = self.input_engine.borrow();
-            input.get_key_state(Key::F).pressed() || input.get_key_state(Key::GamePadEast).pressed()
+            (!game.is_pal3_family()
+                || (field_interact_was_available
+                    && !self.sce_vm.is_busy()
+                    && !self.ui.ui().io().want_capture_keyboard))
+                && field_interact_pressed(game, |key| input.get_key_state(key).pressed())
         };
         if interact_pressed {
             let trigger_proc_id = {
@@ -3595,7 +3633,7 @@ impl AdventureDirectorProps {
                     }
                     return None;
                 }
-                Some(WorldInteraction::Mechanism) => return None,
+                Some(WorldInteraction::Mechanism | WorldInteraction::ConsumedNpc) => return None,
                 None => {}
             }
 

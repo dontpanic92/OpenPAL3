@@ -36,6 +36,209 @@ fn camera_entry_scene(game: crate::GameType, map: &str, block: &str, scene_type:
 }
 
 #[test]
+fn pal3_family_npc_dispatch_precedes_objects_and_only_falls_through_when_allowed() {
+    use crate::GameType::{PAL3, PAL3A};
+
+    for game in [PAL3, PAL3A] {
+        let scene = camera_entry_scene(game, "q05", "1", 0);
+        add_field_test_role(&scene, 0, Vec3::new_zeros());
+        let (npc, controller) = add_field_test_role(&scene, 6, Vec3::new_zeros());
+        let role = controller.inner::<RoleController>();
+        let position = npc.transform().borrow().position();
+        scene.aabb_triggers.borrow_mut().push(SceAabbTrigger {
+            aabb_coord1: position,
+            aabb_coord2: position,
+            sce_proc_id: 902,
+        });
+        let select = || scene.select_world_interaction(0, &position, 0);
+
+        role.set_proc_id(901);
+        assert!(matches!(
+            select(),
+            Some(WorldInteraction::Npc(_, Some(901)))
+        ));
+        role.set_script_movement_source(1, 0);
+        assert!(match game {
+            PAL3A => matches!(select(), Some(WorldInteraction::NpcProcedure(901))),
+            _ => matches!(select(), Some(WorldInteraction::Procedure(901))),
+        });
+        role.set_script_movement_source(2, 0);
+        assert!(matches!(select(), Some(WorldInteraction::ConsumedNpc)));
+        role.set_native_control_mode(7);
+        assert!(matches!(select(), Some(WorldInteraction::Procedure(902))));
+        role.set_native_control_mode(0);
+        role.set_script_movement_source(0, 0);
+        role.set_proc_id(0);
+        assert!(matches!(select(), Some(WorldInteraction::ConsumedNpc)));
+        role.set_script_movement_source(5, 0);
+        match game {
+            PAL3A => assert!(matches!(select(), Some(WorldInteraction::Npc(_, None)))),
+            _ => assert!(matches!(select(), Some(WorldInteraction::ConsumedNpc))),
+        }
+        npc.set_visible(false);
+        assert!(matches!(select(), Some(WorldInteraction::Procedure(902))));
+    }
+}
+
+fn add_field_test_role(
+    scene: &ScnScene,
+    id: i32,
+    position: Vec3,
+) -> (
+    ComRc<IEntity>,
+    ComRc<crate::openpal3::comdef::IRoleController>,
+) {
+    let entity = CoreEntity::create(format!("ROLE_{id}"), true);
+    let (controller, _) = crate::openpal3::scene::role_action_fixture_for_game(
+        entity.clone(),
+        scene.asset_mgr.game(),
+    );
+    entity.transform().borrow_mut().set_position(&position);
+    entity.add_component(
+        crate::openpal3::comdef::IRoleController::uuid(),
+        controller.query_interface::<IComponent>().unwrap(),
+    );
+    scene.scene.add_entity(entity.clone());
+    (entity, controller)
+}
+
+#[test]
+fn pal3_family_field_npc_selection_uses_center_order_and_the_inclusive_radius_cutoff() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut scene = camera_entry_scene(game, "q05", "1", 0);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 0, 0),
+            (0, 0, 0, 0),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        let origin = Vec3::new(12., 0., 18.);
+        let (_, controller) = add_field_test_role(&scene, 0, origin);
+        controller
+            .inner::<RoleController>()
+            .face_interaction_point(Vec3::new(100., 0., 18.));
+        let (first, _) = add_field_test_role(&scene, 6, Vec3::new(78., 0., 18.));
+        let (second, second_ctrl) = add_field_test_role(&scene, 7, Vec3::new(60., 0., 18.));
+        let pick = || {
+            scene
+                .select_field_npc(0, &origin, 0)
+                .map(|(actor, _)| actor.ptr_value())
+        };
+        assert_eq!(pick(), Some(second.ptr_value()));
+        second_ctrl.inner::<RoleController>().set_nav_layer(1);
+        assert_eq!(pick(), Some(first.ptr_value()));
+        first
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(78.01, 0., 18.));
+        assert_eq!(pick(), None);
+    }
+}
+
+#[test]
+fn pal3_family_field_npc_selection_checks_facing_and_live_nav_outside_the_close_exemption() {
+    use crate::GameType::{PAL3, PAL3A};
+    use crate::openpal3::scene::ScriptMotionPose;
+
+    for game in [PAL3, PAL3A] {
+        let mut scene = camera_entry_scene(game, "q05", "1", 0);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 0, 0),
+            (0, 0, 0, 0),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        let origin = Vec3::new(12., 0., 18.);
+        let (_, player) = add_field_test_role(&scene, 0, origin);
+        let player = player.inner::<RoleController>();
+        let target_pos = Vec3::new(76., 0., 18.);
+        let (target, target_ctrl) = add_field_test_role(&scene, 6, target_pos);
+        let target_ctrl = target_ctrl.inner::<RoleController>();
+        let pick = || {
+            scene
+                .select_field_npc(0, &origin, 0)
+                .map(|(actor, _)| actor.ptr_value())
+        };
+        player.face_interaction_point(Vec3::new(0., 0., 18.));
+        assert_eq!(pick().is_some(), game == PAL3A);
+
+        if game == PAL3A {
+            target_ctrl.set_script_pose(ScriptMotionPose {
+                physical: Vec3::new(76., 33., 18.),
+                ground: target_pos,
+                logical: target_pos,
+                previous: target_pos,
+            });
+        }
+        assert_eq!(pick(), None);
+        player.face_interaction_point(target_pos);
+        assert_eq!(pick(), Some(target.ptr_value()));
+        let mut clearances = vec![3; 16 * 16];
+        clearances[16 + 3] = 0;
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+        assert_eq!(pick(), None);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH; CPU scene only"]
+fn shipped_q01_innkeeper_field_selection_respects_the_counter() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("q01", "xn01a");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let leader = scene.get_role_entity(0).unwrap();
+    let controller = RoleController::get_role_controller(leader.clone()).unwrap();
+    let controller = controller.inner::<RoleController>();
+    let innkeeper = scene.get_scene_npc(13).unwrap();
+    let counter = innkeeper.transform().borrow().position();
+    assert!(innkeeper.visible());
+
+    for (position, facing_toward, expected) in [
+        (Vec3::new(114.95, counter.y, -23.12), true, false),
+        (
+            Vec3::new(counter.x, counter.y, counter.z - 12.),
+            false,
+            true,
+        ),
+        (Vec3::new(74., counter.y, -140.), true, true),
+        (Vec3::new(74., counter.y, -140.), false, false),
+    ] {
+        leader.transform().borrow_mut().set_position(&position);
+        controller.face_interaction_point(if facing_toward {
+            counter
+        } else {
+            Vec3::new(
+                2. * position.x - counter.x,
+                position.y,
+                2. * position.z - counter.z,
+            )
+        });
+        let picked_innkeeper = scene
+            .select_field_npc(0, &position, 0)
+            .is_some_and(|(npc, proc)| npc.ptr_value() == innkeeper.ptr_value() && proc == 1415);
+        assert_eq!(picked_innkeeper, expected, "{position:?}");
+    }
+}
+
+#[test]
 fn map_entry_camera_applies_mirrored_orbit_only_to_the_retail_m19_blocks() {
     use crate::GameType::{PAL3, PAL3A};
 

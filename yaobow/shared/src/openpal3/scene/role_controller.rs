@@ -945,8 +945,12 @@ impl RoleController {
         !matches!(self.script_kind.get(), 1 | 2 | 5)
     }
 
-    pub(super) fn counts_as_npc_target(&self) -> bool {
-        !self.is_field_monster()
+    pub(super) fn uses_pal3a_companion_interaction(&self) -> bool {
+        self.script_kind.get() == 5
+    }
+
+    pub(super) fn allows_object_interaction_fallback(&self) -> bool {
+        self.native_control_mode.get() == 7
     }
 
     pub(super) fn is_field_monster(&self) -> bool {

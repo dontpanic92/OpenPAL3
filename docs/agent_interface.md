@@ -1284,7 +1284,7 @@ in `pal3_windows_verification.md`. PAL3A's `XJ_Pic`, `WaterMagic`, and screen
 frame handlers exist, but the inspected retail installation lacks their resources.
 OpenPAL3 does not substitute other artwork for them. The menu Formation panel now
 supports leader/slot editing in both titles; Magic supports field healing, 洒金笺, poison cures, and revive spells.
-PAL3 F world interaction now checks the native 435-unit outer range, facing
+PAL3 object interaction (F or Space) checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV
 route checks. Ordinary pickups and small loot containers instead use the
@@ -1292,7 +1292,7 @@ native direct approach: a blocked step ends walking but continues the pickup
 or opening action. Requiring a walkable endpoint rejected M01/1 objects 15
 (`XA`) and 83 (`wz01.cvd`) beside blocked terrain. The shipped 璧山 `XA`
 pickup near the jump zone remains outside eligibility from that jump-zone
-position, so F does not walk toward it or consume it there.
+position, so neither key walks toward it or consumes it there.
 PAL3A Earth Pearl now permits M02 unless shipped `init.scs` global `g_story`
 (index 0 / SCE `-32768`) equals native `0x29b94`; M08/M10/M11/M18 remain
 excluded. Native lookups `0x496763`, `0x4969f3`, and `0x4972b9` all use that
@@ -1884,12 +1884,43 @@ poison notice on that route.
 
 ### PAL3 / PAL3A adventure jump reference
 
-`F` is world interaction, not jump. PAL3's native selector (`0x41a070` /
-`0x420cd0`) checks a 435-unit outer range and a facing cone (dot product
-strictly greater than `0.87`) outside 96 units. The nearest selected object
-also has to satisfy `distance² - model_radius² < 10000`: a model-less
-target is rejected at 100 units, while larger models extend that range by
-their native half-diagonal radius. PAL3 kind-24 pickups and kind-41 loot
+**F** and **Space** are aliases for one field interaction in PAL3 and PAL3A.
+A simultaneous press dispatches once; OS key repeat is not a fresh press.
+An edge used while dialogue or a menu owns input is not reused when the
+field regains control. These checks were verified offline; real keyboard
+and mouse input across those transitions has not been captured.
+A fresh press checks NPCs first; when no NPC qualifies or the selected NPC
+is in control mode 7, it falls back to objects. A selected kind-2 NPC or
+an NPC with no script procedure normally consumes the press. PAL3A kind 5
+can start its NPC approach without an SCE procedure. The port clears the
+interaction at contact without switching screens. Retail's kind-5
+[selector 16 branch](pal3_windows_verification.md#switchrs-factory-audit)
+creates no screen, and the surveyed PAL3A scene archive has no kind-5 roles.
+
+The keyboard NPC selector ranks eligible targets by 3D center distance,
+keeping the first on a tie. It accepts the nearest only if center distance
+minus the target's initial role radius is at most 54 units. Scene NPCs must
+be on the same NAV layer. Outside the close exemption (strictly below 24
+units in PAL3 or 72 in PAL3A), the selector requires a facing dot above
+`0.87` and an unobstructed line on the live NAV grid. At PAL3's Q01
+`xn01a` inn, the counter blocks the tested customer-side approach even
+inside the former 100-unit cutoff. Behind the counter, the same innkeeper
+can be selected; farther away on that side, facing him matters.
+In offline retail replay, PAL3 (`0x4230d0` / `0x419ef0`) and PAL3A
+(`0x423209` / `0x41794d`) both admitted equality at the final 54-unit
+cutoff, but not equality at the close exemption or facing threshold.
+The party-slot checks (`0x41a070` / `0x417a91`) use a 96-unit close
+exemption and do not run the scene-NPC NAV line test.
+
+The normal retail object selectors (PAL3 `0x420cd0`, PAL3A `0x420d00`)
+check a 435-unit outer range and require a facing dot above `0.87` at
+96 units or farther. They compare the role frame with each object's XZ
+origin at Y=0. Only the nearest eligible candidate is tested against
+`distance² - model_radius² < 10000`; a model-less target at exactly
+100 units is rejected. A failed cutoff or approach does not retry a
+farther object on the same press. PAL3A's alternate selector mode has a
+separate cutoff and is not used for normal field interaction.
+PAL3 kind-24 pickups and kind-41 loot
 containers queue a direct walk toward the authored object position
 (`0x425f33`, `0x426ba0`, `0x42ee39`). A blocked step retires the walk and
 continues the action queue (`0x42f6de` through `0x42f793`), rather than
@@ -1899,9 +1930,9 @@ container animation. Colored chests, switches and transports still use
 their route checks. The jump control is separate from interaction selection.
 
 Right-click a landing point from an authored jump zone to jump in PAL3 or
-PAL3A. Yaobow also accepts a fresh **Space** press in an authored zone as a
+PAL3A. Yaobow also accepts a fresh **J** press in an authored zone as a
 keyboard convenience: it jumps in the controlled character's facing direction
-up to the native 168-unit cap. `F` remains world interaction, not jump. Physical
+up to the native 168-unit cap. Physical
 right-click and ImGui clicks are both admitted when UI capture is inactive.
 Yaobow implements the normal same-layer field route, not the originals'
 separate runtime override. The jump owns movement until landing recovery;
@@ -1921,8 +1952,8 @@ agent saves return 409 during traversal.
   slot-5 save position `(497.05197,121.000046,-934.40186)` is in M01/1 but
   about 553 units from the nearest authored kind-44 cell `(213,110)`.
   Near that cell, active kind-24 pickup `XA` (object 15, item 83001) is about
-  178 units away, outside the native F range for its model. F does not select
-  it or start walking, and does not jump. Use Space or right-click to jump
+  178 units away, outside the native interaction range for its model. Neither
+  F nor Space selects it or starts walking. Use J or right-click to jump
   when the character is in the zone.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
