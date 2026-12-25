@@ -1257,28 +1257,39 @@ impl RoleController {
     }
 
     pub(crate) fn cancel_script_movement(&self) {
+        self.script_pending_removal.set(false);
         if let Some(movement) = self.script_movement.borrow_mut().as_mut() {
             movement.stop();
         }
     }
 
-    pub(crate) fn start_team_movement(&self, target: Vec3) -> anyhow::Result<()> {
+    pub(crate) fn start_team_movement(
+        &self,
+        target: Vec3,
+        remove_on_finish: bool,
+    ) -> anyhow::Result<()> {
         let logical = self.entity.transform().borrow().position();
         let position = self.script_pose.get().map_or(logical, |pose| {
             Vec3::new(logical.x, pose.physical.y, logical.z)
         });
         let (speed, force) = self.script_speed_force(1);
-        let mut movement = self.script_movement.borrow_mut();
-        let motion = movement.get_or_insert_with(|| {
-            ScriptStraightMotion::new(ScriptVelocity {
-                current: Vec3::new_zeros(),
-                desired: Vec3::new_zeros(),
-                acceleration: Vec3::new_zeros(),
-            })
-        });
-        motion.request(position, target, speed, force)?;
-        if motion.active() {
+        let moving = {
+            let mut movement = self.script_movement.borrow_mut();
+            let motion = movement.get_or_insert_with(|| {
+                ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                })
+            });
+            motion.request(position, target, speed, force)?;
+            motion.active()
+        };
+        self.script_pending_removal.set(moving && remove_on_finish);
+        if moving {
             self.apply_script_locomotion_mode(1, Some(target));
+        } else if remove_on_finish {
+            self.set_native_presence(0);
         }
         Ok(())
     }
@@ -1741,7 +1752,6 @@ impl RoleController {
     pub(crate) fn stop_script_work(&self) {
         self.cancel_script_movement();
         self.script_facing_reversed.set(None);
-        self.script_pending_removal.set(false);
         if self.native_control_mode.get() == 4 {
             let previous = self.previous_native_control_mode.get();
             self.native_control_mode

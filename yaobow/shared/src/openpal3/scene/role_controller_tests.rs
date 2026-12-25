@@ -1947,7 +1947,10 @@ fn team_movement_requests_owned_straight_work_for_both_titles() {
             logical: Vec3::new(0., 1., 0.),
             previous: Vec3::new(0., 0., 0.),
         });
-        assert!(role.start_team_movement(Vec3::new(80., 0., 0.)).is_ok());
+        assert!(
+            role.start_team_movement(Vec3::new(80., 0., 0.), false)
+                .is_ok()
+        );
         assert!(role.script_task_active());
         let target = role
             .script_movement
@@ -1962,9 +1965,42 @@ fn team_movement_requests_owned_straight_work_for_both_titles() {
         let position = entity.transform().borrow().position();
         assert_eq!((position.x, position.y, position.z), (80., 0., 0.));
         assert!(
-            role.start_team_movement(Vec3::new(f32::NAN, 0., 0.))
+            role.start_team_movement(Vec3::new(f32::NAN, 0., 0.), false)
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn team_close_hides_the_member_at_arrival_or_when_already_there() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for (distance, fast_forward) in [(80., false), (80., true), (0., false)] {
+            let entity = CoreEntity::create("team-close".into(), true);
+            let (controller, _) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            role.start_team_movement(Vec3::new(distance, 0., 0.), true)
+                .unwrap();
+            if distance > 0. {
+                assert!(entity.visible());
+                if fast_forward {
+                    role.fast_forward_script_movement();
+                } else {
+                    for _ in 0..180 {
+                        role.advance_script_movement(1. / 60.);
+                    }
+                }
+            }
+            assert!(!role.script_task_active());
+            assert_eq!(role.presence(), 0);
+            assert!(!entity.visible());
+
+            role.set_native_presence(1);
+            role.start_team_movement(Vec3::new(-80., 0., 0.), true)
+                .unwrap();
+            role.cancel_script_movement();
+            role.fast_forward_script_movement();
+            assert!(entity.visible());
+        }
     }
 }
 

@@ -12966,7 +12966,8 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
             ));
             role.set_script_movement_source(0, 0);
         }
-        role.start_team_movement(Vec3::new(150., 1., 18.)).unwrap();
+        role.start_team_movement(Vec3::new(150., 1., 18.), false)
+            .unwrap();
         assert!(role.script_task_active());
         role.set_native_yaw(30.);
         let original_yaw = role.native_yaw();

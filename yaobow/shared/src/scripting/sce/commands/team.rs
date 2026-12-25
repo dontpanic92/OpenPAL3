@@ -1,7 +1,11 @@
 use super::role_show_action::RoleActionWait;
 use crate::{
     GameType,
-    openpal3::{directors::SceneManagerExtensions, scene::RoleController},
+    openpal3::{
+        directors::SceneManagerExtensions,
+        scene::{RoleController, ScnScene},
+        states::party::PartyState,
+    },
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
@@ -43,26 +47,19 @@ impl SceCommandTeam {
             && let Some(scene) = scene_manager.scn_scene()
         {
             scene
-                .inner::<crate::openpal3::scene::ScnScene>()
+                .inner::<ScnScene>()
                 .set_camera_distance(player, distance);
         }
     }
-}
 
-impl SceCommand for SceCommandTeam {
-    fn blocks_script(&self) -> bool {
-        true
-    }
-
-    fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        let game = state.asset_mgr().game();
-        if !game.is_pal3_family() {
-            return;
-        }
-        self.waits.clear();
-        self.camera = None;
-        let leader_id = state.global_state().role_controlled();
-        let Some(leader) = scene_manager.get_resolved_role(state, leader_id) else {
+    fn start_formation(
+        &mut self,
+        game: GameType,
+        scene: &ScnScene,
+        leader_id: i32,
+        party: &PartyState,
+    ) {
+        let Some(leader) = scene.get_role_entity(leader_id) else {
             return;
         };
         let Some(leader_owner) = RoleController::get_role_controller(leader.clone()) else {
@@ -73,18 +70,11 @@ impl SceCommand for SceCommandTeam {
         let position = leader.transform().borrow().position();
         let forward = leader_role.horizontal_facing();
         let layer = leader_role.nav_layer();
-        let scene = scene_manager.scn_scene();
-        let members: Vec<_> = state
-            .global_state()
-            .persistent_state()
-            .party()
-            .members()
-            .collect();
-        for role in members {
+        for role in party.members() {
             if role == leader_id {
                 continue;
             }
-            let Some(entity) = scene_manager.get_resolved_role(state, role) else {
+            let Some(entity) = scene.get_role_entity(role) else {
                 continue;
             };
             let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
@@ -116,15 +106,10 @@ impl SceCommand for SceCommandTeam {
             } else {
                 position
             };
-            if self.advanced
-                && self.open
-                && let Some(scene) = &scene
-            {
-                target.y = scene
-                    .inner::<crate::openpal3::scene::ScnScene>()
-                    .team_ground_height(layer, target);
+            if self.advanced && self.open {
+                target.y = scene.team_ground_height(layer, target);
             }
-            if let Err(error) = controller.start_team_movement(target) {
+            if let Err(error) = controller.start_team_movement(target, !self.open) {
                 log::warn!("PAL3 TeamOpen/TeamClose role {role}: {error:#}");
                 continue;
             }
@@ -132,13 +117,41 @@ impl SceCommand for SceCommandTeam {
             wait.attach(owner);
             self.waits.push(wait);
         }
-        if self.advanced
-            && !self.waits.is_empty()
-            && let Some(scene) = scene
-        {
-            let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+        if self.advanced && !self.waits.is_empty() {
             self.camera = Some((position, scene.camera_distance(position)));
             scene.set_camera_distance(position, 600.);
+        }
+    }
+
+    fn movements_complete(&mut self) -> bool {
+        let mut complete = true;
+        for wait in &mut self.waits {
+            complete &= wait.poll();
+        }
+        complete
+    }
+}
+
+impl SceCommand for SceCommandTeam {
+    fn blocks_script(&self) -> bool {
+        true
+    }
+
+    fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        let game = state.asset_mgr().game();
+        if !game.is_pal3_family() {
+            return;
+        }
+        self.waits.clear();
+        self.camera = None;
+        if let Some(scene) = scene_manager.scn_scene() {
+            let global = state.global_state();
+            self.start_formation(
+                game,
+                scene.inner::<ScnScene>(),
+                global.role_controlled(),
+                global.persistent_state().party(),
+            );
         }
     }
 
@@ -160,10 +173,7 @@ impl SceCommand for SceCommandTeam {
             self.restore_camera(&scene_manager);
             return true;
         }
-        let mut complete = true;
-        for wait in &mut self.waits {
-            complete &= wait.poll();
-        }
+        let complete = self.movements_complete();
         if complete {
             self.restore_camera(&scene_manager);
         }
@@ -205,6 +215,106 @@ fn team_target(game: GameType, role: i32, position: Vec3, forward: Vec3, scale: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal3::{
+        asset_manager::AssetManager,
+        comdef::IRoleController,
+        loaders::{nav_loader::NavFile, scn_loader::ScnFile},
+        scene::{mechanism_tests::UnusedFactory, role_action_fixture_for_game},
+    };
+    use radiance::{
+        comdef::{IComponent, IComponentImpl},
+        scene::{CoreEntity, CoreScene},
+    };
+    use std::rc::Rc;
+
+    #[test]
+    fn team_close_waits_for_field_removal_without_changing_the_roster_or_other_roles() {
+        for game in [GameType::PAL3, GameType::PAL3A] {
+            for advanced in [false, true] {
+                let assets = Rc::new(AssetManager::new_for_game(
+                    Rc::new(UnusedFactory),
+                    Rc::new(mini_fs::MiniFs::new(true)),
+                    game,
+                ));
+                let root = CoreScene::create();
+                let scene = ScnScene::new(
+                    root.clone(),
+                    &assets,
+                    "test",
+                    "test",
+                    ScnFile {
+                        cpk_name: "test".into(),
+                        scn_name: "test".into(),
+                        scn_base_name: "test".into(),
+                        scene_type: 0,
+                        is_night: false,
+                        skybox_id: 0,
+                        roles: vec![],
+                        nodes: vec![],
+                    },
+                    NavFile {
+                        version: 1,
+                        maps: vec![],
+                        unknown2: vec![],
+                    },
+                );
+                let spawn = |id, x, visible| {
+                    let entity = CoreEntity::create(format!("ROLE_{id}"), visible);
+                    entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&Vec3::new(x, 0., 0.));
+                    let (owner, _) = role_action_fixture_for_game(entity.clone(), game);
+                    entity.add_component(
+                        IRoleController::uuid(),
+                        owner.query_interface::<IComponent>().unwrap(),
+                    );
+                    let role = owner.inner::<RoleController>();
+                    role.set_native_presence(u32::from(visible));
+                    root.add_entity(entity.clone());
+                    (entity, owner)
+                };
+                let (leader, _) = spawn(0, 0., true);
+                let (member, member_owner) = spawn(1, 150., true);
+                let (bystander, _) = spawn(2, 180., true);
+                let (hidden, _) = spawn(3, 210., false);
+                let mut party = PartyState::default();
+                assert!(party.set_in_team(1, true));
+                let formation = party.formation_slot(1);
+                let mut close = if advanced {
+                    SceCommandTeam::new_advanced(false)
+                } else {
+                    SceCommandTeam::new(false)
+                };
+                close.start_formation(game, &scene, 0, &party);
+
+                let role = member_owner.inner::<RoleController>();
+                assert!(close.blocks_script());
+                assert!(member.visible());
+                assert!(!close.movements_complete());
+                for _ in 0..180 {
+                    role.on_updating(1. / 60.);
+                    let complete = close.movements_complete();
+                    assert_eq!(member.visible(), !complete);
+                    if complete {
+                        break;
+                    }
+                }
+                assert!(close.movements_complete(), "{game:?}, advanced={advanced}");
+                assert_eq!(role.presence(), 0);
+                assert_eq!(party.members().collect::<Vec<_>>(), [0, 1]);
+                assert_eq!(party.formation_slot(1), formation);
+                assert!(leader.visible() && bystander.visible());
+                assert!(!hidden.visible());
+                assert_eq!(bystander.transform().borrow().position().x, 180.);
+
+                SceCommandTeam::new(true).start_formation(game, &scene, 0, &party);
+                assert!(member.visible());
+                assert!(leader.visible() && bystander.visible());
+                assert!(!hidden.visible());
+            }
+        }
+    }
 
     #[test]
     fn team_targets_rotate_native_offsets_around_the_leader() {

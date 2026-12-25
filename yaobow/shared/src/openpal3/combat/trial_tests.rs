@@ -1583,7 +1583,7 @@ fn run_shipped_ordinary_world_encounter_trial(
     leader.set_native_presence(1);
     let mut move_target = contact_pos;
     move_target.x += 120.;
-    leader.start_team_movement(move_target).unwrap();
+    leader.start_team_movement(move_target, false).unwrap();
     leader.run();
     assert!(leader.script_task_active());
     // Ensure a second monster exists if present so we can verify selective owner retirement.

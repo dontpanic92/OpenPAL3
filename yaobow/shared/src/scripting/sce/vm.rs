@@ -2021,6 +2021,21 @@ mod assignment_tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; shipped Q01 bamboo cutscene"]
+    fn shipped_pal3_bamboo_closes_the_team_after_xuejian_joins() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 1009);
+        context.program_counter = 0x291f;
+        let mut next = || context.decode_next_cmd(false).unwrap().debug();
+        assert_eq!(next(), SceCommandInTeam::new(1, 1).debug());
+        assert!(next().starts_with("SceCommandAverageLv"));
+        assert_eq!(next(), SceCommandTeam::new(false).debug());
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_q11_enables_sword_skill() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;

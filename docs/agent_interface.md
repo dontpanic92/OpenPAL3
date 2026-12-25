@@ -635,10 +635,12 @@ stack had not yet been replaced describe earlier implementation states.
 `TeamOpen` / `TeamClose` (SCE 25/26) now use shared party movement in both
 titles: open activates party members and moves them from behind the leader
 into the native title-specific formation offsets; close moves active members
-back to the leader. `TeamOpenA` / `TeamCloseA` (211/212) use the same native
+back to the leader and clears their field presence on arrival without changing
+party membership. `TeamOpenA` / `TeamCloseA` (211/212) use the same native
 offsets at `-3×` and `2×`: open starts behind the leader and moves to the
 spread positions; close starts at the spread positions and moves back to the
-leader. The A variants set camera distance to 600 until movement completes.
+leader and then hides them. The A variants set camera distance to 600 until
+movement completes.
 All four wait for the issued role movements.
 `RoleScale` (206) now eases a role's uniform model scale over two seconds in
 both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
