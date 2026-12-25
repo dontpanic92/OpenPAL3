@@ -9,11 +9,6 @@ pub mod comdef {
         pub use radiance_scripting::comdef::services::*;
     }
 
-    #[macro_use]
-    pub mod yaobow_services {
-        include!(concat!(env!("OUT_DIR"), "/yaobow_services_comdef.rs"));
-    }
-
     #[cfg(feature = "pal3-runtime")]
     #[macro_use]
     pub mod pal3 {
@@ -29,24 +24,11 @@ pub mod comdef {
     pub use pal5::*;
 }
 
-pub mod script_bridges {
-    pub mod yaobow_services {
-        include!(concat!(env!("OUT_DIR"), "/yaobow_services_bridge.rs"));
-    }
-    pub mod radiance {
-        pub use radiance_scripting::script_bridges::radiance::*;
-    }
-    pub mod crosscom {
-        pub use radiance_scripting::script_bridges::crosscom::*;
-    }
-}
-
 pub mod application;
 #[cfg(feature = "pal3-runtime")]
 pub mod openpal3;
 #[cfg(feature = "pal5-runtime")]
 pub mod openpal5;
-pub mod script_source;
 
 pub use application::*;
 #[cfg(feature = "pal3-runtime")]

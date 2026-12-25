@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
 fn main() {
+    generate_rust("scripting_services.idl", "services_comdef.rs");
+    #[cfg(feature = "protosept")]
+    build_protosept();
+}
+
+#[cfg(feature = "protosept")]
+fn build_protosept() {
     generate_p7("crosscom.idl", "crosscom.p7");
-    generate_pair(
-        "scripting_services.idl",
-        "services_comdef.rs",
-        "scripting_services.p7",
-    );
+    generate_p7("scripting_services.idl", "scripting_services.p7");
     generate_p7("radiance.idl", "radiance.p7");
     generate_p7("editor.idl", "editor.p7");
 
@@ -39,11 +42,6 @@ fn out_path(out_file: &str) -> PathBuf {
     PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(out_file)
 }
 
-fn generate_pair(idl_file: &str, rust_out: &str, p7_out: &str) {
-    generate_rust(idl_file, rust_out);
-    generate_p7(idl_file, p7_out);
-}
-
 fn generate_rust(idl_file: &str, out_file: &str) {
     let idl = idl_path(idl_file);
     let out = out_path(out_file);
@@ -54,6 +52,7 @@ fn generate_rust(idl_file: &str, out_file: &str) {
     }
 }
 
+#[cfg(feature = "protosept")]
 fn generate_p7(idl_file: &str, out_file: &str) {
     let idl = idl_path(idl_file);
     let out = out_path(out_file);
@@ -64,6 +63,7 @@ fn generate_p7(idl_file: &str, out_file: &str) {
     }
 }
 
+#[cfg(feature = "protosept")]
 fn generate_script_bridge(idl_file: &str, out_file: &str) {
     let idl = idl_path(idl_file);
     let out = out_path(out_file);
@@ -83,6 +83,7 @@ fn generate_script_bridge(idl_file: &str, out_file: &str) {
 /// `OUT_DIR/radiance_scripting.ypk`. Mounted at
 /// `/radiance_scripting/` on the script `AssetManager` by
 /// `radiance_scripting::mount_scripts`.
+#[cfg(feature = "protosept")]
 fn pack_script_bundle() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let scripts_dir = manifest_dir.join("scripts");
@@ -104,6 +105,7 @@ fn pack_script_bundle() {
 /// script `AssetManager` root (`/`) by
 /// [`crate::mount_engine_bindings`] so scripts keep saying
 /// `import radiance;`, `import crosscom;`, etc.
+#[cfg(feature = "protosept")]
 fn pack_engine_bindings() {
     let out = out_path("engine_bindings.ypk");
     let stage = out_path("__engine_bindings_stage");

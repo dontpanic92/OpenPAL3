@@ -26,28 +26,28 @@ cargo build -p yaobow --bin yaobow --release --no-default-features \
 cargo test -p yaobow --no-default-features --features pal3 --tests
 ```
 
-按需构建会排除未启用游戏的 Rust 模块、生成的 IDL 桥接代码、内嵌脚本源码及字节码模块，
-以及不再需要的游戏专用原生依赖。PAL3 的界面仍使用 protosept，视频播放仍使用 FFmpeg。
+按需构建会排除未启用游戏的 Rust 模块和不再需要的游戏专用依赖。
+`launcher` 的游戏选择与设置界面使用原生 Rust，不再嵌入 p7 源码或字节码。
 这不代表已经完成 PS2 移植；平台后端适配及其内存需求仍需单独处理。
 
 **面向资源受限的平台时，只构建应用程序包。** 不要使用 `--workspace`：
 Cargo 会合并依赖的功能开关，因此在同一次构建中包含桌面编辑器和工具，
 可能会重新启用其他游戏及文件格式支持。
+发布游戏时也应单独运行 `cargo build -p yaobow --bin yaobow --release`，
+以免与编辑器合并功能开关而引入 p7。
 
 可复用的 `shared`、`fileformats` 和 `packfs` crate 默认仅启用最小功能。
 使用这些库时，需要显式选择所需的游戏或功能；编辑器和工具已经声明了各自所需的功能。
 运行完整的共享逻辑测试集：
 
 ```sh
-cargo test -p shared --features all-games,tools,agent
+cargo test -p shared --features all-games,tools,agent,protosept
 ```
 
-每个游戏的 p7 工厂只接收通用的 `IHostContext` 和该游戏对应的强类型服务，
-不再依赖包含所有游戏的宿主接口。添加游戏时，需要同步更新 Cargo 功能开关的传递关系
-和构建脚本的输入。应用构建脚本只生成用于组合已选模块的导入代码，
-工厂实现仍是普通的手写 p7 脚本。不要手动修改 `OUT_DIR` 中生成的绑定。
+启动器通过 Rust 游戏服务创建各游戏的入口。添加游戏时，需要同步更新 Cargo 功能开关的
+传递关系和构建脚本的输入。编辑器仍可使用 p7。不要手动修改 `OUT_DIR` 中生成的绑定。
 
-评估体积缩减效果时，应比较 Release 构建的各段大小和内嵌脚本包大小；
+评估体积缩减效果时，应比较 Release 构建的各段大小；
 可执行文件大小不能直接代表运行时内存占用。不要使用 Debug 构建作为体积比较基准。
 
 ## 通用前置条件

@@ -6,9 +6,6 @@ import radiance.idl;
 import scripting_services.idl;
 import pal4_debug.idl;
 
-[uuid(7548f587-cd6a-4ff0-b5d1-4f78c2a6f902)]
-class Pal4UiAction: IAction {}
-
 [uuid(4a831bdd-92fc-4b44-8f3f-c8bed3df3e04)]
 class Pal4StartMenuDirector: IDirector, IUiLayer {}
 

@@ -1,3 +1,5 @@
+#[cfg(feature = "launcher")]
+mod title;
 pub mod yaobow_host_context;
 
 use std::cell::RefCell;
@@ -28,8 +30,6 @@ use shared::agent_common::{
 use shared::openpal4::agent::Pal4AgentBridge;
 use shared::{GameType, config::YaobowConfig};
 
-use crate::comdef::yaobow_services::IYaobowScriptApp;
-use crate::script_source::install_script_factory;
 use yaobow_host_context::YaobowHostContext;
 
 /// Single boot-option bundle for the yaobow application. Replaces
@@ -102,15 +102,11 @@ impl BootOptions {
     }
 }
 
-/// Installs the selected game services and independent script factories,
-/// then launches a title directly or displays the optional selector.
+/// Installs the selected game services, then launches a title directly
+/// or displays the optional selector.
 pub struct YaobowApplicationLoader {
     app: ComRc<IApplication>,
     config: Rc<RefCell<YaobowConfig>>,
-    /// The reverse-wrapped script app factory (`make_title_director`).
-    /// Held for the loader lifetime so the script
-    /// box stays rooted. Set in `on_loading`.
-    factory: RefCell<Option<ComRc<IYaobowScriptApp>>>,
     /// The canonical host context, used to reach the per-game services.
     /// Set in `on_loading`.
     host_context: RefCell<Option<Rc<YaobowHostContext>>>,
@@ -131,9 +127,7 @@ impl IComponentImpl for YaobowApplicationLoader {
     fn on_loading(&self) {
         self.app.set_title("妖弓 - Project Yaobow");
 
-        // Bootstrap the optional launcher script root. PAL4 is native.
-        let (factory, host_context) = install_script_factory(&self.app, self.config.clone());
-        self.factory.replace(factory.clone());
+        let host_context = YaobowHostContext::create(self.app.clone(), self.config.clone());
         self.host_context.replace(Some(host_context.clone()));
 
         // Share the imgui texture cache with the PAL3, PAL4, and PAL5 services.
@@ -182,10 +176,10 @@ impl IComponentImpl for YaobowApplicationLoader {
                         self.app.request_exit();
                         return;
                     }
-                    self.install_title_director(&scene_manager, factory.as_ref());
+                    self.install_title_director(&scene_manager, &host_context);
                 }
             }
-            None => self.install_title_director(&scene_manager, factory.as_ref()),
+            None => self.install_title_director(&scene_manager, &host_context),
         }
     }
 
@@ -197,7 +191,6 @@ impl IComponentImpl for YaobowApplicationLoader {
                 .inner::<shared::openpal4::service::Pal4Service>()
                 .clear_factory();
         }
-        self.factory.replace(None);
         self.host_context.replace(None);
     }
 
@@ -252,7 +245,6 @@ impl YaobowApplicationLoader {
         Self {
             app,
             config: Rc::new(RefCell::new(YaobowConfig::load())),
-            factory: RefCell::new(None),
             host_context: RefCell::new(None),
             initial_game: None,
             initial_asset_path: RefCell::new(None),
@@ -272,20 +264,19 @@ impl YaobowApplicationLoader {
     fn install_title_director(
         &self,
         scene_manager: &ComRc<ISceneManager>,
-        factory: Option<&ComRc<IYaobowScriptApp>>,
+        services: &Rc<YaobowHostContext>,
     ) {
-        if let Some(factory) = factory {
-            scene_manager.set_director(factory.make_title_director());
-        } else if let Some(game) = GameType::enabled()
+        #[cfg(feature = "launcher")]
+        scene_manager.set_director(title::TitleDirector::create(services.host.clone(), false));
+
+        #[cfg(not(feature = "launcher"))]
+        if let Some(game) = GameType::enabled()
             .next()
             .filter(|_| GameType::enabled().count() == 1 && self.initial_game.is_none())
         {
             let path = resolve_asset_path(game)
                 .unwrap_or_else(|| self.config.borrow().asset_path_for(game).to_owned());
-            let services = self.host_context.borrow();
-            if let Err(error) =
-                self.direct_boot(game, path, services.as_ref().unwrap(), scene_manager)
-            {
+            if let Err(error) = self.direct_boot(game, path, services, scene_manager) {
                 log::error!("{error}");
                 self.app.request_exit();
             }
@@ -296,7 +287,7 @@ impl YaobowApplicationLoader {
     }
 
     /// Direct-boot path for CLI flags. Calls into the matching
-    /// per-game service (or, for PAL5, the script-side factory) and
+    /// per-game service and
     /// installs the returned director from `on_loading` — safe
     /// because no director update is in progress here.
     fn direct_boot(

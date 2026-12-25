@@ -9,6 +9,9 @@ module(rust) shared::comdef::shared_services;
 import crosscom.idl;
 import scripting_services.idl;
 
+[uuid(7548f587-cd6a-4ff0-b5d1-4f78c2a6f902)]
+class UiAction: IAction {}
+
 [uuid(8c4d50aa-3b07-4a32-9d20-2e0b2f7c0020)]
 class ConfigService: IConfigService {}
 

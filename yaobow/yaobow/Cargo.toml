@@ -45,16 +45,14 @@ common = { path = "../common" }
 encoding_rs = { workspace = true }
 mlua-sys = { version = "0.14", features = ["lua51", "external"], optional = true }
 crosscom = { path = "../../crosscom/runtime/rust" }
-crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
 imgui = { workspace = true }
 shared = { path = "../shared", default-features = false }
 fileformats = { path = "../fileformats", default-features = false }
 image = { workspace = true }
 mini-fs = { workspace = true }
 packfs = { path = "../packfs", default-features = false }
-p7 = { path = "../../radiance/protosept/p7" }
 radiance = { path = "../../radiance/radiance" }
-radiance_scripting = { path = "../../radiance/radiance_scripting" }
+radiance_scripting = { path = "../../radiance/radiance_scripting", default-features = false }
 rand = "0.8.3"
 roxmltree = "0.18.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -64,6 +62,10 @@ uuid = { workspace = true }
 [dependencies.log]
 version = "0.4.14"
 features = ["max_level_debug", "release_max_level_debug"]
+
+[dev-dependencies]
+p7 = { path = "../../radiance/protosept/p7" }
+shared = { path = "../shared", default-features = false, features = ["protosept"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-glue = "0.5.0"
@@ -96,5 +98,4 @@ orientation = "portrait"
 cfg_aliases = "0.2"
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }
 lua-src = { version = "=551.1.1", optional = true }
-script-package = { path = "../../radiance/script-package", features = ["build"] }
 vergen = { version = "8.0.0", features = [ "build", "git", "gitcl" ]}

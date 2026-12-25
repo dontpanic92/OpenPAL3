@@ -22,7 +22,6 @@ use radiance::comdef::IApplication;
 use radiance::comdef::IApplicationExt;
 
 use crate::ImguiUiFrameRenderer;
-use crate::script_bridges::radiance::register_ui_layer_proto;
 use crate::services::ImguiTextureCache;
 use crate::services::ui_host::{DefaultRichTextFormatter, ImguiUiHost, RichTextFormatter};
 use radiance::comdef::IUiHost;
@@ -72,7 +71,8 @@ pub fn install_imgui_ui_renderer_with_cache_and_formatter(
     // the registry to decide whether a slot is backable; without this, a
     // `struct[IUiLayer] X` wrapped as IDirector would QI-miss on
     // IUiLayer and silently disable its `render`.
-    register_ui_layer_proto();
+    #[cfg(feature = "protosept")]
+    crate::register_ui_layer_proto();
 
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();

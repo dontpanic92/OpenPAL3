@@ -8,6 +8,7 @@ pub mod comdef {
 
 /// Auto-generated script bridges from `[protosept(scriptable)]` IDLs.
 /// Each submodule exposes `register_<i>_proto()` and `wrap_<i>()`.
+#[cfg(feature = "protosept")]
 pub mod script_bridges {
     pub mod crosscom {
         include!(concat!(env!("OUT_DIR"), "/crosscom_bridge.rs"));
@@ -21,7 +22,9 @@ pub mod script_bridges {
 }
 
 pub mod proxies;
+#[cfg(feature = "protosept")]
 pub mod runtime;
+#[cfg(feature = "protosept")]
 pub mod script_vfs;
 pub mod services;
 
@@ -38,8 +41,11 @@ pub use services::ui_host::{
 };
 // Auto-generated bridges re-exported under the historical names so
 // callers don't need to know where the codegen lives.
+#[cfg(feature = "protosept")]
 pub use runtime::{RuntimeServices, ScriptDirectorHandle, ScriptHost};
+#[cfg(feature = "protosept")]
 pub use script_bridges::radiance::{register_ui_layer_proto, wrap_director};
+#[cfg(feature = "protosept")]
 pub use script_vfs::{
     HOST_CONTEXT_TYPE_TAG, ScriptVfsProvider, bootstrap_script_root_from_artifact,
     bootstrap_script_root_from_path,
@@ -50,11 +56,13 @@ pub use services::HostContext;
 /// `scripting_services.p7`, `radiance.p7`, `editor.p7`) produced by
 /// `build.rs`. Mounted at the script `AssetManager` root by
 /// [`mount_engine_bindings`].
+#[cfg(feature = "protosept")]
 const ENGINE_BINDINGS_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/engine_bindings.ypk"));
 
 /// In-binary `.ypk` script bundle produced by `build.rs` from
 /// `scripts/`. Currently carries `freeview.p7`. Mounted at
 /// `/radiance_scripting/` by [`mount_scripts`].
+#[cfg(feature = "protosept")]
 const SCRIPT_BUNDLE_YPK: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/radiance_scripting.ypk"));
 
@@ -64,6 +72,7 @@ const SCRIPT_BUNDLE_YPK: &[u8] =
 /// Should be called once per script `AssetManager`, before any
 /// per-crate `mount_scripts` so the engine bindings shadow any
 /// accidental crate-level collisions.
+#[cfg(feature = "protosept")]
 pub fn mount_engine_bindings(assets: &radiance::asset::AssetManager) {
     assets
         .mount_ypk_bytes("/", ENGINE_BINDINGS_YPK)
@@ -74,6 +83,7 @@ pub fn mount_engine_bindings(assets: &radiance::asset::AssetManager) {
 /// `freeview.p7`) at `/radiance_scripting/` on the script
 /// `AssetManager`, so per-game launchers can
 /// `import radiance_scripting.freeview;`.
+#[cfg(feature = "protosept")]
 pub fn mount_scripts(assets: &radiance::asset::AssetManager) {
     assets
         .mount_ypk_bytes("/radiance_scripting", SCRIPT_BUNDLE_YPK)
@@ -90,6 +100,7 @@ pub use radiance::utils::ray_casting::wrap_ray_caster;
 // uses (RuntimeHandle, RuntimeAccess, with_services). Keeps the
 // dependency surface for `yaobow_editor` minimal — it can pull
 // everything it needs from this crate.
+#[cfg(feature = "protosept")]
 pub use crosscom_protosept::{
     ArgKind, MethodSpec, ProtoSpec, RetKind, RuntimeAccess, RuntimeHandle, register_proto_ccw,
     with_services,

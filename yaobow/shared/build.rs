@@ -24,8 +24,11 @@ fn main() {
     }
     for stem in game_bindings() {
         generate_comdef(&format!("{stem}.idl"), &format!("shared_{stem}_comdef.rs"));
-        generate_p7(&format!("{stem}.idl"), &format!("shared_{stem}.p7"));
-        generate_script_bridge(&format!("{stem}.idl"), &format!("shared_{stem}_bridge.rs"));
+        #[cfg(feature = "protosept")]
+        {
+            generate_p7(&format!("{stem}.idl"), &format!("shared_{stem}.p7"));
+            generate_script_bridge(&format!("{stem}.idl"), &format!("shared_{stem}_bridge.rs"));
+        }
     }
     generate_comdef("shared_services.idl", "shared_services_comdef.rs");
 
@@ -93,6 +96,7 @@ fn main() {
         }
     }
 
+    #[cfg(feature = "protosept")]
     pack_script_bundle();
 }
 
@@ -130,6 +134,7 @@ fn generate_comdef(idl_file: &str, out_file: &str) {
     }
 }
 
+#[cfg(feature = "protosept")]
 fn generate_p7(idl_file: &str, out_file: &str) {
     let idl_path = idl_path(idl_file);
     let out_path = out_path(out_file);
@@ -141,6 +146,7 @@ fn generate_p7(idl_file: &str, out_file: &str) {
     }
 }
 
+#[cfg(feature = "protosept")]
 fn generate_script_bridge(idl_file: &str, out_file: &str) {
     let idl_path = idl_path(idl_file);
     let out_path = out_path(out_file);
@@ -157,6 +163,7 @@ fn generate_script_bridge(idl_file: &str, out_file: &str) {
     }
 }
 
+#[cfg(feature = "protosept")]
 fn pack_script_bundle() {
     let out = out_path("shared_scripts.ypk");
     let extras: Vec<_> = game_bindings()

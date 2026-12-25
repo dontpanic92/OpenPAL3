@@ -8,11 +8,15 @@ build = "build.rs"
 path = "src/lib.rs"
 crate-type = ["lib"]
 
+[features]
+default = ["protosept"]
+protosept = ["dep:p7", "dep:crosscom-protosept", "dep:script-package"]
+
 [dependencies]
 crosscom = { path = "../../crosscom/runtime/rust" }
-crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
+crosscom-protosept = { path = "../../crosscom/runtime/protosept", optional = true }
 radiance = { path = "../radiance" }
-p7 = { path = "../protosept/p7" }
+p7 = { path = "../protosept/p7", optional = true }
 mini-fs = { workspace = true }
 image = { workspace = true }
 imgui = { workspace = true }
@@ -22,7 +26,7 @@ uuid = { workspace = true }
 
 [build-dependencies]
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }
-script-package = { path = "../script-package", features = ["build"] }
+script-package = { path = "../script-package", features = ["build"], optional = true }
 
 [dev-dependencies]
 script-package = { path = "../script-package", features = ["build"] }

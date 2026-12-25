@@ -18,3 +18,9 @@ class OpenSwd5ApplicationLoaderComponent: IApplicationLoaderComponent {}
 
 [uuid(9492ea12-f90d-4909-9dbb-7d16a0df716d)]
 class YaobowApplicationLoader: IApplicationLoaderComponent {}
+
+[uuid(547018c0-aa15-4f1b-a30d-db64fe3c2b21)]
+class TitleDirector: IDirector, IUiLayer {}
+
+[uuid(547018c0-aa15-4f1b-a30d-db64fe3c2b22)]
+class TitleSettingsDirector: IDirector, IUiLayer {}

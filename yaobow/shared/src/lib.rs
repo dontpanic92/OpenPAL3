@@ -27,7 +27,9 @@ pub mod openswd5;
 pub mod programs;
 pub mod scripting;
 pub mod theme_runtime;
+pub mod ui_action;
 /// Auto-generated script bridges from `[protosept(scriptable)]` IDLs.
+#[cfg(feature = "protosept")]
 pub mod script_bridges {
     #[cfg(feature = "pal4")]
     pub mod pal4_debug {
@@ -62,11 +64,13 @@ pub mod ydirs;
 /// In-binary `.ypk` script bundle produced by `build.rs` from
 /// `scripts/` + the codegen-derived IDL p7s. Mounted at `/shared/`
 /// on the script `AssetManager` by [`mount_scripts`].
+#[cfg(feature = "protosept")]
 const SCRIPT_BUNDLE_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shared_scripts.ypk"));
 
 /// Mounts this crate's `shared_scripts.ypk` at `/shared/` on the
 /// script `AssetManager`, so scripts can `import shared.openpal4;`,
 /// `import shared.pal4_debug;`, etc.
+#[cfg(feature = "protosept")]
 pub fn mount_scripts(assets: &radiance::asset::AssetManager) {
     assets
         .mount_ypk_bytes("/shared", SCRIPT_BUNDLE_YPK)
