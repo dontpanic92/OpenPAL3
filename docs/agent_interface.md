@@ -8484,4 +8484,63 @@ in both Story and Battle modes:
 | `POST` | `/v1/combat/start` | `{"scene":"m01","monsters":[401,401],"bgm":"PI01","allow_flee":true,"auto_fight":false,"seed":12345}` — queues a battle transition from Story mode. |
 | `POST` | `/v1/combat/command` | `{"action":"attack"|"magic"|"stunt"|"item"|"defend"|"flee"|"auto"|"quick"|"dismiss","actor_id":1,"target_id":4,"id":1001}` — submits a command or toggles auto/quick/dismiss on the active `Pal4BattleDirector`. `dismiss` returns a conflict during timed defeat and Game Over screens or when no dismissible ending is active. |
 
+### PAL4 developer combat skip feasibility
+
+No outcome-preserving PAL4 combat skip was established. Keep the existing
+controls separate; PAL3's debug shortcut relies on an explicit `must_fail`
+flag that PAL4 does not have. This is an offline code-path audit, not a
+retail or live parity claim.
+
+- **The authored outcome is not a start-of-battle result.**
+  `scripting/party.rs::config_combat_param` and
+  `session.rs::start_staged_combat` map `bMustWin=false` to permission to
+  continue after defeat, not a requirement to lose. An explicit config forces
+  manual entry. `combat/battle.rs::check_round_limit_outcome` evaluates the
+  configured result (`0` defeat, `1` victory, `2` flee) only when the specified
+  enemy reaches the exact action count. Inferring defeat from `bMustWin`, or
+  victory from the absence of a boss, would skip that decision.
+- **Quick Combat is a different ruleset, not neutral acceleration.**
+  `combat/director.rs::run_quick_combat` requires a fighting manual encounter,
+  no pending action, and no boss in the current enemy roster. It runs up to
+  500 simulation ticks of 250 ms. `combat/battle.rs::run_quick_combat` clears
+  active dialogue, suppresses dialogue waits, and invokes `finish_quick_end`
+  afterward. That fallback directly defeats remaining enemies, processes
+  reserves and can advance waves without waiting for the configured enemy
+  action. `combat/settlement.rs::BattleSettlement::compute` forces Fourth
+  grade and uses reduced EXP for Quick Combat. The existing `quick` command
+  is suitable only when those semantics are intended; it is not a fallback
+  for a story-safe skip.
+- **Settlement and continuation are reusable only after an actual ending.**
+  `combat/director.rs::finalize_battle_settlement` computes and applies the
+  packet once from the simulation: party resources, consumption, steals, and
+  outcome-dependent drops, EXP and counters. `close_battle` releases runtime
+  resources and publishes through `session.rs::finish_battle`, which records
+  the result and then increments the combat generation. `giStartCombat` waits
+  for that generation, not a timer or a Fast Forward flag. Publication alone
+  does not apply rewards or choose between returning to Story and the
+  must-win defeat/Game Over path. Field chains also carry every source group
+  name in `PendingBattleRequest`: `scene.rs::update_field_monsters` builds a
+  flat roster with overflow going to reserves, while adventure activation
+  applies victory removal or flee cooldown to all recorded sources. The
+  simulation's separate `chain_waves` queue is not a substitute for that
+  field bookkeeping.
+- **Story Fast Forward is not a combat clock.** The adventure director
+  forwards the debug flag to the VM, where `scripting/mod.rs::wait` can finish
+  immediately. Battle simulation instead uses the battle presentation's
+  time scale, and automatic-entry timeout and ending timers consume the
+  director delta separately. Reusing the story flag would change unrelated
+  waits without running combat faster; multiplying just the simulation delta
+  does not establish equivalent action or presentation ordering.
+
+**Recommendation:** Do not add a skip toggle or synthesize victory or defeat.
+If faster developer iteration is needed, first prototype an off-by-default,
+session-only **battle pacing** option on explicitly requested developer test
+encounters. Advance the normal battle update sequence in bounded steps without
+changing entry mode, enabling Quick Combat, dismissing dialogue, or touching
+story Fast Forward. Stop on required input, dialogue, or an exhausted budget;
+never force an ending. Before widening admission, compare normal and accelerated
+runs with the same seed and commands for timed scripted defeat/flee, Game Over
+versus Story return, single settlement and generation publication, and a
+multi-group field encounter with a reserve and its return-to-field effects.
+No such pacing path has been established here.
 
