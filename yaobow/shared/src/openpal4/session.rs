@@ -71,7 +71,6 @@ pub(crate) enum SystemAction {
     Exit,
 }
 
-/// Plain-data snapshot of the live runtime world captured at save time
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PendingSceneLoad {
     pub scene: String,
@@ -81,6 +80,7 @@ pub struct PendingSceneLoad {
     pub wait_for_arena_ready: bool,
 }
 
+/// Plain-data snapshot of the live runtime world captured at save time
 /// (and produced at load time for the director to re-apply).
 ///
 /// This decouples [`Pal4Session`]'s save / load from `Pal4VmContext`
