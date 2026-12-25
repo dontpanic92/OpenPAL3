@@ -183,14 +183,20 @@ fn load_flame_atlas(
 ) -> Option<(image::RgbaImage, [f32; 2])> {
     let frames: Vec<_> = (1..=FRAME_COUNT)
         .map(|frame| {
-            load_texture(
+            let mut image = load_texture(
                 vfs,
                 &root.join(format!(
                     "{}{frame:0width$}.{extension}",
                     spec.frames,
                     width = spec.digits,
                 )),
-            )
+            )?;
+            // Retail flame quads sample V=0 at the base. DDS retains that row
+            // order; the TGA decoder already yields top-down rows for the atlas.
+            if extension == "dds" {
+                image::imageops::flip_vertical_in_place(&mut image);
+            }
+            Some(image)
         })
         .collect::<Option<_>>()?;
     let (width, height) = frames[0].dimensions();
@@ -209,6 +215,38 @@ fn load_flame_atlas(
     }
     // Keep bilinear samples within the current frame at the atlas cell edges.
     Some((atlas, [0.5 / width as f32, 0.5 / height as f32]))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_candle_atlas_places_the_flame_base_below_the_tip() {
+    for (env, game, id, extension) in [
+        ("PAL3_ASSET_PATH", GameType::PAL3, 2, "dds"),
+        ("PAL3A_ASSET_PATH", GameType::PAL3A, 3, "tga"),
+    ] {
+        let vfs = packfs::init_virtual_fs(std::env::var(env).unwrap(), None);
+        let spec = effect_spec(game, id).unwrap();
+        let root = Path::new("/basedata/basedata/EffectScn");
+        let (atlas, _) = load_flame_atlas(&vfs, root, &spec, extension).unwrap();
+        let width = atlas.width() / ATLAS_SIDE;
+        let height = atlas.height() / ATLAS_SIDE;
+        for frame in [0, 5, 15] {
+            let x = frame % ATLAS_SIDE * width;
+            let y = frame / ATLAS_SIDE * height;
+            let band_red = |row| -> u32 {
+                (row..row + height / 4)
+                    .flat_map(|row| (x..x + width).map(move |col| (col, row)))
+                    .map(|(col, row)| u32::from(atlas.get_pixel(col, row)[0]))
+                    .sum()
+            };
+            assert!(
+                band_red(y + 3 * height / 4) > band_red(y),
+                "{env} candle frame {}: the bright base must be at the bottom of its atlas cell",
+                frame + 1
+            );
+        }
+    }
 }
 
 fn build_sprite(

@@ -45,7 +45,7 @@ use crate::{
 use crosscom::ComRc;
 use log::debug;
 use radiance::{
-    audio::AudioEngine,
+    audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IDirector, IDirectorImpl, IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
     input::{Axis, InputEngine, Key},
     math::{Mat44, Vec3},
@@ -58,6 +58,65 @@ use crate::agent_common::AgentBridge;
 
 pub struct AdventureDirector {
     props: RefCell<AdventureDirectorProps>,
+}
+
+fn field_footstep_cue(
+    game: crate::GameType,
+    role: i32,
+    movement: RoleState,
+    terrain: Option<u8>,
+) -> Option<&'static str> {
+    use crate::GameType::{PAL3, PAL3A};
+    match (game, movement) {
+        (PAL3, RoleState::Walking | RoleState::Running) => {
+            let surface = match terrain {
+                Some(7) => 1,
+                Some(5) => 2,
+                Some(11) => 3,
+                _ => 0,
+            };
+            let bank = if movement == RoleState::Running {
+                ["we022a", "we022b", "we022c", "we022d"]
+            } else {
+                ["we021a", "we021b", "we021c", "we021d"]
+            };
+            Some(bank[surface])
+        }
+        (PAL3A, RoleState::Walking) => Some("we007"),
+        (PAL3A, RoleState::Running) => Some(if role == 2 { "we045" } else { "we008" }),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct FieldFootsteps {
+    cue: Option<&'static str>,
+    source: Option<Box<dyn AudioMemorySource>>,
+}
+
+impl FieldFootsteps {
+    fn update(&mut self, cue: Option<&'static str>, state: &GlobalState) {
+        if self.cue != cue {
+            if let Some(mut source) = self.source.take() {
+                source.stop();
+            }
+            self.cue = cue;
+            if let Some(cue) = cue {
+                match state.asset_mgr().load_snd_data(cue) {
+                    Ok(data) => {
+                        let mut source = state.create_sound_source();
+                        source.set_data(data, Codec::Wav);
+                        source.play(true);
+                        self.source = Some(source);
+                    }
+                    Err(error) => log::warn!("Cannot play field footsteps {cue}: {error}"),
+                }
+            }
+        }
+        if let Some(source) = &mut self.source {
+            source.update();
+        }
+    }
 }
 
 fn pal3_arrow_motion(
@@ -162,6 +221,46 @@ fn apply_pickup_rewards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_footsteps_match_retail_gaits_and_surface_or_role_selection() {
+        use crate::GameType::{PAL3, PAL3A};
+        for (terrain, walk, run) in [
+            (None, "we021a", "we022a"),
+            (Some(7), "we021b", "we022b"),
+            (Some(5), "we021c", "we022c"),
+            (Some(11), "we021d", "we022d"),
+            (Some(13), "we021a", "we022a"),
+        ] {
+            assert_eq!(
+                field_footstep_cue(PAL3, 0, RoleState::Walking, terrain),
+                Some(walk)
+            );
+            assert_eq!(
+                field_footstep_cue(PAL3, 2, RoleState::Running, terrain),
+                Some(run)
+            );
+            assert_eq!(
+                field_footstep_cue(PAL3A, 2, RoleState::Walking, terrain),
+                Some("we007")
+            );
+            assert_eq!(
+                field_footstep_cue(PAL3A, 2, RoleState::Running, terrain),
+                Some("we045")
+            );
+            assert_eq!(
+                field_footstep_cue(PAL3A, 0, RoleState::Running, terrain),
+                Some("we008")
+            );
+        }
+        for game in [PAL3, PAL3A] {
+            assert_eq!(field_footstep_cue(game, 0, RoleState::Idle, Some(7)), None);
+            assert_eq!(
+                field_footstep_cue(game, 0, RoleState::PlayingAnimation, Some(7)),
+                None
+            );
+        }
+    }
 
     #[test]
     fn adventure_mouse_jump_accepts_physical_or_imgui_press_but_not_ui_capture() {
@@ -375,6 +474,7 @@ impl AdventureDirector {
                 combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
+                footsteps: FieldFootsteps::default(),
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
@@ -511,6 +611,7 @@ impl AdventureDirector {
                 combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
+                footsteps: FieldFootsteps::default(),
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
@@ -693,6 +794,7 @@ impl IDirectorImpl for AdventureDirector {
         {
             let mut props = self.props_mut();
             if let Some(phase) = props.pending_load {
+                props.update_field_footsteps(None);
                 props.finish_npc_interaction();
                 match phase {
                     SaveLoadPhase::Paint => {
@@ -750,10 +852,12 @@ impl IDirectorImpl for AdventureDirector {
         let (effective_dt, fast_forward, advance) = (delta_sec, false, true);
         let mut props = self.props_mut();
         if props.ghost_hunt.is_some() {
+            props.update_field_footsteps(None);
             props.update_ghost_hunt(advance, effective_dt);
             return None;
         }
         if !advance && !props.sce_vm.global_state().story_battle().suspended() {
+            props.update_field_footsteps(None);
             let scenes = props.scene_manager.clone();
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]
@@ -781,7 +885,9 @@ impl IDirectorImpl for AdventureDirector {
             .sce_vm
             .state_mut()
             .advance_emotes(&scenes, effective_dt);
-        let next = props.do_update(effective_dt);
+        let mut footstep_cue = None;
+        let next = props.do_update(effective_dt, &mut footstep_cue);
+        props.update_field_footsteps(footstep_cue);
         if props.sce_vm.state().switch_loading() {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
@@ -928,6 +1034,7 @@ impl IDirectorImpl for AdventureDirector {
 
     fn deactivate(&self) {
         let mut props = self.props_mut();
+        props.update_field_footsteps(None);
         props.finish_npc_interaction();
         props.leave_ghost_hunt();
         props.leave_encampment();
@@ -955,6 +1062,7 @@ struct AdventureDirectorProps {
     combat_trial: StoryBattleTrial,
     camera_rotation: f32,
     hazard_cooldown: f32,
+    footsteps: FieldFootsteps,
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
@@ -987,6 +1095,10 @@ enum SaveLoadPhase {
 }
 
 impl AdventureDirectorProps {
+    fn update_field_footsteps(&mut self, cue: Option<&'static str>) {
+        self.footsteps.update(cue, self.sce_vm.global_state());
+    }
+
     fn leave_encampment(&mut self) {
         if let Some(arena) = self.encampment.take() {
             arena.leave(&self.scene_manager);
@@ -2810,7 +2922,11 @@ impl AdventureDirectorProps {
         );
     }
 
-    fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+    fn do_update(
+        &mut self,
+        delta_sec: f32,
+        footstep_cue: &mut Option<&'static str>,
+    ) -> Option<ComRc<IDirector>> {
         if self.row.is_some() && self.update_combat_trial(delta_sec) {
             return None;
         }
@@ -3287,6 +3403,12 @@ impl AdventureDirectorProps {
         }
         let position = player.transform().borrow().position();
         let nav_layer = controller.nav_layer();
+        *footstep_cue = field_footstep_cue(
+            game,
+            self.sce_vm.global_state().role_controlled(),
+            controller.state(),
+            scn.field_terrain_at_position(nav_layer, &position),
+        );
         if !scn.treasure_mouse_active() {
             if !native_camera {
                 self.update_legacy_camera(position);

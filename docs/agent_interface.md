@@ -601,6 +601,13 @@ both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
 zero enables separation for that role, while a nonzero value suppresses it.
 `RoleCtrl` (204) now stops the incoming role's scripted work and selects native
 control mode 2 in both titles. PAL3A's special operand 5 selects role 2.
+Controlled field movement uses one continuous footstep loop, not a series
+of animation events. PAL3 (`0x41eb50`, `0x41eb80`, `0x41ed00`) walks with
+`we021[a-d]` and runs with `we022[a-d]`; NAV terrain bytes 7, 5, and 11
+select `b`, `c`, and `d`, and the default is `a`. PAL3A (`0x41c804`,
+`0x41c952`) walks with `we007` and runs with `we008`, except controlled role
+2 runs with `we045`. The same cue is not restarted each frame; a cue change
+replaces the loop, and idle or leaving controlled field movement stops it.
 `RoleActAutoStand` (207) treats any nonzero operand as enabled in both titles,
 not just 1 (native PAL3 `0x4350f0` / PAL3A `0x43dd34`).
 `GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
@@ -615,6 +622,14 @@ both titles, preserving its target, pitch and distance.
 now share the native effect position and preload/spawn through the scene
 effect runtime in both titles. Role anchors add the native two-unit height
 offset; loading does not spawn a group.
+
+The animated `EffectScn` field flame quads put V=0 at the lower edge in both
+retail titles (PAL3 `0x4b776c`–`0x4b7839`, PAL3A `0x4a9509`–`0x4a95b6`).
+PAL3's shipped DDS flame frames store the base first, so Yaobow flips each
+frame before packing its top-down atlas. The decoded PAL3A TGA frames already
+put the tip first and need no flip. Holders, anchors, and the separate glow
+texture are unchanged.
+
 `SetRoleTexture` (116) now resolves `role/<model>/<name>.tga` and applies the
 texture to cached and subsequently played role animations in both titles.
 `Rotate` (117) and `RotateInv` (128) now rotate the adventure scene-graph
