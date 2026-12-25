@@ -885,7 +885,11 @@ fn load_clump(
                 .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
         }
         let hidden_hook = is_untextured_hook_marker(frame, geometry);
-        if check_frame_name(frame) || hidden_mount || hidden_hook {
+        if frame_prt(frame).as_deref().is_some_and(is_hidden_prt)
+            || (config.pal5_material_rules && is_pal5_geometry_helper(&geometry.extensions))
+            || hidden_mount
+            || hidden_hook
+        {
             continue;
         }
 
@@ -1051,7 +1055,7 @@ fn geometry_has_texture(geometry: &fileformats::rwbs::geometry::Geometry) -> boo
 /// Decide whether an atomic's frame is a **non-renderable helper** that
 /// must be skipped at load time.
 ///
-/// PAL5 stamps a `prt` UserData string on most frames. A leading
+/// PAL5 stamps a UserData tag on frames and geometry. A leading
 /// bracket token classifies the frame; the meanings observed across
 /// PAL5 assets are:
 ///
@@ -1084,17 +1088,25 @@ fn frame_prt(frame: &Frame) -> Option<String> {
     None
 }
 
-fn check_frame_name(frame: &Frame) -> bool {
-    if let Some(prt) = frame_prt(frame) {
-        if let Some(rest) = prt.strip_prefix('[') {
-            // First character inside the bracket selects the frame
-            // category. Helper geometry (collision `^`, clip `~`, shadow
-            // `S`) is skipped; foliage / billboard tags render.
-            return matches!(rest.chars().next(), Some('^') | Some('~') | Some('S'));
-        }
-    }
+fn is_hidden_prt(tag: &str) -> bool {
+    matches!(tag.as_bytes(), [b'[', b'^' | b'~' | b'S', ..])
+}
 
-    false
+fn is_pal5_geometry_helper(extensions: &[Extension]) -> bool {
+    let tag = |key| {
+        extensions.iter().find_map(|extension| {
+            let Extension::UserDataPlugin(data) = extension else {
+                return None;
+            };
+            match data.data().get(key)?.first()? {
+                UserData::String(tag) if !tag.is_empty() => Some(tag.as_str()),
+                _ => None,
+            }
+        })
+    };
+    tag("prt")
+        .or_else(|| tag("name"))
+        .is_some_and(is_hidden_prt)
 }
 
 fn has_part_slot(tag: &str) -> bool {
@@ -5454,10 +5466,10 @@ mod foliage_tag_tests {
         );
     }
 
-    fn frame_with_prt(tag: &str) -> Frame {
+    fn tag_extension(key: &str, tag: &str) -> super::Extension {
         let mut data = 1u32.to_le_bytes().to_vec();
-        data.extend_from_slice(&3u32.to_le_bytes());
-        data.extend_from_slice(b"prt");
+        data.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        data.extend_from_slice(key.as_bytes());
         data.extend_from_slice(&3u32.to_le_bytes());
         data.extend_from_slice(&1u32.to_le_bytes());
         data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
@@ -5468,11 +5480,30 @@ mod foliage_tag_tests {
             build_number: 0,
             version: 0,
         };
-        let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
-        frame.extensions.push(super::Extension::UserDataPlugin(
+        super::Extension::UserDataPlugin(
             UserDataPlugin::read(&mut Cursor::new(data), header).unwrap(),
-        ));
+        )
+    }
+
+    fn frame_with_prt(tag: &str) -> Frame {
+        let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
+        frame.extensions.push(tag_extension("prt", tag));
         frame
+    }
+
+    #[test]
+    fn pal5_geometry_tags_hide_collision_shapes_without_hiding_hulls() {
+        for (key, tag, hidden) in [
+            ("name", "[^~]Object02Shape", true),
+            ("prt", "[^]Object03Shape", true),
+            ("name", "[$OG]objobjboat07Shape", false),
+            ("prt", "[($]objobjboat07Shape", false),
+        ] {
+            assert_eq!(
+                super::is_pal5_geometry_helper(&[tag_extension(key, tag)]),
+                hidden
+            );
+        }
     }
 
     #[test]

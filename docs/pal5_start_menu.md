@@ -743,6 +743,14 @@ clip-local threshold update and unmasked dissolve as the title menu:
 clamps it, and applies the authored keyframe opacity. Placement and
 ordinary alpha and additive tracks are unchanged.
 
+The opening dock pan exposed the blue/yellow missing-texture image on
+the ships' collision geometry. `jz_mingzhou_chuan04.dff` puts `[^]` and
+`[^~]` on geometry UserData `name`; `jz_mingzhou_chuan05.dff` puts the
+same tags on geometry `prt`. The hull and sails have separate visible
+tags. The PAL5 DFF renderer now recognizes both geometry tag keys in
+addition to filtering helper tags on frames. This does not change ship
+placement, textures, or animation.
+
 The Prequel environment loader reads the camera-relative sky height from the
 footer after the versioned water records (`0x765d64`–`0x765d79`). Retail's
 sky tick targets camera eye plus that signed height and replaces the clump
