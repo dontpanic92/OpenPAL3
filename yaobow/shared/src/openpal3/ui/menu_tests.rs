@@ -1385,6 +1385,8 @@ fn deal_shipped_art_is_available_in_both_titles() {
             "ui/GameMainUI/Prop/Treasure0.tga".to_owned(),
             "ui/GameMainUI/Prop/Smelt0.tga".to_owned(),
             "ui/GameMainUI/Equip/Cloth0.tga".to_owned(),
+            "ui/GameMainUI/Equip/List_Grid.tga".to_owned(),
+            "ui/GameMainUI/Prop/List_Grid.tga".to_owned(),
             format!("ui/assistant/communal/{grid}.tga"),
             format!("ui/GameMainUI/{frame}/ListFrame.tga"),
         ] {
@@ -3325,6 +3327,156 @@ fn pal3a_status_open_counts_base_resources_and_distinct_equipped_collectibles() 
         state.stats().character(4).unwrap().equipment()[4],
         Some(1449)
     );
+}
+
+#[test]
+fn inventory_and_equipment_draw_grid_and_retained_selection_separately() {
+    let data = menu_data_with_items(&[
+        (42, "Medicine", 1),
+        (43, "Second", 1),
+        (82201, "Weapon", 11),
+        (82202, "Second weapon", 11),
+    ]);
+    let native = StatusHarness::new(Some(Rc::new(data)), &[42, 43, 82201, 82202]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let first = Pointer {
+        x: 290.,
+        y: 210.,
+        down: false,
+        press: false,
+        release: false,
+    };
+    let second = Pointer { y: 233., ..first };
+    let outside = Pointer { x: 0., ..first };
+    for (tab, panel) in [(1, "Prop"), (2, "Equip")] {
+        let mut menu = Menu {
+            tab,
+            equipment_slot: 5,
+            ..Menu::default()
+        };
+        let grid = sprite_id(&format!("ui/GameMainUI/{panel}/List_Grid.tga"));
+        let selection = sprite_id(LIST_SELECTION_SPRITE);
+        let mut paint =
+            |pointer| {
+                native.recorder.calls.borrow_mut().clear();
+                if tab == 1 {
+                    menu.paint_inventory(&c, &native.game, pointer);
+                } else {
+                    menu.paint_equipment(&c, &native.game, pointer);
+                }
+                let calls = native.recorder.calls.borrow();
+                assert_eq!(
+                calls.iter().filter(|call| matches!(
+                    call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == grid
+                )).count(),
+                12
+            );
+                assert!(!calls.iter().any(|call| matches!(
+                    call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == selection
+                )));
+                calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::AdditiveImage {
+                            texture_com_id,
+                            rect: [_, y0, _, y1],
+                            ..
+                        } if *texture_com_id == selection => Some((*y0, *y1)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+        assert!(paint(second).is_empty());
+        paint(Pointer {
+            press: true,
+            down: true,
+            ..first
+        });
+        assert_eq!(
+            paint(Pointer {
+                release: true,
+                ..first
+            }),
+            [(201., 222.)]
+        );
+        assert_eq!(paint(second), [(201., 222.)]);
+        assert_eq!(paint(outside), [(201., 222.)]);
+        paint(Pointer {
+            press: true,
+            down: true,
+            ..second
+        });
+        assert_eq!(
+            paint(Pointer {
+                release: true,
+                ..second
+            }),
+            [(224., 245.)]
+        );
+    }
+}
+
+#[test]
+fn empty_item_categories_draw_the_grid_without_labels_or_a_selection() {
+    for title in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let native = StatusHarness::new(
+            Some(Rc::new(menu_data().with_game_for_test(title))),
+            &[42, 82201],
+        );
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let idle = Pointer {
+            x: 0.,
+            y: 0.,
+            down: false,
+            press: false,
+            release: false,
+        };
+        for (tab, panel, item, name) in [(1, "Prop", 42, "Medicine"), (2, "Equip", 82201, "Weapon")]
+        {
+            let mut menu = Menu {
+                tab,
+                item,
+                list_cursor: 0,
+                from_bag: tab == 2,
+                ..Menu::default()
+            };
+            native.recorder.calls.borrow_mut().clear();
+            let selected_y = menu.paint_list(&c, &native.game, idle);
+            menu.paint_list_selection(&c, selected_y);
+            assert!(
+                native
+                    .recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| { matches!(call, UiCall::TextAt { s, .. } if s == name) })
+            );
+            native.recorder.calls.borrow_mut().clear();
+            menu.category = 1;
+            menu.equipment_category = 1;
+            let selected_y = menu.paint_list(&c, &native.game, idle);
+            menu.paint_list_selection(&c, selected_y);
+            let grid = sprite_id(&format!("ui/GameMainUI/{panel}/List_Grid.tga"));
+            let calls = native.recorder.calls.borrow();
+            assert!(calls.iter().any(|call| matches!(
+                call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == grid
+            )));
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { .. }))
+            );
+            assert!(!calls.iter().any(|call| matches!(
+                call, UiCall::AdditiveImage { texture_com_id, .. }
+                    if *texture_com_id == sprite_id(LIST_SELECTION_SPRITE)
+            )));
+            assert_eq!((menu.item, menu.list_cursor), (0, -1));
+        }
+    }
 }
 
 #[test]
@@ -5853,9 +6005,9 @@ fn native_status_defers_menu_chrome_and_uses_items_and_equipment_without_a_vm() 
             .character(1)
             .unwrap()
             .equipment()[5],
-        None
+        Some(9001)
     );
-    assert_eq!(native.state.borrow().inventory().quantity(9001), 3);
+    assert_eq!(native.state.borrow().inventory().quantity(9001), 2);
 }
 
 #[test]
@@ -6982,10 +7134,278 @@ fn explicit_menu_actions_target_items_and_transfer_equipment_only_on_release() {
     click(300.0, 505.0);
     assert_eq!(
         state.borrow().stats().character(1).unwrap().equipment()[5],
-        None
+        Some(9001)
     );
-    assert_eq!(state.borrow().inventory().quantity(9001), 1);
+    assert!(!state.borrow().inventory().contains(9001));
     assert_eq!(state.borrow().inventory().quantity(82201), 1);
+}
+
+#[test]
+fn inventory_and_equipment_buttons_play_select_only_on_completed_click() {
+    for title in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(title))), &[]);
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let host = native.game.inner::<Pal3MenuState>();
+        for (tab, x, y) in [
+            (1, 330., 150.),
+            (1, 390., 530.),
+            (2, 340., 150.),
+            (2, 390., 530.),
+            (2, 470., 36.),
+        ] {
+            let mut menu = Menu {
+                tab,
+                ..Menu::default()
+            };
+            let mut draw = |x, y, down, press, release| {
+                let p = Pointer {
+                    x,
+                    y,
+                    down,
+                    press,
+                    release,
+                };
+                menu.paint(&c, &native.game, p);
+                host.take_menu_sounds()
+            };
+            assert!(draw(x, y, false, false, false).is_empty());
+            assert!(draw(x, y, true, true, false).is_empty());
+            assert!(draw(x, y, true, false, false).is_empty());
+            assert!(draw(0., 0., false, false, true).is_empty());
+            assert!(draw(x, y, true, true, false).is_empty());
+            assert_eq!(
+                draw(x, y, false, false, true),
+                ["wa001"],
+                "{title:?} tab {tab} at ({x}, {y})"
+            );
+            assert!(draw(x, y, false, false, false).is_empty());
+        }
+        let mut menu = Menu {
+            tab: 1,
+            native_targeting: true,
+            ..Menu::default()
+        };
+        menu.paint_list(
+            &c,
+            &native.game,
+            Pointer {
+                x: 390.,
+                y: 530.,
+                down: true,
+                press: true,
+                release: false,
+            },
+        );
+        assert!(host.take_menu_sounds().is_empty());
+        menu.paint_list(
+            &c,
+            &native.game,
+            Pointer {
+                x: 390.,
+                y: 530.,
+                down: false,
+                press: false,
+                release: true,
+            },
+        );
+        assert_eq!(host.take_menu_sounds(), ["wa004"]);
+        assert_eq!(menu.item_sort, 0);
+    }
+}
+
+#[test]
+fn ineligible_equipment_second_press_plays_the_title_specific_cue() {
+    for (title, cue) in [
+        (crate::GameType::PAL3, "wa004"),
+        (crate::GameType::PAL3A, "wa003"),
+    ] {
+        let native = StatusHarness::new(
+            Some(Rc::new(menu_data().with_game_for_test(title))),
+            &[82201],
+        );
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let host = native.game.inner::<Pal3MenuState>();
+        let mut menu = Menu {
+            tab: 2,
+            role: 2,
+            ..Menu::default()
+        };
+        assert!(!native.game.can_equip_item(2, 5, 82201));
+        let mut draw = |now, down, press, release| {
+            menu.tick(now, down);
+            menu.paint_equipment(
+                &c,
+                &native.game,
+                Pointer {
+                    x: 300.,
+                    y: 208.,
+                    down,
+                    press,
+                    release,
+                },
+            );
+            host.take_menu_sounds()
+        };
+        let worn = native.game.equipment_item(2, 5);
+        assert!(draw(1000, true, true, false).is_empty());
+        assert!(draw(1010, false, false, true).is_empty());
+        assert_eq!(draw(1020, true, true, false), [cue]);
+        assert!(draw(1030, true, false, false).is_empty());
+        assert!(draw(1040, false, false, true).is_empty());
+        assert_eq!(native.game.equipment_item(2, 5), worn);
+        assert_eq!(native.state.borrow().inventory().quantity(82201), 3);
+    }
+}
+
+#[test]
+fn equipment_list_second_press_swaps_the_selected_slot_in_both_titles() {
+    for title in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for (slot, kind, slot_x, slot_y) in [
+            (5, 11, 380., 40.),
+            (0, 7, 470., 36.),
+            (1, 8, 470., 16.),
+            (2, 9, 470., 56.),
+            (3, 10, 470., 76.),
+            (4, 10, 470., 96.),
+        ] {
+            let data = Rc::new(
+                menu_data_with_items(&[
+                    (9000, "Previous", kind),
+                    (9001, "Candidate", kind),
+                    (9002, "Other", kind),
+                ])
+                .with_game_for_test(title),
+            );
+            let native = StatusHarness::new(Some(data.clone()), &[]);
+            native.recorder.set_display_size(800, 600);
+            {
+                let mut state = native.state.borrow_mut();
+                state.stats_mut().set_equipment(1, slot, Some(9000), &data);
+                state.inventory_mut().add_stack(9001, 1);
+                state.inventory_mut().add_stack(9002, 1);
+            }
+            let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+            let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+            let mut menu = Menu {
+                tab: 2,
+                role: 1,
+                ..Menu::default()
+            };
+            let mut frame = |now, x, y, down, press, release| {
+                menu.tick(now, down);
+                menu.paint_equipment(
+                    &c,
+                    &native.game,
+                    Pointer {
+                        x,
+                        y,
+                        down,
+                        press,
+                        release,
+                    },
+                );
+            };
+            let equipped = || native.game.equipment_item(1, slot as i32);
+            let host = native.game.inner::<Pal3MenuState>();
+            frame(1000, slot_x, slot_y, true, true, false);
+            frame(1010, slot_x, slot_y, false, false, true);
+            assert_eq!(host.take_menu_sounds(), ["wa001"]);
+            frame(1120, 300., 208., false, false, false);
+            frame(1130, 300., 208., true, true, false);
+            frame(1140, 300., 208., false, false, true);
+            assert_eq!(equipped(), 9000, "{title:?} slot {slot}: first click");
+            assert!(host.take_menu_sounds().is_empty());
+            frame(1150, 300., 208., true, true, false);
+            assert_eq!(equipped(), 9001, "{title:?} slot {slot}: second press");
+            assert_eq!(host.take_menu_sounds(), ["wa002"]);
+            frame(1160, 300., 208., true, false, false);
+            frame(1170, 300., 208., false, false, true);
+            assert_eq!(equipped(), 9001, "{title:?} slot {slot}: hold/release");
+            assert!(host.take_menu_sounds().is_empty());
+            let state = native.state.borrow();
+            assert_eq!(state.inventory().quantity(9000), 1);
+            assert_eq!(state.inventory().quantity(9001), 0);
+            assert_eq!(state.inventory().quantity(9002), 1);
+        }
+    }
+}
+
+#[test]
+fn right_clicking_worn_equipment_returns_only_that_item_to_the_bag() {
+    for title in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for (slot, kind, x, y) in [
+            (5, 11, 380., 40.),
+            (0, 7, 470., 36.),
+            (1, 8, 470., 16.),
+            (2, 9, 470., 56.),
+            (3, 10, 470., 76.),
+            (4, 10, 470., 96.),
+        ] {
+            let data = Rc::new(
+                menu_data_with_items(&[(9000, "Worn", kind), (9001, "Bag item", kind)])
+                    .with_game_for_test(title),
+            );
+            let native = StatusHarness::new(Some(data.clone()), &[]);
+            native.recorder.set_display_size(800, 600);
+            {
+                let mut state = native.state.borrow_mut();
+                state.stats_mut().set_equipment(1, slot, Some(9000), &data);
+                state.inventory_mut().add_stack(9001, 1);
+            }
+            let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+            let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+            let mut menu = Menu {
+                tab: 2,
+                role: 1,
+                from_bag: true,
+                item: 9001,
+                list_cursor: 0,
+                ..Menu::default()
+            };
+            let mut frame = |x, y, right_press, press, release| {
+                native.recorder.mouse_clicked_buttons.borrow_mut()[1] = right_press;
+                assert!(menu.paint(
+                    &c,
+                    &native.game,
+                    Pointer {
+                        x,
+                        y,
+                        down: press,
+                        press,
+                        release,
+                    },
+                ));
+            };
+            let worn = || native.game.equipment_item(1, slot as i32);
+            let host = native.game.inner::<Pal3MenuState>();
+            frame(300., 208., true, false, false);
+            assert_eq!(worn(), 9000, "{title:?} slot {slot}: bag click");
+            assert!(host.take_menu_sounds().is_empty());
+            frame(x, y, false, true, false);
+            frame(x, y, false, false, true);
+            assert_eq!(worn(), 9000, "{title:?} slot {slot}: left-click previews");
+            assert_eq!(host.take_menu_sounds(), ["wa001"]);
+            frame(300., 504., false, true, false);
+            frame(300., 504., false, false, true);
+            assert_eq!(worn(), 9000, "{title:?} slot {slot}: no left-click removal");
+            assert!(host.take_menu_sounds().is_empty());
+            frame(x, y, true, false, false);
+            assert_eq!(worn(), 0, "{title:?} slot {slot}: worn slot click");
+            assert_eq!(host.take_menu_sounds(), ["wa002"]);
+            frame(x, y, false, false, false);
+            assert!(host.take_menu_sounds().is_empty());
+            frame(x, y, true, false, false);
+            assert!(host.take_menu_sounds().is_empty());
+            assert!(menu.feedback.is_empty());
+            let state = native.state.borrow();
+            assert_eq!(state.inventory().quantity(9000), 1);
+            assert_eq!(state.inventory().quantity(9001), 1);
+        }
+    }
 }
 
 #[test]
@@ -7138,13 +7558,10 @@ fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_in
         service.inner::<Pal3MenuState>().take_menu_sounds(),
         ["wa004"]
     );
-    assert!(
-        !recorder
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| matches!(call, UiCall::AdditiveImage { .. }))
-    );
+    assert!(!recorder.calls.borrow().iter().any(|call| matches!(
+        call, UiCall::AdditiveImage { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/Par_Effect/spark.tga")
+    )));
     assert_eq!(
         state.borrow().inventory().quantity(42),
         5,

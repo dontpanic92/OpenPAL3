@@ -13,6 +13,7 @@ use crate::openpal3::{
     menu_effects::SynthesisSparks,
     menu_preview::BookClip,
     menu_state::Pal3MenuState,
+    ui_atlas::LIST_SELECTION_SPRITE,
 };
 
 const ROOT: &str = "ui/GameMainUI/";
@@ -1119,17 +1120,20 @@ impl Menu {
                 50.,
             );
             if self.button(60 + i as i32, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.category = i;
                 self.reset_panel();
                 self.feedback.clear();
             }
         }
-        self.paint_list(c, game, p);
+        let selected_y = self.paint_list(c, game, p);
         self.paint_item(c, game, &format!("{}_word.tga", names[self.category]), p);
         self.paint_action(c, game, p);
+        self.paint_list_selection(c, selected_y);
     }
 
     fn paint_equipment(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        let right_click = c.ui.mouse_clicked(1);
         let candidate = if self.from_bag { self.item } else { 0 };
         let stat_deltas = if (self.from_bag && self.item != 0 || !self.from_bag)
             && game.can_equip_item(self.role, self.equipment_slot, candidate)
@@ -1205,13 +1209,7 @@ impl Menu {
                 c.small_text(377., 10. + idx as f64 * 18., ch.encode_utf8(&mut buf));
             }
         });
-        if self.button(205, over, p) {
-            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-            self.equipment_slot = 5;
-            self.equipment_category = 0;
-            self.reset_panel();
-            self.feedback.clear();
-        }
+        self.worn_slot_click(game, p, over, right_click, 5);
         for (row, (slot, icon)) in [
             (1, "Hat"),
             (0, "Cloth"),
@@ -1255,22 +1253,12 @@ impl Menu {
                     if id == 0 { "无" } else { &game.item_name(id) },
                 );
             });
-            if self.button(200 + slot, over, p) {
-                self.equipment_slot = *slot;
-                self.equipment_category = match slot {
-                    1 => 2,
-                    0 => 1,
-                    2 => 3,
-                    _ => 4,
-                };
-                self.reset_panel();
-                self.feedback.clear();
-            }
+            self.worn_slot_click(game, p, over, right_click, *slot);
         }
         if !self.from_bag {
             self.select_item(game.equipment_item(self.role, self.equipment_slot));
         }
-        self.paint_list(c, game, p);
+        let selected_y = self.paint_list(c, game, p);
         self.paint_item(
             c,
             game,
@@ -1281,6 +1269,30 @@ impl Menu {
             p,
         );
         self.paint_action(c, game, p);
+        self.paint_list_selection(c, selected_y);
+    }
+
+    fn worn_slot_click(
+        &mut self,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        over: bool,
+        right_click: bool,
+        slot: i32,
+    ) {
+        let remove = over && right_click && game.can_equip_item(self.role, slot, 0);
+        let select = self.button(200 + slot, over, p);
+        if remove || select {
+            self.equipment_slot = slot;
+            self.equipment_category = [1, 2, 3, 4, 4, 0][slot as usize];
+            self.reset_panel();
+            self.feedback.clear();
+            if remove {
+                self.activate_action(game);
+            } else {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+            }
+        }
     }
 
     fn inventory_indices(&self, game: &ComRc<IPal3MenuState>) -> Vec<i32> {
@@ -1317,7 +1329,7 @@ impl Menu {
         indices
     }
 
-    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> Option<f64> {
         let indices = self.inventory_indices(game);
         let count = indices.len() as i32;
         let maximum = (count - 12).max(0);
@@ -1348,7 +1360,6 @@ impl Menu {
             }
             self.page = first;
         }
-        c.small_text(269., 177., &format!("物品种类：{count}"));
         c.blit(
             &format!(
                 "{COMMON}Scroll/scrollbar{}.tga",
@@ -1406,6 +1417,13 @@ impl Menu {
                 self.from_bag = false;
             }
         }
+        let panel = if self.tab == 2 { "Equip" } else { "Prop" };
+        let grid = format!("{ROOT}{panel}/List_Grid.tga");
+        for row in 0..12 {
+            c.blit(&grid, 269., 201. + f64::from(row) * 23., 256., 24.);
+        }
+        let mut selected_y = None;
+        let mut equip_on_second_click = false;
         for row in 0..12 {
             if self.page + row >= count {
                 break;
@@ -1417,9 +1435,6 @@ impl Menu {
             let allowed = self.tab != 2
                 || game.can_equip_item(self.role, self.equipment_slot, id)
                 || game.equipment_item(self.role, self.equipment_slot) == id;
-            if id == self.item || over {
-                c.blit(&format!("{ROOT}Prop/List_Grid.tga"), 269., y, 256., 24.);
-            }
             c.clip([269., y, 485., y + 23.], |c| {
                 c.text(
                     269.,
@@ -1436,30 +1451,39 @@ impl Menu {
             c.clip([489., y, 535., y + 23.], |c| {
                 c.small_text(489., y + 2., &game.inventory_quantity(index).to_string())
             });
-            if interactive && self.tab == 1 && over && p.press && self.second_click {
+            if interactive && over && p.press && self.second_click {
                 self.select_item(id);
                 self.list_cursor = self.page + row;
                 self.held = -1;
-                self.arm_item(game);
+                if self.tab == 2 {
+                    self.from_bag = true;
+                    self.feedback.clear();
+                    equip_on_second_click = true;
+                } else {
+                    self.arm_item(game);
+                }
             } else if interactive && self.button(100 + row, over, p) {
                 self.select_item(id);
                 self.list_cursor = self.page + row;
                 self.from_bag = self.tab == 2;
                 self.feedback.clear();
             }
+            if self.list_cursor >= 0 && id == self.item && (self.tab == 1 || self.from_bag) {
+                selected_y = Some(y);
+            }
         }
-        if count == 0 {
-            c.small_text(290., 230., "此类别没有物品");
+        if equip_on_second_click {
+            self.activate_action(game);
         }
         for (i, name) in ["SortUse", "SortPrice", "SortFunc"].iter().enumerate() {
             let x = 271. + i as f64 * 102.;
-            let over = interactive && p.over(x, 521., 94., 20.);
+            let over = p.over(x, 521., 94., 20.);
             c.blit(
                 &format!(
                     "{COMMON}{name}{}.tga",
                     if usize::from(self.item_sort) == i {
                         "2"
-                    } else if over {
+                    } else if interactive && over {
                         "1"
                     } else {
                         "0"
@@ -1470,10 +1494,25 @@ impl Menu {
                 94.,
                 20.,
             );
-            if interactive && self.button(55 + i as i32, over, p) {
-                self.item_sort = i as u8;
-                self.page = 0;
+            if self.button(55 + i as i32, over, p) {
+                if interactive {
+                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+                    self.item_sort = i as u8;
+                    self.page = 0;
+                } else {
+                    game.play_item_menu_sound(false);
+                }
             }
+        }
+        selected_y
+    }
+
+    fn paint_list_selection(&self, c: &Canvas, selected_y: Option<f64>) {
+        // The additive pass runs over the regular UI, including modal windows.
+        if let Some(y) = selected_y
+            && self.composition_dialog.is_none()
+        {
+            c.blit_additive_overlay(LIST_SELECTION_SPRITE, [272., y, 525., y + 21.]);
         }
     }
 
@@ -1519,20 +1558,21 @@ impl Menu {
     }
 
     fn paint_action(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        if self.tab == 2 && !self.from_bag {
+            if !self.feedback.is_empty() {
+                c.menu_text(269., 524., &self.feedback, true);
+            }
+            return;
+        }
         let over = p.over(269., 494., 256., 24.);
         let scope = game.item_use_scope(self.item);
-        let candidate = if self.from_bag { self.item } else { 0 };
         let (enabled, label) = if self.tab == 2 {
-            let enabled = (self.from_bag && self.item != 0 || !self.from_bag)
-                && game.can_equip_item(self.role, self.equipment_slot, candidate);
+            let enabled =
+                self.item != 0 && game.can_equip_item(self.role, self.equipment_slot, self.item);
             (
                 enabled,
                 if enabled {
-                    if self.from_bag {
-                        "点击装备"
-                    } else {
-                        "点击卸下"
-                    }
+                    "点击装备"
                 } else {
                     "当前无法更换"
                 },
@@ -1580,19 +1620,26 @@ impl Menu {
         let candidate = if self.from_bag { self.item } else { 0 };
         if self.tab == 2 {
             if !game.can_equip_item(self.role, self.equipment_slot, candidate) {
+                if self.from_bag && self.item != 0 {
+                    if game.is_pal3a() {
+                        game.play_save_browser_sound(super::SaveBrowserSound::Dialog as i32);
+                    } else {
+                        game.play_item_menu_sound(false);
+                    }
+                }
                 return;
             }
             let equipped = game.equip_item(self.role, self.equipment_slot, candidate);
             if equipped {
+                game.play_item_menu_sound(true);
                 self.from_bag = false;
                 self.list_cursor = -1;
             }
-            self.feedback = if equipped {
-                "装备已更新"
+            if equipped {
+                self.feedback.clear();
             } else {
-                "更换失败"
+                self.feedback = "更换失败".into();
             }
-            .into();
         } else if self.using_item != 0 {
             self.cancel_item();
             self.feedback.clear();

@@ -31,6 +31,7 @@ const POS_PATH: &str = "/basedata/basedata/ui/UIPos.pos";
 /// Directory the manifest's atlas-page references resolve against.
 const UILIB_DIR: &str = "/basedata/basedata/ui/UILib/";
 const CREDITS_SPRITE: &str = "ui/uilib/zzq.tga";
+pub(super) const LIST_SELECTION_SPRITE: &str = "ui/Assistant/Communal/ListBoxSelPic.tga";
 
 /// Which on-disk manifest format backs the atlas. PAL3 ships the text
 /// `UI_opt.tli`; PAL3A ships the `UIArtist.plug` variant instead.
@@ -42,6 +43,7 @@ pub enum AtlasManifest {
 
 pub struct Pal3UiAtlas {
     credits: Option<ComRc<ISprite>>,
+    list_selection: Option<ComRc<ISprite>>,
     tli: TliDict,
     positions: HashMap<String, (i32, i32)>,
     /// `lib name (lowercase) -> loaded atlas page` (None once a load
@@ -97,6 +99,16 @@ impl Pal3UiAtlas {
                     .map(|page| page.sprite(0, 0, 366, 1024))
             })
             .flatten();
+        let list_selection = if tli.get(LIST_SELECTION_SPRITE).is_none() {
+            let sprite =
+                sprites.load_sprite(&format!("/basedata/basedata/{LIST_SELECTION_SPRITE}"));
+            if sprite.is_none() {
+                log::warn!("Pal3UiAtlas: failed to load {LIST_SELECTION_SPRITE}");
+            }
+            sprite
+        } else {
+            None
+        };
         log::info!(
             "Pal3UiAtlas: loaded atlas manifest ({} entries, {} atlases, {} UIPos entries)",
             tli.len(),
@@ -105,6 +117,7 @@ impl Pal3UiAtlas {
         );
         ComRc::from_object(Self {
             credits,
+            list_selection,
             tli,
             positions,
             pages: RefCell::new(pages),
@@ -137,6 +150,17 @@ impl Pal3UiAtlas {
             .cloned()
             .flatten()
     }
+
+    fn standalone_sprite(&self, name: &str) -> Option<&ComRc<ISprite>> {
+        let name = name.replace('\\', "/");
+        if name.eq_ignore_ascii_case(CREDITS_SPRITE) {
+            self.credits.as_ref()
+        } else if name.eq_ignore_ascii_case(LIST_SELECTION_SPRITE) {
+            self.list_selection.as_ref()
+        } else {
+            None
+        }
+    }
 }
 
 /// Load a single atlas page by manifest `lib` name. PAL3 atlases are
@@ -161,16 +185,12 @@ fn load_page(sprites: &ComRc<ISpriteService>, lib: &str) -> Option<ComRc<IAtlasP
 
 impl IPal3UiAtlasImpl for Pal3UiAtlas {
     fn has_sprite(&self, name: &str) -> bool {
-        self.tli.get(name).is_some()
-            || (name.replace('\\', "/").eq_ignore_ascii_case(CREDITS_SPRITE)
-                && self.credits.is_some())
+        self.tli.get(name).is_some() || self.standalone_sprite(name).is_some()
     }
 
     fn sprite(&self, name: &str) -> Option<ComRc<ISprite>> {
-        if name.replace('\\', "/").eq_ignore_ascii_case(CREDITS_SPRITE) {
-            if let Some(credits) = &self.credits {
-                return Some(credits.clone());
-            }
+        if let Some(sprite) = self.standalone_sprite(name) {
+            return Some(sprite.clone());
         }
         let entry = self.tli.get(name)?;
         let page = self.page_for(&entry.lib)?;

@@ -512,6 +512,37 @@ uses `PAL3A_Softstar.gdb`, not the PAL3 database also present in its archive;
 PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
 PAL3A enables Status, Inventory, Equipment, Magic, Formation, RWTS and System.
+Both retail games use `Prop/List_Grid.tga` for inventory rows (PAL3 `0x49f1ef`,
+PAL3A `0x498e9b`) and `Equip/List_Grid.tga` for equipment rows (PAL3
+`0x4960a2`, PAL3A `0x4909a3`). Both textures are present in each title's atlas.
+The grids are independent of selection. Both panels use
+`UI/Assistant/Communal/ListBoxSelPic.tga` for a single retained selection, not
+for an additional hover row (PAL3 setup `0x49ec22`/`0x495f5d` and list draw
+`0x43ea74`; PAL3A setup `0x498996`/`0x49085a` and list draw `0x44682b`).
+The selected row draws with `gfxscript/ui_par_tex_color.gbf`
+(`SRCALPHA`/`ONE` in both titles), so black texels leave the grid and text
+underneath unchanged rather than painting an opaque rectangle.
+In both retail equipment lists, the first click selects the bag row and the
+second press runs the selected character's equipment swap. PAL3's `0x3f0`
+event reaches `0x498614` and calls the eligibility check and swap at
+`0x4947e0`/`0x494880`; PAL3A's `0x3f1` event reaches `0x493386` and calls
+`0x48f336`/`0x48f3cf`. Left-clicking a worn slot previews it in both retail
+games. Yaobow provides a right-click shortcut on occupied worn slots; it is not
+a verified retail control. The original executables and language tables do not
+contain Yaobow's former equipment-success message or click-to-unequip hint.
+Inventory category and sort buttons and equipment category, worn-slot, and
+sort buttons request `wa001` once on a completed click, not on hover or
+canceled release (PAL3 inventory `0x4a0669`/`0x4a088c`, equipment
+`0x497686`–`0x497969`; PAL3A inventory `0x49ae96`/`0x49afbc`, equipment
+`0x4929ad`/`0x492c14`). Sorting while an inventory item is armed for a target
+leaves the list unchanged and requests `wa004` (PAL3 `0x4a0821`, PAL3A
+`0x49afec`). A successful equipment change requests `wa002` on
+activation. A rejected bag item requests `wa004` in PAL3 (`0x498653`) or
+`wa003` in PAL3A (`0x48f3b5`); merely selecting a row does not play either.
+Neither title draws a category count or an empty-category message in the
+inventory or equipment list. The native refresh clears the item rows and
+skips row creation at zero entries, leaving the grid unselected (PAL3
+`0x49b3e5` / `0x49590d`, PAL3A `0x495bd7` / `0x4900d0`).
 PAL3-only map exceptions (M09 group2 and M22/3 footprints) remain
 title-specific; M15/2 gate footprints are shared, and PAL3A M09/2 platforms
 have their own sizing.

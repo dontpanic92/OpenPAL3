@@ -49,6 +49,27 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub fn blit_additive_overlay(&self, name: &str, rect: [f64; 4]) {
+        if let Some(sprite) = self.atlas.and_then(|atlas| atlas.sprite(name)) {
+            let [x0, y0, x1, y1] = self.rect(rect);
+            self.ui.image_rect_additive(
+                sprite.com_id(),
+                x0,
+                y0,
+                x1,
+                y1,
+                sprite.u0(),
+                sprite.v0(),
+                sprite.u1(),
+                sprite.v1(),
+                1.,
+                1.,
+                1.,
+                1.,
+            );
+        }
+    }
+
     /// Resolve a sprite's `(x, y)` from PAL3A's `UIPos.pos` when available,
     /// falling back to `fallback` when absent (e.g. PAL3 or synthetic tests).
     pub fn pos(&self, name: &str, fallback: (f64, f64)) -> (f64, f64) {
