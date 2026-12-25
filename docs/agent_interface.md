@@ -769,6 +769,13 @@ role 1 in PAL3 and role 3 in PAL3A only while that role is present, with the
 same native right/forward offsets 20/−10 and 60-unit height; speed is capped
 at 300 and acceleration at 470. Hiding an unattended follower does not
 clear her saved mode or presence. PAL3 excludes Hua Ying from field shadows.
+
+PAL3's field shadow pass (`0x41828c`) also skips scene roles with authored
+work mode `3` (SCN role offset `0x58`). In `Q01/xa`, the separately activated
+Magic Sword (role 14) has no shadow; role 13 uses the same model `110` but
+work mode `0`, so it retains its ground blob when active. The equipped
+Magic Sword adds no shadow to Jing Tian's ground blob.
+
 In PAL3, `Trigger` starts paused type-17 CVD props at twice their authored
 animation rate, including the wall painting in Q05/n02.
 `ScrEft` (141) now clears both native screen-effect flags, then selects effect

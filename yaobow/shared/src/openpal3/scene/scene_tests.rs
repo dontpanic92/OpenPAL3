@@ -258,6 +258,41 @@ fn shipped_q05_cutscene_painting_rotates_and_hua_ying_has_no_field_shadow() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH; CPU scene only"]
+fn shipped_q01_scene_sword_shadow_follows_authored_work_mode() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("q01", "xa");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+
+    // Both roles use model 110; only the fixed-height sword is shadowless.
+    for (id, casts_shadow) in [(13, true), (14, false)] {
+        let entity = scene.get_role_entity(id).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        assert!(!entity.visible());
+        controller.inner::<RoleController>().set_script_presence(1);
+        assert!(entity.visible());
+        assert_eq!(
+            entity.children().iter().any(|child| child.name()
+                == super::super::ROLE_SHADOW_ENTITY_NAME
+                && child.visible()),
+            casts_shadow,
+            "scene role {id}"
+        );
+    }
+}
+
+#[test]
 fn role_overlap_separates_same_layer_roles_without_reversing_them() {
     let a = Vec3::new(10., 0., 0.);
     let b = Vec3::new(0., 0., 0.);

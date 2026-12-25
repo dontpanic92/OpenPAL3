@@ -7009,7 +7009,12 @@ impl ScnScene {
             format!("ROLE_{}", role.index),
             false,
         ) {
-            let entity = entity;
+            // PAL3's field shadow pass (0x41828c) skips authored work mode 3.
+            if self.asset_mgr.game() == crate::GameType::PAL3 && role.dw58 == 3 {
+                entity
+                    .inner::<CoreEntity>()
+                    .detach_first(super::ROLE_SHADOW_ENTITY_NAME);
+            }
             let layer = (role.nav_layer as usize).min(self.nav.layer_count().saturating_sub(1));
             let fixed_height = self.nav.native && role.b1 != 2 && role.dw58 == 3;
             let ground_height = if fixed_height {
