@@ -749,6 +749,18 @@ the last waypoint instead of inventing a return leg to the door. Ordinary
 patrol motion still uses the scene's collision data. Base PAL5's arrival
 routine (`0x7bd920`–`0x7bdab1`) does not implement type 10.
 
+Both games expose `npc.StopPatrol(handle)` and `npc.ContinuePatrol(handle)`.
+Stop idles an active patrol task and latches the pause without discarding
+the route or its next waypoint (PAL5 `0x7e5fb0`, PAL5Q `0x810b50`).
+Continue clears the latch and reactivates a route of at least two
+waypoints when the actor is available (`0x7e6000`/`0x810ba0`).
+Task initialization clears any
+interrupted dwell (`0x7bd74b`/`0x7c508b`), so the route resumes toward
+its next waypoint instead of repeating the previous stop. Scripts such
+as Prequel's `animalsound\n5038_touch.lua` use the pair to hold an NPC
+in place while it turns. Completed Prequel type-10 patrols also latch
+the pause; appending a new route alone does not resume them (`0x7c545a`).
+
 Prequel's `map.CreateNameSE(3785)` resolves to flash 205, whose mode-3
 Mingzhou track uses sprite 10706 and `redOffset=30`. The atlas already
 contains the full lettering, including the faint lower strokes. The

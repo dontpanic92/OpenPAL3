@@ -179,6 +179,8 @@ pub(super) struct NpcPatrol {
     wait: f32,
     side_pref: bool,
     once: bool,
+    paused: bool,
+    resume_pending: bool,
 }
 
 enum PatrolStep {
@@ -188,10 +190,29 @@ enum PatrolStep {
 }
 
 impl NpcPatrol {
-    fn advance(&mut self, pos: Vec3, dt: f32, speed: f32) -> PatrolStep {
+    fn set_paused(&mut self, paused: bool) -> bool {
+        let stopped = paused && !self.paused && !self.resume_pending && !self.points.is_empty();
+        if self.paused && !paused {
+            self.resume_pending = true;
+        }
+        self.paused = paused;
+        stopped
+    }
+
+    fn advance(&mut self, pos: Vec3, dt: f32, speed: f32) -> Option<PatrolStep> {
+        if self.paused || self.points.is_empty() {
+            return None;
+        }
+        if self.resume_pending {
+            if self.points.len() < 2 {
+                return None;
+            }
+            self.resume_pending = false;
+            self.wait = 0.0;
+        }
         if self.wait > 0.001 {
             self.wait -= dt;
-            return PatrolStep::Hold;
+            return Some(PatrolStep::Hold);
         }
         let [x, z, dwell] = self.points[self.next];
         let (dx, dz) = (x - pos.x, z - pos.z);
@@ -201,21 +222,22 @@ impl NpcPatrol {
                 self.points.clear();
                 self.next = 0;
                 self.wait = 0.;
-                return PatrolStep::Arrive(x, z, true);
+                self.paused = true;
+                return Some(PatrolStep::Arrive(x, z, true));
             }
             self.next = (self.next + 1) % self.points.len();
             self.wait = dwell;
-            return PatrolStep::Arrive(x, z, dwell > 0.);
+            return Some(PatrolStep::Arrive(x, z, dwell > 0.));
         }
         let step_dist = (dt * speed).min(distance);
         let fraction = step_dist / distance;
-        PatrolStep::Move(
+        Some(PatrolStep::Move(
             pos.x + dx * fraction,
             pos.z + dz * fraction,
             dx,
             dz,
             step_dist,
-        )
+        ))
     }
 }
 
@@ -1162,17 +1184,49 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn npc_stop_patrol(&mut self, handle: f64) {
+        self.npc_set_patrol_paused(handle, true);
+    }
+
+    pub fn npc_continue_patrol(&mut self, handle: f64) {
+        self.npc_set_patrol_paused(handle, false);
+    }
+
+    fn npc_set_patrol_paused(&mut self, handle: f64, paused: bool) {
+        let handle = handle as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            log::warn!("PAL5: patrol control could not find NPC {handle}");
+            return;
+        };
+        let stopped = npc
+            .patrol
+            .get_or_insert_with(NpcPatrol::default)
+            .set_paused(paused);
+        if stopped
+            && npc.move_target.is_none()
+            && npc.follow.is_none()
+            && npc.turn_target.is_none()
+            && npc.animation == Some(WALK)
+        {
+            self.play_npc_anim(handle, IDLE, true);
+        }
+    }
+
     fn update_patrols(&mut self, dt: f32) {
         let mut steps = Vec::new();
         for (&handle, npc) in &mut self.npcs {
             let Some(patrol) = &mut npc.patrol else {
                 continue;
             };
-            if npc.move_target.is_some() || patrol.points.is_empty() {
+            if npc.move_target.is_some()
+                || (patrol.resume_pending && (npc.turn_target.is_some() || npc.follow.is_some()))
+            {
                 continue;
             }
             let pos = npc.entity.transform().borrow().position();
-            steps.push((handle, patrol.advance(pos, dt, NPC_PATROL_SPEED)));
+            if let Some(step) = patrol.advance(pos, dt, NPC_PATROL_SPEED) {
+                steps.push((handle, step));
+            }
         }
         for (handle, step) in steps {
             let (point, clip) = match step {
@@ -2332,7 +2386,7 @@ mod tests {
             ..NpcPatrol::default()
         };
         match patrol.advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED) {
-            PatrolStep::Move(x, z, dx, dz, step_dist) => {
+            Some(PatrolStep::Move(x, z, dx, dz, step_dist)) => {
                 assert!((x - 30.0).abs() < 1e-5);
                 assert!(z.abs() < 1e-5);
                 assert!((dx - 100.0).abs() < 1e-5);
@@ -2341,6 +2395,27 @@ mod tests {
             }
             _ => panic!("expected patrol movement step"),
         }
+    }
+
+    #[test]
+    fn patrol_pause_preserves_the_next_waypoint_and_resume_clears_the_dwell() {
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let mut patrol = NpcPatrol {
+            points: vec![[0.0, 0.0, 5.0], [30.0, 0.0, 0.0]],
+            ..NpcPatrol::default()
+        };
+        assert!(matches!(
+            patrol.advance(origin, 0.1, NPC_PATROL_SPEED),
+            Some(PatrolStep::Arrive(0.0, 0.0, true))
+        ));
+        assert!(patrol.set_paused(true));
+        assert!(patrol.advance(origin, 10.0, NPC_PATROL_SPEED).is_none());
+        assert!(!patrol.set_paused(true));
+        patrol.set_paused(false);
+        assert!(matches!(
+            patrol.advance(origin, 0.5, NPC_PATROL_SPEED),
+            Some(PatrolStep::Move(15.0, 0.0, 30.0, 0.0, 15.0))
+        ));
     }
 
     #[test]
@@ -2353,20 +2428,29 @@ mod tests {
             };
             assert!(matches!(
                 patrol.advance(Vec3::new(0., 0., 0.), 1., NPC_PATROL_SPEED),
-                PatrolStep::Arrive(0., 0., false)
+                Some(PatrolStep::Arrive(0., 0., false))
             ));
             let end = Vec3::new(29.5, 0., 0.);
             assert!(matches!(
                 patrol.advance(end, 1., NPC_PATROL_SPEED),
-                PatrolStep::Arrive(30., 0., idle) if idle == once
+                Some(PatrolStep::Arrive(30., 0., idle)) if idle == once
             ));
             if once {
                 assert!(patrol.points.is_empty());
                 assert_eq!(patrol.next, 0);
+                patrol.points.push([60., 0., 0.]);
+                assert!(patrol.advance(end, 1., NPC_PATROL_SPEED).is_none());
+                patrol.set_paused(false);
+                assert!(patrol.advance(end, 1., NPC_PATROL_SPEED).is_none());
+                patrol.points.push([90., 0., 0.]);
+                assert!(matches!(
+                    patrol.advance(end, 1., NPC_PATROL_SPEED),
+                    Some(PatrolStep::Move(_, 0., 30.5, 0., 30.))
+                ));
             } else {
                 assert!(matches!(
                     patrol.advance(end, 1., NPC_PATROL_SPEED),
-                    PatrolStep::Move(0., 0., ..)
+                    Some(PatrolStep::Move(0., 0., ..))
                 ));
             }
         }

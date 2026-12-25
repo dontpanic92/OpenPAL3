@@ -616,6 +616,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "ScaleTo", npc_scale_to, handle: number, percent: number, seconds: number);
     cmd!(vm, "npc", "SetPatrolType", npc_set_patrol_type, handle: number, mode: number);
     cmd!(vm, "npc", "AddPatrolPoint", npc_add_patrol_point, handle: number, x: number, z: number, dwell: number);
+    cmd!(vm, "npc", "StopPatrol", npc_stop_patrol, handle: number);
+    cmd!(vm, "npc", "ContinuePatrol", npc_continue_patrol, handle: number);
     cmd!(vm, "npc", "AddRefItem", npc_add_ref_item, handle: number, socket: number, model: number);
     cmd!(vm, "npc", "RemoveRefItem", npc_remove_ref_item, handle: number, socket: number);
     cmd!(vm, "npc", "CreateFloat", npc_create_float, a: number, b: number, c: number, d: number, e: number);
