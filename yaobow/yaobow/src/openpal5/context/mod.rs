@@ -264,6 +264,7 @@ pub struct Pal5ScriptContext {
     player_facing: Vec3,
     player_speed_scale: f32,
     player_move_mode: i32,
+    directional_movement: shared::openpal5::ground::DirectionalMovement,
     player_visible: HashMap<i32, bool>,
     player_control: bool,
     cinematic_lighting: bool,
@@ -380,6 +381,7 @@ impl Pal5ScriptContext {
             player_facing: Vec3::new(0.0, 0.0, 1.0),
             player_speed_scale: 1.0,
             player_move_mode: 1,
+            directional_movement: Default::default(),
             player_visible: HashMap::new(),
             player_control: false,
             cinematic_lighting: false,
@@ -712,6 +714,7 @@ impl Pal5ScriptContext {
         );
         self.player_speed_scale = actors::clamp_player_speed_scale(data.player_speed_scale);
         self.player_move_mode = 1;
+        self.directional_movement = Default::default();
         self.motion_speed = 1.0;
         self.sync_scene_time_scale();
 
@@ -860,6 +863,8 @@ impl Pal5ScriptContext {
             if self.pending_script.is_none() {
                 self.update_map_triggers();
             }
+        } else {
+            self.directional_movement.stop();
         }
 
         self.actdrop.update(self.ui.ui(), world_dt);

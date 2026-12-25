@@ -1314,3 +1314,21 @@ and field battle-encounter triggering, `npc.SetFightSpace` remains in `STUBS`.
 
 
 
+### Player movement and camera track assets
+
+Direct input uses authored CTR collision when available. It first sweeps the
+raised candidate segment against mask-6 faces, then checks bit 5 of the
+destination's loaded byte-grid cell and casts a separate mask-7 floor ray from
+current Y + 20. The grid check does not supply height. A missing grid or
+out-of-range cell lets the floor query proceed; a drop of 50 units or more
+stops the step without retrying. The directional action can retry blocked
+steps while armed and checks the accepted floor normal before publishing the
+new position. NPC patrols retain their existing policy. Legacy packed grids
+and the retail neighbor-cell mask for choosing recovery directions on a
+floor miss are not modeled by the player controller.
+
+The scene loads optional named camera tracks from `Map/<map>/PathFile.pth`,
+preferring the loose file before the mounted package. The tracks retain their
+authored XYZ control points and parameter pairs. This only establishes asset
+loading and lookup; camera mode 3 still needs its distance-based spline
+sampler, live actor anchoring, and pose transition logic.

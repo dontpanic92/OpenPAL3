@@ -12,7 +12,7 @@ use crosscom::ComRc;
 use fileformats::{
     binrw::BinRead,
     nod::NodFile,
-    pal5::server_map::ServerMapFile,
+    pal5::{pth::PathFile, server_map::ServerMapFile},
     role_bin::{AssetItem, RoleBinFile},
     rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
 };
@@ -286,6 +286,32 @@ impl AssetLoader {
     /// Load the optional PAL5/PAL5Q navigation grid, preferring the loose file.
     pub fn load_map_server_map(&self, map_name: &str) -> anyhow::Result<Option<ServerMapFile>> {
         load_server_map(&self.loose_files, &self.vfs, map_name)
+    }
+
+    pub(super) fn load_map_camera_paths(&self, map_name: &str) -> anyhow::Result<PathFile> {
+        anyhow::ensure!(
+            !map_name.is_empty()
+                && !matches!(map_name, "." | "..")
+                && !map_name.contains(['/', '\\', ':']),
+            "invalid camera path map name {map_name:?}"
+        );
+        let path = format!("Map/{map_name}/PathFile.pth");
+        let mut bytes = Vec::new();
+        match self.loose_files.open(&path) {
+            Ok(mut file) => file.read_to_end(&mut bytes),
+            Err(loose_error) => match self.vfs.open(format!("/{path}")) {
+                Ok(mut file) => file.read_to_end(&mut bytes),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    if loose_error.kind() == ErrorKind::NotFound {
+                        return Ok(PathFile::default());
+                    }
+                    Err(loose_error)
+                }
+                Err(error) => Err(error),
+            },
+        }
+        .with_context(|| format!("reading {path}"))?;
+        PathFile::read(&bytes).with_context(|| format!("decoding {path}"))
     }
 
     pub fn load_map_nod(&self, map_name: &str) -> anyhow::Result<NodFile> {

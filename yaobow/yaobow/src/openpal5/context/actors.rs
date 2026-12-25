@@ -425,6 +425,7 @@ impl Pal5ScriptContext {
 
     pub(super) fn update_player_exploration(&mut self, delta_sec: f32) {
         if self.player_move_target.is_some() {
+            self.directional_movement.stop();
             return;
         }
         let walk_mod = player_is_walk_mode(self.player_move_mode);
@@ -448,6 +449,7 @@ impl Pal5ScriptContext {
         }
 
         if forward_in == 0.0 && right_in == 0.0 {
+            self.directional_movement.stop();
             self.set_leader_anim(200, true);
             return;
         }
@@ -456,14 +458,34 @@ impl Pal5ScriptContext {
 
         let speed = player_locomotion_speed(self.game, walk_mod, self.player_speed_scale);
         if speed <= 0.0 {
+            self.directional_movement.stop();
             self.set_leader_anim(IDLE, true);
             return;
         }
-        let nx = self.player_pos.x + direction.x * speed * delta_sec;
-        let nz = self.player_pos.z + direction.z * speed * delta_sec;
-
-        if let Some(ny) = self.scene.as_ref().and_then(|s| s.height_at(nx, nz)) {
-            self.apply_player_position(Vec3::new(nx, ny, nz));
+        let delta = [
+            direction.x * speed * delta_sec,
+            direction.z * speed * delta_sec,
+        ];
+        let current = [self.player_pos.x, self.player_pos.y, self.player_pos.z];
+        let next = self
+            .scene
+            .as_ref()
+            .and_then(|scene| match scene.ground_collision() {
+                Some(ground) => ground.resolve_directional_step(
+                    current,
+                    delta,
+                    delta_sec,
+                    &mut self.directional_movement,
+                    scene.server_map(),
+                    Default::default(),
+                ),
+                None => {
+                    let [x, z] = [current[0] + delta[0], current[2] + delta[1]];
+                    scene.height_at(x, z).map(|y| [x, y, z])
+                }
+            });
+        if let Some([x, y, z]) = next {
+            self.apply_player_position(Vec3::new(x, y, z));
         }
         self.apply_player_facing(direction);
         self.set_leader_anim(player_locomotion_anim(walk_mod), true);

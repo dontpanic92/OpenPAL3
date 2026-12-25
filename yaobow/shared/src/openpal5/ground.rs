@@ -1,9 +1,10 @@
-//! PAL5/PAL5Q vertical ground queries over authored map collision.
+//! PAL5/PAL5Q movement queries over authored map collision.
 
 use anyhow::{Context, Result, ensure};
 use fileformats::pal5::{
     ctr::{CtrFile, GrassLeaf},
     mp::{CELL_WORLD_SIZE, MpPatch, PATCH_EDGE, PATCH_WORLD_SIZE},
+    server_map::ServerMapFile,
 };
 
 use super::{
@@ -22,6 +23,10 @@ const MAX_STEP_DROP: f32 = 50.0;
 const WALL_SPHERE_Y_OFFSET: f32 = 20.0;
 const WALL_SPHERE_RADIUS: f32 = 5.0;
 const WALL_FACING_DOT_THRESHOLD: f32 = -0.01;
+const WALKABLE_CELL: u8 = 1 << 5;
+const POST_STEP_RAY_OFFSET: f32 = 10.0;
+const MIN_SLOPE_NORMAL_Y: f32 = 0.6;
+const INTO_SLOPE_DOT: f32 = -0.1;
 
 pub struct GroundCollision {
     blocks: Vec<GroundBlock>,
@@ -36,7 +41,7 @@ struct GroundBlock {
 struct GroundLeaf {
     grid: Option<Grid>,
     faces: Vec<[[f32; 3]; 3]>,
-    wall_faces: Vec<[[f32; 3]; 3]>,
+    mask6_faces: Vec<([[f32; 3]; 3], u32)>,
 }
 
 struct Grid {
@@ -44,6 +49,54 @@ struct Grid {
     cols: usize,
     rows: usize,
     heights: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct MovementBypass {
+    pub actor: bool,
+    pub global: bool,
+}
+
+#[derive(Default)]
+pub struct DirectionalMovement {
+    side_pref: bool,
+    retry_anchor: Option<RetryAnchor>,
+}
+
+struct RetryAnchor {
+    pos: [f32; 3],
+    dir: [f32; 3],
+    elapsed: f32,
+}
+
+impl DirectionalMovement {
+    pub fn stop(&mut self) {
+        self.retry_anchor = None;
+    }
+
+    fn can_retry(&mut self, pos: [f32; 3], dir: [f32; 3], dt: f32) -> bool {
+        // The directional action rearms after moving five units or changing input direction.
+        if let Some(anchor) = &mut self.retry_anchor {
+            let delta = sub3(pos, anchor.pos);
+            let turn = sub3(dir, anchor.dir);
+            if dot3(delta, delta) <= 25.0 && turn[0].abs() + turn[2].abs() <= 0.1 {
+                anchor.elapsed += dt;
+                return anchor.elapsed <= 0.2;
+            }
+        }
+        self.retry_anchor = Some(RetryAnchor {
+            pos,
+            dir,
+            elapsed: 0.0,
+        });
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GroundHit {
+    y: f32,
+    face: [[f32; 3]; 3],
 }
 
 impl GroundCollision {
@@ -79,13 +132,17 @@ impl GroundCollision {
 
     /// Highest eligible front-face intersection along the retail vertical segment.
     pub fn height_at(&self, x: f32, z: f32, ray_top: f32) -> Option<f32> {
+        self.ground_hit(x, z, ray_top).map(|hit| hit.y)
+    }
+
+    fn ground_hit(&self, x: f32, z: f32, ray_top: f32) -> Option<GroundHit> {
         if ![x, z, ray_top].into_iter().all(f32::is_finite) || ray_top < RAY_BOTTOM {
             return None;
         }
         self.blocks
             .iter()
-            .filter_map(|block| block.height_at(x, z, ray_top))
-            .reduce(f32::max)
+            .filter_map(|block| block.ground_hit(x, z, ray_top))
+            .reduce(|a, b| if b.y > a.y { b } else { a })
     }
 
     /// Nearest blocking wall-triangle normal (`flags & 6`) intersecting the sphere.
@@ -113,6 +170,94 @@ impl GroundCollision {
         best.map(|(normal, _)| normal)
     }
 
+    pub fn resolve_directional_step(
+        &self,
+        current: [f32; 3],
+        delta_xz: [f32; 2],
+        dt: f32,
+        movement: &mut DirectionalMovement,
+        server_map: Option<&ServerMapFile>,
+        bypass: MovementBypass,
+    ) -> Option<[f32; 3]> {
+        let [dx, dz] = delta_xz;
+        let step_dist = dx.hypot(dz);
+        if !current.into_iter().all(f32::is_finite)
+            || !step_dist.is_finite()
+            || step_dist <= 1e-6
+            || !dt.is_finite()
+            || dt <= 0.0
+        {
+            return None;
+        }
+        let dir = [dx / step_dist, 0.0, dz / step_dist];
+        let can_retry = movement.can_retry(current, dir, dt);
+        let check = |xz| self.check_directional_step(current, xz, server_map, bypass);
+        let xz = [current[0] + dx, current[2] + dz];
+        let accepted = match check(xz) {
+            StepCheck::Clear(y) => [xz[0], y, xz[1]],
+            StepCheck::DropBlocked => return None,
+            _ if !can_retry => return None,
+            blocked => retry_step(
+                current,
+                dir,
+                step_dist,
+                &mut movement.side_pref,
+                blocked,
+                check,
+            )?,
+        };
+        self.finish_directional_step(accepted, dir, bypass.global)
+    }
+
+    fn check_directional_step(
+        &self,
+        current: [f32; 3],
+        xz: [f32; 2],
+        server_map: Option<&ServerMapFile>,
+        bypass: MovementBypass,
+    ) -> StepCheck {
+        if !bypass.actor && !bypass.global {
+            let top = current[1] + GROUND_RAY_Y_OFFSET;
+            let from = [current[0], top, current[2]];
+            let to = [xz[0], top, xz[1]];
+            if let Some((_, normal)) = self
+                .blocks
+                .iter()
+                .filter_map(|block| block.sweep_mask6(from, to))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                return StepCheck::WallBlocked(normal);
+            }
+            if !server_map_allows_step(server_map, xz) {
+                return StepCheck::EdgeBlocked(octant_cardinal(step_direction(current, xz)));
+            }
+        }
+        self.check_ground_step(current, xz, bypass.global)
+    }
+
+    fn finish_directional_step(
+        &self,
+        mut pos: [f32; 3],
+        dir: [f32; 3],
+        global_bypass: bool,
+    ) -> Option<[f32; 3]> {
+        if let Some(hit) = self.ground_hit(pos[0], pos[2], pos[1] + POST_STEP_RAY_OFFSET) {
+            let [a, b, c] = hit.face;
+            let normal = cross3(sub3(b, a), sub3(c, a));
+            let normal_y = normal[1] / dot3(normal, normal).sqrt();
+            let xz_len = normal[0].hypot(normal[2]);
+            if !global_bypass
+                && normal_y < MIN_SLOPE_NORMAL_Y
+                && xz_len > 0.0
+                && dot3(dir, normal) / xz_len < INTO_SLOPE_DOT
+            {
+                return None;
+            }
+            pos[1] = hit.y;
+        }
+        Some(pos)
+    }
+
     /// Retail NPC patrol step resolver with 3-retry off-axis collision recovery
     /// (`Pal5Q 0x7c22b9..0x7c2470`, `0x7c6900`, `0x7c76d0`; `Pal5 0x7bac96`, `0x7bfbb0`).
     pub fn resolve_npc_step(
@@ -136,56 +281,22 @@ impl GroundCollision {
             return None;
         }
         let move_dir = [dx / len, 0.0, dz / len];
-        let direct_xz = [
-            current[0] + move_dir[0] * step_dist,
-            current[2] + move_dir[2] * step_dist,
-        ];
-        let (mode, normal_or_dir) = match self.check_npc_step(current, direct_xz) {
-            StepCheck::Clear(y) => return Some([direct_xz[0], y, direct_xz[1]]),
-            StepCheck::DropBlocked => return None,
-            StepCheck::WallBlocked(normal) => (AltMode::WallSlide, normal),
-            StepCheck::EdgeBlocked(dir) => (AltMode::CardinalEdge, dir),
-        };
-
-        // Retry 1: slide along wall normal (mode 2) or ground-miss cardinal axis (mode 3).
-        match self.try_alt_step(current, move_dir, step_dist, normal_or_dir, mode) {
-            AltStepOutcome::Clear(pos) => return Some(pos),
-            AltStepOutcome::DropBlocked => return None,
-            AltStepOutcome::Retryable => {}
-        }
-
-        // Retry 2: perpendicular to move_dir using current side preference.
-        let perp_ref = if *side_pref {
-            move_dir
-        } else {
-            [-move_dir[0], 0.0, -move_dir[2]]
-        };
-        match self.try_alt_step(current, move_dir, step_dist, perp_ref, AltMode::WallSlide) {
-            AltStepOutcome::Clear(pos) => return Some(pos),
-            AltStepOutcome::DropBlocked => return None,
-            AltStepOutcome::Retryable => {}
-        }
-
-        // Retry 3: opposite perpendicular; flip side preference when this succeeds.
-        let opp_ref = [-perp_ref[0], 0.0, -perp_ref[2]];
-        match self.try_alt_step(current, move_dir, step_dist, opp_ref, AltMode::WallSlide) {
-            AltStepOutcome::Clear(pos) => {
-                *side_pref = !*side_pref;
-                Some(pos)
-            }
-            AltStepOutcome::DropBlocked | AltStepOutcome::Retryable => None,
+        let check = |xz| self.check_ground_step(current, xz, false);
+        let direct_xz = step_xz(current, move_dir, step_dist);
+        match check(direct_xz) {
+            StepCheck::Clear(y) => Some([direct_xz[0], y, direct_xz[1]]),
+            StepCheck::DropBlocked => None,
+            blocked => retry_step(current, move_dir, step_dist, side_pref, blocked, check),
         }
     }
 
-    fn check_npc_step(&self, current: [f32; 3], next_xz: [f32; 2]) -> StepCheck {
-        let dx = next_xz[0] - current[0];
-        let dz = next_xz[1] - current[2];
-        let len = dx.hypot(dz);
-        let step_dir = if len > 1e-6 {
-            [dx / len, 0.0, dz / len]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
+    fn check_ground_step(
+        &self,
+        current: [f32; 3],
+        next_xz: [f32; 2],
+        global_bypass: bool,
+    ) -> StepCheck {
+        let step_dir = step_direction(current, next_xz);
         let Some(out_y) = self.height_at(next_xz[0], next_xz[1], current[1] + GROUND_RAY_Y_OFFSET)
         else {
             return StepCheck::EdgeBlocked(octant_cardinal(step_dir));
@@ -194,53 +305,122 @@ impl GroundCollision {
             return StepCheck::DropBlocked;
         }
         let sphere_center = [next_xz[0], out_y + WALL_SPHERE_Y_OFFSET, next_xz[1]];
-        if let Some(normal) = self.sphere_wall_hit(sphere_center, WALL_SPHERE_RADIUS, step_dir) {
+        if !global_bypass
+            && let Some(normal) = self.sphere_wall_hit(sphere_center, WALL_SPHERE_RADIUS, step_dir)
+        {
             return StepCheck::WallBlocked(normal);
         }
         StepCheck::Clear(out_y)
     }
+}
 
-    fn try_alt_step(
-        &self,
-        current: [f32; 3],
-        move_dir: [f32; 3],
-        step_dist: f32,
-        ref_vec: [f32; 3],
-        mode: AltMode,
-    ) -> AltStepOutcome {
-        let (dir_x, dir_z, dot) = match mode {
-            AltMode::WallSlide => {
-                let n_len = ref_vec[0].hypot(ref_vec[2]);
-                if n_len <= 1e-6 {
-                    return AltStepOutcome::Retryable;
+fn server_map_allows_step(map: Option<&ServerMapFile>, xz: [f32; 2]) -> bool {
+    let Some(map) = map else { return true };
+    // The fourth decoded field is the number of grid cells per terrain block.
+    let [x, z] = xz.map(|coord| (coord / BLOCK_WORLD_SIZE * map.field_0c as f32).trunc());
+    if !(0.0..map.width as f32).contains(&x) || !(0.0..map.height as f32).contains(&z) {
+        return true;
+    }
+    map.cell_flags(x as u32, z as u32)
+        .is_none_or(|flags| flags & WALKABLE_CELL != 0)
+}
+
+fn step_direction(current: [f32; 3], xz: [f32; 2]) -> [f32; 3] {
+    let dx = xz[0] - current[0];
+    let dz = xz[1] - current[2];
+    let len = dx.hypot(dz);
+    if len > 1e-6 {
+        [dx / len, 0.0, dz / len]
+    } else {
+        [0.0; 3]
+    }
+}
+
+fn step_xz(pos: [f32; 3], dir: [f32; 3], dist: f32) -> [f32; 2] {
+    [pos[0] + dir[0] * dist, pos[2] + dir[2] * dist]
+}
+
+fn retry_step(
+    current: [f32; 3],
+    move_dir: [f32; 3],
+    step_dist: f32,
+    side_pref: &mut bool,
+    blocked: StepCheck,
+    check: impl Fn([f32; 2]) -> StepCheck,
+) -> Option<[f32; 3]> {
+    let first = match blocked {
+        StepCheck::WallBlocked(normal) => (AltMode::WallSlide, normal),
+        StepCheck::EdgeBlocked(dir) => (AltMode::CardinalEdge, dir),
+        _ => return None,
+    };
+    let perp_ref = if *side_pref {
+        move_dir
+    } else {
+        [-move_dir[0], 0.0, -move_dir[2]]
+    };
+    let opp_ref = [-perp_ref[0], 0.0, -perp_ref[2]];
+    for (index, (mode, reference)) in [
+        first,
+        (AltMode::WallSlide, perp_ref),
+        (AltMode::WallSlide, opp_ref),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match try_alt_step(current, move_dir, step_dist, reference, mode, &check) {
+            AltStepOutcome::Clear(pos) => {
+                if index == 2 {
+                    *side_pref = !*side_pref;
                 }
-                let nx = ref_vec[0] / n_len;
-                let nz = ref_vec[2] / n_len;
-                // (0, 1, 0) x (nx, 0, nz) = (nz, 0, -nx)
-                let (mut tx, mut tz) = (nz, -nx);
-                let mut dot = tx * move_dir[0] + tz * move_dir[2];
-                if dot < 0.0 {
-                    tx = -tx;
-                    tz = -tz;
-                    dot = -dot;
-                }
-                (tx, tz, dot)
+                return Some(pos);
             }
-            AltMode::CardinalEdge => {
-                let dot = (ref_vec[0] * move_dir[0] + ref_vec[2] * move_dir[2]).abs();
-                (ref_vec[0], ref_vec[2], dot)
-            }
-        };
-        let scale = (dot * 0.9).max(0.2);
-        let alt_xz = [
-            current[0] + dir_x * scale * step_dist,
-            current[2] + dir_z * scale * step_dist,
-        ];
-        match self.check_npc_step(current, alt_xz) {
-            StepCheck::Clear(y) => AltStepOutcome::Clear([alt_xz[0], y, alt_xz[1]]),
-            StepCheck::DropBlocked => AltStepOutcome::DropBlocked,
-            StepCheck::WallBlocked(_) | StepCheck::EdgeBlocked(_) => AltStepOutcome::Retryable,
+            AltStepOutcome::DropBlocked => return None,
+            AltStepOutcome::Retryable => {}
         }
+    }
+    None
+}
+
+fn try_alt_step(
+    current: [f32; 3],
+    move_dir: [f32; 3],
+    step_dist: f32,
+    ref_vec: [f32; 3],
+    mode: AltMode,
+    check: impl Fn([f32; 2]) -> StepCheck,
+) -> AltStepOutcome {
+    let (dir_x, dir_z, dot) = match mode {
+        AltMode::WallSlide => {
+            let n_len = ref_vec[0].hypot(ref_vec[2]);
+            if n_len <= 1e-6 {
+                return AltStepOutcome::Retryable;
+            }
+            let nx = ref_vec[0] / n_len;
+            let nz = ref_vec[2] / n_len;
+            // (0, 1, 0) x (nx, 0, nz) = (nz, 0, -nx)
+            let (mut tx, mut tz) = (nz, -nx);
+            let mut dot = tx * move_dir[0] + tz * move_dir[2];
+            if dot < 0.0 {
+                tx = -tx;
+                tz = -tz;
+                dot = -dot;
+            }
+            (tx, tz, dot)
+        }
+        AltMode::CardinalEdge => {
+            let dot = (ref_vec[0] * move_dir[0] + ref_vec[2] * move_dir[2]).abs();
+            (ref_vec[0], ref_vec[2], dot)
+        }
+    };
+    let scale = (dot * 0.9).max(0.2);
+    let alt_xz = [
+        current[0] + dir_x * scale * step_dist,
+        current[2] + dir_z * scale * step_dist,
+    ];
+    match check(alt_xz) {
+        StepCheck::Clear(y) => AltStepOutcome::Clear([alt_xz[0], y, alt_xz[1]]),
+        StepCheck::DropBlocked => AltStepOutcome::DropBlocked,
+        StepCheck::WallBlocked(_) | StepCheck::EdgeBlocked(_) => AltStepOutcome::Retryable,
     }
 }
 
@@ -279,7 +459,7 @@ impl GroundBlock {
             };
             let grid = Grid::new(&leaf, patch)?;
             let mut faces = Vec::new();
-            let mut wall_faces = Vec::new();
+            let mut mask6_faces = Vec::new();
             for triangle in leaf.triangles {
                 let flags = (triangle.color & 0xff00_ffff) | ((triangle.color & 0x00ff_0000) >> 4);
                 if flags & GROUND_MASK == 0 || flags & DISABLED_FACE != 0 {
@@ -308,15 +488,15 @@ impl GroundBlock {
                 let [a, b, c] = triangle.indices;
                 let face = [vertex(a)?, vertex(b)?, vertex(c)?];
                 faces.push(face);
-                if flags & WALL_MASK != 0 && flags & DYNAMIC_FACE_MASK == 0 {
-                    wall_faces.push(face);
+                if flags & WALL_MASK != 0 {
+                    mask6_faces.push((face, flags));
                 }
             }
             if grid.is_some() || !faces.is_empty() {
                 leaves[leaf.tile_z as usize * edge + leaf.tile_x as usize] = Some(GroundLeaf {
                     grid,
                     faces,
-                    wall_faces,
+                    mask6_faces,
                 });
             }
         }
@@ -327,7 +507,7 @@ impl GroundBlock {
         })
     }
 
-    fn height_at(&self, x: f32, z: f32, ray_top: f32) -> Option<f32> {
+    fn ground_hit(&self, x: f32, z: f32, ray_top: f32) -> Option<GroundHit> {
         let span = BLOCK_WORLD_SIZE / self.edge as f32;
         let tiles = |value: f32, origin: f32| {
             let coord = (value - origin) / span;
@@ -348,9 +528,35 @@ impl GroundBlock {
                 for face in grid.chain(leaf.faces.iter().copied()) {
                     if let Some(y) = face_height(face, x, z)
                         && (RAY_BOTTOM..=ray_top).contains(&y)
-                        && best.is_none_or(|prior| y > prior)
+                        && best.is_none_or(|prior: GroundHit| y > prior.y)
                     {
-                        best = Some(y);
+                        best = Some(GroundHit { y, face });
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    fn sweep_mask6(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, [f32; 3])> {
+        let span = BLOCK_WORLD_SIZE / self.edge as f32;
+        let tiles = |a: f32, b: f32, origin: f32| {
+            let min = ((a.min(b) - origin) / span).ceil() as i32;
+            let max = ((a.max(b) - origin) / span).floor() as i32;
+            min.saturating_sub(1).max(0)..=max.min(self.edge as i32 - 1)
+        };
+        let dir = sub3(to, from);
+        let mut best = None;
+        for row in tiles(from[2], to[2], self.origin[1]) {
+            for col in tiles(from[0], to[0], self.origin[0]) {
+                let Some(leaf) = &self.leaves[row as usize * self.edge + col as usize] else {
+                    continue;
+                };
+                for &(face, _) in &leaf.mask6_faces {
+                    if let Some(hit) = segment_face_hit(from, dir, face)
+                        && best.is_none_or(|(t, _)| hit.0 < t)
+                    {
+                        best = Some(hit);
                     }
                 }
             }
@@ -377,7 +583,10 @@ impl GroundBlock {
                 let Some(leaf) = &self.leaves[row as usize * self.edge + col as usize] else {
                     continue;
                 };
-                for &face in &leaf.wall_faces {
+                for &(face, flags) in &leaf.mask6_faces {
+                    if flags & DYNAMIC_FACE_MASK != 0 {
+                        continue;
+                    }
                     let Some((normal, dist)) = sphere_triangle_hit(center, radius, face) else {
                         continue;
                     };
@@ -471,6 +680,27 @@ fn face_height([a, b, c]: [[f32; 3]; 3], x: f32, z: f32) -> Option<f32> {
     // Retail expands the triangle edge tests by 1e-5 of the determinant.
     (u >= -1e-5 && v >= -1e-5 && u + v <= 1.0 + 1e-5)
         .then(|| a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]))
+}
+
+fn segment_face_hit(
+    from: [f32; 3],
+    dir: [f32; 3],
+    [a, b, c]: [[f32; 3]; 3],
+) -> Option<(f32, [f32; 3])> {
+    let ab = sub3(b, a);
+    let ac = sub3(c, a);
+    let p = cross3(dir, ac);
+    let det = dot3(ab, p);
+    if det <= 1e-8 {
+        return None;
+    }
+    let delta = sub3(from, a);
+    let u = dot3(delta, p) / det;
+    let q = cross3(delta, ab);
+    let v = dot3(dir, q) / det;
+    let t = dot3(ac, q) / det;
+    (u >= -1e-5 && v >= -1e-5 && u + v <= 1.0 + 1e-5 && (0.0..=1.0).contains(&t))
+        .then(|| (t, cross3(ab, ac)))
 }
 
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -713,6 +943,199 @@ mod tests {
             2,
         );
         leaf
+    }
+
+    fn movement_grid(cells: Vec<u8>) -> ServerMapFile {
+        use fileformats::pal5::server_map::ServerMapGrid;
+        ServerMapFile {
+            codec_version: 2,
+            width: cells.len() as u32,
+            height: 1,
+            scale: 10.0,
+            field_0c: (BLOCK_WORLD_SIZE / 10.0) as u32,
+            grid: ServerMapGrid::CellFlags(cells),
+        }
+    }
+
+    #[test]
+    fn directional_sweep_and_destination_gate_are_independent() {
+        let mut leaf = floor_leaf(0., 100., 0., 100., 0.);
+        add_quad(
+            &mut leaf,
+            [
+                [15., 0., 0.],
+                [15., 0., 50.],
+                [15., 30., 50.],
+                [15., 30., 0.],
+            ],
+            4,
+        );
+        let ground = collision(leaf, [0., 0.], &[]);
+        let clear_map = movement_grid(vec![0, 0, WALKABLE_CELL]);
+        let blocked_map = movement_grid(vec![WALKABLE_CELL, WALKABLE_CELL, 1]);
+        let current = [5., 0., 5.];
+        let destination = [25., 5.];
+        assert!(matches!(
+            ground.check_directional_step(
+                current,
+                destination,
+                Some(&clear_map),
+                Default::default()
+            ),
+            StepCheck::WallBlocked(_)
+        ));
+        assert!(matches!(
+            ground.check_directional_step(
+                [35., 0., 5.],
+                destination,
+                Some(&blocked_map),
+                Default::default()
+            ),
+            StepCheck::EdgeBlocked(_)
+        ));
+        for bypass in [
+            MovementBypass {
+                actor: true,
+                global: false,
+            },
+            MovementBypass {
+                actor: false,
+                global: true,
+            },
+        ] {
+            assert!(matches!(
+                ground.check_directional_step(current, destination, Some(&blocked_map), bypass),
+                StepCheck::Clear(0.)
+            ));
+        }
+        let close = [12., 5.];
+        assert!(matches!(
+            ground.check_directional_step(
+                current,
+                close,
+                None,
+                MovementBypass {
+                    actor: true,
+                    global: false
+                }
+            ),
+            StepCheck::WallBlocked(_)
+        ));
+        assert!(matches!(
+            ground.check_directional_step(
+                current,
+                close,
+                None,
+                MovementBypass {
+                    actor: false,
+                    global: true
+                }
+            ),
+            StepCheck::Clear(0.)
+        ));
+        assert!(!server_map_allows_step(Some(&clear_map), [-0.5, 5.]));
+        assert!(server_map_allows_step(Some(&clear_map), [-10., 5.]));
+        assert!(server_map_allows_step(Some(&clear_map), [30., 5.]));
+        assert!(server_map_allows_step(Some(&clear_map), [5., 10.]));
+        assert!(server_map_allows_step(None, [5., 5.]));
+    }
+
+    #[test]
+    fn directional_step_retries_only_while_armed_and_never_retries_a_drop() {
+        let ground = collision(floor_leaf(0., 30., 0., 100., 0.), [0., 0.], &[]);
+        let current = [29., 0., 20.];
+        let mut movement = DirectionalMovement::default();
+        let step = |movement: &mut DirectionalMovement, dt| {
+            ground.resolve_directional_step(
+                current,
+                [2., 4.],
+                dt,
+                movement,
+                None,
+                Default::default(),
+            )
+        };
+        let recovered = step(&mut movement, 0.1).unwrap();
+        assert_eq!(recovered[0], current[0]);
+        assert!(recovered[2] > current[2]);
+        assert!(step(&mut movement, 0.2).is_some());
+        assert!(step(&mut movement, 0.001).is_none());
+        movement.stop();
+        assert!(step(&mut movement, 0.01).is_some());
+
+        assert!(
+            ground
+                .resolve_directional_step(
+                    [10., 50., 20.],
+                    [1., 0.],
+                    0.01,
+                    &mut movement,
+                    None,
+                    Default::default(),
+                )
+                .is_none()
+        );
+        assert_eq!(
+            ground.resolve_directional_step(
+                [10., 49., 20.],
+                [1., 0.],
+                0.01,
+                &mut movement,
+                None,
+                Default::default(),
+            ),
+            Some([11., 0., 20.])
+        );
+    }
+
+    #[test]
+    fn directional_post_check_uses_floor_normal_without_switching_to_an_upper_floor() {
+        let mut leaf = floor_leaf(0., 30., 0., 30., 0.);
+        add_quad(
+            &mut leaf,
+            [
+                [10., 0., 0.],
+                [10., 0., 30.],
+                [30., 40., 30.],
+                [30., 40., 0.],
+            ],
+            2,
+        );
+        face(&mut leaf, 31., 2, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let mut movement = DirectionalMovement::default();
+        let current = [9., 0., 5.];
+        let delta = [3., 0.];
+        assert!(matches!(
+            ground.check_directional_step(current, [12., 5.], None, Default::default()),
+            StepCheck::Clear(4.)
+        ));
+        assert!(
+            ground
+                .resolve_directional_step(
+                    current,
+                    delta,
+                    0.01,
+                    &mut movement,
+                    None,
+                    Default::default(),
+                )
+                .is_none()
+        );
+        assert_eq!(
+            ground.resolve_directional_step(
+                current,
+                delta,
+                0.01,
+                &mut movement,
+                None,
+                MovementBypass {
+                    actor: false,
+                    global: true
+                },
+            ),
+            Some([12., 4., 5.])
+        );
     }
 
     #[test]

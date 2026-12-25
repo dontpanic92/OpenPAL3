@@ -1,7 +1,11 @@
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::{
-    pal5::{mapinfo::DEFAULT_VIS_LEN_SCALE, server_map::ServerMapFile},
+    pal5::{
+        mapinfo::DEFAULT_VIS_LEN_SCALE,
+        pth::{CameraTrack, PathFile},
+        server_map::ServerMapFile,
+    },
     role_bin::AssetItem,
 };
 use radiance::{
@@ -30,6 +34,7 @@ pub struct Pal5Scene {
     sky_rotation: i32,
     ground_collision: Option<GroundCollision>,
     server_map: Option<ServerMapFile>,
+    camera_paths: PathFile,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
     sun: Option<Pal5Sun>,
@@ -525,6 +530,13 @@ impl Pal5Scene {
                 None
             }
         };
+        let camera_paths = match asset_loader.load_map_camera_paths(scene_name) {
+            Ok(paths) => paths,
+            Err(error) => {
+                log::warn!("Pal5Scene '{scene_name}': {error:#}");
+                PathFile::default()
+            }
+        };
 
         let mut loaded = 0usize;
         let mut skipped = 0usize;
@@ -662,6 +674,7 @@ impl Pal5Scene {
             terrain_patches,
             ground_collision,
             server_map,
+            camera_paths,
             grass_fades,
             sun: sun_model,
             lens_flare,
@@ -802,6 +815,7 @@ impl Pal5Scene {
             terrain_patches: Vec::new(),
             ground_collision: None,
             server_map: None,
+            camera_paths: PathFile::default(),
             grass_fades: Vec::new(),
             sun: None,
             lens_flare: None,
@@ -916,6 +930,10 @@ impl Pal5Scene {
 
     pub fn server_map(&self) -> Option<&ServerMapFile> {
         self.server_map.as_ref()
+    }
+
+    pub fn camera_track(&self, name: &[u8]) -> Option<&CameraTrack> {
+        self.camera_paths.get(name)
     }
 
     pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {
