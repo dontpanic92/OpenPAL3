@@ -936,9 +936,9 @@ impl Pal5Scene {
         self.camera_paths.get(name)
     }
 
-    pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {
+    pub fn scripted_placement_height(&self, x: f32, z: f32) -> f32 {
         match &self.ground_collision {
-            Some(ground) => ground.npc_placement_height(x, z),
+            Some(ground) => ground.scripted_placement_height(x, z),
             None => self.height_at(x, z).unwrap_or(0.0),
         }
     }

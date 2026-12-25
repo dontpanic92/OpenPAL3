@@ -512,7 +512,11 @@ impl Pal5ScriptContext {
 
     fn spawn_player_model(&self, role_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
         let y = self.scene.as_ref()?.height_at(x, z).unwrap_or(0.0);
-        let player = self.spawn_model(role_id, Vec3::new(x, y, z))?;
+        self.spawn_player_at(role_id, Vec3::new(x, y, z))
+    }
+
+    fn spawn_player_at(&self, role_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
+        let player = self.spawn_model(role_id, position)?;
         self.refresh_field_weapons(role_id, &player);
         Some(player)
     }
@@ -538,7 +542,11 @@ impl Pal5ScriptContext {
     }
 
     pub fn player_create(&mut self, role_id: f64, x: f64, z: f64) {
-        let role_id = role_id as i32;
+        let position = grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+        self.create_party_member(role_id as i32, position);
+    }
+
+    fn create_party_member(&mut self, role_id: i32, position: Vec3) {
         let first_leader = self.party.is_empty();
         if !self.party.contains(&role_id) {
             self.party.push(role_id);
@@ -546,20 +554,15 @@ impl Pal5ScriptContext {
         let is_leader = role_id == self.leader_role_id();
         let vis = *self.player_visible.entry(role_id).or_insert(true);
         if self.party.len() == 1 {
-            let y = self
-                .scene
-                .as_ref()
-                .and_then(|s| s.height_at(x as f32, z as f32))
-                .unwrap_or(0.0);
-            self.player_pos = Vec3::new(x as f32, y, z as f32);
+            self.player_pos = position;
         }
         if !is_leader || !vis {
             return;
         }
         if first_leader {
-            self.initialize_leader_camera(self.player_pos);
+            self.initialize_leader_camera(position);
         }
-        if let Some(e) = self.spawn_player_model(role_id, x as f32, z as f32) {
+        if let Some(e) = self.spawn_player_at(role_id, position) {
             e.set_visible(true);
             self.players.insert(role_id, e);
             self.player_anim = None;
@@ -569,7 +572,12 @@ impl Pal5ScriptContext {
 
     pub fn player_add(&mut self, role_id: f64) {
         let pos = self.player_pos;
-        self.player_create(role_id, pos.x as f64, pos.z as f64);
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.height_at(pos.x, pos.z))
+            .unwrap_or(0.0);
+        self.create_party_member(role_id as i32, Vec3::new(pos.x, y, pos.z));
     }
 
     pub fn player_set_pos(&mut self, x: f64, z: f64) {
@@ -580,6 +588,18 @@ impl Pal5ScriptContext {
             .unwrap_or(0.0);
         self.player_move_target = None;
         self.apply_player_position(Vec3::new(x as f32, y, z as f32));
+    }
+
+    pub fn player_set_scripted_pos(&mut self, x: f64, z: f64) {
+        let position = grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+        self.player_move_target = None;
+        self.apply_player_position(position);
+    }
+
+    fn scripted_placement_height(&self, x: f32, z: f32) -> f32 {
+        self.scene
+            .as_ref()
+            .map_or(0.0, |scene| scene.scripted_placement_height(x, z))
     }
 
     pub fn player_set_at(&mut self, role_id: f64, dx: f64, dz: f64) {
@@ -795,7 +815,7 @@ impl Pal5ScriptContext {
         let entity = self.scene.as_ref().and_then(|scene| {
             let y = match &placement {
                 NpcPlacement::Explicit(y) => *y,
-                NpcPlacement::Ground | NpcPlacement::Monster => scene.npc_placement_height(x, z),
+                NpcPlacement::Ground | NpcPlacement::Monster => scene.scripted_placement_height(x, z),
             };
             self.spawn_model(model_id, Vec3::new(x, y, z))
         });
@@ -1172,11 +1192,13 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_set_pos(&mut self, handle: f64, x: f64, z: f64) {
-        let y = self
-            .scene
-            .as_ref()
-            .map_or(0.0, |scene| scene.npc_placement_height(x as f32, z as f32));
-        self.npc_set_pos_3d(handle, x, f64::from(y), z);
+        let position = grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+        self.npc_set_pos_3d(
+            handle,
+            f64::from(position.x),
+            f64::from(position.y),
+            f64::from(position.z),
+        );
     }
 
     pub fn npc_set_pos_3d(&mut self, handle: f64, x: f64, y: f64, z: f64) {
@@ -1757,10 +1779,24 @@ fn play_npc_startup_clips(
     }
 }
 
+fn grounded_script_position(x: f64, z: f64, height: impl FnOnce(f32, f32) -> f32) -> Vec3 {
+    let (x, z) = (x.trunc() as f32, z.trunc() as f32);
+    Vec3::new(x, height(x, z), z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use radiance::scene::CoreEntity;
+
+    #[test]
+    fn grounded_lua_placement_queries_the_truncated_coordinates() {
+        let position = grounded_script_position(2.999_999_99, -3.999_999_99, |x, z| {
+            assert_eq!((x, z), (2.0, -3.0));
+            64.5
+        });
+        assert_eq!((position.x, position.y, position.z), (2.0, 64.5, -3.0));
+    }
 
     #[test]
     fn exploration_right_and_left_follow_the_rendered_camera_basis() {

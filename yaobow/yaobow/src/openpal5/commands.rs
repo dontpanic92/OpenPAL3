@@ -516,7 +516,7 @@ pub(super) fn create_lua_vm(
     // ---- player ----
     cmd!(vm, "player", "Create", player_create, a: number, b: number, c: number);
     cmd!(vm, "player", "Add", player_add, a: number);
-    cmd!(vm, "player", "SetPos", player_set_pos, a: number, b: number);
+    cmd!(vm, "player", "SetPos", player_set_scripted_pos, a: number, b: number);
     if prequel {
         cmd!(vm, "player", "SetAt", player_set_leader_at, dx: number, dz: number);
     } else {

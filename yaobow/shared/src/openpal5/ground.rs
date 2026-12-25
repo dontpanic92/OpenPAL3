@@ -13,7 +13,7 @@ use super::{
 };
 
 const RAY_BOTTOM: f32 = -65535.0;
-const NPC_PLACEMENT_RAY_TOP: f32 = 10_000.0;
+const SCRIPT_PLACEMENT_RAY_TOP: f32 = 10_000.0;
 const GROUND_MASK: u32 = 7;
 const WALL_MASK: u32 = 6;
 const CAMERA_MASK: u32 = 0x13;
@@ -127,8 +127,9 @@ impl GroundCollision {
         Ok(Self { blocks })
     }
 
-    pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {
-        self.height_at(x, z, NPC_PLACEMENT_RAY_TOP).unwrap_or(0.0)
+    pub fn scripted_placement_height(&self, x: f32, z: f32) -> f32 {
+        self.height_at(x, z, SCRIPT_PLACEMENT_RAY_TOP)
+            .unwrap_or(0.0)
     }
 
     /// Highest eligible front-face intersection along the retail vertical segment.
@@ -1109,13 +1110,14 @@ mod tests {
     }
 
     #[test]
-    fn npc_placement_uses_authored_ground_and_starts_at_zero_on_a_ray_miss() {
+    fn scripted_placement_uses_highest_authored_ground_below_ray_top_or_zero() {
         let mut leaf = leaf();
         face(&mut leaf, 60., 2, false);
+        face(&mut leaf, 10., 2, false);
         face(&mut leaf, 10_001., 2, false);
         let ground = collision(leaf, [0., 0.], &[]);
-        assert_eq!(ground.npc_placement_height(2., 2.), 60.);
-        assert_eq!(ground.npc_placement_height(20., 20.), 0.);
+        assert_eq!(ground.scripted_placement_height(2., 2.), 60.);
+        assert_eq!(ground.scripted_placement_height(20., 20.), 0.);
     }
 
     #[test]

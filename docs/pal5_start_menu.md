@@ -1345,6 +1345,13 @@ For BPD admission and retry-cell indexing, both titles truncate
 integer at `+0x204`, initialized to 20 (PAL5 `0x707b61`/`0x733a50`;
 PAL5Q `0x709581`/`0x735480`), not the world span of a rendered terrain block.
 
+Grounded Lua placement (`player.Create`, `player.SetPos`, `npc.SetPos`)
+truncates X/Z toward zero before querying the highest authored floor below
+Y=10,000, with Y=0 on an authored miss (PAL5 `0x86d770`, `0x86ef90`,
+`0x874af0`; PAL5Q `0x8a78c0`, `0x8aa6f0`, `0x8b1bc0`). Explicit-height
+NPC placement, `player.Add`, agent teleport, and save restore keep their
+separate placement rules.
+
 The scene loads named camera tracks from `Map/<map>/PathFile.pth`, preferring
 the loose file before the mounted package. `ChangeCameraPath(eye, guide)`
 binds both names for mode 3. It projects the live leader's XZ onto the bounded
