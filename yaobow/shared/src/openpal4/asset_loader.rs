@@ -48,8 +48,8 @@ use crate::{
         dff::{
             DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
-            create_pal4_field_world_layer_from_dff_chunks,
-            create_pal4_object_entity_from_dff_chunks, frame_transform,
+            create_pal4_object_entity_from_dff_chunks, create_pal4_world_layer_from_dff_chunks,
+            frame_transform,
         },
         smp::load_smp,
     },
@@ -1062,26 +1062,15 @@ impl AssetLoader {
                 .ok();
             }
             let name = format!("{entity_prefix}{suffix}");
-            let entity = if field {
-                create_pal4_field_world_layer_from_dff_chunks(
-                    &self.component_factory,
-                    &self.vfs,
-                    Path::new(&dff_path),
-                    name,
-                    &config,
-                    &chunks,
-                )
-            } else {
-                create_entity_from_dff_chunks_ref(
-                    &self.component_factory,
-                    &self.vfs,
-                    Path::new(&dff_path),
-                    name,
-                    true,
-                    &config,
-                    &chunks,
-                )
-            };
+            let entity = create_pal4_world_layer_from_dff_chunks(
+                &self.component_factory,
+                &self.vfs,
+                Path::new(&dff_path),
+                name,
+                &config,
+                &chunks,
+                field,
+            );
             scene.add_entity(entity.clone());
 
             let uva_path = format!("{base_dir}/{stem}_{suffix}.uva");
@@ -1805,6 +1794,78 @@ mod tests {
             .find(|entity| entity.name() == "clipNA")
             .unwrap();
         assert!(layer.get_component(IUvAnimationComponent::uuid()).is_some());
+        let mut entities = vec![layer];
+        let mut cloud = false;
+        while let Some(entity) = entities.pop() {
+            entities.extend(entity.children());
+            if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+                for geometry in component
+                    .inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                {
+                    for texture in geometry.material.textures() {
+                        if texture.name().eq_ignore_ascii_case("yun02") {
+                            assert!(texture.base_level_only());
+                            cloud = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cloud, "M01/2 clipNA did not bind its animated cloud DDS");
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_title_and_combat_aux_layers_preserve_dds_and_uv_animation() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use radiance::{
+            comdef::{IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
+            components::mesh::static_mesh::StaticMeshComponent,
+            scene::ISceneExt,
+        };
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        for (scene, layer_name, texture_name) in [
+            (loader.load_zjm_world().unwrap(), "zjm_water", "yun02"),
+            (
+                loader.load_combat_scene("M02A").unwrap(),
+                "combat_water",
+                "yun02",
+            ),
+        ] {
+            let layer = scene
+                .root_entities()
+                .into_iter()
+                .find(|entity| entity.name() == layer_name)
+                .unwrap();
+            assert!(layer.get_component(IUvAnimationComponent::uuid()).is_some());
+            let mut entities = vec![layer];
+            let mut found = false;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                    for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
+                        assert_ne!(
+                            geometry.material.program(),
+                            &crate::programs::PAL4_PROP_PRELIT_PROGRAM
+                        );
+                        for texture in geometry.material.textures() {
+                            if texture.name().eq_ignore_ascii_case(texture_name) {
+                                assert!(texture.base_level_only(), "{layer_name}");
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(found, "{layer_name} did not bind {texture_name}");
+        }
     }
 
     #[test]

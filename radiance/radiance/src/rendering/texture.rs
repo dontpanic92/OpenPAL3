@@ -79,6 +79,7 @@ pub struct TextureDef {
     /// `Rc<VulkanTexture>` by asset name and alpha handling.
     image: Mutex<Option<RgbaImage>>,
     authored_mips: Mutex<Option<Vec<RgbaImage>>>,
+    base_level_only: bool,
     alpha_kind: AlphaKind,
     loaded: bool,
 }
@@ -117,6 +118,7 @@ impl TextureDef {
             cache_key,
             image: Mutex::new(image),
             authored_mips: Mutex::new(None),
+            base_level_only: false,
             alpha_kind,
             loaded,
         }
@@ -152,6 +154,10 @@ impl TextureDef {
 
     pub fn alpha_kind(&self) -> AlphaKind {
         self.alpha_kind
+    }
+
+    pub fn base_level_only(&self) -> bool {
+        self.base_level_only
     }
 
     /// Whether pixels were supplied, even if a backend has since uploaded them.
@@ -245,6 +251,10 @@ pub enum ResolvedTexture {
         name: String,
         image: RgbaImage,
         cacheable: bool,
+    },
+    BaseLevel {
+        name: String,
+        image: RgbaImage,
     },
     Substitute {
         name: String,
@@ -379,23 +389,26 @@ impl TextureStore {
             return Ok(texture.clone());
         }
 
-        let (name, image, cacheable, kind) = match resolve()? {
+        let (name, image, cacheable, kind, base_level_only) = match resolve()? {
             ResolvedTexture::Asset {
                 name,
                 image,
                 cacheable,
-            } => (name, Some(image), cacheable, "file"),
+            } => (name, Some(image), cacheable, "file", false),
+            ResolvedTexture::BaseLevel { name, image } => (name, Some(image), true, "base", true),
             ResolvedTexture::Substitute { name, image } => {
                 let kind = if image.is_some() {
                     "substitute"
                 } else {
                     "missing"
                 };
-                (name, image, false, kind)
+                (name, image, false, kind, false)
             }
         };
         let render_key = format!("{cache_key}:{kind}:{name}");
-        let texture = Arc::new(TextureDef::new(name, render_key, image, alpha));
+        let mut texture = TextureDef::new(name, render_key, image, alpha);
+        texture.base_level_only = base_level_only;
+        let texture = Arc::new(texture);
         if cacheable {
             store.put(cache_key, texture.clone());
         }

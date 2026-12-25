@@ -46,6 +46,9 @@ impl VulkanTexture {
         if let Some((base, mips)) = owned_image.as_ref().zip(def.take_authored_mips()) {
             return Self::from_mip_chain(base, &mips, device, allocator, command_runner);
         }
+        if let Some(base) = owned_image.as_ref().filter(|_| def.base_level_only()) {
+            return Self::from_mip_chain(base, &[], device, allocator, command_runner);
+        }
         let texture_missing =
             image::load_from_memory(radiance_assets::TEXTURE_MISSING_TEXTURE_FILE)
                 .unwrap()

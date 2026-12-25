@@ -1026,6 +1026,96 @@ fn gpu_pal4_world_shadow_multiplies_visible_receivers_without_writing_depth() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_single_level_texture_is_not_averaged_by_generated_mips() {
+    use radiance::rendering::ResolvedTexture;
+    use shared::programs::PAL4_LIGHTMAP_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("headless Vulkan");
+    let baked = TextureStore::get_or_update("gpu_pal4_mip_white", || {
+        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+    });
+    for base_only in [false, true] {
+        let name = format!("gpu_pal4_mip_stripes_{base_only}");
+        let diffuse = TextureStore::get_or_try_resolve(&name, true, || {
+            let image = image::RgbaImage::from_fn(256, 4, |x, _| {
+                let gray = if x % 4 < 2 { 255 } else { 0 };
+                image::Rgba([gray, gray, gray, 255])
+            });
+            let name = name.clone();
+            Ok::<_, ()>(if base_only {
+                ResolvedTexture::BaseLevel { name, image }
+            } else {
+                ResolvedTexture::Asset {
+                    name,
+                    image,
+                    cacheable: true,
+                }
+            })
+        })
+        .unwrap();
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        let mut vb = VertexBuffer::new(PAL4_LIGHTMAP_PROGRAM.vertex_components, 4);
+        for (i, (x, y)) in [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]
+            .into_iter()
+            .enumerate()
+        {
+            vb.set_component(i, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = [x, y, 0.0]
+            });
+            vb.set_component(i, VertexComponents::TEXCOORD, |t: &mut [f32; 2]| {
+                *t = [0.1 + (x + 20.0) * 0.4, 0.5]
+            });
+            vb.set_component(i, VertexComponents::TEXCOORD2, |t: &mut [f32; 2]| {
+                *t = [0.5; 2]
+            });
+            vb.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = u32::MAX
+            });
+        }
+        let material = MaterialDef::builder(&PAL4_LIGHTMAP_PROGRAM)
+            .textures_with_samplers(
+                vec![baked.clone(), diffuse],
+                vec![
+                    radiance::rendering::SamplerDef {
+                        anisotropy: false,
+                        ..Default::default()
+                    };
+                    2
+                ],
+            )
+            .params(MaterialParams {
+                intensity: 0.0,
+                ..Default::default()
+            })
+            .build()
+            .with_cull(CullMode::None);
+        attach_quad(
+            &renderer,
+            &scene,
+            "minified",
+            vb,
+            vec![0, 1, 2, 0, 2, 3],
+            &material,
+        );
+        let pixels = renderer.render_scene_rgba(&scene, [1.0, 0.0, 1.0, 1.0]);
+        let samples: Vec<_> = (8..56).map(|x| pixels[(32 * 64 + x) * 4]).collect();
+        let min = *samples.iter().min().unwrap();
+        let max = *samples.iter().max().unwrap();
+        if base_only {
+            assert!(min < 20 && max > 235, "base level range: {min}..{max}");
+        } else {
+            assert!(
+                min >= 126 && max <= 129,
+                "generated mip range: {min}..{max}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_lightmap_modulates_both_uv_sets_and_vertex_color_without_floor() {
     use radiance::scene::{Fog, FogFalloff};
     use shared::programs::PAL4_LIGHTMAP_PROGRAM;

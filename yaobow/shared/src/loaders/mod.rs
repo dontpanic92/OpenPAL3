@@ -26,6 +26,10 @@ pub mod uv_anim;
 pub mod video_handle;
 
 pub trait TextureResolver: Send + Sync {
+    fn uses_pal4_dds_reader(&self) -> bool {
+        false
+    }
+
     /// Name visible to asset-side lookups, excluding any renderer cache namespace.
     fn source_texture_name<'a>(&self, texture_name: &'a str) -> &'a str {
         texture_name

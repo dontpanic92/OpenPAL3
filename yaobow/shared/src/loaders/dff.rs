@@ -242,13 +242,14 @@ pub fn create_entity_from_dff_chunks_ref(
 }
 
 #[cfg(feature = "pal4")]
-pub(crate) fn create_pal4_field_world_layer_from_dff_chunks(
+pub(crate) fn create_pal4_world_layer_from_dff_chunks(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
     path: &Path,
     name: String,
     config: &DffLoaderConfig,
     chunks: &[Clump],
+    field: bool,
 ) -> ComRc<IEntity> {
     create_dff_entity(
         component_factory,
@@ -258,7 +259,11 @@ pub(crate) fn create_pal4_field_world_layer_from_dff_chunks(
         true,
         config,
         chunks,
-        DffHooks::Pal4FieldWorldLayer,
+        if field {
+            DffHooks::Pal4FieldWorldLayer
+        } else {
+            DffHooks::Pal4WorldLayer
+        },
     )
 }
 
@@ -357,12 +362,26 @@ enum DffHooks {
     #[cfg(feature = "pal4")]
     Pal4FieldWorldLayer,
     #[cfg(feature = "pal4")]
+    Pal4WorldLayer,
+    #[cfg(feature = "pal4")]
     Pal4Object,
     #[cfg(feature = "pal4")]
     Pal4Effect,
 }
 
 impl DffHooks {
+    fn uses_pal4_dds_reader(self) -> bool {
+        match self {
+            #[cfg(all(feature = "pal4", vulkan))]
+            Self::Pal4
+            | Self::Pal4FieldActor
+            | Self::Pal4FieldWorldLayer
+            | Self::Pal4WorldLayer
+            | Self::Pal4Object => true,
+            _ => false,
+        }
+    }
+
     fn uses_pal4_prop_prelight(self) -> bool {
         match self {
             #[cfg(all(feature = "pal4", vulkan))]
@@ -512,6 +531,18 @@ pub(crate) const DFF_ATOMIC_TAG: &str = "rw_atomic:";
 pub(crate) const PAL4_EFT_HOOK_MODEL_TAG: &str = "pal4_eft_hook_model";
 pub(crate) const PAL4_EFT_HOOK_TAG: &str = "pal4_eft_hook:";
 
+struct Pal4DffTextures<'a>(&'a dyn TextureResolver);
+
+impl TextureResolver for Pal4DffTextures<'_> {
+    fn uses_pal4_dds_reader(&self) -> bool {
+        true
+    }
+
+    fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
+        self.0.resolve_texture(vfs, path, name)
+    }
+}
+
 fn load_clump(
     chunk: &Clump,
     parent: ComRc<IEntity>,
@@ -523,6 +554,12 @@ fn load_clump(
     hooks: DffHooks,
     single_clump: bool,
 ) {
+    let pal4_textures = Pal4DffTextures(config.texture_resolver);
+    let mesh_textures = if hooks.uses_pal4_dds_reader() {
+        &pal4_textures
+    } else {
+        config.texture_resolver
+    };
     #[cfg(all(feature = "pal4", vulkan))]
     let reflection = if matches!(hooks, DffHooks::Pal4Object | DffHooks::Pal4FieldWeapon) {
         pal4_reflection::load(chunk, vfs, path, config.texture_resolver).unwrap_or_else(|error| {
@@ -958,7 +995,7 @@ fn load_clump(
             pal5_skin_lighting,
             vfs,
             &path,
-            config.texture_resolver,
+            mesh_textures,
             config.bsp_material_mode,
             prt.as_deref(),
             config.dynamic_lighting,
@@ -2919,6 +2956,31 @@ fn load_material_texture(
     normal_program: &'static radiance::rendering::ProgramDesc,
 ) -> MaterialDef {
     let sampler = rw_sampler_def(texture);
+    if texture_resolver.uses_pal4_dds_reader()
+        && (!dynamic_lighting || (!normal_maps && explicit_bump.is_none()))
+    {
+        use radiance::rendering::{
+            TEXTURED_DYNAMIC_LIT_PROGRAM, TEXTURED_NO_LIGHT_PROGRAM, TextureStore,
+        };
+
+        let request = format!(
+            "pal4-dff:{}:{}|{}",
+            model_path.display(),
+            texture.name,
+            texture.mask_name
+        );
+        let diffuse = load_pal4_texture(texture, request, vfs, model_path, texture_resolver, false)
+            .unwrap_or_else(|| TextureStore::get_or_update("pal4-dff:missing", || None));
+        let (program, name) = if dynamic_lighting {
+            (&TEXTURED_DYNAMIC_LIT_PROGRAM, "lit_material")
+        } else {
+            (&TEXTURED_NO_LIGHT_PROGRAM, "simple_material")
+        };
+        return MaterialDef::builder(program)
+            .debug_name(name)
+            .textures_with_samplers(vec![diffuse], vec![sampler])
+            .build();
+    }
     if texture.mask_name.is_empty() {
         if dynamic_lighting {
             if let Some((normal_name, lookup, normal_sampler)) = resolve_normal_map(
@@ -3135,7 +3197,20 @@ fn load_pal4_bsp_texture(
         vfs,
         path,
         resolver,
+        true,
     )
+}
+
+fn pal4_dds_has_only_base_level(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..128) else {
+        return false;
+    };
+    if &header[..4] != b"DDS " || header[4..8] != 124_u32.to_le_bytes() {
+        return false;
+    }
+    let flags = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let mip_count = u32::from_le_bytes(header[28..32].try_into().unwrap());
+    flags & 0x20000 == 0 || mip_count == 1
 }
 
 fn load_pal4_texture(
@@ -3144,13 +3219,17 @@ fn load_pal4_texture(
     vfs: &MiniFs,
     path: &Path,
     resolver: &dyn TextureResolver,
+    straight_alpha: bool,
 ) -> Option<std::sync::Arc<radiance::rendering::TextureDef>> {
     use radiance::rendering::{ResolvedTexture, TextureStore};
     let name = &texture.name;
     let mask_name = &texture.mask_name;
-    TextureStore::get_or_try_resolve(&request, cfg!(not(vita)), || {
-        let mut image = decode_texture(vfs, path, name, resolver)
+    TextureStore::get_or_try_resolve(&request, straight_alpha && cfg!(not(vita)), || {
+        let bytes = resolver
+            .resolve_texture(vfs, path, name)
             .with_context(|| format!("resolving PAL4 texture {name} for {path:?}"))?;
+        let mut image = decode_texture_bytes(&bytes)
+            .with_context(|| format!("decoding PAL4 texture {name} for {path:?}"))?;
         if !mask_name.is_empty() {
             if let Some(mask) = decode_texture(vfs, path, mask_name, resolver) {
                 apply_mask_alpha(&mut image, &mask);
@@ -3158,10 +3237,21 @@ fn load_pal4_texture(
                 log::warn!("Failed to resolve PAL4 mask {mask_name} for {path:?}");
             }
         }
-        Ok::<_, anyhow::Error>(ResolvedTexture::Asset {
-            name: request.clone(),
-            image,
-            cacheable: true,
+        let name = if straight_alpha {
+            request.clone()
+        } else if mask_name.is_empty() {
+            texture.name.clone()
+        } else {
+            format!("{}|{}", texture.name, mask_name)
+        };
+        Ok::<_, anyhow::Error>(if pal4_dds_has_only_base_level(&bytes) {
+            ResolvedTexture::BaseLevel { name, image }
+        } else {
+            ResolvedTexture::Asset {
+                name,
+                image,
+                cacheable: true,
+            }
         })
     })
     .map_err(|error| log::warn!("{error:#}"))
@@ -3188,7 +3278,7 @@ fn load_pal4_ordinary_lit_material(
             );
             (
                 texture.name.as_str(),
-                load_pal4_texture(texture, request, vfs, path, resolver)?,
+                load_pal4_texture(texture, request, vfs, path, resolver, true)?,
                 rw_sampler_def(texture),
             )
         }
@@ -3259,10 +3349,6 @@ fn load_pal4_ordinary_lit_material(
 ///   3 = CLAMP                     -> Clamp
 ///   4 = BORDER                    -> Border
 ///
-/// Mip-map generation is intentionally skipped for now; once
-/// `VulkanTexture` learns to build mip chains the `mipmap_mode` carried
-/// on `SamplerDef` already takes effect (see
-/// `radiance/.../vulkan/sampler.rs`).
 /// Retail selects the BSP shader for MatFX Dual materials with a bound
 /// secondary texture. The secondary uses UV1; the diffuse uses UV0.
 fn load_lightmap_material_pair(
@@ -4138,13 +4224,13 @@ mod lightmap_cache_key_tests {
     #[cfg(all(feature = "pal4", vulkan))]
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn pal4_stock_actor_uses_field_skin_lighting_without_changing_combat() {
+    fn pal4_stock_actor_preserves_dds_without_changing_skin_program_selection() {
         use crate::{loaders::Pal4TextureResolver, programs::PAL4_ACTOR_LIT_PROGRAM};
 
         let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let config = DffLoaderConfig::new(&Pal4TextureResolver);
-        for (model, expected) in [("101", 1.0), ("413", 2.0)] {
+        for (model, expected, base_level_only) in [("101", 1.0, false), ("413", 2.0, true)] {
             let path = format!("/gamedata/PALActor/{model}/{model}.dff");
             let path = Path::new(&path);
             let chunks = read_dff_model(&vfs, path).unwrap();
@@ -4160,20 +4246,24 @@ mod lightmap_cache_key_tests {
                 );
                 let mut entities = vec![entity];
                 let mut found = false;
+                let mut found_base_level = false;
                 while let Some(entity) = entities.pop() {
                     if let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid()) {
-                        found |= component
-                            .inner::<SkinnedMeshComponent>()
-                            .get_geometries()
-                            .iter()
-                            .any(|geometry| {
-                                geometry.material.program() == &PAL4_ACTOR_LIT_PROGRAM
-                                    && geometry.material.params().ambient[1] == expected
-                            });
+                        let geometries = component.inner::<SkinnedMeshComponent>().get_geometries();
+                        for geometry in geometries.iter() {
+                            found |= geometry.material.program() == &PAL4_ACTOR_LIT_PROGRAM
+                                && geometry.material.params().ambient[1] == expected;
+                            found_base_level |= geometry
+                                .material
+                                .textures()
+                                .iter()
+                                .any(|texture| texture.base_level_only());
+                        }
                     }
                     entities.extend(entity.children());
                 }
                 assert_eq!(found, field, "{model}, field: {field}");
+                assert_eq!(found_base_level, base_level_only, "{model}, field: {field}");
             }
         }
     }
@@ -4635,6 +4725,96 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
+    #[cfg(feature = "pal4")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_ordinary_prop_preserves_single_level_dds() {
+        use crate::loaders::Pal4TextureResolver;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let path = Path::new("/gamedata/PALObject/OT03/OT03.dff");
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let chunks = read_dff_model(&vfs, path).unwrap();
+        let mut entities = vec![create_pal4_object_entity_from_dff_chunks(
+            &factory,
+            &vfs,
+            path,
+            "OT03".into(),
+            &DffLoaderConfig::new(&Pal4TextureResolver),
+            &chunks,
+        )];
+        let mut found = false;
+        while let Some(entity) = entities.pop() {
+            entities.extend(entity.children());
+            if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+                for geometry in component
+                    .inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                {
+                    if geometry.material.textures()[0]
+                        .name()
+                        .eq_ignore_ascii_case("OT03")
+                    {
+                        assert_eq!(
+                            geometry.material.program(),
+                            &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM
+                        );
+                        assert!(geometry.material.textures()[0].base_level_only());
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(found, "OT03 did not bind its stock DDS");
+    }
+
+    #[test]
+    #[cfg(feature = "pal4")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_bsp_keeps_single_level_dds_for_diffuse_and_baked_draws() {
+        use crate::loaders::Pal4TextureResolver;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let path = Path::new("/gamedata/PALWorld/M01/1/1.bsp");
+        let mut bytes = Vec::new();
+        vfs.open(path).unwrap().read_to_end(&mut bytes).unwrap();
+        let worlds = fileformats::rwbs::read_bsp(&bytes).unwrap();
+        let material = worlds
+            .iter()
+            .flat_map(|world| &world.materials)
+            .find(|material| {
+                material.matfx_type == Some(4)
+                    && material
+                        .texture
+                        .as_ref()
+                        .is_some_and(|texture| texture.name.eq_ignore_ascii_case("dimian_ma"))
+            })
+            .unwrap();
+        let plain = load_pal4_bsp_material(
+            material,
+            BspMaterialMode::Diffuse,
+            2,
+            &vfs,
+            path,
+            &Pal4TextureResolver,
+        );
+        let dual =
+            load_lightmap_material_pair(material, [1.0; 3], 0.0, &vfs, path, &Pal4TextureResolver)
+                .unwrap();
+        assert_eq!(plain.textures().len(), 1);
+        assert_eq!(dual.textures().len(), 2);
+        assert!(std::sync::Arc::ptr_eq(
+            &plain.textures()[0],
+            &dual.textures()[1]
+        ));
+        assert!(
+            dual.textures()
+                .iter()
+                .all(|texture| texture.base_level_only())
+        );
+    }
+
+    #[test]
     fn lightmap_pair_uses_per_scene_keys_for_collision() {
         // Two scenes that ship same-named atlases. The MaterialDefs
         // they produce must reference DISTINCT `TextureDef`s (distinct
@@ -4659,6 +4839,12 @@ mod lightmap_cache_key_tests {
         assert_eq!(md_m01.params().tint, [0.73, 0.8, 1.0, 1.0]);
         assert_eq!(md_q01.textures().len(), 2);
         assert_eq!(md_m01.textures().len(), 2);
+        assert!(
+            md_m01
+                .textures()
+                .iter()
+                .all(|texture| !texture.base_level_only())
+        );
 
         let lm_q01 = md_q01.textures()[0].name();
         let lm_m01 = md_m01.textures()[0].name();
