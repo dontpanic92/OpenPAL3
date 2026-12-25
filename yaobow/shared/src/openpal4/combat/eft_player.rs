@@ -7050,9 +7050,9 @@ pub(in crate::openpal4) const PARTICLE_PASS: u8 = 10;
 pub(in crate::openpal4) const CYLINDER_PASS: u8 = 7;
 const WORLD_CLUMP_PASS: u8 = 8;
 pub(in crate::openpal4) const FINAL_PASS: u8 = u8::MAX;
+pub(in crate::openpal4) const THUNDER_PASS: u8 = 2;
 
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
-    const THUNDER_PASS: u8 = 2;
     const BILLBOARD_PASS: u8 = 3;
     const SEQUENCE_ANIM_PASS: u8 = 4;
     const PARTICLE_BEFORE_CLUMP_PASS: u8 = 5;

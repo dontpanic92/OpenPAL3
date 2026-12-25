@@ -1165,6 +1165,176 @@ fn gpu_pal4_world_shadow_multiplies_visible_receivers_without_writing_depth() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_field_shadow_precedes_ordered_effect_meshes() {
+    use radiance::{
+        math::{BoundingSphere, Mat44},
+        rendering::{
+            AddressMode, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
+            Pal4WorldShadow, Pal4WorldShadowSource, SamplerDef,
+        },
+    };
+    use shared::compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt};
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    scene.camera_mut().set_orthographic(2.);
+    scene.camera_mut().set_clip_planes(1., 40.);
+    let floor = SimpleMaterialDef::create_with_image(
+        "pal4_shadow_floor",
+        Some(solid_rgba(255, 255, 255, 255)),
+    )
+    .with_blend(BlendMode::Opaque)
+    .with_depth(DepthMode::Disabled)
+    .with_cull(CullMode::None);
+    let (vertices, indices) = make_quad_pos_norm_uv(-1.);
+    attach_quad(&renderer, &scene, "floor", vertices, indices, &floor);
+
+    let core = scene.inner::<CoreScene>();
+    let early =
+        SimpleMaterialDef::create_with_image("pal4_shadow_early", Some(solid_rgba(0, 0, 0, 64)))
+            .with_blend(BlendMode::AlphaBlend)
+            .with_depth(DepthMode::Disabled)
+            .with_cull(CullMode::None);
+    let factory = renderer.factory();
+    let atomic = CoreEntity::create("early deferred atomic".to_string(), true);
+    let meshes = (0..2)
+        .map(|_| {
+            let (vertices, indices) = make_quad_pos_norm_uv(0.);
+            factory.create_render_object(vertices, indices, &early, false)
+        })
+        .collect();
+    atomic.set_rendering_component(Some(Rc::new(factory.create_rendering_component(meshes))));
+    atomic.inner::<CoreEntity>().set_deferred_atomic(
+        (0, 0),
+        BoundingSphere {
+            center: [0.; 3],
+            radius: 1.,
+        },
+    );
+    scene.add_entity(atomic.clone());
+    core.track_deferred_frame(&atomic);
+
+    let material = SimpleMaterialDef::create_with_image(
+        "pal4_shadow_effect",
+        Some(solid_rgba(255, 0, 0, 128)),
+    )
+    .with_blend(BlendMode::AlphaBlend)
+    .with_depth(DepthMode::Disabled)
+    .with_cull(CullMode::None);
+    let (vertices, indices) = make_quad_pos_norm_uv(0.);
+    let effect = attach_quad(&renderer, &scene, "effect", vertices, indices, &material);
+    let rendering = effect.get_rendering_component().unwrap();
+    rendering.set_transparent_order(0, (2, 0));
+
+    let corners = [
+        [-0.8, -0.8, 0.],
+        [0.8, -0.8, 0.],
+        [0.8, 0.8, 0.],
+        [-0.8, 0.8, 0.],
+    ];
+    let batches = Rc::from([Pal4ShadowMaskBatch {
+        vertices: Rc::from(corners.map(|position| Pal4ShadowMaskVertex {
+            position,
+            uv: [0.5; 2],
+        })),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture: None,
+        sampler: SamplerDef::default(),
+        model: Mat44::new_identity(),
+    }]);
+    let collect = move |_: &CoreScene| {
+        vec![Pal4WorldShadow {
+            batches: Rc::clone(&batches),
+            actor_to_clip: Mat44::new_identity(),
+            receivers: [0, 1, 2, 0, 2, 3]
+                .into_iter()
+                .map(|i| Pal4ShadowReceiverVertex {
+                    position: corners[i],
+                    uv: [0.5; 2],
+                    intensity: 128. / 255.,
+                })
+                .collect(),
+            filter_address: AddressMode::Clamp,
+        }]
+    };
+    let clear = [0., 0., 0., 1.];
+    let draw = |renderer: &mut HeadlessSceneRenderer| {
+        let frame = renderer.render_scene_rgba(&scene, clear);
+        let offset = (32 * 64 + 26) * 4;
+        <[u8; 4]>::try_from(&frame[offset..offset + 4]).unwrap()
+    };
+    let unshadowed = draw(&mut renderer);
+    core.set_user_data(Some(Rc::new(collect(core))));
+    let combat_order = draw(&mut renderer);
+    core.set_user_data::<Vec<Pal4WorldShadow>>(None);
+    core.set_user_data(Some(Rc::new(
+        Pal4WorldShadowSource::new(collect).before_effect_pass(2),
+    )));
+    let field_order = draw(&mut renderer);
+    for (actual, expected) in [
+        (unshadowed, [199, 71, 71]),
+        (field_order, [164, 35, 35]),
+        (combat_order, [99, 35, 35]),
+    ] {
+        assert!(
+            actual[..3]
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| actual.abs_diff(expected) <= 1),
+            "expected {expected:?}, got {actual:?}",
+        );
+    }
+
+    rendering.set_transparent_order(0, (1, 0));
+    assert_eq!(draw(&mut renderer), combat_order);
+
+    use radiance::rendering::{MipmapMode, StageZeroAddressing, TEXTURED_NO_LIGHT_PROGRAM};
+    let edges = TextureStore::get_or_update_opaque("pal4_shadow_ribbon_edges", || {
+        Some(image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba([255 * x as u8, 255 * y as u8, 16, 255])
+        }))
+    });
+    let ribbon = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+        .textures_with_samplers(
+            vec![edges],
+            vec![SamplerDef {
+                mipmap_mode: MipmapMode::Disabled,
+                anisotropy: false,
+                ..SamplerDef::DEFAULT
+            }],
+        )
+        .blend(BlendMode::AlphaBlend)
+        .depth(DepthMode::TestOnly)
+        .cull(CullMode::None)
+        .build()
+        .with_stage_zero_addressing(StageZeroAddressing::Inherited);
+    let (vertices, indices) = constant_edge_uv_quad(1.0);
+    let probe = attach_quad(
+        &renderer,
+        &scene,
+        "ribbon address witness",
+        vertices,
+        indices,
+        &ribbon,
+    );
+    probe
+        .get_rendering_component()
+        .unwrap()
+        .set_transparent_order(0, (2, 1));
+    let clamped = draw(&mut renderer);
+    core.set_user_data::<Pal4WorldShadowSource>(None);
+    let wrapped = draw(&mut renderer);
+    assert_eq!(clamped[..3], [255, 255, 16]);
+    assert!(
+        wrapped[..2].iter().all(|c| (120..=135).contains(c)),
+        "{wrapped:?}"
+    );
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_single_level_texture_is_not_averaged_by_generated_mips() {
     use radiance::rendering::{MipmapMode, ResolvedTexture, SamplerDef};
     use shared::programs::PAL4_LIGHTMAP_PROGRAM;

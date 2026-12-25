@@ -30,7 +30,7 @@ use super::{
     catalog::CombatCatalog,
     eft_player::{
         AmfEftSlot, EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
-        EftNotification, EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
+        EftNotification, EftParticleSprite, EftRootPlacement, HEF_ACTIVE_PASS, WeaponBladeSockets,
         effect_rotation_snapshot,
     },
     state::{
@@ -3091,14 +3091,16 @@ impl CombatPresentation {
     }
 
     fn publish_world_shadows(&self, sim: &BattleSimulation) {
-        use super::super::shadow_projector::{ShadowProjector, ShadowReceiverWorld};
-        use radiance::rendering::{AddressMode, Pal4WorldShadow};
+        use super::super::shadow_projector::{
+            ShadowProjector, ShadowReceiverWorld, shadow_caster_visible,
+        };
+        use radiance::rendering::{AddressMode, Pal4WorldShadow, Pal4WorldShadowSource};
 
         let scene = self.scene.inner::<CoreScene>();
         let Some(world) = scene.user_data::<ShadowReceiverWorld>() else {
             return;
         };
-        let mut shadows = Vec::new();
+        let mut casters = Vec::new();
         for combatant in &sim.combatants {
             let Some(actor) = self.actors.get(&combatant.id) else {
                 continue;
@@ -3118,28 +3120,44 @@ impl CombatPresentation {
             let Some(batches) = self.loader.actor_shadow_batches(model_name) else {
                 continue;
             };
-            let transform = model.transform();
-            let root = *transform.borrow().matrix();
-            let projector = match ShadowProjector::from_visible_sphere(&root, sphere) {
-                Ok(projector) => projector,
-                Err(error) => {
-                    log::warn!("PAL4 combat shadow camera for {model_name}: {error:#}");
-                    continue;
-                }
-            };
-            // Retail's stock world receiver uses strength 1.0 and no depth fade.
-            let receivers = projector.fallback_receivers(&world, u8::MAX, false);
-            if !receivers.is_empty() {
-                let (view, projection) = projector.mask_view_projection();
-                shadows.push(Pal4WorldShadow {
-                    batches,
-                    actor_to_clip: Mat44::multiplied(&Mat44::multiplied(&projection, &view), &root),
-                    receivers,
-                    filter_address: AddressMode::Clamp,
-                });
-            }
+            casters.push((model.clone(), model_name.to_owned(), sphere, batches));
         }
-        scene.set_user_data(Some(Rc::new(shadows)));
+        let source = Pal4WorldShadowSource::new(move |scene| {
+            let frustum = scene.camera().frustum();
+            casters
+                .iter()
+                .filter_map(|(model, name, sphere, batches)| {
+                    if !model.visible() {
+                        return None;
+                    }
+                    let transform = model.transform();
+                    let transform = transform.borrow();
+                    let root = transform.matrix();
+                    if !shadow_caster_visible(&frustum, root, *sphere) {
+                        return None;
+                    }
+                    let projector = ShadowProjector::from_visible_sphere(root, *sphere)
+                        .inspect_err(|error| {
+                            log::warn!("PAL4 combat shadow camera for {name}: {error:#}");
+                        })
+                        .ok()?;
+                    let receivers = projector.fallback_receivers(&world, u8::MAX, false);
+                    (!receivers.is_empty()).then(|| {
+                        let (view, projection) = projector.mask_view_projection();
+                        Pal4WorldShadow {
+                            batches: batches.clone(),
+                            actor_to_clip: Mat44::multiplied(
+                                &Mat44::multiplied(&projection, &view),
+                                root,
+                            ),
+                            receivers,
+                            filter_address: AddressMode::Clamp,
+                        }
+                    })
+                })
+                .collect()
+        });
+        scene.set_user_data(Some(Rc::new(source.before_effect_pass(HEF_ACTIVE_PASS))));
     }
 
     fn amf_eft_owner(&mut self, cast: Option<EftActionId>) -> AmfEftOwner {
@@ -6672,7 +6690,7 @@ mod tests {
             assert!(find_named_child(&actor.entity, "combat-actor-shadow").is_none());
         }
         let core = scene.inner::<CoreScene>();
-        let packets = core.user_data::<Vec<Pal4WorldShadow>>().unwrap();
+        let packets = Pal4WorldShadow::for_scene(core).unwrap();
         assert_eq!(packets.len(), 2);
         assert!(Rc::ptr_eq(
             &packets[0].batches,
@@ -6681,9 +6699,11 @@ mod tests {
         assert!(Rc::ptr_eq(&packets[0].batches, &packets[1].batches));
 
         let clear = [0.2, 0.2, 0.2, 1.0];
-        core.set_user_data::<Vec<Pal4WorldShadow>>(None);
+        use radiance::rendering::Pal4WorldShadowSource;
+        let source = core.user_data::<Pal4WorldShadowSource>().unwrap();
+        core.set_user_data::<Pal4WorldShadowSource>(None);
         let unshadowed = renderer.render_scene_rgba(&scene, clear);
-        core.set_user_data(Some(packets.clone()));
+        core.set_user_data(Some(source.clone()));
         let shadowed = renderer.render_scene_rgba(&scene, clear);
         assert_eq!(shadowed, renderer.render_scene_rgba(&scene, clear));
         assert!(
@@ -6695,6 +6715,77 @@ mod tests {
                 > 5
         );
 
+        // Cover the stock receiver triangles with a translucent active HEF draw.
+        let effect = CoreEntity::create("combat shadow overlap witness".into(), true);
+        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+            .textures(vec![TextureStore::get_or_update_opaque(
+                "combat_shadow_overlap_witness",
+                || {
+                    Some(image::RgbaImage::from_pixel(
+                        1,
+                        1,
+                        image::Rgba([255, 0, 0, 128]),
+                    ))
+                },
+            )])
+            .blend(BlendMode::AlphaBlend)
+            .depth(DepthMode::Disabled)
+            .cull(CullMode::None)
+            .build();
+        let receivers = &packets[0].receivers;
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            receivers.len(),
+        );
+        for (i, receiver) in receivers.iter().enumerate() {
+            let [x, y, z] = receiver.position;
+            vertices.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
+                *p = Vec3::new(x, y, z);
+            });
+            vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = u32::MAX;
+            });
+        }
+        let factory = renderer.factory();
+        let object = factory.create_render_object(
+            vertices,
+            (0..receivers.len() as u32).collect(),
+            &material,
+            false,
+        );
+        let rendering = factory.create_rendering_component(vec![object]);
+        rendering.set_transparent_order(0, (HEF_ACTIVE_PASS, 0));
+        effect.set_rendering_component(Some(Rc::new(rendering)));
+        scene.add_entity(effect.clone());
+        scene.update(0.0);
+        let effect_after_receiver = renderer.render_scene_rgba(&scene, clear);
+        core.set_user_data::<Pal4WorldShadowSource>(None);
+        core.set_user_data(Some(packets.clone()));
+        let effect_before_receiver = renderer.render_scene_rgba(&scene, clear);
+        core.set_user_data::<Vec<Pal4WorldShadow>>(None);
+        core.set_user_data(Some(source));
+        effect.set_visible(false);
+        assert!(
+            effect_after_receiver
+                .chunks_exact(4)
+                .zip(effect_before_receiver.chunks_exact(4))
+                .filter(|(after, before)| after[0].saturating_sub(before[0]) > 8)
+                .count()
+                > 5,
+            "active HEF must retain its red contribution where it overlaps the receiver"
+        );
+
+        let view = scene.camera().transform().clone();
+        scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 100000.0, 0.0));
+        assert!(Pal4WorldShadow::for_scene(core).unwrap().is_empty());
+        *scene.camera_mut().transform_mut() = view;
+        assert_eq!(Pal4WorldShadow::for_scene(core).unwrap().len(), 2);
+
         let moving = &presentation.actors[&0].entity;
         let transform = moving.transform();
         let position = transform.borrow().position();
@@ -6702,7 +6793,7 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(position.x + 30.0, position.y, position.z));
         presentation.publish_world_shadows(&sim);
-        let moved = core.user_data::<Vec<Pal4WorldShadow>>().unwrap();
+        let moved = Pal4WorldShadow::for_scene(core).unwrap();
         assert_eq!(moved.len(), 2);
         assert!(Rc::ptr_eq(&moved[0].batches, &packets[0].batches));
         assert!(moved[0].receivers != packets[0].receivers);
@@ -6715,7 +6806,7 @@ mod tests {
         let second = &presentation.actors[&1].entity;
         second.set_visible(false);
         presentation.publish_world_shadows(&sim);
-        assert!(core.user_data::<Vec<Pal4WorldShadow>>().unwrap().is_empty());
+        assert!(Pal4WorldShadow::for_scene(core).unwrap().is_empty());
         second.set_visible(true);
         let removed = renderer.render_scene_rgba(&scene, clear);
         assert_ne!(moved_frame, removed);

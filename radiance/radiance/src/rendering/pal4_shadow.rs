@@ -3,6 +3,8 @@ use std::rc::Rc;
 use super::{AddressMode, SamplerDef};
 use crate::{math::Mat44, scene::CoreScene};
 
+pub const PAL4_SHADOW_MASK_SIZE: u32 = 64;
+
 #[repr(C)]
 pub struct Pal4ShadowMaskVertex {
     pub position: [f32; 3],
@@ -44,16 +46,28 @@ impl Pal4WorldShadow {
     pub fn for_scene(scene: &CoreScene) -> Option<Rc<Vec<Self>>> {
         scene
             .user_data::<Pal4WorldShadowSource>()
-            .map(|source| Rc::new((source.0)(scene)))
+            .map(|source| Rc::new((source.collect)(scene)))
             .or_else(|| scene.user_data::<Vec<Self>>())
     }
 }
 
 /// Produces ordered shadow projections from the world transforms used for this render.
-pub struct Pal4WorldShadowSource(Box<dyn Fn(&CoreScene) -> Vec<Pal4WorldShadow>>);
+pub struct Pal4WorldShadowSource {
+    collect: Box<dyn Fn(&CoreScene) -> Vec<Pal4WorldShadow>>,
+    pub(crate) first_effect_pass: Option<u8>,
+}
 
 impl Pal4WorldShadowSource {
     pub fn new(collect: impl Fn(&CoreScene) -> Vec<Pal4WorldShadow> + 'static) -> Self {
-        Self(Box::new(collect))
+        Self {
+            collect: Box::new(collect),
+            first_effect_pass: None,
+        }
+    }
+
+    /// Draw receivers before this and later explicitly ordered transparent passes.
+    pub fn before_effect_pass(mut self, first_effect_pass: u8) -> Self {
+        self.first_effect_pass = Some(first_effect_pass);
+        self
     }
 }

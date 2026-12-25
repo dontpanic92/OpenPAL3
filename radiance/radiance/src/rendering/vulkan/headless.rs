@@ -367,7 +367,12 @@ impl HeadlessSceneRenderer {
                     frame_set,
                     [&draw_list, &[], &[]],
                 );
-                super::swapchain::SwapChain::record_compiled_main_ops(
+                let record_receivers = || {
+                    device.cmd_set_viewport(*cb, viewport);
+                    self.pal4_world_shadows
+                        .record_receivers(0, *cb, &world_to_clip, scissor)
+                };
+                super::swapchain::SwapChain::record_main_ops(
                     device,
                     &mut self.pipelines,
                     *cb,
@@ -377,14 +382,15 @@ impl HeadlessSceneRenderer {
                     &self.draw_frame,
                     viewport,
                     &clear_values,
+                    (!projections.is_empty()).then_some((
+                        compiled.pal4_shadow_before.unwrap_or(usize::MAX),
+                        &record_receivers as &dyn Fn() -> bool,
+                    )),
+                    &mut super::material::StageZeroAddressState::default(),
                 );
-                if shadow.is_some() || !projections.is_empty() {
+                if let Some((shadow, _)) = shadow {
                     device.cmd_set_viewport(*cb, viewport);
-                    if let Some((shadow, _)) = shadow {
-                        shadow.record_receivers(*cb, &world_to_clip, scissor);
-                    }
-                    self.pal4_world_shadows
-                        .record_receivers(0, *cb, &world_to_clip, scissor);
+                    shadow.record_receivers(*cb, &world_to_clip, scissor);
                 }
                 device.cmd_end_render_pass(*cb);
 
@@ -700,6 +706,81 @@ mod tests {
                         "mask {i}, pixel {p}, channel {channel}: got {actual}, expected {expected}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn pal4_world_shadow_filter_matches_retail_quad_sampling_at_edges() {
+        let renderer = HeadlessSceneRenderer::try_new(32, 32).expect("Vulkan device required");
+        let inverted: Vec<u8> = (0..64 * 64)
+            .map(|i| ((17 * (i % 64) + 37 * (i / 64)) % 256) as u8)
+            .collect();
+        let source: Vec<u8> = inverted.iter().flat_map(|&v| [255 - v; 4]).collect();
+        let texture = VulkanTexture::from_buffer(
+            &source,
+            0,
+            64,
+            64,
+            &renderer.device,
+            &renderer._allocator,
+            &renderer.runner,
+        )
+        .unwrap();
+        for (address, wrap) in [
+            (vk::SamplerAddressMode::CLAMP_TO_EDGE, false),
+            (vk::SamplerAddressMode::REPEAT, true),
+        ] {
+            let filter = Pal4ShadowFilter::new(
+                renderer.device.clone(),
+                &renderer._allocator,
+                texture.image_view().vk_image_view(),
+                address,
+                Pal4ShadowReceiver::WorldTriangles,
+            )
+            .unwrap();
+            let mut readback = Buffer::new_staging_dst(&renderer._allocator, 32 * 32 * 4).unwrap();
+            renderer
+                .runner
+                .run_commands_one_shot(|device, &cb| {
+                    filter.record(cb);
+                    copy_pal4_filtered_mask(device, cb, filter.filtered_image(), &readback);
+                })
+                .unwrap();
+
+            // The native quads sample at integer pixel centers with UV offsets
+            // 1/64, 1/32 and 0, each halfway between four source texels.
+            let reference_pass = |input: &[u8], width: i32, stride: i32, start: i32| {
+                let address = |i: i32| {
+                    if wrap {
+                        i.rem_euclid(width)
+                    } else {
+                        i.clamp(0, width - 1)
+                    }
+                };
+                let texel = |x, y| u16::from(input[(address(y) * width + address(x)) as usize]);
+                (0..32 * 32)
+                    .map(|i| {
+                        let x = stride * (i % 32) + start;
+                        let y = stride * (i / 32) + start;
+                        let sum =
+                            texel(x, y) + texel(x + 1, y) + texel(x, y + 1) + texel(x + 1, y + 1);
+                        ((sum + 2) / 4) as u8
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut expected = reference_pass(&inverted, 64, 2, 0);
+            for start in [0, -1, 0, -1] {
+                expected = reference_pass(&expected, 32, 1, start);
+            }
+            let pixels = readback.read_into_vec(32 * 32 * 4);
+            for (i, (actual, expected)) in pixels.chunks_exact(4).zip(expected).enumerate() {
+                assert!(
+                    actual[0].abs_diff(expected) <= 2,
+                    "{address:?} texel {i}: got {}, expected {expected}",
+                    actual[0]
+                );
             }
         }
     }

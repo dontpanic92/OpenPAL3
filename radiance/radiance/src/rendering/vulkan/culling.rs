@@ -1060,8 +1060,30 @@ impl FrameScratch {
                 && camera.is_some()
                 && lighting.light_scatter.is_some(),
         };
-        let compiled =
+        let mut compiled =
             super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan, compile_ctx)?;
+
+        if let Some(first_pass) = scene
+            .and_then(|scene| scene.user_data::<crate::rendering::Pal4WorldShadowSource>())
+            .and_then(|source| source.first_effect_pass)
+        {
+            let mut effect_candidates = self.opaque.len() + self.cutout.len();
+            for (key, draw) in &self.transparent {
+                if key.order.is_some_and(|(pass, _)| pass >= first_pass) {
+                    compiled.pal4_shadow_before = match &prepared.custom_draws {
+                        None => Some(effect_candidates),
+                        Some(draws) => draws
+                            .iter()
+                            .position(|draw| draw.candidate_index >= effect_candidates),
+                    };
+                    break;
+                }
+                effect_candidates += match draw {
+                    TransparentDraw::Single(..) => 1,
+                    TransparentDraw::Atomic(range) => range.len(),
+                };
+            }
+        }
 
         let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
         Ok(PreparedViewExecution {

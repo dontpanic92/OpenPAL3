@@ -1308,28 +1308,22 @@ impl SwapChain {
                 pipelines,
                 command,
                 frame_set,
-                &compiled.main_before_refraction,
+                compiled
+                    .main_before_refraction
+                    .iter()
+                    .chain(&compiled.main_after_refraction),
                 main_draw_list,
                 draws,
                 rect,
                 clear_values,
+                pal4_shadows.map(|_| {
+                    (
+                        compiled.pal4_shadow_before.unwrap_or(usize::MAX),
+                        &record_receivers as &dyn Fn() -> bool,
+                    )
+                }),
                 &mut addressing,
             );
-            if compiled.has_refraction_copy {
-                Self::record_main_ops(
-                    device,
-                    pipelines,
-                    command,
-                    frame_set,
-                    &compiled.main_after_refraction,
-                    main_draw_list,
-                    draws,
-                    rect,
-                    clear_values,
-                    &mut addressing,
-                );
-            }
-            record_receivers();
             draws.record_quads(device, command, pipelines);
             return;
         };
@@ -1354,6 +1348,7 @@ impl SwapChain {
             draws,
             rect,
             clear_values,
+            None,
             &mut addressing,
         );
         if record_receivers() {
@@ -1399,6 +1394,7 @@ impl SwapChain {
             draws,
             rect,
             clear_values,
+            None,
             &mut addressing,
         );
         draws.record_quads(device, command, &mut capture.scene);
@@ -1431,21 +1427,23 @@ impl SwapChain {
             draws,
             viewport,
             clear_values,
+            None,
             &mut StageZeroAddressState::default(),
         );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_main_ops(
+    pub(super) fn record_main_ops<'a>(
         device: &Device,
         pipelines: &mut PipelineManager,
         command: vk::CommandBuffer,
         frame_set: vk::DescriptorSet,
-        ops: &[CompiledMainOp],
+        ops: impl IntoIterator<Item = &'a CompiledMainOp>,
         main_draw_list: &[Rc<VulkanRenderObject>],
         draws: &DrawFrame,
         viewport: crate::math::Rect,
         clear_values: &[vk::ClearValue],
+        mut receiver: Option<(usize, &dyn Fn() -> bool)>,
         addressing: &mut StageZeroAddressState,
     ) {
         let clear_rect = vk::ClearRect {
@@ -1510,16 +1508,48 @@ impl SwapChain {
                     }
                 }
                 CompiledMainOp::DrawRange(range) => {
+                    let mut start = range.start;
+                    if let Some((before, record)) = receiver
+                        && !range.is_empty()
+                        && before < range.end
+                    {
+                        start = before.max(range.start);
+                        Self::draw_main_bucket(
+                            device,
+                            pipelines,
+                            command,
+                            main_draw_list[range.start..start].iter(),
+                            draws,
+                            addressing,
+                        );
+                        if record() {
+                            addressing.clamp();
+                        }
+                        receiver = None;
+                        // The receiver binds set 0 with its own pipeline layout.
+                        Self::bind_scene_set(
+                            device,
+                            pipelines,
+                            command,
+                            frame_set,
+                            [main_draw_list, &[], &[]],
+                        );
+                    }
                     Self::draw_main_bucket(
                         device,
                         pipelines,
                         command,
-                        main_draw_list[range.clone()].iter(),
+                        main_draw_list[start..range.end].iter(),
                         draws,
                         addressing,
                     );
                 }
             }
+        }
+        if let Some((_, record)) = receiver
+            && record()
+        {
+            addressing.clamp();
         }
     }
 

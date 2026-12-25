@@ -440,8 +440,7 @@ fn triangle_intersects_box(triangle: [Vec3; 3], min: [f32; 3], max: [f32; 3]) ->
         })
 }
 
-#[cfg(vulkan)]
-pub(super) fn field_shadow_caster_visible(
+pub(super) fn shadow_caster_visible(
     frustum: &radiance::scene::Frustum,
     actor_root: &Mat44,
     (local_center, radius): (Vec3, f32),
@@ -512,6 +511,17 @@ impl ShadowProjector {
         (view, *camera.projection_matrix())
     }
 
+    pub(super) fn field_mask_actor_to_clip(&self, actor_root: &Mat44) -> Mat44 {
+        let (view, mut projection) = self.mask_view_projection();
+        // Move the triangles half a source texel down/right so Vulkan's
+        // half-integer centers sample where retail D3D9 samples at integers.
+        // The mask vertex shader negates Y after this projection.
+        let offset = 1.0 / radiance::rendering::PAL4_SHADOW_MASK_SIZE as f32;
+        projection[0][3] += offset;
+        projection[1][3] -= offset;
+        Mat44::multiplied(&Mat44::multiplied(&projection, &view), actor_root)
+    }
+
     pub(super) fn fallback_query_bounds(&self) -> (Vec3, Vec3) {
         let r = Vec3::new(self.local_radius, self.local_radius, self.local_radius);
         let delta = Vec3::scalar_mul(RECEIVER_REACH, &self.at);
@@ -566,8 +576,13 @@ impl ShadowProjector {
         if Vec3::dot(&normal, &self.at) > 0.0 {
             return None;
         }
-        let result = triangle.map(|world| {
-            let light = Vec3::crossed_mat(&world, &self.world_to_light);
+        let projected = triangle.map(|world| Vec3::crossed_mat(&world, &self.world_to_light));
+        if projected.iter().all(|light| light.z < 0.0) {
+            return None;
+        }
+        let result = std::array::from_fn(|i| {
+            let world = triangle[i];
+            let light = projected[i];
             let z = light.z / self.half_window;
             let intensity = if depth_fade {
                 (f32::from(strength) * (1.0 - z * z).max(0.0)) as u8
@@ -596,9 +611,8 @@ impl ShadowProjector {
 mod tests {
     use super::*;
 
-    #[cfg(vulkan)]
     #[test]
-    fn field_shadow_caster_keeps_tangent_sphere_and_uses_unscaled_radius() {
+    fn shadow_caster_keeps_tangent_sphere_and_uses_unscaled_radius() {
         let frustum = radiance::scene::Frustum {
             planes: [[1.0, 0.0, 0.0, 0.0]; 6],
         };
@@ -607,10 +621,7 @@ mod tests {
         let sphere = (Vec3::new(1.0, 0.0, 0.0), 2.0);
         for (root_x, expected) in [(-3.75, true), (-4.0, true), (-4.25, false)] {
             root[0][3] = root_x;
-            assert_eq!(
-                field_shadow_caster_visible(&frustum, &root, sphere),
-                expected
-            );
+            assert_eq!(shadow_caster_visible(&frustum, &root, sphere), expected);
         }
     }
 
@@ -1030,13 +1041,67 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets and Vulkan; set PAL4_ASSET_ROOT"]
     fn pal4_projects_original_proxy_onto_original_bsp_receivers() {
+        let rgba = render_stock_tianhe_shadow("gamedata/Q01/q01/Q01/Q01.bsp", 128, 64);
+        let darkened = rgba.chunks_exact(4).filter(|pixel| pixel[0] < 235).count();
+        assert!(
+            (10..1024).contains(&darkened),
+            "expected a localized projected shadow, got {darkened} pixels"
+        );
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires extracted M01 field BSP and Vulkan; set PAL4_ASSET_ROOT"]
+    fn pal4_projects_tianhe_onto_m01_field_receivers() {
+        let size = 256;
+        let rgba = render_stock_tianhe_shadow("gamedata/m01/m01/1/1.bsp", 255, size);
+        let footprint = |threshold| {
+            let mut min = [size; 2];
+            let mut max = [0; 2];
+            let mut count = 0;
+            for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+                if 255 - pixel[0] < threshold {
+                    continue;
+                }
+                let i = u32::try_from(i).unwrap();
+                for (axis, coordinate) in [i % size, i / size].into_iter().enumerate() {
+                    min[axis] = min[axis].min(coordinate);
+                    max[axis] = max[axis].max(coordinate);
+                }
+                count += 1;
+            }
+            (min, max, count)
+        };
+        for (threshold, expected_min, expected_max, expected_count) in [
+            (8, [106, 109], [169, 156], 2492),
+            (21, [108, 112], [165, 153], 1930),
+            (128, [121, 123], [154, 142], 552),
+        ] {
+            let (min, max, count) = footprint(threshold);
+            assert!(
+                min.into_iter()
+                    .zip(max)
+                    .zip(expected_min.into_iter().zip(expected_max))
+                    .all(|((lo, hi), (expected_lo, expected_hi))| {
+                        lo.abs_diff(expected_lo) <= 2 && hi.abs_diff(expected_hi) <= 2
+                    })
+                    && (expected_count * 9 / 10..=expected_count * 11 / 10).contains(&count),
+                "M01 attenuation >= {threshold}: {min:?}..{max:?}, {count} pixels"
+            );
+        }
+        let peak = 255 - rgba.chunks_exact(4).map(|p| p[0]).min().unwrap();
+        assert!((204..=220).contains(&peak), "M01 peak attenuation: {peak}");
+    }
+
+    #[cfg(vulkan)]
+    fn render_stock_tianhe_shadow(bsp_path: &str, strength: u8, size: u32) -> Vec<u8> {
         use radiance::{
             rendering::{AddressMode, HeadlessSceneRenderer},
             scene::{CoreScene, ISceneExt},
         };
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
-        let path = PathBuf::from(&root).join("gamedata/Q01/q01/Q01/Q01.bsp");
+        let path = PathBuf::from(&root).join(bsp_path);
         let worlds = fileformats::rwbs::read_bsp(&std::fs::read(path).unwrap()).unwrap();
         let world = ShadowReceiverWorld::from_sector(&worlds[0].sector).unwrap();
         let floor = flat_receiver_center(&world);
@@ -1049,11 +1114,9 @@ mod tests {
         let mut actor = Transform::new();
         actor.set_position(&Vec3::add(&floor, &Vec3::new(0., 2., 0.)));
         let projector = ShadowProjector::from_visible_sphere(actor.matrix(), sphere).unwrap();
-        let receivers = projector.fallback_receivers(&world, 128, false);
+        let receivers = projector.fallback_receivers(&world, strength, false);
         assert!(!receivers.is_empty());
-        let (view, projection) = projector.mask_view_projection();
-        let actor_to_clip =
-            Mat44::multiplied(&Mat44::multiplied(&projection, &view), actor.matrix());
+        let actor_to_clip = projector.field_mask_actor_to_clip(actor.matrix());
         let batches = proxy
             .mask_batches(&vfs, &ShadowHookNames::load(&vfs).unwrap())
             .unwrap();
@@ -1069,8 +1132,9 @@ mod tests {
                 .set_position(&Vec3::add(&floor, &Vec3::new(0., sphere.1 * 5., 0.)))
                 .look_at(&floor);
         }
-        let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
-        let rgba = renderer
+        let mut renderer =
+            HeadlessSceneRenderer::try_new(size, size).expect("Vulkan device required");
+        renderer
             .render_pal4_world_shadow_rgba(
                 &scene,
                 [1.; 4],
@@ -1079,12 +1143,7 @@ mod tests {
                 &receivers,
                 AddressMode::Clamp,
             )
-            .unwrap();
-        let darkened = rgba.chunks_exact(4).filter(|pixel| pixel[0] < 235).count();
-        assert!(
-            (10..1024).contains(&darkened),
-            "expected a localized projected shadow, got {darkened} pixels"
-        );
+            .unwrap()
     }
 
     #[test]
@@ -1195,6 +1254,33 @@ mod tests {
         near(min.y, 36.0 + 69.0 * projector.at.y);
         near(max.y, 52.0);
         near(Vec3::crossed_mat(&center, &view).z, -9.0);
+    }
+
+    #[test]
+    fn pal4_projector_accepts_zero_depth_or_straddling_receivers() {
+        let projector = ShadowProjector {
+            world_to_light: Mat44::new_identity(),
+            center: Vec3::new_zeros(),
+            at: Vec3::new(0.0, 0.0, 1.0),
+            local_radius: 2.0,
+            half_window: 3.0,
+        };
+        let normal = Vec3::new(0.0, 0.0, -1.0);
+        for (depth, accepted) in [(-0.25, false), (0.0, true), (0.25, true), (8.0, true)] {
+            let triangle = [
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(0.0, 1.0, -2.0),
+                Vec3::new(1.0, -1.0, depth),
+            ];
+            for fade in [false, true] {
+                assert_eq!(
+                    projector
+                        .fallback_triangle(triangle, normal, 255, fade)
+                        .is_some(),
+                    accepted
+                );
+            }
+        }
     }
 
     #[test]

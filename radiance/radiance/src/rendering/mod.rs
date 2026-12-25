@@ -38,8 +38,8 @@ pub use material::{
     StageZeroAddressing, TextureAnimation, decode_texture_data,
 };
 pub use pal4_shadow::{
-    Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex, Pal4WorldShadow,
-    Pal4WorldShadowSource,
+    PAL4_SHADOW_MASK_SIZE, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
+    Pal4WorldShadow, Pal4WorldShadowSource,
 };
 pub use platform::Window;
 pub use program::{

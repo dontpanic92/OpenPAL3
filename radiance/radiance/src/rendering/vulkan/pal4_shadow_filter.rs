@@ -2,6 +2,8 @@ use std::{error::Error, rc::Rc};
 
 use ash::vk;
 
+use crate::rendering::PAL4_SHADOW_MASK_SIZE;
+
 use super::{bloom::BloomPass, device::Device, image::Image, image_view::ImageView};
 
 const SIZE: u32 = 32;
@@ -11,8 +13,8 @@ pub(super) const FILTERED_EXTENT: vk::Extent2D = vk::Extent2D {
 };
 use self::FILTERED_EXTENT as EXTENT;
 pub(super) const SOURCE_EXTENT: vk::Extent2D = vk::Extent2D {
-    width: 64,
-    height: 64,
+    width: PAL4_SHADOW_MASK_SIZE,
+    height: PAL4_SHADOW_MASK_SIZE,
 };
 pub(super) const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom.vert.spv"));

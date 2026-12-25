@@ -38,7 +38,7 @@ use super::{
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
     combat::{
-        eft_player::{EftCameraPose, EftCombatPlayer, parse_hef_strip_system},
+        eft_player::{EftCameraPose, EftCombatPlayer, THUNDER_PASS, parse_hef_strip_system},
         presentation::{find_eft_socket, find_named_child, load_weapon_entity, weapon_blade_pairs},
     },
     comdef::{
@@ -566,12 +566,15 @@ impl Pal4Scene {
         };
         let players = Rc::downgrade(&self.players);
         let party_root = self.party_root.as_ref().map(ComRc::ptr_value);
-        scene.set_user_data(Some(Rc::new(Pal4WorldShadowSource::new(move |scene| {
-            let Some(players) = players.upgrade() else {
-                return Vec::new();
-            };
-            Self::collect_field_shadows(scene, &world, &players, party_root)
-        }))));
+        scene.set_user_data(Some(Rc::new(
+            Pal4WorldShadowSource::new(move |scene| {
+                let Some(players) = players.upgrade() else {
+                    return Vec::new();
+                };
+                Self::collect_field_shadows(scene, &world, &players, party_root)
+            })
+            .before_effect_pass(THUNDER_PASS),
+        )));
     }
 
     fn collect_field_shadows(
@@ -580,7 +583,7 @@ impl Pal4Scene {
         players: &PlayerEntities,
         party_root: Option<*const std::ffi::c_void>,
     ) -> Vec<radiance::rendering::Pal4WorldShadow> {
-        use super::shadow_projector::{ShadowProjector, field_shadow_caster_visible};
+        use super::shadow_projector::{ShadowProjector, shadow_caster_visible};
         use radiance::rendering::{AddressMode, Pal4WorldShadow};
 
         let frustum = scene.camera().frustum();
@@ -601,7 +604,7 @@ impl Pal4Scene {
             let sphere = loader.actor_local_sphere(model)?;
             let transform = actor.world_transform();
             let root = transform.matrix();
-            if !field_shadow_caster_visible(&frustum, root, sphere) {
+            if !shadow_caster_visible(&frustum, root, sphere) {
                 return None;
             }
             let batches = loader.actor_shadow_batches(model)?;
@@ -613,14 +616,11 @@ impl Pal4Scene {
                 }
             };
             let receivers = projector.fallback_receivers(world, u8::MAX, false);
-            (!receivers.is_empty()).then(|| {
-                let (view, projection) = projector.mask_view_projection();
-                Pal4WorldShadow {
-                    batches,
-                    actor_to_clip: Mat44::multiplied(&Mat44::multiplied(&projection, &view), root),
-                    receivers,
-                    filter_address: AddressMode::Clamp,
-                }
+            (!receivers.is_empty()).then(|| Pal4WorldShadow {
+                batches,
+                actor_to_clip: projector.field_mask_actor_to_clip(root),
+                receivers,
+                filter_address: AddressMode::Clamp,
             })
         };
         let roots = scene.root_entities();
