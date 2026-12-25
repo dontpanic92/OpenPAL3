@@ -721,10 +721,12 @@ admission or the atlas refresh rules.
 
 Opening dialogue wraps directly onto the next row instead of inserting a
 blank row after every wrap. The retail multiline label checks against its
-full width (`0x5d1f7e`–`0x5d1f97`). At the authored 550-pixel label width and
-25-pixel font, the installed regression checks that dialogue 75384 wraps
-after glyphs 22 and 44 rather than 21 and 42, without adding empty rows.
-This only changes Prequel dialogue, not the harbor History layout or PAL5.
+full width (`0x5d1f7e`–`0x5d1f97`) and recognizes both LF and escaped `\n`
+(`0x5d27a4`–`0x5d27e3`). It positions rows relative to the label
+(`0x5d2986`–`0x5d299c`); the left-aligned dialogue body has `Left=365` in
+`DialogBox1280.xml` and `Left=445` in `DialogBox1440.xml`. Yaobow restores
+the body origin on each new row rather than using ImGui's window origin.
+This does not change the separate harbor History layout.
 
 The Prequel environment loader reads the camera-relative sky height from the
 footer after the versioned water records (`0x765d64`–`0x765d79`). Retail's

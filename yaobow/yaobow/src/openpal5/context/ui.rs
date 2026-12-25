@@ -630,6 +630,7 @@ impl Dialog {
         text: String,
         portrait: Option<(u32, usize)>,
     ) -> Self {
+        let text = text.replace("\\n", "\n");
         let visible_text = clean_dialog_markup(&text);
         Self {
             speaker,
@@ -830,6 +831,8 @@ impl UiAtlas {
 mod dialog_tests {
     use super::*;
 
+    static IMGUI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn cinematic_viewport_uses_width_and_integer_centering() {
         let rect = cinematic_viewport((1280, 800)).unwrap();
@@ -850,6 +853,7 @@ mod dialog_tests {
     }
 
     fn check_dialog_glyph_sizes(native: Option<&[u8]>) {
+        let _lock = IMGUI_LOCK.lock().unwrap();
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [1280.0, 800.0];
@@ -921,6 +925,44 @@ mod dialog_tests {
     }
 
     #[test]
+    fn wrapped_and_explicit_rows_start_at_the_dialog_body_left_edge() {
+        let _lock = IMGUI_LOCK.lock().unwrap();
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [1280.0, 800.0];
+        context.fonts().build_rgba32_texture();
+
+        let dialog = Dialog::new(None, String::new(), "AAA\\nA\nA".into(), None);
+        assert_eq!(dialog.visible_text, "AAA\nA\nA");
+        let ui = context.frame();
+        let mut row_height = 0.0;
+        ui.window("dialog_row_regression")
+            .size([600.0, 300.0], imgui::Condition::Always)
+            .no_decoration()
+            .draw_background(false)
+            .build(|| {
+                ui.set_cursor_pos([365.0, 20.0]);
+                row_height = ui.text_line_height_with_spacing();
+                render_pal5_dialog_text(ui, &dialog.text, ui.calc_text_size("A")[0] * 2.0);
+            });
+
+        let data = context.render();
+        let vertices: Vec<_> = data
+            .draw_lists()
+            .flat_map(|list| list.vtx_buffer())
+            .filter(|vertex| vertex.col == [255; 4])
+            .collect();
+        let glyphs: Vec<_> = vertices.chunks_exact(4).map(|quad| quad[0].pos).collect();
+        assert_eq!(glyphs.len(), 5);
+        assert!(glyphs[1][0] > glyphs[0][0]);
+        assert_eq!(glyphs[1][1], glyphs[0][1]);
+        for (row, glyph) in glyphs[2..].iter().enumerate() {
+            assert_eq!(glyph[0], glyphs[0][0]);
+            assert_eq!(glyph[1], glyphs[0][1] + (row + 1) as f32 * row_height);
+        }
+    }
+
+    #[test]
     fn dialog_placement_keeps_the_authored_picture_and_selects_the_correct_control() {
         assert_eq!(dialog_portrait(4054, 0), Some((4054, 0)));
         assert_eq!(dialog_portrait(117, 1), Some((117, 0)));
@@ -964,6 +1006,7 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
         runs.push((run, color));
     }
 
+    let left = ui.cursor_pos()[0];
     let mut x = 0.0;
     for (run, color) in runs {
         for line in run.split_inclusive('\n') {
@@ -975,8 +1018,11 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
                 let glyph_width = ui.calc_text_size(&*glyph)[0];
                 if x + glyph_width > width {
                     x = 0.0;
-                    // text_colored already left the cursor at the next row.
-                } else if x > 0.0 {
+                }
+                if x == 0.0 {
+                    // ImGui advances Y but resets X to the window's left edge.
+                    ui.set_cursor_pos([left, ui.cursor_pos()[1]]);
+                } else {
                     ui.same_line_with_spacing(0.0, 0.0);
                 }
                 let [gx, gy] = ui.cursor_screen_pos();
