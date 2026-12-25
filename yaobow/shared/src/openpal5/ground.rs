@@ -25,6 +25,7 @@ const WALL_SPHERE_Y_OFFSET: f32 = 20.0;
 const WALL_SPHERE_RADIUS: f32 = 5.0;
 const WALL_FACING_DOT_THRESHOLD: f32 = -0.01;
 const WALKABLE_CELL: u8 = 1 << 5;
+const SERVER_MAP_DIVISOR: f32 = 20.0;
 const POST_STEP_RAY_OFFSET: f32 = 10.0;
 const MIN_SLOPE_NORMAL_Y: f32 = 0.6;
 const INTO_SLOPE_DOT: f32 = -0.1;
@@ -419,8 +420,7 @@ fn server_map_allows_step(map: Option<&ServerMapFile>, xz: [f32; 2]) -> bool {
 }
 
 fn server_map_cell(map: &ServerMapFile, xz: [f32; 2]) -> Option<[u32; 2]> {
-    // The fourth decoded field is the number of grid cells per terrain block.
-    let [x, z] = xz.map(|coord| (coord / BLOCK_WORLD_SIZE * map.field_0c as f32).trunc());
+    let [x, z] = xz.map(|coord| (coord / SERVER_MAP_DIVISOR * map.field_0c as f32).trunc());
     ((0.0..map.width as f32).contains(&x) && (0.0..map.height as f32).contains(&z))
         .then_some([x as u32, z as u32])
 }
@@ -1188,7 +1188,7 @@ mod tests {
             width,
             height: cells.len() as u32 / width,
             scale: 10.0,
-            field_0c: (BLOCK_WORLD_SIZE / 10.0) as u32,
+            field_0c: 2,
             grid: ServerMapGrid::CellFlags(cells),
         }
     }
@@ -1427,6 +1427,17 @@ mod tests {
             ),
             Some([12., 4., 5.])
         );
+    }
+
+    #[test]
+    fn server_map_admission_uses_the_retail_divisor_not_terrain_block_size() {
+        let mut cells = vec![0; 48];
+        cells[2 * 8 + 5] = WALKABLE_CELL;
+        let mut grid = movement_grid(8, cells);
+        grid.field_0c = 4;
+        assert!(server_map_allows_step(Some(&grid), [25., 10.]));
+        assert!(!server_map_allows_step(Some(&grid), [24.9, 10.]));
+        assert!(server_map_allows_step(Some(&grid), [40., 10.]));
     }
 
     #[test]

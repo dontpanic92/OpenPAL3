@@ -1340,6 +1340,11 @@ Retail uses an empty mask within two cells of the grid edge or when the grid
 is missing. NPC patrols retain their existing policy; legacy packed grids
 are not used by the port's player controller.
 
+For BPD admission and retry-cell indexing, both titles truncate
+`(world_coord / 20) * field_0c`. The divisor is the runtime terrain object's
+integer at `+0x204`, initialized to 20 (PAL5 `0x707b61`/`0x733a50`;
+PAL5Q `0x709581`/`0x735480`), not the world span of a rendered terrain block.
+
 The scene loads named camera tracks from `Map/<map>/PathFile.pth`, preferring
 the loose file before the mounted package. `ChangeCameraPath(eye, guide)`
 binds both names for mode 3. It projects the live leader's XZ onto the bounded
