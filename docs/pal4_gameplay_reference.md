@@ -5609,13 +5609,13 @@ it by `20 × strength` before comparing neighboring heights (`0x007d73e5`,
 address mode is clamp, otherwise it wraps both axes. The mip loop
 halves the strength per level (`0x0066c6b4`). In a controlled run of
 `0x007d73b0` with raster allocation and reciprocal square root supplied
-by the harness, a flat 4×4 image produced BGRA `(128,128,255,255)`.
+by the harness, a flat 4×4 image produced raw RwImage bytes `(128,128,255,255)`.
 At unit strength a 40-value-per-pixel ramp produced interior values
 `(6,128,166,255)` horizontally and `(128,6,166,255)` vertically. A
 right-ramp corner differed between clamp `(52,128,230,255)` and wrap
 `(140,128,254,255)`. These samples establish channel direction and
-edge behavior for the fallback. The reflection vertex basis still needs
-verification.
+edge behavior for the fallback. The material reflection section below
+describes the generated vertex basis and the full four-neighbor stencil.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1
@@ -10059,6 +10059,16 @@ not the particle renderer's `ONE/ONE`. Straight draw `0x00647a50`
 enables depth testing, disables depth writes, and maps authored cull0
 to no culling through `0x00647680`. These are unlit, prelit-textured
 strips, not lightmapped or dynamically lit scenery.
+
+Both retail Strip readers resolve the texture via `0x6185a4` (cache)
+or `0x6185ca` (the provider's mode-2 cold load). The straight branch
+passes that full texture to the material constructor at `0x6188ae`,
+and its `0x618f0c` draw enters the same rigid-geometry wrapper as
+point quads. It binds its own address modes and bilinear/no-mip filter
+policy, unlike a bare-raster DynamicStrip. The shipped `A.dds` and
+`highlite_32.dds` store seven and six levels, respectively; the field
+strip material uses the common EFT texture sampler to select level
+zero without changing texture decoding or allocation.
 
 The outer effect render pass `0x0062f4c0` explicitly saves D3D state28
 (`FOGENABLE`), sets it to0 at `0x0062f532`, draws effects and restores it
@@ -19032,6 +19042,18 @@ property lookup substituted confirmed the defaults, signed blend
 gate after float truncation, and color-byte wrapping. All 47 shipped
 records explicitly author alpha and set the blend flag to 0 or 1.
 
+Thunder submits through immediate mode, not the rigid material binder.
+It binds the texture's bare raster (`0x6499c9`–`0x6499d7`), selects
+RenderWare filter mode 2 (`0x649a71`), and submits indexed quads
+through `0x69bdc0`. It does not publish U/V. Both retail builds
+replayed one quad in each blend mode with mixed inherited addressing:
+Thunder cleared the raster after submission and restored vertex alpha,
+depth, and blend, without restoring filtering. The probe substituted
+the RenderWare device and immediate-mode entry points. OpenPAL4 uses
+the same inherited U/V policy as for other immediate raster EFTs and
+keeps bilinear level-zero sampling. The stock H_188 fixture checks the
+material binding without changing the existing row or timing rules.
+
 The Thunder reader defaults `Attr_Thunder_Fps` to zero (`0x0061ad87`).
 The numeric reader (`0x0061abf0..0x0061b09d`) accepts integer and float
 values for transforms, target coordinates, FPS, and ribbon dimensions.
@@ -21174,6 +21196,16 @@ remaining bits `0x3bff9724` and authored alpha 100 yields byte 26
 in runtime mode, but 25 in both wider modes. The asymmetric vertex
 alpha assignment is unchanged.
 
+Equipped ribbons and DynamicStrip bind a bare stage-zero raster
+(`0x6490bb`–`0x6490c8`) and select bilinear filtering without mipmaps
+(`0x64915f`). Both retail builds preserve the previous U and V address
+modes up to indexed submission (`0x6492d7`), including mixed clamp
+and wrap. Ordinary textured materials instead apply the address modes
+of their own `RwTexture`; an untextured draw does not change them.
+The Vulkan main-scene recorder follows these rules in draw order:
+strips retain their own texture and filters while inheriting U/V.
+The sampler change does not move shadow receivers or other draws.
+
 The original weapon visibility toggle (`0x529fe0`) releases the equipped
 handles on hide and rebuilds them on show; it does not preserve stale
 history across the change. Emulation of the toggle with equipment
@@ -21249,7 +21281,70 @@ PTank. Their quads now remain in the camera plane instead of locking
 to world up. The shipped wall fixture checks both meshes with a
 pitched camera.
 
+In both builds the mode-0 initializer (`0x6453c0`) installs PTank's
+atomic callback (`0x7ad4c0`) via `0x7acb79`. The stock callback table
+at `0x8d3754` selects `0x7adae0` for drawing. It binds the material's
+full `RwTexture` (`0x7add18`), not a bare raster. An isolated replay
+from the bind through the indexed device draw (`0x7adf53`) started
+with a receiver raster, clamp on each axis, and filter mode 2.
+Wrap/mode-2 replaced the raster and both axes, a mixed clamp/mirror
+material changed only the V axis, and wrap/mode-6 also set linear mip
+filtering. A null material texture cleared stage zero without writing
+the sampler. The replay substituted stream and non-texture state
+helpers and intercepted the device draw; it did not replay the entire
+emitter or a live field pass.
+
+The particle reader's cache-miss dispatch (`0x613007`) resolves to the
+texture provider at `0x6679f0` through vtable `0x84c938`. That provider
+sets mode 2 without changing U/V; the indexed PTank binder therefore
+uses the provider's bilinear/no-mip policy, not inherited shadow clamp.
+The stock H_187 emitters `lz2`, `lz2.1`, and `lz` respectively resolve
+to `HY\explosion.1.dds`, `HY\162.dds`, and `HY\portal2.dds`. Each
+stores six mip levels, with a 32×32 base. The bounded field particle
+material now uses the same sampler policy as the shared EFT player
+rather than mipmapped defaults. This changes sampling, not texture
+decoding, particle simulation, or combat shadow behavior.
+
+The separate RenderWare hardware-point branch (`0x7addbc`) is after
+the same texture bind. Replaying one point through `DrawPrimitive`
+at `0x7adea5` in both builds gave the same stage-zero results as the
+indexed path: wrap/mode-2 rebound both axes and the raster,
+clamp/mirror changed only V, wrap/mode-6 also set linear mip filtering,
+and null unbound the texture without changing the address or filter
+cache. The probe forced this branch and substituted stream, low-level
+raster publication and device calls.
+
+The stock EFT layout cannot select that branch through this constructor.
+The game calls `0x7ac990` with layout `0x100000a7` and option `1`;
+normalization preserves both. In `0x7adfa0` the layout intersects the
+disallowed mask `0xcef7ffe8`, so both dumps rejected the hardware
+request with the backend capability flag clear or set. As controls,
+layout `0x1` accepted even with capability clear, while `0x5` accepted
+only with capability set. The quad instance writer (`0x7ad780`) clears
+the draw selector at `0x975730`; the alternate point writer
+(`0x7ada00`) sets it. This excludes hardware points for the traced
+stock EFT initializer, not for other RenderWare PTank callers.
+
 ### Shipped point-mode particle orientation flags
+
+The game's authored `Is_Point` geometry takes a different draw path.
+In both builds `0x6476b0` creates a material and, when non-null, attaches
+the full emitter `RwTexture` (`0x6476cf`). The non-strip point template
+uses the default atomic created at `0x64789b`. The particle loop
+dispatches it through `0x6466a3` and `0x642c1a`. The wrapper
+(`0x647a50`) saves and sets draw state before clump traversal at
+`0x647b11`; it does not bind the receiver raster there. Traversal
+dispatches the default `0x6b5910` callback, which takes the default
+atomic pipeline from world plugin slot `+0x3c` when no atomic override
+is present. D3D9 installs the rigid node (`0x6c1af0`) in that slot via
+`0x6c5460` and `0x6c55b0`. The ordinary rigid mesh binder described
+below therefore binds the point quad's own texture and its U/V and
+filter policy, or unbinds stage zero if the material has no texture.
+The point wrapper clears the raster after traversal and unbinds stages
+zero and one (`0x647b2f`, `0x647b75`, `0x647b7e`), without restoring
+the preceding sampler. This is a static callback trace combined
+with the separate rigid binder replay, not an end-to-end point
+emitter replay or a stock missing-texture pixel comparison.
 
 The particle decoder retains `Is_Point`, `Is_Billboard`, `Axis_XZ`,
 `Axis_FacePoint`, and `Strip` from the `Attr_Prt_` fields, testing
@@ -21761,3 +21856,1864 @@ MT state. The original state table (`0x52c1a8`) labels eligible states
 Yaobow applies the same filter to both current and archived actors:
 a fled monster archived when its slot is reused earns no EXP, money,
 drops, or defeated-monster credit and consumes no reward draws.
+
+## World lightmaps and field fog
+
+The retail field and combat world loaders (`0x51a790`, `0x53e550`)
+probe `<world stem>_ltMap.cfg` beside the BSP. Its three RGB saturation
+floats and one brightness float select and configure the world lightmap
+pipeline. The per-material callback (`0x51d6c9`) checks MatFX Dual
+(extension `0x120`, subtype 4) and its bound secondary texture, not the
+texture name. The shipped `Shader/ltMap.fx` multiplies diffuse UV0,
+baked-atlas UV1, and vertex RGBA, then multiplies by `1 + brightness`
+and applies saturation to RGB. Zero brightness therefore leaves the
+baked product unchanged. BSP atomic sectors stream packed normals
+before prelight RGBA. The Vulkan implementation uses these values
+directly and scopes both texture keys to the BSP so identically named
+atlases in different blocks do not alias.
+
+With file and string operations substituted, both builds' field and
+combat sidecar readers requested the same `_ltMap.cfg` suffix and
+copied the exact 12 RGB bytes and four brightness bytes from seven
+stock field sidecars. The absent-file control returned false without
+reading either field. M01/1, /2, and /3 author brightness 0, 0.04, and
+0.15; Q01 day and night author 0.76 and 0.40 and also change RGB
+saturation. This confirms per-block input selection, including the
+present-but-zero case. It does not compare the rendered colors of
+those blocks.
+
+When no secondary texture is bound, the world callback takes the
+ordinary draw branch (`0x51d74f` → `0x51d874`): stage 0 modulates the
+diffuse texture by vertex color. Yaobow preserves prelight on this path,
+including on worlds without the sidecar and on draws without a diffuse
+texture. An unresolved atlas does not enable baked modulation.
+
+The stock `M01/1` BSP's 466 diffuse and 466 baked DDS references use
+DXT5, set `DDSD_MIPMAPCOUNT`, and declare one level. Both retail dumps
+prefer the native DDS reader (`0x66bd9f` → `0x6a8980` → `0x6a6f00`).
+For this non-cubemap header the managed D3D9 `CreateTexture` call takes
+the header's count with usage zero (`0x6a7097`–`0x6a70c9`). The upload
+loop locks, reads, and unlocks just level zero (`0x6a7100`, `0x6a78a8`–
+`0x6a7a35`); the DXT5 exit returns that resource unchanged (`0x6a7c7c`).
+The world callback binds the diffuse at stage 0 and the MatFX Dual
+secondary at stage 1 (`0x51d6c9`, `0x51d6ed`). The stage binder's normal
+filter-6 table entry is linear min/mag/mip (`0x6a0142`–`0x6a0253`);
+the optional anisotropy path can change min/mag but not the level
+count. Yaobow therefore uploads only level zero for single-level PAL4
+BSP DDS textures, in both slots, without changing the sampler or the
+generated bump-normal path. Multi-level DDS uploads are not addressed
+by this change.
+
+The DDS reader is installed as the shared RenderWare texture callback
+(`0x66bd10`), not a BSP-only override. Rigid MatFX binds UV-animation
+base textures through the ordinary stage binder (`0x79b62b`). The
+single-level DDS rule also applies to visible DFF materials: examples are the
+`413` skin, `OT03` prop, and `yun02` cloud in `M01/2_clipNA`. Stock
+`OM05` also uses DXT3 with the same one-level header. OpenPAL4 shares
+the DDS rule across the PAL4 field's ordinary lit and generic base-texture
+paths. It does not cap PNG fallback images or change the UV animation,
+samplers, shadow masks, or generated bump-normal textures.
+
+Title and combat auxiliary layers use the same world load routine as
+the field (calls at `0x4449e5`, `0x53e3eb`, and `0x518755` to `0x65f9b0`,
+with the auxiliary clump reads at `0x6600c8`–`0x6601c2`). The stock
+`ZJM_water` and `M02A_water` bind single-level `yun02.dds`. The
+M19B/M19C skies bind single-level `yun.dds`. Title and
+combat BSP already use the common DDS path. Yaobow now also preserves
+level zero for the auxiliary clumps and ordinary combat actor skins
+such as `413`, without enabling field lighting, changing the UV
+tracks, or changing the shadow proxy loader.
+
+Effect sprites use a separate lookup. Billboard and standard particle
+constructors first call `0x667b10`, which looks up a numeric key derived
+from the authored path in a texture dictionary (`0x6915d0`). On a miss
+`0x6679f0` retries the lookup, then calls the shared RenderWare texture
+reader via `0x691680`. That reader tries the DDS before the original
+extension. `foot_2` authors `HY\smoke 1.png`, `H_B06_X02.1` authors
+`HY\161.png`, and `w_fog_L` authors `Weather\smoke3.1.png`; for these
+names the surveyed archive contains only the DDS, with six, seven,
+and five authored levels, respectively. A typed scan found 1,493
+references with DXT5 companions declaring 5–11 levels in `Effect.cpk`.
+
+Replaying the native allocation and upload loop in both dumps, with
+D3D calls substituted, allocates and uploads all six, seven, and five
+levels for those three DDS files. For `HY\smoke 1.dds` the uploads are
+1024, 256, 64, 16, 16, and 16 bytes, respectively.
+Allocation does not imply mip sampling. Before caching a newly read
+texture, the provider sets its filter to mode 2 (`0x667a5b`) without
+changing DDS wrap addressing. A replay of the native stage binder
+(`0x6a00a0`) yields wrap U/V, linear min/mag, and mip filter `NONE`
+in both dumps. Yaobow's shared procedural EFT material now samples
+level zero with bilinear wrap, rather than averaging generated mips
+when minified. This changes sampling only, not GPU mip storage,
+DFF effect clumps, or separate effect material builders.
+This is not a matched retail gameplay capture.
+
+The stock `Equip` table has 188 rows. Taking `EA_TEXTURE` with each
+nonempty `EA_MODEL`/`EA_LHAND`/`EA_RHAND` yields 207 distinct model/texture
+pairs: 76 in `PALWeapon` and 131 in `PALObject`, all PNG, no DDS.
+This is a catalog census, not a count of combat draws.
+
+The UI archive's `_ui_flower` clump has 20 material references on
+render-enabled atomics, all pointing to the one-level DXT3 `hehua -2`
+with filter 6 and wrap addressing. The four UI creation calls
+(`0x45218e`, `0x47334b`, `0x48b716`, `0x49e568`) agree in both dumps.
+The Property preview, for example, creates it on entry and removes
+its handle on the portable-use overlay path. The shared constructor
+(`0x444520` → `0x443e40` → `0x443d40`) enables the automatic companion
+loader (`0x665294`). The single bound texture yields the shipped
+`_ui_flower_hehua -2.eff`, an environment-only companion with
+coefficient 0.5. The constructor registers the clump with the UI
+world (`0x44459e` → `0x6b53d0`).
+
+Both dumps reach this world on the Property frame (`0x58f3dd` →
+`0x4beb40`). With a preview manager installed, the frame does the world
+pass (`0x444500` → `0x660ae0` → `0x6b3f50`), draws UI EFTs
+(`0x62f4c0`), flushes the world's deferred queue (`0x444510` →
+`0x444ab0` → `0x65f3c0`), then enters the UI pass (`0x58f3ea` →
+`0x4beb10`). Preview setup configures and attaches a named camera
+(`0x4446f0` → `0x660890`); the world traversal uses the active RenderWare
+camera to test each atomic's world sphere. The callback at `0x6b3fc5`
+requires the atomic render bit, no previous visit in the camera pass,
+and a passing frustum test. All 20 stock flower atomics carry that
+render bit and have opaque vertex alpha.
+
+The registration path also runs the generic deferred-alpha classifier
+(`0x4445c8` → `0x65ecf0` → `0x65f010`). It can replace an atomic's render
+callback with `0x65ed50`, which queues the atomic by camera distance;
+the flush invokes the saved callback at `0x65f4cd`. The classifier
+checks vertex and material alpha and inspects qualifying texture rasters;
+a DXT3 header alone is not the queue decision. This trace establishes
+the flower's route into the Property render passes, not how many
+atomics survive culling or how the flower composites on a presented
+frame. The exact draw count, active raster/viewport and coverage by
+the 2D layers still need a live retail trace or matched capture. The
+port's item-only preview remains unchanged.
+
+`DGE` references in Q13/N01, M04/1, and Q14/BN02 `GameObjs.gob`, and
+the catalog's property models 3068 and 3089, identify the `PALObject`
+model, not the distinct `Effect.cpk` DFF. The former ships `DGE2.png`;
+the latter ships the one-level `DGE2.dds`. Both dumps' EFT clump reader
+uses the `effect\clump` root, not the `PALObject` root. No literal
+activation of the effect copy was found among 655 candidate definition
+files in `Effect.cpk`, 37 compiled script entries, or the surveyed database
+and GOB records. A wider literal census of 4,827 packed and 3,724 loose
+metadata files in the local install (including extracted duplicates)
+also found no activation. The M05/1 `1.evf` hit is a byte coincidence
+inside binary coordinate records, not an authored name. Neither native
+dump contains a standalone ASCII or UTF-16LE `DGE`, `DGE2`, or `HY\DGE`
+token; both dumps' clump readers append `.dff` to the authored name
+under the effect root. This does not rule out an indirectly constructed
+name or prove the effect copy unreachable. No effect-clump loader change
+was made.
+
+Field setup (`0x518907`, `0x662250`) separately probes `<block>_fog`.
+Its packed payload is an enable byte, ARGB, D3D fog mode, start, end,
+and density. Retail enables table fog for the field world render
+(`0x51982b`, `0x662350`) and clears it afterward (`0x5198ad`).
+The fogged interval includes the sky clump: the loader stores the
+`_sky.dff` clump at `+0x84` (`0x6601ca`), and the field draw reaches
+that slot through `0x5198a6` → `0x519d60` → `0x519dd0`. The field sky
+must not be treated as an automatically fog-exempt engine skybox.
+Of 34 sidecars in the sampled field archives, 32 are enabled: 27 linear,
+four exponential, and one exponential-squared. None were present in the
+39 sampled combat archives. Yaobow uses authored start/end for linear
+fog and density for both exponential modes in the Vulkan field draws;
+it does not apply the field sidecar to combat or title scenes.
+
+### M01/1 offline color-pass comparison
+
+The port probe loaded the stock `1.bsp`, M01/1 GOB placements,
+and Tianhe's `101.dff` through the field loaders. The native probes
+ran one mesh at a time in each retail dump, using the same sample
+material inputs and the stock lightmap sidecar bytes, but synthetic
+RenderWare mesh and raster records. They intercepted the device
+and effect interface calls: the replay did not perform streaming,
+camera culling, skin deformation or GPU rasterization.
+
+- **Terrain.** The port assembled 716 lightmapped draw groups and
+  three diffuse fallbacks before camera culling. One six-triangle
+  group has `dimian_ma` on UV0 and `Object01LightingMap` on UV1;
+  both DDS bindings keep only their single authored level. The
+  native callback at `0x51d620` bound diffuse and baked textures to
+  stages 0 and 1, passed the exact sidecar RGB `(0.73, 0.80, 1.0)`
+  and brightness `0` to `RtkWorldLtMap`, drew, then unbound stage 1.
+  Removing the secondary binding in the control still drew with
+  the diffuse texture, without entering the effect. The port's
+  lightmapped groups request depth test/write and an alpha threshold
+  of `0.5`. The selected diffuse DDS is entirely opaque, but 642,029
+  of 1,048,576 decoded atlas texels have alpha below 128. This is
+  an atlas-wide count, not the sampled coverage of the six triangles.
+  The retail effect's effective per-draw alpha-test state was not
+  observed; the stubbed effect calls cannot settle whether it discards
+  the same fragments.
+- **Rigid props.** The ordinary GOB placement `MO001` uses `JQ02`
+  and produced one 182-triangle opaque, back-culled group with
+  depth test/write and unit ambient. The native `0x6bb080` witness
+  took the lit/prelit material branch with white ambient and unit
+  coefficients. It submitted white D3D material ambient, selected
+  vertex color as emissive, bound stage 0, and drew with blending
+  off. This agrees with the port's ambient-plus-prelight path for
+  that material. The alpha-bearing item, entrance, and companion
+  props are separate cases; the port census found them but the
+  native prop replay did not cover their dispatch.
+- **Actors.** Tianhe's field loader emitted 127 lit skin material
+  groups: 10 opaque, 41 cutout, and 76 alpha-blended. The sampled
+  `101_4` texture is opaque; `101_3` contains both low and graded
+  alpha. The native hardware-skin draw tail (`0x715780`) used
+  texture-times-diffuse for RGB and alpha in both fixtures, consistent
+  with the port's ambient-only ordinary skin equation for this model.
+  With the raster alpha byte set, the native stage-zero binder
+  enabled alpha blend; neither fixture wrote depth enable, write,
+  comparison, or face-cull state. The port explicitly makes its
+  blended groups depth-test-only. The native tail inherits those
+  states from upstream, so this does not establish a live depth-write
+  mismatch for the actor.
+
+The field loader supplied no enabled fog for M01/1; this comparison
+does not exercise the enabled-fog branch. One ordering difference is
+independent of camera position **when both meshes are admitted**:
+retail submits the BSP (`0x519833`) before the party draw traversal
+(`0x51985d` → `0x440c60`), while the Vulkan main list submits opaque
+groups before cutouts, putting Tianhe's opaque groups before the
+lightmapped BSP groups.
+
+#### M01/1 shared-camera admission and order controls
+
+The bounded witness placed stock Tianhe (model `101`, `C01`, time zero,
+identity yaw) two units above the floor near `(81.51, 17.80, 864.58)`.
+Three square perspective cameras looked at `(81.51, 65.80, 864.58)`
+from offsets `(0, 150, -260)`, `(240, 150, 0)`, and `(0, 150, 260)`
+relative to the floor, with near/far `1/3000`. These are comparison
+cameras, not the retail opening camera or the shadow projector.
+
+Both retail dumps ran native camera sector collection (`0x6b48d0`)
+against the stock BSP split tree and leaf bounds, using the same view
+planes and frustum AABB as the port. The loaded-world wrapper
+(`0x660ae0` → `0x6b3f50`) sent 4, 5, and 10 leaves to the sector
+pipeline, respectively. All three lists include the 816-triangle
+floor-containing leaf at BSP offset `0xacb4a`. In the field dispatch
+order, `0x440c60` then visited the enabled leader slot and the native
+actor wrapper (`0x6667c0` → `0x690070`) admitted its stock clump sphere.
+This replay reconstructs the camera and runtime World/party records,
+seeds the leader slot visible, and intercepts the sector/clump draw
+endpoints. It establishes geometric co-admission for these inputs, not
+retail visible pixels, streamed mesh state, or live party flags.
+
+The default 320×320 Vulkan main list admitted all 10 opaque actor
+groups ahead of 160, 199, and 394 lightmapped BSP groups, respectively.
+Actor-only and BSP-only controls overlapped at 4,102, 3,549, and 4,221
+pixels. Reversing the relative order of those groups alone changed
+2, 1, and 10 pixels, all outside the opaque-actor-only footprint.
+Reordering those same groups within the complete fixture main list
+changed 14, 19, and 33 pixels. That full-list control preserves
+intra-group order and other draws' slots, but can change the relative
+order of those other draws against the moved groups. Repeated isolated
+captures and a custom list matching the default order were byte-exact
+controls. This establishes small, reproducible Vulkan order sensitivity
+without attributing it to actor occlusion or inferring the retail
+framebuffer result.
+
+#### Q01 day/night and alpha/depth provenance
+
+With only file I/O and D3D endpoints substituted, both native builds
+loaded the stock 21-byte Q01/Q01Y fog records (`0x662240`), installed
+linear table fog (`0x662350`), cleared vertex/range fog, and removed
+the fog state after the pass (`0x662420`). Day submitted white
+`0xffffffff` with start/end `2025/34229`; night submitted `0xff000513`
+and `897/4288`. Both loaded the authored density but did not submit it
+for linear mode. Native Dual material callbacks in both builds also
+submitted the stock day/night sidecars' exact saturation bytes and
+brightness (`0.76`/`0.40`) with both texture stages bound; these were
+isolated draw packets, not full Q01 material lists. In Vulkan the
+loaded fog parameters matched and toggling only fog in orthographic
+terrain captures changed approximately 21.4k day pixels and 55.0k
+night pixels out of 102,400. This checks data delivery and visible
+Vulkan fog, not D3D fog interpolation or framebuffer parity.
+
+The shipped `MatFX.cpk` `Shader/ltMap.fx` technique `RtkWorldLtMap`
+does not assign alpha test, alpha reference/function, blend enable,
+or depth-test/write/function states. In both dumps the native
+stage-zero raster binder (`0x69ff10`) enabled blend and alpha test
+at indexed submission with an alpha-bearing base raster and the
+startup alpha-test policy; changing the stage-one raster bit alone
+did neither. The file decoder sets that bit for DXT5 (`0x6a7c7c`)
+even on the selected M01 base texture whose decoded texels are
+all opaque. The RenderWare initialization path supplies
+`ALPHAFUNC=GREATER` and `ALPHAREF=0` (`0x69f332`–`0x69f35b`),
+with testing initially off. That was not the port lightmap's fixed
+`0.5` threshold. No tested Dual draw or skin tail wrote depth
+enable, write, or comparison.
+
+A bounded replay in both retail builds ran the normal post-BeginUpdate
+camera preamble (`0x5c723f`), field wrapper (`0x58e050`), and
+loaded-world dispatcher (`0x5197f0`). The preamble requests RW states
+`20=2`, `6=1`, and `8=1`, restoring depth test/write and
+`LESSEQUAL` even after those were disabled in the fixture. The two
+early party receiver traversals ran with admitted fixture spheres
+and empty collision results: each fallback receiver turned depth
+write off (`0x5fd2bc`) and back on (`0x5fd4b0`) before the BSP draw.
+The BSP Dual tail submitted first, then the ordinary skin tail
+submitted opaque and alpha-bearing controls. All three drew with
+depth test and write on, `LESSEQUAL`, and the block's linear table
+fog. With material/vertex alpha held off, the alpha-bearing base
+raster enabled alpha test and blend; the opaque raster disabled both.
+The dispatcher cleared fog after the fogged phase.
+
+The three incoming alpha controls produced the same results for
+Q01/Q01Y in both builds: startup gave `GREATER/0`; injecting
+`GREATEREQUAL/128` before the camera left both settings in effect;
+running the native mask filter epilogue (`0x5fd243` onward) after
+that injection restored `GREATER` but left the reference at `128`.
+The epilogue was invoked separately, not as evidence that the full
+mask update runs every frame. These controls replay native state
+code, not an uninterrupted retail frame. They use substitute
+D3D/D3DX and traversal endpoints, synthetic draw packets rather
+than stock triangle buffers, and no receiver geometry. They do
+not establish live alpha reference, which retail skin meshes use
+each route, or a portable threshold for all PAL4 materials.
+
+The ignored Vulkan test `stock_q01_fog_reaches_posed_field_actor`
+loads each stock fog sidecar through the field loader, removes the
+BSP to isolate Tianhe (`101`, `C01`, advanced by `0.125` s), and
+toggles only fog in matching 192×192 orthographic captures. Both
+blocks had 1,689 actor pixels: none changed at 500 units, and all
+changed at 3,000 and 5,000 units. At 5,000, beyond the night fog
+end, 1,567 night pixels reached exactly `(0,5,19)`; the day fog
+was still partial and no pixel reached full white. This checks
+authored fog on a posed OpenPAL4 actor and matching fog inputs at
+the native skin submission, not matching pose, fog interpolation,
+or framebuffer output.
+
+An offline UV sweep compared the two cutoffs on the stock Dual
+triangles sampled at 465 interior barycentric points each. It used
+the authored UVs, sampler addressing/filter, vertex alpha and block
+brightness, restricted to base-level-only DXT5 base rasters. In
+Q01 and Q01Y, 5 of 9,144,225 samples per block were positive but
+below `0.5`; all five used `wujian-1` with
+`Object04RmLightingMap` (material slots 98 and 102). The affected
+alpha ranged from `0.0374` to `0.4731` by day and `0.0298` to
+`0.3763` at night. Another 287 samples per block were exactly zero
+and fail both tests. None of the 6,573,240 M01/1 samples fell in
+the disagreement interval. These are texture-space samples, not
+visible pixel counts or proof of D3D9 sub-byte test precision.
+
+OpenPAL4 now uses `GREATER/0` for Vulkan BSP Dual lightmap draws
+already classified as alpha-tested. The test applies to the combined
+fragment alpha, not to one texture in isolation. This removes the
+unconditional half-coverage cutoff on those draws without changing
+which surfaces enter the cutout bucket, blend factors, depth policy,
+draw order, diffuse fallback, or combat shadows. In particular,
+OpenPAL4 does not yet reproduce live RenderWare state inheritance
+or select blend/test from native raster flags instead of decoded
+alpha classification.
+
+### RenderWare lighting and materials
+
+The retail field and combat setups also install white RenderWare
+ambient (`0x5187f7`, `0x53e432` → `0x660800`). All 12,123 material
+records in 302 sampled loose non-proxy actor DFFs have unit
+ambient/diffuse; 43 have specular `0.05`. The 641 nonwhite material
+records are all untextured and carry the geometry's material
+modulation flag. The six prelit actor geometries (models `413` and
+`493`) have all-white vertex colors.
+
+The 319 DFFs in the sampled `palobject.cpk` also have unit
+ambient/diffuse across all 462 material records, but 55 have nonzero
+specular. Fifty geometries carry both `PRELIT` and `LIGHT` with
+nonwhite vertex colors (for example `OJ31`, `OQ20`, and `DFD`).
+Another useful case is untextured material modulation: 33 nonwhite
+material records carry the modulation flag, including `JQA`. The
+33 records all belong to untextured `hook_*` frames, not visible
+surface materials. Do not use them as a fixture for changing visible
+prop tint. A separate atomic-level survey of those 319 DFFs found 459
+atomics, all with `LIGHT` and none with either an enabled atomic MatFX
+plugin or a material effect type. Of these, 185 have no prelight, 224
+have white vertex RGB, and 50 have nonwhite vertex RGB. None of the
+referenced prop materials or vertex colors in that survey require
+non-opaque authored alpha; texture alpha is separate.
+
+Both retail dumps install `0x6c1900` as the D3D9 atomic light callback
+(`0x6c1da4`, also used by the skin nodes at `0x79946f` and `0x799a2f`).
+It exits with lighting disabled unless the geometry has `LIGHT`
+(`0x20`) and there is a current world. It walks the world's global
+light list, accepts only lights flagged to affect atomics, accumulates
+ambient RGB, and requires `NORMALS` (`0x10`) for directional lights.
+With normals it also walks the atomic's intersecting sectors for
+eligible local lights, deduplicating them before testing the atomic
+sphere against the light radius (`0x6c19dc`–`0x6c1ac5`). The field's
+white type-2 light is registered with the world at `0x66086c`. The
+light used by the actor shadow pass is not evidence of a directional
+light on visible meshes.
+
+The default fixed-function renderer (`0x6bb080`) reads actual D3D9
+lighting state, not just the geometry's `LIGHT` bit. When lighting is
+on it calls the per-material setter at `0x69e7e0`. For white or
+unmodulated materials, the setter uses white D3D global ambient and
+loads accumulated world ambient times the material's ambient
+coefficient as material ambient. `PRELIT` selects vertex COLOR1 as
+emissive, adding that RGB to ambient rather than replacing ambient or
+multiplying it (`0x69ebe8`–`0x69ed94`). With nonwhite
+`MODULATE_MATERIAL_COLOR` (`0x40`) and `PRELIT`, it instead sets D3D
+global ambient to material RGB, selects COLOR1 as the ambient source,
+and puts the tinted world-ambient contribution into material emissive
+(`0x69e8ad`–`0x69ea96`). In an ambient-only world the resulting RGB is
+the sum of prelight and the world-ambient term, tinted in that second
+case and clamped at the vertex before the base texture modulates it.
+This means white unit ambient alone can saturate lit stock vertex RGB;
+nonwhite prelight on an asset is not by itself evidence that its
+visible lit mesh should be darker. Without active lighting, `PRELIT`
+uses the authored vertex color directly, with texture and flagged
+material modulation as applicable. Without either active lighting or
+`PRELIT` the default renderer takes a separate black RGB path
+(`0x6bb160`–`0x6bb202`).
+
+The fixed-function material setter scales diffuse by the authored
+coefficient and zeroes the D3D specular RGB and power
+(`0x69ed9e`–`0x69eddd`); a nonzero DFF specular coefficient does not
+enable this path's highlights. The hardware skin node also has
+separate vertex-shader callbacks (`0x79947e`–`0x79949a` and
+`0x799a3e`–`0x799a5a`). Its light collection entry `0x7158c0` also
+checks `LIGHT` and accumulates atomic-enabled world lights. The
+hardware upload uses register `c4` for ambient; `0x79788a`–`0x79789a`
+and `0x715e70` scale ambient RGB and dynamic diffuse RGB by their
+respective material coefficients. For the ambient-only shader,
+`0x7147db`–`0x714869` emits `c4` alone or `v4 + c4` when the authored
+`PRELIT` bit supplies vertex color. With the modulation bit it then
+multiplies by the normalized material RGBA uploaded by `0x715f70`.
+The default stage (`0x715780`) modulates that shader output by the
+base texture, or selects it directly when there is no texture.
+The stock `101`–`104` party body geometries use `LIGHT` and normals
+without prelight; the six prelit `413`/`493` skin geometries have
+white colors. Under default white ambient and unit material
+coefficients neither group calls for a blanket diffuse darkening or
+an added directional light.
+
+The skin pipeline selector (`0x795070`, `0x797f50`) uses the streamed
+atomic MatFX enable to select its MatFX node. The fixed-function MatFX
+callback (`0x79e7d0`) still uses the shared material setter at
+`0x79e91a`, then dispatches the authored material effect types. The
+hardware skin MatFX callback (`0x799630`) draws through the default
+skin stage when there is no supported effect, or when a required
+effect resource is absent. The findings for ordinary DFFs do not
+establish the color equations of the separate active effect passes.
+
+Among the 641 nonwhite actor records, 635 are on untextured `hook_*`
+frames. The other six are an untextured rigid box on `429`'s
+`Bip01 L Toe0` (RGBA `6c 08 88 ff` in hex) and five skin box records
+on `494` (two), `495`, `496`, and `497` (RGBA `96 96 96 ff`). All six
+stream atomic flags `0x05`; they pass the ordinary clump dispatcher's
+`0x04` render-bit check (`0x6b6682`, `0x6b5fea`). Both dumps call the
+render callback for a synthetic atomic with `0x05` and skip the
+otherwise identical `0x01` control. This establishes streamed
+admission, not that the live callback or depth test shows the box.
+Both dumps' actor setup ORs `0x45` into the geometry flags at
+`0x666dfb`, enabling material color modulation without changing the
+atomic render bit. The material walk at `0x667147` calls `0x660b80`,
+which registers the mesh-building callback at `0x7d9c10` and updates
+the low byte of its caller's scratch word; it does not rewrite the
+material RGBA. The subsequent nonnull atomic call to `0x78fc30`
+returns without writing the supplied `1.0`.
+
+The shared field actor post-load pass (`0x442071`/`0x4420bf` → `0x662b40` →
+`0x662b60`) does hide some render-enabled atomics. It reads indexed
+string values from **geometry** user data, not the frame name. A
+case-sensitive `hook_` prefix with at least one following byte
+replaces the atomic draw callback with `0x662c20`; neither texture
+presence nor box dimensions are tested. The callback services the
+frame and returns the atomic without submitting a mesh. The field
+actor wrapper (`0x6667c0`) reaches the render-bit dispatcher
+(`0x6b5fd0`) after its actor-level gates, so the render bit alone does
+not identify draw callbacks that submit geometry.
+
+Offline execution in both dumps kept the render bit set and took the
+frame-only callback for `hook_ef_bottomShape`. It kept the ordinary
+callback for uppercase `Hook_`, bare `hook_`, the stock
+`Bip01 L Toe0Shape` on `429`, and the five stock geometry names on
+`494`–`497` (`Box36Shape`, `Box37Shape`, `Box13336Shape`,
+`Box13354Shape`, `Box13346Shape`). The wrapper was replayed with
+synthetic runtime objects and the stock strings. The port's existing
+actor filters remain unchanged.
+
+A scan of 299 placement files in stock `scenedata.cpk` found regular
+NPC `4002` using `429` in `M16/1` (default `Z01`) and `Q11/Q11W`
+(default `C01`). Model `429` also occurs as field monsters in `M07`;
+`494`–`497` are the default-visible monsters `m19-01-01` through
+`m19-04-01` in `M19/1`. These are capture candidates, not proof of
+visibility after scripts and culling. Both dumps give the regular NPC
+vtable `0x843db8` and field-monster vtable `0x843c90` the model setup
+slot `+0x30 = 0x441fd0`, which installs the geometry-name hook rule.
+Their separate field draw traversals (`0x43bfb0` and `0x4374c0`)
+test actor `+0x1f0` and call slot `+0x34 = 0x43ec70`, which reaches
+the common actor draw via `0x442153`. The field-monster category
+does not itself imply that the ordinary box callbacks are suppressed.
+Replaying that shared wrapper in both builds with the real sphere
+test reached none of its callbacks for a hidden placement, and
+reached the clump and the two follow-up callbacks for an enabled
+placement with a tangent sphere. A strictly outside sphere skipped
+the clump and its conditional follow-up (`0x668220`) but still reached
+the independent virtual callback at `0x442175`. That callback was
+intercepted; reaching it is not evidence that the clump or box drew.
+
+The actor model draw at `0x6667c0` requires nonzero `+0x24` and
+`+0x18`, then dispatches the clump only if its current world sphere
+passes the render camera's test (`0x690070`). This tests the whole
+actor, not the box. In both dumps an offline plane test admitted
+outer contact and rejected a sphere strictly outside. The regular
+field traversal has already drawn the BSP (`0x519833`) before
+dispatching NPCs (`0x51986a`) and monsters (`0x519877`).
+
+Both retail dumps also issue device draws for the opaque untextured
+material cases once a nonempty mesh reaches the ordinary draw path.
+An offline replay used synthetic device and mesh records with the
+authored purple `429` and gray `494`–`497` material colors, intercepted
+device calls, and stubbed the rigid transform, stream, and material
+uploads. The rigid callback (`0x6bb080`) and hardware skin stage
+(`0x715780`) both selected diffuse color and alpha without texturing,
+then issued `DrawIndexedPrimitive` or `DrawPrimitive` according to
+the index-buffer pointer. Neither changed depth enable, write,
+comparison, or face culling in these cases. The rigid case cleared
+alpha blending and alpha testing when starting from enabled vertex
+alpha. The native hardware skin mesh loop likewise requests vertex
+alpha off for an opaque material with no instanced vertex alpha
+(`0x797762`–`0x797781`); that loop is upstream of the replayed stage.
+This rules out a null-texture discard in the ordinary draw tails,
+not scene-time suppression, actual GPU coverage, or occlusion by
+the BSP or actor body. Those still require live retail evidence.
+
+The actor draw gate is initialized from the placement, not from the
+mesh. The field factories copy the decoded NPC record's `+0x3c`
+(`0x43c223`) or monster record's `+0x30` (`0x437904`) through
+`0x442130` to actor `+0x1f0`. Both factory tails replayed with zero,
+one, and seven and preserved the full value; the draw traversals
+test it for nonzero. The authored monster load passes one for the
+camera test (`0x437335` → `0x4378dc` → `0x442064` → `0x66516c`).
+The six placements above (four M19 monsters and NPC `4002` in two
+blocks) all store visibility one.
+
+The decoded scripts narrow the capture candidates further. At plot
+`161100`, `M19_1_init` calls `func2001` (`0x02c0` in the decoded
+function); that sequence removes `m19-02-01` (`495`) through
+`giMonsterSetHide(name, 0)` at `0x0238` and reinserts it at `0x367e`.
+None of the other monster-hide pairs in the M19 module targets
+`494`, `496`, or `497`, and that module has no `giMonsterSetVisible`
+calls. `Q11::func2002` hides and shows NPC `4002` at `0x025c` and
+`0x3a56`, respectively. The two explicit `giSetNpcVisible` calls in
+M16 instead target `MN001`. Thus `429` in M16/1 and `494`, `496`, or
+`497` in M19/1 are cleaner capture candidates than the scripted
+hide/show cases. Placement and script admission still do not prove
+camera admission or visible box pixels.
+
+The geometry records also distinguish the actual toe box from the
+monster atomics with box-like names. `429` has a separate rigid
+24-vertex, 12-triangle mesh on `Bip01 L Toe0`; the frame is not marked
+as an HAnim bone (`matrix_flags = 0`). Its authored model-space box
+spans only about `0.37 × 0.50 × 0.50` after the frame transform.
+In contrast, each of the five named monster geometries mixes an
+opaque gray untextured material with textured body materials. The
+gray subsets contain 4 and 1 triangles on `494`, 10 on `495`, 5 on
+`496`, and 12 on `497`. All six suspect material subsets are also
+present in the authored BinMesh strips: expanding the strips, dropping
+degenerates, and comparing by material and vertex indices gives the
+same triangles as the geometry records. Hiding a whole named monster
+atomic would also remove its textured body triangles.
+
+An offline depth probe used the unanimated DFF vertices, composed the
+rigid frame transforms, omitted the suppressed hook geometry, and
+rasterized eight horizontal orthographic views at 45-degree intervals
+with two-sided opaque body triangles and no terrain. The suspect
+triangles for `429`, `494`, and `496` came strictly in front of the
+rest of the actor in at least one sampled view; those for `495` and
+`497` did not. This makes `494` a stronger first capture candidate
+than `497`: neither universal self-occlusion nor guaranteed retail
+visibility follows from the material records. The probe did not
+replay animation, the authored field camera, GPU face culling, or
+BSP depth.
+
+A second probe used OpenPAL4's Vulkan field actor loader and sampled
+the shipped `Z01.anm` at 0, 25, 50, and 75 percent of its duration.
+Paired renders changed only the suspect material RGB from gray to
+magenta. In a model-only scene `494` produced up to 125 exact
+gray-to-magenta pixels in a 768-square frame, `496` produced up to
+3, and `495` and `497` produced none across the sampled poses and
+eight views. The `496` comparison also had one view with seven
+other changed pixels; those were not counted as material evidence.
+
+With the M19/1 BSP and fog loaded, `494` at the authored
+`m19-01-01` position `(15572.988, -1548.7478, -4622.261)` and yaw
+245 degrees still produced 1–144 material-witness pixels in four
+of eight views at each sampled pose. The custom orthographic
+camera looked horizontally at a point 65 units above the spawn,
+from a distance of 400 and with an orthographic height of 180.
+The camera bearings of the four positive views, measured from
+world −Z toward +X, were 45, 90, 135, and 180 degrees. This
+establishes that the body and stock terrain do not invariably hide
+the suspect material in OpenPAL4. It does not show what the retail
+gameplay camera sees or justify changing a filter.
+
+**M19 camera selection and capture target.** All six
+`giCameraSetMode` calls in `M19.csb` select `(5, 1)`: `EarthBall`
+at `0x01fa`, `func1001`/`func1002` at `0x015c`, `func1003` at
+`0x0222`, `func2001` at `0x3728`, and `func3001` at `0x2a98`.
+The `M19_1_init` branch for plot `161100` invokes `func2001`.
+It disables collision and follow at `0x0042`/`0x0052`, prepares
+the local `MC001` at `0x0296`, and starts track `001` at `0x0306`.
+After the cutscene it selects mode 5, seeks to the player at
+`0x3734`, and advances the plot to `161200`. `func3001` prepares
+`xia001` at `0x044e` and starts track `001` at `0x04be`.
+Neither CAM file sets the ordinary follow-camera pose.
+
+The decoded timed endpoints can point toward the spawn, so distance
+alone does not rule out a cutscene view. Against the 494 spawn plus
+65 units of height, the cached endpoints of `MC001/006`,
+`MC001/019`, and `xia001/011` give forward distances of about
+9565, 10207, and 8911 units. With the non-widescreen 1024×768
+field view window and zero roll, the absolute normalized frame
+coordinates are `(0.898, 0.353)`, `(0.226, 0.649)`, and
+`(0.014, 0.079)` respectively, with 1 at the frame edge.
+The stock `m19.cpk` member `1\1_sky.dff` has one atomic on an
+identity frame with sphere radius `17642.625`. Both retail builds
+double the loaded sky radius at `0x5193c6`–`0x5193d4`, setting the
+selected camera's far plane to `35285.25` on M19/1 entry. None of
+these reference points would be rejected by that plane. The stock
+`1\1_fog` is enabled linear fog (`0xffb4e1ff`, start `50`, end
+`11633`). In an eye-depth linear blend, the three reference points
+retain about 18%, 12%, and 24% of their unfogged color difference.
+These are calculations from the authored inputs, not a readback of
+the camera or fog state during a shot.
+
+A separate two-sided segment test against the rendered `1\1.bsp`
+triangles found intervening geometry for all 27 rays from each
+endpoint. The grid used X/Z offsets of −50, 0 and +50 and heights
+15, 65 and 115 above the authored spawn. The center rays first hit
+at about 3343, 5771, and 277 units along the respective segments.
+This tests static triangle intersection, not render-state occlusion:
+it does not apply face culling, material alpha, auxiliary layers,
+or the moving actor and camera. It makes the endpoints poor first
+choices for an actor-material comparison even though the spawn
+projects inside their frame.
+
+For a close gameplay comparison, the unobstructed mode-5 reset
+uses yaw 225, pitch 7 and radius 293. Its eye offset from the
+live follow target is approximately `(205.64, 35.71, 205.64)`.
+That puts the eye on the 135-degree bearing used in the custom
+probe **if** the follow target is horizontally aligned with 494.
+Centering this constructed camera 65 units above the spawn left all
+27 BSP segments clear in the same test. The center is 293 units away,
+where the authored eye-depth fog blend retains roughly 98% of the
+unfogged difference.
+In gameplay the target instead follows the leader at its model-derived
+height; camera collision and subsequent yaw motion can change the
+pose. Use mode 5 on the approach to 494 as a capture starting point,
+not the cutscene CAM endpoints or the custom orthographic view as a
+substitute for the retail frame. No actor filtering is changed.
+
+For a reproducible capture setup without putting the leader on the
+monster's spawn, use X/Z offsets of `(+100, +240)` from `m19-01-01`.
+The stock `1_floor.dff` gives leader position
+`(15672.988, -1548.724, -4382.261)`. With model `101`'s follow
+height (about 70.65), the nominal mode-5 eye there is
+`(15878.626, -1442.367, -4176.623)`. At 1024×768 the spawn reference
+point 65 units above ground projects to approximately pixel
+`(702, 338)` in OpenPAL4 at forward depth 532.3. All 27 BSP sightlines to the
+spawn grid were clear, as were the four parallel BSP segments
+offset 14.96 units around the follow axis. The straight line
+between the leader point and the spawn had floor hits at all
+25 sample positions; segments 35 units above those floor samples
+did not intersect `1_wall.dff`.
+
+The other side is not equivalent: swapping the offsets to
+`(+240, +100)` keeps the point on screen and the four BSP camera
+segments clear, but 12 of the 27 actor sightlines hit the BSP.
+Use the first position for a live sample. These were static geometry
+tests, not the native collision optimizer or a movement replay;
+EVFs, chase/encounter logic, actor motion, and the final captured
+camera and material pixels were not evaluated.
+
+**Grounded perspective readback.** A headless OpenPAL4 Vulkan
+fixture used that eye and target, the stock 1024×768 perspective,
+M19/1 BSP, auxiliary layers and fog, model `101` in its loaded pose,
+and monster `494` at its authored placement and yaw. It compared
+eight equally spaced samples of `494`'s shipped `Z01` clip. The
+second render changed only red and blue in the two opaque gray
+materials, without changing geometry, alpha or draw state. Counting
+pixels where red and blue each rose by at least 20 while green and
+alpha stayed equal gave 29–33 hits at every sample. Their combined
+bounds were X `690–697`, Y `251–277` (top-left origin), above the
+spawn reference point. Two other pixel differences in one sample
+were excluded. In the centered control without the leader drawn, the
+same material was visible in only five of eight samples, with 1–37
+hits. The grounded offset is therefore the better target for a
+matched capture; the reference point itself is not the material's
+screen location. This was a staged rendering fixture, not a live
+gameplay replay or a retail framebuffer.
+
+The same render bit is present on the textured `OJ31` Box01, `OQ20`
+Tube01, and `DFD` Cylinder03 atomics. They have 588, 140, and 182
+nonwhite prelight vertices, respectively, and white materials with
+unit ambient and diffuse. The stock `OQ20` also admits a sibling bump
+reflection companion and is not an ordinary draw fixture. For the
+ordinary draws, prelight does not darken RGB under the default white
+ambient: the fixed-function path adds and saturates it before
+texturing. Do not use these props as evidence for a blanket tint correction.
+
+#### Ordinary textured field skin lighting
+
+Both retail dumps emit `mov oD0, c[4]` without `PRELIT` or
+`add oD0, v4, c[4]` with it; the material-modulated variants write
+to `r11` first, then multiply by the material RGBA constant
+(`0x7147db`–`0x714869`, strings at `0x8ce658`, `0x8ce668`,
+`0x8ce874`, `0x8ce884`, `0x8ce67c`). The light collector initializes
+the ambient alpha to one without prelight and zero with prelight
+(`0x7158fb`–`0x71591d`), so the latter path takes its alpha from the
+vertex. Coefficient scaling at `0x715e70` touches only ambient RGB.
+Field actor setup enables material modulation at `0x666dfb`; this
+is a runtime geometry flag, not a model-specific tint.
+
+OpenPAL4 applies that ambient-only shader equation to ordinary lit
+textured field skins after its existing mesh deformation. The base
+textures still modulate the resulting RGBA. Stock `101` and `413`
+exercise the branches without and with `PRELIT`, respectively.
+Actor draw filtering, active MatFX, combat models, and combat shadows
+retain their previous paths.
+
+#### Untextured field skins and MatFX admission
+
+The default hardware skin stage at `0x715780` branches on the bound
+material texture. With none, `0x715804`–`0x715837` clears stage zero
+and selects diffuse for both color and alpha; otherwise
+`0x7157b4`–`0x715802` modulates the texture by diffuse. Executing
+both cases offline in both dumps produces those distinct stage calls.
+Already-admitted ordinary lit field skins with no texture therefore
+use the same ambient and authored material color equation, with a
+white sample in Vulkan to leave the resulting RGBA unchanged. This
+does not add or remove any actor draws or establish live visibility
+of the five untextured skin material records on `494`–`497`.
+
+The retail skin MatFX callback (`0x799630`, table `0x7998b8`) is a
+separate dispatcher, with a default draw at `0x799842` when an effect
+is missing or cannot draw. A survey of all 311 actor archive DFFs
+(including shadow proxies) and 319 prop archive DFFs found no enabled
+atomic MatFX or material effect on any render-bit atomic's referenced
+materials. Standard active field MatFX is instead the type-5 world
+layer path below; rigid prop `.eff` companions use a different
+dispatcher. The archive scan does not establish parity for unobserved
+skin MatFX classes, so their implementation is unchanged.
+
+#### Ordinary textured field prop prelight
+
+OpenPAL4 initializes field worlds to the white ambient light seen in
+both retail dumps (`0x66086c`). For ordinary textured rigid field props,
+`LIGHT` and `PRELIT` together select the ambient-plus-prelight vertex
+path. It scales ambient by the material coefficient, adds authored
+vertex RGB, applies material tint only when `MODULATE_MATERIAL_COLOR`
+is set, and clamps before interpolation and diffuse texture modulation
+(`0x69e8ad`–`0x69ea96`, `0x69ebe8`–`0x69ed94`). This restores the
+lighting calculation even when stock ambient is white and the output
+looks the same as a texture-only draw. The field path does not infer a
+directional light from the shadow projector. MatFX, admitted bump
+reflection companions, actors, and combat retain their separate paths.
+`OJ31` and `DFD` exercise the ordinary path; `OQ20` exercises companion
+precedence despite also carrying authored prelight.
+
+The ordinary field auxiliary clumps also use this path when their geometry
+streams `LIGHT | PRELIT` and the atomic does not enable MatFX. Both dumps
+load the world layers through the plain clump reader (`0x6600c8`–
+`0x6601c2` → `0x6612b0`); the field pass submits them in the same lit world
+through `0x519d60` before fog teardown. The auxiliary scan covered 295
+stock `_clip`, `_clipNA`, `_sky`, `_water`, and `_trans` DFFs in the field
+world archives. Of their 180 render-enabled atomics with both flags, 160
+have nonwhite prelight RGB, including the stock `Q04/CN03` `_clipNA`
+clump; none uses nonopaque vertex alpha. OpenPAL4 now retains those
+authored colors and uses the existing ambient-plus-prelight shader on
+ordinary textured auxiliary meshes, without enabling prop companions
+or changing the UV-animation, title, or combat paths.
+
+#### Field MatFX and UV animation
+
+The 34 stock field world archives contain 472 DFFs. The only authored
+standard MatFX material effect in them is type 5 (base UV transform):
+132 material references across 69 DFFs. All 132 have an enabled atomic
+MatFX plugin and a material UV animation name that matches an entry in
+the DFF's sibling `.uva` dictionary. The draws use normals and lighting
+without vertex prelight. In both retail dumps the rigid dispatcher sends
+type 5 to the normal base-texture path (`0x79e99f` → `0x79b610`).
+That path installs the nonidentity matrix into D3D texture stage 0
+before the normal texture-times-diffuse draw (`0x79b643`–`0x79b6e4`)
+and clears the transform state afterward (`0x79b7c2`–`0x79b7d2`).
+This is neither reflection nor a second texture pass.
+
+Four stock single-channel field tracks have three timed keys, not two:
+`m01/2/2_clipNA`, `m02/1/1_water`, `m02/3/3_sky`, and
+`q03/Q03S/Q03S_sky`. Their `0x1c1` payloads have a 32-byte prefix
+followed by 32-byte records starting with time in seconds. In the
+`m01` overlay the U offset reaches −1 at about 16.67 s and holds it
+until the loop wraps at about 66.67 s. PAL4 world layers now preserve
+the interior key rather than spreading that motion over the full
+period. PAL5's separate multi-channel decoding is unchanged.
+
+#### Field DFF material companions
+
+None of the 311 actor DFFs or the 70 weapon DFFs in the stock archives
+declares standard MatFX. This does not imply the props and weapons
+draw without material effects. Both retail dumps explicitly assemble
+`directory + model stem + "_" + texture name + ".eff"` at
+`0x666960`–`0x666a1f`, then read eight words and three length-prefixed
+strings. The reflection flag at byte 8 requires the first two strings
+before dispatching to `0x666350`; a separate flag at byte 16 dispatches
+through `0x6664c0` when the second string exists. The stock prop and weapon
+archives have 240 and 41 such sidecars, respectively. Matching the DFF
+stem and a streamed base texture finds 153 prop and 33 weapon sidecars.
+The native automatic lookup is **once per clump**, not once per material:
+`0x6618e0` and `0x661940` stop on the first runtime atomic and its first
+material. Its texture must be present, and every other bound texture in
+the clump must have the same name (`0x661b00` → `0x6619a0`); untextured
+materials do not veto the lookup. The atomic list is in reverse stream
+order. The key uses the texture name without its extension
+(`0x665203`–`0x665283`). A survey applying this gate to streamed texture
+names still finds those 153 prop and 33 weapon lookup candidates:
+105 props enable bump reflection, 47 props and all 33 weapons enable
+the separate environment stage, and one prop has no enabled effect.
+These are not counts of live draws: the caller must request automatic
+setup, and the textures must resolve at runtime.
+
+Across all 240 prop companions (before clump admission), 158 enable
+bump reflection, 78 enable environment only, and four enable neither.
+All 41 weapon companions enable environment only. None of these 281
+files enables the dedicated bump-only or dual-texture branches; all
+158 bump-reflection companions name a reflection resource. No `.eff`
+entries were found in the actor or MatFX packages. For the environment
+path, `CSD_CSD1.eff` passes the streamed clump lookup for `CSD.dff`
+and supplies `office.png` with coefficient 0.20; the similarly named
+`CSD_CSD5.eff` is not the selected companion.
+
+The `.eff` parser in `fileformats` reads this payload separately from
+EFT effects. The three path lengths include their trailing NUL; zero
+length represents an absent path. Resource names are GBK. Use the
+reflection enable, gain (byte 20), and base-modulation flag (byte 28)
+from the file. The environment branch instead uses the coefficient at
+byte 24 and installs standard type-2 MatFX (`0x66c4f0` → `0x66c8e0`).
+The automatic setup passes a null frame (`0x666bff`) and the material
+callback passes zero for framebuffer-alpha use (`0x66c8ca`).
+The fixed-function type-2 dispatcher (`0x79e95c` → `0x79c5a0`) stores
+`coefficient * 255` as a single-precision value, uses x87 integer
+conversion, and masks to the low byte. Offline replay with the
+round-to-nearest control word in both dumps produced bytes 33, 51,
+and 128 for 0.13, 0.20, and 0.50; 1.10 wraps to 24 rather than clamping.
+Zero or a missing environment texture falls back to the ordinary
+draw (`0x79cded`).
+
+**Environment projection and combination.** The loaded map requests
+linear filtering and wrap on both axes (`0x666523`–`0x666527`).
+For a 2D raster and the authored null frame, `0x79cf15`–`0x79cfff`
+selects D3D `CAMERASPACENORMAL` and a two-coordinate texture transform.
+The matrix at `0x869fc8` maps the view-space normal's X and Y to
+`u = 0.5 + 0.5 * nx`, `v = 0.5 - 0.5 * ny`. This is not a
+position-dependent reflection ray or the custom bump path's
+tangent-space projection. Offline execution in both dumps captured
+the same stage and matrix for the single-pass and fallback draws.
+
+`CSD1.png` and `office.png` are RGB8; `CSD.dff` has opaque white
+material color and geometry flags `0x1003f`. With D3D
+`MULTIPLYADD` capability (`0x79eb48`–`0x79eb54`), the replay emits
+one draw. Stage 0 uses lit diffuse times the base texture; stage 1
+adds the environment RGB times the replicated coefficient byte
+(`0x79ca54`–`0x79cab2`). In the CSD fixture that byte is `51`, or
+`0.20` after normalization. The stage does not weight the environment
+by the base alpha. A map with a native alpha raster takes separate
+PS 1.1 branches (`0x869d60`/`0x869db0`) when those shaders exist;
+neither shader is selected for the surveyed stock environment maps,
+which all decode as RGB8.
+
+Clearing the multiply-add capability for CSD, or setting the base
+texture's native raster-alpha bit, emits the ordinary base and an
+immediate second draw of the same mesh. The second pass disables
+lighting and depth writes, leaves the depth test in place, substitutes
+black fog when fog is enabled, and uses `SRCALPHA/ONE`.
+For CSD's coefficient the stage multiplies the environment RGB by
+the byte gain and takes source alpha from the environment texture,
+not the base texture (`0x79cba4`–`0x79cd42`). The environment pass
+therefore can remain visible where the base texture is transparent.
+The two draw-state sequences, including fog and depth-write control,
+were replayed with mocked device entry points in both retail dumps.
+
+Of the 47 prop clump-lookup candidates, 16 have RGBA8 base textures
+with texels below full alpha; the other 31 have RGB8 bases. `DH08`
+is a stock alpha-base control. An opaque-only formula or precombining
+the environment term into a single alpha-blended draw would omit or
+incorrectly weight the second pass for these props. Independent
+sorted Vulkan draws do not guarantee the native consecutive pair
+either. OpenPAL4 installs type-2 environment rendering through the
+same field-object companion lookup as bump reflection. Stock RGB
+bases use the Vulkan single-pass combine; alpha-bearing bases record
+their normal draw and then a black-fog additive pass on the same
+render object, without a second sort key or separate shadow caster.
+The loader uses the decoded base alpha before blend classification
+for the stock raster-alpha cases. A missing map or a gain quantized
+to zero leaves ordinary rendering. Nonstock alpha-map PS 1.1
+variants are not implemented.
+
+A census of 85 CPKs and loose `gamedata` covered 2,248 parsed DFFs and
+267 parsed BSPs. It found 120 environment-only companions (78 props,
+41 weapons, one UI flower). Every companion resolved; all 12 distinct
+reflection maps decoded as RGB8. No streamed type-2/3 material with a
+parsed environment map was found among the surveyed triangle-referenced
+materials on render- and MatFX-enabled atomics or in the surveyed BSP
+materials. This does not rule out runtime-generated maps or prove that the
+UI companion is used. DH08's alpha is in its base raster, not its map.
+
+Both field hand wrappers request automatic companion setup (`0x44290d`,
+`0x442baf`), then separately process the equipped texture (`0x44295d`,
+`0x442bfb`). The replacement texture must load and the clump must have an
+initial bound texture with no differently named bound materials
+(`0x666700` → `0x661a50`, `0x6619a0`). The setter assigns the new texture
+to the atomic's materials (`0x661ba0` → `0x6618f0`), including previously
+unbound slots. On success it clears the old effect and selects
+`<model>_<replacement>.eff` (`0x6666d0`, `0x6667a1`); a successful
+replacement with no companion does not keep the default reflection.
+A failed replacement keeps the original texture and effect. For example,
+`WTA` streams `WTA1`: `WTA_WTA1.eff` and `WTA_WTA2.eff` both use
+`003.png` but supply coefficients 0.05 and 0.14. Both retail dumps also route combat attachments
+(`0x539a4f`, `0x539b00` → `0x529a00`) through the automatic companion
+constructor (`0x529a9e`) and the same replacement setter
+(`0x529aaa` → `0x4441ed` → `0x666700`). The combat wrapper opens
+`<replacement>.png`. Stock equipment row 3503 selects `WTA2`, so
+combat uses its companion rather than the DFF's `WTA1` default.
+OpenPAL4 now shares the existing field weapon replacement path with
+combat, retaining the original material on a rejected override.
+
+The bump-reflection branch walks the whole clump (`0x66c420` →
+`0x66c840`), then each atomic's material list (`0x66c7b0`). It shares
+the normal texture across the traversal: if the authored normal cannot
+be loaded, the first successful diffuse-derived normal is retained in
+the callback state for subsequent materials. This is the custom `0x133`
+path used by `JDumy_jg.eff`, not world DFF UV animation or BSP lightmaps.
+
+Retail initializes a **private** white ambient and white directional
+light for the custom pipeline at `0x5b5312` → `0x66c190` →
+`0x7a63d0`. The directional frame is built from rotations of −60°, 20°,
+and 0° about X, Y, and Z respectively (`0x663220`). These are passed to
+the custom pipeline directly, not added to the field world. Its lighting
+callback (`0x7a6540`) starts with those overrides and only searches the
+world for missing sources when `LIGHT` permits it. With no direct light
+selected, the `0x7a7084` fallback uses ambient-modulated base color and
+does not sample the reflection. The private directional light therefore
+does not justify adding a directional light to ordinary props or actors.
+
+With the private light and a reflection map bound, the pixel shaders
+decode the sampled tangent normal, dot it with the interpolated light
+vector, and combine that term with ambient. The PS 1.4 shader projects
+the decoded normal onto two interpolated vectors, scaling and biasing
+both coordinates by 0.5 before sampling reflection. The RGB terms are
+either base texture times lighting plus scaled reflection, or base
+texture times the sum of lighting and scaled reflection, selected by
+the sidecar flag (`0x7a6bf1`–`0x7a6c2b`; shader blobs `0x86a438` and
+`0x86a950`, with PS 1.1 equivalents at `0x86a1f8` and `0x86a7f0`).
+The PS 1.4 blobs saturate the signed normal/light dot product and
+the subsequent direct-times-dot-plus-ambient term, both before adding
+reflection. Both write base texture alpha times the constant material
+alpha; the reflection sample contributes no alpha.
+
+**Diffuse-derived normal mip.** The fallback builds four unit
+normals around each texel, using the combinations of left/right and
+above/below height differences and a Z component of 255. It then
+normalizes their sum. Central differences alone do not reproduce the
+edge or asymmetric samples. Each output component is scaled and
+biased to an eight-bit value and rounded to nearest; the fourth byte
+is 255. The `diffuse_normal_mip` implementation produces native
+RwImage byte order, not device-raster layout, and operates on one
+diffuse mip at the strength supplied by the caller. Across both
+retail dumps, the reconstructed stencil matched all 192 texels of
+the horizontal, vertical, and asymmetric RGB fixtures with clamp/wrap
+and full/half strength. These offline runs substituted the reciprocal
+square root helper and image allocation, not the native stencil.
+
+**Generated bump-reflection vertex basis.** The custom atomic draw
+selects effect 9 with a reflection texture and effect 8 without one
+(`0x7a6cbe`–`0x7a6ce7`). Running the text emitter `0x7137e0` offline
+produces the same directional-light variants in both retail dumps.
+The shader reads tangent `T` from `v13`, normal `N` from `v3`, and
+forms bitangent `B = T × N`; there is no separate handedness sign.
+The normalize-normals variant normalizes `N` before the cross product
+and normalizes `B` afterward, without modifying `T`. The directional
+constant uses the negated light frame `at` (converted to atomic space
+when the callback requires it, `0x7a6876`–`0x7a694e`). The shader
+projects that vector onto `(T, B, N)`, normalizes the resulting triple,
+and encodes it with scale and bias 0.5. Effect 9 sends the encoded
+triple through diffuse color (`oD0`); effect 8 uses `oT2` instead.
+Both copy UV0 to their base and normal texture coordinates.
+
+Effect 9 sends two more triples through `oT2` and `oT3`, each built
+by dotting one reflection axis with `(T, B, N)`. These triples are
+not normalized. The directional descriptor without fog reads the
+axes from `c7` and `c8`; the draw uses the emitter's returned register
+index, not a hardcoded pair. The default frame comes from the current
+camera's inverse transform with the D3D view X sign change
+(`0x6975c0`–`0x69764e`). The draw composes the atomic transform, that
+view, and the `(1, -1, 1, 1)` diagonal at `0x86ab38`; it transposes the
+matrix and uploads only the first two axes. The explicit frame path
+uses the reflection frame's inverse in place of the camera view
+(`0x7a6d30`–`0x7a6de2`, `0x6c0c30`, `0x6c0d10`). Nonorthonormal
+atomic transforms take the matrix normalization branch before this
+composition. Translation does not contribute to the projection. The
+pixel shader projects the sampled perturbed normal onto those axes,
+not a per-pixel eye reflection vector.
+
+**Rigid tangent instancing.** The native rigid instancer calls
+`0x6be630` for a tangent declaration (`0x6c2681`–`0x6c2703`). The
+builder accumulates UV derivatives over the instanced index lists or
+strips, with parity advancing through repeated-index triangles. It
+skips the contribution when the absolute UV determinant is at most
+`1e-12`. Then it scans vertices in index order for seams: each position
+component must differ by less than the stored tolerance (about `1e-6`),
+the normal dot must be at least `0.9999`, and the normalized tangent
+dot must be greater than `0.7`. It adds each accepted later tangent to
+the current representative immediately and assigns the later vertex
+to that representative; UV equality is not required. Finally it
+normalizes the sums and copies the representative result to its seam
+vertices. There is no Gram–Schmidt step or synthetic tangent for a
+zero sum (`0x6be9cb`–`0x6bec89`). The PAL5 tangent helper in the port
+does both, so it is not a drop-in replacement. Controlled runs of
+`0x6be630` through its final float tangent buffer agreed between both
+dumps for ordinary and mirrored UVs, an oblique tangent, degenerate
+UVs, and duplicate vertices with different UV coordinates. The port's
+`rigid_bump_tangents` reproduces these fixtures and produced finite,
+unit-or-zero tangents on JDumy and the other sampled prop models.
+
+**Field runtime.** The leap-preview loader and ordinary prop loader
+both pass the automatic-setup bit (`0x422236`, `0x520f2f`) to
+`0x664f70`. The reflection caller supplies unit normal strength and a
+null explicit reflection frame (`0x666bbc`–`0x666bcb`), so the field
+path uses the camera axes. The Vulkan port applies this only to rigid
+field objects. It keeps bump reflection separate from bump-only,
+standard environment, and dual-texture companions. It resolves the
+companion normal first, otherwise shares one diffuse-derived normal
+chain across the admitted clump. Retail resamples the original diffuse
+image independently for each lower level (`0x66c641` → `0x6a5ab0` →
+`0x6a53a0`), using separable area weights over 16.16 intervals with the
+last fixed-point unit excluded. It rounds the averaged channels to
+bytes before building the normals, halving strength at every level.
+The port uses those weights and uploads the levels directly rather
+than blitting normals. The same asymmetric and odd-sized inputs run in
+both retail dumps agreed. The area filter retains the x87 routine's
+per-channel single-precision stores before final byte conversion.
+Controlled replays match the prior one-byte boundary cases as well as
+the wider 1D and 2D probes. This is numerical evidence, not a claim
+that every possible x87 input is bit-exact.
+
+The fallback inherits the diffuse raster's `0x8000` mip allocation
+flag separately from its sampler (`0x66c35d`–`0x66c37a`). The DDS
+reader derives that bit from the source header's `DDSD_MIPMAPCOUNT`,
+not the DFF filter (`0x6a6f57`–`0x6a6f6e`). With otherwise identical
+DXT1 headers, controlled replays of both dumps sent `0x84` without
+that bit and `0x8084` with it to raster allocation. The ordinary image
+fallback instead takes the mip request from the DFF stream's filter
+modes 3–6 (`0x6a5dc3`–`0x6a5e06`, `0x692673`–`0x69269b`).
+The port selects the generated normal chain from those separate
+sources and leaves filtering independent. All 105 matching stock
+prop candidates in the archive survey resolved their base through
+PNG with filter mode 6, including JDumy and CKB. This establishes
+allocation, not parity for the source DDS mip texels or for the
+native device's capability-dependent allocation failures.
+
+The retail generated-normal raster requests RGB888 (`0x66c36c`),
+and the D3D upload (`0x694970` → `0x6af240`) writes RGB into BGRX
+memory order, with an opaque fourth byte in the tested branch. Both
+retail dumps stored image `(6,128,166,255)` as `(166,128,6,255)` and
+image `(128,6,166,191)` as `(166,6,128,255)` when given a locked 32-bit
+RGB888 raster. The D3D texture presents logical RGB to the shader,
+so `R8G8B8A8_UNORM` takes the raw RwImage color channels without swapping
+red and blue.
+
+Headless Vulkan pixel tests distinguish the uploaded coarse normal mip
+from level zero and verify signed lighting, reflection coordinates,
+saturation, and both combine modes. The stock JDumy and CKB DFFs
+both resolve their companions and draw different pixels from their
+ordinary materials. That comparison is between two port renders, not
+a matched retail framebuffer capture.
+
+Actor shadow setup appends `_shadow.dff` to the current model's
+directory and stem (`0x6654cb`–`0x665553`, also `0x6656b0`–`0x665712`).
+The direct load path exits on failure rather than retrying a different
+actor's proxy. Retail reads the first RenderWare clump from that
+stream (`0x661362`–`0x661376`). The port's standalone proxy loader
+uses the same sibling lookup: `101J25_J26` and `101J28` have their
+own proxies, while `101J09` has none and must not inherit `101`'s.
+The light frame is parented to the proxy root; setup
+replaces its rotation with 86.9 degrees about X, then pre-concatenates
+10 degrees about Y (`0x665577`–`0x6655c5`). Actor transform setters
+copy the visible clump's root transform to the proxy root
+(`0x6658bd`–`0x6658e2`, `0x665bc9`, `0x665d76`, `0x665f64`, `0x6660fc`).
+This establishes root placement, not how the proxy's internal pose is
+updated.
+The normal actor tick advances its animation state at `+0x94`
+(`0x66691b` → `0x664c80`) before calling the projector. That update
+iterates the animation state's hierarchy list; the projector call
+does not pass an optional pose callback (`0x666935`–`0x66693e`).
+The visible clump is explicitly registered with the animation state
+at `0x665132`–`0x665175`; the shadow loader stores the separate proxy at
+actor `+0x30` without that registration. The mask calls the normal
+clump dispatcher (`0x5fcb35` → `0x6b5fd0`), which updates the atomic
+frame and invokes its render callback for atomics with flag `0x04`
+set. The stream copies this byte from the third word of the atomic
+record (`0x6b667a`–`0x6b6682`) and prepends each atomic to the clump
+list (`0x6b6ed7`–`0x6b6eeb`), so draw order is reverse stream order.
+
+The Skin plugin initializes the atomic hierarchy pointer to null
+(`0x795010`). Its stream callbacks select the Skin pipeline based on
+the geometry and MatFX state (`0x795070`, `0x795100`), not by attaching
+a hierarchy. The explicit pointer setter (`0x795970`) is not on the
+proxy-load path. With a null pointer, the D3D9 Skin node skips
+deformation and uploads positions directly from the geometry's morph
+target (`0x797253`–`0x797283`, `0x79868e`–`0x7986d1`,
+`0x7988a5`–`0x7988f5`). The port's proxy draw preparation therefore
+uses streamed positions even for Skin atomics, retaining their own
+atomic frame transforms below the live actor root. It does not apply
+inverse binds or share the visible armature.
+
+The nine sampled retail proxies include both skinned and rigid atomics,
+and both textured and untextured materials. The proxy HAnim IDs are
+present in the corresponding visible clump, but track indices are not
+interchangeable: 20 shared IDs are in different slots for `101`, and
+39 for `105`. They are not needed for the unanimated proxy draw.
+The visible actor materials from those same nine models all have unit
+ambient and diffuse coefficients.
+
+`giEnableShadow(bool)` (`0x5d78f0`) passes the boolean and callback
+`0x5d7920` to the party dispatcher at `0x440c40`. Field load uses the
+same dispatcher (`0x51907d`) with `0x51b300`, the callback that attaches
+and enables shadows on initialized party actors. NPC setup instead uses
+its own dispatcher (`0x5190a7`). In the script callback, `0x665750` checks
+the two model references before writing the actor's enable state and
+initializing or releasing its projector. The port scopes the toggle to
+the current party actor instances, including hidden ones. The callback
+dispatcher body is not present in the two dumps, so the exact iteration
+and timing are inferred from the shared field-load path, not observed.
+An actor reattached by field setup gets its default enabled state again.
+Both script show calls, `giPlayerSetVisible` (`0x5d2b70`) and
+`giPlayerCurrentSetVisible` (`0x5d45b0`), reattach through `0x51c0a0`,
+which calls `0x665750` with enable set. This resets the shown actor
+without changing the other party actors.
+The projector allocates a 64-pixel source raster and, with
+the shipped settings, downsamples to 32 pixels and applies two blur
+iterations (`0x5fba90`, `0x5fccd0`, `0x5fcef0`). Its orthographic camera
+takes its orientation from the shadow light frame (`0x5fbff0`). The
+actor merges the visible clump's atomic spheres and copies the local
+radius into the world-center record (`0x665e3c`–`0x665e72`, `0x666f10`).
+The actor root transforms only the center (`0x665967`–`0x665979`).
+The projector takes the visible actor's **local** radius, not the
+proxy's radius or a radius scaled by the root. The initial half-window
+is twice that radius and the normal update uses 1.5 times the radius.
+Near and far are respectively 0.001 and 1.5 times the half-window
+(`0x5fbaf1`, `0x5fc0fa`, `0x5fc9c0`). The light frame is parented to
+the proxy root with an X rotation of 86.9 degrees and a preconcatenated
+Y rotation of 10 degrees (`0x665577`–`0x6655c5`). Initial setup and the
+normal update pass zero for the optional camera adjustment, but both
+still recenter the camera at `world_center - 0.5 * far * camera_at`
+(`0x6657a0`, `0x666935`, `0x5fca50`). The receiver
+pass is separate from the proxy mask draw (`0x5fbc80`, `0x5fbd60`);
+the clump receiver callback culls against projector bounds before
+temporarily replacing the draw pipeline (`0x5fc140`). Both retail dumps
+dispatch either the projected world/clump pipeline (`0x5fc3a0`,
+`0x5fc140`) or the world-triangle fallback (`0x5fd2b0`, callback
+`0x5fd4e0`) from the same runtime flag. The fallback uses clamp
+addressing, linear filtering, and disables depth writes during the
+overlay. For the shipped positive shadow strength, it blends with
+source factor `ZERO` and destination factor `INVSRCCOLOR`
+(`0x5fd2b0`–`0x5fd347`), multiplying the existing framebuffer color by
+the inverse of the projected source RGB. Radiance's
+`MultiplyInverseSourceColor` implements this RGB blend with depth
+testing and no depth writes. The dedicated receiver pipeline uses the
+same blend and writes only RGB, preserving Radiance's scene alpha.
+
+The fallback expands the center-plus/minus-radius query box by
+`69 * camera_at` in the direction of projection (`0x5fbec0`). It
+rejects triangles whose collision normal has a positive dot product
+with `camera_at` or whose projected UVs lie strictly outside one edge
+of the unit square. It also rejects a triangle when all three
+projector-space depths are strictly negative (`0x5fd572`–`0x5fd5a6`),
+independent of the depth-fade flag. Both dumps replayed this callback
+with known projected coordinates: zero-depth contact and straddling
+survive, and there is no corresponding far-depth rejection. The port
+uses the same rule for field and combat fallback receivers. UVs are
+`0.5 - light_xy / (2 * half_window)`, from
+the original triangle; only submitted positions are raised by 0.4 in
+world Y. A separate flag selects per-vertex attenuation by
+`max(0, 1 - (light_z / half_window)^2)` before byte conversion;
+otherwise all vertices use the same strength. The accepted-triangle
+callback saves and clears D3D fog state, flushes any full batch with fog
+off, writes the new vertices, and restores fog (`0x5fd690`–`0x5fd8ef`).
+The compare against 1,497 is before appending a triangle, so an overflow
+flush sends 1,500 vertices when the next accepted triangle arrives.
+The final batch (which may itself contain 1,500 vertices) is drawn after the intersection call returns
+(`0x5fd440`–`0x5fd498`), with no corresponding fog toggle in that
+wrapper. Do not assume both flush sites draw with the same fog state.
+
+The fallback dispatches a RenderWare box intersection (`0x5fd440` →
+`0x7a19a0` → `0x7a2620`). It follows the world sectors' effective
+overlap bounds, visits left before right, and skips atomic sectors
+without a collision plugin. Inside each sector it traverses the
+plugin's split bounds and leaf ranges and looks up faces through
+the optional triangle remap. Candidate triangles in partially
+covered leaves are tested against the box (`0x7a2a7c` → `0x7d8550`).
+The callback receives original vertices and a normal derived from
+their winding, not interpolated render normals (`0x7a2ab2`–`0x7a2b75`).
+The port uses the streamed trees and a geometric triangle-box test
+to prepare receiver vertices. A fixture compares selection and order
+with exhaustive collision-face enumeration in the shipped `Q01.bsp`;
+it does not establish bit-for-bit parity at floating-point boundaries.
+The headless Vulkan path now renders the mask before the scene pass and
+samples it with linear clamp on these receiver triangles after scene
+depth has been populated. It tests RGB modulation and depth occlusion;
+a second fixture projects the original `101_shadow.dff` onto collision
+triangles from the original `Q01.bsp`. The same per-image cache used
+by the swapchain can consume combat scene submissions in headless
+Vulkan. Combat uses collision data from the arena BSP already selected
+by the asset loader and submits only the current visible model's exact
+sibling proxy. The old radial disk is retained only when the Vulkan
+BSP receiver path is unavailable. Masks draw before the main color
+pass. Retail combat draws its receivers after the arena world, actor models and arena
+clumps and after both arena deferred queues (`0x53ed2f`, `0x53ed3b`).
+On the regular active-battle path, the caller then draws the combat
+EFT group (`0x5754bf` → `0x53dc00` → `0x62f4c0`), dispatches both
+actor lists' visual overlay queues (`0x5754ce` → `0x529870` →
+`0x4c2a80`), and enters the UI and `cbCombatConsole` passes
+(`0x5754db`–`0x5754ea`). In the ordinary Vulkan combat pass, the port
+now inserts receivers before the first submitted ordered HEF/EFT
+draw, starting at the active HEF pass because retail draws active
+then retired HEFs before ordinary EFTs. With no ordered effect draw,
+receivers remain after the scene geometry and before quads and UI.
+This reproduces the receiver/effect boundary without separately
+reconstructing the two native arena deferred queues or overlay lists.
+The harbor refraction path still draws receivers before its color snapshot.
+The model draw traversal (`0x5297c0`) and the receiver traversal
+(`0x529810`) are separate and use the same two actor lists in the same
+order. The receiver calls the active visual object's slot `+0x24`
+through combatant `+0x328`. On the base path (`0x666840`) it checks
+actor `+0x24`, then rejects an outside-frustum sphere at actor `+0xe0`
+if the `+0x18` check is active, and requires shadow enable, light and
+proxy. It does not test HP. The battle model loader passes one for
+the fifth argument at `0x52a822` in both retail builds, enabling that
+sphere check. OpenPAL4 applies the same inclusive sphere test to
+combat using the render camera, rather than deciding during combat
+update.
+
+An original-asset headless M01 fixture
+checks shared proxy batches across two casters, render-camera admission,
+moving one caster, and removing projections when a caster is hidden or
+switches to a model without a sibling. A synthetic translucent draw in
+the active HEF pass retains its red contribution where it overlaps the
+stock arena receiver, unlike the old after-effects placement. A windowed macOS Vulkan run also presented
+Tianhe's shadow on the M01 floor during active combat. Neither run
+compares against a matched retail frame.
+
+On the field, retail visits the four party slots (`0x440ca0`) and the
+NPC tree (`0x43c020`), in that order, invoking the actor receiver
+virtual at `+0x24` for initialized actors. The NPC tree is keyed by
+instance name (`0x43c166`–`0x43c194`, `0x43c289`–`0x43c2c1`), with
+case-sensitive byte ordering (`0x43c978` → `0x409450`). The port
+compares GBK names rather than UTF-8 bytes, using the instance name
+even when several NPCs use the same proxy model. Both dumps call those
+traversals at `0x5198ba`/`0x5198c7`, after the field fog teardown
+(`0x51a8a0` → `0x662420`). An enabled linear (`mode == 3`) sidecar
+also triggers the two traversals at `0x519817`/`0x519824`, before the
+field fog enable (`0x51982b` → `0x662350`) and BSP color submission
+(`0x519833` → `0x660ae0` → `0x6b3f50`). This is a receiver invocation,
+not mask preparation: the regular actor update already refreshes the
+proxy raster through `0x66693e` → `0x5fbd60`. On the normal field
+camera path, both dumps clear color and depth (`flags == 3`, color
+`0x9049b0`, stored as transparent black) at `0x5c720b`/`0x5c7221`.
+After beginning that camera they set render state, then call its field
+render callback at `0x5c726d` (vtable `0x8495fc`, slot `+0x08`,
+`0x58e050`). This callback enters `0x5197f0` before any geometry is
+submitted. With the shipped multiply blend and depth writes disabled,
+the early receiver cannot change the cleared RGB or depth. The port
+therefore does not add a second color overlay on the normal field path.
+It is not a render-state no-op: the receiver wrapper sets depth write
+off, the mask raster, clamp, vertex alpha on, linear filtering and
+multiplicative blend (`0x5fd2b0`–`0x5fd347`). On exit it explicitly sets
+depth write back on and standard `SRCALPHA / INVSRCALPHA` blending
+(`0x5fd4a7`–`0x5fd4ca`); it does not explicitly restore the previous
+raster, sampler, or vertex-alpha state. Whether later native binders
+consume any of that inherited state is separate from the early draw's
+inability to darken the cleared framebuffer.
+
+For the **late receiver to EFT** boundary, the field call at
+`0x5198d4` tail-jumps through `0x522890` into `0x62f4c0`.
+Both retail wrappers return without writing render state when the
+EFT manager is disabled. When enabled, they explicitly enable depth
+test, depth write and vertex alpha and select `SRCALPHA / INVSRCALPHA`
+before the first of five class calls. They save D3D fog enable,
+force it off for the class calls, and restore it afterward. The
+preamble does not bind a raster or set addressing or filtering.
+In an offline replay with class callbacks intercepted, all five
+entries saw a supplied receiver raster, clamp and linear filter when
+no class changed state. This establishes inheritance at pass entry,
+not that any particular draw uses the raster or sampler before
+overriding it. Do not copy the shadow descriptor into Vulkan EFT draws
+on this evidence.
+
+Ordinary rigid EFT materials replace the inherited stage-zero texture.
+The deferred `mx` and procedural quad routes reach the RenderWare world
+node (`0x6c1af0`), which calls the mesh renderer (`0x6bb080`). A
+separate replay of that renderer in both dumps used one synthetic
+prelit mesh and ran the native texture and raster binders (`0x6a00a0`,
+`0x69ff10`) up to an intercepted D3D draw. Starting with a receiver
+raster, clamp on both axes and filter mode 2, the authored wrap/mode-2
+material changed both axes to wrap and bound its own raster. It reused
+the cached filter. Wrap/mode-6 also set linear minification,
+magnification and mip filtering. An untextured mesh unbound stage zero
+without changing addressing or filtering. This covers the ordinary
+stage-zero binder, not MatFX or the PTank callback at `0x646638`.
+
+Equipped ribbons (`0x63bec0`) and normal DynamicStrip (`0x60e472`)
+instead call the immediate strip writer (`0x648d20`). Its draw tail
+binds the strip's bare raster at `0x6490bb`–`0x6490c8`, then requests
+mode 2 (bilinear, no mip filtering) at `0x64915f`; it does not apply the
+texture's packed U/V address modes. In both dumps, a synthetic strip
+with four vertices and six indices reached the indexed submission
+(`0x6492d7`) with the strip raster and mode 2. Clamp/clamp, wrap/wrap,
+and clamp/wrap stayed as seeded. The replay executed the native raster
+and filter setters but substituted index/transform helpers and stopped
+at submission. The D3D immediate-mode node (`0x6b0c90`) reads the
+already-bound stage-zero raster to select its texture-stage operations;
+it does not reapply the ribbon texture's addressing. The ribbon tail
+clears stage zero after submission (`0x6492eb`) and does not restore
+the filter. This proves sampler-address inheritance at the strip
+boundary, not that every strip inherits clamp from a shadow: an
+intervening material can write either axis. The Vulkan main-scene recorder
+now tracks stage-zero U/V address changes in submitted draw order. A
+submitted world-triangle receiver sets both axes to clamp, a normal
+textured draw applies its material's axes, and an unbound PAL4 fallback
+leaves them alone. Ribbons and DynamicStrip select their own raster and
+bilinear/no-mip filters with those inherited axes. This does not change
+receiver ordering or establish exact pixels on a matched retail frame.
+
+Native dispatch replay in both dumps, with draw endpoints intercepted,
+covered no sidecar, disabled linear, enabled linear, enabled exponential,
+and enabled linear with a failed BSP draw. Only enabled linear ran the
+early shadow traversals. The success path kept fog on through the BSP,
+field models and the scene drain (including its auxiliary clumps and
+three deferred queues at `0x519d60`–`0x519da5`). Fog was off for the
+post-world receivers, EFT group, and party overlay queues
+(`0x5198e1` → `0x440cd0` → `0x4c2a80`). A failed BSP draw still ran
+fog teardown at `0x51983e` and skipped all remaining draws, including the
+late receivers.
+
+On the regular Vulkan path, the field shadow source now places its
+receivers before the existing ordered EFT passes, including deferred
+clump meshes. Previously all compiled mesh draws preceded the receivers,
+so an overlapping effect could be darkened by a shadow that retail
+would draw underneath it. Effect order within the queue is preserved;
+earlier draw passes and combat retain their placement. A Vulkan pixel
+fixture distinguishes effect-over-shadow from shadow-over-effect and
+verifies that both meshes of an earlier deferred atomic finish before
+the receiver runs. The visible impact on a matched stock frame has
+not been measured.
+
+The base receiver (`0x666840`) has an optional visibility gate before
+shadow submission. When actor `+0x18` is set, it tests the actor's live
+world sphere at `+0xe0` against the current render camera, not the
+projector camera (`0x690070`). It rejects only when the sphere is
+strictly outside a plane; contact alone does not reject it. The model
+loader copies its fifth argument to that field (`0x66515e`–`0x66516c`).
+The four party slots use vtable `0x843f08`; the regular NPC factory
+installs `0x843db8`. Both have `0x666840` in receiver slot `+0x24`
+and `0x441fd0` in model setup slot `+0x30`. Party setup passes one at
+`0x440aef`. Authored NPCs (`0x43be25`) and script-created NPCs
+(`0x5d2e2a`) separately pass one through the NPC factory
+(`0x43c1ea`–`0x43c1fd`). The auxiliary clump loads at `0x44290d` and
+`0x442baf` pass zero and do not establish the field actor rule. The
+port applies the test to both field caster groups with the transformed
+center and unscaled visible model radius; combat is unchanged.
+
+OpenPAL4 now submits the post-fog field pass through the same Vulkan
+pipeline as combat, using the collision sectors from the already selected
+field BSP. Visible party members and regular NPCs use their current
+model's exact sibling proxy and sphere; field monsters and decorative
+clumps are not included. The Q01 headless field fixture covers a fogged
+block, movement, hidden actors, a model without a sibling, and two
+instances whose GBK name order differs from both insertion and UTF-8
+order. The field source builds the projections from the world
+transforms used by the current render, after the scene has run the
+party controller's walk and leap updates. Combat still supplies its
+own prebuilt packets.
+
+Both dumps clear the source raster to white RGB with alpha zero, then
+draw the proxy clump (`0x5fcaf0`–`0x5fcb3f`). With the receiver flag
+clear, a second draw uses an untextured white quad with RGB factors
+`INVDESTCOLOR / ZERO` (`0x5fbdb1`–`0x5fbdc4`, `0x5fcb70`–`0x5fcc64`).
+This inverts the rendered RGB **before** filtering, making untouched
+white pixels zero in the fallback receiver's mask. The projected
+world/clump branch does not run that inversion. The D3D9 backend
+initializes separate alpha blending to disabled (`0x6e35b6`,
+`0x6e3e7d`) and the quad does not override it, so the same blend
+equation complements alpha on a target that stores it. This does not
+establish that every retail camera raster stores alpha: the mask asks
+for a camera-texture raster with the default pixel format (`0x5fccb0`)
+and clears a separate depth raster (`0x5fc960`, `0x5fcaf0`).
+When `0x92c988` is clear, the wrappers before and after the draw
+clear and set geometry flags `LIGHT | MODULATE_MATERIAL_COLOR`
+(`0x5fc1f0`, `0x5fc2b0`). The exception comes from
+`gamedata/Common/rpHookNameTable.hnt`, loaded at `0x5b53bc` into the
+hook-clump manager (`0x5f9b10`). The manager compares the second
+column of `{hook$geometry}` records with lowercased geometry User Data
+strings (`0x5f9dc0`). The wrapper uses the User Data entry's stream
+index again as the string item index (`0x5fc237`–`0x5fc243` and
+`0x7b30d0`); it does not select an entry by key. The shipped table names
+two weapon hooks. None of the nine loose stock actor proxies match.
+The port prepares effective mask flags from this table without
+mutating the authored geometry flags used by other draws.
+
+The surveyed proxies have no prelight or MatFX material effects;
+their Skin atomics carry RightToRender `0x116`, parameter 1. That
+parameter selects the ordinary Skin pipeline (`0x795100`, `0x797f50`,
+`0x797f20`, `0x799b16`), whose initializer `0x799a20` installs the
+same draw callback `0x6bb080` as the default rigid path. Parameter 2
+instead uses `0x799460` and `0x79e7d0`; its unlit branch explicitly
+unbinds stage zero (`0x79e816`) and selects an opaque black texture
+factor before the untextured mesh submit (`0x79e9b1` → `0x79b7e0`).
+A bounded replay in both dumps ran the branch setup with the native
+texture binder and intercepted a stage-zero null bind followed by
+an indexed submit. State and device helpers were substituted.
+
+The lit type-5 path uses the ordinary full-texture/null binder.
+The type-2 Env helper (`0x79c5a0`) takes its fallback when the
+quantized coefficient byte is zero, the environment texture is null,
+or that texture has no raster. For slot 0 it calls the ordinary
+material path (`0x79ce01` → `0x79b610`); for a nonzero slot it returns
+without binding or drawing. Both retail dumps replayed all three
+conditions with an inherited receiver raster and clamp/mode-2 cache.
+The slot-0 draw replaced the raster and set the base texture's own
+mixed U/V, or unbound stage zero without modifying the sampler when
+the base was missing or texturing was disabled. Slot 1 issued neither
+bind nor draw. The probe ran the native material binder, substituting
+low-level raster publication on the non-null path and device calls.
+
+The Dual and DualUV helper (`0x79b890`) explicitly binds or clears
+the base and binds the secondary texture at the stage selected by
+the pass. The Bump and BumpEnv helper (`0x79d010`) uses its bump
+texture, or the base texture if that raster has alpha. With neither,
+it takes the ordinary material path; failure to allocate transformed
+vertices instead returns without binding or drawing. It binds the
+selected texture at stage zero (`0x79d082`). The multistage branch
+also binds the same texture at stage one (`0x79d116`), after disabling
+vertex alpha (`0x6a0330`); the alternative branch does not bind it at
+stage one there. Both dumps replayed selection, fallback, allocation
+failure and both capability cases with transform/draw helpers and
+texture-binder calls intercepted. Neither those probes nor the static
+Dual bind sites establish these effects' stock activity at the
+receiver boundary.
+
+On the shared ordinary path, lighting off and no prelight select
+opaque black as the texture factor (`0x6bb15f`–`0x6bb1fb`). Per mesh,
+an authored textured geometry flag and a bound raster with alpha
+select `texture alpha * factor alpha`; otherwise alpha comes from
+the factor alone (`0x6bb215`–`0x6bb277`). RGB stays black either way.
+Binding the stage-zero alpha raster enables the RenderWare blend
+and alpha-test states (`0x69ff10`); initial D3D9 defaults are
+`SRCALPHA / INVSRCALPHA` and `GREATER` with reference zero
+(`0x69f31c`–`0x69f369`). These are backend defaults, not states
+explicitly reset by the mask draw. The stock textured set includes
+both fully opaque images and images with zero and intermediate
+alpha (e.g. `101_2.png`), so neither dropping textures nor reducing
+them all to binary cutouts reproduces this path. The source-mask
+rasterizer in Radiance now records the ordinary unlit path into a
+64-by-64 color/depth target. It samples UV0 alpha from caller-selected
+texture and sampler bindings (opaque white when no alpha raster is
+selected), discards zero-alpha fragments before depth writes, and
+blends surviving black fragments with the native default factors.
+PAL4 now prepares the indexed batches from the proxy, not the visible
+model's raw triangle table. All nine surveyed proxies author BinMesh
+strips. Preparation preserves reverse atomic order and streamed material
+batch order, using the same D3D instancing rules as the EFT path above:
+advance winding through degenerate strip connectors, and sort by
+ascending vertex set only when the rigid path converts a long strip
+to a list. Four rigid geometries in `107_shadow.dff` take the conversion
+branch; ordinary Skin meshes do not. Batches retain their atomic
+frame relative to the live actor root.
+
+Texture lookup uses the proxy's own directory, including for costume
+proxies. The inspected textured proxies use RenderWare mode `0x1106`
+(wrap U/V and linear minification, magnification and mip interpolation;
+native table at `0x84d878`). Batches without a resolved alpha raster
+use opaque coverage rather than sampling a missing-texture image.
+Unsupported lit/prelit, separate-mask, and alternate pipeline batches
+are reported instead of approximated with the ordinary shader. A
+headless Vulkan fixture submits `101_shadow.dff` through rasterization
+and filtering and verifies that the authored alpha changes coverage
+relative to the same batches made fully opaque. These fixtures do not
+establish exact retail pixel parity or the retail filter's edge
+addressing.
+
+The mask filter uses textured raster-to-raster draws, not a single
+blurred texture lookup in the receiver. The downsample quad adds
+`0.5 / destination_width` to both UV axes (`0x5fcd52`, `0x5fcdd0`).
+Each blur iteration draws into a scratch raster with a
+`1 / mask_width` offset on both axes, then draws back with zero
+offset (`0x5fcf0a`, `0x5fcfb7`, `0x5fd009`). The quads start at
+integer screen position `(0, 0)` and all three draws use linear
+filtering and replacement blending (`ONE / ZERO`). D3D9 samples
+those quads at integer pixel centers. Relative to an ordinary Vulkan
+fullscreen triangle's UVs, the equivalent offsets are zero for
+downsampling and plus/minus half a destination texel for the two
+blur draws. The native zero-offset draw back is therefore not a
+Vulkan identity copy. Filter-stage addressing is not explicitly
+set by these routines. Both filters bind a bare raster through
+RenderWare render state 1 (`0x6a09ca` → `0x69ff10`), which does not
+write U/V addressing. The ordinary proxy path binds an `RwTexture`
+through `0x6a00a0`, which *does* apply its packed U/V addressing.
+The receiver explicitly sets both axes to clamp (`0x5fd2d7` →
+`0x6a08d7`) and does not restore them on exit. This establishes
+inheritance, not a universal filter address: the last addressing
+write before filtering still matters. For world-triangle receivers, Radiance's
+Vulkan mask filter first complements the source into a
+separate 64×64 RGBA8 target, avoiding sampling its own attachment.
+It then records the 64-to-32 downsample and two ping-pong pairs for
+either receiver path. It requires an explicit sampler address mode
+and keeps each mask's output separate. Combat currently uses clamp for
+the filter as well as the receiver. In an isolated OpenPAL4 render of
+the stock `101_shadow.dff` at its normal projector size, clamp and wrap
+produced identical filtered bytes. The mask's red channel above 8/255
+covered a centered 11-by-7-texel bounding box in the 32-by-32 target.
+That measures the port's mask, not the retail framebuffer footprint,
+but rules out this addressing choice as the cause of the compact
+footprint in that fixture.
+
+Both dumps' actual quad submissions (`0x5fccd0` and `0x5fcef0`
+through `0x5fcdd0`) recorded one 64-to-32 draw and four 32-to-32
+draws with UV offsets `1/64, 1/32, 0, 1/32, 0` on both axes.
+Camera and draw callbacks were substituted, not D3D rasterization.
+For an asymmetric 64-by-64 synthetic raster, OpenPAL4 Vulkan readback
+agrees within two red-channel byte values at every final texel with
+the CPU reference for those native quads, under both clamp and wrap.
+The reference quantizes each intermediate pass to eight bits. This
+isolates filter sampling; it does not compare the stock proxy's
+unfiltered D3D and Vulkan rasters or measure retail hardware rounding.
+
+With the stock `101` visible clump, the port computes a local radius
+of `39.24831` and a normal projector width of `117.74493` world units.
+The isolated mask has 63 texels above `8/255` within that 11-by-7
+rectangle, whose texel widths correspond to about 40 by 26 world
+units in the projector plane. A separate headless port run used the
+real field `M01/1/1.bsp` (not the battle BSP). With the actor two units
+above a sampled triangle surface at `(81.51, 17.80, 864.58)`, identity
+orientation, a top-down orthographic camera, and stock fallback
+strength, two receiver triangles darkened 127 pixels below `235/255`
+on a white 64-by-64 target, in a 15-by-11 rectangle. This establishes
+that a compact footprint can occur with the stock proxy on M01 field
+geometry, without a scene-specific scale; it is not the gameplay
+camera, an authored player pose, or a matched retail image.
+
+A native numerical replay in both dumps used that radius and a
+constructed center `(81.51, 19.80, 864.58)`. Allocation (`0x5fba90`)
+requested 64- and 32-pixel cameras and five rasters. The first
+half-window was 78.49662, with clips 0.07850 and 117.74493; normal
+refresh (`0x5fbd60`) changed those values to 58.87247, 0.05887, and
+88.30870. With the supplied light basis, the refreshed origin was
+`(81.09536, 63.88974, 862.22845)`. This checks the recenter formula
+with a constructed light basis and center, not Tianhe's actual clump
+transform. Device calls and the actual mask draw were intercepted.
+Allocation and refresh did not write the three mode words with the
+watched values `(0, 0x1234, 0)`; this does not establish their live
+values.
+
+For the stock-clump M01 fixture, both dumps' rotation arithmetic
+produced the same forward vector as OpenPAL4, about
+`(0.173648, -0.983367, 0.053257)`, with scalar matrix multiplication
+substituted at the RenderWare dispatch slot and unit reciprocal
+length supplied for the authored unit axes. The transformed clump
+sphere center was `(82.06455, 56.39779, 867.49810)` in the fixture;
+the normal projector origin computes to `(74.39723, 99.81770, 865.14656)`.
+In both builds, the native fallback wrapper (`0x5fd2b0`) built its
+projection matrix and ran the two stock M01 fixture faces through the
+receiver writer (`0x5fd4e0`), using the native scalar RenderWare
+matrix and point-transform backends. At the final batch boundary all
+six vertices had the expected 0.4 world-Y bias and matched the port
+UVs within `0.000001`. With fade off, every RGBA component was `255`
+at strength `1.0` and `128` at strength `128/255`. With fade forced
+on, all six vertex intensities were zero, consistent with the port's
+per-vertex fade for these faces. The fixture supplied the collision
+faces at the query callback and intercepted device calls and the final
+draw, so it checks submitted vertices, not BSP traversal or retail
+framebuffer pixels.
+
+Both dumps initialize the shadow camera with the parallel projection
+(`0x5fc960`) and zero view offset. A bounded replay of the D3D9
+camera-begin math (`0x6975c0`) and viewport submission (`0x697d87`)
+for the stock fixture produced zero XY projection translation and
+viewport `(0, 0, 64, 64, 0, 1)`. A separate proxy wrapper replay
+confirmed the color/depth clear followed by begin, clump draw, and end.
+These replays intercepted the device and clump dispatch; they did not
+measure the live D3D9 sampler, depth state, or framebuffer.
+
+D3D9 samples geometry at integer pixel centers. The port now moves
+field proxy geometry half a texel right/down in the 64×64 source
+raster to sample the same positions on Vulkan. This changes neither
+receiver UVs nor filter passes, and the combat projection is unchanged.
+With stock `101_shadow.dff`, the integer-center software model and
+corrected Vulkan source both had 86 nonwhite texels (70 black, 16
+graded), bounded by `(26,29)`–`(39,37)`. Two RGB texels differed from
+the model by more than two bytes (maximum six), compared with 36
+before correction. All filtered red texels were within two bytes,
+compared with 67 outside that tolerance before correction. The model
+used the stock geometry and alpha with approximated mip generation
+and assumed depth and cull state; this is not a retail pixel readback.
+
+On the port's corrected 256×256 top-down white receiver target,
+attenuation of at least 8, 21, and 128 out of 255 covered 2,492,
+1,930, and 552 pixels, with boxes of 64×48, 58×42, and 34×20 pixels
+respectively. Peak attenuation was 211/255. The white target isolates shadow attenuation
+from the M01/1 sidecar's `(0.73, 0.80, 1.0)` RGB modulation and
+zero brightness boost; it is not a full scene color comparison.
+
+In both dumps the receiver flag (`0x92c98c`) is stored as zero on disk
+and its direct references in the main code section are reads. The
+separate depth-fade flag (`0x92c984`) is also zero on disk, with
+only two literal references, both reads (`0x5fbd24`, `0x5fbe4a`).
+Replaying the retail dispatcher (`0x5fbc80`) in both dumps with
+render calls intercepted selects the fallback with strength `1.0`,
+reach `69`, and fade off at the disk defaults. Forcing only the fade
+flag passes it through to the fallback; forcing the receiver flag
+instead reaches the projected-world branch. This
+does not rule out an indirect runtime write. A byte-level search of
+both dump files found exactly five literal receiver-flag addresses, all
+reads in receiver dispatch, mask preparation/finalization, or query
+setup. Neither the common field/combat draw dispatch nor the alternate
+pipeline setup writes it. The alternate pipeline installs projected
+coordinates and binds the receiver texture at stage 1
+(`0x5fc480`, `0x5fc675`); that setup is downstream of the flag check,
+not the source of the mode. Establishing the flag on a stock running
+level still requires a runtime observation.
+The three adjacent mode words are independent. In both dumps the
+lazy manager at `0x5fb720` writes its construction guard at
+`0x92c980` and manager pointer at `0x92c97c`. The projected branch
+at `0x5fc3a0` writes draw operands at `0x92c990`/`0x92c994`.
+Those neighboring stores do not cover the mode words. An isolated
+replay of `0x5fbd60`, intercepting mask/resource callbacks and watching
+writes to `0x92c984`–`0x92c98f`, produced the same results in both
+builds: at the disk defaults it visits the proxy geometry before
+and after the inversion draw, downsamples, and passes iteration
+count two to the filter. Setting `0x92c988` skips only the geometry
+visits; setting `0x92c98c` disables inversion without disabling the
+downsample/filter. With that receiver mode selected, setting
+`0x92c984` also enters the post-filter operation at `0x5fd070`
+at the stock strength of one. No watched word was written in these
+replays. This does not cover indirect writes by resource callbacks,
+other code, or a full retail startup.
+
+An exact-address census of each dump found 2, 2 and 5 references to
+`0x92c984`, `0x92c988` and `0x92c98c`, respectively, all reads.
+None of the five surveyed installed extension DLLs contained those
+literal addresses. The result cannot detect computed pointers or
+unsurveyed code. In both builds the world dispatcher calls the lazy
+manager from `0x51988a`/`0x51997e`, and actor setup and refresh call
+the mask wrapper from `0x6657ac`/`0x66693e`.
+
+A bounded lifecycle replay watched `0x92c97c`–`0x92c98f`. The lazy
+manager wrote only its one-byte guard and four-byte pointer on the
+first call and nothing on the second. Enabling at `0x665750` set actor
+`+0x2c` to one and requested release, allocation, and first mask fill
+with `0.1`. Refresh at `0x6668d0` at `1/60` requested a transform and
+mask update. Disabling cleared actor `+0x2c` and requested release;
+the next tick requested only a transform update. The three mode words
+stayed zero in both builds. Registry/factory, allocation, release,
+transform, and mask-fill callees were intercepted, so this bounds the
+tested callers, not the writes possible during a stock process startup.
+
+A neighboring-address census found eight distinct addresses and 20
+literal occurrences in the main image over `0x92c800`–`0x92caff`,
+identical in both dumps, and none in the mapped data section. Of the
+five nearby addresses other than the three words, four are the lazy
+manager pointer/guard and the projected path's two operands. The fifth
+is receiver scratch base `0x92c998`. The writer at `0x5fd690` checks
+the vertex count unsigned, flushes above 1497, and writes three
+36-byte vertices starting at `base + 36 * count`. In both builds a
+bounded replay at counts 0, 1497, 1500 and `0xffffffff` wrote only
+above the mode words. Count 1497 filled the last three vertices;
+the other two high counts reached the intercepted flush before
+resetting the write index. This rules out normal scratch publication
+as a writer, not arbitrary bulk writes through a more distant base.
+
+The lazy call supplies allocation and disposal callbacks `0x5fb760`
+and `0x5fb7c0` to the registry path. Both dumps construct the
+`object-manager-binPtrTree` on the heap (`0x5fb7e0`), with callback
+slots on that object, not at `0x92c97c`. Isolated construction and
+empty-manager teardown, with allocation and CRT string helpers
+substituted, did not write the watched globals.
+
+In both builds, the adjacent startup table entry at `0x8a17dc` and
+eight entries at `0x8a17f4`–`0x8a1810` preserved all three mode
+words, seeded first with zero and then with distinct nonzero values.
+The first initializes a heap-backed list and registers its disposer;
+the other eight set or read a one-byte guard at `0x975c5c` and
+register `0x5704e0`. Replaying the first entry's empty-list disposal
+also preserved the words. Allocation, deallocation and CRT callback
+registration were intercepted. In a separate nearby-write check,
+the eight 36-byte records at `0x92c600` occupy only
+`0x92c600`–`0x92c71f`, and bounded formatting calls with destination
+`0x92c778` and count `0x1ff` end before the shadow words. These
+checks do not cover every use of that buffer, full registry startup,
+populated resource disposal, or arbitrary computed writes.
+
+The shadow record itself was then replayed through the real resource
+registry in both dumps: cold singleton construction (`0x4054a0`),
+insertion of the `palObjectManager` record (`0x405630`, ID `0x3fe`),
+matching-key lookup without a second factory call, and populated
+registry teardown through its registered callback (`0x4054f0`).
+The native disposer called the shadow-manager destructor exactly once
+and left all three nonzero seeds unchanged. Allocation, CRT string
+and registration helpers and logging were substituted. This covers
+a populated registry containing the shadow-manager record, not a
+shadow manager containing loaded shadow assets or unrelated startup
+records.
+
+The populated render-resource teardown was tested separately in both
+dumps (`0x5fbba0` → `0x5fc900`). With a populated record and two
+camera records, the native path detached the world camera, cleared
+both cameras' raster pointers and their owning resource slots, and
+dispatched the expected frees without changing any mode word.
+RenderWare release and device callbacks were substituted, so this
+bounds the caller's stores, not external callback behavior.
+
+Both dumps also preserved three distinct nonzero mode words through
+`0x5fbe80` with native projected-pipeline branching and the native
+texture initializer. The replay covered the one-stage capability
+fallback, pipeline allocation failure, lock failure, texture
+allocation failure, and success. Success configured the
+texture's own mode/address bytes (`02 33`) rather than the receiver
+flags. RenderWare pipeline and allocation callbacks were substituted
+and the texture plugin list was empty, so this does not rule out
+indirect writes beyond those boundaries.
+
+The CRT startup dispatcher (`0x674ea0`) passes the ranges
+`[0x8a1b18, 0x8a1b2c)` and `[0x89e000, 0x8a1b14)` to the native
+initializer walker. In each dump, an isolated sweep of their 3,784
+non-null entries watched every native write overlapping
+`[0x92c984, 0x92c990)`, including same-value writes. With seeded
+callback-table state and heap helpers substituted, 824 entries
+returned; 90 stopped at unmapped reads and 2,870 at unmapped
+instruction fetches. No executed prefix wrote a mode word. This is
+not a full startup replay: effects of earlier entries were reset
+between calls, and all code beyond the stopped paths is untested.
+The mapped main and data sections also contain none of the three
+literal image-relative flag offsets.
+
+The incomplete slots and their fault addresses were identical in both
+dumps. The 2,960 slots split into seven groups: 2,864 at the page
+allocator reached through `0x8425b8`; 48 and 41 tree reads at
+`0x4a94d0` and `0x4be91f`; one vector copy at `0x60082c`; four CEGUI
+string growth calls at `0x12d8a40`; and two separate CRT calls to
+unmapped imports at `0x77105e70` and `0x76f81df0`.
+
+The allocator group ran in table order, carrying registry and heap
+state across entries. Its two lazy registries initialized natively;
+the replay provided zeroed, nonexecutable pages for the observed
+allocation calls and modeled the CRT heap. In each dump, all 2,864
+entries returned after 5,728 page allocations, leaving 264 distinct
+records in the primary registry. No write overlapped the 12 flag
+bytes, including same-value stores.
+
+The 89 tree entries returned in slot order with the native tree
+owners starting cold instead of reusing stale dump heap pointers.
+The first entry needed the `SoundClicked` event string: the retail
+IAT matched the shipped CEGUI exports, and the replay ran that
+string's own initializer and copy constructor in the relocated DLL.
+The four string-growth entries likewise returned with native CEGUI
+code, and the vector entry returned through its own cold constructor
+(`0x5eb990`). None of these 94 entries wrote any watched byte.
+The CRT heap was modeled, and only the called CEGUI code and its
+required initializer ran, not arbitrary DLL startup.
+
+The two CRT slots also returned without overlapping writes. A
+modeled zeroing heap allocation let `0x6742b4` publish its 20 file
+stream pointers and distinguish invalid from valid standard handles.
+The other slot installed its handler in a modeled exception-filter
+registration and saved the previous value. The handler itself was
+not invoked.
+
+All 2,960 previously stopped entries thus returned per dump without
+writing a mode word. These are separate bounded replays, not one
+process-wide startup.
+
+A separate mixed replay carried heap and registry state across 51
+selected slots in the dispatcher's C-before-C++ order: two CRT
+entries, 32 page-allocator entries, six from each tree group, four
+CEGUI string-growth entries and one vector entry. Both dumps returned
+from all 51 slots without a watched write. Each replay recorded 64
+page allocations and one CRT heap allocation, ending with 26 primary
+registry records at capacity 32. The native CRT path published all
+20 file-stream pointers and mapped the modeled standard descriptors
+to `[-1, -1, 2]`; it saved the prior exception filter but did not
+invoke it. This covers the selected states in sequence, not every
+cross-initializer interaction or full process startup.
+
+The populated texture-registry replay used the native registration
+and stream-registration wrappers (`0x691770`, `0x6a5bb0`) for plugins
+`0x110` and `0x11f`. Starting with a cold registry, they assigned
+offsets `0x58` and `0x5c` and grew the texture object to `0x64`.
+Native creation and destruction (`0x6913a0`, `0x691400`) visited
+both plugins. Direct calls into the registered readers on native
+memory streams exercised the `0x110` word read and the `0x11f`
+zero-count and one-record (kind 1) cases. The native reader copied
+the record's byte payload and 32-bit value, and destruction freed
+both payloads, the record array and the texture. Both dumps preserved
+the three mode words with no overlapping stores. The allocator and
+texture pool were modeled; this does not cover asset chunk dispatch,
+other record kinds, stream writers or copy callbacks.
+
+The projected draw callback (`0x5fc570`) also returned in both
+dumps with an opaque, untextured single-mesh packet and a synthetic
+stage-1 raster. Native wrappers bound the stage-1 texture, queued and
+flushed stage state before submitting the mesh, and unbound the
+texture afterward. Both indexed and nonindexed submissions reached
+their matching D3D9 vtable entries. Independently of the mesh path,
+seeding `0x92c994` to `0.0` and `1.0` submitted stage-1 state 2
+with values `0x12` and `2`, respectively. There were no writes to
+`[0x92c984, 0x92c990)` in any case. The COM device and RenderWare
+state get/set endpoints were substituted; this is a submission
+witness, not a live device-state or framebuffer comparison.
+
+An ordered replay of the 36 nearby entries at
+`[0x8a1790, 0x8a1820)` instead carried state across entries and ran the
+native walker (`0x674f88`) and CRT callback registration
+(`0x6738ba` → `0x67384d`). In both dumps the computed callback stores
+at `0x6738b0` landed in the callback heap buffer, not the shadow globals:
+37 appends with either a 128- or 16-byte initial allocation. Failing
+every growth from 16 bytes left four appends and 33 failed reallocations.
+The allocator, size query and reallocator were substituted. Populated
+cleanup at `0x5fb220`, with two linked heap nodes, unlinked and freed
+both nodes and the sentinel; a repeat call freed nothing. The native
+shadow-manager factory (`0x5fb760`) was also run with a successful and
+a null allocation. On success it filled the allocated object's
+callback slots, copied the registered type name into its own heap
+buffer, and disposal (`0x5fb7c0`) released both allocations. CRT
+allocation, deallocation, string length and copy were substituted.
+All these paths preserved the three distinct nonzero seeds. They do
+not cover arbitrary factory hooks.
+
+The nearby buffer at `0x92c778` has 168 literal occurrences in each
+main image. Sixty pass it to the native formatter (`0x675244`) with
+a count of `0x1ff`; the native `%s` replay with 510, 511, 512 and
+1,024 input bytes wrote no higher than `0x92c976`, including on
+truncation. Three setters at `0x5ecc5d`, `0x5ecc98`, and `0x5eccdd`
+publish the buffer address to an object field after formatting, not
+to a mode word. This bounds those format writes, not arbitrary
+stores through all other aliases. No mode writer was identified;
+external calls, unresolved startup paths, and other indirect
+writers remain outside the coverage. None of these replays establishes
+live flag values.
+
+The implemented world-triangle fallback uses the stock strength of
+`1.0` (`0x8bf380`, read at `0x5fd3ea`), distinct from the `0.1` passed
+at actor initialization (`0x6657ac`). The alternative projected
+world/clump branch remains unimplemented.
+
+#### Remaining field-rendering validation
+
+Final color and depth parity still need a retail capture at the same
+camera, actor pose, scene time, and graphics settings. For the M01/1
+shadow, compare footprint, offset, softness, and attenuation on the same
+receiver. For the remaining box atomics, inspect actual draw submission
+and depth at the authored NPC or monster placements above. The observed
+asset flags and offline loader paths do not settle either live result.
