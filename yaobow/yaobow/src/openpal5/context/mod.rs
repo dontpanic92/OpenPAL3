@@ -88,6 +88,7 @@ struct Npc {
     wander: actors::NpcWander,
     follow_dist: f32,
     follow: Option<actors::NpcFollow>,
+    carrier: Option<actors::ActorCarrier>,
 }
 
 struct WorldEffect {
@@ -282,7 +283,7 @@ pub struct Pal5ScriptContext {
     cinematic_lighting: bool,
     player_move_target: Option<Vec3>,
     player_script_move: actors::PlayerScriptedMove,
-    player_carrier: Option<actors::PlayerCarrier>,
+    player_carrier: Option<actors::ActorCarrier>,
     player_anim: Option<i32>,
     player_light: Option<point_light::PlayerPointLight>,
 

@@ -1497,6 +1497,19 @@ the rider position after NPC motion and before camera and effect updates.
 It clears the link on carrier removal or replacement and on scene reload;
 attachment itself does not change player control or collision settings.
 
+Prequel also registers `npc.AttachNpc(rider, carrier, x, y, z)` (`0x9ca880`);
+PAL5 does not register that NPC command. The deferred callback resolves
+both handles and converts the three truncated offset arguments to floats
+(`0x8af63d`–`0x8af6aa`). It stores the carrier and the supplied offset
+without moving the rider immediately or stopping its tasks (`0x8125f0`).
+The NPC update adds the offset directly to the carrier's current XYZ and
+sets position only (`0x810170`–`0x810208`). In Prequel `mainline/m037_7.lua`,
+four NPCs use distinct offsets to ride the ship as it runs `FloatTo`.
+The port applies those offsets after NPC motion, before updating the player
+carrier and camera. It clears links when their carrier is removed or
+replaced. Native attachment serialization and exact per-actor tick timing
+for chained attachments are outside this route.
+
 Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
 the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;
 PAL5Q `0x8b5040`/`0x8b5460`). The task captures the actor speed scale against

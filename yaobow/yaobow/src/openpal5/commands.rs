@@ -636,6 +636,7 @@ pub(super) fn create_lua_vm(
         cmd!(vm, "npc", "__MoveBackTo", npc_move_back_to, handle: number, x: number, z: number => num);
         cmd!(vm, "npc", "__DashTo", npc_dash_to, handle: number, x: number, z: number => num);
         cmd!(vm, "npc", "__FloatTo", npc_float_to, handle: number, x: number, y: number, z: number => num);
+        cmd!(vm, "npc", "AttachNpc", npc_attach_npc, rider: number, carrier: number, x: number, y: number, z: number);
     } else {
         cmd!(vm, "npc", "MoveTo", npc_move_to, handle: number, x: number, z: number);
         cmd!(vm, "npc", "RunTo", npc_run_to, handle: number, x: number, z: number);

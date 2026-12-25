@@ -66,18 +66,35 @@ pub(super) struct PlayerScriptedMove {
     backward_rate: Option<f32>,
 }
 
-pub(super) struct PlayerCarrier {
+#[derive(Clone, Copy)]
+pub(super) struct ActorCarrier {
     handle: i32,
     offset: Vec3,
 }
 
-impl PlayerCarrier {
-    fn attach(handle: i32, player_pos: Vec3, npcs: &HashMap<i32, Npc>) -> Option<Self> {
+impl ActorCarrier {
+    fn capture_offset(handle: i32, player_pos: Vec3, npcs: &HashMap<i32, Npc>) -> Option<Self> {
         let carrier_pos = npcs.get(&handle)?.entity.transform().borrow().position();
         Some(Self {
             handle,
             offset: Vec3::sub(&player_pos, &carrier_pos),
         })
+    }
+
+    fn update_npc_carriers(npcs: &mut HashMap<i32, Npc>, order: &[i32]) {
+        for handle in order {
+            let Some(carrier) = npcs.get(handle).and_then(|npc| npc.carrier) else {
+                continue;
+            };
+            let position = carrier.rider_position(npcs);
+            if let Some(npc) = npcs.get_mut(handle) {
+                if let Some(position) = position {
+                    npc.entity.transform().borrow_mut().set_position(&position);
+                } else {
+                    npc.carrier = None;
+                }
+            }
+        }
     }
 
     fn rider_position(&self, npcs: &HashMap<i32, Npc>) -> Option<Vec3> {
@@ -867,6 +884,7 @@ impl Pal5ScriptContext {
                 npc.entity.transform().borrow_mut().set_position(&next);
             }
         }
+        ActorCarrier::update_npc_carriers(&mut self.npcs, &self.npc_contact_order);
         for (handle, animation) in animation_chains {
             self.npc_set_anim(handle as f64, animation as f64);
         }
@@ -1273,7 +1291,8 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: invalid player.AttachNpc handle {handle}");
             return;
         }
-        let Some(carrier) = PlayerCarrier::attach(handle_id as i32, self.player_pos, &self.npcs)
+        let Some(carrier) =
+            ActorCarrier::capture_offset(handle_id as i32, self.player_pos, &self.npcs)
         else {
             log::warn!("PAL5: player.AttachNpc could not find NPC {handle}");
             return;
@@ -1547,6 +1566,7 @@ impl Pal5ScriptContext {
                     wander: NpcWander::new(origin),
                     follow_dist: NPC_DEFAULT_FOLLOW_DIST,
                     follow: None,
+                    carrier: None,
                 },
             );
             let default = if matches!(placement, NpcPlacement::Monster) {
@@ -1809,6 +1829,30 @@ impl Pal5ScriptContext {
 
     pub fn npc_dash_to(&mut self, handle: f64, x: f64, z: f64) -> f64 {
         self.npc_run_to(handle, x, z)
+    }
+
+    pub fn npc_attach_npc(&mut self, rider: f64, carrier: f64, x: f64, y: f64, z: f64) {
+        let args = [rider, carrier, x, y, z].map(f64::trunc);
+        if !args
+            .iter()
+            .all(|arg| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(arg))
+        {
+            log::warn!("PAL5Q: invalid npc.AttachNpc arguments");
+            return;
+        }
+        let [rider, carrier, x, y, z] = args.map(|arg| arg as i32);
+        if rider == carrier || !self.npcs.contains_key(&carrier) {
+            log::warn!("PAL5Q: npc.AttachNpc has invalid carrier {carrier} for rider {rider}");
+            return;
+        }
+        let Some(npc) = self.npcs.get_mut(&rider) else {
+            log::warn!("PAL5Q: npc.AttachNpc could not find rider {rider}");
+            return;
+        };
+        npc.carrier = Some(ActorCarrier {
+            handle: carrier,
+            offset: Vec3::new(x as f32, y as f32, z as f32),
+        });
     }
 
     pub fn npc_follow(&mut self, handle: f64, target: f64) {
@@ -2135,6 +2179,9 @@ impl Pal5ScriptContext {
         }
         self.interactables.retain(|item| item.handle != handle);
         for npc in self.npcs.values_mut() {
+            if npc.carrier.is_some_and(|carrier| carrier.handle == handle) {
+                npc.carrier = None;
+            }
             if npc
                 .follow
                 .as_ref()
@@ -2979,6 +3026,7 @@ mod tests {
             wander: NpcWander::new(Vec3::new(0.0, 0.0, 0.0)),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+            carrier: None,
         };
         let start = 170.0f32.to_radians();
         set_npc_facing(&mut npc, start.sin(), start.cos());
@@ -3447,7 +3495,49 @@ mod tests {
             wander: NpcWander::new(position),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+            carrier: None,
         }
+    }
+
+    #[test]
+    fn npc_carriers_apply_authored_offsets_without_turning_riders() {
+        let origin = Vec3::new(100.0, 20.0, 200.0);
+        let mut npcs = HashMap::from([
+            (499, test_npc(610, 0, origin)),
+            (1, test_npc(1, 0, Vec3::new(-95.0, 100.0, 10.0))),
+            (2, test_npc(2, 0, Vec3::new(-30.0, 25.0, 60.0))),
+        ]);
+        for (rider, offset) in [
+            (1, Vec3::new(-116.0, 337.0, 659.0)),
+            (2, Vec3::new(-118.0, 332.0, 640.0)),
+        ] {
+            let npc = npcs.get_mut(&rider).unwrap();
+            npc.carrier = Some(ActorCarrier {
+                handle: 499,
+                offset,
+            });
+            set_npc_facing(npc, -1.0, 0.0);
+        }
+        let ship = &npcs[&499];
+        ship.entity
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2)
+            .set_position(&Vec3::new(400.0, -42.0, 350.0));
+
+        ActorCarrier::update_npc_carriers(&mut npcs, &[499, 1, 2]);
+        for (rider, expected) in [(1, [284.0, 295.0, 1009.0]), (2, [282.0, 290.0, 990.0])] {
+            let npc = &npcs[&rider];
+            let pos = npc.entity.transform().borrow().position();
+            assert_eq!([pos.x, pos.y, pos.z], expected);
+            assert_eq!([npc.facing.x, npc.facing.z], [-1.0, 0.0]);
+        }
+
+        npcs.remove(&499);
+        ActorCarrier::update_npc_carriers(&mut npcs, &[1, 2]);
+        assert!(npcs[&1].carrier.is_none() && npcs[&2].carrier.is_none());
+        let pos = npcs[&1].entity.transform().borrow().position();
+        assert_eq!([pos.x, pos.y, pos.z], [284.0, 295.0, 1009.0]);
     }
 
     #[test]
@@ -3456,8 +3546,8 @@ mod tests {
         let rider = Vec3::new(13.0, 24.0, 25.0);
         let target = Vec3::new(50.0, 120.0, -30.0);
         let mut npcs = HashMap::from([(101, test_npc(101, 1, origin))]);
-        let carrier = PlayerCarrier::attach(101, rider, &npcs).unwrap();
-        assert!(PlayerCarrier::attach(102, rider, &npcs).is_none());
+        let carrier = ActorCarrier::capture_offset(101, rider, &npcs).unwrap();
+        assert!(ActorCarrier::capture_offset(102, rider, &npcs).is_none());
         let npc = npcs.get_mut(&101).unwrap();
         npc.entity
             .transform()
