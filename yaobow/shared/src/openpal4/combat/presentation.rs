@@ -43,8 +43,7 @@ use crate::{
         Pal4TextureResolver, TextureResolver,
         dff::{
             DffLoaderConfig, PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG,
-            create_entity_from_dff_chunks, create_pal4_actor_entity_from_dff_chunks,
-            create_pal4_field_weapon_from_dff_chunks,
+            create_entity_from_dff_chunks, create_pal4_weapon_from_dff_chunks,
         },
     },
     openpal4::{
@@ -5813,9 +5812,7 @@ fn attach_weapon_to_actor(
         if hook_model.is_empty() {
             continue;
         }
-        if let Some(weapon_entity) =
-            load_weapon_entity(loader, hook_model, texture, hook_name, false)
-        {
+        if let Some(weapon_entity) = load_weapon_entity(loader, hook_model, texture, hook_name) {
             hook_entity.attach(weapon_entity.clone());
             attached_entities.push(weapon_entity);
             if weapon_kind != EquipmentType::DualSwords {
@@ -5933,7 +5930,6 @@ pub(in crate::openpal4) fn load_weapon_entity(
     model: &str,
     texture: &str,
     hook_name: &str,
-    field: bool,
 ) -> Option<ComRc<IEntity>> {
     let valid = |name: &str| {
         name.chars()
@@ -5957,36 +5953,14 @@ pub(in crate::openpal4) fn load_weapon_entity(
     let config = DffLoaderConfig::new(&resolver);
     let replacement = (!texture.is_empty()).then(|| format!("pal4-combat-wp:{path}#{texture}"));
     let name = format!("combat-weapon-{model}-{hook_name}");
-    if field {
-        return Some(create_pal4_field_weapon_from_dff_chunks(
-            &factory,
-            vfs,
-            Path::new(&path),
-            name,
-            &config,
-            &mut chunks,
-            replacement.as_deref(),
-        ));
-    }
-    if let Some(key) = replacement {
-        for chunk in &mut chunks {
-            for geometry in &mut chunk.geometries {
-                for material in &mut geometry.materials {
-                    if let Some(diffuse) = &mut material.texture {
-                        diffuse.name = key.clone();
-                    }
-                }
-            }
-        }
-    }
-    Some(create_pal4_actor_entity_from_dff_chunks(
+    Some(create_pal4_weapon_from_dff_chunks(
         &factory,
         vfs,
         Path::new(&path),
         name,
         &config,
-        &chunks,
-        false,
+        &mut chunks,
+        replacement.as_deref(),
     ))
 }
 

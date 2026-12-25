@@ -294,7 +294,7 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
 }
 
 #[cfg(feature = "pal4")]
-pub(crate) fn create_pal4_field_weapon_from_dff_chunks(
+pub(crate) fn create_pal4_weapon_from_dff_chunks(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
     path: &Path,
@@ -327,13 +327,13 @@ pub(crate) fn create_pal4_field_weapon_from_dff_chunks(
                     }
                     Ok(false) => {}
                     Err(error) => log::warn!(
-                        "PAL4 field weapon texture replacement skipped for {path:?}: {error:#}"
+                        "PAL4 weapon texture replacement skipped for {path:?}: {error:#}"
                     ),
                 }
             }
         } else {
             log::warn!(
-                "Missing PAL4 field weapon texture {} for {path:?}",
+                "Missing PAL4 weapon texture {} for {path:?}",
                 resolver.source_texture_name(replacement)
             );
         }
@@ -346,7 +346,7 @@ pub(crate) fn create_pal4_field_weapon_from_dff_chunks(
         true,
         config,
         chunks,
-        DffHooks::Pal4FieldWeapon,
+        DffHooks::Pal4Weapon,
     )
 }
 
@@ -358,7 +358,7 @@ enum DffHooks {
     #[cfg(feature = "pal4")]
     Pal4FieldActor,
     #[cfg(feature = "pal4")]
-    Pal4FieldWeapon,
+    Pal4Weapon,
     #[cfg(feature = "pal4")]
     Pal4FieldWorldLayer,
     #[cfg(feature = "pal4")]
@@ -375,6 +375,7 @@ impl DffHooks {
             #[cfg(all(feature = "pal4", vulkan))]
             Self::Pal4
             | Self::Pal4FieldActor
+            | Self::Pal4Weapon
             | Self::Pal4FieldWorldLayer
             | Self::Pal4WorldLayer
             | Self::Pal4Object => true,
@@ -409,7 +410,7 @@ impl DffHooks {
     fn captures_hef_hooks(self) -> bool {
         match self {
             #[cfg(feature = "pal4")]
-            Self::Pal4 | Self::Pal4FieldActor | Self::Pal4FieldWeapon | Self::Pal4Object => true,
+            Self::Pal4 | Self::Pal4FieldActor | Self::Pal4Weapon | Self::Pal4Object => true,
             _ => false,
         }
     }
@@ -561,7 +562,7 @@ fn load_clump(
         config.texture_resolver
     };
     #[cfg(all(feature = "pal4", vulkan))]
-    let reflection = if matches!(hooks, DffHooks::Pal4Object | DffHooks::Pal4FieldWeapon) {
+    let reflection = if matches!(hooks, DffHooks::Pal4Object | DffHooks::Pal4Weapon) {
         pal4_reflection::load(chunk, vfs, path, config.texture_resolver).unwrap_or_else(|error| {
             log::warn!("PAL4 material reflection skipped for {path:?}: {error:#}");
             None

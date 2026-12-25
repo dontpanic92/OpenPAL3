@@ -2436,7 +2436,7 @@ impl Pal4Scene {
                 );
                 continue;
             };
-            let Some(model) = load_weapon_entity(loader, asset, &equip.texture, hand, true) else {
+            let Some(model) = load_weapon_entity(loader, asset, &equip.texture, hand) else {
                 log::warn!("Could not load PAL4 field weapon {asset:?}");
                 continue;
             };
@@ -8643,7 +8643,7 @@ mod tests {
     #[cfg(vulkan)]
     #[test]
     #[ignore = "requires original PAL4 weapons and reflection maps; set PAL4_ASSET_ROOT"]
-    fn pal4_stock_environment_tracks_field_weapon_texture_replacement() {
+    fn pal4_stock_environment_tracks_equipped_weapon_texture_replacement() {
         use super::super::object_blend::tests::eft_fixture_loader;
         use crate::programs::PAL4_ENVIRONMENT_PROGRAM;
         use radiance::components::mesh::static_mesh::StaticMeshComponent;
@@ -8652,16 +8652,20 @@ mod tests {
             std::env::var("PAL4_ASSET_ROOT").unwrap(),
             None,
         ));
-        for (model, override_name, field, expected) in [
-            ("WTA", "", true, Some(("WTA1", 13_u8))),
-            ("WTA", "WTA2", true, Some(("WTA2", 36))),
-            ("WTA", "missing_stock_texture", true, Some(("WTA1", 13))),
-            ("WL05", "", true, None),
-            ("WTA", "WTA2", false, None),
+        let catalog = loader.gameplay_catalog().unwrap();
+        let equipped = &catalog.equipment[&3503];
+        for (model, override_name, expected) in [
+            ("WTA", "", Some(("WTA1", 13_u8))),
+            (
+                equipped.model.as_str(),
+                equipped.texture.as_str(),
+                Some(("WTA2", 36)),
+            ),
+            ("WTA", "missing_stock_texture", Some(("WTA1", 13))),
+            ("WL05", "", None),
         ] {
-            let mut entities = vec![
-                load_weapon_entity(&loader, model, override_name, "hook_LHWeapon", field).unwrap(),
-            ];
+            let mut entities =
+                vec![load_weapon_entity(&loader, model, override_name, "hook_LHWeapon").unwrap()];
             let mut found = false;
             let mut geometry_count = 0;
             while let Some(entity) = entities.pop() {
