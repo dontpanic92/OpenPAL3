@@ -38,7 +38,7 @@ use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
 
-use shared::openpal5::asset_loader::AssetLoader;
+use shared::openpal5::asset_loader::{AssetLoader, TitleDefinition};
 use shared::openpal5::scene::Pal5Scene;
 use shared::openpal5::script::ScriptIndex;
 
@@ -186,6 +186,45 @@ impl TitleProgress {
             _ => 0,
         }
     }
+
+    fn can_equip(&self, role: i32, id: i32, definition: &TitleDefinition) -> bool {
+        self.status(id) == 1 && role & definition.role_mask != 0
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct EquippedTitles(HashMap<i32, i32>);
+
+impl EquippedTitles {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn get(&self, role: i32) -> Option<i32> {
+        self.0.get(&role).copied()
+    }
+
+    fn select(
+        &mut self,
+        role: i32,
+        title: Option<i32>,
+        progress: &TitleProgress,
+        definitions: &std::collections::BTreeMap<i32, TitleDefinition>,
+    ) -> bool {
+        if let Some(id) = title {
+            if !definitions
+                .get(&id)
+                .is_some_and(|definition| progress.can_equip(role, id, definition))
+            {
+                return false;
+            }
+            self.0.insert(role, id);
+        } else {
+            self.0.remove(&role);
+        }
+        true
+    }
 }
 
 fn title_arg(value: f64) -> Option<i32> {
@@ -211,6 +250,8 @@ pub struct Pal5SaveData {
     pub player_weapons: HashMap<i32, i32>,
     #[serde(default, skip_serializing_if = "TitleProgress::is_empty")]
     title_progress: TitleProgress,
+    #[serde(default, skip_serializing_if = "EquippedTitles::is_empty")]
+    equipped_titles: EquippedTitles,
     pub flags: HashMap<i32, i32>,
     #[serde(default)]
     difficulty: difficulty::Difficulty,
@@ -311,6 +352,7 @@ pub struct Pal5ScriptContext {
     world_effects: Vec<WorldEffect>,
     player_weapons: HashMap<i32, i32>,
     title_progress: TitleProgress,
+    equipped_titles: EquippedTitles,
     party: Vec<i32>,
     player_pos: Vec3,
     player_facing: Vec3,
@@ -444,6 +486,7 @@ impl Pal5ScriptContext {
             world_effects: Vec::new(),
             player_weapons: HashMap::new(),
             title_progress: TitleProgress::default(),
+            equipped_titles: EquippedTitles::default(),
             party: Vec::new(),
             player_pos: Vec3::new_zeros(),
             player_facing: Vec3::new(0.0, 0.0, 1.0),
@@ -679,6 +722,7 @@ impl Pal5ScriptContext {
             party: self.party.clone(),
             player_weapons: self.player_weapons.clone(),
             title_progress: self.title_progress.clone(),
+            equipped_titles: self.equipped_titles.clone(),
             flags: self.flags.clone(),
             difficulty: self.difficulty,
             inventory: self.inventory.clone(),
@@ -791,6 +835,7 @@ impl Pal5ScriptContext {
         self.party = data.party;
         self.player_weapons = data.player_weapons;
         self.title_progress = data.title_progress;
+        self.equipped_titles = data.equipped_titles;
         self.player_facing = Vec3::new(
             data.player_facing[0],
             data.player_facing[1],
@@ -1258,6 +1303,18 @@ impl Pal5ScriptContext {
         f64::from(self.title_progress.status(id))
     }
 
+    pub fn player_get_title(&self, role: f64) -> f64 {
+        let Some(role) = title_arg(role) else {
+            log::warn!("PAL5Q: invalid player.GetTitle({role})");
+            return 0.0;
+        };
+        if !self.party.contains(&role) {
+            log::warn!("PAL5Q: player.GetTitle could not find party role {role}");
+            return 0.0;
+        }
+        f64::from(self.equipped_titles.get(role).unwrap_or(0))
+    }
+
     pub fn global_begin_scene(&mut self) {
         if !self.scene_loaded && self.game != shared::GameType::PAL5Q {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
@@ -1690,6 +1747,28 @@ mod tests {
     }
 
     #[test]
+    fn earned_titles_can_be_shared_but_replacements_and_clears_are_per_role() {
+        let label = |role_mask| TitleDefinition {
+            name: String::new(),
+            role_mask,
+        };
+        let definitions = [(6057, label(1023)), (6058, label(1023)), (6080, label(1))].into();
+        let progress = TitleProgress(HashMap::from([(6057, 1), (6058, 0), (6080, 1)]));
+        let mut equipped = EquippedTitles::default();
+        assert!(equipped.select(1, Some(6057), &progress, &definitions));
+        assert!(equipped.select(2, Some(6057), &progress, &definitions));
+        assert!(!equipped.select(2, Some(6058), &progress, &definitions));
+        assert!(!equipped.select(2, Some(6080), &progress, &definitions));
+        assert!(!equipped.select(2, Some(7000), &progress, &definitions));
+        assert!(equipped.select(1, Some(6080), &progress, &definitions));
+        assert_eq!(equipped.get(1), Some(6080));
+        assert_eq!(equipped.get(2), Some(6057));
+        assert!(equipped.select(1, None, &progress, &definitions));
+        assert_eq!(equipped.get(1), None);
+        assert_eq!(equipped.get(2), Some(6057));
+    }
+
+    #[test]
     fn pal5_save_data_json_round_trip_preserves_story_state() {
         let mut flags = HashMap::new();
         flags.insert(5001, 17);
@@ -1706,6 +1785,7 @@ mod tests {
             party: vec![1, 2],
             player_weapons: HashMap::from([(2, 2073)]),
             title_progress: TitleProgress(HashMap::from([(6057, 1), (6058, 0)])),
+            equipped_titles: EquippedTitles(HashMap::from([(1, 6057), (2, 6057)])),
             flags,
             difficulty: difficulty::Difficulty::Hard,
             inventory,
@@ -1719,10 +1799,12 @@ mod tests {
         original.play_time_seconds = None;
         original.thumbnail_png = None;
         original.title_progress = TitleProgress::default();
+        original.equipped_titles = EquippedTitles::default();
         let json = serde_json::to_string(&original).expect("serialize PAL5-shaped save");
         assert!(!json.contains("play_time_seconds"));
         assert!(!json.contains("thumbnail_png"));
         assert!(!json.contains("title_progress"));
+        assert!(!json.contains("equipped_titles"));
         let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, original);
     }

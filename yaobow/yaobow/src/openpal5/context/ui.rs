@@ -226,7 +226,22 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn party_member_display_name(id: i32) -> &'static str {
+    fn party_member_display_name(&self, id: i32) -> &'static str {
+        if self.game == shared::GameType::PAL5Q {
+            return match id {
+                1 => "夏侯瑾轩",
+                2 => "瑕",
+                4 => "姜承",
+                8 => "暮菖兰",
+                16 => "谢沧行",
+                32 => "皇甫卓",
+                64 => "龙溟",
+                128 => "凌波",
+                256 => "厉岩",
+                512 => "结萝",
+                _ => "队友",
+            };
+        }
         match id {
             1 | 101 => "姜云凡",
             2 | 104 => "小蛮",
@@ -234,6 +249,51 @@ impl Pal5ScriptContext {
             8 | 102 => "唐雨柔",
             _ => "队友",
         }
+    }
+
+    fn draw_title_selection(&self, ui: &imgui::Ui) -> Option<(i32, Option<i32>)> {
+        if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
+            return None;
+        }
+        let definitions = self.asset_loader.titles();
+        ui.separator();
+        ui.text("称号");
+        if definitions.is_empty() {
+            ui.text_disabled("称号资料不可用");
+        }
+        for &role in &self.party {
+            let current = self.equipped_titles.get(role);
+            let preview = match current {
+                Some(id) => definitions
+                    .get(&id)
+                    .map(|title| title.name.clone())
+                    .unwrap_or_else(|| format!("称号 #{id}")),
+                None => "未装备".into(),
+            };
+            ui.text(self.party_member_display_name(role));
+            ui.same_line();
+            ui.set_next_item_width(180.0);
+            if let Some(_combo) = ui.begin_combo(format!("##title_role_{role}"), preview) {
+                if ui
+                    .selectable_config("未装备")
+                    .selected(current.is_none())
+                    .build()
+                {
+                    return Some((role, None));
+                }
+                for (&id, title) in definitions {
+                    if self.title_progress.can_equip(role, id, title)
+                        && ui
+                            .selectable_config(format!("{}##title_{id}", title.name))
+                            .selected(current == Some(id))
+                            .build()
+                    {
+                        return Some((role, Some(id)));
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn update_pause_menu(&mut self) {
@@ -244,11 +304,15 @@ impl Pal5ScriptContext {
         let progress = self.flags.get(&5001).copied().unwrap_or(0);
         let money = self.money;
         let party_label = if self.party.is_empty() {
-            "姜云凡".to_string()
+            if self.game == shared::GameType::PAL5Q {
+                "—".to_string()
+            } else {
+                "姜云凡".to_string()
+            }
         } else {
             self.party
                 .iter()
-                .map(|&id| Self::party_member_display_name(id))
+                .map(|&id| self.party_member_display_name(id))
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
@@ -258,6 +322,7 @@ impl Pal5ScriptContext {
         let mut save_slot: Option<i32> = None;
         let mut load_slot: Option<i32> = None;
         let mut close_menu = false;
+        let mut title_selection = None;
 
         let ui = self.ui.ui();
         let [w, h] = ui.io().display_size;
@@ -285,6 +350,7 @@ impl Pal5ScriptContext {
                     if ui.button(format!("保存##save_{slot}")) {
                         save_slot = Some(slot);
                     }
+                    title_selection = self.draw_title_selection(ui);
                     if summary.is_some() {
                         ui.same_line();
                         if ui.button(format!("读取##load_{slot}")) {
@@ -302,7 +368,16 @@ impl Pal5ScriptContext {
                 }
             });
 
-        if let Some(slot) = save_slot {
+        if let Some((role, title)) = title_selection {
+            if !self.equipped_titles.select(
+                role,
+                title,
+                &self.title_progress,
+                self.asset_loader.titles(),
+            ) {
+                self.pause_status_msg = Some("无法装备此称号".into());
+            }
+        } else if let Some(slot) = save_slot {
             match self.save_to_slot(slot) {
                 Ok(_) => {
                     self.refresh_pause_slot_summaries();

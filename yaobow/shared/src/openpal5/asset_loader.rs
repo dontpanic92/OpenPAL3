@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{Cursor, ErrorKind, Read},
     path::Path,
     rc::Rc,
@@ -105,6 +105,11 @@ enum ModelUsage {
     UnlitEffect,
 }
 
+pub struct TitleDefinition {
+    pub name: String,
+    pub role_mask: i32,
+}
+
 pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     loose_files: LocalFs,
@@ -121,6 +126,7 @@ pub struct AssetLoader {
     battle_teams: HashMap<u32, BattleTeam>,
     weapon_models: HashMap<i32, [u32; 2]>,
     weapon_mounts: HashMap<usize, WeaponMount>,
+    titles: BTreeMap<i32, TitleDefinition>,
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
@@ -194,6 +200,17 @@ impl AssetLoader {
             .map(|raw| parse_weapon_mounts(&decode_gbk(raw)))
             .unwrap_or_default();
         let strings = load_strings(&vfs);
+        let titles = if prequel {
+            match vfs.read_to_end("/Config/Data/title.xml") {
+                Ok(raw) => parse_title_definitions(&decode_gbk(raw)),
+                Err(error) => {
+                    log::warn!("PAL5Q: could not load title definitions: {error}");
+                    BTreeMap::new()
+                }
+            }
+        } else {
+            BTreeMap::new()
+        };
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
         let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
         Rc::new(Self {
@@ -212,6 +229,7 @@ impl AssetLoader {
             battle_teams,
             weapon_models,
             weapon_mounts,
+            titles,
             strings,
             music_paths,
             sound_paths,
@@ -462,6 +480,10 @@ impl AssetLoader {
     /// Read a raw asset file (e.g. a terrain `.dds`) from the vfs.
     pub fn read_file(&self, path: &str) -> anyhow::Result<Vec<u8>> {
         Ok(self.vfs.read_to_end(path)?)
+    }
+
+    pub fn titles(&self) -> &BTreeMap<i32, TitleDefinition> {
+        &self.titles
     }
 
     pub(super) fn sprite_uvlist(&self) -> Option<&fileformats::pal5::uvlist::UvListFile> {
@@ -1034,6 +1056,18 @@ fn xml_attr(row: &str, name: &str) -> Option<String> {
     let marker = format!("{name}=\"");
     let rest = row.split_once(&marker)?.1;
     Some(rest.split_once('"')?.0.to_string())
+}
+
+fn parse_title_definitions(text: &str) -> BTreeMap<i32, TitleDefinition> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with("<row "))
+        .filter_map(|row| {
+            let id = xml_attr(row, "编号")?.parse().ok()?;
+            let name = xml_attr(row, "名称")?;
+            let role_mask = xml_attr(row, "角色")?.parse().ok()?;
+            Some((id, TitleDefinition { name, role_mask }))
+        })
+        .collect()
 }
 
 struct NpcModel {
@@ -1958,6 +1992,19 @@ indoor=2
         assert_eq!(scripts.get(&24), Some(&1118));
         assert!(!maps.contains_key(&12));
         assert_eq!(indoor_flags, [(14, 1), (26, 2)].into_iter().collect());
+    }
+
+    #[test]
+    fn parse_title_definitions_reads_names_and_eligibility_masks() {
+        let text = r#"<data>
+            <row 编号="6080" 名称="锦书难书" 角色="1" />
+            <row 编号="6057" 名称="疾风太保" 角色="1023" />
+        </data>"#;
+        let titles = parse_title_definitions(text);
+        assert_eq!(titles.keys().copied().collect::<Vec<_>>(), [6057, 6080]);
+        assert_eq!(titles[&6080].name, "锦书难书");
+        assert_eq!(titles[&6080].role_mask, 1);
+        assert_eq!(titles[&6057].role_mask, 1023);
     }
 
     #[test]

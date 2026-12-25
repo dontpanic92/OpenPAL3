@@ -607,6 +607,7 @@ pub(super) fn create_lua_vm(
     if prequel {
         cmd!(vm, "player", "AddTitleList", player_add_title, id: number, state: number);
         cmd!(vm, "player", "GetTitleStat", player_get_title_status, id: number => num);
+        cmd!(vm, "player", "GetTitle", player_get_title, role: number => num);
     }
     vm.register_namespaced(
         "player",

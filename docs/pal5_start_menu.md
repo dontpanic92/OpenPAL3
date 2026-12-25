@@ -1532,8 +1532,15 @@ through this command (`0x8a9a30`, `0x830ed0`). `player.GetTitleStat(id)`
 returns 0 for an unlisted or unrecognized state, 2 for discovered, and 1
 for earned (`0x8aa360`). For example, `xuanguangdianhuanjing.lua` discovers
 6057 and 6058, then `fengyin.lua` awards them based on the trial result.
-The port preserves discovery and awards in its save data; the title screen,
-equip action, and equipped speed bonuses are separate from progression.
+The port preserves discovery and awards in its save data. Prequel's pause
+menu lets each party role equip an earned title allowed by `title.xml`'s
+role mask, or clear its title. Retail selection sets the role's type-6
+equipment slot and ORs the role into the title's wearer mask (`0x82f80c`–
+`0x82f857`); clearing removes just that role (`0x8d86f4`–`0x8d8742`).
+Accordingly, two eligible roles may equip the same title independently.
+`player.GetTitle(role)` queries that role's equipped ID, or 0 if none
+(`0x8aa220`). Selections persist in port saves; passive equipment effects
+such as movement bonuses are not applied by this change.
 
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
 and `(x, z[, wait])` in PAL5Q (`0x8ae480`), where it addresses the active
