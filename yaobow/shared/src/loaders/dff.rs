@@ -4300,7 +4300,12 @@ mod lightmap_cache_key_tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let config = DffLoaderConfig::new(&Pal4TextureResolver);
-        for (model, expected) in [("494", 2), ("495", 1), ("496", 1), ("497", 1)] {
+        for (model, expected) in [
+            ("494", &[1, 4][..]),
+            ("495", &[10][..]),
+            ("496", &[5][..]),
+            ("497", &[12][..]),
+        ] {
             let path = format!("/gamedata/PALActor/{model}/{model}.dff");
             let path = Path::new(&path);
             let chunks = read_dff_model(&vfs, path).unwrap();
@@ -4316,7 +4321,7 @@ mod lightmap_cache_key_tests {
                     field,
                 );
                 let mut entities = vec![entity];
-                let mut untextured = 0;
+                let mut untextured = Vec::new();
                 let mut draws = 0;
                 while let Some(entity) = entities.pop() {
                     if let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid()) {
@@ -4330,8 +4335,14 @@ mod lightmap_cache_key_tests {
                             {
                                 continue;
                             }
-                            untextured += 1;
+                            untextured.push(geometry.indices.len() / 3);
                             assert_eq!(geometry.material.program(), &PAL4_ACTOR_LIT_PROGRAM);
+                            assert_eq!(geometry.material.blend(), BlendMode::Opaque);
+                            assert_eq!(
+                                geometry.material.depth(),
+                                radiance::rendering::DepthMode::TestWrite
+                            );
+                            assert_eq!(geometry.material.cull(), CullMode::Back);
                             assert_eq!(
                                 geometry.material.params().tint,
                                 [150.0 / 255.0, 150.0 / 255.0, 150.0 / 255.0, 1.0]
@@ -4341,9 +4352,10 @@ mod lightmap_cache_key_tests {
                     }
                     entities.extend(entity.children());
                 }
+                untextured.sort_unstable();
                 assert_eq!(
                     untextured,
-                    if field { expected } else { 0 },
+                    if field { expected } else { &[] },
                     "{model} field={field}"
                 );
                 draw_counts.push(draws);
@@ -4352,6 +4364,117 @@ mod lightmap_cache_key_tests {
                 draw_counts.iter().all(|&count| count == draw_counts[0]),
                 "{model}"
             );
+        }
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_stock_toe_box_keeps_its_rigid_frame_and_depth_state() {
+        use crate::loaders::Pal4TextureResolver;
+        use radiance::{
+            math::Transform,
+            rendering::{DepthMode, HeadlessSceneRenderer},
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let mut renderer = HeadlessSceneRenderer::try_new(128, 128).unwrap();
+        let factory = renderer.factory();
+        let path = Path::new("/gamedata/PALActor/429/429.dff");
+        let chunks = read_dff_model(&vfs, path).unwrap();
+        let actor = create_pal4_actor_entity_from_dff_chunks(
+            &factory,
+            &vfs,
+            path,
+            "429".into(),
+            &DffLoaderConfig::new(&Pal4TextureResolver),
+            &chunks,
+            true,
+        );
+        actor.update_world_transform(&Transform::new());
+        let mut pending = vec![actor.clone()];
+        let mut toe = None;
+        while let Some(entity) = pending.pop() {
+            pending.extend(entity.children());
+            if entity.name() != "Bip01 L Toe0" {
+                continue;
+            }
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let geometries = component.inner::<StaticMeshComponent>().get_geometries();
+            let [geometry] = &*geometries else {
+                panic!("expected one rigid toe draw");
+            };
+            assert_eq!(geometry.vertices.count(), 24);
+            assert_eq!(geometry.indices.len(), 36);
+            assert_eq!(geometry.material.blend(), BlendMode::Opaque);
+            assert_eq!(geometry.material.depth(), DepthMode::TestWrite);
+            assert_eq!(geometry.material.cull(), CullMode::Back);
+            let transform = entity.world_transform();
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for i in 0..geometry.vertices.count() {
+                let p =
+                    Vec3::crossed_mat(geometry.vertices.position(i).unwrap(), transform.matrix());
+                for (axis, pos) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    min[axis] = min[axis].min(pos);
+                    max[axis] = max[axis].max(pos);
+                }
+            }
+            let spans = std::array::from_fn::<_, 3, _>(|axis| max[axis] - min[axis]);
+            assert!(
+                spans
+                    .into_iter()
+                    .zip([0.37, 0.50, 0.50])
+                    .all(|(actual, wanted)| { (actual - wanted).abs() < 0.025 }),
+                "{min:?}..{max:?} spans {spans:?}"
+            );
+            let center = Vec3::new(
+                (min[0] + max[0]) * 0.5,
+                (min[1] + max[1]) * 0.5,
+                (min[2] + max[2]) * 0.5,
+            );
+            drop(geometries);
+            assert!(toe.replace((entity, center)).is_none());
+            println!("429 rigid toe box model bounds: {min:?}..{max:?}");
+        }
+        let (toe, center) = toe.expect("stock 429 toe box must remain a separate rigid draw");
+        let scene = CoreScene::create();
+        scene.add_entity(actor);
+        scene.load();
+        scene.update(0.0);
+        let clear = [1.0, 0.0, 1.0, 1.0];
+        for span in [2.0, 150.0] {
+            let mut coverage = Vec::new();
+            for angle in 0..8 {
+                let angle = angle as f32 * std::f32::consts::FRAC_PI_4;
+                let eye = Vec3::add(
+                    &center,
+                    &Vec3::new(100.0 * angle.sin(), 0.0, 100.0 * angle.cos()),
+                );
+                {
+                    let mut camera = scene.camera_mut();
+                    camera.set_aspect(1.0);
+                    camera.set_orthographic(span);
+                    camera.set_clip_planes(1.0, 500.0);
+                    camera.transform_mut().set_position(&eye).look_at(&center);
+                }
+                toe.set_visible(true);
+                let with_toe = renderer.render_scene_rgba(&scene, clear);
+                toe.set_visible(false);
+                let without_toe = renderer.render_scene_rgba(&scene, clear);
+                coverage.push(
+                    with_toe
+                        .chunks_exact(4)
+                        .zip(without_toe.chunks_exact(4))
+                        .filter(|(a, b)| a != b)
+                        .count(),
+                );
+            }
+            if span == 2.0 {
+                assert!(coverage.iter().any(|&count| count > 0), "{coverage:?}");
+            }
+            println!("429 orthographic span {span}: {coverage:?} toe pixels");
         }
     }
 

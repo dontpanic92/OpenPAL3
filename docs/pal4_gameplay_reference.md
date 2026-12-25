@@ -22208,6 +22208,74 @@ OpenPAL4 does not yet reproduce live RenderWare state inheritance
 or select blend/test from native raster flags instead of decoded
 alpha classification.
 
+#### Q01/N02 and N02Y interior submissions
+
+These are the `N02` and `N02Y` blocks of PAL4's `Q01`, not the
+similarly named blocks in other scenes. Their BSP and `_clipNA.dff`
+files are byte-identical across day and night. Both blocks lack a
+`_fog` sidecar and carry unit RGB saturation in `_ltMap.cfg`, with
+brightness `0.52` and `0.13`, respectively. Twelve same-named DDS
+files differ, including both lighting atlases, and only the day
+directory has `sky2.dds`. A day/night image comparison does not
+isolate the brightness scalar.
+
+The same reconstructed full-room camera in both native dumps
+admitted all 11 BSP leaves (5,982 authored triangles) via camera
+enumeration `0x6b48d0` and world submission `0x660ae0`. The
+sector render endpoint was intercepted. A separate bounded
+draw-tail replay took material 55 (`wujian-1` / `Box30LightingMap`),
+its two DXT5 texture flags and the 26 triangles in its first leaf
+(`0x1fb8f`) as inputs to a synthetic indexed packet. The real Dual
+callback bound both stages and uploaded each block's exact sidecar
+values. Both builds restored depth test/write and `LESSEQUAL`
+through the camera preamble, then submitted the packet with
+blend/test enabled and startup `GREATER/0`. As a fogless block,
+the native field path skipped the fog-specific early receiver
+branch. Fog stayed disabled at startup and after the preceding
+Q01 linear-fog pass's cleanup. Deliberately omitting that cleanup
+left injected fog enabled on both blocks: null fog setup/teardown
+(`0x51a890` / `0x51a8a0`) leaves state untouched rather than forcing
+it off. This is not evidence that retail gameplay leaks fog.
+
+The Vulkan main-list probe admitted all 362 Dual groups (5,970
+triangles), four diffuse-only BSP groups using `sky` (12 triangles),
+and 27 `clipNA` groups (322 triangles) in each block. The port loads
+no fog; the groups used alpha test, back-face culling and
+depth-writing `LESS`, with a zero alpha reference on the Dual
+groups. A 320-square orthographic room capture (height about
+688.54, eye offset `(0, 2800, 4200)` from the BSP bounds center)
+changed 17,723 pixels in each block when the BSP was hidden.
+The full day and night captures differed in 19,121 pixels. A
+base-level UV sweep of the Dual triangles (105 interior samples
+per triangle) found 649 zeros in each block and 257/314 positive
+sub-half-alpha samples respectively, including 229/284 at or
+above `1/255`. These are sample counts, not visible cutout pixels.
+
+**World texture filtering.** These blocks exposed an additional
+data input: `World::load` reads optional `world.flr` (`0x660970`)
+as six little-endian 32-bit selectors for BSP, `trans`, `clip`,
+`clipNA`, `water`, and `sky`. The world constructor defaults all
+six to one (`0x65f8d2`); N02Y authors `(5, 1, 4, 4, 1, 1)`.
+The BSP and clump adapters (`0x664980` / `0x6648c0`) map valid
+selectors 0–5 to RenderWare filter modes 1–6, replacing only the
+base texture's filter byte (`0x664a10`), not its U/V address or
+the secondary MatFX texture. Both dumps replayed the FLR reader
+and BSP filter write with file I/O and material traversal
+substituted. Material 55's stage-zero packed filter/address became
+`0x1102` in N02 and stayed `0x1106` in N02Y; stage one stayed
+`0x1106` in both. The captured device calls used linear min/mag
+and no mip filter in both cases. The port takes the filter from
+the texture record instead of `world.flr`, but the loaded N02
+textures are single-level and already use linear min/mag. This
+documents a provenance difference without demonstrating an
+effective filtering defect on these blocks. The shared scene
+order/depth differences were not changed by this control.
+
+The native controls do not execute the full room's generated
+mesh streams and shader output, and the port capture contains
+only the BSP and auxiliary layer, not live NPCs, shadows, or the
+gameplay camera. No retail framebuffer parity is implied.
+
 ### RenderWare lighting and materials
 
 The retail field and combat setups also install white RenderWare
@@ -22417,6 +22485,57 @@ present in the authored BinMesh strips: expanding the strips, dropping
 degenerates, and comparing by material and vertex indices gives the
 same triangles as the geometry records. Hiding a whole named monster
 atomic would also remove its textured body triangles.
+
+The stock OpenPAL4 loader preserves `429`'s 12-triangle rigid toe
+draw under `Bip01 L Toe0`, with model-space bounds
+`(3.9431, 6.1955, -0.0528)` to `(4.3134, 6.6996, 0.4472)`.
+The field skin loader preserves the gray subsets on `494`–`497`
+with the triangle counts above. Both the rigid toe draw and these
+skin subsets are opaque, back-culled, and test and write depth.
+The Vulkan draws use `LESS`; the bounded retail field preamble
+establishes `LESSEQUAL` before the BSP and those ordinary actor
+callbacks inherit it. That is a depth-state difference, not
+evidence that any of these authored faces tie at framebuffer
+precision. No compare mode, draw order or filtering was changed.
+
+A separate headless 128-square Vulkan check draws `429` in its
+loaded pose with the rest of the actor present, then toggles only
+the toe frame's visibility. A horizontal orthographic camera centers
+on the box from eight 45-degree bearings. The tight span of two
+units gives 48–521 changed pixels at all eight bearings; at span
+150 none change. This confirms the small rigid draw isn't
+universally hidden by the actor's own depth or back-face culling.
+It is a model-only test, not the animated `M16/1` placement,
+gameplay camera, or a matched retail capture.
+
+**Posed M16/1 terrain control.** The shipped `npcInfo.npc` places
+visible NPC `4002` at `(-1160.1965, -0.1000061, 618.85565)`, with
+XYZ rotation `(0, 313, 0)`, model `429`, and default clip `Z01`.
+Both retail NPC factory tails call the absolute position and rotation
+setters (`0x43c20a`, `0x43c217`, vtable targets `0x665800` and
+`0x665990`). The root-frame rebuild applies the stored XYZ angles
+around the corresponding unit axes before translation. Only the Y
+rotation is nonzero here. These are asset values and decoded retail
+operations, not a readback of its animated clump.
+
+OpenPAL4 loaded that placement and clip with `m16.cpk`'s `1/1.bsp`
+and the stock auxiliary-layer loader. The loaded scene reports no
+fog. The collision floor is not a color/depth draw in this fixture.
+At 0, 0.125, 0.250 and 0.375 seconds, the loaded toe origin moved
+from `(-1157.3542, 6.3851, 621.8354)` to
+`(-1157.7034, 4.8075, 622.1797)`. The camera was reconstructed:
+192-square orthographic output, eight 45-degree horizontal bearings
+centered on the posed toe, 100 units out and 8 up. With a span of 2,
+toggling the toe changed pixels in seven of eight bearings at every
+pose (55–1154 in the positive views). Replacing only the toe's
+`LESS` pipeline with `LESS_OR_EQUAL` changed zero pixels in all 32
+tight views, both with and without the BSP. At span 150 the toe
+toggle and the comparison swap changed only a few pixels, and
+repeating the unchanged strict pass also changed up to four pixels.
+That wide sample does not isolate a stable depth-comparison effect.
+The test kept the port's submission order and did not emulate the
+retail depth buffer, native animated frame matrices, or exact
+gameplay camera. No depth-policy or actor-filter change follows.
 
 An offline depth probe used the unanimated DFF vertices, composed the
 rigid frame transforms, omitted the suppressed hook geometry, and
@@ -23304,6 +23423,40 @@ failure and both capability cases with transform/draw helpers and
 texture-binder calls intercepted. Neither those probes nor the static
 Dual bind sites establish these effects' stock activity at the
 receiver boundary.
+
+Both retail dumps also ran the rigid MatFX switch (`0x79e922`)
+through indexed draw submission for types 4 (Dual) and 6 (DualUV),
+with synthetic mesh and texture records and intercepted D3D calls.
+With the secondary raster present and `0x975660` set, one draw
+uses the base and secondary textures at stages 0 and 1. With the
+capability clear, two draws bind base then secondary at stage 0;
+the secondary pass selects texture coordinates 1 in the replayed
+two-coordinate-set geometry. For DualUV with separate matrices
+at plugin `+0` and `+4`, the two uploads target stages 0 and 1
+in the combined draw, or stage 0 before each of the two passes.
+Afterward the helper requests that texture transforms be disabled
+on both stages; those cached requests are distinct from the state
+already flushed to the device at the last draw. With no secondary
+texture, both types draw only the base and upload neither matrix.
+These cases establish rigid dispatch, bindings and pass structure,
+not live receiver use or retail pixels.
+
+The hardware skin switch (`0x799630`) instead sends both types to
+`0x79f630` when their secondary texture is non-null, and to the
+ordinary skin draw (`0x715780`) if it is null. A bounded replay in
+both builds used synthetic indexed records with two UV sets,
+intercepted D3D calls, and substituted shader selection
+(`0x713600`) where requested; the UV constant packer (`0x7160c0`)
+and mesh draw code ran unchanged. For the tested blend pairs
+`(DESTCOLOR, ZERO)` and `(SRCALPHA, INVSRCALPHA)`, type 4 drew
+once with stage 0 base and stage 1 secondary, then unbound stage 1.
+Type 6 instead drew twice, binding base then secondary at stage 0
+and uploading the corresponding two float4 UV constants before
+each draw. Toggling the rigid capability bit did not switch either
+skin path for `(DESTCOLOR, ZERO)`. In the missing-secondary
+controls both types drew the base once and uploaded no UV
+constants. These traces establish dispatch and device submissions
+for those inputs, not executed shader output or stock receiver use.
 
 On the shared ordinary path, lighting off and no prelight select
 opaque black as the texture factor (`0x6bb15f`–`0x6bb1fb`). Per mesh,
