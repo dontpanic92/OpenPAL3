@@ -407,6 +407,12 @@ scripted walk instead of using the old default 90 or retaining a previous run
 rate. This does not change animation playback, patrol speed, or move-path
 collision and height handling.
 
+Prequel's exploration movement uses the horizontal camera basis
+(`0x821f58`–`0x821f61`). In Radiance the camera looks down its local
+negative Z axis, so screen-right is forward crossed with world up.
+Yaobow applies that basis to left/right input without changing scripted
+movement or boosting diagonal speed.
+
 The Mingzhou plaza also uses Prequel terrain IDs above PAL5's compiled
 220-entry table. For example, the patch at `(6080, 4160)` in `mingzhou_1_0.mp`
 references `264`, `229`, and `231`: `mingzhou02.dds`, `zhuan053.dds`, and

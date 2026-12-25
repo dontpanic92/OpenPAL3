@@ -445,42 +445,20 @@ impl Pal5ScriptContext {
             return;
         }
 
-        // Move relative to the horizontal camera forward/right vectors.
-        let mut cam_fwd_x = self.cam_look.x - self.cam_eye.x;
-        let mut cam_fwd_z = self.cam_look.z - self.cam_eye.z;
-        let cam_len = (cam_fwd_x * cam_fwd_x + cam_fwd_z * cam_fwd_z).sqrt();
-        if cam_len > 1e-3 {
-            cam_fwd_x /= cam_len;
-            cam_fwd_z /= cam_len;
-        } else {
-            cam_fwd_x = 0.0;
-            cam_fwd_z = 1.0;
-        }
-        // Left-handed Y-up: right = cross(up, fwd) = (fwd_z, 0, -fwd_x).
-        let cam_right_x = cam_fwd_z;
-        let cam_right_z = -cam_fwd_x;
-
-        let mut mx = cam_fwd_x * forward_in + cam_right_x * right_in;
-        let mut mz = cam_fwd_z * forward_in + cam_right_z * right_in;
-        let mlen = (mx * mx + mz * mz).sqrt();
-        if mlen < 1e-4 {
-            return;
-        }
-        mx /= mlen;
-        mz /= mlen;
+        let direction = camera_relative_move(self.cam_eye, self.cam_look, forward_in, right_in);
 
         let speed = player_locomotion_speed(self.game, walk_mod, self.player_speed_scale);
         if speed <= 0.0 {
             self.set_leader_anim(IDLE, true);
             return;
         }
-        let nx = self.player_pos.x + mx * speed * delta_sec;
-        let nz = self.player_pos.z + mz * speed * delta_sec;
+        let nx = self.player_pos.x + direction.x * speed * delta_sec;
+        let nz = self.player_pos.z + direction.z * speed * delta_sec;
 
         if let Some(ny) = self.scene.as_ref().and_then(|s| s.height_at(nx, nz)) {
             self.apply_player_position(Vec3::new(nx, ny, nz));
         }
-        self.apply_player_facing(Vec3::new(mx, 0.0, mz));
+        self.apply_player_facing(direction);
         self.set_leader_anim(player_locomotion_anim(walk_mod), true);
     }
 
@@ -1665,6 +1643,21 @@ fn player_is_walk_mode(move_mode: i32) -> bool {
     move_mode == 0
 }
 
+fn camera_relative_move(eye: Vec3, look: Vec3, forward: f32, right: f32) -> Vec3 {
+    let flat = Vec3::new(look.x - eye.x, 0.0, look.z - eye.z);
+    let (ahead, screen_right) = if flat.norm2() > 1e-6 {
+        let ahead = Vec3::normalized(&flat);
+        // Radiance's camera looks down local -Z.
+        (ahead, Vec3::cross(&ahead, &Vec3::UP))
+    } else {
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0))
+    };
+    Vec3::normalized(&Vec3::add(
+        &Vec3::scalar_mul(forward, &ahead),
+        &Vec3::scalar_mul(right, &screen_right),
+    ))
+}
+
 fn player_locomotion_anim(walk: bool) -> i32 {
     if walk { WALK } else { RUN }
 }
@@ -1708,6 +1701,24 @@ fn play_npc_startup_clips(
 mod tests {
     use super::*;
     use radiance::scene::CoreEntity;
+
+    #[test]
+    fn exploration_right_and_left_follow_the_rendered_camera_basis() {
+        let eye = Vec3::new(8.0, 5.0, -2.0);
+        for look in [Vec3::new(9.0, 0.0, 4.0), Vec3::new(-4.0, 0.0, -3.0)] {
+            let mut camera = Transform::new();
+            camera.set_position(&eye).look_at(&look);
+            let m = camera.matrix();
+            let screen_right = Vec3::new(m[0][0], m[1][0], m[2][0]);
+            let right = camera_relative_move(eye, look, 0.0, 1.0);
+            let left = camera_relative_move(eye, look, 0.0, -1.0);
+            assert!(Vec3::dot(&right, &screen_right) > 0.999);
+            assert!(Vec3::dot(&left, &screen_right) < -0.999);
+            let diagonal = camera_relative_move(eye, look, 1.0, 1.0);
+            assert!((diagonal.norm() - 1.0).abs() < 1e-6);
+            assert!(Vec3::dot(&diagonal, &Vec3::sub(&look, &eye)) > 0.0);
+        }
+    }
 
     #[test]
     fn npc_startup_falls_back_to_looping_idle_when_no_factory_clip_starts() {
