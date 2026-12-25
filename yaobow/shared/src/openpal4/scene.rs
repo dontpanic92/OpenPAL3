@@ -46,7 +46,7 @@ use super::{
         IPal4ObjectComponent, IPal4ScriptFactory,
     },
     game_context::{MovementEvfKind, Pal4GameContext},
-    npc_navigation::NpcFloor,
+    npc_navigation::{NpcFloor, NpcRoute, RouteUpdate},
     object_component::Pal4ObjectComponent,
     obstacle::{ObjectObstacle, ObstacleLaunch},
     party_controller::Pal4PartyController,
@@ -113,7 +113,7 @@ impl Player {
 }
 
 /// Field monster AI state (`[soMonster + 0x6e0]` in `pal4_dump.exe`):
-/// - `Idle` (`0`): standing or patrolling around `home_position`
+/// - `Idle` (`0`): not pursuing or returning
 /// - `Chasing` (`1`): actively pursuing the party leader (eligible for chain battles, `0x43406f`)
 /// - `Returning` (`2`): walking back to `home_position` after losing leash/sight (`0x433bff`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +169,7 @@ pub fn can_join_chain_battle(
 ///   early-returns if `Chasing (1)` or `Returning (2)`);
 /// - `other` must be visible, alive, un-suppressed, and off flee cooldown;
 /// - `other` must be within `FIELD_MONSTER_HEIGHT_TOLERANCE` vertically and
-///   within `source_alert_radius` (`[source->mst + 0x38]`) horizontally.
+///   within the source's MST alert propagation radius (`+0x38`) horizontally.
 #[allow(clippy::too_many_arguments)]
 pub fn can_propagate_alert(
     other_ai_state: FieldMonsterAiState,
@@ -179,14 +179,13 @@ pub fn can_propagate_alert(
     flee_cooldown_sec: f32,
     source_pos: Vec3,
     other_pos: Vec3,
-    source_alert_radius: f32,
+    propagation_radius: f32,
 ) -> bool {
     if other_ai_state != FieldMonsterAiState::Idle
         || !visible
         || defeated
         || pursuit_suppressed
         || flee_cooldown_sec > 0.0
-        || source_alert_radius <= 0.0
     {
         return false;
     }
@@ -195,7 +194,7 @@ pub fn can_propagate_alert(
     }
     let dx = other_pos.x - source_pos.x;
     let dz = other_pos.z - source_pos.z;
-    (dx * dx + dz * dz).sqrt() <= source_alert_radius
+    (dx * dx + dz * dz).sqrt() <= propagation_radius
 }
 
 /// Runtime state for one PAL4 field monster spawned from `mstInfo.mst`.
@@ -204,7 +203,7 @@ pub struct FieldMonster {
     pub entity: ComRc<IEntity>,
     pub home_position: Vec3,
     pub alert_radius: f32,
-    pub patrol_radius: f32,
+    pub alert_propagation_radius: f32,
     /// Chain-battle (`连战`) horizontal pull radius (`mstInfo.mst` `+0x3c`,
     /// `pal4_dump.exe` `0x434188`).
     pub chain_radius: f32,
@@ -216,13 +215,110 @@ pub struct FieldMonster {
     /// Authored 0-based formation slots (`AAB_MST_ESSBEH_combat_pos_i`).
     pub monster_slots: Vec<Option<usize>>,
     pub facing_rad: f32,
-    pub patrol_target: Option<Vec3>,
-    pub patrol_pause_sec: f32,
-    pub patrol_rng: u32,
+    pub(super) navigation: FieldMonsterNavigation,
     pub ai_state: FieldMonsterAiState,
     pub pursuit_suppressed: bool,
     pub defeated: bool,
     pub flee_cooldown_sec: f32,
+}
+
+const FIELD_MONSTER_REPATH_SEC: f32 = 1.;
+const FIELD_MONSTER_RETURN_DISTANCE: f32 = 0.05;
+
+#[derive(Default)]
+pub(super) struct FieldMonsterNavigation {
+    radius: Option<f32>,
+    anchor: Option<Vec3>,
+    route: Option<NpcRoute>,
+    repath_elapsed: f32,
+    authored_pose: Option<(Mat44, f32)>,
+}
+
+impl FieldMonster {
+    fn set_ai_state(&mut self, state: FieldMonsterAiState) {
+        if self.ai_state != state {
+            if self.ai_state == FieldMonsterAiState::Idle && state == FieldMonsterAiState::Chasing {
+                self.navigation.anchor = Some(self.entity.transform().borrow().position());
+            } else if state == FieldMonsterAiState::Idle {
+                self.navigation.anchor = None;
+            }
+            self.navigation.route = None;
+            self.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
+            self.ai_state = state;
+        }
+    }
+
+    fn advance_floor_route(
+        &mut self,
+        floor: &NpcFloor,
+        game: Option<&Pal4GameContext>,
+        radius: f32,
+        delta_sec: f32,
+        leader_pos: Vec3,
+    ) {
+        let current = self.entity.transform().borrow().position();
+        let anchor = self.navigation.anchor.unwrap_or(self.home_position);
+        if self.ai_state == FieldMonsterAiState::Chasing {
+            if self.navigation.repath_elapsed >= FIELD_MONSTER_REPATH_SEC {
+                self.navigation.repath_elapsed = 0.;
+                self.navigation.route = floor.route(current, leader_pos, radius);
+                if self.navigation.route.is_none() {
+                    self.set_ai_state(FieldMonsterAiState::Returning);
+                }
+            } else {
+                self.navigation.repath_elapsed += delta_sec;
+            }
+        }
+        if self.ai_state == FieldMonsterAiState::Returning {
+            let offset = Vec3::sub(&current, &anchor);
+            if offset.x.hypot(offset.z) <= FIELD_MONSTER_RETURN_DISTANCE {
+                self.entity.transform().borrow_mut().set_position(&anchor);
+                self.set_ai_state(FieldMonsterAiState::Idle);
+                Pal4Scene::start_monster_idle(&self.entity, false);
+                return;
+            }
+            if self.navigation.route.is_none() {
+                self.navigation.route = floor.route(current, anchor, radius);
+                if self.navigation.route.is_none() {
+                    log::debug!(
+                        "PAL4 monster {:?}: no floor route back to {anchor:?}",
+                        self.name
+                    );
+                    if let Some((matrix, facing)) = self.navigation.authored_pose {
+                        self.entity.transform().borrow_mut().set_matrix(matrix);
+                        self.facing_rad = facing;
+                    }
+                    self.set_ai_state(FieldMonsterAiState::Idle);
+                    Pal4Scene::start_monster_idle(&self.entity, false);
+                    return;
+                }
+            }
+        }
+        let Some(route) = &mut self.navigation.route else {
+            return;
+        };
+        match route.update(floor, self.max_pursuit_speed * delta_sec, |a, b| {
+            game.is_none_or(|game| game.npc_bsp_clear(a, b))
+        }) {
+            RouteUpdate::Active => {}
+            RouteUpdate::Moved { position, heading } => {
+                self.facing_rad = heading.x.atan2(heading.z);
+                let target = Vec3::new(position.x + heading.x, position.y, position.z + heading.z);
+                self.entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&position)
+                    .look_at(&target);
+            }
+            RouteUpdate::Finished => {
+                self.navigation.route = None;
+                if self.ai_state == FieldMonsterAiState::Returning {
+                    self.set_ai_state(FieldMonsterAiState::Idle);
+                    Pal4Scene::start_monster_idle(&self.entity, false);
+                }
+            }
+        }
+    }
 }
 
 /// Horizontal contact radius between player and field monster collision
@@ -1226,7 +1322,7 @@ impl Pal4SceneLoader {
     fn stage_floor_wall(&mut self) -> anyhow::Result<()> {
         let scene = self.scene.as_ref().expect("stage_bsp must run first");
 
-        let (floor, npc_floor) = if self.camera_collision.has_npc_bsp() {
+        let (floor, npc_floor) = if self.actor_controller_factory.is_some() {
             self.asset_loader
                 .load_scene_floor_with_navigation(&self.scene_name, &self.block_name)
         } else {
@@ -1571,9 +1667,6 @@ impl Pal4SceneLoader {
                     .set_position(&home);
                 scene.add_entity(entity.clone());
                 let init_yaw = mst.rotation[1].to_radians();
-                let seed = mst_name.bytes().fold(0x9E37_79B9u32, |acc, b| {
-                    acc.wrapping_mul(31).wrapping_add(b as u32)
-                });
                 let has_script_func = mst.script_func().is_some_and(|s| !s.trim().is_empty());
                 let monster_slots: Vec<Option<usize>> = (0..mst.monster_ids.len())
                     .map(|i| {
@@ -1582,21 +1675,28 @@ impl Pal4SceneLoader {
                             .filter(|&s| s < 6)
                     })
                     .collect();
+                let route_radius = self
+                    .asset_loader
+                    .actor_local_sphere(&actor_name)
+                    .map(|(_, r)| r);
+                let authored_pose = (*entity.transform().borrow().matrix(), init_yaw);
                 self.field_monsters.push(FieldMonster {
                     name: mst_name,
                     entity,
                     home_position: home,
                     alert_radius: mst.alert_radius.max(0.0),
-                    patrol_radius: mst.patrol_radius.max(0.0),
+                    alert_propagation_radius: mst.alert_propagation_radius,
                     chain_radius: mst.chain_radius.max(0.0),
                     has_script_func,
-                    max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(150.0).max(40.0),
+                    max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(50.),
                     monster_ids: mst.monster_ids.clone(),
                     monster_slots,
                     facing_rad: init_yaw,
-                    patrol_target: None,
-                    patrol_pause_sec: 1.5,
-                    patrol_rng: seed,
+                    navigation: FieldMonsterNavigation {
+                        radius: route_radius,
+                        authored_pose: Some(authored_pose),
+                        ..Default::default()
+                    },
                     ai_state: FieldMonsterAiState::Idle,
                     pursuit_suppressed: false,
                     defeated: false,
@@ -2708,7 +2808,7 @@ impl Pal4Scene {
             .iter_mut()
             .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
         {
-            monster.ai_state = FieldMonsterAiState::Idle;
+            monster.set_ai_state(FieldMonsterAiState::Idle);
         }
     }
 
@@ -3063,7 +3163,7 @@ impl Pal4Scene {
                 .iter_mut()
                 .find(|m| m.name.eq_ignore_ascii_case(name))
         {
-            monster.ai_state = FieldMonsterAiState::Idle;
+            monster.set_ai_state(FieldMonsterAiState::Idle);
             monster.pursuit_suppressed = false;
         }
         if visible {
@@ -3076,7 +3176,7 @@ impl Pal4Scene {
             if m.ai_state != FieldMonsterAiState::Idle {
                 Self::start_monster_idle(&m.entity, false);
             }
-            m.ai_state = FieldMonsterAiState::Idle;
+            m.set_ai_state(FieldMonsterAiState::Idle);
             m.pursuit_suppressed = true;
         }
     }
@@ -3093,7 +3193,7 @@ impl Pal4Scene {
         else {
             return;
         };
-        m.ai_state = FieldMonsterAiState::Idle;
+        m.set_ai_state(FieldMonsterAiState::Idle);
         match outcome {
             super::combat::BattleOutcome::Victory => {
                 m.defeated = true;
@@ -3113,12 +3213,12 @@ impl Pal4Scene {
     pub(super) fn interrupt_field_monster_pursuit(&mut self) {
         for monster in &mut self.field_monsters {
             if monster.ai_state == FieldMonsterAiState::Chasing {
-                monster.ai_state = FieldMonsterAiState::Returning;
+                monster.set_ai_state(FieldMonsterAiState::Returning);
             }
         }
     }
 
-    /// Advances field monster patrol, sight-cone detection, pursuit/return-home
+    /// Advances field monster sight-cone detection, pursuit/return-home
     /// AI, and checks contact encounter triggers (including PAL4 sneak-attack
     /// `偷袭` / ambush `被偷袭` classification and nearby-group chain battles
     /// `连战`) against the active party leader's position & facing.
@@ -3137,6 +3237,10 @@ impl Pal4Scene {
         let mut triggered_idx: Option<usize> = None;
         let mut triggered_advantage = super::combat::EncounterAdvantage::Normal;
         let mut newly_alerted: Vec<(usize, Vec3, f32)> = Vec::new();
+        let game = self
+            .game_context
+            .as_ref()
+            .map(|g| g.inner::<Pal4GameContext>());
 
         for (idx, m) in self.field_monsters.iter_mut().enumerate() {
             if m.defeated || !m.entity.visible() {
@@ -3172,13 +3276,13 @@ impl Pal4Scene {
                         cur_pos,
                         m.facing_rad,
                     );
-                    m.ai_state = FieldMonsterAiState::Idle;
+                    m.set_ai_state(FieldMonsterAiState::Idle);
                     triggered_idx = Some(idx);
                 }
                 continue;
             }
 
-            let leash = m.alert_radius.max(m.patrol_radius).max(150.0) * 1.5;
+            let leash = m.alert_radius.max(m.alert_propagation_radius).max(150.0) * 1.5;
             let home_dx = cur_pos.x - m.home_position.x;
             let home_dz = cur_pos.z - m.home_position.z;
             let dist_from_home = (home_dx * home_dx + home_dz * home_dz).sqrt();
@@ -3188,117 +3292,40 @@ impl Pal4Scene {
                 || (dist <= m.alert_radius && monster_dot >= -0.15)
                 || (m.ai_state == FieldMonsterAiState::Chasing && dist <= m.alert_radius * 1.15);
 
-            if !m.pursuit_suppressed
+            let chase = !m.pursuit_suppressed
                 && can_trigger_encounter
                 && m.alert_radius > 0.0
                 && in_sight
-                && dist_from_home <= leash
-            {
+                && dist_from_home <= leash;
+            let navigation = self.npc_floor.as_deref().zip(m.navigation.radius);
+            if chase && (navigation.is_none() || m.ai_state != FieldMonsterAiState::Returning) {
                 if m.ai_state == FieldMonsterAiState::Idle {
-                    newly_alerted.push((idx, cur_pos, m.alert_radius));
+                    newly_alerted.push((idx, cur_pos, m.alert_propagation_radius));
                     Self::start_monster_run(&m.entity);
                 }
-                m.ai_state = FieldMonsterAiState::Chasing;
-                m.patrol_target = None;
-                let step = (m.max_pursuit_speed * delta_sec).min(dist);
-                if dist > 1e-3 {
-                    let next = Vec3::new(
-                        cur_pos.x + to_leader_x * step,
-                        cur_pos.y,
-                        cur_pos.z + to_leader_z * step,
-                    );
-                    m.facing_rad = to_leader_x.atan2(to_leader_z);
-                    m.entity
-                        .transform()
-                        .borrow_mut()
-                        .set_position(&next)
-                        .look_at(&Vec3::new(leader_pos.x, cur_pos.y, leader_pos.z));
-                }
+                m.set_ai_state(FieldMonsterAiState::Chasing);
             } else if matches!(
                 m.ai_state,
                 FieldMonsterAiState::Chasing | FieldMonsterAiState::Returning
             ) {
                 // Lost sight or exceeded leash: transition to `Returning` (`state == 2` in
                 // `pal4_dump.exe` `0x433bff`) so it no longer joins chain battles while walking
-                // back to `home_position`.
-                m.ai_state = FieldMonsterAiState::Returning;
-                let rdx = m.home_position.x - cur_pos.x;
-                let rdz = m.home_position.z - cur_pos.z;
-                let rdist = (rdx * rdx + rdz * rdz).sqrt();
-                if rdist <= 5.0 {
-                    m.entity
-                        .transform()
-                        .borrow_mut()
-                        .set_position(&m.home_position);
-                    m.ai_state = FieldMonsterAiState::Idle;
-                    Self::start_monster_idle(&m.entity, false);
-                } else {
-                    let step = (m.max_pursuit_speed * 0.7 * delta_sec).min(rdist);
-                    let nx = rdx / rdist;
-                    let nz = rdz / rdist;
-                    let next = Vec3::new(cur_pos.x + nx * step, cur_pos.y, cur_pos.z + nz * step);
-                    m.facing_rad = nx.atan2(nz);
-                    m.entity
-                        .transform()
-                        .borrow_mut()
-                        .set_position(&next)
-                        .look_at(&Vec3::new(m.home_position.x, cur_pos.y, m.home_position.z));
-                }
-            } else if !m.pursuit_suppressed && m.patrol_radius > 5.0 {
-                // Wandering patrol within `patrol_radius` around `home_position`.
-                if m.patrol_pause_sec > 0.0 {
-                    m.patrol_pause_sec = (m.patrol_pause_sec - delta_sec).max(0.0);
-                } else {
-                    let target = match m.patrol_target {
-                        Some(t) => t,
-                        None => {
-                            // Deterministic xorshift32 for patrol waypoint selection.
-                            let mut x = m.patrol_rng.max(1);
-                            x ^= x << 13;
-                            x ^= x >> 17;
-                            x ^= x << 5;
-                            m.patrol_rng = x;
-                            let angle = (x & 0xFFFF) as f32 / 65535.0 * std::f32::consts::TAU;
-                            let r_frac = ((x >> 16) & 0xFFFF) as f32 / 65535.0;
-                            let r = m.patrol_radius * (0.25 + 0.75 * r_frac.sqrt());
-                            let t = Vec3::new(
-                                m.home_position.x + angle.sin() * r,
-                                m.home_position.y,
-                                m.home_position.z + angle.cos() * r,
-                            );
-                            m.patrol_target = Some(t);
-                            t
-                        }
-                    };
-                    let pdx = target.x - cur_pos.x;
-                    let pdz = target.z - cur_pos.z;
-                    let pdist = (pdx * pdx + pdz * pdz).sqrt();
-                    if pdist <= 4.0 {
-                        m.patrol_target = None;
-                        m.patrol_pause_sec = 1.5 + (m.patrol_rng % 200) as f32 * 0.01;
-                    } else {
-                        let step = (m.max_pursuit_speed * 0.35 * delta_sec).min(pdist);
-                        let nx = pdx / pdist;
-                        let nz = pdz / pdist;
-                        let next =
-                            Vec3::new(cur_pos.x + nx * step, cur_pos.y, cur_pos.z + nz * step);
-                        m.facing_rad = nx.atan2(nz);
-                        m.entity
-                            .transform()
-                            .borrow_mut()
-                            .set_position(&next)
-                            .look_at(&Vec3::new(target.x, cur_pos.y, target.z));
-                    }
-                }
+                // back to the pursuit anchor.
+                m.set_ai_state(FieldMonsterAiState::Returning);
+            }
+            if m.ai_state != FieldMonsterAiState::Idle
+                && let Some((floor, radius)) = navigation
+            {
+                m.advance_floor_route(floor, game, radius, delta_sec, leader_pos);
             }
         }
 
         // One-hop alert propagation (`pal4_dump.exe` `0x4333fe -> 0x433df0 -> 0x432e90`):
         // when a monster transitions `Idle -> Chasing`, alert nearby `Idle` monsters
-        // within its `alert_radius` (`mst+0x38`) so packs chase together and join
+        // within its propagation radius (`mst+0x38`) so packs chase together and join
         // chain battles.
         if triggered_idx.is_none() && !newly_alerted.is_empty() {
-            for (src_idx, src_pos, src_alert_radius) in newly_alerted {
+            for (src_idx, src_pos, propagation_radius) in newly_alerted {
                 for (other_idx, other) in self.field_monsters.iter_mut().enumerate() {
                     if other_idx == src_idx {
                         continue;
@@ -3312,10 +3339,9 @@ impl Pal4Scene {
                         other.flee_cooldown_sec,
                         src_pos,
                         other_pos,
-                        src_alert_radius,
+                        propagation_radius,
                     ) {
-                        other.ai_state = FieldMonsterAiState::Chasing;
-                        other.patrol_target = None;
+                        other.set_ai_state(FieldMonsterAiState::Chasing);
                         Self::start_monster_run(&other.entity);
                     }
                 }
@@ -3356,7 +3382,7 @@ impl Pal4Scene {
                 pos,
                 chain_radius,
             ) {
-                other.ai_state = FieldMonsterAiState::Idle;
+                other.set_ai_state(FieldMonsterAiState::Idle);
                 source_monster_names.push(other.name.clone());
                 chained_monsters.extend(assign_monster_formation_slots(
                     &other.monster_ids,
@@ -6592,7 +6618,7 @@ mod tests {
         let src = Vec3::new(0.0, 0.0, 0.0);
         let near = Vec3::new(150.0, 0.0, 0.0);
 
-        // Native `0x433df0 -> 0x432e90`: Idle allies within `source_alert_radius`
+        // Native `0x433df0 -> 0x432e90`: Idle allies within the propagation radius
         // and vertical tolerance transition to Chasing.
         assert!(can_propagate_alert(
             FieldMonsterAiState::Idle,
@@ -6625,7 +6651,7 @@ mod tests {
             near,
             200.0,
         ));
-        // Outside `alert_radius`, outside height tolerance, suppressed, or on flee cooldown.
+        // Outside the propagation radius or height tolerance, suppressed, or on flee cooldown.
         assert!(!can_propagate_alert(
             FieldMonsterAiState::Idle,
             true,
@@ -6666,6 +6692,216 @@ mod tests {
             near,
             200.0,
         ));
+    }
+
+    #[test]
+    fn field_monster_alert_uses_the_mst_pack_radius_not_the_detection_radius() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut add_monster = |name: &str, x: f32, alert_radius, alert_propagation_radius| {
+            let entity = CoreEntity::create(name.into(), true);
+            let home_position = Vec3::new(x, 0., 0.);
+            entity.transform().borrow_mut().set_position(&home_position);
+            scene.field_monsters.push(FieldMonster {
+                name: name.into(),
+                entity,
+                home_position,
+                alert_radius,
+                alert_propagation_radius,
+                chain_radius: 30.,
+                has_script_func: false,
+                max_pursuit_speed: 150.,
+                monster_ids: vec![],
+                monster_slots: vec![],
+                facing_rad: 0.,
+                navigation: Default::default(),
+                ai_state: FieldMonsterAiState::Idle,
+                pursuit_suppressed: false,
+                defeated: false,
+                flee_cooldown_sec: 0.,
+            });
+        };
+        // Stock M01/1 source radii with synthetic ally positions.
+        add_monster("source", 0., 195., 95.);
+        add_monster("edge", 95., 0., 0.);
+        add_monster("outside", 96., 0., 0.);
+        add_monster("old-radius", 150., 0., 0.);
+        scene.update_field_monsters(1. / 60., Vec3::new(0., 0., 120.), None, true, None);
+        assert_eq!(
+            scene
+                .field_monsters
+                .iter()
+                .map(|monster| monster.ai_state)
+                .collect::<Vec<_>>(),
+            [
+                FieldMonsterAiState::Chasing,
+                FieldMonsterAiState::Chasing,
+                FieldMonsterAiState::Idle,
+                FieldMonsterAiState::Idle,
+            ]
+        );
+    }
+
+    fn sloped_field_monster_scene() -> Pal4Scene {
+        let island = |x| {
+            let a = Vec3::new(x, 0., 0.);
+            let b = Vec3::new(x, 0., 100.);
+            let c = Vec3::new(x + 100., 50., 100.);
+            let d = Vec3::new(x + 100., 50., 0.);
+            [[a, b, c], [a, c, d]]
+        };
+        let mut scene = Pal4Scene::new_empty();
+        let floor = NpcFloor::from_triangles([island(0.), island(400.)].concat()).unwrap();
+        scene.npc_floor = Some(Rc::new(floor));
+        let entity = CoreEntity::create("monster".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10., 5., 35.));
+        scene.field_monsters.push(FieldMonster {
+            name: "monster".into(),
+            entity,
+            home_position: Vec3::new(5., 2.5, 35.),
+            alert_radius: 500.,
+            alert_propagation_radius: 0.,
+            chain_radius: 0.,
+            has_script_func: false,
+            max_pursuit_speed: 150.,
+            monster_ids: vec![],
+            monster_slots: vec![],
+            facing_rad: std::f32::consts::FRAC_PI_2,
+            navigation: FieldMonsterNavigation {
+                radius: Some(25.),
+                ..Default::default()
+            },
+            ai_state: FieldMonsterAiState::Idle,
+            pursuit_suppressed: false,
+            defeated: false,
+            flee_cooldown_sec: 0.,
+        });
+        scene
+    }
+
+    #[test]
+    fn field_monster_chase_climbs_floor_and_returns_to_pursuit_anchor() {
+        let mut scene = sloped_field_monster_scene();
+        let monster = scene.field_monsters[0].entity.clone();
+        let anchor = monster.transform().borrow().position();
+        let leader = Vec3::new(75., 5., 35.);
+        for _ in 0..15 {
+            scene.update_field_monsters(1. / 60., leader, None, true, None);
+        }
+        let climbed = monster.transform().borrow().position();
+        assert!(Vec3::sub(&climbed, &Vec3::new(41.30495, 20.652475, 35.)).norm() < 0.001);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
+
+        scene.interrupt_field_monster_pursuit();
+        for _ in 0..15 {
+            scene.update_field_monsters(1. / 60., leader, None, false, None);
+            let current = monster.transform().borrow().position();
+            assert!((current.y - 0.5 * current.x).abs() < 0.001);
+        }
+        scene.update_field_monsters(1. / 60., leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            Vec3::sub(&monster.transform().borrow().position(), &anchor).norm(),
+            0.
+        );
+    }
+
+    #[test]
+    fn field_monster_disconnected_chase_repath_returns_without_crossing_gap() {
+        let mut scene = sloped_field_monster_scene();
+        let monster = scene.field_monsters[0].entity.clone();
+        let anchor = monster.transform().borrow().position();
+        let island = Vec3::new(475., 5., 35.);
+        for _ in 0..3 {
+            scene.update_field_monsters(1. / 60., island, None, true, None);
+            assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+            assert_eq!(monster.transform().borrow().position().x, anchor.x);
+        }
+
+        let leader = Vec3::new(75., 5., 35.);
+        for _ in 0..21 {
+            scene.update_field_monsters(1. / 60., leader, None, true, None);
+        }
+        scene.update_field_monsters(1. / 60., island, None, true, None);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
+        let mut returning = false;
+        for _ in 0..120 {
+            scene.update_field_monsters(1. / 60., island, None, true, None);
+            assert!(monster.transform().borrow().position().x <= leader.x);
+            match scene.field_monsters[0].ai_state {
+                FieldMonsterAiState::Returning => returning = true,
+                FieldMonsterAiState::Idle => break,
+                FieldMonsterAiState::Chasing => assert!(!returning),
+            }
+        }
+        assert!(returning);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            Vec3::sub(&monster.transform().borrow().position(), &anchor).norm(),
+            0.
+        );
+    }
+
+    #[test]
+    fn field_monster_rejected_return_restores_authored_pose_not_pursuit_anchor() {
+        let mut scene = sloped_field_monster_scene();
+        let monster = &mut scene.field_monsters[0];
+        let yaw = 201_f32.to_radians();
+        let mut authored = Transform::new();
+        authored
+            .rotate_axis_angle_local(&Vec3::UP, yaw)
+            .set_position(&monster.home_position);
+        monster.navigation.authored_pose = Some((*authored.matrix(), yaw));
+        monster.set_ai_state(FieldMonsterAiState::Chasing);
+        monster
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(475., 37.5, 35.));
+        scene.interrupt_field_monster_pursuit();
+        scene.update_field_monsters(1. / 60., Vec3::new(900., 0., 35.), None, false, None);
+        let monster = &scene.field_monsters[0];
+        assert_eq!(monster.ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(monster.facing_rad, yaw);
+        assert_eq!(
+            monster.entity.transform().borrow().matrix().floats(),
+            authored.matrix().floats()
+        );
+    }
+
+    #[test]
+    fn field_monster_without_floor_never_moves_by_direct_displacement() {
+        let mut scene = sloped_field_monster_scene();
+        scene.npc_floor = None;
+        let entity = scene.field_monsters[0].entity.clone();
+        let authored = *entity.transform().borrow().matrix();
+        for _ in 0..120 {
+            scene.update_field_monsters(1. / 60., Vec3::new(75., 5., 35.), None, true, None);
+        }
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
+        scene.interrupt_field_monster_pursuit();
+        for _ in 0..120 {
+            scene.update_field_monsters(1. / 60., Vec3::new(900., 0., 35.), None, false, None);
+        }
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Returning
+        );
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            authored.floats()
+        );
     }
 
     /// A minimal placeholder `GobEntry` for tests that only exercise
@@ -8449,13 +8685,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original M01/1 and M09/1 monsters; set PAL4_ASSET_ROOT"]
+    fn stock_field_monster_idle_does_not_wander_at_the_pack_radius() {
+        for (area, name, pack_radius) in [("M01", "m01-01-01", 95.), ("M09", "cloud01", 0.)] {
+            let mut scene = stage_stock_field_actors(area, "1");
+            let monster = scene
+                .field_monsters
+                .iter()
+                .find(|m| m.name == name)
+                .unwrap();
+            assert_eq!(monster.alert_propagation_radius, pack_radius);
+            let entity = monster.entity.clone();
+            let initial = entity.transform().borrow().position();
+            let distant_leader = Vec3::add(&initial, &Vec3::new(900., 0., 0.));
+            for tick in 1..=240 {
+                assert!(
+                    scene
+                        .update_field_monsters(1. / 60., distant_leader, None, true, None)
+                        .is_none()
+                );
+                let position = entity.transform().borrow().position();
+                assert_eq!(
+                    [position.x, position.y, position.z],
+                    [initial.x, initial.y, initial.z],
+                    "{area}/1 {name} moved on idle tick {tick}",
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
     fn stock_field_monster_bottom_effect_follows_pursuit_and_return_without_restarting() {
         use super::super::actor::Pal4ActorAnimation;
         use super::super::combat::presentation::find_eft_socket;
         use radiance::components::mesh::skinned_mesh::ArmatureComponent;
 
-        let mut scene = stage_stock_field_actors("M09", "1");
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "M09", "1");
+        scene.npc_floor = Some(Rc::new(
+            loader
+                .load_scene_floor_with_navigation("M09", "1")
+                .1
+                .unwrap(),
+        ));
+        scene.start_initial_field_effects();
         scene.set_script_monster_visible("cloud02", false, false);
         let monster = scene.get_monster("cloud01").unwrap();
         let home = monster.transform().borrow().position();
@@ -8529,6 +8803,7 @@ mod tests {
                 .update_field_monsters(0.125, contact, None, false, None)
                 .is_none()
         );
+        scene.update_field_monsters(0.125, contact, None, false, None);
         assert!(monster.transform().borrow().position().x < contact.x);
         assert_eq!(controller.current(), Pal4ActorAnimation::Run);
         assert_eq!(armature.animation_tick(), 0.125);

@@ -149,6 +149,10 @@ impl Pal4GameContext {
         self.camera_collision.borrow().npc_bsp_clear(a, b)
     }
 
+    pub(super) fn has_npc_bsp(&self) -> bool {
+        self.camera_collision.borrow().has_npc_bsp()
+    }
+
     pub(super) fn set_camera_occluder_enabled(&self, id: usize, enabled: bool) {
         self.camera_collision
             .borrow_mut()

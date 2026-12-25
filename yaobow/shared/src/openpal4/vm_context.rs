@@ -1457,6 +1457,10 @@ impl Pal4VmContext {
         let mut npc_walk = matches!(motion, ScriptNpcMotion::Walk).then_some(NpcWalkPhase::Queued);
         if npc_walk.is_some()
             && let Some(floor) = &scene.npc_floor
+            && scene
+                .game_context
+                .as_ref()
+                .is_some_and(|game| game.inner::<Pal4GameContext>().has_npc_bsp())
             && let Some(controller) = actor_animation_controller(&entity)
         {
             let (model, loader) = controller
@@ -6854,17 +6858,15 @@ mod tests {
             entity: entity.clone(),
             home_position: Vec3::new(0., 0., 0.),
             alert_radius: 0.,
-            patrol_radius: 0.,
+            alert_propagation_radius: 0.,
             chain_radius: 0.,
             has_script_func: true,
             max_pursuit_speed: 0.,
             monster_ids: vec![],
             monster_slots: vec![],
             facing_rad: 0.,
-            patrol_target: None,
-            patrol_pause_sec: 0.,
-            patrol_rng: 0,
             ai_state: FieldMonsterAiState::Chasing,
+            navigation: Default::default(),
             pursuit_suppressed: false,
             defeated: false,
             flee_cooldown_sec: 0.,

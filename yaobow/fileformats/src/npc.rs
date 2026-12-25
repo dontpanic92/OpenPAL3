@@ -69,7 +69,8 @@ pub struct MonsterInfo {
     pub rotation: [f32; 3],
     pub default_visible: i32,
     pub alert_radius: f32,
-    pub patrol_radius: f32,
+    /// Radius for alerting nearby monsters (`pal4_dump.exe` `0x433ea6`, MST `+0x38`).
+    pub alert_propagation_radius: f32,
     /// Chain-battle (`连战`) pull radius (`pal4_dump.exe` `0x434188` reads
     /// `[MonsterInfo + 0x3c]` as the XZ distance threshold for pulling nearby
     /// monster groups into sequential waves).

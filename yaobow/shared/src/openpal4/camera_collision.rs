@@ -71,6 +71,9 @@ impl CameraCollision {
     }
 
     pub(super) fn npc_bsp_clear(&self, a: Vec3, b: Vec3) -> bool {
+        if self.incomplete_bsp {
+            return false;
+        }
         let directed_hit = |origin, end| {
             let delta = Vec3::sub(&end, &origin);
             self.meshes

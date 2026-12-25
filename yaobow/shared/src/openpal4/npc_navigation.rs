@@ -70,11 +70,8 @@ impl Polygon {
     fn new(vertices: [Vec3; 3]) -> anyhow::Result<Self> {
         let [a, b, c] = vertices;
         let cross = Vec3::cross(&Vec3::sub(&a, &b), &Vec3::sub(&a, &c));
-        // The verified controller consumes clockwise, nonvertical floor faces.
-        ensure!(
-            cross.y > 0.,
-            "unsupported NPC floor triangle winding or slope"
-        );
+        // Retail inserts reversed faces too; keep their directed edges and graph order.
+        ensure!(cross.y != 0., "vertical or degenerate NPC floor triangle");
         let inv = 1. / wide_length(cross);
         let normal = Vec3::new(
             (f64::from(cross.x) * inv) as f32,
@@ -263,7 +260,7 @@ impl NpcFloor {
         Self::from_triangles(triangles)
     }
 
-    fn from_triangles(triangles: Vec<[Vec3; 3]>) -> anyhow::Result<Self> {
+    pub(super) fn from_triangles(triangles: Vec<[Vec3; 3]>) -> anyhow::Result<Self> {
         type VertexKey = [u32; 3];
         type EdgeKey = [VertexKey; 2];
         let vertex_key = |v: Vec3| [v.x, v.y, v.z].map(|x| if x == 0. { 0 } else { x.to_bits() });
@@ -631,6 +628,81 @@ mod tests {
             Vec3::sub(&actual, &expected).norm() <= tolerance,
             "{actual:?} != {expected:?}"
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 M01/1 floor and BSP; set PAL4_ASSET_ROOT"]
+    fn original_m01_monster_navigation_rejects_bsp_shortcut() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let floor_bytes =
+            std::fs::read(root.join("gamedata/scenedata/scenedata/m01/1/1_floor.dff")).unwrap();
+        let floor = NpcFloor::from_clumps(&read_dff(&floor_bytes).unwrap()).unwrap();
+        assert_eq!(floor.0.len(), 1339);
+        let bsp_bytes = std::fs::read(root.join("gamedata/m01/m01/1/1.bsp")).unwrap();
+        let mut bsp = CameraCollision::default();
+        for world in read_bsp(&bsp_bytes).unwrap() {
+            bsp.add_bsp(&world.sector).unwrap();
+        }
+        assert!(bsp.has_npc_bsp());
+        let start = v(46.404804, -24.15229, -717.20483);
+        let goal = v(16.865608, -130.78258, -882.26807);
+        for (enforce_bsp, first) in [
+            (true, v(46.76696, -24.138983, -714.7367)),
+            (false, v(46.835995, -24.138363, -714.7445)),
+        ] {
+            let mut route = floor.route(start, goal, 25.).unwrap();
+            let mut rejected = false;
+            let mut position = start;
+            for tick in 1..=1439 {
+                let result = route.update(&floor, 150. / 60., |a, b| {
+                    let clear = !enforce_bsp || bsp.npc_bsp_clear(a, b);
+                    rejected |= !clear;
+                    clear
+                });
+                assert_eq!(matches!(result, RouteUpdate::Finished), tick == 1439);
+                if let RouteUpdate::Moved {
+                    position: moved, ..
+                } = result
+                {
+                    position = moved;
+                }
+                if tick == 2 {
+                    assert_eq!(rejected, enforce_bsp);
+                    assert_position(position, first, 0.001);
+                }
+            }
+            assert_position(position, goal, 0.01);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 M06/1 base floor; set PAL4_ASSET_ROOT"]
+    fn original_m06_overlay_monster_navigation_uses_base_floor() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let bytes =
+            std::fs::read(root.join("gamedata/scenedata/scenedata/M06/1/1_floor.dff")).unwrap();
+        let floor = NpcFloor::from_clumps(&read_dff(&bytes).unwrap()).unwrap();
+        assert_eq!(floor.0.len(), 1333);
+        let spawn = v(-591.057, 0.3, 749.4534);
+        let mut route = floor
+            .route(spawn, v(spawn.x, spawn.y, spawn.z + 80.), 25.)
+            .unwrap();
+        let mut position = spawn;
+        let empty_bsp = CameraCollision::default();
+        for tick in 1..=34 {
+            let result = route.update(&floor, 150. / 60., |a, b| empty_bsp.npc_bsp_clear(a, b));
+            assert_eq!(matches!(result, RouteUpdate::Finished), tick == 34);
+            if let RouteUpdate::Moved {
+                position: moved, ..
+            } = result
+            {
+                position = moved;
+            }
+            if tick == 2 {
+                assert_position(position, v(spawn.x, 0.6, 751.9534), 0.001);
+            }
+        }
+        assert_position(position, v(spawn.x, 0.6, 829.4534), 0.001);
     }
 
     #[test]

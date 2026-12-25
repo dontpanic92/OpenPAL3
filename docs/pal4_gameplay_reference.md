@@ -23870,3 +23870,165 @@ shadow, compare footprint, offset, softness, and attenuation on the same
 receiver. For the remaining box atomics, inspect actual draw submission
 and depth at the authored NPC or monster placements above. The observed
 asset flags and offline loader paths do not settle either live result.
+
+## Field monster alert and movement routing
+
+The three adjacent MST floats are not interchangeable. The native
+initial detection check (`0x4334e1`) reads the source's `+0x34`;
+one-hop pack alerts (`0x433ea6`) read the source's `+0x38`; the
+chain-battle pull (`0x434188`) reads `+0x3c`. The stock M01/1 record
+`m01-01-01` (model `401`) authors `195`, `95`, and `30` respectively,
+with `AAB_MST_ESSBEH_max_pursuit_speed = 150` in `MSTINFO_BufferCache`.
+In both retail dumps the pack-alert callback, with that record's
+radii and constructed equal-height actor positions, reached the
+line-of-sight stage at XZ distances `0`, `94`, and `95`, but not `96`
+or `150`. A zero-radius control admitted only coincident XZ at that
+gate. The replay stops before the line-of-sight test. OpenPAL4 now
+uses the source's `+0x38` in the horizontal pack-alert gate; it no
+longer substitutes the detection radius. Its other alert checks are
+unchanged.
+
+Retail does not advance chase or return by adding a horizontal
+displacement to the actor. Chase (`0x433ad0`) and return (`0x433bd0`)
+both resolve the destination through `0x603f60` against
+`arena+0x194`, the floor navigation built for scripted NPC walking.
+They pass start XYZ, projected goal XYZ, the destination polygon, and
+zero as the last argument to the actor's `+0x564` route controller
+(`0x603cf0`). A rejected chase route returns failure; the repath caller
+at `0x4332e9` then requests return. A rejected return route reaches
+the normal reset at `0x433ce2`; with the placement and behavior
+pointers present that reset restores authored placement and rotation
+(`0x433d4f`–`0x433d72`). The native speed paths look up the same
+`max_pursuit_speed` key and start with a fallback of `50` in both
+states, not distinct chase and return multipliers.
+
+A bounded two-dump replay calls the native floor insertion,
+connectivity, goal projection, and controller against synthetic
+triangles. On a continuous slope, chase from `(10, 5, 35)` toward
+`(75, 5, 35)` installed a route to `(75, 37.5, 35)`. With the stock
+record's speed supplied through the real speed setter, the native
+controller was at `(54.721375, 27.360687, 35)` on tick 21 at 60 Hz
+and completed on tick 32. The port's direct position update keeps
+Y at `5`. With a second disconnected floor island, the goal at
+`(475, 5, 35)` projected to `(475, 37.5, 35)` but both chase and
+return route admission failed. The fixture omitted the placement
+and behavior pointers for the reset, so that control verifies the
+return to idle and not the subsequent authored transform writes.
+This models a floor break, not a solid wall over continuous floor.
+
+A separate two-dump control built the native graph from the 1,339
+triangles in M01/1 `1_floor.dff` and supplied directed intersections
+from the 14,212 collision triangles referenced by its paired `1.bsp`.
+It used two floor centroids, not authored spawn positions: start
+`(46.404804, -24.152290, -717.204834)` and projected goal
+`(16.865608, -130.782578, -882.268066)`. The real actor bind
+(`0x4439b0`) installed shortcut callback `0x443b50`; the fixture
+supplied a radius of 25 and set the stock M01 pursuit speed of 150
+after route creation. On tick 2 the callback rejected the candidate
+after the ray adapter reported a hit at fraction `0.401764`. The
+controller was then at `(46.763958, -24.139009, -714.736145)`, versus
+`(46.835995, -24.138365, -714.744507)` when only the BSP rays were
+forced clear. The routes reached the same endpoint on ticks 1439
+and 1438, respectively, at 60 Hz. A direct-XZ step instead moves
+toward the goal at fixed Y. This verifies that stock
+BSP geometry can change the monster's route, not just reject the
+goal; it does not execute RenderWare's intersection code, a live
+chase, or the actor's rendering path.
+
+The shared OpenPAL4 route loader formerly rejected the entire M01
+floor because one thin stock triangle had reversed winding. The
+retail floor callback (`0x51bd10`–`0x51be18`) checks for duplicate
+vertices, not winding. The port now preserves the reversed face and
+its directed edges in the graph. The shared controller rejects the
+shortcut on tick 2 with the same radius and endpoints. Its tick-2
+positions are `(46.766960, -24.138983, -714.736700)` with the BSP
+and `(46.835995, -24.138363, -714.744500)` with rays forced clear.
+It reaches the same projected endpoint and finishes on tick 1439
+in both cases. The native blocked run also finishes on 1439, but the
+small blocked-position difference and the one-tick clear-run
+difference remain.
+
+Additional native controls at `0x4335b0` admitted the pursuit-anchor
+limit at XZ distance `1000` and `1001`, but not `999`. Alert entry
+saves the current XYZ as the pursuit anchor (`0x43357d` for direct
+alert, `0x432eab` for pack alert). At `0x433620`, return arrival at
+XZ distance `0.049` submitted the stored XYZ to the position setter;
+`0.051` did not. These controls distinguish the native rules from
+OpenPAL4's spawn-relative derived leash and five-unit return snap.
+
+The MST behavior tree is separate from the three radii. The actor
+initialization path calls `0x4314f0`; that registration path defaults
+`MSTINFO_Behavior_GroupMode` to `3` and skips registration for that
+mode. A scan of 768 entries in the extracted retail MST corpus found
+only effective mode `3` for this registration, including 724 entries
+with positive `+0x38` and 44 with zero `+0x38`.
+
+In both dumps, M01/1 `m01-01-01` (`+0x38 = 95`, no behavior children)
+and M09/1 `cloud01` (`+0x38 = 0`, one behavior group child) stayed at
+their authored positions for 240 ticks at 60 Hz with the leader 900
+units away in X. The replay used each block's stock floor, the real
+idle binder, registration, scheduler and controller, with adapted
+behavior lookup and actor resource/publication calls. The scheduler
+ran each tick without dispatching a task or requesting a route.
+There was one position submission, equal to the initial XYZ.
+OpenPAL4 previously moved the M01/1 monster on tick 92 under that
+control. It no longer generates idle waypoints from `+0x38`. This
+does not rule out movement from other behavior entry points or plot
+scripts.
+
+When the scene has a floor graph and a model sphere, OpenPAL4 uses
+the shared controller for monster chase and return. It lifts the
+shortcut rays by the model's clump radius
+and publishes the stepped floor XYZ. A rejected chase request
+switches to return, targeting the position saved when pursuit began,
+not the spawn. Both routed states use the MST pursuit speed (default
+`50`). The constructor initializes the native repath interval to one
+second (`0x430cad`–`0x430cc4`); chase compares elapsed time before
+incrementing (`0x4332bb`–`0x4332fd`). The port likewise holds its
+route between refreshes rather than rebuilding each tick. For the
+synthetic slope above, the port's scene update reaches
+`(41.30495, 20.652475, 35)` on tick 15 before contact can interrupt the
+route. The return retraces the slope and restores the saved XYZ.
+A disconnected target fails route setup rather than crossing the gap.
+
+In both dumps, the rejected-return control used `m01-01-02` (model
+`401`) with its real MST and default-mode behavior data, but moved it
+to `(10, 5, 35)` and gave it an anchor on a disconnected synthetic
+island. The request projected the anchor to `(475, 37.5, 35)` and was
+rejected by the route controller. The `0x433ce2` reset ran the
+scheduler and behavior task cleanup (lists empty in the fixture),
+re-enabled the scheduler and ran
+behavior registration (no task in mode 3), then submitted authored
+XYZ `(149.039703, 17.949600, 857.169312)` and Euler degrees
+`(0, 201, 0)`, in that order. With current clip `Z02` and the `C01`
+selection returning failure, it requested `Z01` next. The test
+observes the native position/rotation and animation calls at the
+actor adapter boundary, not the retail clump or animation pose.
+It finishes in idle, with no route and cleared target and return
+bookkeeping. The port now restores its original MST-derived transform
+and facing on the same rejection, clears route state, and uses its
+existing idle clip selection. A successful return still restores
+the pursuit anchor rather than the authored placement.
+
+The empty-graph control is different: in both dumps `0x51b800`
+skipped binding an actor to a constructed zero-polygon graph, and
+120 controller updates published no movement. Direct chase and
+return requests in this fixture obtained no destination polygon;
+return stayed in state 2 and did not invoke the authored reset. This
+does not recreate a live arena with missing assets. A gameplay
+overlay without its own floor is not necessarily an empty graph:
+M06/1A ships `m06-01-01` but uses the M06/1 base floor (1,333
+triangles). With an 80-unit `+Z` goal, fixture radius 25, fixture speed
+150 and no BSP hits, both dumps and the port move on tick 2 to
+`(-591.057007, 0.6, 751.953430)` and finish on tick 34 at
+`(-591.057007, 0.6, 829.453430)`.
+
+The port builds the base floor graph for monsters independently of
+BSP compatibility. Valid empty collision data supplies no hits;
+incomplete BSP data disables shortcut promotion without discarding
+the graph. Scripted NPC walks retain their existing BSP requirement.
+Without a usable floor controller, monsters no longer write direct
+horizontal chase or return steps. The existing sight, contact and
+leash gates, pack-alert radius logic, and combat shadows remain
+unchanged. Live moving-leader cadence and visual parity are not
+established by these offline controls.
