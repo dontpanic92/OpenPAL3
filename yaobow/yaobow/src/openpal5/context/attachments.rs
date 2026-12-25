@@ -385,7 +385,6 @@ mod tests {
             turn_target: None,
             head_turn: None,
             move_target: None,
-            move_speed: 90.,
             speed_scale: 1.0,
             move_mode: 0,
             anim_speed: std::rc::Rc::new(std::cell::Cell::new(1.0)),

@@ -38,8 +38,9 @@ enum NpcPlacement {
 #[derive(Clone, Copy)]
 pub(super) struct NpcMove {
     pub(super) target: Vec3,
-    speed_override: Option<f32>,
+    speed: f32,
     grounded: Option<ScriptedGroundMove>,
+    backward: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -99,20 +100,23 @@ impl ScriptedGroundMove {
 }
 
 impl NpcMove {
-    fn grounded(target: Vec3, speed_override: Option<f32>) -> Self {
+    fn locomotion(target: Vec3, game: GameType, clip: i32, scale: f32) -> Self {
         Self {
             target,
-            speed_override,
+            speed: player_locomotion_speed(game, clip == WALK, scale),
             grounded: Some(ScriptedGroundMove::default()),
+            backward: clip == WALK_BACK,
         }
     }
 
-    fn locomotion(target: Vec3, game: shared::GameType, walk: bool, scale: f32) -> Self {
-        Self::grounded(target, Some(player_locomotion_speed(game, walk, scale)))
+    fn backward_facing(self, current: Vec3) -> Option<(f32, f32)> {
+        let dx = current.x - self.target.x;
+        let dz = current.z - self.target.z;
+        (self.backward && dx.hypot(dz) > 1.0).then_some((dx, dz))
     }
 
-    fn step_distance(self, other_speed: f32, delta_sec: f32) -> f32 {
-        self.speed_override.unwrap_or(other_speed) * delta_sec
+    fn step_distance(self, delta_sec: f32) -> f32 {
+        self.speed * delta_sec
     }
 }
 
@@ -389,13 +393,21 @@ impl Pal5ScriptContext {
                     animation_chains.push((*handle, next));
                 }
             }
-            let Some(movement) = npc.move_target.as_mut() else {
+            let Some(movement) = npc.move_target else {
                 continue;
             };
             let target = movement.target;
             let current = npc.entity.transform().borrow().position();
-            let step = movement.step_distance(npc.move_speed, delta_sec);
-            if let (Some(ground), Some(grounded)) = (ground, &mut movement.grounded) {
+            let step = movement.step_distance(delta_sec);
+            if let Some((dx, dz)) = movement.backward_facing(current) {
+                set_npc_facing(npc, dx, dz);
+            }
+            if let (Some(ground), Some(grounded)) = (
+                ground,
+                npc.move_target
+                    .as_mut()
+                    .and_then(|movement| movement.grounded.as_mut()),
+            ) {
                 let distance = (target.x - current.x).hypot(target.z - current.z);
                 if distance > 1.0 {
                     if step <= 0.0 {
@@ -1079,7 +1091,6 @@ impl Pal5ScriptContext {
                     turn_target: None,
                     head_turn: None,
                     move_target: None,
-                    move_speed: 90.0,
                     speed_scale: 1.0,
                     move_mode: 0,
                     anim_speed,
@@ -1464,13 +1475,13 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_move_back_to(&mut self, handle: f64, x: f64, z: f64) {
-        let (x, z) = (x.trunc() as f32, z.trunc() as f32);
-        let y = self.scripted_placement_height(x, z);
-        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            npc.follow = None;
-            npc.move_target = Some(NpcMove::grounded(Vec3::new(x, y, z), None));
-            npc.move_speed = 90.0;
-        }
+        self.start_npc_move(
+            handle as i32,
+            x.trunc() as f32,
+            None,
+            z.trunc() as f32,
+            Some(WALK_BACK),
+        );
     }
 
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
@@ -1607,7 +1618,6 @@ impl Pal5ScriptContext {
 
     pub fn npc_set_speed(&mut self, handle: f64, speed: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            npc.move_speed = (speed as f32) * 60.0;
             if speed.is_finite() && speed > 0.0 {
                 npc.speed_scale = speed as f32;
             }
@@ -1684,20 +1694,20 @@ impl Pal5ScriptContext {
             let current = npc.entity.transform().borrow().position();
             npc.turn_target = None;
             npc.follow = None;
-            set_npc_facing(npc, x - current.x, z - current.z);
-            npc.move_target = Some(if explicit_y.is_some() {
+            let movement = if let Some(clip) = locomotion {
+                NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
+            } else {
                 NpcMove {
                     target,
-                    speed_override: Some(player_locomotion_speed(
-                        self.game,
-                        false,
-                        npc.speed_scale,
-                    )),
+                    speed: player_locomotion_speed(self.game, false, npc.speed_scale),
                     grounded: None,
+                    backward: false,
                 }
-            } else {
-                NpcMove::locomotion(target, self.game, locomotion == Some(WALK), npc.speed_scale)
-            });
+            };
+            if !movement.backward {
+                set_npc_facing(npc, x - current.x, z - current.z);
+            }
+            npc.move_target = Some(movement);
             if locomotion == Some(WALK) {
                 npc.move_mode = 0;
             } else if locomotion == Some(RUN) {
@@ -2244,20 +2254,32 @@ mod tests {
     fn scripted_npc_locomotion_captures_the_scaled_rate_by_title_and_mode() {
         let target = Vec3::new(2630.0, 0.0, 1020.0);
         assert_eq!(
-            NpcMove::locomotion(target, shared::GameType::PAL5, false, 1.5)
-                .step_distance(260.0, 0.5),
+            NpcMove::locomotion(target, shared::GameType::PAL5, RUN, 1.5).step_distance(0.5),
             75.0
         );
         assert_eq!(
-            NpcMove::locomotion(target, shared::GameType::PAL5Q, false, 1.5)
-                .step_distance(260.0, 0.5),
+            NpcMove::locomotion(target, shared::GameType::PAL5Q, RUN, 1.5).step_distance(0.5),
             90.0
         );
         assert_eq!(
-            NpcMove::locomotion(target, shared::GameType::PAL5Q, true, 1.5)
-                .step_distance(260.0, 0.5),
+            NpcMove::locomotion(target, shared::GameType::PAL5Q, WALK, 1.5).step_distance(0.5),
             30.0
         );
+    }
+
+    #[test]
+    fn scripted_npc_backward_move_faces_away_without_changing_travel_target() {
+        let target = Vec3::new(30.0, 4.0, 40.0);
+        for (game, step) in [(GameType::PAL5, 37.5), (GameType::PAL5Q, 45.0)] {
+            let movement = NpcMove::locomotion(target, game, WALK_BACK, 1.5);
+            let current = Vec3::new(0.0, 3.0, 0.0);
+            assert_eq!(movement.backward_facing(current), Some((-30.0, -40.0)));
+            let after_retry = Vec3::new(20.0, 4.0, 10.0);
+            assert_eq!(movement.backward_facing(after_retry), Some((-10.0, -30.0)));
+            assert_eq!(movement.backward_facing(Vec3::new(30.0, 3.0, 39.0)), None);
+            assert_eq!((movement.target.x, movement.target.z), (30.0, 40.0));
+            assert_eq!(movement.step_distance(0.25), step);
+        }
     }
 
     #[test]
@@ -2277,7 +2299,6 @@ mod tests {
             turn_target: Some((-170.0f32).to_radians()),
             head_turn: None,
             move_target: None,
-            move_speed: 0.0,
             speed_scale: 1.0,
             move_mode: 0,
             anim_speed: Rc::new(Cell::new(1.0)),
@@ -2622,7 +2643,6 @@ mod tests {
             turn_target: None,
             head_turn: None,
             move_target: None,
-            move_speed: 0.0,
             speed_scale: 1.0,
             move_mode: 0,
             anim_speed: Rc::new(Cell::new(1.0)),

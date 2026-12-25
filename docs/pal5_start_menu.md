@@ -1399,6 +1399,15 @@ the facing vector without reversing the displacement
 without requesting the forward command's camera release. Non-leader PAL5
 tasks and PAL5Q replay registration are not implemented here.
 
+Ordinary `npc.MoveBackTo(handle, x, z)` uses the same backward task 4 as
+the leader (PAL5 `0x876460` -> `0x876310` -> `0x7a9e60`; PAL5Q
+`0x8b4eb0` -> `0x8b4c80` -> `0x7ae0f0`). The port selects clip 251,
+captures the scaled 100/120 rate, and faces away from the destination
+while retaining the original target and ordinary NPC terrain and
+blocking rules. Prequel's optional nonzero fourth argument queues a
+separate NPC position wait at `0x8b4d65`; that queue insertion and the
+cutscene-skip route are not part of this implementation.
+
 `global.WaitForPlayerPos`, `WaitForNpcPos`, and `WaitForNpcPos3D` queue
 command 44 in both titles (PAL5 `0x87b460`/`0x879700`/`0x879860`, PAL5Q
 `0x8bad70`/`0x8b8740`/`0x8b88a0`). The scheduler truncates its float

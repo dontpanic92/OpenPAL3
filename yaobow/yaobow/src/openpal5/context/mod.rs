@@ -78,7 +78,6 @@ struct Npc {
     turn_target: Option<f32>,
     head_turn: Option<actors::HeadTurn>,
     move_target: Option<actors::NpcMove>,
-    move_speed: f32,
     speed_scale: f32,
     move_mode: i32,
     anim_speed: Rc<Cell<f32>>,
