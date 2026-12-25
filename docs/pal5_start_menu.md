@@ -1389,6 +1389,16 @@ consume direct-input's short retry window (`0x7ba9e0`, `0x7bee10`;
 before arrival in PAL5 (`0x7bb0d7`) and cancels in place in PAL5Q (`0x7c287d`).
 The separate cutscene-skip path is not modeled by these collision rules.
 
+Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
+and `(x, z[, replay])` in PAL5Q (`0x8ae480`), where it addresses the active
+leader. Both queue the grounded movement task and set the backward flag
+(`0x7a9e60`/`0x7ae0f0`). They capture the usual task base rate of 100 or 120
+times the actor scale, select clip 251 (`0x7a7dc5`/`0x7abb35`), and negate
+the facing vector without reversing the displacement
+(`0x7baaab`/`0x7c2195`). The port applies this to the modeled leader
+without requesting the forward command's camera release. Non-leader PAL5
+tasks and PAL5Q replay registration are not implemented here.
+
 For dynamic actor contact, both retail titles read the integer
 `碰撞面积长` (length) and `碰撞面积宽` (width) from `npcdata.xml`
 (PAL5 `0x7ea938`/`0x7ea94f`; PAL5Q `0x815af7`/`0x815b0d`). NPC shape

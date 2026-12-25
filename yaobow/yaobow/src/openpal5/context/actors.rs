@@ -18,6 +18,7 @@ use super::{CameraMode, Interactable, Npc, Pal5ScriptContext, camera::CameraPull
 const IDLE: i32 = 200;
 const WALK: i32 = 201;
 const RUN: i32 = 202;
+const WALK_BACK: i32 = 251;
 const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
 const NPC_PATROL_SPEED: f32 = 30.0;
 const NPC_DEFAULT_FOLLOW_DIST: f32 = 40.0;
@@ -45,6 +46,32 @@ pub(super) struct NpcMove {
 pub(super) struct ScriptedGroundMove {
     side_preference: bool,
     blocked_for: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlayerScriptedMove {
+    ground: ScriptedGroundMove,
+    backward_rate: Option<f32>,
+}
+
+impl PlayerScriptedMove {
+    fn backward(game: GameType, scale: f32) -> Self {
+        Self {
+            backward_rate: Some(player_locomotion_speed(game, false, scale)),
+            ..Self::default()
+        }
+    }
+
+    fn locomotion(self, game: GameType, walk: bool, scale: f32, delta: Vec3) -> (f32, i32, Vec3) {
+        match self.backward_rate {
+            Some(rate) => (rate, WALK_BACK, Vec3::new(-delta.x, 0.0, -delta.z)),
+            None => (
+                player_locomotion_speed(game, walk, scale),
+                player_locomotion_anim(walk),
+                delta,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -523,7 +550,17 @@ impl Pal5ScriptContext {
         let dz = target.z - current.z;
         let dist = (dx * dx + dz * dz).sqrt();
         let walk = player_is_walk_mode(self.player_move_mode);
-        let step = player_locomotion_speed(self.game, walk, self.player_speed_scale) * delta_sec;
+        let (rate, clip, facing) = self.player_script_move.locomotion(
+            self.game,
+            walk,
+            self.player_speed_scale,
+            Vec3::new(dx, 0.0, dz),
+        );
+        let step = rate * delta_sec;
+        if dist > 1.0 && self.player_script_move.backward_rate.is_some() {
+            self.apply_player_facing(facing);
+            self.set_leader_anim(clip, true);
+        }
         if let Some((scene, ground)) = self
             .scene
             .as_ref()
@@ -541,18 +578,19 @@ impl Pal5ScriptContext {
                 if let Some([x, y, z]) = ground.resolve_scripted_player_step(
                     [current.x, current.y, current.z],
                     [dx * fraction, dz * fraction],
-                    &mut self.player_script_move.side_preference,
+                    &mut self.player_script_move.ground.side_preference,
                     scene.server_map(),
                     contacts,
                 ) {
-                    self.player_script_move.blocked_for = 0.0;
+                    self.player_script_move.ground.blocked_for = 0.0;
                     self.apply_player_position(Vec3::new(x, y, z));
-                    self.apply_player_facing(Vec3::new(dx, 0.0, dz));
-                    self.set_leader_anim(player_locomotion_anim(walk), true);
+                    self.apply_player_facing(facing);
+                    self.set_leader_anim(clip, true);
                     return;
                 }
                 match self
                     .player_script_move
+                    .ground
                     .on_blocked(self.game, true, delta_sec)
                 {
                     BlockedScriptedStep::Retry => return,
@@ -578,8 +616,8 @@ impl Pal5ScriptContext {
                 .and_then(|s| s.height_at(nx, nz))
                 .unwrap_or(current.y);
             self.apply_player_position(Vec3::new(nx, ny, nz));
-            self.apply_player_facing(Vec3::new(dx, 0.0, dz));
-            self.set_leader_anim(player_locomotion_anim(walk), true);
+            self.apply_player_facing(facing);
+            self.set_leader_anim(clip, true);
         }
     }
 
@@ -824,17 +862,36 @@ impl Pal5ScriptContext {
 
     pub fn player_move_to(&mut self, x: f64, z: f64) {
         self.auto_camera_pull.direction = CameraPullDirection::Release;
-        self.start_player_script_move(x, z);
+        self.start_player_script_move(x, z, PlayerScriptedMove::default());
     }
 
-    fn start_player_script_move(&mut self, x: f64, z: f64) {
-        let (x, z) = (x.trunc() as f32, z.trunc() as f32);
-        self.player_script_move = ScriptedGroundMove::default();
-        self.player_move_target = Some(Vec3::new(x, self.scripted_placement_height(x, z), z));
+    fn start_player_script_move(&mut self, x: f64, z: f64, motion: PlayerScriptedMove) {
+        self.player_script_move = motion;
+        self.player_move_target = Some(grounded_script_position(x, z, |x, z| {
+            self.scripted_placement_height(x, z)
+        }));
     }
 
-    pub fn player_move_back_to(&mut self, _role_id: f64, x: f64, z: f64) {
-        self.player_move_to(x, z);
+    pub fn player_move_back_to(&mut self, role_id: f64, x: f64, z: f64) {
+        let role_id = role_id as i32;
+        if !self.party.contains(&role_id) {
+            return;
+        }
+        if role_id != self.leader_role_id() {
+            log::warn!("PAL5: player.MoveBackTo for non-leader role {role_id} is unsupported");
+            return;
+        }
+        self.player_move_leader_back_to(x, z);
+    }
+
+    pub fn player_move_leader_back_to(&mut self, x: f64, z: f64) {
+        if !self.party.is_empty() {
+            self.start_player_script_move(
+                x,
+                z,
+                PlayerScriptedMove::backward(self.game, self.player_speed_scale),
+            );
+        }
     }
 
     pub fn player_set_move_mode(&mut self, mode: f64) {
@@ -2091,6 +2148,23 @@ mod tests {
         let next = float_to_step(current, target, 100.0).unwrap();
         assert_eq!([next.x, next.y, next.z], [target.x, current.y, target.z]);
         assert!(float_to_step(next, target, 1.0).is_none());
+    }
+
+    #[test]
+    fn backward_player_move_captures_rate_and_faces_away_from_its_travel() {
+        let travel = Vec3::new(3.0, 0.0, -4.0);
+        for (game, expected_rate) in [(GameType::PAL5, 150.0), (GameType::PAL5Q, 180.0)] {
+            let motion = PlayerScriptedMove::backward(game, 1.5);
+            let (rate, clip, facing) = motion.locomotion(game, true, 0.5, travel);
+            assert_eq!(rate, expected_rate);
+            assert_eq!(clip, 251);
+            assert_eq!([facing.x, facing.z], [-3.0, 4.0]);
+        }
+
+        let (rate, clip, facing) =
+            PlayerScriptedMove::default().locomotion(GameType::PAL5Q, true, 0.5, travel);
+        assert_eq!((rate, clip), (20.0, WALK));
+        assert_eq!([facing.x, facing.z], [3.0, -4.0]);
     }
 
     #[test]

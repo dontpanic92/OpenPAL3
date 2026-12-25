@@ -280,7 +280,7 @@ pub struct Pal5ScriptContext {
     player_control: bool,
     cinematic_lighting: bool,
     player_move_target: Option<Vec3>,
-    player_script_move: actors::ScriptedGroundMove,
+    player_script_move: actors::PlayerScriptedMove,
     player_anim: Option<i32>,
     player_light: Option<point_light::PlayerPointLight>,
 

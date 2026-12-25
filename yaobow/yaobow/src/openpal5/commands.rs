@@ -526,7 +526,11 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
-    cmd!(vm, "player", "MoveBackTo", player_move_back_to, a: number, b: number, c: number);
+    if prequel {
+        cmd!(vm, "player", "MoveBackTo", player_move_leader_back_to, x: number, z: number);
+    } else {
+        cmd!(vm, "player", "MoveBackTo", player_move_back_to, role: number, x: number, z: number);
+    }
     cmd!(vm, "player", "SetMoveMode", player_set_move_mode, mode: number);
     cmd!(vm, "player", "SetSpeed", player_set_speed, role: number, speed: number);
     vm.register_namespaced("player", "GetPos", pal5_player_get_pos);
