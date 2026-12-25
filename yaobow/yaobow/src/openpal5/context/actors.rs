@@ -323,6 +323,51 @@ impl NpcPatrol {
 }
 
 impl Npc {
+    fn start_scripted_move(&mut self, movement: NpcMove) -> i32 {
+        self.turn_target = None;
+        self.follow = None;
+        self.wander.task = None;
+        let clip = match movement.grounded {
+            Some(grounded) => {
+                if !movement.is_backward() {
+                    let current = self.entity.transform().borrow().position();
+                    set_npc_facing(
+                        self,
+                        movement.target.x - current.x,
+                        movement.target.z - current.z,
+                    );
+                }
+                grounded.clip
+            }
+            None => RUN,
+        };
+        match clip {
+            WALK => self.move_mode = 0,
+            RUN => self.move_mode = 1,
+            _ => {}
+        }
+        self.move_target = Some(movement);
+        clip
+    }
+
+    fn advance_float_move(
+        &mut self,
+        current: Vec3,
+        target: Vec3,
+        step: f32,
+        game: GameType,
+        authored_idle: impl FnOnce() -> Option<i32>,
+    ) -> Option<i32> {
+        if let Some(next) = float_to_step(current, target, step) {
+            self.entity.transform().borrow_mut().set_position(&next);
+            return None;
+        }
+        self.entity.transform().borrow_mut().set_position(&target);
+        self.move_target = None;
+        // PAL5 releases the task directly; Prequel calls Actor::Stop before releasing it.
+        (game == GameType::PAL5Q).then(|| authored_idle().filter(|&clip| clip != 0).unwrap_or(IDLE))
+    }
+
     fn stop_motion(&mut self) {
         self.move_target = None;
         self.turn_target = None;
@@ -760,7 +805,7 @@ impl Pal5ScriptContext {
                             BlockedScriptedStep::Retry => continue,
                             BlockedScriptedStep::Cancel => {
                                 npc.move_target = None;
-                                movement_done.push(*handle);
+                                movement_done.push((*handle, IDLE));
                                 continue;
                             }
                             BlockedScriptedStep::Arrive => {}
@@ -774,16 +819,15 @@ impl Pal5ScriptContext {
                     .borrow_mut()
                     .set_position(&Vec3::new(target.x, y, target.z));
                 npc.move_target = None;
-                movement_done.push(*handle);
+                movement_done.push((*handle, IDLE));
                 continue;
             }
             if movement.grounded.is_none() {
-                if let Some(next) = float_to_step(current, target, step) {
-                    npc.entity.transform().borrow_mut().set_position(&next);
-                } else {
-                    npc.entity.transform().borrow_mut().set_position(&target);
-                    npc.move_target = None;
-                    movement_done.push(*handle);
+                let source_id = npc.source_id;
+                if let Some(clip) = npc.advance_float_move(current, target, step, self.game, || {
+                    self.asset_loader.npc_default_animation(source_id)
+                }) {
+                    movement_done.push((*handle, clip));
                 }
                 continue;
             }
@@ -792,7 +836,7 @@ impl Pal5ScriptContext {
             if step >= distance || distance < 0.001 {
                 npc.entity.transform().borrow_mut().set_position(&target);
                 npc.move_target = None;
-                movement_done.push(*handle);
+                movement_done.push((*handle, IDLE));
             } else {
                 let next = Vec3::add(&current, &Vec3::scalar_mul(step / distance, &delta));
                 npc.entity.transform().borrow_mut().set_position(&next);
@@ -801,8 +845,8 @@ impl Pal5ScriptContext {
         for (handle, animation) in animation_chains {
             self.npc_set_anim(handle as f64, animation as f64);
         }
-        for handle in movement_done {
-            self.play_npc_anim(handle, IDLE, true);
+        for (handle, clip) in movement_done {
+            self.play_npc_anim(handle, clip, true);
         }
     }
 
@@ -2177,10 +2221,6 @@ impl Pal5ScriptContext {
             return 0.0;
         };
         let target = Vec3::new(x, y, z);
-        let current = npc.entity.transform().borrow().position();
-        npc.turn_target = None;
-        npc.follow = None;
-        npc.wander.task = None;
         let movement = if let Some(clip) = locomotion {
             NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
         } else {
@@ -2190,25 +2230,12 @@ impl Pal5ScriptContext {
                 grounded: None,
             }
         };
-        if !movement.is_backward() {
-            set_npc_facing(npc, x - current.x, z - current.z);
-        }
-        npc.move_target = Some(movement);
-        if locomotion == Some(WALK) {
-            npc.move_mode = 0;
-        } else if locomotion == Some(RUN) {
-            npc.move_mode = 1;
-        }
-        if let Some(animation) = locomotion {
-            self.play_npc_anim(handle, animation, true);
-        } else if let Some(armature) = npc_armature(&npc.entity) {
-            armature.set_looping(true);
-        }
+        let clip = npc.start_scripted_move(movement);
+        self.play_npc_anim(handle, clip, true);
         1.0
     }
 
     pub fn npc_float_to(&mut self, handle: f64, x: f64, y: f64, z: f64) -> f64 {
-        // FloatTo moves a scripted prop without replacing its chosen action.
         self.start_npc_move(
             handle as i32,
             x as i32 as f32,
@@ -3350,6 +3377,40 @@ mod tests {
             wander: NpcWander::new(position),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+        }
+    }
+
+    #[test]
+    fn float_to_requests_run_without_turning_and_only_prequel_idles_at_arrival() {
+        let origin = Vec3::new(1.0, 4.0, 12.0);
+        let target = Vec3::new(21.0, 4.0, 12.0);
+        for (game, authored_idle, arrival_clip) in [
+            (GameType::PAL5, Some(219), None),
+            (GameType::PAL5Q, Some(219), Some(219)),
+            (GameType::PAL5Q, Some(0), Some(IDLE)),
+        ] {
+            let mut npc = test_npc(101, 1, origin);
+            npc.turn_target = Some(0.5);
+            let movement = NpcMove {
+                target,
+                speed: 20.0,
+                grounded: None,
+            };
+            assert_eq!(npc.start_scripted_move(movement), RUN);
+            assert!(npc.turn_target.is_none());
+            assert_eq!(
+                npc.advance_float_move(origin, target, 20.0, game, || panic!()),
+                None
+            );
+            assert!(npc.move_target.is_some());
+            let current = npc.entity.transform().borrow().position();
+            assert_eq!([current.x, current.y, current.z], [21.0, 4.0, 12.0]);
+            assert_eq!(
+                npc.advance_float_move(current, target, 20.0, game, || authored_idle),
+                arrival_clip
+            );
+            assert!(npc.move_target.is_none());
+            assert_eq!([npc.facing.x, npc.facing.z], [0.0, 1.0]);
         }
     }
 

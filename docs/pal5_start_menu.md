@@ -1474,6 +1474,15 @@ task changes. PAL5Q actor-linked recovery remains separate.
 intermediate Y stays fixed when within one unit of the target Y; the final snap uses the
 explicit height. It captures the actor's speed scale at command entry against
 a base rate of 100 in PAL5 (`0x7ba810`) or 120 in PAL5Q (`0x7c1ed0`).
+The ordinary command enters task 15 without turning toward its target
+(`0x877031`/`0x8b5db2`, `0x7a9da0`/`0x7ae010`). Entry requests movement
+mode 3, which plays looping clip 202 when available on the model
+(`0x7a7e1d`/`0x7abb8d`). On arrival PAL5 sets the exact XYZ and clears the
+task without requesting idle (`0x7ba772`); Prequel calls `Actor::Stop`
+before clearing the task (`0x7c1e2c`). Its idle request uses the NPC
+definition's nonzero default action, otherwise clip 200
+(`0x7abaff`, `0x80f4bd`–`0x80f525`). The port keeps this distinction
+without implementing skip or player-to-NPC attachment here.
 
 Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
 the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;
