@@ -1477,6 +1477,13 @@ ground mask 7 (`0x7331f0`/`0x734c20`). A rejected or missed probe leaves
 the destination Y at zero. Prequel's `haidao\xia_guidui.lua` uses this
 query to advance rendezvous events.
 
+`player.IsArrive(x, z)` uses the same immediate, strict five-unit XYZ
+test for the current leader only, returning zero if no leader exists
+(PAL5 `0x86f9b0`, PAL5Q `0x8ab4b0`). Its admitted ground probe starts
+at Y=10,000, not Y=100,000, so a higher floor cannot satisfy the leader
+query. This leaves `WaitForPlayerPos` and its one-unit XZ threshold
+unchanged.
+
 For dynamic actor contact, both retail titles read the integer
 `碰撞面积长` (length) and `碰撞面积宽` (width) from `npcdata.xml`
 (PAL5 `0x7ea938`/`0x7ea94f`; PAL5Q `0x815af7`/`0x815b0d`). NPC shape

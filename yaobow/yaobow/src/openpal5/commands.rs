@@ -573,6 +573,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetAtPos", player_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
+    cmd!(vm, "player", "IsArrive", player_is_arrive, x: number, z: number => num);
     if prequel {
         cmd!(vm, "player", "__MoveTo", player_move_to, x: number, z: number);
         cmd!(vm, "player", "__MoveBackTo", player_move_leader_back_to, x: number, z: number);

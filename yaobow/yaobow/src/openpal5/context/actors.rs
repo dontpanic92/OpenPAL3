@@ -1025,6 +1025,17 @@ impl Pal5ScriptContext {
         self.set_leader_anim(anim, anim == 200);
     }
 
+    pub fn player_is_arrive(&self, x: f64, z: f64) -> f64 {
+        let (x, z) = (x as f32, z as f32);
+        if !x.is_finite() || !z.is_finite() {
+            log::warn!("PAL5: invalid player.IsArrive destination ({x}, {z})");
+            return 0.0;
+        }
+        scripted_arrival_query(self.party.first().map(|_| self.player_pos), x, z, |x, z| {
+            self.scripted_arrival_query_height(x, z, 10_000.0)
+        })
+    }
+
     pub fn player_at(&self, x: f64, z: f64) -> bool {
         position_wait_ready(
             Some(self.player_pos),
@@ -1732,15 +1743,20 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: npc.IsArrive could not find NPC {handle}");
             return 0.0;
         };
-        let y = self
-            .scene
+        let position = npc.entity.transform().borrow().position();
+        scripted_arrival_query(Some(position), x, z, |x, z| {
+            self.scripted_arrival_query_height(x, z, 100_000.0)
+        })
+    }
+
+    fn scripted_arrival_query_height(&self, x: f32, z: f32, ray_top: f32) -> f32 {
+        self.scene
             .as_ref()
             .and_then(|scene| {
                 let ground = scene.ground_collision()?;
-                Some(ground.scripted_arrival_query_height(x, z, scene.server_map()))
+                Some(ground.scripted_arrival_query_height(x, z, ray_top, scene.server_map()))
             })
-            .unwrap_or(0.0);
-        f64::from(u8::from(npc_within_arrival_radius(npc, Vec3::new(x, y, z))))
+            .unwrap_or(0.0)
     }
 
     pub fn npc_at(&self, handle: f64, x: f64, y: Option<f64>, z: f64) -> bool {
@@ -2079,9 +2095,15 @@ fn position_wait_ready(
     Vec3::sub(&target, &position).norm() < radius
 }
 
-fn npc_within_arrival_radius(npc: &Npc, target: Vec3) -> bool {
-    let position = npc.entity.transform().borrow().position();
-    Vec3::sub(&target, &position).norm() < 5.0
+fn scripted_arrival_query(
+    position: Option<Vec3>,
+    x: f32,
+    z: f32,
+    height: impl FnOnce(f32, f32) -> f32,
+) -> f64 {
+    let Some(position) = position else { return 0.0 };
+    let target = Vec3::new(x, height(x, z), z);
+    f64::from(u8::from(Vec3::sub(&target, &position).norm() < 5.0))
 }
 
 fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
@@ -2919,10 +2941,42 @@ mod tests {
             WALK,
             1.0,
         ));
-        assert!(npc_within_arrival_radius(&npc, Vec3::new(6.125, 30.0, 2.5)));
-        assert!(!npc_within_arrival_radius(&npc, Vec3::new(6.25, 30.0, 2.5)));
-        assert!(!npc_within_arrival_radius(&npc, Vec3::new(1.25, 25.0, 2.5)));
-        assert!(!npc_within_arrival_radius(&npc, Vec3::new(4.25, 33.0, 5.5)));
+        let position = Some(npc.entity.transform().borrow().position());
+        assert_eq!(
+            scripted_arrival_query(position, 6.125, 2.5, |_, _| 30.0),
+            1.0
+        );
+        assert_eq!(
+            scripted_arrival_query(position, 6.25, 2.5, |_, _| 30.0),
+            0.0
+        );
+        assert_eq!(
+            scripted_arrival_query(position, 1.25, 2.5, |_, _| 25.0),
+            0.0
+        );
+        assert_eq!(
+            scripted_arrival_query(position, 4.25, 5.5, |_, _| 33.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn leader_arrival_query_needs_an_actor_and_uses_fractional_ground_coordinates() {
+        let probe = |x, z| {
+            assert_eq!((x, z), (16.25, -2.75));
+            80.0
+        };
+        assert_eq!(
+            scripted_arrival_query(None, 16.25, -2.75, |_, _| panic!("no leader")),
+            0.0
+        );
+        let leader = Some(Vec3::new(12.0, 80.0, -2.75));
+        assert_eq!(scripted_arrival_query(leader, 16.25, -2.75, probe), 1.0);
+        let wrong_floor = Some(Vec3::new(16.25, 70.0, -2.75));
+        assert_eq!(
+            scripted_arrival_query(wrong_floor, 16.25, -2.75, probe),
+            0.0
+        );
     }
 
     #[test]
