@@ -1722,6 +1722,27 @@ impl Pal5ScriptContext {
         self.npcs.contains_key(&(handle as i32)) as i32 as f64
     }
 
+    pub fn npc_is_arrive(&self, handle: f64, x: f64, z: f64) -> f64 {
+        let (x, z) = (x as f32, z as f32);
+        if !handle.is_finite() || !x.is_finite() || !z.is_finite() {
+            log::warn!("PAL5: invalid npc.IsArrive arguments ({handle}, {x}, {z})");
+            return 0.0;
+        }
+        let Some(npc) = self.npcs.get(&(handle as i32)) else {
+            log::warn!("PAL5: npc.IsArrive could not find NPC {handle}");
+            return 0.0;
+        };
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|scene| {
+                let ground = scene.ground_collision()?;
+                Some(ground.scripted_arrival_query_height(x, z, scene.server_map()))
+            })
+            .unwrap_or(0.0);
+        f64::from(u8::from(npc_within_arrival_radius(npc, Vec3::new(x, y, z))))
+    }
+
     pub fn npc_at(&self, handle: f64, x: f64, y: Option<f64>, z: f64) -> bool {
         let npc = self.npcs.get(&((handle as f32).trunc() as i32));
         position_wait_ready(
@@ -2056,6 +2077,11 @@ fn position_wait_ready(
         .unwrap_or(position.y);
     let target = Vec3::new((x as f32).trunc(), y, (z as f32).trunc());
     Vec3::sub(&target, &position).norm() < radius
+}
+
+fn npc_within_arrival_radius(npc: &Npc, target: Vec3) -> bool {
+    let position = npc.entity.transform().borrow().position();
+    Vec3::sub(&target, &position).norm() < 5.0
 }
 
 fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
@@ -2881,6 +2907,22 @@ mod tests {
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
         }
+    }
+
+    #[test]
+    fn npc_arrival_query_is_spatial_even_while_an_npc_is_moving() {
+        let pos = Vec3::new(1.25, 30.0, 2.5);
+        let mut npc = test_npc(42, 1, pos);
+        npc.move_target = Some(NpcMove::locomotion(
+            Vec3::new(100.0, 30.0, 2.5),
+            GameType::PAL5Q,
+            WALK,
+            1.0,
+        ));
+        assert!(npc_within_arrival_radius(&npc, Vec3::new(6.125, 30.0, 2.5)));
+        assert!(!npc_within_arrival_radius(&npc, Vec3::new(6.25, 30.0, 2.5)));
+        assert!(!npc_within_arrival_radius(&npc, Vec3::new(1.25, 25.0, 2.5)));
+        assert!(!npc_within_arrival_radius(&npc, Vec3::new(4.25, 33.0, 5.5)));
     }
 
     #[test]

@@ -650,6 +650,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "__DisappearDone", npc_disappear_done, handle: number => num);
     cmd!(vm, "npc", "Destroy", npc_destroy, a: number);
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
+    cmd!(vm, "npc", "IsArrive", npc_is_arrive, handle: number, x: number, z: number => num);
     cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetCollisionType", npc_set_collision_type, handle: number, mask: number);

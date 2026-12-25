@@ -201,6 +201,18 @@ impl GroundCollision {
             .unwrap_or(0.0)
     }
 
+    pub fn scripted_arrival_query_height(
+        &self,
+        x: f32,
+        z: f32,
+        server_map: Option<&ServerMapFile>,
+    ) -> f32 {
+        if !server_map_allows_step(server_map, [x, z]) {
+            return 0.0;
+        }
+        self.height_at(x, z, 100_000.0).unwrap_or(0.0)
+    }
+
     pub fn scripted_walk_arrival_height(
         &self,
         x: f32,
@@ -1254,6 +1266,27 @@ mod tests {
         let ground = collision(leaf, [0., 0.], &[]);
         assert_eq!(ground.scripted_placement_height(2., 2.), 60.);
         assert_eq!(ground.scripted_placement_height(20., 20.), 0.);
+    }
+
+    #[test]
+    fn scripted_arrival_query_uses_the_taller_ground_ray_and_existing_admission() {
+        let mut leaf = leaf();
+        face(&mut leaf, 10_001., 2, false);
+        face(&mut leaf, 100_001., 2, false);
+        let ground = collision(leaf, [0., 0.], &[]);
+        let clear = movement_grid(1, vec![0]);
+        let admitted = movement_grid(1, vec![32]);
+
+        assert_eq!(
+            ground.scripted_arrival_query_height(2., 2., Some(&admitted)),
+            10_001.
+        );
+        assert_eq!(
+            ground.scripted_arrival_query_height(2., 2., Some(&clear)),
+            0.
+        );
+        assert_eq!(ground.scripted_arrival_query_height(2., 2., None), 10_001.);
+        assert_eq!(ground.scripted_arrival_query_height(200., 200., None), 0.);
     }
 
     #[test]
