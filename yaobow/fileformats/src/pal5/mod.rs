@@ -7,6 +7,7 @@ pub mod mapinfo;
 pub mod mp;
 pub mod particle;
 pub mod script;
+pub mod server_map;
 pub mod special_effect;
 pub mod uvlist;
 

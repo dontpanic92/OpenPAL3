@@ -17,7 +17,7 @@ nod = []
 npc = []
 pal3 = ["rwbs", "mv3", "pol"]
 pal4 = ["rwbs", "npc"]
-pal5 = ["rwbs", "role-bin", "nod"]
+pal5 = ["rwbs", "role-bin", "nod", "dep:lzokay"]
 pol = []
 role-bin = []
 rwbs = []
@@ -40,6 +40,7 @@ encoding_rs = { workspace = true }
 half = "2.2"
 lazy_static = "1.4"
 log = { version = "0.4.13" }
+lzokay = { version = "2.0.1", default-features = false, features = ["decompress"], optional = true }
 md5 = "0.7"
 minilzo-rs = { git = "https://github.com/dontpanic92/minilzo-rs/" }
 miniz_oxide = "0.7"

@@ -1,14 +1,22 @@
-use std::{cell::RefCell, collections::HashMap, io::Cursor, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io::{Cursor, ErrorKind, Read},
+    path::Path,
+    rc::Rc,
+};
 
+use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::{
     binrw::BinRead,
     nod::NodFile,
+    pal5::server_map::ServerMapFile,
     role_bin::{AssetItem, RoleBinFile},
     rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
 };
-use mini_fs::{MiniFs, StoreExt};
+use mini_fs::{LocalFs, MiniFs, StoreExt};
 use radiance::{
     audio::Codec,
     comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent, IStaticMeshComponent},
@@ -99,6 +107,7 @@ enum ModelUsage {
 
 pub struct AssetLoader {
     vfs: Rc<MiniFs>,
+    loose_files: LocalFs,
     pub(super) game: crate::GameType,
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
@@ -135,6 +144,7 @@ impl AssetLoader {
         component_factory: Rc<dyn ComponentFactory>,
         vfs: Rc<MiniFs>,
         game: crate::GameType,
+        asset_root: &str,
     ) -> Rc<Self> {
         let retail_pal5_scene = game == crate::GameType::PAL5;
         let (index, animations) = load_role_tables(&vfs);
@@ -188,6 +198,7 @@ impl AssetLoader {
         Rc::new(Self {
             component_factory,
             vfs,
+            loose_files: LocalFs::new(asset_root),
             game,
             index,
             clump_pipeline_by_path,
@@ -270,6 +281,11 @@ impl AssetLoader {
 
     pub fn vfs_rc(&self) -> Rc<MiniFs> {
         self.vfs.clone()
+    }
+
+    /// Load the optional PAL5/PAL5Q navigation grid, preferring the loose file.
+    pub fn load_map_server_map(&self, map_name: &str) -> anyhow::Result<Option<ServerMapFile>> {
+        load_server_map(&self.loose_files, &self.vfs, map_name)
     }
 
     pub fn load_map_nod(&self, map_name: &str) -> anyhow::Result<NodFile> {
@@ -1050,6 +1066,39 @@ fn load_npc_names(vfs: &MiniFs) -> HashMap<i32, String> {
         .collect()
 }
 
+fn load_server_map(
+    loose_files: &impl StoreExt<File: Read>,
+    vfs: &MiniFs,
+    map_name: &str,
+) -> anyhow::Result<Option<ServerMapFile>> {
+    anyhow::ensure!(
+        !map_name.is_empty()
+            && !matches!(map_name, "." | "..")
+            && !map_name.contains(['/', '\\', ':']),
+        "invalid server map name {map_name:?}"
+    );
+    let path = format!("Map/{map_name}/servermap.bpd");
+    let mut bytes = Vec::new();
+    // Retail opens the loose file before the mounted package, unlike normal VFS priority.
+    match loose_files.open(&path) {
+        Ok(mut file) => file.read_to_end(&mut bytes),
+        Err(loose_error) => match vfs.open(format!("/{path}")) {
+            Ok(mut file) => file.read_to_end(&mut bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if loose_error.kind() == ErrorKind::NotFound {
+                    return Ok(None);
+                }
+                Err(loose_error)
+            }
+            Err(error) => Err(error),
+        },
+    }
+    .with_context(|| format!("reading {path}"))?;
+    ServerMapFile::read(&bytes)
+        .with_context(|| format!("decoding {path}"))
+        .map(Some)
+}
+
 fn load_map_info(vfs: &MiniFs) -> (HashMap<i32, String>, HashMap<i32, u32>) {
     let Ok(raw) = vfs.read_to_end("/Config/Data/MapInfo.ini") else {
         return (HashMap::new(), HashMap::new());
@@ -1503,6 +1552,28 @@ fn load_role_table(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn server_map_prefers_loose_files_and_falls_back_on_open_failure() {
+        let mut package = mini_fs::RamFs::new();
+        // Synthetic zlib BPD with an unobstructed cell at (1, 0).
+        package.touch(
+            "testmap/servermap.bpd",
+            &b"\x41\xe2\x01\x00\x02\x00\x00\x00\x28\x00\x00\x00\x78\x9c\x63\x61\
+               \x60\x60\x60\x62\x00\x81\x61\x8e\x04\x5a\xca\x81\xfd\xe5\x3f\x1b\
+               \x3b\x88\x09\x00\x1e\x48\x02\x9d"[..],
+        );
+        let vfs = MiniFs::new(false).mount("/Map", package);
+        let mut loose = mini_fs::RamFs::new();
+        loose.touch("Map/testmap/servermap.bpd", &b"truncated"[..]);
+        let error = load_server_map(&loose, &vfs, "testmap").unwrap_err();
+        assert!(error.is::<fileformats::pal5::server_map::ServerMapError>());
+
+        let loose = mini_fs::RamFs::new();
+        let map = load_server_map(&loose, &vfs, "testmap").unwrap().unwrap();
+        assert_eq!(map.cell_flags(1, 0), Some(0x20));
+        assert!(load_server_map(&loose, &vfs, "absent").unwrap().is_none());
+    }
 
     #[test]
     fn terrain_registry_resolves_prequel_ids_without_truncating_or_using_section_order() {

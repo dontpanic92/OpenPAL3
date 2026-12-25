@@ -98,6 +98,7 @@ impl IAppServiceImpl for AppService {
                     factory.clone(),
                     Rc::new(raw_vfs),
                     game,
+                    &asset_path,
                 ))
             }
             GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => {

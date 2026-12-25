@@ -278,7 +278,7 @@ impl Pal5StartMenuDirector {
             )
         };
         let (title_scene, prequel_map) =
-            match TitleScene::load(vfs.clone(), component_factory.clone(), game) {
+            match TitleScene::load(vfs.clone(), component_factory.clone(), game, asset_path) {
                 Some((title, map)) => (Some(title), map),
                 None => (None, None),
             };

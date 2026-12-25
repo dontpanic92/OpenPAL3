@@ -37,8 +37,9 @@ impl TitleScene {
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
+        asset_path: &str,
     ) -> Option<(Self, Option<Pal5Scene>)> {
-        Self::load_inner(vfs, component_factory, game)
+        Self::load_inner(vfs, component_factory, game, asset_path)
             .map_err(|error| log::warn!("{} title scene unavailable: {error:#}", game.app_name()))
             .ok()
     }
@@ -47,11 +48,12 @@ impl TitleScene {
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
+        asset_path: &str,
     ) -> anyhow::Result<(Self, Option<Pal5Scene>)> {
         let table = vfs.read_to_end("/Config/SETable.tb")?;
         let opening = title_composite(&table, TITLE_OPENING)?;
         let main = title_composite(&table, TITLE_MAIN)?;
-        let loader = AssetLoader::new(component_factory, vfs, game);
+        let loader = AssetLoader::new(component_factory, vfs, game, asset_path);
 
         if game == GameType::PAL5Q {
             let map_name = loader

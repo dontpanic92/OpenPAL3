@@ -1,6 +1,9 @@
 use anyhow::Context;
 use crosscom::ComRc;
-use fileformats::{pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, role_bin::AssetItem};
+use fileformats::{
+    pal5::{mapinfo::DEFAULT_VIS_LEN_SCALE, server_map::ServerMapFile},
+    role_bin::AssetItem,
+};
 use radiance::{
     comdef::{
         IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IScene, ISceneExt,
@@ -26,6 +29,7 @@ pub struct Pal5Scene {
     skybox: Option<ComRc<IEntity>>,
     sky_rotation: i32,
     ground_collision: Option<GroundCollision>,
+    server_map: Option<ServerMapFile>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
     sun: Option<Pal5Sun>,
@@ -514,6 +518,13 @@ impl Pal5Scene {
         }
 
         let nod = asset_loader.load_map_nod(scene_name)?;
+        let server_map = match asset_loader.load_map_server_map(scene_name) {
+            Ok(map) => map,
+            Err(error) => {
+                log::warn!("Pal5Scene '{scene_name}': {error:#}");
+                None
+            }
+        };
 
         let mut loaded = 0usize;
         let mut skipped = 0usize;
@@ -650,6 +661,7 @@ impl Pal5Scene {
             sky_rotation,
             terrain_patches,
             ground_collision,
+            server_map,
             grass_fades,
             sun: sun_model,
             lens_flare,
@@ -789,6 +801,7 @@ impl Pal5Scene {
             sky_rotation,
             terrain_patches: Vec::new(),
             ground_collision: None,
+            server_map: None,
             grass_fades: Vec::new(),
             sun: None,
             lens_flare: None,
@@ -899,6 +912,10 @@ impl Pal5Scene {
 
     pub fn ground_collision(&self) -> Option<&GroundCollision> {
         self.ground_collision.as_ref()
+    }
+
+    pub fn server_map(&self) -> Option<&ServerMapFile> {
+        self.server_map.as_ref()
     }
 
     pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {

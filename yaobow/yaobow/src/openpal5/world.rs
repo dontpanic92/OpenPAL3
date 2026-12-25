@@ -106,7 +106,7 @@ impl Pal5WorldRuntime {
         map_id: i32,
     ) -> Result<Self> {
         let factory = engine.rendering_component_factory();
-        let loader = AssetLoader::new(factory.clone(), vfs.clone(), game);
+        let loader = AssetLoader::new(factory.clone(), vfs.clone(), game, asset_path);
         let entry = loader.map_script_id(map_id);
         let has_ground = scene.ground_collision().is_some();
         let index = Rc::new(ScriptIndex::load(&vfs)?);

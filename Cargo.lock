@@ -1547,6 +1547,7 @@ dependencies = [
  "half",
  "lazy_static",
  "log",
+ "lzokay",
  "md5",
  "minilzo-rs",
  "miniz_oxide 0.7.4",
@@ -2536,6 +2537,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7277c9742229dc25243236d578b6471a798c554512c6f6a04365ec2e87c2a3bb"
 dependencies = [
  "sha2 0.11.2",
+]
+
+[[package]]
+name = "lzokay"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "953d350dc065718bb00b61ea2118274ffe2fdf6488f32f720422bcd1c9d6025f"
+dependencies = [
+ "zerocopy",
 ]
 
 [[package]]
