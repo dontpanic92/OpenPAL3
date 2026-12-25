@@ -666,6 +666,7 @@ impl OpenPAL4Director {
             &snapshot.sub_block_name,
             self.actor_controller_factory_template(),
             false,
+            false,
         ) {
             log::error!(
                 "OpenPAL4Director::load_state: failed to load scene='{}' block='{}': {:?}; \
@@ -703,6 +704,12 @@ impl OpenPAL4Director {
             app.set_camera_transform(camera);
             app.persistent_state_mut()
                 .set_camera_target(snapshot.camera_target);
+            // Scene components still tick on the restore frame. Let the
+            // story director resume follow on its next update.
+            if let Some(game) = app.scene.borrow().game_context.as_ref() {
+                game.inner::<super::game_context::Pal4GameContext>()
+                    .set_camera_tick_delta(0.);
+            }
         }
         // Re-apply the saved control-lock state to the new scene's
         // actor controller. Without this the player stays locked at

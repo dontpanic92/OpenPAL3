@@ -107,6 +107,10 @@ impl Pal4GameContext {
         self.manual_camera_locked.set(locked);
     }
 
+    pub(super) fn field_arena_ready(&self) -> bool {
+        self.scene.visible()
+    }
+
     pub(super) fn manual_camera_locked(&self) -> bool {
         self.manual_camera_locked.get()
     }

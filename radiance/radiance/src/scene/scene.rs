@@ -28,7 +28,7 @@ enum ScenePendingChange {
 pub struct CoreScene {
     active: Cell<bool>,
     time_scale: Cell<f32>,
-    visible: bool,
+    visible: Cell<bool>,
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
     camera_distance_opt_enabled: Cell<bool>,
@@ -49,7 +49,7 @@ impl CoreScene {
         Self {
             active: Cell::new(true),
             time_scale: Cell::new(1.0),
-            visible: true,
+            visible: Cell::new(true),
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
             camera_distance_opt_enabled: Cell::new(true),
@@ -148,8 +148,9 @@ impl CoreScene {
         self.time_scale.get()
     }
 
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
+    /// Control main scene submission without pausing scene or camera updates.
+    pub fn set_visible(&self, visible: bool) {
+        self.visible.set(visible);
     }
 
     fn collect_entities(entity: ComRc<IEntity>, entities: &mut Vec<ComRc<IEntity>>) {
@@ -546,7 +547,7 @@ impl ISceneImpl for CoreScene {
     }
 
     fn visible(&self) -> bool {
-        self.visible
+        self.visible.get()
     }
 
     fn unload(&self) {

@@ -7311,9 +7311,9 @@ The camera reader now exposes this bounded mode1/noninstant family with
 auxiliary integer fields `(-1,-1,0)`, positive finite distance/duration and
 finite named vectors. VM camera runs use the orbit interpolation only with
 a known, unrolled current target: either the shared current target or the
-leader when the transform actually faces that point. The target is cleared
-on block replacement and explicit camera restoration; saved views restore
-their own target with the transform.
+leader when the transform actually faces that point. `giArenaLoad`
+replaces the target with the preset-0 origin; other block replacements
+clear it. Saved views restore their own target with the transform.
 Scripted timed mode 0 uses the same bounded inputs but interpolates the
 captured camera eye to `SCLD_Extend_eye` instead of moving the look-at
 anchor (`0x00591853`–`0x005918f7`, `0x0059217e`–`0x005921cc`). The
@@ -7507,6 +7507,99 @@ the aim point, then rounds the X travel before adding it to the start.
 Down and left swap those two spill axes. The other products stay wide
 through their additions. OpenPAL4 uses the resulting segment endpoints
 both for the raycasts and for the recovery box.
+### Entry camera publication and the arena draw gate
+
+Both retail dumps reset the selected wrapper to `MainCamera` during arena
+load (`0x00518654` → `0x005ea800`). The camera manager's constructor
+supplies preset 0 (yaw 225°, pitch 26°, radius 538). The reset publishes
+several intermediate poses to the camera frame; after the reset the
+target is `(0, 0, 0)` and the eye is approximately
+`(341.9223, 235.8437, 341.9224)`. This is not a world draw: the script
+scheduler and selected camera task scan run first (`0x0058e0e4`,
+`0x0058e109`), while both the field update (`0x0058e128`) and the
+adventure draw (`0x0058e056`) require arena `+0xc4 == 1`. Draw also
+requires the draw argument's first field to be non-null (`0x0058e063`).
+
+- **M14/3 ordinary entry:** `func1004` issues placement, facing and
+  preset 5 before its `giArenaReady`. The bound actor target is
+  approximately `(306.7637, -209.0184, 1240.8668)`. A draw-gate control
+  with that target skips the arena draw before ready and reaches it
+  after; the isolated preset test does not substitute for the
+  actor-yaw correction or live camera collision.
+- **Q09 room and outdoor entry:** The shipped Scene table classifies
+  `Q09/N11a` as `TYPE=1`, `Q09/Q09Y` as `TYPE=0`, and `M14/3` as
+  `TYPE=2`. Feeding those rows to the native manual-camera branch
+  (  `0x00424497`) suppresses peek/yaw only in the room; all three
+  use the same draw gate. The room initializer calls
+  `giArenaReadyRestore` at `0x0158` or `0x016c`; the ordinary travel
+  caller, not the restore-only initializer, owns readiness on fresh entry.
+  On the outdoor night route, `func2005` launches `MC002/003` and
+  calls a two-second wait before `giArenaReady` (`0x03f0`, `0x0420`,
+  `0x042c`). With the shipped record, the native instant task's
+  setter tail (`0x00591921`) writes eye
+  `(-1.5027, 404.2915, -1098.9100)` and target
+  `(-90.7177, 344, -1314.2941)` to MainCamera while the arena can
+  still be closed. OpenPAL4's instant pose agrees; those coordinates
+  are the launch pose, not a claim about the image after the wait.
+- **M01/1 archive entry:** Retail slot 0's `CAM_MGR` stores only
+  mode 5, pitch 7°, and yaw 257.66131591796875°, not a matrix or target.
+  The arena's stage 3 calls `0x004238b0` (`0x00519585`) to bind
+  the leader to MainCamera and seek (`0x004239f4`, `0x00423a01`).
+  `CAM_MGR` then applies the preset and writes yaw/pitch/zero roll
+  (`0x005eb2a7`, `0x005eb3dd`), preserving the preset eye. `PIT`
+  is read at `0x005eb338` and stored before the `pop edi` at
+  `0x005eb3c0`; `YAW` is read at `0x005eb3cb` and stored after it.
+  At the setter tail, `PIT` is at stack `+0x18` and `YAW` at `+0x1c`.
+  Reversing those fixture arguments produced incorrect provisional
+  poses in the earlier isolated replay.
+
+  Slot 0's `P_MGR` has `Leading=0`, `CameraAutoSeek=1` and leader
+  position `(542.5495605, 39.5315361, 389.9219666)`. Both dumps,
+  with that placement and model `101`'s merged sphere radius at the
+  actor boundary, give eye `(748.1875000, 145.8868103, 595.5599365)`
+  and target `(464.0888672, 110.1790924, 533.4154663)` after the
+  camera apply. The successful actor-controller restore tail
+  (`0x00426e01`–`0x00426f61`) leaves that pose intact; its listener
+  calls consume the existing camera, rather than moving it. A closed
+  adventure update also leaves it intact. On the update where
+  `M01_1_init` calls `giArenaReadyRestore`, the pose is unchanged at
+  the ready write (`0x005d29da`) and at party admission
+  (`0x00519935`). Then actor update `0x00442180` dispatches the
+  follow virtual at `0x00442351`: `0x0043e5d0`
+  checks the restored flag and `0x0043e5ee` seeks without waiting for
+  player input. The next admitted draw sees eye
+  `(826.6481934, 145.8868103, 452.0664063)` and target
+  `(542.5495605, 110.1791000, 389.9219666)` in the stationary fixture.
+  The next no-input tick repeats that pose; clearing only the follow
+  flag leaves the camera at the provisional pose on an admitted tick.
+  The replay supplies the resolved actor placement and stationary
+  motion, dispatches the authored ready call at the scheduler
+  boundary, and adapts collision, HUD, audio and draw leaves. The
+  numeric eye is a bounded replay result, not a capture of the first
+  presented archive image.
+
+Previously OpenPAL4 submitted a newly installed scripted block before
+its VM continuation could run, even when the transition was silent.
+It now installs `giArenaLoad` destinations behind the ready gate
+and seeds the camera from preset 0. Script camera tasks still run while
+the gate is closed; `giArenaReady` admits the incoming world and its
+party controller. `giShowWorldMap` and OpenPAL4 saves retain their
+separate load paths. OpenPAL4 saves carry an exact transform and target
+when available; after fan-out, ordinary follow cannot replace that
+pose on the restore update. This differs from retail's first-ready
+update when the archived follow flag is set: retail rebases a
+provisional view onto the restored actor before draw. The port does
+not run the retail `M01_1_init` archive path, and applying that rebase
+to an exact OpenPAL4 snapshot would replace a view the save explicitly
+stores. No archive-format or save-tick change follows from this probe.
+
+The two-dump controls execute native reset, pose writes, manual
+admission and the draw predicate, adapting camera lookup, RenderWare
+matrix dispatch and the render sink. Archive and CAM records enter
+at the decoded-field boundaries; these are not full CSB-to-present
+replays. The first presented retail image remains a live-capture
+question. No combat shadow or renderer pass-order rule is inferred.
+
 The world-hit scan (`0x005e9930`) keeps the first hit on an equal segment
 fraction. A native probe with only the world query substituted selected
 the left hit at equal depth, then the right hit when it was closer.

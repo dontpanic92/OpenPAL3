@@ -3062,6 +3062,11 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn set_waiting_for_arena_ready(&mut self, waiting: bool) {
+        self.waiting_for_arena_ready = waiting;
+        self.scene.inner::<CoreScene>().set_visible(!waiting);
+    }
+
     pub(super) fn set_active_leader(&self, previous: usize, player_id: usize, in_team: bool) {
         // The native leader swap removes only the outgoing actor, and only if
         // the destination is in the party. Insertion does not clear its hands.
@@ -4656,6 +4661,7 @@ mod tests {
                         }
                         "giCameraRunSingle" => {
                             assert!(scene.waiting_for_arena_ready);
+                            assert!(!scene.scene.visible());
                             assert!(ctx.camera_running());
                             let target = session.borrow().state().camera_target().unwrap();
                             assert_eq!(
@@ -4667,6 +4673,7 @@ mod tests {
                         "giArenaReady" => {
                             assert_eq!(shot_starts.len(), 2);
                             assert!(!scene.waiting_for_arena_ready);
+                            assert!(scene.scene.visible());
                             assert!(ctx.camera_running() && ctx.is_player_locked());
                             assert!(ready_scan.replace(scan).is_none());
                         }
@@ -4771,14 +4778,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let mut saw_install = false;
         for _ in 0..180 {
             tick();
+            if session.borrow().state().block_name() == "3" && !saw_install {
+                saw_install = true;
+                let incoming = manager.scene().unwrap();
+                assert!(!incoming.visible());
+                let eye = incoming.camera().transform().position();
+                assert!(
+                    Vec3::sub(&eye, &Vec3::new(341.922_3, 235.843_67, 341.922_36)).norm() < 0.001
+                );
+            }
             assert!(playing_wb013().is_empty(), "WB013 started before movement");
             if vm.borrow().is_idle() && session.borrow().state().camera_mode() == Some(5) {
                 break;
             }
         }
-        assert!(vm.borrow().is_idle());
+        assert!(saw_install && vm.borrow().is_idle());
+        assert!(manager.scene().unwrap().visible());
         assert_eq!(session.borrow().state().block_name(), "3");
         assert!(!vm.borrow().vm_context.is_player_locked());
         let entry = vm.borrow().vm_context.leader_pos();
@@ -8461,6 +8479,7 @@ mod tests {
             &manager,
             &scene,
             stage_stock_field_actors_with_loader(loader.clone(), "M09", "1"),
+            false,
         );
         scene
             .borrow_mut()
@@ -8484,7 +8503,7 @@ mod tests {
                 .has_tag(&outgoing_tag)
         );
 
-        install_field_scene(&manager, &scene, staged);
+        install_field_scene(&manager, &scene, staged, false);
         {
             let scene = scene.borrow();
             let group = scene.field_effects.borrow();
@@ -8495,7 +8514,7 @@ mod tests {
             }
         }
         assert_eq!(loader.released_effect_roots.borrow().available("491"), 0);
-        install_field_scene(&manager, &scene, Pal4Scene::new_empty());
+        install_field_scene(&manager, &scene, Pal4Scene::new_empty(), false);
         assert_eq!(loader.released_effect_roots.borrow().available("491"), 12);
     }
 

@@ -44,7 +44,7 @@ use super::{
     comdef::{IPal4LoadingOverlay, IPal4ScriptFactory},
     director::OpenPAL4Director,
     scene::{Pal4Scene, Pal4SceneLoader, StageProgress},
-    session::RuntimeSnapshot,
+    session::{PendingSceneLoad, RuntimeSnapshot},
     vm_context::Pal4VmContext,
 };
 
@@ -106,11 +106,7 @@ pub enum Pal4TransitionAction {
     /// when the transition is constructed; `Loading` calls
     /// `take_pending_scene_load` + `load_scene` + bumps the
     /// `deferred_load_generation` so VM continuations resume.
-    ChangeScene {
-        scene: String,
-        block: String,
-        sub_block: String,
-    },
+    ChangeScene(PendingSceneLoad),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -250,6 +246,7 @@ pub(crate) struct Pal4SceneSwap {
     // same scripted controller. `None` for editor/headless builds.
     factory: Option<ComRc<IPal4ScriptFactory>>,
     preserve_costumes: bool,
+    wait_for_arena_ready: bool,
 }
 
 impl Pal4SceneSwap {
@@ -271,11 +268,13 @@ impl Pal4SceneSwap {
             finished: false,
             factory,
             preserve_costumes: false,
+            wait_for_arena_ready: false,
         }
     }
 
-    fn preserving_player_costumes(mut self) -> Self {
+    fn for_scripted_load(mut self, wait_for_arena_ready: bool) -> Self {
         self.preserve_costumes = true;
+        self.wait_for_arena_ready = wait_for_arena_ready;
         self
     }
 
@@ -362,7 +361,12 @@ impl Pal4SceneSwap {
                 scene
                     .scene
                     .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
-                install_field_scene(&scene_manager, &scene_cell, scene);
+                install_field_scene(
+                    &scene_manager,
+                    &scene_cell,
+                    scene,
+                    self.wait_for_arena_ready,
+                );
 
                 session.borrow_mut().state_mut().set_scene_with_sub_block(
                     self.scene_name.clone(),
@@ -490,11 +494,13 @@ impl Pal4TransitionDirector {
                     slot,
                 };
             }
-            Pal4TransitionAction::ChangeScene {
+            Pal4TransitionAction::ChangeScene(PendingSceneLoad {
                 scene,
                 block,
                 sub_block,
-            } => {
+                wait_for_arena_ready,
+                ..
+            }) => {
                 let _ = self
                     .vm
                     .borrow()
@@ -509,7 +515,7 @@ impl Pal4TransitionDirector {
                         sub_block,
                         self.factory.clone(),
                     )
-                    .preserving_player_costumes(),
+                    .for_scripted_load(wait_for_arena_ready),
                 );
                 *self.post_load.borrow_mut() = PostLoadFanout::BumpDeferredLoad;
             }
@@ -580,6 +586,7 @@ impl Pal4TransitionDirector {
                         state.block_name(),
                         state.sub_block_name(),
                         false,
+                        false,
                     )
                     .is_err();
                 finish_menu_restore(&self.vm, *state, slot, failed);
@@ -612,6 +619,7 @@ impl Pal4TransitionDirector {
                     &snapshot.block_name,
                     &snapshot.sub_block_name,
                     false,
+                    false,
                 ) {
                     Ok(()) => {
                         let mut vm = self.vm.borrow_mut();
@@ -631,11 +639,13 @@ impl Pal4TransitionDirector {
                 }
             }
 
-            Pal4TransitionAction::ChangeScene {
+            Pal4TransitionAction::ChangeScene(PendingSceneLoad {
                 scene,
                 block,
                 sub_block,
-            } => {
+                wait_for_arena_ready,
+                ..
+            }) => {
                 // Drain the session-side request so a continuation
                 // observing `peek_pending_scene_load` sees the load
                 // has been consumed.
@@ -645,20 +655,21 @@ impl Pal4TransitionDirector {
                     .vm_context
                     .session()
                     .take_pending_scene_load();
-                let succeeded = match self.swap_scene(&scene, &block, &sub_block, true) {
-                    Ok(()) => true,
-                    Err(err) => {
-                        log::error!(
-                            "Pal4TransitionDirector::ChangeScene: load_scene \
+                let succeeded =
+                    match self.swap_scene(&scene, &block, &sub_block, true, wait_for_arena_ready) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            log::error!(
+                                "Pal4TransitionDirector::ChangeScene: load_scene \
                              scene='{}' block='{}' failed: {:?}; aborting the \
                              surrounding script to keep the VM safe.",
-                            scene,
-                            block,
-                            err
-                        );
-                        false
-                    }
-                };
+                                scene,
+                                block,
+                                err
+                            );
+                            false
+                        }
+                    };
                 // Bump the deferred-load generation so VM
                 // continuations (`giArenaLoad`, `giShowWorldMap`)
                 // observing the previous value resume on the next
@@ -684,6 +695,7 @@ impl Pal4TransitionDirector {
         block_name: &str,
         sub_block_name: &str,
         preserve_costumes: bool,
+        wait_for_arena_ready: bool,
     ) -> anyhow::Result<()> {
         swap_pal4_scene(
             &self.vm,
@@ -692,6 +704,7 @@ impl Pal4TransitionDirector {
             sub_block_name,
             self.factory.clone(),
             preserve_costumes,
+            wait_for_arena_ready,
         )
     }
 }
@@ -716,6 +729,7 @@ pub(crate) fn swap_pal4_scene(
     sub_block_name: &str,
     factory: Option<ComRc<IPal4ScriptFactory>>,
     preserve_costumes: bool,
+    wait_for_arena_ready: bool,
 ) -> anyhow::Result<()> {
     // Collect the handles we need from the VM context. Each is
     // cheap to clone (Rc / ComRc / Rc<dyn>), so we don't hold a
@@ -755,7 +769,7 @@ pub(crate) fn swap_pal4_scene(
     scene
         .scene
         .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
-    install_field_scene(&scene_manager, &scene_cell, scene);
+    install_field_scene(&scene_manager, &scene_cell, scene, wait_for_arena_ready);
 
     session.borrow_mut().state_mut().set_scene_with_sub_block(
         scene_name.to_string(),
@@ -794,8 +808,12 @@ fn field_costumes_for_load(scene: &RefCell<Pal4Scene>, preserve_costumes: bool) 
 pub(super) fn install_field_scene(
     scene_manager: &ISceneManager,
     scene_cell: &RefCell<Pal4Scene>,
-    scene: Pal4Scene,
+    mut scene: Pal4Scene,
+    wait_for_arena_ready: bool,
 ) {
+    // Close the incoming arena draw gate before installation; its VM and camera
+    // can still run before giArenaReady publishes the first field draw.
+    scene.set_waiting_for_arena_ready(wait_for_arena_ready);
     let _ = scene_manager.pop_scene();
     drop(scene_cell.replace(scene));
     let scene_root = {
@@ -819,8 +837,8 @@ impl IDirectorImpl for Pal4TransitionDirector {
             Some(Pal4TransitionAction::EnterStoryFromSave { snapshot, .. }) => {
                 (snapshot.scene_name.clone(), snapshot.block_name.clone())
             }
-            Some(Pal4TransitionAction::ChangeScene { scene, block, .. }) => {
-                (scene.clone(), block.clone())
+            Some(Pal4TransitionAction::ChangeScene(request)) => {
+                (request.scene.clone(), request.block.clone())
             }
             _ => (String::new(), String::new()),
         };
@@ -952,14 +970,15 @@ pub fn build_in_game_transition(story: &OpenPAL4Director) -> ComRc<IDirector> {
             // case). This matches the legacy synchronous path.
             let vm = story.vm_handle();
             let pending = vm.borrow().vm_context.session().take_pending_scene_load();
-            if let Some((scene, block, sub_block)) = pending {
+            if let Some(request) = pending {
                 let succeeded = swap_pal4_scene(
                     &vm,
-                    &scene,
-                    &block,
-                    &sub_block,
+                    &request.scene,
+                    &request.block,
+                    &request.sub_block,
                     story.actor_controller_factory_template(),
                     true,
+                    request.wait_for_arena_ready,
                 )
                 .is_ok();
                 vm.borrow()
@@ -971,26 +990,20 @@ pub fn build_in_game_transition(story: &OpenPAL4Director) -> ComRc<IDirector> {
         }
     };
 
-    let (pending, silent) = {
-        let vm = story.vm_handle();
-        let vm = vm.borrow();
-        let session = vm.vm_context.session();
-        (
-            session.peek_pending_scene_load().unwrap_or_default(),
-            session.pending_scene_load_silent(),
-        )
-    };
-    let (scene, block, sub_block) = pending;
+    let request = story
+        .vm_handle()
+        .borrow()
+        .vm_context
+        .session()
+        .peek_pending_scene_load()
+        .expect("in-game transition requires the story director's pending scene load");
+    let silent = request.silent;
 
     let transition = Pal4TransitionDirector::new(
         overlay,
         story.vm_handle(),
         self_rc,
-        Pal4TransitionAction::ChangeScene {
-            scene,
-            block,
-            sub_block,
-        },
+        Pal4TransitionAction::ChangeScene(request),
         story.actor_controller_factory_template(),
     );
     transition.set_silent(silent);
@@ -1000,6 +1013,33 @@ pub fn build_in_game_transition(story: &OpenPAL4Director) -> ComRc<IDirector> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripted_field_install_hides_the_scene_without_hiding_its_camera_from_scripts() {
+        use radiance::{math::Vec3, scene::DefaultSceneManager};
+
+        let manager = ComRc::from_object(DefaultSceneManager::new());
+        let slot = RefCell::new(Pal4Scene::new_empty());
+        install_field_scene(&manager, &slot, Pal4Scene::new_empty(), true);
+        let incoming = manager.scene().unwrap();
+        assert!(!incoming.visible());
+        let shot_eye = Vec3::new(-1.5, 404.3, -1098.9);
+        incoming
+            .camera_mut()
+            .transform_mut()
+            .set_position(&shot_eye);
+        manager.update(1. / 30.);
+        assert!(!incoming.visible());
+        slot.borrow_mut().set_waiting_for_arena_ready(false);
+        assert!(incoming.visible());
+        assert_eq!(
+            Vec3::sub(&incoming.camera().transform().position(), &shot_eye).norm2(),
+            0.
+        );
+
+        install_field_scene(&manager, &slot, Pal4Scene::new_empty(), false);
+        assert!(manager.scene().unwrap().visible());
+    }
 
     #[test]
     fn scene_loader_stage_fractions_match_native_milestones() {

@@ -217,6 +217,10 @@ impl IComponentImpl for Pal4PartyController {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, dt: f32) {
+        let game = self.game.inner::<Pal4GameContext>();
+        if !game.field_arena_ready() {
+            return;
+        }
         let walk_keys = self.sample_walk_keys();
         let mut pulse = self.leap_input.get();
         let input = pulse.sample(self.input.key_down(KEY_SPACE), Instant::now());
@@ -225,7 +229,6 @@ impl IComponentImpl for Pal4PartyController {
             self.update_leap_marker(None, 0.);
             return;
         };
-        let game = self.game.inner::<Pal4GameContext>();
         let locked = self.locked.get();
         let slowed = !locked && game.scan_obstacle_slow(dt);
         if locked
@@ -833,6 +836,44 @@ mod tests {
                 transform, target
             ));
             assert!(!game.camera_follow_enabled());
+        }
+    }
+
+    #[test]
+    fn room_and_field_preserve_the_entry_eye_until_the_arena_is_ready() {
+        for manual_camera_locked in [true, false] {
+            let scene = CoreScene::create();
+            let (controller, _, players, game) = setup_in_scene(scene.clone(), 0., &[Key::Q]);
+            let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+            let game_ctx = game.inner::<Pal4GameContext>();
+            game_ctx.set_session(Rc::downgrade(&session));
+            game_ctx.set_manual_camera_locked(manual_camera_locked);
+            controller.lock_control(false);
+            let eye = Vec3::new(20., 50., 100.);
+            scene.camera_mut().transform_mut().set_position(&eye);
+            scene.inner::<CoreScene>().set_visible(false);
+            controller.on_updating(0.016);
+            assert_eq!(
+                Vec3::sub(&scene.camera().transform().position(), &eye).norm2(),
+                0.
+            );
+            assert!(session.borrow().state().camera_target().is_none());
+
+            scene.inner::<CoreScene>().set_visible(true);
+            game_ctx.set_camera_tick_delta(0.);
+            controller.on_updating(0.016);
+            assert_eq!(
+                Vec3::sub(&scene.camera().transform().position(), &eye).norm2(),
+                0.
+            );
+            game_ctx.set_camera_tick_delta(0.016);
+            controller.on_updating(0.016);
+            let target = session.borrow().state().camera_target().unwrap();
+            assert_eq!(
+                [target.x, target.z],
+                [players[0].position_x(), players[0].position_z()]
+            );
+            assert_eq!(game.camera_orbit_rotation() == 0., manual_camera_locked);
         }
     }
 

@@ -72,6 +72,15 @@ pub(crate) enum SystemAction {
 }
 
 /// Plain-data snapshot of the live runtime world captured at save time
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingSceneLoad {
+    pub scene: String,
+    pub block: String,
+    pub sub_block: String,
+    pub silent: bool,
+    pub wait_for_arena_ready: bool,
+}
+
 /// (and produced at load time for the director to re-apply).
 ///
 /// This decouples [`Pal4Session`]'s save / load from `Pal4VmContext`
@@ -197,19 +206,8 @@ pub struct Pal4SessionTransient {
     /// Deferred scene-transition request, set by callers that want
     /// the loading overlay to cover the synchronous `load_scene`
     /// rather than blocking the game thread mid-frame.
-    /// [`OpenPAL4Director::drive_loading_overlay`] drains this on
-    /// LOAD_READY. `None` ≡ no transition in flight. The tuple is
-    /// `(scene, block, sub_block)`; `sub_block` is empty when the
-    /// script did not name one.
-    pending_scene_load: RefCell<Option<(String, String, String)>>,
-    /// `true` if the most recent [`request_scene_load`] was tagged
-    /// silent (`giArenaLoad show_loading = 0` and similar). The
-    /// transition director reads this when minting the in-game
-    /// transition: silent transitions skip the painted
-    /// PAINTING / HOLDING overlay frames and run the scene swap
-    /// inline (still through the deferred-generation machinery so
-    /// VM continuations remain consistent across both flows).
-    pending_scene_load_silent: Cell<bool>,
+    /// The transition director drains this in its Loading phase.
+    pending_scene_load: RefCell<Option<PendingSceneLoad>>,
     /// `true` once the most recent deferred load has been applied
     /// via `load_scene`. Read by the scripted continuations so they
     /// only resume after the new scene is fully loaded.
@@ -917,30 +915,12 @@ impl Pal4Session {
     /// atomically), but no loading layout is rendered. Used by
     /// `giArenaLoad show_loading = 0`, where the original game
     /// intends an instant swap.
-    pub fn request_scene_load(
-        &self,
-        scene_name: &str,
-        block_name: &str,
-        sub_block_name: &str,
-        silent: bool,
-    ) {
-        *self.transient.pending_scene_load.borrow_mut() = Some((
-            scene_name.to_string(),
-            block_name.to_string(),
-            sub_block_name.to_string(),
-        ));
-        self.transient.pending_scene_load_silent.set(silent);
+    pub fn request_scene_load(&self, request: PendingSceneLoad) {
+        self.transient.pending_scene_load.replace(Some(request));
     }
 
     pub fn has_pending_scene_load(&self) -> bool {
         self.transient.pending_scene_load.borrow().is_some()
-    }
-
-    /// `true` iff the pending scene load was tagged silent (no
-    /// overlay frames). Read by [`super::transition::build_in_game_transition`]
-    /// when constructing the transition director.
-    pub fn pending_scene_load_silent(&self) -> bool {
-        self.transient.pending_scene_load_silent.get()
     }
 
     /// Peek at the pending (scene, block) without draining it.
@@ -948,16 +928,12 @@ impl Pal4Session {
     /// machine with the same names the continuation will see; the
     /// actual drain still happens via [`take_pending_scene_load`]
     /// when the overlay flips to LOAD_READY.
-    pub fn peek_pending_scene_load(&self) -> Option<(String, String, String)> {
+    pub fn peek_pending_scene_load(&self) -> Option<PendingSceneLoad> {
         self.transient.pending_scene_load.borrow().clone()
     }
 
-    pub fn take_pending_scene_load(&self) -> Option<(String, String, String)> {
-        let drained = self.transient.pending_scene_load.borrow_mut().take();
-        if drained.is_some() {
-            self.transient.pending_scene_load_silent.set(false);
-        }
-        drained
+    pub fn take_pending_scene_load(&self) -> Option<PendingSceneLoad> {
+        self.transient.pending_scene_load.take()
     }
 
     /// Bump the generation + success flag after a deferred
@@ -1569,17 +1545,17 @@ mod tests {
         // Deferred scene load.
         let gen0 = session.deferred_load_generation();
         assert!(!session.has_pending_scene_load());
-        session.request_scene_load("Q01", "N01", "", false);
+        let request = PendingSceneLoad {
+            scene: "Q01".into(),
+            block: "N01".into(),
+            silent: true,
+            wait_for_arena_ready: true,
+            ..Default::default()
+        };
+        session.request_scene_load(request.clone());
         assert!(session.has_pending_scene_load());
-        assert_eq!(
-            session.peek_pending_scene_load(),
-            Some(("Q01".to_string(), "N01".to_string(), String::new()))
-        );
-        let drained = session.take_pending_scene_load();
-        assert_eq!(
-            drained,
-            Some(("Q01".to_string(), "N01".to_string(), String::new()))
-        );
+        assert_eq!(session.peek_pending_scene_load(), Some(request.clone()));
+        assert_eq!(session.take_pending_scene_load(), Some(request));
         assert!(!session.has_pending_scene_load());
         session.note_deferred_load_finished(true);
         assert!(session.last_deferred_load_succeeded());
@@ -1605,7 +1581,11 @@ mod tests {
         session.buffer_dialog_choice(3);
         session.set_dialog_open(true);
         session.complete_dialog_choice(2);
-        session.request_scene_load("m07", "1", "", false);
+        session.request_scene_load(PendingSceneLoad {
+            scene: "m07".into(),
+            block: "1".into(),
+            ..Default::default()
+        });
         session.note_deferred_load_finished(true);
         let gen_before = session.deferred_load_generation();
 

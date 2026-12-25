@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, create_context, get_str};
-use crate::openpal4::{scene::Pal4Scene, vm_context::Pal4VmContext};
+use crate::openpal4::{scene::Pal4Scene, session::PendingSceneLoad, vm_context::Pal4VmContext};
 
 pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(
@@ -49,7 +49,13 @@ pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
     );
     vm.vm_context
         .session()
-        .request_scene_load(&scn, &block, &sub_block, silent);
+        .request_scene_load(PendingSceneLoad {
+            scene: scn.clone(),
+            block: block.clone(),
+            sub_block: sub_block.clone(),
+            silent,
+            wait_for_arena_ready: true,
+        });
     let scn_owned = scn.clone();
     let block_owned = block.clone();
     let sub_owned = sub_block.clone();
@@ -71,13 +77,7 @@ pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
             vm.abort_script();
             return ContinuationState::Completed;
         }
-        let module = {
-            let mut scene = vm.vm_context.scene.borrow_mut();
-            // A normal scripted load leaves the retail arena pass closed until
-            // giArenaReady. giArenaReadyRestore only opens the archive path.
-            scene.waiting_for_arena_ready = true;
-            scene.module.clone().unwrap()
-        };
+        let module = vm.vm_context.scene.borrow().module.clone().unwrap();
         set_block_init_function(vm, module, &scn_owned, &block_owned, &sub_owned);
         ContinuationState::Completed
     }))
@@ -132,7 +132,7 @@ pub(super) fn arena_ready(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
     if scene.waiting_for_arena_ready {
         scene.reset_keyboard_walk();
     }
-    scene.waiting_for_arena_ready = false;
+    scene.set_waiting_for_arena_ready(false);
     scene.reanchor_field_pet();
     Pal4FunctionState::Completed
 }
@@ -876,7 +876,11 @@ pub(super) fn show_world_map(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
                     let baseline = vm.vm_context.session().deferred_load_generation();
                     vm.vm_context
                         .session()
-                        .request_scene_load(&scene, &block, "", false);
+                        .request_scene_load(PendingSceneLoad {
+                            scene: scene.clone(),
+                            block: block.clone(),
+                            ..Default::default()
+                        });
                     phase = WorldMapPhase::WaitLoad {
                         baseline,
                         scene,

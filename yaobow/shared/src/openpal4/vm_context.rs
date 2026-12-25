@@ -2562,7 +2562,12 @@ impl Pal4VmContext {
         self.camera_run = None;
         self.camera_queue = None;
         self.camera_data = None;
-        self.persistent_state_mut().set_camera_target(None);
+        if self.scene.borrow().waiting_for_arena_ready {
+            self.session.borrow_mut().select_camera_mode(0);
+            self.seek_camera_to(Vec3::new_zeros());
+        } else {
+            self.persistent_state_mut().set_camera_target(None);
+        }
         self.actor_blends.clear();
         self.object_blends.clear();
         self.clear_obstacle_status();
@@ -5843,22 +5848,33 @@ mod tests {
         use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
 
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
-        let file = CameraDataFile::read(&mut std::io::Cursor::new(
-            vfs.read_to_end("/gamedata/scenedata/Q09/Q09Y/MC001.cam")
-                .unwrap(),
-        ))
-        .unwrap();
-        let pose = file.get_camera_data("001").unwrap().instant_pose().unwrap();
-        assert!(pose.keep_target);
-        let expected_eye = Vec3::new(2036.9358, 698.8828, -1311.958);
-        for previous_eye in [Vec3::new_zeros(), Vec3::new(-500., 120., 900.)] {
-            let (matrix, target) = instant_camera_frame(previous_eye, pose);
-            let eye = Vec3::new(matrix[0][3], matrix[1][3], matrix[2][3]);
-            assert!(Vec3::sub(&eye, &expected_eye).norm() < 0.01);
-            assert_eq!(
-                [target.x, target.y, target.z],
-                [1151033401u32, 1140380985, 3292993528].map(f32::from_bits)
-            );
+        for (bank, track, expected_eye, expected_target) in [
+            (
+                "MC002",
+                "003",
+                Vec3::new(-1.502_724_5, 404.291_5, -1098.91),
+                [-90.717_7, 344., -1314.2941],
+            ),
+            (
+                "MC001",
+                "001",
+                Vec3::new(2036.9358, 698.8828, -1311.958),
+                [1151033401u32, 1140380985, 3292993528].map(f32::from_bits),
+            ),
+        ] {
+            let file = CameraDataFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/Q09/Q09Y/{bank}.cam"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let pose = file.get_camera_data(track).unwrap().instant_pose().unwrap();
+            assert!(pose.keep_target);
+            for previous_eye in [Vec3::new_zeros(), Vec3::new(-500., 120., 900.)] {
+                let (matrix, target) = instant_camera_frame(previous_eye, pose);
+                let eye = Vec3::new(matrix[0][3], matrix[1][3], matrix[2][3]);
+                assert!(Vec3::sub(&eye, &expected_eye).norm() < 0.01);
+                assert_eq!([target.x, target.y, target.z], expected_target);
+            }
         }
     }
 

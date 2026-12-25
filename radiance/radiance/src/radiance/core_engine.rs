@@ -264,7 +264,7 @@ impl CoreRadianceEngine {
         let scene = if self.skip_scene_draw.replace(false) {
             None
         } else {
-            self.scene_manager.scene()
+            self.scene_manager.scene().filter(|scene| scene.visible())
         };
         let mut rendering_engine = self.rendering_engine.as_ref().borrow_mut();
         let viewport = match scene.as_ref() {
