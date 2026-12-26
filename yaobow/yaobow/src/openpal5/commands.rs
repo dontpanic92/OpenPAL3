@@ -390,6 +390,17 @@ extern "C-unwind" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i
     2
 }
 
+extern "C-unwind" fn pal5_player_add(state: *mut lua_State) -> i32 {
+    unsafe {
+        borrow_ctx!(state).borrow_mut().player_add_pal5(
+            ffi::lua_tonumber(state, 1),
+            ffi::lua_tonumber(state, 2),
+            ffi::lua_tonumber(state, 3),
+        );
+    }
+    0
+}
+
 extern "C-unwind" fn pal5_player_get_pos(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
@@ -563,7 +574,12 @@ pub(super) fn create_lua_vm(
 
     // ---- player ----
     cmd!(vm, "player", "Create", player_create, a: number, b: number, c: number);
-    cmd!(vm, "player", "Add", player_add, a: number);
+    if prequel {
+        cmd!(vm, "player", "Add", player_add, a: number);
+    } else {
+        vm.register_namespaced("player", "Add", pal5_player_add);
+        cmd!(vm, "player", "Destroy", player_destroy_pal5, role: number);
+    }
     cmd!(vm, "player", "SetPos", player_set_scripted_pos, a: number, b: number);
     if prequel {
         cmd!(vm, "player", "SetAt", player_set_leader_at, dx: number, dz: number);

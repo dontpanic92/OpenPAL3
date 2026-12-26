@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use radiance::comdef::{
-    IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
+    IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent, ISceneExt,
 };
 use radiance::components::mesh::skinned_mesh::{ArmatureComponent, HAnimBoneComponent};
 use radiance::input::Key;
@@ -67,6 +67,127 @@ pub(super) struct PlayerScriptedMove {
     ground: ScriptedGroundMove,
     backward_rate: Option<f32>,
     title_scale: Option<f32>,
+}
+
+#[derive(Default)]
+pub(super) struct Pal5FieldActors {
+    by_role: HashMap<i32, Pal5FieldActor>,
+    active_order: Vec<i32>,
+}
+
+struct Pal5FieldActor {
+    active: bool,
+    position: Vec3,
+    speed_scale: f32,
+    move_mode: i32,
+    movement: Option<(Vec3, PlayerScriptedMove)>,
+    animation: Option<i32>,
+}
+
+impl Pal5FieldActors {
+    fn enter(&mut self, role: i32, position: Vec3, allow_create: bool) -> bool {
+        if let Some(actor) = self.by_role.get_mut(&role) {
+            if actor.active {
+                return false;
+            }
+            actor.active = true;
+            actor.position = position;
+        } else if allow_create {
+            self.by_role.insert(
+                role,
+                Pal5FieldActor {
+                    active: true,
+                    position,
+                    speed_scale: 1.0,
+                    move_mode: 1,
+                    movement: None,
+                    animation: None,
+                },
+            );
+        } else {
+            return false;
+        }
+        self.active_order.push(role);
+        true
+    }
+
+    fn active(&self, role: i32) -> Option<&Pal5FieldActor> {
+        self.by_role.get(&role).filter(|actor| actor.active)
+    }
+
+    fn active_mut(&mut self, role: i32) -> Option<&mut Pal5FieldActor> {
+        self.by_role.get_mut(&role).filter(|actor| actor.active)
+    }
+
+    fn remove_from_field(&mut self, role: i32) -> bool {
+        let Some(actor) = self.active_mut(role) else {
+            return false;
+        };
+        actor.active = false;
+        self.active_order.retain(|&id| id != role);
+        true
+    }
+
+    fn move_back_to(&mut self, role: i32, target: Vec3) -> bool {
+        let Some(actor) = self.active_mut(role) else {
+            return false;
+        };
+        actor.movement = Some((
+            target,
+            PlayerScriptedMove::backward(GameType::PAL5, actor.speed_scale),
+        ));
+        true
+    }
+}
+
+fn face_party_entity(entity: &ComRc<IEntity>, facing: Vec3) {
+    if facing.x != 0.0 || facing.z != 0.0 {
+        let pos = entity.transform().borrow().position();
+        entity
+            .transform()
+            .borrow_mut()
+            .look_at(&actor_look_target(&pos, &facing));
+    }
+}
+
+impl Pal5FieldActor {
+    fn advance_movement(
+        &mut self,
+        dt: f32,
+        resolve_step: impl FnOnce(Vec3, [f32; 2], &mut bool) -> Option<Vec3>,
+        arrival_height: impl FnOnce(Vec3, Vec3) -> f32,
+    ) -> Option<(Vec3, i32)> {
+        let (target, movement) = self.movement.as_mut()?;
+        let delta = Vec3::sub(target, &self.position);
+        let distance = delta.x.hypot(delta.z);
+        if distance <= 1.0 {
+            self.position = Vec3::new(target.x, arrival_height(*target, self.position), target.z);
+            self.movement = None;
+            return Some((Vec3::new_zeros(), IDLE));
+        }
+        let (rate, clip, facing) = movement.locomotion(
+            GameType::PAL5,
+            player_is_walk_mode(self.move_mode),
+            self.speed_scale,
+            delta,
+        );
+        let step = rate * dt;
+        if step <= 0.0 {
+            return None;
+        }
+        let fraction = (step / distance).min(1.0);
+        if let Some(position) = resolve_step(
+            self.position,
+            [delta.x * fraction, delta.z * fraction],
+            &mut movement.ground.side_preference,
+        ) {
+            self.position = position;
+            Some((facing, clip))
+        } else {
+            self.movement = None;
+            Some((facing, IDLE))
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -920,8 +1041,10 @@ impl Pal5ScriptContext {
 
     pub(super) fn apply_player_position(&mut self, pos: Vec3) {
         self.player_pos = pos;
-        for e in self.players.values() {
-            e.transform().borrow_mut().set_position(&pos);
+        for (&role, entity) in &self.players {
+            if self.game != GameType::PAL5 || role == self.leader_role_id() {
+                entity.transform().borrow_mut().set_position(&pos);
+            }
         }
     }
 
@@ -932,11 +1055,10 @@ impl Pal5ScriptContext {
         }
         let fwd = Vec3::new(dir.x / len, 0.0, dir.z / len);
         self.player_facing = fwd;
-        for e in self.players.values() {
-            let pos = e.transform().borrow().position();
-            e.transform()
-                .borrow_mut()
-                .look_at(&actor_look_target(&pos, &fwd));
+        for (&role, entity) in &self.players {
+            if self.game != GameType::PAL5 || role == self.leader_role_id() {
+                face_party_entity(entity, fwd);
+            }
         }
     }
 
@@ -959,20 +1081,107 @@ impl Pal5ScriptContext {
         let Some(entity) = self.players.get(&leader_id) else {
             return;
         };
-        let Some(path) = self
-            .asset_loader
-            .animation_path(leader_id, animation_id)
-            .map(str::to_string)
-        else {
-            return;
+        if Self::play_party_anim(&self.asset_loader, leader_id, entity, animation_id, looping) {
+            self.player_anim = Some(animation_id);
+        }
+    }
+
+    fn play_party_anim(
+        asset_loader: &shared::openpal5::asset_loader::AssetLoader,
+        role: i32,
+        entity: &ComRc<IEntity>,
+        animation_id: i32,
+        looping: bool,
+    ) -> bool {
+        let Some(path) = asset_loader.animation_path(role, animation_id) else {
+            return false;
         };
-        if let Ok(keyframes) = load_anm(self.asset_loader.vfs(), format!("/Model/{path}")) {
-            if let Some(armature) = npc_armature(entity) {
-                armature.set_animation(keyframes, vec![]);
-                armature.set_looping(looping);
-                armature.set_hold_end(!looping);
-                armature.play();
-                self.player_anim = Some(animation_id);
+        let Some(armature) = npc_armature(entity) else {
+            return false;
+        };
+        let Ok(keyframes) = load_anm(asset_loader.vfs(), format!("/Model/{path}")) else {
+            return false;
+        };
+        armature.set_animation(keyframes, vec![]);
+        armature.set_looping(looping);
+        armature.set_hold_end(!looping);
+        armature.play();
+        true
+    }
+
+    pub(super) fn update_pal5_party_moves(&mut self, delta_sec: f32) {
+        let leader = self.leader_role_id();
+        if !self.party.iter().any(|&role| {
+            role != leader
+                && self
+                    .pal5_field_actors
+                    .active(role)
+                    .is_some_and(|actor| actor.movement.is_some())
+        }) {
+            return;
+        }
+        let mut nearby = self.npc_contact_footprints();
+        nearby.extend(self.player_contact_footprint());
+        let scene = self.scene.as_ref();
+        let ground = scene.and_then(|scene| scene.ground_collision().map(|ground| (scene, ground)));
+        for &role in &self.pal5_field_actors.active_order {
+            if role == leader {
+                continue;
+            }
+            let Some(actor) = self.pal5_field_actors.by_role.get_mut(&role) else {
+                continue;
+            };
+            let entity = self.players.get(&role);
+            let contacts = ActorContacts {
+                player: entity
+                    .and_then(|entity| actor_footprint(entity, actor.position, [10.0, 10.0])),
+                npcs: &nearby,
+            };
+            let result = actor.advance_movement(
+                delta_sec,
+                |current, delta, side| match ground {
+                    Some((scene, ground)) => ground
+                        .resolve_scripted_player_step(
+                            [current.x, current.y, current.z],
+                            delta,
+                            side,
+                            scene.server_map(),
+                            contacts,
+                        )
+                        .map(Vec3::from),
+                    None => {
+                        let [x, z] = [current.x + delta[0], current.z + delta[1]];
+                        Some(Vec3::new(
+                            x,
+                            scene
+                                .and_then(|scene| scene.height_at(x, z))
+                                .unwrap_or(current.y),
+                            z,
+                        ))
+                    }
+                },
+                |target, current| {
+                    ground.map_or(target.y, |(_, ground)| {
+                        ground.scripted_walk_arrival_height(
+                            target.x,
+                            target.z,
+                            current.y,
+                            GameType::PAL5,
+                        )
+                    })
+                },
+            );
+            if let Some(((facing, clip), entity)) = result.zip(entity) {
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&actor.position);
+                face_party_entity(entity, facing);
+                if actor.animation != Some(clip)
+                    && Self::play_party_anim(&self.asset_loader, role, entity, clip, true)
+                {
+                    actor.animation = Some(clip);
+                }
             }
         }
     }
@@ -1169,6 +1378,13 @@ impl Pal5ScriptContext {
         }
         let pos = self.player_pos;
         let leader = self.leader_role_id();
+        if self.game == GameType::PAL5 && !self.party.is_empty() {
+            self.pal5_field_actors.enter(leader, pos, true);
+            if let Some(actor) = self.pal5_field_actors.active_mut(leader) {
+                actor.speed_scale = self.player_speed_scale;
+                actor.move_mode = self.player_move_mode;
+            }
+        }
         let vis = *self.player_visible.get(&leader).unwrap_or(&true);
         if vis {
             if let Some(e) = self.spawn_player_model(leader, pos.x, pos.z) {
@@ -1183,7 +1399,52 @@ impl Pal5ScriptContext {
 
     pub fn player_create(&mut self, role_id: f64, x: f64, z: f64) {
         let position = grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
-        self.create_party_member(role_id as i32, position);
+        if self.game == GameType::PAL5 {
+            self.enter_pal5_party(role_id as i32, position, true);
+        } else {
+            self.create_party_member(role_id as i32, position);
+        }
+    }
+
+    fn enter_pal5_party(&mut self, role: i32, position: Vec3, allow_create: bool) {
+        if !self.pal5_field_actors.enter(role, position, allow_create) {
+            return;
+        }
+        let first = self.party.is_empty();
+        if !self.party.contains(&role) {
+            self.party.push(role);
+        }
+        if !self.players.contains_key(&role)
+            && let Some(entity) = self.spawn_player_at(role, position)
+        {
+            self.players.insert(role, entity);
+        }
+        let visible = *self.player_visible.entry(role).or_insert(true);
+        if let Some(entity) = self.players.get(&role) {
+            entity.set_visible(visible);
+            entity.transform().borrow_mut().set_position(&position);
+            if first {
+                face_party_entity(entity, self.player_facing);
+            }
+            if self
+                .pal5_field_actors
+                .active(role)
+                .is_some_and(|actor| actor.animation.is_none())
+                && Self::play_party_anim(&self.asset_loader, role, entity, IDLE, true)
+                && let Some(actor) = self.pal5_field_actors.active_mut(role)
+            {
+                actor.animation = Some(IDLE);
+            }
+        }
+        if first {
+            self.adopt_pal5_leader(role, position);
+            self.initialize_leader_camera(position);
+        }
+    }
+
+    pub fn player_add_pal5(&mut self, role: f64, x: f64, z: f64) {
+        let position = grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+        self.enter_pal5_party(role as i32, position, false);
     }
 
     fn create_party_member(&mut self, role_id: i32, position: Vec3) {
@@ -1354,14 +1615,15 @@ impl Pal5ScriptContext {
 
     pub fn player_move_back_to(&mut self, role_id: f64, x: f64, z: f64) {
         let role_id = role_id as i32;
-        if !self.party.contains(&role_id) {
-            return;
+        if role_id == self.leader_role_id() {
+            if self.pal5_field_actors.active(role_id).is_some() {
+                self.player_move_leader_back_to(x, z);
+            }
+        } else {
+            let target =
+                grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+            self.pal5_field_actors.move_back_to(role_id, target);
         }
-        if role_id != self.leader_role_id() {
-            log::warn!("PAL5: player.MoveBackTo for non-leader role {role_id} is unsupported");
-            return;
-        }
-        self.player_move_leader_back_to(x, z);
     }
 
     pub fn player_move_leader_back_to(&mut self, x: f64, z: f64) {
@@ -1406,17 +1668,43 @@ impl Pal5ScriptContext {
             return;
         };
         let role_id = role_id.trunc() as i32;
-        if role_id >= 0 || role_id == self.leader_role_id() {
+        if self.game == GameType::PAL5 {
+            let leader = self.leader_role_id();
+            if role_id >= 0 {
+                // Native broadcast addresses the first four active field slots.
+                for &role in self.pal5_field_actors.active_order.iter().take(4) {
+                    if let Some(actor) = self.pal5_field_actors.by_role.get_mut(&role) {
+                        actor.speed_scale = scale;
+                        if role == leader {
+                            self.player_speed_scale = scale;
+                        }
+                    }
+                }
+            } else if let Some(actor) = self.pal5_field_actors.active_mut(role_id) {
+                actor.speed_scale = scale;
+                if role_id == leader {
+                    self.player_speed_scale = scale;
+                }
+            }
+        } else if role_id >= 0 || role_id == self.leader_role_id() {
             self.player_speed_scale = scale;
         }
     }
 
-    pub fn player_get_pos(&self, _role_id: f64) -> (f64, f64, f64) {
-        (
-            self.player_pos.x as f64,
-            self.player_pos.y as f64,
-            self.player_pos.z as f64,
-        )
+    pub fn player_get_pos(&self, role_id: f64) -> (f64, f64, f64) {
+        let role = role_id as i32;
+        let position = if self.game != GameType::PAL5 {
+            self.player_pos
+        } else if let Some(actor) = self.pal5_field_actors.active(role) {
+            if role == self.leader_role_id() {
+                self.player_pos
+            } else {
+                actor.position
+            }
+        } else {
+            Vec3::new_zeros()
+        };
+        (position.x as f64, position.y as f64, position.z as f64)
     }
 
     pub fn player_get_level(&mut self, _role_id: f64) -> f64 {
@@ -1457,6 +1745,22 @@ impl Pal5ScriptContext {
 
     pub fn player_set_main_player(&mut self, role_id: f64) {
         let role_id = role_id as i32;
+        let former = self.party.first().copied();
+        if self.game == GameType::PAL5 {
+            if self.pal5_field_actors.active(role_id).is_none() {
+                return;
+            }
+            if former != Some(role_id) {
+                if let Some(former) = former {
+                    self.save_pal5_leader(former);
+                }
+                self.party.retain(|&role| role != role_id);
+                self.party.insert(0, role_id);
+                self.adopt_pal5_leader(role_id, self.player_pos);
+                self.apply_player_facing(self.player_facing);
+            }
+            return;
+        }
         if let Some(pos) = self.party.iter().position(|&id| id == role_id) {
             self.party.remove(pos);
         }
@@ -1484,6 +1788,32 @@ impl Pal5ScriptContext {
     pub fn player_set_visible(&mut self, role_id: f64, visible: f64) {
         let role_id = role_id as i32;
         let vis = visible != 0.0;
+        if self.game == GameType::PAL5 {
+            let Some(actor) = self.pal5_field_actors.by_role.get(&role_id) else {
+                return;
+            };
+            let active = actor.active;
+            let position = if role_id == self.leader_role_id() {
+                self.player_pos
+            } else {
+                actor.position
+            };
+            let vis = visible as i32 != 0;
+            self.player_visible.insert(role_id, vis);
+            if let Some(entity) = self.players.get(&role_id) {
+                entity.set_visible(active && vis);
+            } else if active
+                && vis
+                && let Some(entity) = self.spawn_player_at(role_id, position)
+            {
+                if role_id == self.leader_role_id() {
+                    face_party_entity(&entity, self.player_facing);
+                    self.player_anim = None;
+                }
+                self.players.insert(role_id, entity);
+            }
+            return;
+        }
         self.player_visible.insert(role_id, vis);
         if let Some(e) = self.players.get(&role_id) {
             e.set_visible(vis && role_id == self.leader_role_id());
@@ -1501,11 +1831,85 @@ impl Pal5ScriptContext {
 
     pub fn player_remove(&mut self, role_id: f64) {
         let role_id = role_id as i32;
+        if self.game == GameType::PAL5 {
+            self.leave_pal5_party(role_id, false);
+            return;
+        }
         self.party.retain(|&id| id != role_id);
         self.player_visible.remove(&role_id);
         self.player_effects.remove(&role_id);
         if let Some(e) = self.players.remove(&role_id) {
             e.set_visible(false);
+        }
+    }
+
+    pub fn player_destroy_pal5(&mut self, role_id: f64) {
+        self.leave_pal5_party(role_id as i32, true);
+    }
+
+    fn save_pal5_leader(&mut self, role: i32) {
+        if let Some(actor) = self.pal5_field_actors.active_mut(role) {
+            actor.position = self.player_pos;
+            actor.speed_scale = self.player_speed_scale;
+            actor.move_mode = self.player_move_mode;
+            actor.movement = self
+                .player_move_target
+                .map(|target| (target, self.player_script_move));
+            actor.animation = self.player_anim;
+        }
+    }
+
+    fn adopt_pal5_leader(&mut self, role: i32, position: Vec3) {
+        let Some(actor) = self.pal5_field_actors.active(role) else {
+            return;
+        };
+        self.player_speed_scale = actor.speed_scale;
+        self.player_move_mode = actor.move_mode;
+        self.player_move_target = actor.movement.map(|(target, _)| target);
+        self.player_script_move = actor
+            .movement
+            .map(|(_, movement)| movement)
+            .unwrap_or_default();
+        self.player_anim = actor.animation;
+        self.player_carrier = None;
+        self.directional_movement.stop();
+        self.apply_player_position(position);
+    }
+
+    fn leave_pal5_party(&mut self, role: i32, destroy: bool) {
+        let was_leader = self.party.first() == Some(&role);
+        if was_leader && !destroy {
+            self.save_pal5_leader(role);
+        }
+        if destroy {
+            if self.pal5_field_actors.by_role.remove(&role).is_none() {
+                return;
+            }
+            self.pal5_field_actors.active_order.retain(|&id| id != role);
+            self.player_visible.remove(&role);
+            self.player_effects.remove(&role);
+            if let Some(entity) = self.players.remove(&role)
+                && let Some(scene) = &self.scene
+            {
+                scene.scene.remove_entity(&entity);
+            }
+        } else if self.pal5_field_actors.remove_from_field(role) {
+            if let Some(entity) = self.players.get(&role) {
+                entity.set_visible(false);
+            }
+        } else {
+            return;
+        }
+        self.party.retain(|&id| id != role);
+        if was_leader {
+            self.player_move_target = None;
+            self.player_carrier = None;
+            self.player_anim = None;
+            if let Some(&next) = self.party.first()
+                && let Some(actor) = self.pal5_field_actors.active(next)
+            {
+                self.adopt_pal5_leader(next, actor.position);
+            }
         }
     }
 
@@ -2926,6 +3330,64 @@ mod tests {
         let next = float_to_step(current, target, 100.0).unwrap();
         assert_eq!([next.x, next.y, next.z], [target.x, current.y, target.z]);
         assert!(float_to_step(next, target, 1.0).is_none());
+    }
+
+    #[test]
+    fn named_pal5_backward_task_advances_without_a_model_or_leader_motion() {
+        let mut actors = Pal5FieldActors::default();
+        let leader = Vec3::new(20.0, 4.0, 120.0);
+        let other = Vec3::new(180.0, 2.0, 40.0);
+        assert!(actors.enter(1, leader, true));
+        assert!(actors.enter(2, other, true));
+        assert!(!actors.enter(2, leader, true));
+        actors.active_mut(2).unwrap().speed_scale = 0.5;
+        assert!(actors.move_back_to(2, Vec3::new(280.0, 9.0, 40.0)));
+        let actor = actors.active_mut(2).unwrap();
+        actor.speed_scale = 2.0;
+        let (facing, clip) = actor
+            .advance_movement(
+                0.5,
+                |current, [x, z], _| Some(Vec3::new(current.x + x, 7.0, current.z + z)),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!((facing.x, facing.z, clip), (-100.0, 0.0, WALK_BACK));
+        assert_eq!(
+            (actor.position.x, actor.position.y, actor.position.z),
+            (205.0, 7.0, 40.0)
+        );
+        assert!(actor.movement.is_some());
+        assert_eq!(
+            Vec3::sub(&actors.active(1).unwrap().position, &leader).norm2(),
+            0.0
+        );
+        assert!(actors.active(1).unwrap().movement.is_none());
+    }
+
+    #[test]
+    fn pal5_backward_lookup_rejects_missing_and_removed_roles_until_reactivated() {
+        let mut actors = Pal5FieldActors::default();
+        let origin = Vec3::new(50.0, 0.0, 20.0);
+        let destination = Vec3::new(100.0, 0.0, 20.0);
+        assert!(!actors.enter(2, origin, false));
+        assert!(!actors.move_back_to(2, destination));
+        assert!(actors.enter(2, origin, true));
+        assert!(actors.move_back_to(2, destination));
+        assert!(actors.remove_from_field(2));
+        assert!(actors.active(2).is_none());
+        assert!(!actors.move_back_to(2, origin));
+        assert!(actors.enter(2, origin, false));
+        let actor = actors.active_mut(2).unwrap();
+        assert_eq!(
+            Vec3::sub(&actor.movement.unwrap().0, &destination).norm2(),
+            0.0
+        );
+        let (_, clip) = actor
+            .advance_movement(0.25, |_, _, _| None, |_, _| unreachable!())
+            .unwrap();
+        assert_eq!(clip, IDLE);
+        assert_eq!(Vec3::sub(&actor.position, &origin).norm2(), 0.0);
+        assert!(actor.movement.is_none());
     }
 
     #[test]

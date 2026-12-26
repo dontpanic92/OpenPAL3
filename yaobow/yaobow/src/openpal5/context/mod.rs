@@ -29,7 +29,7 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use imgui::TextureId;
 use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState};
-use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
+use radiance::comdef::{IEntity, IEntityExt, ISceneExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
@@ -38,6 +38,7 @@ use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
 
+use shared::GameType;
 use shared::openpal5::asset_loader::{AssetLoader, TitleDefinition};
 use shared::openpal5::scene::Pal5Scene;
 use shared::openpal5::script::ScriptIndex;
@@ -348,6 +349,7 @@ pub struct Pal5ScriptContext {
     npcs: HashMap<i32, Npc>,
     npc_contact_order: Vec<i32>,
     players: HashMap<i32, ComRc<IEntity>>,
+    pal5_field_actors: actors::Pal5FieldActors,
     player_effects: HashMap<i32, Vec<super::model_effects::MountedModelEffect>>,
     world_effects: Vec<WorldEffect>,
     player_weapons: HashMap<i32, i32>,
@@ -482,6 +484,7 @@ impl Pal5ScriptContext {
             npcs: HashMap::new(),
             npc_contact_order: Vec::new(),
             players: HashMap::new(),
+            pal5_field_actors: Default::default(),
             player_effects: HashMap::new(),
             world_effects: Vec::new(),
             player_weapons: HashMap::new(),
@@ -852,8 +855,19 @@ impl Pal5ScriptContext {
         self.interactables.clear();
         self.player_remove_point_light();
         if self.scene_loaded && self.current_map_id == Some(data.map_id) {
-            for (&role_id, player) in &self.players {
-                self.refresh_field_weapons(role_id, player);
+            if self.game == GameType::PAL5 {
+                if let Some(scene) = &self.scene {
+                    for (_, actor) in self.players.drain() {
+                        scene.scene.remove_entity(&actor);
+                    }
+                }
+                self.player_effects.clear();
+                self.pal5_field_actors = Default::default();
+                self.respawn_party();
+            } else {
+                for (&role_id, player) in &self.players {
+                    self.refresh_field_weapons(role_id, player);
+                }
             }
         }
         self.ensure_scene(data.map_id);
@@ -964,6 +978,7 @@ impl Pal5ScriptContext {
 
         let world_dt = delta_sec * self.motion_speed;
         self.update_player_script_move(world_dt);
+        self.update_pal5_party_moves(world_dt);
         let can_free_roam = self.player_control
             && !self.script_active
             && self.dialog.is_none()
@@ -1268,6 +1283,7 @@ impl Pal5ScriptContext {
                 self.map_events.clear();
                 self.interactables.clear();
                 self.players.clear();
+                self.pal5_field_actors = Default::default();
                 self.player_anim = None;
                 self.player_light = None;
                 self.scene_manager.push_scene(scene.scene.clone());

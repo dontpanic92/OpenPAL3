@@ -1566,9 +1566,51 @@ leader. Both queue the grounded movement task and set the backward flag
 (`0x7a9e60`/`0x7ae0f0`). They capture the usual task base rate of 100 or 120
 times the actor scale, select clip 251 (`0x7a7dc5`/`0x7abb35`), and negate
 the facing vector without reversing the displacement
-(`0x7baaab`/`0x7c2195`). The port applies this to the modeled leader
-without requesting the forward command's camera release. Non-leader PAL5
-tasks are not implemented here.
+(`0x7baaab`/`0x7c2195`). Neither command requests the forward command's
+camera release.
+
+PAL5's Lua wrapper queues the truncated role and coordinates
+(`0x871da0`–`0x871e9b`). At dispatch, `0x871c90` looks up that role with
+the active-only argument (`0x871cb1`–`0x871cca`): lookup `0x7fc8a0` scans
+the field actor list at manager `+0xdc` and skips the secondary list at
+`+0xec`. It does not substitute the current leader or create a missing
+actor. The backward initializer uses the resolved actor's own task
+controller (`actor + 0x424`) and sets its backward byte (`+0x3e0`).
+`player.Create` can add another actor to the active list (`0x86d813` ->
+`0x7fbb80`, append at `0x7fbeb7`); the ordinary field update dispatches
+the actor tick for every entry in that list (`0x7fb3a0`–`0x7fb40a`).
+The created actor's vtable (`0x979638`, slot `+0x24`) calls the common
+actor update (`0x7f3c60` -> `0x7a75b0`). At `0x7a7888` it advances the
+actor's task even past the null-model check at `0x7a75da`; the task
+dispatcher checks the actor's own active task pointer (`0x7bec40`), not
+the manager's selected leader.
+The party-actor initializer assigns class 0 (`0x7f35c3`), and the
+blocked-step path reads that class (`0x799420`, `0x7bb0da`–`0x7bb1d8`),
+not whether the actor equals the selected leader. Yaobow cancels a fully
+blocked named backward move rather than applying the NPC stall timeout.
+`player.Remove` moves the actor from the active list to the secondary list
+(`0x86dcae` → `0x7fc700`, transfer at `0x7fc801`–`0x7fc82c`).
+`player.Add(role, x, z)` reads all three arguments (`0x86db90`) and
+repositions a secondary actor before reactivating it (`0x7fc330`).
+`Create` rejects an active duplicate and also takes this reactivation
+path if the role is secondary (`0x7fbbd8`–`0x7fbc7a`).
+`Destroy` deletes the addressed actor from either list
+(`0x86d98e` → `0x7fc170`). `SetVisible` looks up both lists and writes
+actor visibility, without unlinking the actor (`0x7de147`–`0x7de1c0`,
+`0x7adba0`). An invisible active role is still eligible for updates.
+`SetMainPlayer` selects an active actor and applies the manager's saved
+pose to that actor (`0x86ddc7` → `0x7fcb10`, `0x7fccb8`–`0x7fcd40`);
+it is not an actor deletion or a movement command for the other actors.
+
+The 2,266 Lua members in the retail PAL5 `script.pkg` yielded one direct
+`player.MoveBackTo` call (`mainline/m022_3.lua:208`), which passes
+`player.GetMainPlayer()`. It verifies the authored leader path, not
+non-leader motion. The offline fixture creates two active roles and
+advances the named role without a render model or a change to the
+leader's pose. It also distinguishes absent, removed, and reactivated
+roles. PAL5's `GetPos(role)` reads the active role's pose and returns zero
+components for a missing or secondary role (`0x86e260`–`0x86e362`).
+PAL5Q still addresses only the leader for `MoveBackTo`.
 
 Prequel's `player.MoveTo(x, z[, wait])` and `player.MoveBackTo(x, z[, wait])`
 truncate the optional argument to an integer, defaulting to zero
