@@ -430,7 +430,7 @@ impl Pal4ActorAnimationController {
         self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, blend);
     }
 
-    pub(super) fn play_gob_turn_animation(&self, turning: bool) {
+    pub(super) fn play_yaw_arc_animation(&self, turning: bool) {
         let (primary, fallback, animation, blend) = if turning {
             ("C02", "Z02", Pal4ActorAnimation::Walk, None)
         } else {
@@ -451,7 +451,7 @@ impl Pal4ActorAnimationController {
                 self.current.replace(animation);
             }
             Err(error) => log::warn!(
-                "Could not load PAL4 GOB turn animation ({primary}/{fallback}) for '{}': {error:#}",
+                "Could not load PAL4 turn animation ({primary}/{fallback}) for '{}': {error:#}",
                 self.actor_name
             ),
         }

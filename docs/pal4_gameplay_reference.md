@@ -18185,6 +18185,22 @@ blocked. The port applies these admission rules without changing its
 active turn updater. The offline replay supplied the NPC lookup and
 model callbacks; it did not compare live timing or visuals.
 
+Indexed `giPlayerSetDir` (slot 254, `0x005e0650`) is a distinct host.
+Stock `M09::func1001@0x00ae` supplies slot 0, 157 degrees and sync 1.
+Both builds queued a type-2 `0-Player-Rotate` task for that slot,
+regardless of the selected leader. The shared native updater
+`0x005e08b0` published 44.1, 88.2, 132.3 and 157 degrees from a
+controlled zero-degree start at 0.1-second steps. The VM resumed
+after the final yaw write. A nonzero low sync byte blocked; an
+aligned request queued one pass without touching yaw, clips or
+hands. The active path requested `C02` (fallback `Z02`), retired
+equipped hands, then blended to `C01` (fallback `Z01`) over 0.2 s
+at completion. Slot 4 submitted nothing. The native resolver does
+not guard negative indices; the port rejects them rather than
+aliasing the leader. The port shares the existing scripted yaw
+clock, replacing the generic 180-degrees/s path for slot 254.
+Model callbacks were adapted; this is not a live timing or visual comparison.
+
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
 4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.

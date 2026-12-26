@@ -531,8 +531,13 @@ pub(super) fn player_face_to_player(
 pub(super) fn player_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, direction: f32, sync: i32);
 
-    vm.vm_context.player_rotate_to(player_id, direction);
-    wait_player_turn(vm, player_id, sync == 1)
+    let Some(slot) = vm
+        .vm_context
+        .start_indexed_player_turn(player_id, direction)
+    else {
+        return Pal4FunctionState::Completed;
+    };
+    wait_player_turn(vm, slot as i32, sync as u8 != 0)
 }
 
 fn wait_player_turn(

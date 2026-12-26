@@ -329,7 +329,7 @@ impl OpenPAL4Director {
             if rot.aligned_npc_turn {
                 continue;
             }
-            if let Some(finished) = rot.tick_gob_turn(delta_sec) {
+            if let Some(finished) = rot.tick_yaw_arc(delta_sec) {
                 if !finished {
                     kept.insert(id, rot);
                 }

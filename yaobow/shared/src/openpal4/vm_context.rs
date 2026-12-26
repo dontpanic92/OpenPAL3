@@ -848,24 +848,23 @@ impl Pal4VmContext {
         }
     }
 
-    pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {
-        let mapped = self.map_player(player);
-        let entity = self.scene.borrow().get_player(mapped);
-        let current_deg = yaw_from_transform(&entity);
-        self.scene
-            .borrow()
-            .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
-        self.rotating_entities.borrow_mut().insert(
-            ActorId::Player(mapped),
-            RotatingEntity {
-                entity,
-                current_deg,
-                target_deg,
-                gob_turn: None,
-                speed_deg_per_sec: 180.0,
-                aligned_npc_turn: false,
-            },
-        );
+    pub(super) fn start_indexed_player_turn(
+        &mut self,
+        player: i32,
+        target_deg: f32,
+    ) -> Option<usize> {
+        let scene = self.scene.borrow();
+        let (slot, entity) = indexed_facing_player(&scene, player)?;
+        let (turn, active) = RotatingEntity::indexed_set_dir(entity, target_deg);
+        if active {
+            turn.play_yaw_arc_animation(true);
+            scene.clear_field_weapons(slot);
+        }
+        drop(scene);
+        self.rotating_entities
+            .borrow_mut()
+            .insert(ActorId::Player(slot), turn);
+        Some(slot)
     }
 
     pub(super) fn turn_current_player_to_gob(&mut self, name: &str) -> Option<usize> {
@@ -884,8 +883,8 @@ impl Pal4VmContext {
             &entity.transform().borrow().position(),
         );
         let turn = RotatingEntity::toward_gob(entity, offset);
-        if turn.gob_turn.as_ref().is_some_and(|arc| arc.span > 0.) {
-            turn.play_gob_turn_animation(true);
+        if turn.yaw_arc.as_ref().is_some_and(|arc| arc.span > 0.) {
+            turn.play_yaw_arc_animation(true);
             scene.clear_field_weapons(player);
         }
         drop(scene);
@@ -3796,6 +3795,17 @@ impl MovingEntity {
     }
 }
 
+fn indexed_facing_player(scene: &Pal4Scene, player: i32) -> Option<(usize, ComRc<IEntity>)> {
+    let Some((slot, actor)) = usize::try_from(player)
+        .ok()
+        .and_then(|slot| scene.try_get_player(slot).map(|actor| (slot, actor)))
+    else {
+        log::debug!("PAL4 indexed facing: invalid party slot {player}");
+        return None;
+    };
+    Some((slot, actor))
+}
+
 struct FacingArc {
     start_deg: f32,
     delta_deg: f32,
@@ -3806,12 +3816,20 @@ struct FacingArc {
 impl FacingArc {
     fn new(start_deg: f32, target_deg: f32) -> Self {
         let raw_delta = f64::from(target_deg) - f64::from(start_deg);
+        Self::with_alignment(
+            start_deg,
+            raw_delta,
+            raw_delta.abs() <= f64::from(0.005_f32),
+        )
+    }
+
+    fn with_alignment(start_deg: f32, raw_delta: f64, aligned: bool) -> Self {
         let delta_deg = if raw_delta.abs() > 180. {
             (raw_delta - 360.0_f64.copysign(raw_delta)) as f32
         } else {
             raw_delta as f32
         };
-        let span = if raw_delta.abs() <= f64::from(0.005_f32) {
+        let span = if aligned {
             0.
         } else {
             (f64::from(delta_deg.abs()) / 21.) as f32
@@ -3842,19 +3860,27 @@ pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
     pub(crate) target_deg: f32,
-    gob_turn: Option<FacingArc>,
+    yaw_arc: Option<FacingArc>,
     speed_deg_per_sec: f32,
     pub(super) aligned_npc_turn: bool,
 }
 
 impl RotatingEntity {
+    fn indexed_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> (Self, bool) {
+        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
+        let raw_delta = f64::from(target_deg) - f64::from(current_deg);
+        let aligned = raw_delta.abs() < f64::from(0.005_f32);
+        let arc = FacingArc::with_alignment(current_deg, raw_delta, aligned);
+        (Self::with_yaw_arc(entity, target_deg, arc), !aligned)
+    }
+
     fn npc_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> Self {
         let current_deg = yaw_from_transform(&entity);
         Self {
             entity,
             current_deg,
             target_deg,
-            gob_turn: None,
+            yaw_arc: None,
             // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
             speed_deg_per_sec: 441.0,
             aligned_npc_turn: (f64::from(target_deg) - f64::from(current_deg.rem_euclid(360.)))
@@ -3866,31 +3892,35 @@ impl RotatingEntity {
     fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
         let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
         let target_deg = gob_facing_yaw(offset);
+        Self::with_yaw_arc(entity, target_deg, FacingArc::new(current_deg, target_deg))
+    }
+
+    fn with_yaw_arc(entity: ComRc<IEntity>, target_deg: f32, arc: FacingArc) -> Self {
         Self {
             entity,
-            current_deg,
+            current_deg: arc.start_deg,
             target_deg,
-            gob_turn: Some(FacingArc::new(current_deg, target_deg)),
+            yaw_arc: Some(arc),
             speed_deg_per_sec: 0.,
             aligned_npc_turn: false,
         }
     }
 
-    fn play_gob_turn_animation(&self, turning: bool) {
+    fn play_yaw_arc_animation(&self, turning: bool) {
         if let Some(controller) = actor_animation_controller(&self.entity) {
             controller
                 .inner::<Pal4ActorAnimationController>()
-                .play_gob_turn_animation(turning);
+                .play_yaw_arc_animation(turning);
         }
     }
 
-    pub(super) fn tick_gob_turn(&mut self, delta_sec: f32) -> Option<bool> {
-        let arc = self.gob_turn.as_mut()?;
+    pub(super) fn tick_yaw_arc(&mut self, delta_sec: f32) -> Option<bool> {
+        let arc = self.yaw_arc.as_mut()?;
         let Some((yaw, finished)) = arc.step(delta_sec) else {
             return Some(true);
         };
         if finished {
-            self.play_gob_turn_animation(false);
+            self.play_yaw_arc_animation(false);
         }
         self.current_deg = yaw;
         self.entity
@@ -4685,6 +4715,33 @@ mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
 
     #[test]
+    fn indexed_set_dir_follows_m09_turn_samples_and_preserves_aligned_pose() {
+        use super::{Pal4Scene, RotatingEntity, indexed_facing_player};
+
+        let scene = Pal4Scene::new_empty();
+        for invalid in [-1, 4] {
+            assert!(indexed_facing_player(&scene, invalid).is_none());
+        }
+        let (slot, player) = indexed_facing_player(&scene, 0).unwrap();
+        assert_eq!(slot, 0);
+        let (mut turn, active) = RotatingEntity::indexed_set_dir(player.clone(), 157.);
+        assert!(active);
+        for (yaw, done) in [(44.1, false), (88.2, false), (132.3, false), (157., true)] {
+            assert_eq!(turn.tick_yaw_arc(0.1), Some(done));
+            assert!((turn.current_deg - yaw).abs() < 0.001);
+        }
+
+        let before = *player.transform().borrow().matrix();
+        let (mut aligned, active) = RotatingEntity::indexed_set_dir(player.clone(), 157.004);
+        assert!(!active);
+        assert_eq!(aligned.tick_yaw_arc(0.1), Some(true));
+        assert_eq!(
+            player.transform().borrow().matrix().floats(),
+            before.floats()
+        );
+    }
+
+    #[test]
     fn npc_set_dir_distinguishes_aligned_tasks_from_active_turns() {
         use super::RotatingEntity;
         use radiance::scene::CoreEntity;
@@ -5095,10 +5152,10 @@ mod tests {
             .borrow_mut()
             .rotate_axis_angle_local(&Vec3::UP, 350_f32.to_radians());
         let mut turn = RotatingEntity::toward_gob(entity.clone(), Vec3::new(1., 1., 1.));
-        assert_eq!(turn.tick_gob_turn(0.1), Some(false));
+        assert_eq!(turn.tick_yaw_arc(0.1), Some(false));
         assert!((turn.current_deg - 394.1).abs() < 0.0001);
         assert!((super::yaw_from_transform(&entity) - 34.1).abs() < 0.0001);
-        assert_eq!(turn.tick_gob_turn(0.1), Some(true));
+        assert_eq!(turn.tick_yaw_arc(0.1), Some(true));
         assert!((super::yaw_from_transform(&entity) - 54.733963).abs() < 0.0001);
     }
 
@@ -5112,7 +5169,7 @@ mod tests {
             .rotate_axis_angle_local(&Vec3::UP, 89.99413_f32.to_radians());
         let before = *entity.transform().borrow().matrix();
         let mut turn = RotatingEntity::toward_gob(entity.clone(), Vec3::new(0., 20., 0.));
-        assert_eq!(turn.tick_gob_turn(0.1), Some(true));
+        assert_eq!(turn.tick_yaw_arc(0.1), Some(true));
         for row in 0..4 {
             assert_eq!(entity.transform().borrow().matrix()[row], before[row]);
         }
