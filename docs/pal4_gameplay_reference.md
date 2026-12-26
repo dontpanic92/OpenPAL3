@@ -11935,6 +11935,67 @@ acceptance on M01/1 cycling leaders `0 -> 1 -> 2 -> 3` via `Tab` (visually
 confirming all four distinct `dituanniuxiangzi{1,2,4,3}` icons live on
 `BtnSkill`; all user saves and `yaobow.toml` hash-identical) passed.
 
+#### Scripted field-skill admission (`giArenaSkillEnable`, slot 195)
+
+The complete stock caller set passes `false` in `M03::func2002` at `0x6eca`
+and `true` in `M03::func2003` at `0xd8cc` and `M15::func2002` at `0x3dea`.
+Both retail dumps replay the same wrapper (`0x005d6e50`): it looks up the
+named `portrait` director and does nothing if it is absent. The director's
+setter (`0x00478a70`) writes the low argument byte to `+0xf7`, publishes
+that byte as an integer in session key `0x1a`, then refreshes the widget.
+Portrait initialization reads this key when its restore branch is taken
+(`0x004784f0`) and calls the setter with `value > 0`.
+
+The refresh (`0x00478eb0`) makes no widget call without a mode object.
+Modes 0 and 1 pass zero, mode 2 passes bit 0, and other modes pass the stored
+byte to CEGUI `Window::setVisible` (IAT `0x008421bc`), **not**
+`Window::setEnabled` (`0x008421c0`). The receiver at portrait `+0x5c` is
+`dituanniudi1`: the embedded minimap constructor at `0x00477763` starts
+at portrait `+0x2c`, and lookup at `0x004776c7` stores that widget at minimap
+`+0x30`. The authored `minimap.xml` makes it the parent of both `BtnSkill`
+and `BtnMarker`. `BtnSkill` has a disabled sprite, `dituanniuxiangzinone`,
+but slot 195 does not select it or change either child's enabled byte.
+
+The portrait key-event branches distinguish two actions:
+
+- `0x2e` (`0x0047a98a`) tests `BtnSkill`; `0x0047a230` checks the active
+  role's type-8 resource, shows a hint on shortage, or deducts the cost
+  and dispatches the role action through `0x005215f0`.
+- `0x2f` (`0x0047a9d8`) tests `BtnMarker`; `0x0047a3a0` resolves the
+  active role and invokes the separate signpost placement at `0x00521ca0`.
+  The portrait also subscribes this callback on `BtnMarker` at `0x00477ae3`.
+
+Both branches call `Window::isVisible(false)` (`0x008421a4`), which checks
+ancestors; neither branch calls `isDisabled`. Offline replay in both dumps
+used the owned CEGUI DLL's visibility methods with widget event callbacks
+stubbed. Hiding the parent blocked both key branches; showing it admitted
+both, including a control with the skill child's enabled byte cleared.
+This establishes the branch predicates, not live keyboard or mouse
+delivery or disabled-sprite rendering.
+
+#### Field marker placement and lifetime
+
+Placement in `palGameArenaSkillMgr` (`0x00521ca0`) snapshots the selected
+actor's position into a type-4 record with lifetime field `-1.0`. It creates
+the `M001` model (`M001.dff` and `M001.png` in `palobject.cpk`), requests the
+`M_001` effect at that position, and registers the model with the field
+world. At ten markers the next placement stops the oldest effect, schedules
+its model for deferred removal and replaces its queue entry. The suspend
+routine (`0x005220c0`) unregisters marker models and stops their effects
+without clearing their records; resume (`0x00522230`) reregisters the
+retained models and requests `Signpost` at the original positions.
+Both effect keys resolve to authored `.eft` assets in `effect/Effect/script`.
+Both dumps replayed eleven placements and a suspend/resume with asset
+creation and registration endpoints intercepted. This does not establish
+the outer transition triggers or live model and effect behavior.
+
+OpenPAL4 has reusable UI visibility, model loading and field EFT playback
+primitives, but no generic marker record/lifecycle or role-skill consumer
+behind these two buttons. The script `giShowSignpost` is also a stub; name
+similarity does not establish that it implements the marker command.
+Slot 195 remains unchanged rather than adding a flag without its two
+action consumers.
+
 ### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
 
 Inspection of owned `pal4_dump.exe` (`0x0044fea0` Equipment list builder,
