@@ -393,6 +393,11 @@ pub(crate) fn create_animation_from_msh(
             params.tint[3] = material.diffuse[3];
             params.ambient = material.ambient;
             params.emissive = material.emissive;
+            // Unlike MV3, MSH also requires a runtime node blend to select skin_t.
+            #[cfg(vulkan)]
+            if material.diffuse[3] < 1. {
+                params.strict_alpha_coverage = Some(Pal3ActorMaterialDef::COVERAGE_ALPHA);
+            }
             // MSH initializes its mesh-level sample vector at +0xfc to zero.
             params.light_sample_point = Some([0.; 3]);
             let mut positions = vec![];
@@ -745,6 +750,8 @@ mod tests {
             }
         }
         eprintln!("Testing {} original MSH/MOV actions", actions.len());
+        #[cfg(vulkan)]
+        assert!(actions.iter().any(|(role, _)| role == "251"));
         for (role, action) in &actions {
             let entity = radiance::scene::CoreEntity::create("test".into(), true);
             let animation = create_animation_from_msh(
@@ -756,6 +763,23 @@ mod tests {
             )
             .unwrap();
             let component = animation.inner::<AnimatedMeshComponent>();
+            #[cfg(vulkan)]
+            if matches!(role.as_str(), "251" | "252") {
+                use radiance::rendering::BlendMode;
+                let geometries = component.blend_morph_target(0.);
+                assert!(
+                    geometries
+                        .iter()
+                        .all(|g| g.material.blend() == BlendMode::Opaque)
+                );
+                assert_eq!(
+                    geometries
+                        .iter()
+                        .any(|g| g.material.params().strict_alpha_coverage == Some(245)),
+                    role == "251",
+                    "{role}/{action}"
+                );
+            }
             let vertices = || {
                 let result = RefCell::new(vec![]);
                 entity.get_rendering_component().unwrap().render_objects()[0]

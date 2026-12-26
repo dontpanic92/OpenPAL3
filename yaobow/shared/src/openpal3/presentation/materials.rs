@@ -3,11 +3,12 @@
 use std::{io::Read, sync::Arc};
 
 use radiance::rendering::{
-    BlendMode, MaterialDef, ProgramSpec, SamplerDef, TextureDef, TextureStore,
+    BlendMode, MaterialDef, MipmapMode, ProgramSpec, SamplerDef, TextureDef, TextureStore,
 };
 
 use super::programs::{
-    PAL3_ACTOR_PROGRAM, PAL3_GEOM_PROGRAM, PAL3_LIGHTMAP_PROGRAM, PAL3_PROP_PROGRAM,
+    PAL3_ACTOR_PROGRAM, PAL3_GEOM_PROGRAM, PAL3_LIGHTMAP_PROGRAM, PAL3_MSH_ACTOR_PROGRAM,
+    PAL3_MV3_ACTOR_PROGRAM, PAL3_PROP_PROGRAM,
 };
 
 fn decode_texture_reader<R: Read>(reader: Option<R>) -> Option<image::RgbaImage> {
@@ -39,11 +40,20 @@ fn single_texture_material(
 pub struct Pal3ActorMaterialDef;
 
 impl Pal3ActorMaterialDef {
+    pub(crate) const COVERAGE_ALPHA: u8 = 245;
+
+    // Retail uploads one level and inherits linear min/mag and wrap from default.gbf.
+    const ACTOR_SAMPLER: SamplerDef = SamplerDef {
+        mipmap_mode: MipmapMode::Disabled,
+        anisotropy: false,
+        ..SamplerDef::DEFAULT
+    };
+
     pub fn create<R: Read>(
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
-        Self::create_with_sampler(texture_name, get_reader, SamplerDef::default())
+        Self::create_with_sampler(texture_name, get_reader, Self::ACTOR_SAMPLER)
     }
 
     pub fn create_with_sampler<R: Read>(
@@ -51,21 +61,56 @@ impl Pal3ActorMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
         sampler: SamplerDef,
     ) -> MaterialDef {
+        Self::ordinary_material(
+            &PAL3_MSH_ACTOR_PROGRAM,
+            "pal3_actor_material",
+            Self::load_texture(texture_name, get_reader),
+            sampler,
+        )
+    }
+
+    pub fn create_mv3<R: Read>(
+        texture_name: &str,
+        get_reader: impl FnOnce(&str) -> Option<R>,
+    ) -> MaterialDef {
+        Self::ordinary_material(
+            &PAL3_MV3_ACTOR_PROGRAM,
+            "pal3_mv3_actor_material",
+            Self::load_texture(texture_name, get_reader),
+            Self::ACTOR_SAMPLER,
+        )
+    }
+
+    fn ordinary_material(
+        program: impl Into<ProgramSpec>,
+        debug_name: &str,
+        texture: Arc<TextureDef>,
+        sampler: SamplerDef,
+    ) -> MaterialDef {
+        let material = single_texture_material(program, debug_name, texture, sampler);
+        #[cfg(vulkan)]
+        let material = material.with_blend(BlendMode::Opaque);
+        material
+    }
+
+    fn load_texture<R: Read>(
+        texture_name: &str,
+        get_reader: impl FnOnce(&str) -> Option<R>,
+    ) -> Arc<TextureDef> {
         let load = || decode_texture_reader(get_reader(texture_name));
         #[cfg(vulkan)]
-        let texture = TextureStore::get_or_update_straight(texture_name, load);
+        return TextureStore::get_or_update_straight(texture_name, load);
         #[cfg(not(vulkan))]
-        let texture = TextureStore::get_or_update(texture_name, load);
-
-        Self::from_texture_with_sampler(texture, sampler)
+        return TextureStore::get_or_update(texture_name, load);
     }
 
     pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
-        Self::from_texture_with_sampler(texture, SamplerDef::default())
-    }
-
-    fn from_texture_with_sampler(texture: Arc<TextureDef>, sampler: SamplerDef) -> MaterialDef {
-        single_texture_material(&PAL3_ACTOR_PROGRAM, "pal3_actor_material", texture, sampler)
+        single_texture_material(
+            &PAL3_ACTOR_PROGRAM,
+            "pal3_actor_material",
+            texture,
+            SamplerDef::default(),
+        )
     }
 }
 

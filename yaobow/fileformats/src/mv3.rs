@@ -45,6 +45,23 @@ pub struct Mv3Vertex {
     pub normal_theta: u8,
 }
 
+impl Mv3Vertex {
+    /// Decode the packed normal in the same coordinate system as `x`, `y`, and `z`.
+    pub fn decoded_normal(&self) -> [f32; 3] {
+        // The legacy field names/types are retained for serialization. gbengine
+        // reads the first byte unsigned and the second signed.
+        let polar = f32::from(self.normal_phi as u8) * (std::f32::consts::PI / 255.);
+        let azimuth = f32::from(self.normal_theta as i8) * (std::f32::consts::TAU / 255.);
+        let (sin_polar, cos_polar) = polar.sin_cos();
+        let (sin_azimuth, cos_azimuth) = azimuth.sin_cos();
+        [
+            -cos_azimuth * sin_polar,
+            sin_azimuth * sin_polar,
+            -cos_polar,
+        ]
+    }
+}
+
 #[derive(BinRead, BinWrite, Debug, Serialize, Clone)]
 #[brw(little, import(count: u32))]
 pub struct Mv3Frame {
@@ -348,6 +365,27 @@ pub fn write_mv3(writer: &mut (impl Write + Seek), file: &Mv3File) -> Result<(),
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn packed_normal_decodes_unsigned_polar_and_signed_azimuth() {
+        for (bytes, expected) in [
+            ([0, 0], [0., 0., -1.]),
+            ([255, 0], [0., 0., 1.]),
+            ([128, 0], [-0.999981, 0., 0.006160]),
+            ([128, 192], [0.006160, -0.999962, 0.006160]),
+        ] {
+            let vertex = Mv3Vertex {
+                x: 0,
+                y: 0,
+                z: 0,
+                normal_phi: bytes[0] as i8,
+                normal_theta: bytes[1],
+            };
+            for (actual, expected) in vertex.decoded_normal().into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 0.00001, "{bytes:?}: {actual}");
+            }
+        }
+    }
 
     fn sample_mv3() -> Mv3File {
         Mv3File {

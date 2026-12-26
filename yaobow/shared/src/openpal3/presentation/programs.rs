@@ -71,6 +71,18 @@ pub static PAL3_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::FallbackTextured,
 };
 
+pub static PAL3_MSH_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal3.actor.msh",
+    custom_spec_constants: &[(11, 1)],
+    ..PAL3_ACTOR_PROGRAM
+};
+
+pub static PAL3_MV3_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal3.actor.mv3",
+    custom_spec_constants: &[(10, 1), (11, 1)],
+    ..PAL3_ACTOR_PROGRAM
+};
+
 pub static PAL3_GEOM_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal3.geom",
     vertex_components: VertexComponents::POSITION

@@ -30,7 +30,7 @@ struct AlphaFactory(RefCell<Vec<Rc<AlphaObject>>>);
 
 impl ComponentFactory for AlphaFactory {
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
-        material.program_spec() == &crate::openpal3::presentation::PAL3_ACTOR_PROGRAM
+        material.program_spec().supports_actor_alpha_tint()
     }
 
     fn create_texture(
@@ -3593,6 +3593,108 @@ fn shipped_ghost_form_reloads_clips_and_unblocks_the_authored_hold_action() {
     assert_eq!(role.model_name(), "105");
 
     entity.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH; CPU models"]
+fn shipped_mv3_normals_follow_the_pose_without_splitting_at_uv_seams() {
+    use crate::openpal3::presentation::programs::PAL3_MV3_ACTOR_PROGRAM;
+
+    for variable in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
+        let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+        let path = Path::new("/basedata/basedata/ROLE/101/c01.mv3");
+        let source = read_mv3(&mut BufReader::new(vfs.open(path).unwrap())).unwrap();
+        let factory: Rc<dyn ComponentFactory> =
+            Rc::new(super::super::mechanism_tests::UnusedFactory);
+        let clip = create_mv3_animation_from_open_file(
+            CoreEntity::create("role".into(), false),
+            &factory,
+            &vfs,
+            path,
+            vfs.open(path).unwrap(),
+        )
+        .unwrap();
+        let animation = clip.inner::<AnimatedMeshComponent>();
+        let model = &source.models[0];
+        let time = |frame: usize| model.frames[frame].timestamp as f32 / MV3_TICKS_PER_SECOND;
+        let first = animation.blend_morph_target(time(0));
+        let middle = animation.blend_morph_target((time(0) + time(1)) * 0.5);
+        let mut saw_seam = false;
+        let mut saw_non_unit_blend = false;
+        for (mesh_index, mesh) in model.meshes.iter().enumerate() {
+            let draw = &first[mesh_index];
+            assert_eq!(draw.material.program(), &PAL3_MV3_ACTOR_PROGRAM);
+            let mut first_uv_for_vertex = HashMap::new();
+            for (&draw_index, (source_index, uv_index)) in draw.indices.iter().zip(
+                mesh.triangles
+                    .iter()
+                    .flat_map(|t| t.indices.into_iter().zip(t.texcoord_indices)),
+            ) {
+                let index = source_index as usize;
+                let a = model.frames[0].vertices[index].decoded_normal();
+                let b = model.frames[1].vertices[index].decoded_normal();
+                let normal = draw.vertices.normal(draw_index as usize).unwrap();
+                let blended = middle[mesh_index]
+                    .vertices
+                    .normal(draw_index as usize)
+                    .unwrap();
+                assert_eq!([normal.x, normal.y, normal.z], a);
+                for ((value, a), b) in [blended.x, blended.y, blended.z].into_iter().zip(a).zip(b) {
+                    assert!((value - (a + b) * 0.5).abs() < 0.00001);
+                }
+                saw_non_unit_blend |= blended.norm() < 0.999;
+                saw_seam |= first_uv_for_vertex
+                    .insert(source_index, uv_index)
+                    .is_some_and(|previous| previous != uv_index);
+            }
+        }
+        assert!(saw_seam && saw_non_unit_blend, "{variable}");
+    }
+}
+
+#[test]
+#[cfg(vulkan)]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_mv3_alpha_dispatch_follows_authored_opacity() {
+    use radiance::rendering::BlendMode;
+
+    for (game, variable, role, action) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "104", "j31"),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "369", "z4"),
+    ] {
+        let assets = AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var(variable).unwrap(),
+                None,
+            )),
+            game,
+        );
+        let entity = CoreEntity::create("role".into(), false);
+        for (role, action, expected_transparent) in [(role, action, 1), ("101", "c01", 0)] {
+            let (_, clip) = assets
+                .load_role_anim_first(entity.clone(), role, &[action])
+                .unwrap();
+            let draw = clip.inner::<AnimatedMeshComponent>().blend_morph_target(0.);
+            assert!(draw.iter().all(|g| matches!(
+                g.material.blend(),
+                BlendMode::Opaque | BlendMode::AlphaBlend
+            )));
+            let translucent: Vec<_> = draw
+                .iter()
+                .filter(|g| g.material.blend() == BlendMode::AlphaBlend)
+                .collect();
+            assert_eq!(
+                translucent.len(),
+                expected_transparent,
+                "{game:?} {role}/{action}"
+            );
+            for geometry in translucent {
+                assert_eq!(geometry.material.params().tint[3], 0.99);
+                assert_eq!(geometry.material.params().strict_alpha_coverage, Some(245));
+            }
+        }
+    }
 }
 
 #[test]

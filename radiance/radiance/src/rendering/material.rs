@@ -103,6 +103,9 @@ pub struct MaterialParams {
     pub ambient_override: Option<[f32; 3]>,
     /// Eight-bit cutoff for consecutive inclusive two-pass alpha split draws.
     pub two_pass_alpha_split: Option<u8>,
+    /// For alpha-blended draws: write coverage at this cutoff, then blend
+    /// nonzero alpha with strict depth testing and no depth writes.
+    pub strict_alpha_coverage: Option<u8>,
     /// Material emissive RGB and its scene-dependent strength in the w lane.
     pub emissive: [f32; 4],
     /// PAL3 CVD's two selected lights; position.w marks an enabled entry.
@@ -170,6 +173,7 @@ impl Default for MaterialParams {
             ambient: [1.; 4],
             ambient_override: None,
             two_pass_alpha_split: None,
+            strict_alpha_coverage: None,
             emissive: [0.; 4],
             light_positions: [[0.; 4]; 2],
             light_colors: [[0.; 4]; 2],

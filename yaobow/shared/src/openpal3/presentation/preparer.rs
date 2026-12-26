@@ -10,7 +10,10 @@ use radiance::{
     scene::SceneLightShading,
 };
 
-use super::programs::{PAL3_ACTOR_PROGRAM, PAL3_GEOM_PROGRAM, PAL3_LIGHTMAP_PROGRAM};
+use super::programs::{
+    PAL3_ACTOR_PROGRAM, PAL3_GEOM_PROGRAM, PAL3_LIGHTMAP_PROGRAM, PAL3_MSH_ACTOR_PROGRAM,
+    PAL3_MV3_ACTOR_PROGRAM,
+};
 
 /// PAL3 / PAL3A scene preparer.
 pub struct Pal3ScenePreparer;
@@ -60,7 +63,12 @@ impl ScenePreparer for Pal3ScenePreparer {
                 blend,
                 BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
             );
-        if !baked && program != PAL3_ACTOR_PROGRAM.key() && program != PAL3_GEOM_PROGRAM.key() {
+        if !baked
+            && program != PAL3_ACTOR_PROGRAM.key()
+            && program != PAL3_MSH_ACTOR_PROGRAM.key()
+            && program != PAL3_MV3_ACTOR_PROGRAM.key()
+            && program != PAL3_GEOM_PROGRAM.key()
+        {
             return [None; 2];
         }
         let mut selected = Self::select_lights(
@@ -136,7 +144,12 @@ mod tests {
     fn actor_and_geom_select_two_lights_while_prop_opts_out() {
         let lights = [test_light(0.0, 1.0, false), test_light(1.0, 0.8, true)];
 
-        for key in [PAL3_ACTOR_PROGRAM.key(), PAL3_GEOM_PROGRAM.key()] {
+        for key in [
+            PAL3_ACTOR_PROGRAM.key(),
+            PAL3_MSH_ACTOR_PROGRAM.key(),
+            PAL3_MV3_ACTOR_PROGRAM.key(),
+            PAL3_GEOM_PROGRAM.key(),
+        ] {
             let selected = Pal3ScenePreparer.select_instance_lights(
                 key,
                 BlendMode::Opaque,

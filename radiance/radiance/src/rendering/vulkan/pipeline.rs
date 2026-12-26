@@ -20,6 +20,8 @@ pub(super) enum SkinAlphaPass {
     Unsplit,
     DepthWrite(u8),
     DepthRead(u8),
+    StrictCoverage(u8),
+    StrictBlend(u8),
 }
 
 impl Pipeline {
@@ -40,7 +42,12 @@ impl Pipeline {
             SkinAlphaPass::Unsplit => key.depth,
             SkinAlphaPass::DepthWrite(_) => DepthMode::TestWriteLessEqual,
             SkinAlphaPass::DepthRead(_) => DepthMode::TestOnlyLessEqual,
+            SkinAlphaPass::StrictCoverage(_) => DepthMode::TestWrite,
+            SkinAlphaPass::StrictBlend(_) => DepthMode::TestOnly,
         };
+        if matches!(skin_alpha_pass, SkinAlphaPass::StrictCoverage(_)) {
+            key.blend = BlendMode::Opaque;
+        }
         let pipeline = Self::create_pipeline(
             &device,
             render_pass.vk_render_pass(),
@@ -101,8 +108,12 @@ impl Pipeline {
         let alpha_blend_value = u32::from(alpha_blend);
         let skin_alpha_ref = match skin_alpha_pass {
             SkinAlphaPass::Unsplit => 0,
-            SkinAlphaPass::DepthWrite(reference) => i32::from(reference),
-            SkinAlphaPass::DepthRead(reference) => -i32::from(reference),
+            SkinAlphaPass::DepthWrite(reference) | SkinAlphaPass::StrictCoverage(reference) => {
+                i32::from(reference)
+            }
+            SkinAlphaPass::DepthRead(reference) | SkinAlphaPass::StrictBlend(reference) => {
+                -i32::from(reference)
+            }
         };
         let (spec_map_entries, spec_bytes) = build_specialization_constants(
             alpha_test_value,
@@ -282,7 +293,10 @@ impl Pipeline {
                 }
                 (_, BlendMode::AlphaBlend)
                     if depth_writing_blend
-                        || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
+                        || matches!(
+                            skin_alpha_pass,
+                            SkinAlphaPass::DepthRead(_) | SkinAlphaPass::StrictBlend(_)
+                        ) =>
                 {
                     (src_color, vk::BlendFactor::SRC_ALPHA)
                 }

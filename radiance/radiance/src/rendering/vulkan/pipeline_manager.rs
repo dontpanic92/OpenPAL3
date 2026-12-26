@@ -4,8 +4,8 @@ use super::{
     pipeline::{Pipeline, SkinAlphaPass},
     render_pass::RenderPass,
 };
-use crate::rendering::MaterialKey;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
+use crate::rendering::{BlendMode, MaterialKey};
 use ash::vk;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -72,11 +72,18 @@ impl PipelineManager {
         self
     }
 
-    pub(super) fn skin_alpha_split(&self, material: &VulkanMaterial) -> Option<u8> {
+    fn skin_alpha_split(&self, material: &VulkanMaterial) -> Option<u8> {
         if self.water_mask || self.scatter_source {
             return None;
         }
         material.params().two_pass_alpha_split
+    }
+
+    pub(super) fn strict_alpha_coverage(&self, material: &VulkanMaterial) -> Option<u8> {
+        if self.water_mask || self.scatter_source || material.key().blend != BlendMode::AlphaBlend {
+            return None;
+        }
+        material.params().strict_alpha_coverage
     }
 
     pub(super) fn pipeline_key(
@@ -84,10 +91,15 @@ impl PipelineManager {
         material: &VulkanMaterial,
         split_tail: bool,
     ) -> (MaterialKey, bool, bool, SkinAlphaPass) {
-        let alpha = match self.skin_alpha_split(material) {
-            None => SkinAlphaPass::Unsplit,
-            Some(reference) if split_tail => SkinAlphaPass::DepthRead(reference),
-            Some(reference) => SkinAlphaPass::DepthWrite(reference),
+        let alpha = match (
+            self.strict_alpha_coverage(material),
+            self.skin_alpha_split(material),
+        ) {
+            (Some(reference), _) if split_tail => SkinAlphaPass::StrictBlend(reference),
+            (Some(reference), _) => SkinAlphaPass::StrictCoverage(reference),
+            (None, Some(reference)) if split_tail => SkinAlphaPass::DepthRead(reference),
+            (None, Some(reference)) => SkinAlphaPass::DepthWrite(reference),
+            (None, None) => SkinAlphaPass::Unsplit,
         };
         (
             *material.key(),
@@ -95,6 +107,10 @@ impl PipelineManager {
             is_harbor_water(material),
             alpha,
         )
+    }
+
+    pub(super) fn has_inline_alpha_tail(&self, material: &VulkanMaterial) -> bool {
+        self.skin_alpha_split(material).is_some() && self.strict_alpha_coverage(material).is_none()
     }
 
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {

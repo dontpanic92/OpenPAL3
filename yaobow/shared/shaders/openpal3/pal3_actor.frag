@@ -14,6 +14,9 @@
 // lit characters.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 1) const bool ALPHA_BLEND = false;
+layout(constant_id = 9) const int ACTOR_ALPHA_REF = 0;
+layout(constant_id = 11) const bool OPAQUE_ACTOR_STRAIGHT_RGB = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -49,23 +52,31 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec4 sampled = texture(texSampler, fragTexCoord);
-    if (ALPHA_TEST && sampled.a < mat.misc.x) {
+    float alpha = sampled.a * mat.tint.a;
+    if (ACTOR_ALPHA_REF != 0) {
+        int alpha8 = int(clamp(alpha, 0.0, 1.0) * 255.0 + 0.5);
+        if (ACTOR_ALPHA_REF > 0 ? alpha8 < ACTOR_ALPHA_REF : alpha8 == 0) {
+            discard;
+        }
+    } else if (ALPHA_TEST && sampled.a < mat.misc.x) {
         discard;
     }
 
-    // Filter straight RGB first; the shared blend pipeline expects PMA output.
-    sampled.rgb *= sampled.a;
-    vec3 rgb = sampled.rgb * fragColor * mat.tint.rgb * mat.tint.a;
-    outColor = vec4(rgb, sampled.a * mat.tint.a);
+    // Ordinary MV3/MSH and coverage replace RGB; blended draws premultiply.
+    bool replaceRgb = ACTOR_ALPHA_REF > 0
+        || (OPAQUE_ACTOR_STRAIGHT_RGB && !ALPHA_TEST && !ALPHA_BLEND && ACTOR_ALPHA_REF == 0);
+    float rgbAlpha = replaceRgb ? 1.0 : alpha;
+    vec3 rgb = sampled.rgb * fragColor * mat.tint.rgb * rgbAlpha;
+    outColor = vec4(rgb, alpha);
 
     // Linear distance fog, matching the shared shaders' eye-space fog.
     if (perFrameUbo.pal3FogParams.x > 0.0 && mat.misc.w < 0.5) {
-        outColor.rgb = mix(perFrameUbo.pal3FogColor.rgb * outColor.a, outColor.rgb, fogVisibility);
+        outColor.rgb = mix(perFrameUbo.pal3FogColor.rgb * rgbAlpha, outColor.rgb, fogVisibility);
     } else if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float dist = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;
         float vis = clamp((fEnd - dist) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
-        outColor.rgb = mix(perFrameUbo.fogColor.rgb * outColor.a, outColor.rgb, vis);
+        outColor.rgb = mix(perFrameUbo.fogColor.rgb * rgbAlpha, outColor.rgb, vis);
     }
 }

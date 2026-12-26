@@ -748,7 +748,218 @@ fn gpu_frame_plan_independent_clear_and_depth_clear_are_authoritative() {
 #[cfg(feature = "pal3-runtime")]
 #[test]
 #[ignore]
+fn gpu_pal3_transparent_actors_write_coverage_before_blending() {
+    use radiance::rendering::{
+        DepthPolicy, DrawListKind, FramePass, FramePlan, LoadOp, RenderTargetId,
+    };
+    use shared::openpal3::presentation::programs::{
+        PAL3_MSH_ACTOR_PROGRAM, PAL3_MV3_ACTOR_PROGRAM,
+    };
+
+    struct InsertionOrder;
+    impl ScenePreparer for InsertionOrder {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut indices: Vec<_> = (0..ctx.candidates.len()).collect();
+            indices.sort_by_key(|&i| ctx.candidates[i].entity_index);
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "actor_alpha_coverage",
+                target: RenderTargetId::PrimaryColor,
+                reads: Vec::new(),
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..indices.len(),
+            });
+            PreparedView {
+                custom_draws: Some(
+                    indices
+                        .into_iter()
+                        .map(|candidate_index| PreparedDraw { candidate_index })
+                        .collect(),
+                ),
+                secondary_views: Vec::new(),
+                plan,
+            }
+        }
+    }
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+    let mut render = |front_alpha: u8, back_alpha: u8, back_z: f32, middle: Option<BlendMode>| {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene
+            .inner::<CoreScene>()
+            .set_scene_preparer(Rc::new(InsertionOrder));
+        scene.set_lighting(SceneLighting::new([1.; 3], Vec::new()));
+        for (color, z, program, blend) in [
+            (
+                [255, 0, 0, front_alpha],
+                0.,
+                &PAL3_MV3_ACTOR_PROGRAM,
+                Some(BlendMode::AlphaBlend),
+            ),
+            ([0, 0, 255, 0], -3., &PAL3_MSH_ACTOR_PROGRAM, middle),
+            (
+                [0, 255, 0, back_alpha],
+                back_z,
+                &PAL3_MV3_ACTOR_PROGRAM,
+                Some(BlendMode::AlphaBlend),
+            ),
+        ] {
+            let Some(blend) = blend else { continue };
+            let [r, g, b, a] = color;
+            let name = format!("pal3-alpha-{r}-{g}-{a}");
+            let tex = TextureStore::get_or_update_straight(&name, || Some(solid_rgba(r, g, b, a)));
+            let material = MaterialDef::builder(program)
+                .textures(vec![tex])
+                .blend(blend)
+                .cull(CullMode::None)
+                .build();
+            let params = MaterialParams {
+                strict_alpha_coverage: (blend == BlendMode::AlphaBlend).then_some(245),
+                ..*material.params()
+            };
+            let (vb, idx) = make_quad_pos_norm_uv(z);
+            attach_quad(
+                &renderer,
+                &scene,
+                &name,
+                vb,
+                idx,
+                &material.with_params(params),
+            );
+        }
+        center_pixel(
+            &renderer.render_scene_rgba(&scene, [0., 0., 0., 1.]),
+            64,
+            64,
+        )
+    };
+
+    let covered = render(245, 255, -1., None);
+    assert_eq!(
+        &covered[..3],
+        &[255, 0, 0],
+        "coverage must replace RGB and occlude the back draw"
+    );
+    let layered = render(244, 245, -1., None);
+    assert!(
+        layered[0] > 0 && layered[1] > 0,
+        "{layered:?}: the rear coverage must precede the front blend"
+    );
+    assert_eq!(
+        render(244, 245, -1., Some(BlendMode::AlphaBlend)),
+        layered,
+        "a different split actor effect must not separate same-effect coverage"
+    );
+    assert_eq!(
+        &render(244, 245, -1., Some(BlendMode::Opaque))[..3],
+        &[0, 255, 0],
+        "a non-split draw remains an ordering boundary"
+    );
+    let coplanar = render(244, 245, 0., None);
+    assert_eq!(
+        &coplanar[..3],
+        &[0, 255, 0],
+        "the blended pass must reject equal depth"
+    );
+    let both_blended = render(128, 128, -1., None);
+    assert!(
+        both_blended[0] > 0 && both_blended[1] > 0,
+        "{both_blended:?}: the front blend must not write depth"
+    );
+    let transparent = render(0, 245, -1., None);
+    assert_eq!(&transparent[..3], &[0, 255, 0]);
+}
+
+#[cfg(feature = "pal3-runtime")]
+#[test]
+#[ignore]
+fn gpu_pal3_msh_alpha_override_modulates_coverage_and_clears() {
+    use shared::openpal3::presentation::programs::PAL3_MSH_ACTOR_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    scene.set_lighting(SceneLighting::new([1.; 3], Vec::new()));
+    let texture =
+        TextureStore::get_or_update_straight("pal3-msh-alpha", || Some(solid_rgba(255, 0, 0, 255)));
+    let material = MaterialDef::builder(&PAL3_MSH_ACTOR_PROGRAM)
+        .textures(vec![texture])
+        .blend(BlendMode::Opaque)
+        .cull(CullMode::None)
+        .build();
+    let mut params = *material.params();
+    params.tint[3] = 0.99;
+    params.strict_alpha_coverage = Some(245);
+    let (vb, idx) = make_quad_pos_norm_uv(0.);
+    let entity = attach_quad(
+        &renderer,
+        &scene,
+        "MSH actor",
+        vb,
+        idx,
+        &material.with_params(params),
+    );
+    let component = entity.get_rendering_component().unwrap();
+    let object = component.render_objects()[0].as_dyn();
+    let mut pixel = || {
+        center_pixel(
+            &renderer.render_scene_rgba(&scene, [0., 0., 0., 1.]),
+            64,
+            64,
+        )
+    };
+    let ordinary = pixel();
+    assert_eq!(ordinary[0], 255, "ordinary RGB ignores authored opacity");
+    assert!(object.set_alpha_override(Some(1.)));
+    assert_eq!(pixel()[0], 255, "an active override enables coverage");
+    assert!(object.set_alpha_override(Some(0.965)));
+    let blended = pixel();
+    assert!(
+        (242..=244).contains(&blended[0]),
+        "{blended:?}: effective alpha must multiply the authored and runtime values"
+    );
+    assert!(object.set_alpha_override(None));
+    assert_eq!(pixel(), ordinary);
+}
+
+#[cfg(feature = "pal3-runtime")]
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn gpu_pal3_ordinary_actor_writes_straight_color_below_cutout_threshold() {
+    use std::io::Cursor;
+
+    use shared::openpal3::presentation::Pal3ActorMaterialDef;
+
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(solid_rgba(255, 120, 32, 0))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let read_texture = |_: &str| Some(Cursor::new(png.get_ref().as_slice()));
+    let name = "gpu_pal3_ordinary_actor_zero_alpha";
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+    for material in [
+        Pal3ActorMaterialDef::create(name, read_texture),
+        Pal3ActorMaterialDef::create_mv3(name, read_texture),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene.set_lighting(SceneLighting::new([1.; 3], Vec::new()));
+        let (vb, idx) = make_quad_pos_norm_uv(0.);
+        let material = material.with_cull(CullMode::None);
+        attach_quad(&renderer, &scene, name, vb, idx, &material);
+        let rgba = renderer.render_scene_rgba(&scene, [0., 0., 0., 1.]);
+        assert_eq!(&center_pixel(&rgba, 64, 64)[..3], &[255, 120, 32]);
+    }
+}
+
+#[cfg(feature = "pal3-runtime")]
+#[test]
+#[ignore]
 fn gpu_pal3_lightmap_and_actor_lighting_rules() {
+    use shared::openpal3::presentation::programs::PAL3_MV3_ACTOR_PROGRAM;
     use shared::openpal3::presentation::{
         PAL3_ACTOR_PROGRAM, PAL3_LIGHTMAP_PROGRAM, Pal3ScenePreparer,
     };
@@ -793,7 +1004,7 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
         });
         scene.set_lighting(lighting);
 
-        let (vb, idx) = if use_uv2 {
+        let (mut vb, idx) = if use_uv2 {
             make_quad_pos_norm_uv_uv2(0.0)
         } else {
             make_quad_pos_norm_uv(0.0)
@@ -812,6 +1023,11 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
                 .cull(CullMode::None)
                 .build()
         } else {
+            for i in 0..vb.count() {
+                vb.set_component(i, VertexComponents::NORMAL, |normal: &mut [f32; 3]| {
+                    normal[2] = 0.5;
+                });
+            }
             SimpleMaterialDef::create_with_image("white_pal3", Some(solid_rgba(255, 255, 255, 255)))
                 .with_program(program)
                 .with_blend(blend)
@@ -846,6 +1062,76 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
         px_actor[0] > 100 && px_actor[1] > 100,
         "PAL3 actor should receive both red and green lights; got {px_actor:?}"
     );
+    let px_mv3 = render_pal3((&PAL3_MV3_ACTOR_PROGRAM).into(), BlendMode::Opaque, false);
+    assert!(
+        (50..=100).contains(&px_mv3[0]) && (50..=100).contains(&px_mv3[1]),
+        "The MV3 path should receive both lights without normalizing the blend; got {px_mv3:?}"
+    );
+}
+
+#[cfg(feature = "pal3-runtime")]
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn gpu_pal3_actor_sampling_uses_the_base_level_under_minification() {
+    use std::io::Cursor;
+
+    use radiance::rendering::SamplerDef;
+    use shared::openpal3::presentation::Pal3ActorMaterialDef;
+
+    let stripes = image::RgbaImage::from_fn(256, 4, |x, _| {
+        let gray = if x % 4 < 2 { 255 } else { 0 };
+        image::Rgba([gray, gray, gray, 255])
+    });
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(stripes)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let read_texture = |_: &str| Some(Cursor::new(png.get_ref().as_slice()));
+    let name = "gpu_pal3_actor_minified_stripes";
+    let msh = Pal3ActorMaterialDef::create(name, read_texture);
+    let mv3 = Pal3ActorMaterialDef::create_mv3(name, read_texture);
+    let mipped = Pal3ActorMaterialDef::create_with_sampler(
+        name,
+        read_texture,
+        SamplerDef {
+            anisotropy: false,
+            ..SamplerDef::DEFAULT
+        },
+    );
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("headless Vulkan");
+    for (material, base_level) in [(msh, true), (mv3, true), (mipped, false)] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene.set_lighting(SceneLighting {
+            ambient: [1.0; 3],
+            ..Default::default()
+        });
+        let (mut vb, idx) = make_quad_pos_norm_uv(0.0);
+        for i in 0..vb.count() {
+            vb.set_component(i, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
+                *uv = [0.1 + uv[0] * 16.0, 0.5];
+            });
+        }
+        let params = MaterialParams {
+            ambient: [1.0; 4],
+            ..*material.params()
+        };
+        let material = material.with_params(params).with_cull(CullMode::None);
+        attach_quad(&renderer, &scene, "minified actor", vb, idx, &material);
+        let rgba = renderer.render_scene_rgba(&scene, [1.0, 0.0, 1.0, 1.0]);
+        let samples = || (8..56).map(|x| rgba[(32 * 64 + x) * 4 + 1]);
+        let min = samples().min().unwrap();
+        let max = samples().max().unwrap();
+        if base_level {
+            assert!(min < 20 && max > 235, "base level range: {min}..{max}");
+        } else {
+            assert!(
+                min >= 126 && max <= 129,
+                "generated mip range: {min}..{max}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "pal5-runtime")]

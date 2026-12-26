@@ -173,7 +173,7 @@ impl SwapChain {
         );
     }
 
-    /// Zero-allocation inner-loop draw helper. Assumes set 0 (per-frame) has
+    /// Draw helper. Assumes set 0 (per-frame) has
     /// already been bound by `bind_scene_set` and remains valid for
     /// the whole render pass.
     ///
@@ -256,74 +256,129 @@ impl SwapChain {
         let mut last_vertex_buffer: vk::Buffer = vk::Buffer::null();
         let mut last_index_buffer: vk::Buffer = vk::Buffer::null();
 
-        for object in objects {
-            let base = object.material();
-            let split = pipelines.skin_alpha_split(base).is_some();
-            let texture_set = dub_manager.texture_set(object);
-            let base_draws = [false, true]
-                .into_iter()
-                .take(if split { 2 } else { 1 })
-                .map(|tail| (base, texture_set, tail));
-            let follow_up = object
-                .follow_up()
-                .filter(|_| color)
-                .map(|(material, set)| (material.as_ref(), *set, false));
-            for (object_material, texture_set, split_tail) in base_draws.chain(follow_up) {
-                let texture_set = match addressing.as_deref_mut() {
-                    Some(state) => object_material.resolve_stage_zero_set(state, texture_set),
-                    None => texture_set,
-                };
-                let key = pipelines.pipeline_key(object_material, split_tail);
-                if Some(key) != last_key {
-                    let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);
-                    pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
-                    device.cmd_bind_pipeline(
-                        command_buffer,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        pipeline.vk_pipeline(),
-                    );
-                    last_key = Some(key);
-                    last_material_ptr = std::ptr::null();
-                }
+        let mut draw = |pipelines: &mut super::pipeline_manager::PipelineManager,
+                        object: &'a Rc<VulkanRenderObject>,
+                        object_material: &'a super::material::VulkanMaterial,
+                        texture_set: vk::DescriptorSet,
+                        split_tail: bool| {
+            let texture_set = match addressing.as_deref_mut() {
+                Some(state) => object_material.resolve_stage_zero_set(state, texture_set),
+                None => texture_set,
+            };
+            let key = pipelines.pipeline_key(object_material, split_tail);
+            if Some(key) != last_key {
+                let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);
+                pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
+                device.cmd_bind_pipeline(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
+                last_key = Some(key);
+                last_material_ptr = std::ptr::null();
+            }
 
-                let index_buffer = object.index_buffer();
-                let vb = dub_manager.vertex_buffer(object);
-                let ib = index_buffer.vk_buffer();
-                if vb != last_vertex_buffer {
-                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
-                    last_vertex_buffer = vb;
-                }
-                if ib != last_index_buffer {
-                    device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
-                    last_index_buffer = ib;
-                }
+            let index_buffer = object.index_buffer();
+            let vb = dub_manager.vertex_buffer(object);
+            let ib = index_buffer.vk_buffer();
+            if vb != last_vertex_buffer {
+                device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
+                last_vertex_buffer = vb;
+            }
+            if ib != last_index_buffer {
+                device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
+                last_index_buffer = ib;
+            }
 
-                let object_material_ptr = object_material as *const super::material::VulkanMaterial;
-                if object_material_ptr != last_material_ptr {
-                    device.cmd_bind_descriptor_sets(
-                        command_buffer,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        pipeline_layout,
-                        3,
-                        &[dub_manager.material_descriptor_set(object_material)],
-                        &[],
-                    );
-                    last_material_ptr = object_material_ptr;
-                }
-
+            let object_material_ptr = object_material as *const super::material::VulkanMaterial;
+            if object_material_ptr != last_material_ptr {
                 device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline_layout,
-                    1,
-                    &[dub_manager.descriptor_set(), texture_set],
-                    &[dub_manager.get_offset(object.dub_index()) as u32],
+                    3,
+                    &[dub_manager.material_descriptor_set(object_material)],
+                    &[],
                 );
-                device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+                last_material_ptr = object_material_ptr;
+            }
+
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline_layout,
+                1,
+                &[dub_manager.descriptor_set(), texture_set],
+                &[dub_manager.get_offset(object.dub_index()) as u32],
+            );
+            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+        };
+
+        use super::material::VulkanMaterial;
+        use super::pipeline_manager::PipelineManager;
+
+        type CoverageDraw<'a> = (
+            &'a Rc<VulkanRenderObject>,
+            &'a VulkanMaterial,
+            vk::DescriptorSet,
+        );
+        type EffectBatch<'a> = ((crate::rendering::ProgramKey, u8), Vec<CoverageDraw<'a>>);
+        let mut batches: Vec<EffectBatch<'a>> = Vec::new();
+        let finish = |draw: &mut dyn FnMut(
+            &mut super::pipeline_manager::PipelineManager,
+            &'a Rc<VulkanRenderObject>,
+            &'a super::material::VulkanMaterial,
+            vk::DescriptorSet,
+            bool,
+        ),
+                      pipelines: &mut super::pipeline_manager::PipelineManager,
+                      object: &'a Rc<VulkanRenderObject>| {
+            if let Some((material, set)) = object.follow_up().filter(|_| color) {
+                draw(pipelines, object, material.as_ref(), *set, false);
             }
             object.mark_uv_drawn();
+        };
+        let flush = |draw: &mut dyn FnMut(
+            &mut PipelineManager,
+            &'a Rc<VulkanRenderObject>,
+            &'a VulkanMaterial,
+            vk::DescriptorSet,
+            bool,
+        ),
+                     pipelines: &mut PipelineManager,
+                     batches: &mut Vec<EffectBatch<'a>>| {
+            for (_, batch) in batches.drain(..) {
+                for &(object, material, set) in &batch {
+                    draw(pipelines, object, material, set, false);
+                }
+                for (object, material, set) in batch {
+                    draw(pipelines, object, material, set, true);
+                    finish(draw, pipelines, object);
+                }
+            }
+        };
+        for object in objects {
+            let base = object.material();
+            let texture_set = dub_manager.texture_set(object);
+            if let Some(reference) = pipelines.strict_alpha_coverage(base) {
+                // Effect identity is independent of texture and fixed-function pipeline variants.
+                // Keep the first-seen effect order and never cross a non-split draw or draw range.
+                let key = (base.program_spec().key(), reference);
+                let entry = (object, base, texture_set);
+                if let Some((_, batch)) = batches.iter_mut().find(|(effect, _)| *effect == key) {
+                    batch.push(entry);
+                } else {
+                    batches.push((key, vec![entry]));
+                }
+                continue;
+            }
+            flush(&mut draw, pipelines, &mut batches);
+            draw(pipelines, object, base, texture_set, false);
+            if pipelines.has_inline_alpha_tail(base) {
+                draw(pipelines, object, base, texture_set, true);
+            }
+            finish(&mut draw, pipelines, object);
         }
-
-        let _ = last_material_ptr;
+        flush(&mut draw, pipelines, &mut batches);
     }
 }

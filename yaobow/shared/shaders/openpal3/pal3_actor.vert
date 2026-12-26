@@ -1,6 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
 
+layout(constant_id = 10) const bool USE_MV3_NORMAL = false;
+
 // gbengine's shared geom/skin constant setup (PAL3 0x100158e7):
 // each ranked light gets its own ambient constant, including scene and emission.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -72,7 +74,8 @@ void main() {
     vec3 lit = base;
     if (perInstanceUbo.lightPos[0].w != 0.0) {
         mat4 invModel = inverse(perInstanceUbo.model);
-        vec3 N = normalize(normal);
+        // Native geom passes consume the MV3 blend directly; skin passes normalize.
+        vec3 N = USE_MV3_NORMAL ? normal : normalize(normal);
         lit = vec3(0.0);
         for (int i = 0; i < 2; i++) {
             if (perInstanceUbo.lightPos[i].w == 0.0) continue;

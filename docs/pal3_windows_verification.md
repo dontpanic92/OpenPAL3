@@ -4,6 +4,176 @@ This document records completed portable evidence, remaining implementation gaps
 
 ---
 
+## MV3 actor lighting
+
+Both retail `gbengine.dll` builds decode the two stored normal bytes per keyframe
+and linearly blend the decoded vectors in the vertex writer (PAL3
+`0x1000b285..0x1000b30b`, PAL3A `0x1000b0aa..0x1000b122`). The unsigned first
+byte is the polar angle and the signed second byte is the azimuth. The shared
+Yaobow MV3 loader reflects X/Z with the positions and keeps the authored normal
+across UV seams. Its lit MV3 shader uses the blended vector as-is, matching
+`geom_1L.gbf` and `geom_2L.gbf`. MSH retains normalization, as in the retail
+`skin` effects. Matched live Windows captures remain outstanding.
+
+## Actor transparency
+
+Both retail engines select `geom_t` for MV3 when mesh transparency is enabled
+and authored diffuse alpha is below one, or when the node blend mode is active.
+Loaded MV3 meshes enable mesh transparency by default. MSH selects `skin_t`
+only when both authored diffuse alpha is below one and node blending is active.
+Texture alpha alone does not select either effect.
+
+The transparent effects test texture alpha multiplied by material opacity.
+Coverage at or above 245/255 replaces color and writes depth; the blended pass
+accepts positive alpha without writing depth. Both use strict `LESS`, so the
+blend does not redraw pixels already written by coverage. The Vulkan path uses
+the existing runtime alpha override for node blending. It groups split draws
+by actor program and threshold within uninterrupted split runs, in first-seen
+effect order. Non-split draws and separate ranges remain ordering boundaries;
+the native queue's priorities and full effect ordering are not reconstructed.
+PAL3's shipped `251.mtl` supplies a sub-one MSH material; neither MTL
+in the surveyed PAL3A `basedata.cpk` does. Live Windows captures remain
+outstanding.
+
+## Matched actor-render capture
+
+### Retail behavior traced offline
+
+- **Light selection:** Both retail actor paths call `CalEffectiveVolMod`
+  with the non-baked flag. MV3 samples the world-transformed midpoint of
+  the merged model AABB, not the current morph pose; MSH transforms its
+  mesh-level sample vector at `+0xfc` (initialized to zero). The scene graph
+  sorts nonzero contribution scores descending and takes up to two lights;
+  its comparator returns equality for tied scores. Isolated execution of
+  `gbLightObj::GetEffectOnPoint` (PAL3 `0x100132a0`, PAL3A `0x100130e0`)
+  with RGB `(0.9, 0.3, 0.6)` and quadratic attenuation `0.25` returned
+  `0.60000002` at distance 1 (clamped) and `0.26666668` at distance 3 in both
+  engines. This agrees with Yaobow for ordinary positive, untied actor
+  lights; it does not verify tie order or the full scene light list.
+- **Texture filtering:** The default 2D file-memory upload requests **one
+  mip level** in both builds. With the internal mip flag forced on, the
+  same routine instead requests `D3DX_DEFAULT`; the flags start at zero
+  and the DLLs' direct references only read them. This was confirmed by
+  executing the two loaders up to the D3DX call (PAL3 `0x1001c0c8`–`0x1001c14a`,
+  PAL3A `0x1001ba92`–`0x1001bb17`). Of 24 PAL3 and 36 PAL3A ordinary
+  `geom`/`skin` effects surveyed, including transparent and fogged variants,
+  only plain `geom.gbf` assigns filters. The byte-identical `default.gbf`
+  in both archives sets linear min/mag and wrap U/V on stages 0–3, but
+  does not set mip filtering or anisotropy. `BeginScene` applies it
+  (PAL3 `0x1001dbd2`, PAL3A `0x1001d732`). Isolated execution confirmed
+  that the default `Apply` uses D3DX `Begin` flags 3 (no state save),
+  while the normal draw wrapper uses flags 0 (save/restore). Lit actor
+  effects inherit that frame baseline. Yaobow's MV3/MSH materials now
+  use linear min/mag, wrap U/V, and level-zero sampling without anisotropy.
+  Shared texture uploads are unchanged; other materials can still use
+  generated mip levels.
+- **Ordinary alpha:** That same frame default disables alpha testing and
+  blending and enables strict `LESS` depth testing and writes.
+  None of the 12 PAL3 and 18 PAL3A ordinary `geom`/`skin` variants
+  overrides alpha test or blend state. The ordinary effects therefore
+  inherit the frame default, not a texture-alpha cutout. Yaobow's
+  ordinary MV3/MSH Vulkan materials now disable both alpha tests and
+  blending and write RGB without multiplying by alpha. This does not
+  change battle weapons or the separately authored `geom_t` and
+  `skin_t` rules above. Both titles'
+  `101/c01` control textures are fully opaque. Actual cutout alpha occurs
+  on an ordinary body material in PAL3 MV3 `104/j31` and on PAL3 MSH
+  `251/z1`–`z3` without a node blend override. The sampled `252` MSH
+  textures are opaque. These are candidates for comparing the inherited
+  alpha state at the final draw; the texture classification alone does
+  not establish their retail appearance. The actor wrapper delegates
+  to the definition's virtual slot `+0x14` after loading the matrix
+  (MV3: PAL3 `0x100098f0`, PAL3A `0x10009c00`; MSH: PAL3
+  `0x10008bf0`, PAL3A `0x10008e50`). Isolated execution of the concrete
+  dynamic indexed draw driver (PAL3 `0x100186e0`, PAL3A `0x100181d0`)
+  with a recording device reached `DrawIndexedPrimitive` without writing
+  alpha enables, in both scene-batched and standalone modes. The supplied
+  ordinary baseline arrived disabled for both states, and the enabled
+  canary also survived. These controls model the effect pass from GBF
+  state and stub buffer/flush helpers; they do not execute a complete
+  retail frame or the runtime-compiled effect.
+- **Transparent batch boundaries:** Both `gbSceneGraph::End` routines
+  sort records by partition bit and render priority (both descending),
+  then by the underlying `ID3DXEffect*` and texture keys. The effect
+  comparison reverses direction between partitions. That pointer is
+  not the effect lookup mask or a portable sort ID. Each contiguous
+  run of the same `gbRenderEffect*` draws pass-major, separately per
+  partition. The native MV3 and MSH submissions set partition 0 for the
+  transparent branch and 1 for the ordinary branch; the record copies
+  priority from the visibility node (`+0x34`). The node constructor
+  initializes priority to zero in both engines (PAL3 `0x100165fe`,
+  PAL3A `0x1001650d`). The nonrecursive direct callers of the setter
+  inside `gbengine.dll` are animation-group paths (PAL3 `0x1000c380`
+  and `0x1000c924`, PAL3A `0x1000c1f1`); the surveyed game EXEs and DLLs
+  do not directly import the setter. This establishes the default, not
+  that every live actor or intervening effect has priority zero. The
+  transparent effect lookup starts from `0x41` (MV3) or `0x240` (MSH)
+  and adds light/fog bits before selecting the effect. Replaying the native
+  comparators (PAL3 `0x100154c0`, PAL3A `0x10015380`) puts `A1, B, A2`
+  into `A1, A2, B` at equal partition and priority, even when A1 and A2
+  have different texture keys. A partition or priority change can move A2
+  across B instead; effect identity alone is not a global grouping rule.
+  In a synthetic Vulkan overlap, a front red `244/255` split draw over a
+  rear green `245/255` split draw gave center RGB `[244, 11, 0]` when
+  adjacent, but `[0, 255, 0]` with a farther opaque draw interposed.
+  That non-split boundary is intentional. With a different split actor
+  program interposed instead, the new batching preserves `[244, 11, 0]`
+  by doing both MV3 coverage draws before either MV3 blend draw. This
+  checks Vulkan batch behavior, not retail pixels or shipped frame order.
+- **Antialiasing:** Both engines query D3D9 sample types in ascending order,
+  starting at `NONE`, and pick the first supported entry for the chosen
+  mode with quality 0. Replaying the original enumeration, selection and
+  presentation-parameter routines with mocked D3D9 capabilities selected
+  `NONE` when `NONE`, 2× and 4× were all accepted, and 2× when only 2× and
+  4× were accepted, in both windowed and fullscreen paths. The enumerators
+  are PAL3 `0x10018140` and PAL3A `0x10017b40`; the parameter builders are
+  `0x1001a190` and `0x10019a70`. No surveyed actor effect overrides
+  `MULTISAMPLEANTIALIAS`. Stock mode selection therefore doesn't explain
+  smoother retail silhouettes via MSAA when `NONE` is supported; a live
+  capture would still be needed to detect driver or wrapper overrides.
+
+### Matched frame procedure
+
+The local ARM macOS checkout can render Vulkan offscreen, but the available
+retail engines are 32-bit Windows Direct3D 9 DLLs. No local Windows execution
+runtime or retail frame trace was available. Static asset and executable
+inspection can establish inputs and rules, but cannot substitute for a retail
+frame. Both local retail configs specify 800 × 600; verify the actual viewport
+and backbuffer in the capture instead of assuming the configs took effect.
+
+1. Start with each title's shipped `101/C01.MV3` as an opaque control; use
+   PAL3 `104/j31` and PAL3A `369/z4` for transparency. In PAL3, capture
+   the ordinary body separately from the transparent attachment in
+   `104/j31`, and capture MSH `251/z1` without a node blend override
+   to check ordinary RGB in low-alpha regions. Capture a retail Direct3D 9
+   frame with a D3D9-capable API tracer or debugger. Identify the actor draw
+   and record its keyframes and blend fraction (or its submitted
+   vertices), world/view/projection transforms, viewport, bound texture,
+   material constants, fog, and selected light constants. Capture the
+   resolved backbuffer before desktop scaling, with UI kept outside the crop.
+2. Render the same title's asset through `HeadlessSceneRenderer` at the
+   captured extent, using the captured pose and camera, and compare the same
+   pixel rectangle without resizing. First inject the captured light inputs
+   to isolate shading; then let `Pal3ScenePreparer::select_lights` choose
+   from the same scene lights and compare the selected lights, ordering, and
+   sample point before interpreting    pixel differences. For transparency, log partition, node priority,
+   lookup mask, wrapper identity, underlying D3DX effect identity,
+   texture keys and pass index across the full retail frame. Remap
+   pointers to capture-local identities while preserving their observed
+   sort order; don't try to reproduce their numeric addresses.
+3. Check retail stage-zero `SetSamplerState` (min/mag/mip filters, max
+   anisotropy, LOD bias and max mip level) and the bound mip chain. Compare
+   a close crop and a minified crop with the same transforms. Vulkan's
+   MV3/MSH sampler uses linear min/mag and samples only the base level.
+   Separately compare silhouettes against a plain background; record retail
+   render-target multisample type/quality, `MULTISAMPLEANTIALIAS` state, and
+   resolve behavior. Vulkan's actor pipeline is single-sample. These are
+   comparison inputs, not confirmed retail differences.
+
+The missing prerequisite is a runnable Windows/D3D9 retail environment with
+draw-state capture for both titles, or equivalent existing traces containing
+the same inputs and resolved pixels. Until then, the matched comparison is open.
+
 ## 1. MV3 Clock & x87 FPU Precision Ownership
 
 **Related tasks:** `pal3-combat-mv3-fpu-ownership`, `pal3-combat-mv3-clock`, `pal3-combat-natural-render-clock-owner`, `pal3-combat-message-overflow-completion`
