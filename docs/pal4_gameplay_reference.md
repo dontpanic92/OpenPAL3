@@ -18234,7 +18234,7 @@ After the write, the wrapper registers an already-complete,
 nonblocking type-2 `<npc>-Npc-Rotate` task (vtable `0x84a548`). Its
 update writes nothing. A same-key turn blends to idle and a same-key
 Flight requests idle, both after the new yaw is visible; a separately
-keyed `Npc-Move` survives. A missing NPC submits nothing. The port
+keyed movement task survives. A missing NPC submits nothing. The port
 retires the keyed work without queuing the inert marker, and does not
 change the other callers of the plain yaw helper. The replay uses
 the native setter and task manager with adapted frame, clip and lookup
@@ -18243,6 +18243,26 @@ All 1,054 NPC records across the 195 extracted stock rosters have
 zero authored X/Z. For a tilted transform the port reconstructs X/Z
 from the current matrix using the upright Euler branch; the matrix
 cannot recover separate X/Z angles at a singular yaw.
+
+`giNpcSetPos` (slot 273, `0x5e2850`) publishes absolute XYZ without
+querying the floor. In `M09::func2002`, `0x04f2` sends `MN001` to
+(-1465.3842, -401.6392, 97.5191); `0x05ce` sends `MN002` to
+(-1463.3169, -401.6390, 125.8596). Both retail builds passed those
+coordinates unchanged to the frame translation through `0x665800`,
+then requested `C01` (fallback `Z01`).
+
+Only after the idle request does the wrapper register an already
+complete, nonblocking type-1 `<npc>-Npc-Movment` task (native
+spelling; vtable `0x84a53c`). The matching old walk's interruption
+callback (`0x5e1250`) stops its route; same-name turn and Flight
+tasks survive and continue on the next poll. A missing NPC does
+not write, request idle, or allocate a task. The port preserves
+this ordering and removes only the matching ground movement,
+without queuing the inert marker or changing other position
+setters. The offline replays ran the native setters and task
+manager; actor lookup, frame and clip calls, and initial walk
+route setup were adapted. This does not establish live floor or
+animation parity.
 
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:

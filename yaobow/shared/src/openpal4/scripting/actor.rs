@@ -870,8 +870,10 @@ fn npc_end_action_polls_the_submitted_npc_after_same_name_replacement() {
 
 pub(super) fn npc_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_str: i32, x: f32, y: f32, z: f32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    vm.vm_context.npc_set_pos(&name, &Vec3::new(x, y, z));
+    if let Some(name) = get_str(vm, npc_str as usize) {
+        vm.vm_context
+            .set_script_npc_position(&name, &Vec3::new(x, y, z));
+    }
     Pal4FunctionState::Completed
 }
 

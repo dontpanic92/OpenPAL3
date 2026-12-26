@@ -265,6 +265,13 @@ impl Pal4ActorAnimationController {
         request("C01").or_else(|_| request("Z01"))
     }
 
+    pub(super) fn play_script_ground_idle(&self) -> anyhow::Result<()> {
+        self.play_script_action("C01", 0)
+            .or_else(|_| self.play_script_action("Z01", 0))?;
+        self.current.replace(Pal4ActorAnimation::Idle);
+        Ok(())
+    }
+
     pub(super) fn release_script_action_hold(&self) {
         if matches!(
             self.armature.animation_state(),

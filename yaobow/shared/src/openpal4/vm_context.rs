@@ -1714,6 +1714,10 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn set_script_npc_position(&self, name: &str, position: &Vec3) {
+        set_script_npc_position(&self.scene.borrow(), &self.moving_entities, name, position);
+    }
+
     pub fn npc_set_ang(&mut self, name: &str, ang: f32) {
         if let Some(entity) = self.scene.borrow().get_npc(name) {
             entity
@@ -3773,6 +3777,27 @@ fn set_script_player_visibility(
     scene.set_script_player_visible(slot, visible);
 }
 
+fn set_script_npc_position(
+    scene: &Pal4Scene,
+    moving: &RefCell<HashMap<ActorId, MovingEntity>>,
+    name: &str,
+    position: &Vec3,
+) {
+    let Some(entity) = scene.get_npc(name) else {
+        log::debug!("giNpcSetPos: no NPC named {name:?}");
+        return;
+    };
+    entity.transform().borrow_mut().set_position(position);
+    if let Some(controller) = actor_animation_controller(&entity)
+        && let Err(error) = controller
+            .inner::<Pal4ActorAnimationController>()
+            .play_script_ground_idle()
+    {
+        log::warn!("giNpcSetPos: NPC {name:?} could not select C01 or Z01: {error:#}");
+    }
+    moving.borrow_mut().remove(&ActorId::Npc(name.to_string()));
+}
+
 pub(super) enum ScriptNpcMotion {
     Walk,
     Run,
@@ -4799,6 +4824,49 @@ fn evaluate_scene_music_from_module(
 #[cfg(test)]
 mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn npc_set_pos_publishes_xyz_and_only_replaces_resolved_npc_ground_motion() {
+        use super::{ActorId, MovingEntity, Pal4Scene, set_script_npc_position};
+        use crate::openpal4::scene::TAG_NPC;
+        use radiance::scene::CoreEntity;
+        use std::{cell::RefCell, collections::HashMap};
+
+        let scene = Pal4Scene::new_empty();
+        let actor = CoreEntity::create("MN001".into(), true);
+        actor.add_tag(TAG_NPC);
+        scene.scene.add_entity(actor.clone());
+        let active = ActorId::Npc("MN001".into());
+        let absent = ActorId::Npc("missing".into());
+        let party = ActorId::Player(0);
+        let motion = |entity| MovingEntity {
+            entity,
+            target: Vec3::new(100., 0., 0.),
+            run: false,
+            npc_walk: None,
+            cancelled: false,
+        };
+        let moving = RefCell::new(HashMap::from([
+            (active.clone(), motion(actor.clone())),
+            (
+                absent.clone(),
+                motion(CoreEntity::create("missing".into(), true)),
+            ),
+            (party.clone(), motion(scene.get_player(0))),
+        ]));
+        let target = Vec3::new(-1465.3842, -401.6392, 97.5191);
+        set_script_npc_position(&scene, &moving, "missing", &target);
+        assert!(moving.borrow().contains_key(&absent));
+        set_script_npc_position(&scene, &moving, "MN001", &target);
+        let actual = actor.transform().borrow().position();
+        assert_eq!(
+            [actual.x, actual.y, actual.z],
+            [target.x, target.y, target.z]
+        );
+        assert!(!moving.borrow().contains_key(&active));
+        assert!(moving.borrow().contains_key(&absent));
+        assert!(moving.borrow().contains_key(&party));
+    }
 
     #[test]
     fn npc_set_ang_preserves_tilt_scale_and_position_when_replacing_yaw() {
