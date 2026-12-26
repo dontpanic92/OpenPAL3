@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
@@ -1722,6 +1722,24 @@ impl Pal4VmContext {
                 .clear_rotation()
                 .rotate_axis_angle_local(&Vec3::UP, ang.to_radians());
         }
+    }
+
+    pub(super) fn npc_reset_dir(&mut self, name: &str) -> Option<Weak<()>> {
+        let Some((actor, yaw)) = self.scene.borrow().npc_reset_facing(name) else {
+            log::debug!("giNpcResetDir: no live NPC and authored facing pair for {name:?}");
+            return None;
+        };
+        let (turn, pending) = RotatingEntity::reset_facing(actor, yaw);
+        let previous = self
+            .rotating_entities
+            .borrow_mut()
+            .insert(ActorId::Npc(name.to_string()), turn);
+        if let Some(previous) = previous
+            && previous.reset_lifetime.is_some()
+        {
+            previous.play_yaw_arc_animation(false);
+        }
+        Some(pending)
     }
 
     /// Resolve the position of either a player slot (0-3, or -1 for the
@@ -3863,6 +3881,7 @@ pub struct RotatingEntity {
     yaw_arc: Option<FacingArc>,
     speed_deg_per_sec: f32,
     pub(super) aligned_npc_turn: bool,
+    reset_lifetime: Option<Rc<()>>,
 }
 
 impl RotatingEntity {
@@ -3886,7 +3905,20 @@ impl RotatingEntity {
             aligned_npc_turn: (f64::from(target_deg) - f64::from(current_deg.rem_euclid(360.)))
                 .abs()
                 < f64::from(0.005_f32),
+            reset_lifetime: None,
         }
+    }
+
+    fn reset_facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Weak<()>) {
+        let (mut turn, active) = Self::indexed_set_dir(entity, target_deg);
+        if active {
+            turn.play_yaw_arc_animation(true);
+        }
+        // The waiter follows this task, not a later task under the same NPC key.
+        let lifetime = Rc::new(());
+        let pending = Rc::downgrade(&lifetime);
+        turn.reset_lifetime = Some(lifetime);
+        (turn, pending)
     }
 
     fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
@@ -3903,6 +3935,7 @@ impl RotatingEntity {
             yaw_arc: Some(arc),
             speed_deg_per_sec: 0.,
             aligned_npc_turn: false,
+            reset_lifetime: None,
         }
     }
 
@@ -4713,6 +4746,36 @@ fn evaluate_scene_music_from_module(
 #[cfg(test)]
 mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn npc_reset_dir_queues_authored_yaw_and_preserves_aligned_pose() {
+        let actor = radiance::scene::CoreEntity::create("4001".into(), true);
+        actor
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 180_f32.to_radians());
+        let (mut turn, pending) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
+        let yaw = || super::yaw_from_transform(&actor).rem_euclid(360.);
+        assert!((yaw() - 180.).abs() < 0.001);
+        for (finished, expected) in [(false, 224.1), (false, 268.2), (true, 269.)] {
+            assert_eq!(turn.tick_yaw_arc(0.1), Some(finished));
+            assert!((yaw() - expected).abs() < 0.001);
+            assert!(pending.upgrade().is_some());
+        }
+        drop(turn);
+        assert!(pending.upgrade().is_none());
+
+        let before = *actor.transform().borrow().matrix();
+        let (mut aligned, pending) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
+        assert!(pending.upgrade().is_some());
+        assert_eq!(aligned.tick_yaw_arc(0.1), Some(true));
+        assert_eq!(
+            actor.transform().borrow().matrix().floats(),
+            before.floats()
+        );
+        drop(aligned);
+        assert!(pending.upgrade().is_none());
+    }
 
     #[test]
     fn indexed_set_dir_follows_m09_turn_samples_and_preserves_aligned_pose() {

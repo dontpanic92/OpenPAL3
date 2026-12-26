@@ -515,6 +515,7 @@ pub struct Pal4Scene {
     /// when no `actor_controller_factory` was installed.
     pub(crate) actor_controller: Option<ComRc<IPal4ActorController>>,
     npc_talk: HashMap<String, NpcTalk>,
+    npc_authored_yaws: HashMap<String, f32>,
     npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     field_skill_records: Vec<FieldSkillRecord>,
@@ -1098,6 +1099,7 @@ impl Pal4Scene {
             npc_floor: None,
             actor_controller: None,
             npc_talk: HashMap::new(),
+            npc_authored_yaws: HashMap::new(),
             npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
             field_skill_records: Vec::new(),
@@ -1221,6 +1223,7 @@ pub struct Pal4SceneLoader {
     module: Option<Rc<RefCell<ScriptModule>>>,
     /// NPC name -> talk script function, collected by `stage_npcs`.
     npc_talk: HashMap<String, NpcTalk>,
+    npc_authored_yaws: HashMap<String, f32>,
     npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
@@ -1360,6 +1363,7 @@ impl Pal4SceneLoader {
             actor_controller: None,
             module: None,
             npc_talk: HashMap::new(),
+            npc_authored_yaws: HashMap::new(),
             npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
@@ -1764,10 +1768,15 @@ impl Pal4SceneLoader {
         };
         let mut paths = None;
         for npc in &npc_info.data {
+            let Ok(npc_name) = npc.name.to_string() else {
+                log::warn!("PAL4 NPC roster contains an invalid NPC name");
+                continue;
+            };
+            self.npc_authored_yaws
+                .insert(npc_name.clone(), npc.rotation[1]);
             let actor_name = npc.model_name.to_string();
             match actor_name {
                 Ok(actor_name) => {
-                    let npc_name = npc.name.to_string().unwrap_or_default();
                     log::debug!(
                         "Pal4Scene::load: npc '{}' -> actor '{}' act={:?} visible={}",
                         npc_name,
@@ -2419,6 +2428,7 @@ impl Pal4SceneLoader {
             npc_floor: self.npc_floor.take().map(Rc::new),
             actor_controller: self.actor_controller.take(),
             npc_talk: std::mem::take(&mut self.npc_talk),
+            npc_authored_yaws: std::mem::take(&mut self.npc_authored_yaws),
             npc_pedestrians: std::mem::take(&mut self.npc_pedestrians),
             field_monsters: std::mem::take(&mut self.field_monsters),
             field_skill_records: Vec::new(),
@@ -3326,6 +3336,10 @@ impl Pal4Scene {
 
     pub fn get_npc(&self, name: &str) -> Option<ComRc<IEntity>> {
         self.scene.find_entity_by_tag_and_name(TAG_NPC, name)
+    }
+
+    pub(super) fn npc_reset_facing(&self, name: &str) -> Option<(ComRc<IEntity>, f32)> {
+        Some((self.get_npc(name)?, *self.npc_authored_yaws.get(name)?))
     }
 
     pub(super) fn has_npc_pedestrian(&self, npc: &ComRc<IEntity>) -> bool {
@@ -9611,11 +9625,37 @@ mod tests {
         );
         staging.scene = Some(scene.scene.clone());
         staging.stage_npcs().unwrap();
+        scene.npc_authored_yaws = std::mem::take(&mut staging.npc_authored_yaws);
         scene.npc_pedestrians = std::mem::take(&mut staging.npc_pedestrians);
         scene.field_monsters = std::mem::take(&mut staging.field_monsters);
         *scene.field_effects.get_mut() = staging.field_effects.take();
         scene.effect_playback_seq = staging.effect_playback_seq;
         scene
+    }
+
+    #[test]
+    #[ignore = "requires original M09 NPC assets; set PAL4_ASSET_ROOT"]
+    fn npc_reset_dir_requires_both_live_actor_and_authored_yaw() {
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader, "M09", "2");
+        let (actor, yaw) = scene.npc_reset_facing("4001").unwrap();
+        assert_eq!(yaw, 269.);
+
+        let dynamic = radiance::scene::CoreEntity::create("dynamic".into(), true);
+        dynamic.add_tag(TAG_NPC);
+        scene.scene.add_entity(dynamic.clone());
+        assert!(scene.get_npc("dynamic").is_some());
+        assert!(scene.npc_reset_facing("dynamic").is_none());
+
+        scene.delete_script_npc("4001").unwrap();
+        assert!(scene.npc_reset_facing("4001").is_none());
+        let replacement = radiance::scene::CoreEntity::create("4001".into(), true);
+        replacement.add_tag(TAG_NPC);
+        scene.scene.add_entity(replacement.clone());
+        let (resolved, yaw) = scene.npc_reset_facing("4001").unwrap();
+        assert_ne!(resolved.ptr_value(), actor.ptr_value());
+        assert_eq!(resolved.ptr_value(), replacement.ptr_value());
+        assert_eq!(yaw, 269.);
     }
 
     #[test]

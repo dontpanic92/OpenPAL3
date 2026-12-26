@@ -18201,6 +18201,27 @@ aliasing the leader. The port shares the existing scripted yaw
 clock, replacing the generic 180-degrees/s path for slot 254.
 Model callbacks were adapted; this is not a live timing or visual comparison.
 
+`giNpcResetDir` (slot 281, `0x5e4c20`) looks up the live NPC, then
+looks up the same name in the block's source roster (`0x5237b0`).
+Either miss returns without queuing or blocking. The record's `+0x34`
+is the authored Y rotation in degrees: both native roster loaders
+read 269 from `M09/2/npcInfo.npc` for `4001`, the NPC named by
+`M09::func4001@0x030a`. The reset does not read the NPC's starting
+transform as its target and does not set the angle immediately.
+
+Both dumps registered a synchronous type-2 `4001-Npc-Rotate` task
+with updater `0x5e08b0`. Starting at 180 degrees, successive 0.1-second
+polls published 224.1, 268.2 and 269 degrees; final yaw followed the
+0.2-second idle blend request and preceded VM release. The active
+wrapper requests `C02` and calls the equipped-hand teardown helper
+(`0x4430f0`), not the separate script hand EFT teardown. With a raw yaw
+difference strictly below `0.005f32`, the call queued one scheduler
+pass with no yaw, animation, or hand writes. The port uses the loaded
+block roster and leaves NPC script hand effects alone. The wrapper
+replay adapted actor/record lookup and the rendering-facing calls;
+the roster load and lookup were replayed separately against the stock
+file. This is not a live scene comparison.
+
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
 4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.

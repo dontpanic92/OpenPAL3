@@ -976,9 +976,18 @@ pub(super) fn npc_face_to_current_player(
 
 pub(super) fn npc_reset_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32);
-    let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
-    vm.vm_context.npc_set_ang(&name, 0.0);
-    Pal4FunctionState::Completed
+    let task =
+        get_str(vm, npc_file_str as usize).and_then(|name| vm.vm_context.npc_reset_dir(&name));
+    let Some(pending) = task else {
+        return Pal4FunctionState::Completed;
+    };
+    Pal4FunctionState::Yield(Box::new(move |_, _| {
+        if pending.upgrade().is_some() {
+            ContinuationState::Loop
+        } else {
+            ContinuationState::Completed
+        }
+    }))
 }
 
 pub(super) fn npc_do_action_repeat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
