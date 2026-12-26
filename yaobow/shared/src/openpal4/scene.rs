@@ -8724,6 +8724,69 @@ mod tests {
 
     #[test]
     #[ignore = "requires original Q09Y NPCs and floor; set PAL4_ASSET_ROOT"]
+    fn original_q09y_npc_rollover_samples_the_script_pose() {
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "Q09", "Q09Y");
+        let actor = scene.get_npc("4104").unwrap();
+        let pose = || actor.transform().borrow().position();
+        let (floor, navigation) = loader.load_scene_floor_with_navigation("Q09", "Q09Y");
+        scene
+            .scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_static_floor(&floor.unwrap());
+        let navigation = navigation.unwrap();
+        let mut floor_diameter = Some(20.);
+        let dt = 1. / 60.;
+        for _ in 1..=1498 {
+            scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+        }
+        let start = pose();
+        let goal = Vec3::new(start.x + 14., start.y, start.z);
+        let mut scripted = navigation.route(start, goal, 10.).unwrap();
+        let mut seed = None;
+        for tick in 1499..=1519 {
+            let previous = pose();
+            scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+            let authored = pose();
+            if matches!(tick, 1503 | 1504) {
+                assert_eq!(Vec3::sub(&authored, &previous).norm(), 0., "tick {tick}");
+            }
+            if tick == 1504 {
+                seed = Some(previous);
+            }
+            // Both dumps carry speed 20.19175 into the new task facing +X.
+            let expected_advance = match tick {
+                1505 => Some(0.33667),
+                1519 => Some(5.06665),
+                _ => None,
+            };
+            if let Some(advance) = expected_advance {
+                let expected = Vec3::add(&seed.unwrap(), &Vec3::new(advance, 0., 0.));
+                assert!(
+                    Vec3::sub(&authored, &expected).norm() < 0.01,
+                    "tick {tick}: {authored:?} != {expected:?}"
+                );
+            }
+            match scripted.update(&navigation, 45. * dt, |_, _| true) {
+                RouteUpdate::Moved { position, heading } => {
+                    assert!((1500..=1518).contains(&tick));
+                    npc_behavior::publish_pose(&actor, position, heading);
+                    let x = (start.x + (tick - 1499) as f32 * 0.75).min(goal.x);
+                    let expected = Vec3::new(x, start.y, start.z);
+                    assert!(Vec3::sub(&pose(), &expected).norm() < 0.0004, "tick {tick}");
+                }
+                RouteUpdate::Active => assert_eq!(tick, 1499),
+                RouteUpdate::Finished => {
+                    assert_eq!(tick, 1519);
+                    assert_eq!(Vec3::sub(&pose(), &authored).norm(), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original Q09Y NPCs and floor; set PAL4_ASSET_ROOT"]
     fn original_q09y_npc_pause_resume_uses_live_pose_and_preserves_script_route() {
         let loader = stock_field_actor_loader();
         let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "Q09", "Q09Y");

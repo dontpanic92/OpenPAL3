@@ -258,10 +258,7 @@ impl Pedestrian {
                 return None;
             }
             Phase::Finished => {
-                self.phase = Phase::Waiting {
-                    elapsed: 0.,
-                    reseed: false,
-                };
+                self.restart();
                 return None;
             }
             Phase::Running(time) => time + delta,
@@ -326,7 +323,7 @@ impl Pedestrian {
         if let Some(position) = self.step(delta, floor) {
             publish_pose(entity, position, self.heading);
         } else if reseed && matches!(self.phase, Phase::Running(_)) {
-            // Admission uses the current actor pose, but retains the last authored speed.
+            // Both rollover and Resume seed from the live pose without replacing authored speed.
             let transform = entity.transform();
             let transform = transform.borrow();
             self.position = transform.position();

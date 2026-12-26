@@ -18632,10 +18632,27 @@ confirms that the frame is read at task admission, not at the syscall.
 The replay adapts actor lookup and the animation request result;
 it exercises native metadata lookup and task reset, not clip playback.
 OpenPAL4 applies these bindings only to its supported mode-0 slice;
-the pause state does not survive block replacement. Competing groups,
-overlapping tasks, arbitrary neighbor or wander behavior, broader
-animation ownership and script coexistence across authored rollover
-remain outside the verified slice.
+the pause state does not survive block replacement.
+
+Natural rollover also seeds the next task from the actor's live pose
+at admission. A paired Q09Y replay starts a controlled 14-unit routed
+walk along +X after tick 1498 and compares it with authored-only and
+route-only controls from the same starting state. The old task finishes
+on tick 1502, clears on 1503, and the new task starts at elapsed zero on
+1504. It takes the script's tick-1503 pose and +X heading, not the old
+authored pose and near −Z heading. In both controls with an authored
+task, the new task keeps the last authored speed (about 20.19175) and
+starts with zero filtered acceleration. On ticks 1502 and 1505 both
+controllers publish, script last; on 1503 and 1504 only script publishes.
+The script trajectory matches the route-only control through its last
+write on tick 1518. When it releases on tick 1519 without publishing,
+the visible position is the new authored pose, about 5.067 units along
++X from its seed. OpenPAL4 now samples the live actor pose on natural
+rollover as on Resume, without changing the scripted controller.
+This is an offline state and pose-write comparison with the same
+RenderWare boundary adapters, not a shipped scripted event or a
+matched-frame capture. Competing groups, overlapping tasks, neighbor
+or wander behavior and broader animation ownership remain unverified.
 
 The type-0 steering controller's endpoint check (`0x42a690`) uses a
 strict 3D distance comparison against the pathway float. On route
