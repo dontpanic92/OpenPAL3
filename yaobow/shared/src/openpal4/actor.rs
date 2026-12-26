@@ -286,9 +286,39 @@ impl Pal4ActorAnimationController {
         }
     }
 
-    pub(super) fn finish_npc_script_action(&self) {
+    pub(super) fn finish_script_action(&self) {
         self.field_monster_clip.set(None);
         self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, false);
+    }
+
+    pub(super) fn release_current_player_action_hold(&self) {
+        if self.finite_script_action.get().is_none()
+            && matches!(
+                self.armature.animation_state(),
+                AnimationState::Playing | AnimationState::Paused
+            )
+        {
+            self.animation_config
+                .replace(Pal4ActorAnimationConfig::Looping);
+            self.armature.set_looping(true);
+            self.armature.play();
+        }
+    }
+
+    pub(super) fn finish_current_player_action_at_model_end(&self) -> bool {
+        // EndAction polls the model's cycle, not the DoAction task's budget.
+        let ended = self
+            .armature
+            .inner::<ArmatureComponent>()
+            .renderware_actor_cycle_completed()
+            || matches!(
+                self.armature.animation_state(),
+                AnimationState::NoAnimation | AnimationState::Stopped
+            );
+        if ended {
+            self.finish_script_action();
+        }
+        ended
     }
 
     pub(super) fn play_combat_animation(
@@ -750,6 +780,77 @@ impl Pal4ActorAnimationConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn current_player_end_action_publishes_idle_at_stock_z03_model_end() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let entity = loader.load_actor("player", "101", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+
+        let armature = actor.armature.inner::<ArmatureComponent>();
+        for count in [1, 2] {
+            actor.play_script_action("z03", count).unwrap();
+            actor.release_current_player_action_hold();
+            assert!(!actor.finish_current_player_action_at_model_end());
+            let end = armature.animation_length();
+            assert!(end > 0.);
+            field.update(end * 0.5);
+            assert!(!actor.finish_current_player_action_at_model_end());
+            field.update(end * 0.5);
+            assert!(!actor.do_action_sync_completed(count));
+            assert!(actor.finish_current_player_action_at_model_end());
+            assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+            assert_eq!(armature.animation_state(), AnimationState::Playing);
+            assert_eq!(armature.animation_tick(), 0.);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn current_player_end_action_releases_the_stock_c07_hold() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let hold = loader
+            .load_amf("103", "C07")
+            .into_iter()
+            .find(|event| event.name.eq_ignore_ascii_case("hold"))
+            .unwrap()
+            .tick;
+        let entity = loader.load_actor("player", "103", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+
+        actor.play_script_action("C07", -1).unwrap();
+        let armature = actor.armature.inner::<ArmatureComponent>();
+        assert!(hold > 0. && armature.animation_length() > hold);
+        field.update(hold);
+        assert_eq!(armature.animation_state(), AnimationState::Paused);
+        actor.release_current_player_action_hold();
+        assert_eq!(armature.animation_state(), AnimationState::Playing);
+        assert!(!actor.finish_current_player_action_at_model_end());
+        field.update(armature.animation_length() - hold + 0.01);
+        assert!(actor.finish_current_player_action_at_model_end());
+        assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+    }
 
     #[cfg(vulkan)]
     #[test]

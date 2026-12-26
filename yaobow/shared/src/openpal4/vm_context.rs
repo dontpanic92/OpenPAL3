@@ -2208,7 +2208,31 @@ impl Pal4VmContext {
         }
         controller
             .inner::<Pal4ActorAnimationController>()
-            .finish_npc_script_action();
+            .finish_script_action();
+        true
+    }
+
+    pub(super) fn begin_current_player_end_action(&self, player: usize) -> bool {
+        let Some(controller) = self.scene.borrow().get_player_controller(player) else {
+            return false;
+        };
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .release_current_player_action_hold();
+        true
+    }
+
+    pub(super) fn current_player_end_action_completed(&self, player: usize) -> bool {
+        let scene = self.scene.borrow();
+        if scene.get_player(player).enabled()
+            && let Some(controller) = scene.get_player_controller(player)
+            && !controller
+                .inner::<Pal4ActorAnimationController>()
+                .finish_current_player_action_at_model_end()
+        {
+            return false;
+        }
+        scene.clear_field_weapons(player);
         true
     }
 

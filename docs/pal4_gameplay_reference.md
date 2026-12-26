@@ -10266,8 +10266,8 @@ and wait semantics across all three PAL4 animation lifecycles:
   `play_times > 0` plays `play_times` full cycles before completing;
   `play_times == -1` pauses when the `"hold"` animation event fires (and
   completes the sync wait on hold); `play_times == 0` (or `< -1`) loops
-  indefinitely. The 4th `bool` parameter (`sync`) blocks script execution until
-  completion when nonzero on finite or `-1` actions.
+  indefinitely. On finite or `-1` actions, an admitted sync waiter blocks
+  script execution until task completion.
   In a `101/C02` instruction probe in both originals, a one-cycle action
   (automatic rewind disabled by the script setup) stayed at the endpoint,
   while a two-cycle action rewound on each cycle, including the last.
@@ -10288,6 +10288,25 @@ and wait semantics across all three PAL4 animation lifecycles:
   before releasing the sync wait; the armature uses an internal paused
   state to keep that pose pinned until the handoff. The same task runs for asynchronous
   calls. Combat one-shots and pause-on-hold use their existing paths.
+- **Current-player action pair (slots 246/247, `0x005df7f0`/`0x005dfa70`):**
+  Each call captures the leader at submission. `DoAction` is type 3 and
+  keys on `<actor name>-Player-Action`; `EndAction` is unkeyed and can
+  coexist with it. The low byte of the sync argument controls waiter
+  admission even for zero and less-than-`-1` counts; those looping
+  callbacks do not self-complete, so no terminal wait was observed.
+  Eight M06 handlers use `z03`, count 1 and sync off; M10 `func7002`
+  uses `C07`, count `-1` and sync on; M11 `func7001` uses `J03`, count
+  `-1` and sync off.
+  In both retail scheduler replays, `EndAction` cleared the immediate hold
+  gate at submission, then polled the captured model's cycle-complete
+  field. Before releasing at the VM boundary it selected `C01` (fallback
+  `Z01`), enabled rewind, and retired the field hands. In controlled
+  count-1 and count-2 overlaps this happened on the first model completion
+  pass while the `DoAction` task was still queued. The port binds
+  the starting slots and performs the idle/hand handoff before release.
+  The replay substituted clip and hand callbacks and injected model
+  completion; live sequencing, asset presentation, and wider replacement
+  interactions are not verified.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and

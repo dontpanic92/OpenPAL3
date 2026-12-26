@@ -403,17 +403,72 @@ pub(super) fn player_current_do_action(
 ) -> Pal4FunctionState {
     as_params!(vm, action_str: i32, flag: i32, sync: i32);
 
-    let action = get_str(vm, action_str as usize).unwrap();
-    let started = vm.vm_context.player_do_action(-1, &action, flag);
+    let Some(action) = get_str(vm, action_str as usize) else {
+        log::warn!("giPlayerCurrentDoAction: invalid action name argument");
+        return Pal4FunctionState::Completed;
+    };
+    let player = vm.vm_context.leader() as i32;
+    let started = vm.vm_context.player_do_action(player, &action, flag);
+    wait_current_player_do_action(player, flag, sync, started)
+}
 
-    wait_player_do_action(-1, flag, sync, started)
+fn wait_current_player_do_action(
+    player: i32,
+    flag: i32,
+    sync: i32,
+    started: bool,
+) -> Pal4FunctionState {
+    if !started || sync as u8 == 0 {
+        return Pal4FunctionState::Completed;
+    }
+    if flag == 0 || flag < -1 {
+        // Slot 246 submits a waiter even for an action with no terminal cycle.
+        return Pal4FunctionState::Yield(Box::new(|_, _| ContinuationState::Loop));
+    }
+    wait_player_do_action(player, flag, 1, true)
 }
 
 pub(super) fn player_current_end_action(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    wait_player_end_action(vm, -1)
+    let player = vm.vm_context.leader();
+    if !vm.vm_context.begin_current_player_end_action(player) {
+        return Pal4FunctionState::Completed;
+    }
+    let mut waited = 0.;
+    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+        if vm.vm_context.current_player_end_action_completed(player) {
+            return ContinuationState::Completed;
+        }
+        waited += delta_sec;
+        if waited > END_ACTION_TIMEOUT_SEC {
+            log::warn!("giPlayerCurrentEndAction({player}): action did not complete; continuing");
+            return ContinuationState::Completed;
+        }
+        ContinuationState::Loop
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn current_player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
+    for flag in [-2, -1, 0, 1, 2] {
+        for (sync, waiting) in [(0, false), (1, true), (2, true), (256, false), (257, true)] {
+            assert_eq!(
+                matches!(
+                    wait_current_player_do_action(2, flag, sync, true),
+                    Pal4FunctionState::Yield(_)
+                ),
+                waiting,
+                "flag {flag}, sync {sync}"
+            );
+        }
+    }
+    assert!(matches!(
+        wait_current_player_do_action(2, 1, 1, false),
+        Pal4FunctionState::Completed
+    ));
 }
 
 pub(super) fn player_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

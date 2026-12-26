@@ -125,6 +125,7 @@ fn hanim_sin(x: f32) -> f32 {
 #[derive(Default)]
 pub struct RenderWarePlaybackPolicy {
     actor_playback: Cell<bool>,
+    actor_cycle_completed: Cell<bool>,
     script_action: Cell<bool>,
     frame_clock: Cell<bool>,
     gob_cycles: Cell<u32>,
@@ -135,21 +136,12 @@ impl RenderWarePlaybackPolicy {
     pub fn new_actor() -> Rc<Self> {
         Rc::new(Self {
             actor_playback: Cell::new(true),
-            script_action: Cell::new(false),
-            frame_clock: Cell::new(false),
-            gob_cycles: Cell::new(0),
-            gob_paused: Cell::new(false),
+            ..Self::default()
         })
     }
 
     pub fn new_frame_clock() -> Rc<Self> {
-        Rc::new(Self {
-            actor_playback: Cell::new(false),
-            script_action: Cell::new(false),
-            frame_clock: Cell::new(false),
-            gob_cycles: Cell::new(0),
-            gob_paused: Cell::new(false),
-        })
+        Rc::new(Self::default())
     }
 }
 
@@ -159,12 +151,14 @@ impl PlaybackPolicy for RenderWarePlaybackPolicy {
     }
 
     fn on_set_animation(&self) {
+        self.actor_cycle_completed.set(false);
         self.script_action.set(false);
         self.gob_paused.set(false);
         self.frame_clock.set(false);
     }
 
     fn on_clear_animation(&self) {
+        self.actor_cycle_completed.set(false);
         self.script_action.set(false);
         self.gob_paused.set(false);
         self.frame_clock.set(false);
@@ -186,6 +180,8 @@ impl PlaybackPolicy for RenderWarePlaybackPolicy {
 
     fn step(&self, ctx: &PlaybackContext, repeat_count: &mut u32) -> PlaybackStep {
         let new_tick = ctx.tick + ctx.delta_sec;
+        self.actor_cycle_completed
+            .set(self.actor_playback.get() && ctx.length > 0. && new_tick >= ctx.length);
         if self.frame_clock.get() {
             if self.script_action.get() && !ctx.looping && *repeat_count == 0 {
                 // The positive-count task finishes one poll after it counts
@@ -277,6 +273,8 @@ pub trait RenderWareArmatureExt {
     /// Use PAL4's RenderWare actor playback and type-1 pose sampling.
     fn use_renderware_actor_playback(&self);
 
+    fn renderware_actor_cycle_completed(&self) -> bool;
+
     /// Configure an installed PAL4 actor clip for a positive script count.
     fn set_renderware_script_cycles(&self, cycles: u32);
 
@@ -301,6 +299,15 @@ pub trait RenderWareArmatureExt {
 }
 
 impl RenderWareArmatureExt for ArmatureComponent {
+    fn renderware_actor_cycle_completed(&self) -> bool {
+        self.playback_policy().is_some_and(|policy| {
+            policy
+                .as_any()
+                .downcast_ref::<RenderWarePlaybackPolicy>()
+                .is_some_and(|rw| rw.actor_cycle_completed.get())
+        })
+    }
+
     fn use_renderware_actor_playback(&self) {
         if let Some(policy) = self.playback_policy() {
             if let Some(rw) = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>() {
