@@ -103,6 +103,73 @@ enum DeferredScriptCommand {
     Flag(i32, i32),
     AddTimer(f32, u32),
     ClearTimer,
+    ScreenFade(ScreenFadeCommand),
+}
+
+enum ScreenFadeCommand {
+    SetMode(ScreenFadeMode, bool, f32),
+    SetTarget(f32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScreenFadeMode {
+    BlackIn,
+    BlackOut,
+    WhiteIn,
+    WhiteOut,
+}
+
+impl ScreenFadeMode {
+    fn increases_blend(self) -> bool {
+        matches!(self, Self::BlackIn | Self::WhiteOut)
+    }
+
+    fn is_white(self) -> bool {
+        matches!(self, Self::WhiteIn | Self::WhiteOut)
+    }
+}
+
+#[derive(Default)]
+struct PrequelScreenFade {
+    mode: Option<(ScreenFadeMode, f32)>,
+    blend: f32,
+    target: Option<f32>,
+}
+
+impl PrequelScreenFade {
+    fn apply(&mut self, command: ScreenFadeCommand) {
+        match command {
+            ScreenFadeCommand::SetTarget(target) => self.target = (target >= 0.0).then_some(target),
+            ScreenFadeCommand::SetMode(mode, true, speed) => {
+                if self.target.take().is_none() {
+                    self.blend = if mode.increases_blend() { 0.0 } else { 1.0 };
+                }
+                self.mode = Some((mode, speed));
+            }
+            ScreenFadeCommand::SetMode(mode, false, _) => {
+                if self.mode.is_some_and(|(active, _)| active == mode) {
+                    self.mode = None;
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self, dt: f32) -> Option<(f32, bool)> {
+        let (mode, speed) = self.mode?;
+        let step = dt * speed;
+        if mode.increases_blend() {
+            let limit = self.target.filter(|&target| target > 0.0).unwrap_or(1.0);
+            self.blend = (self.blend + step).min(limit);
+        } else {
+            self.blend = (self.blend - step).max(self.target.unwrap_or(0.0));
+        }
+        let white = mode.is_white();
+        let opacity = if white { self.blend } else { 1.0 - self.blend };
+        if matches!(mode, ScreenFadeMode::BlackIn | ScreenFadeMode::WhiteIn) && opacity <= 0.0 {
+            self.mode = None;
+        }
+        Some((opacity.clamp(0.0, 1.0), white))
+    }
 }
 
 #[derive(Default)]
@@ -110,6 +177,7 @@ struct WorldScriptSchedule {
     commands: VecDeque<DeferredScriptCommand>,
     timers: super::script_timers::ScriptTimers<u32>,
     expired_timers: VecDeque<u32>,
+    screen_fade: PrequelScreenFade,
 }
 
 impl WorldScriptSchedule {
@@ -130,6 +198,7 @@ impl WorldScriptSchedule {
                 }
                 DeferredScriptCommand::AddTimer(delay, script) => self.timers.add(delay, script),
                 DeferredScriptCommand::ClearTimer => self.timers.clear(),
+                DeferredScriptCommand::ScreenFade(command) => self.screen_fade.apply(command),
                 DeferredScriptCommand::Call(_) => unreachable!(),
             }
         }
@@ -612,6 +681,10 @@ impl Pal5ScriptContext {
     pub(super) fn complete_opening_title_fade(&mut self) {
         self.opening_title_fade_complete = true;
         self.actdrop.set_darkness(InterpValue::new(1.0, 1.0, 0.0));
+        self.script_schedule.screen_fade = PrequelScreenFade {
+            mode: Some((ScreenFadeMode::BlackOut, 0.0)),
+            ..Default::default()
+        };
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -1057,6 +1130,18 @@ impl Pal5ScriptContext {
         }
         self.translate_debug_camera(free_roam, delta_sec);
 
+        if self.game() == GameType::PAL5Q && !self.opening_title_fade_complete {
+            let (opacity, white) = self
+                .script_schedule
+                .screen_fade
+                .advance(world_dt)
+                .unwrap_or_default();
+            self.actdrop
+                .set_darkness(InterpValue::new(opacity, opacity, 0.0));
+            if white {
+                self.actdrop.set_color([1.0; 3]);
+            }
+        }
         self.actdrop.update(self.ui.ui(), world_dt);
         self.update_audio(world_dt);
         self.update_video();
@@ -1520,17 +1605,50 @@ impl Pal5ScriptContext {
         *self.flags.get(&(flag as i32)).unwrap_or(&0) as f64
     }
 
-    // ---- command handlers: player --------------------------------
+    // ---- command handlers: screen fades --------------------------
 
-    pub fn effect_fade_in(&mut self, _arg: f64, speed: f64) {
+    fn queue_screen_fade(&mut self, mode: ScreenFadeMode, enable: f64, speed: f64) {
+        let speed = speed as f32;
+        if !speed.is_finite() {
+            log::warn!("PAL5Q: invalid screen fade speed {speed}");
+            return;
+        }
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::ScreenFade(
+                ScreenFadeCommand::SetMode(mode, enable as i32 != 0, speed),
+            ));
+    }
+
+    pub fn effect_set_fade_target(&mut self, percent: f64) {
+        if !percent.is_finite() || !(i32::MIN as f64..=i32::MAX as f64).contains(&percent.trunc()) {
+            log::warn!("PAL5Q: invalid SetFadeTarget({percent})");
+            return;
+        }
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::ScreenFade(
+                ScreenFadeCommand::SetTarget(percent as i32 as f32 / 100.0),
+            ));
+    }
+
+    pub fn effect_fade_in(&mut self, arg: f64, speed: f64) {
+        if self.game() == GameType::PAL5Q {
+            self.queue_screen_fade(ScreenFadeMode::BlackIn, arg, speed);
+            return;
+        }
         // FadeIn = reveal the scene (darkness 1 -> 0).
         let sp = (speed as f32).max(0.05);
         self.actdrop.set_darkness(InterpValue::new(1.0, 0.0, sp));
     }
 
-    pub fn effect_fade_out(&mut self, _arg: f64, speed: f64) {
+    pub fn effect_fade_out(&mut self, arg: f64, speed: f64) {
         // The title director already faded the harbor before starting NewGame.
         if self.opening_title_fade_complete {
+            return;
+        }
+        if self.game() == GameType::PAL5Q {
+            self.queue_screen_fade(ScreenFadeMode::BlackOut, arg, speed);
             return;
         }
         let sp = (speed as f32).max(0.05);
@@ -1538,11 +1656,19 @@ impl Pal5ScriptContext {
     }
 
     pub fn effect_fade_in_white(&mut self, arg: f64, speed: f64) {
-        self.effect_fade_in(arg, speed);
+        if self.game() == GameType::PAL5Q {
+            self.queue_screen_fade(ScreenFadeMode::WhiteIn, arg, speed);
+        } else {
+            self.effect_fade_in(arg, speed);
+        }
     }
 
     pub fn effect_fade_out_white(&mut self, arg: f64, speed: f64) {
-        self.effect_fade_out(arg, speed);
+        if self.game() != GameType::PAL5Q {
+            self.effect_fade_out(arg, speed);
+        } else if !self.opening_title_fade_complete {
+            self.queue_screen_fade(ScreenFadeMode::WhiteOut, arg, speed);
+        }
     }
 
     // ---- command handlers: ui ------------------------------------
@@ -1648,6 +1774,42 @@ mod tests {
     use super::actors::actor_look_target;
     use super::ui::{clean_dialog_markup, dialog_canvas};
     use super::*;
+
+    #[test]
+    fn prequel_white_fade_target_caps_the_current_fade_and_preserves_the_next_start() {
+        use ScreenFadeCommand::{SetMode, SetTarget};
+        use ScreenFadeMode::{WhiteIn, WhiteOut};
+
+        let mut fade = PrequelScreenFade::default();
+        fade.apply(SetMode(WhiteOut, true, 1.0));
+        fade.apply(SetTarget(0.4));
+        assert_eq!(fade.advance(0.75), Some((0.4, true)));
+        assert_eq!(fade.advance(0.75), Some((0.4, true)));
+        fade.apply(SetMode(WhiteIn, true, 1.0));
+        let (opacity, white) = fade.advance(0.25).unwrap();
+        assert!(white && (opacity - 0.15).abs() < 1e-6);
+        assert_eq!(fade.advance(0.25), Some((0.0, true)));
+        assert_eq!(fade.advance(0.25), None);
+        fade.apply(SetMode(WhiteIn, true, 1.0));
+        assert_eq!(fade.advance(0.25), Some((0.75, true)));
+    }
+
+    #[test]
+    fn prequel_back_to_back_story_fades_keep_the_unadvanced_blend() {
+        use ScreenFadeCommand::{SetMode, SetTarget};
+        use ScreenFadeMode::{WhiteIn, WhiteOut};
+
+        let mut schedule = WorldScriptSchedule {
+            commands: VecDeque::from([
+                DeferredScriptCommand::ScreenFade(SetMode(WhiteOut, true, 100.0)),
+                DeferredScriptCommand::ScreenFade(SetTarget(0.4)),
+                DeferredScriptCommand::ScreenFade(SetMode(WhiteIn, true, 1.0)),
+            ]),
+            ..Default::default()
+        };
+        schedule.apply_state_commands(&mut HashMap::new());
+        assert_eq!(schedule.screen_fade.advance(0.016), Some((0.0, true)));
+    }
 
     #[test]
     fn world_script_state_commands_do_not_overtake_a_queued_call() {

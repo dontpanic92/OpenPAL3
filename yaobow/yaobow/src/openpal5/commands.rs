@@ -756,6 +756,9 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "effect", "FadeOut", effect_fade_out, a: number, b: number);
     cmd!(vm, "effect", "FadeInWhite", effect_fade_in_white, a: number, b: number);
     cmd!(vm, "effect", "FadeOutWhite", effect_fade_out_white, a: number, b: number);
+    if prequel {
+        cmd!(vm, "effect", "SetFadeTarget", effect_set_fade_target, percent: number);
+    }
 
     // ---- ui ----
     cmd!(vm, "ui", "Dialog", ui_dialog,
