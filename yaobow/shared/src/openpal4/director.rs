@@ -274,18 +274,13 @@ impl OpenPAL4Director {
     /// state.
     fn tick_moving_entities(&self, delta_sec: f32) {
         use crate::openpal4::actor::Pal4ActorAnimation;
-        const RUN_SPEED: f32 = 150.;
-        const WALK_SPEED: f32 = 75.;
-
         let mut entities = std::mem::take(&mut *self.moving_entities.borrow_mut());
         let mut to_remove = Vec::new();
         for (id, entity) in entities.iter() {
-            if entity.is_scripted_npc_walk() {
+            if entity.ticks_in_world() {
                 continue;
             }
-            let speed = if entity.run { RUN_SPEED } else { WALK_SPEED };
-
-            if entity.step(speed * delta_sec) {
+            if entity.step(entity.tween_speed() * delta_sec) {
                 to_remove.push(id.clone());
             }
         }

@@ -102,12 +102,28 @@ pub(super) fn npc_delete(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 }
 
 pub(super) fn npc_pause_beh(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_npc_name:i32);
+    as_params!(vm, npc_name: i32);
+    if let Some(name) = get_str(vm, npc_name as usize) {
+        vm.vm_context()
+            .scene
+            .borrow_mut()
+            .set_npc_behavior_paused(&name, true);
+    } else {
+        log::warn!("giNpcPauseBeh: invalid NPC name string");
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn npc_resume_beh(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_npc_name:i32);
+    as_params!(vm, npc_name: i32);
+    if let Some(name) = get_str(vm, npc_name as usize) {
+        vm.vm_context()
+            .scene
+            .borrow_mut()
+            .set_npc_behavior_paused(&name, false);
+    } else {
+        log::warn!("giNpcResumeBeh: invalid NPC name string");
+    }
     Pal4FunctionState::Completed
 }
 

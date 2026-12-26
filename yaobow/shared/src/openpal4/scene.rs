@@ -46,6 +46,7 @@ use super::{
         IPal4ObjectComponent, IPal4ScriptFactory,
     },
     game_context::{MovementEvfKind, Pal4GameContext},
+    npc_behavior::{self, Pedestrian},
     npc_navigation::{NpcFloor, NpcRoute, RouteUpdate},
     object_component::Pal4ObjectComponent,
     obstacle::{ObjectObstacle, ObstacleLaunch},
@@ -427,6 +428,7 @@ pub struct Pal4Scene {
     /// when no `actor_controller_factory` was installed.
     pub(crate) actor_controller: Option<ComRc<IPal4ActorController>>,
     npc_talk: HashMap<String, NpcTalk>,
+    npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
@@ -942,6 +944,7 @@ impl Pal4Scene {
             npc_floor: None,
             actor_controller: None,
             npc_talk: HashMap::new(),
+            npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
@@ -1061,6 +1064,7 @@ pub struct Pal4SceneLoader {
     module: Option<Rc<RefCell<ScriptModule>>>,
     /// NPC name -> talk script function, collected by `stage_npcs`.
     npc_talk: HashMap<String, NpcTalk>,
+    npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
     world_gobs: WorldGobs,
@@ -1177,6 +1181,7 @@ impl Pal4SceneLoader {
             actor_controller: None,
             module: None,
             npc_talk: HashMap::new(),
+            npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
             field_effects: None,
@@ -1578,6 +1583,7 @@ impl Pal4SceneLoader {
                 NpcInfoFile::default()
             }
         };
+        let mut paths = None;
         for npc in &npc_info.data {
             let actor_name = npc.model_name.to_string();
             match actor_name {
@@ -1624,6 +1630,39 @@ impl Pal4SceneLoader {
                             .rotate_axis_angle_local(&Vec3::EAST, npc.rotation[0].to_radians())
                             .set_position(&Vec3::from(npc.position));
 
+                        let heading = {
+                            let t = entity.transform();
+                            let t = t.borrow();
+                            npc_behavior::actor_heading(&t)
+                        };
+                        let pedestrian = Pedestrian::from_info(npc, heading, |name| {
+                            paths
+                                .get_or_insert_with(|| {
+                                    match self.asset_loader.load_npc_pathways(
+                                        &self.scene_name,
+                                        self.data_block_for("pathway.pwy"),
+                                    ) {
+                                        Ok(file) => npc_behavior::decode_paths(file),
+                                        Err(error) => {
+                                            log::warn!("PAL4 NPC behavior: {error:#}");
+                                            HashMap::new()
+                                        }
+                                    }
+                                })
+                                .get(name)
+                                .cloned()
+                        });
+                        if let Some(pedestrian) = pedestrian {
+                            let diameter =
+                                self.asset_loader.actor_interaction_diameter(&actor_name);
+                            if !diameter.is_finite() || diameter <= 0. {
+                                log::warn!(
+                                    "PAL4 NPC behavior: missing model bounds for {actor_name:?}"
+                                );
+                            }
+                            self.npc_pedestrians
+                                .push((entity.clone(), pedestrian, diameter));
+                        }
                         scene.add_entity(entity);
                     }
                 }
@@ -2199,6 +2238,7 @@ impl Pal4SceneLoader {
             npc_floor: self.npc_floor.take().map(Rc::new),
             actor_controller: self.actor_controller.take(),
             npc_talk: std::mem::take(&mut self.npc_talk),
+            npc_pedestrians: std::mem::take(&mut self.npc_pedestrians),
             field_monsters: std::mem::take(&mut self.field_monsters),
             field_pet: None,
             platform_rider,
@@ -3104,6 +3144,57 @@ impl Pal4Scene {
         self.scene.find_entity_by_tag_and_name(TAG_NPC, name)
     }
 
+    pub(super) fn has_npc_pedestrian(&self, npc: &ComRc<IEntity>) -> bool {
+        self.npc_pedestrians
+            .iter()
+            .any(|(entity, _, _)| entity.ptr_value() == npc.ptr_value())
+    }
+
+    pub(super) fn set_npc_behavior_paused(&mut self, name: &str, paused: bool) {
+        let Some(npc) = self.get_npc(name) else {
+            return;
+        };
+        let Some((_, pedestrian, _)) = self
+            .npc_pedestrians
+            .iter_mut()
+            .find(|(entity, _, _)| entity.ptr_value() == npc.ptr_value())
+        else {
+            return;
+        };
+        if paused {
+            pedestrian.pause();
+            if let Some(controller) = actor_animation_controller(&npc)
+                && let Err(error) = controller
+                    .inner::<Pal4ActorAnimationController>()
+                    .play_npc_pause_idle()
+            {
+                log::warn!("giNpcPauseBeh: could not start C01/Z01 for {name:?}: {error:#}");
+            }
+        } else {
+            pedestrian.restart();
+        }
+    }
+
+    pub(super) fn tick_npc_pedestrians(&mut self, delta: f32, floor_diameter: &mut Option<f32>) {
+        if self.waiting_for_arena_ready || self.npc_pedestrians.is_empty() {
+            return;
+        }
+        let collision = self.scene.collision_world();
+        let collision = collision.inner::<CollisionWorldComponent>();
+        for (entity, pedestrian, diameter) in &mut self.npc_pedestrians {
+            pedestrian.publish(entity, delta, |position| {
+                if floor_diameter.is_none() && diameter.is_finite() && *diameter > 0. {
+                    *floor_diameter = Some(*diameter);
+                }
+                floor_diameter.map_or(position, |diameter| {
+                    npc_behavior::resolve_floor(position, diameter, |origin| {
+                        collision.static_floor_depth(&origin)
+                    })
+                })
+            });
+        }
+    }
+
     pub(super) fn create_script_npc(
         &self,
         loader: &Rc<AssetLoader>,
@@ -3144,6 +3235,8 @@ impl Pal4Scene {
         let npc = self.get_npc(name)?;
         self.set_script_actor_visible(&npc, false);
         self.npc_talk.remove(name);
+        self.npc_pedestrians
+            .retain(|(entity, _, _)| entity.ptr_value() != npc.ptr_value());
         npc.remove_tag(TAG_NPC);
         self.scene.remove_entity(&npc);
         Some(npc)
@@ -8460,10 +8553,156 @@ mod tests {
         );
         staging.scene = Some(scene.scene.clone());
         staging.stage_npcs().unwrap();
+        scene.npc_pedestrians = std::mem::take(&mut staging.npc_pedestrians);
         scene.field_monsters = std::mem::take(&mut staging.field_monsters);
         *scene.field_effects.get_mut() = staging.field_effects.take();
         scene.effect_playback_seq = staging.effect_playback_seq;
         scene
+    }
+
+    #[test]
+    #[ignore = "requires original Q09Y NPCs and floor; set PAL4_ASSET_ROOT"]
+    fn original_q09y_authored_npc_floor_and_script_ownership() {
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "Q09", "Q09Y");
+        let actor = scene.get_npc("4104").unwrap();
+        let other = scene.get_npc("4102").unwrap();
+        assert!(scene.has_npc_pedestrian(&actor));
+        assert!(!scene.has_npc_pedestrian(&other));
+        let (floor, navigation) = loader.load_scene_floor_with_navigation("Q09", "Q09Y");
+        scene
+            .scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_static_floor(&floor.unwrap());
+        let navigation = navigation.unwrap();
+        let pose = || actor.transform().borrow().position();
+        let spawn = pose();
+        let goal = Vec3::new(spawn.x + 14., spawn.y, spawn.z);
+        let mut scripted = navigation.route(spawn, goal, 10.).unwrap();
+        let mut floor_diameter = Some(20.);
+        let dt = 1. / 60.;
+        for tick in 1..=21 {
+            scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+            match scripted.update(&navigation, 45. * dt, |_, _| true) {
+                RouteUpdate::Moved { position, heading } => {
+                    assert!((2..=20).contains(&tick));
+                    npc_behavior::publish_pose(&actor, position, heading);
+                }
+                RouteUpdate::Active => assert_eq!(tick, 1),
+                RouteUpdate::Finished => assert_eq!(tick, 21),
+            }
+            let expected = match tick {
+                1 => spawn,
+                2 => Vec3::new(spawn.x + 0.75, 219.07617, spawn.z),
+                20 => Vec3::new(goal.x, 219.07617, goal.z),
+                21 => Vec3::new(spawn.x, 219.07617, -346.95224),
+                _ => continue,
+            };
+            assert!(
+                Vec3::sub(&pose(), &expected).norm() < 0.0004,
+                "tick {tick}: {:?}",
+                pose()
+            );
+        }
+
+        scene.delete_script_npc("4104").unwrap();
+        assert!(!scene.has_npc_pedestrian(&actor));
+        let mut fresh = stage_stock_field_actors_with_loader(loader, "Q09", "Q09Y");
+        let replacement = fresh.get_npc("4104").unwrap();
+        assert_ne!(actor.ptr_value(), replacement.ptr_value());
+        let pose = || replacement.transform().borrow().position();
+        assert_eq!(Vec3::sub(&pose(), &spawn).norm(), 0.);
+        fresh.waiting_for_arena_ready = true;
+        fresh.tick_npc_pedestrians(dt, &mut floor_diameter);
+        fresh.waiting_for_arena_ready = false;
+        fresh.tick_npc_pedestrians(dt, &mut floor_diameter);
+        assert_eq!(Vec3::sub(&pose(), &spawn).norm(), 0.);
+        fresh.set_script_actor_visible(&replacement, false);
+        fresh.tick_npc_pedestrians(25., &mut floor_diameter);
+        assert_eq!(Vec3::sub(&pose(), &spawn).norm(), 0.);
+        fresh.set_script_actor_visible(&replacement, true);
+        floor_diameter = None;
+        fresh.tick_npc_pedestrians(dt, &mut floor_diameter);
+        assert!((pose().z - -346.98758).abs() < 0.00002);
+        assert!(floor_diameter.is_some_and(|diameter| diameter > 0.));
+    }
+
+    #[test]
+    #[ignore = "requires original Q09Y NPCs and floor; set PAL4_ASSET_ROOT"]
+    fn original_q09y_npc_pause_resume_uses_live_pose_and_preserves_script_route() {
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "Q09", "Q09Y");
+        let actor = scene.get_npc("4104").unwrap();
+        let pose = || actor.transform().borrow().position();
+        let spawn = pose();
+        let (floor, navigation) = loader.load_scene_floor_with_navigation("Q09", "Q09Y");
+        scene
+            .scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_static_floor(&floor.unwrap());
+        let navigation = navigation.unwrap();
+        let goal = Vec3::new(spawn.x + 14., spawn.y, spawn.z);
+        let mut scripted = navigation.route(spawn, goal, 10.).unwrap();
+        let mut floor_diameter = Some(20.);
+        let dt = 1. / 60.;
+        let assert_pose = |actual, expected| {
+            assert!(
+                Vec3::sub(&actual, &expected).norm() < 0.0004,
+                "{actual:?} != {expected:?}"
+            );
+        };
+
+        for tick in 1..=21 {
+            let previous = pose();
+            if tick == 9 || tick == 13 {
+                scene.set_npc_behavior_paused("4104", tick == 9);
+                assert_pose(pose(), previous);
+            }
+            scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+            if (9..=13).contains(&tick) {
+                assert_pose(pose(), previous);
+            } else if tick == 14 {
+                assert_pose(pose(), Vec3::new(-3229.262, 219.07617, spawn.z));
+            }
+            match scripted.update(&navigation, 45. * dt, |_, _| true) {
+                RouteUpdate::Moved { position, heading } => {
+                    assert!((2..=20).contains(&tick));
+                    npc_behavior::publish_pose(&actor, position, heading);
+                    let x = (spawn.x + (tick - 1) as f32 * 0.75).min(goal.x);
+                    assert_pose(pose(), Vec3::new(x, 219.07617, spawn.z));
+                }
+                RouteUpdate::Active => assert_eq!(tick, 1),
+                RouteUpdate::Finished => {
+                    assert_eq!(tick, 21);
+                    assert_pose(pose(), Vec3::new(-3229.252, 219.07617, spawn.z));
+                }
+            }
+        }
+
+        scene.set_npc_behavior_paused("4104", false);
+        let relocated = Vec3::new(spawn.x + 4., 219.07617, spawn.z);
+        npc_behavior::publish_pose(&actor, relocated, Vec3::BACK);
+        scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+        assert_pose(pose(), relocated);
+        scene.tick_npc_pedestrians(dt, &mut floor_diameter);
+        assert_pose(
+            pose(),
+            Vec3::new(relocated.x, relocated.y, relocated.z + 0.002),
+        );
+        scene.set_npc_behavior_paused("4104", true);
+        let stopped = pose();
+        scene.tick_npc_pedestrians(30., &mut floor_diameter);
+        assert_pose(pose(), stopped);
+
+        let mut fresh = stage_stock_field_actors_with_loader(loader, "Q09", "Q09Y");
+        let replacement = fresh.get_npc("4104").unwrap();
+        assert_pose(replacement.transform().borrow().position(), spawn);
+        fresh.tick_npc_pedestrians(dt, &mut floor_diameter);
+        fresh.tick_npc_pedestrians(0.1, &mut floor_diameter);
+        let replacement = replacement.transform().borrow().position();
+        assert!((replacement.z - spawn.z - 0.004).abs() < 0.00004);
     }
 
     #[test]

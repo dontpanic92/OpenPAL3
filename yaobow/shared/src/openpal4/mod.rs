@@ -54,6 +54,7 @@ pub mod modes;
 mod native_dialog;
 mod native_math;
 mod native_ui;
+mod npc_behavior;
 mod npc_navigation;
 mod object_blend;
 mod object_camera;

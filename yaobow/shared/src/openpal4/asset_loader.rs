@@ -1511,6 +1511,21 @@ impl AssetLoader {
         Ok(NpcInfoFile::read(&mut cursor).with_context(|| format!("parsing npcInfo {}", path))?)
     }
 
+    pub(super) fn load_npc_pathways(
+        &self,
+        scene_name: &str,
+        block_name: &str,
+    ) -> anyhow::Result<fileformats::npc::NpcPathwayFile> {
+        let path = format!("/gamedata/scenedata/{scene_name}/{block_name}/pathway.pwy");
+        let mut reader = BufReader::new(
+            self.vfs
+                .open(&path)
+                .with_context(|| format!("opening {path}"))?,
+        );
+        fileformats::npc::NpcPathwayFile::read(&mut reader)
+            .with_context(|| format!("parsing {path}"))
+    }
+
     pub fn load_monster_info(
         &self,
         scene_name: &str,

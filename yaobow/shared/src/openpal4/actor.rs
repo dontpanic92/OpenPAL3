@@ -244,6 +244,17 @@ impl Pal4ActorAnimationController {
         Ok(())
     }
 
+    pub(super) fn play_npc_pause_idle(&self) -> anyhow::Result<()> {
+        let request = |clip| {
+            if self.field_monster_clip.get() == Some(clip) {
+                Ok(())
+            } else {
+                self.play_script_action(clip, 0)
+            }
+        };
+        request("C01").or_else(|_| request("Z01"))
+    }
+
     pub(super) fn release_script_action_hold(&self) {
         if matches!(
             self.armature.animation_state(),

@@ -18083,6 +18083,295 @@ navigation structure at `arena+0x194` with 2,936 polygons. This is
 the navigation structure consumed by the walk callbacks, not the
 named pathways used by the NPC behavior factory.
 
+`Q09Y/npcInfo.npc` gives actor `4104` a mode-0 behavior group with
+condition `-1`, waypoint ID `4100`, and a type-0 member with expected
+time 25, wait mode 3, wait time 5, and weight 100. The named path
+`4100` exists in `Q09Y/pathway.pwy`. Actor `4102` uses that same path
+with a mode-2 group and two equal-weight members (types 0 and 3).
+This is not a fixed script walk that happens to reuse the same goal:
+`4104` enters the native strategy factory during the arena NPC update
+above, without an NPC walk syscall. The port reads the default action
+from the separate buffer-cache section. The NPC decoder also exposes
+explicit mode-0 groups and their authored task fields in file order,
+without substituting runtime defaults or treating `4102` as mode 0.
+
+The pathway decoder is independent of strategy selection. Native
+`0x522dbe` reads the route count; per-entry reader `0x5229f0` reads a
+length-prefixed, NUL-terminated name and a 32-bit geometry-present
+word. The optional payload is a 32-bit float parameter, a one-byte
+closure flag, a 32-bit point count, then packed XYZ float triples in
+authored order. Builder `0x65ce40` appends the first point when the
+closure flag is nonzero; the file decoder keeps only authored points.
+With file reads and allocation adapted, both dumps decode all 11
+Q09Y entries identically and consume the full input. Route `4100`
+has three authored points, parameter `30.0`, and closure flag `0`.
+
+The script bindings are not a symmetric suspend/unfreeze pair.
+`giNpcPauseBeh` (`0x5d3050`) calls the reset helper `0x438d90` with
+zero: it clears the behavior controller and task list and zeros
+actor `+0x6d8` without taking the optional placement-reset branch.
+`giNpcResumeBeh` (`0x5d30b0`) resolves the NPC's authored info again
+and calls `0x438cf0` with zero to reinitialize the behavior.
+
+The mode-0 group branch (`0x42d119`) visits members in authored order
+and queues each member whose task can be constructed. The shared
+task wait predicate (`0x5ebea0`) only admits phase-2 tasks: mode 3
+admits immediately, mode 2 and mode 1 without a predecessor use
+`elapsed >= waitTime`, and mode 1 with a predecessor requires phase 4
+and `elapsed - predecessor.completedAt > waitTime`. Both dumps
+agree just below, at, and above an exact five-second boundary; in
+particular, `4104`'s mode-3 wait predicate does not delay admission
+by its authored `5`. A separate shared runtime predicate
+(`0x5ebef0`) accepts `runningTime >= expectTime` for nonnegative
+expectations. The type-0 task vtable `0x84380c` uses both
+predicates (the runtime slot is a tail jump through `0x594650`);
+the phase-3 dispatcher advances the running clock and runs the
+task update before evaluating the runtime predicate.
+
+The file uses `NPCINFO_Behavior_ObjectType`, `ObjectWaitMode`,
+`ObjectWaitTime`, and `ObjectExpectTime` (all with the
+`NPCINFO_Behavior_` prefix). The generic queue builder instead reads
+translated keys `behAIAtomic-classID`, `beh-vtm-waitMode`,
+`beh-vtm-waitTime`, and `beh-vtm-expectTime`. Its missing-value
+defaults are not evidence for the corresponding file-level defaults.
+The dispatcher scans the list in order on each tick, not just its
+head: separate mode-3 members need not wait for a predecessor.
+In both dumps the stock task has wait mode 3, wait time 5 and expected
+time 25 after translation. After tick 1 its elapsed and wait clocks
+are one tick and its running clock is zero; tick 2 advances elapsed
+and running time while leaving the wait clock unchanged. The stock
+walk controller already carries the authored force 40 and speed 30
+on tick 1, but publishes no movement until tick 2.
+
+An in-memory `npcInfo.npc` control changed only one of those two
+properties at a time. Both builds stored the supplied values as
+maximum force and speed at controller `+0x68` and `+0x6c`.
+At tick 301 the stock Z was `-334.9093017578125` with speed
+`4.9055657386779785`. Reducing maximum force to 10 left this
+interval unchanged; setting maximum speed to 1 capped speed at
+1 and produced Z `-342.56951904296875`. These samples show a speed
+limit, not constant-speed interpolation along the authored points;
+they do not show when the force limit binds.
+
+The type-0 pedestrian update (`0x42a3a0`) calls force synthesis
+(`0x42a740`) before the shared integrator (`0x65e480`). The
+synthesizer starts with the current heading. A nonzero predictive
+avoidance result takes priority; otherwise a sampled nonzero
+separation result (scaled by 10) takes priority. On the remaining
+branch it can add wander, then adds half the route correction before
+zeroing Y. The route helpers differ with the authored pathfollow
+gate (`0x42b220` enabled, `0x42b3b0` disabled); disabling the gate
+does not remove the route lookup. Stock `4104` starts with zero
+route correction but can correct later.
+
+Both helpers predict position as current position plus 2.5 times
+velocity (current speed times heading). The route projects this
+point onto the nearest clamped segment in 3D (`0x65d020`,
+`0x65d320`), scanning in authored order and replacing the best
+candidate only for a closer result. The corridor test is strictly
+inside (`distance < radius`); equality still permits correction.
+With pathfollow disabled, an inside prediction returns zero;
+otherwise the target is that nearest projected point. With
+pathfollow enabled, it also projects the current and predicted
+positions to distances along the route (`0x65d140`). The signed
+offset is `direction * speed * 2.5`. If the prediction is inside
+and its arc distance strictly increases for a positive offset or
+strictly decreases for a nonpositive offset, correction is zero.
+Otherwise the target is the point at the current arc distance plus
+that offset, clamped to the open route's ends (`0x65d1f0`).
+Both branches return target minus current position minus velocity;
+the caller applies the half weight and discards Y.
+
+An independent polyline model read the shipped Q09Y route and
+matched both dumps' projected points, corridor margins, arc
+distances and correction vectors over 1,507 samples per gate
+setting. Stock corrected on 270 samples and the pathfollow-only
+control on 427; the maximum vector discrepancy was below 0.00025
+world units. Direct helper controls covered forward and reverse
+travel, wrong direction, zero offset, segment transitions, vertical
+displacement, end clamping and the radius boundary. Staging the
+prediction in float32 matters: one enabled sample rounds just
+outside the corridor and must correct despite forward progress.
+
+In those isolated replays both random neighbor checks were sampled
+but neither returned a nonzero contribution; the wander branch
+never ran. Each neighbor check admits when its normalized CRT
+draw is greater than 0.1, with the separation draw reached only
+if predictive avoidance does not take over. The type-0 initializer
+sets the wander byte from positive `AABPedestrian_NPC_memory_wander`
+(`0x4395fb`); none of the 195 installed `npcInfo.npc` files in the
+local asset census contained that key. This bounds the route
+fixture, not arbitrary wander or crowded-field neighbor selection.
+
+Before the magnitude cap, the integrator can constrain the request
+to a forward cone (`0x65e3a0`). Below 20% of maximum speed, the
+cone's cosine boundary is 1 minus twice the twentieth power of
+the ratio of current speed to that threshold. After the force cap
+(`0x65e4a1` through `0x65e51a`), the integrator divides by mass and
+blends acceleration by the frame delta times 9, clamped to
+0.15–0.4 for positive delta. It adds filtered acceleration times
+delta to the prior velocity and caps speed before producing the
+candidate position. The new controller at rollover starts with
+zero filtered acceleration but can inherit nonzero velocity.
+
+In both dumps, a force-only change from 40 to 0.125 clips all 1,507
+integration updates through tick 1510; stock clips none. Tick 2
+requests +Z force 1 in both cases; its applied force is 1 versus
+0.125, yielding +Z velocity 0.0025000002 versus 0.00031250002.
+At tick 301 the published Z is `-334.9093017578125` stock versus
+`-345.4779052734375` for the force control. A separate pathfollow-only
+control produced nonzero route correction and, across the same span,
+17 material cone adjustments and 16 force clamps. Force, velocity,
+and pose traces agree between builds with the same replay adapters.
+These are single-active-NPC runs with adapted pose/floor boundaries:
+they establish force composition and integration, not crowded-field
+avoidance, native floor publication, or script-movement arbitration.
+
+A separate replay follows the authored position through publication.
+`0x65e480` puts the integrated candidate in controller `+0x28`.
+When its publication byte `+0xb9` is set, `0x4399f0` passes the
+candidate to `0x5ff200` for a vertical ray at the candidate's XZ.
+The upward and downward spans are 0.35 and 2.53 times the actor
+diameter (`0x443790` returns double actor `+0xdc`). A hit replaces
+only Y; a miss still publishes the candidate unchanged. The writer
+copies the result back into the authored controller before applying
+the actor pose through `0x4438d0`. Both builds ran the native clump
+traversal, hit reducer and hit-point arithmetic, with a one-atomic
+fixture supplying the nearest intersection fraction from shipped
+Q09Y floor triangles at the RenderWare triangle-query boundary. With
+a controlled radius of 10 and a five-unit lift, tick 2's candidate
+Y `224.07620239257812` snapped to `219.076171875`; forcing a miss left
+Y at `224.07620239257812` without changing candidate XZ or suppressing
+the write. Model loading and the final pose setters are adapted.
+
+The actor tick (`0x438c20`) publishes authored motion before calling
+the scripted base actor update (`0x442180`). The replay starts a
+14-unit X walk via `giNpcWalkTo`'s native route setup and uses
+native script navigation built from the same Q09Y triangles. The
+lookup and subsequent animation/task setup are outside the replay.
+Script-only, authored-only, and simultaneous controls in both dumps
+show that neither controller rebases the other: at tick 2 the
+simultaneous case publishes the same authored pose as authored-only,
+then the same script pose as script-only. All script samples match
+script-only, including the last write on tick 20. On tick 21 the
+script route releases without a pose write; the same authored task
+is still in phase 3 and its own updated position becomes visible
+immediately near the original X, not near the script destination.
+Thus a script route can win the last write without pausing or
+resetting the autonomous task. This is a controlled route, not a
+claim that a shipped scene script drives `4104` this way.
+
+A paired control advances `4104`'s task clock from 24.5 to 25.0
+seconds. The cutoff update marks the task phase 4. The next dispatch
+observes completion and clears the task list, and the following
+dispatch reselects the sole eligible group and can start its new task
+on that update. The control supplies the eligible group list and
+adapts task construction at `0x42ce00`; it establishes the dispatch
+boundaries, not pose continuity or selection RNG across a repeat.
+
+Hide and Show (`giSetNpcVisible`, `0x5d2d10`) both detach the live
+actor through `0x51c670`, clearing the separate scripted navigation
+controller at `actor+0x564`. Neither clears the autonomous task at
+`actor+0x688` or authored behavior at `actor+0x6d8`. Both dumps retain
+identical task bytes across Hide, one hidden update, Show, and
+redundant Show. The hidden update stops at the `actor+0x1f0` gate
+in `0x438c20`. The block teardown entry `0x438c00`, by contrast,
+calls `0x438d90(1)` to clear behavior and tasks and request a reset
+to the authored NPC placement. The base teardown tail calls
+`0x443a30` to reset scripted navigation and clears the actor's
+update gate. OpenPAL4 removes the outgoing NPCs' scripted movement
+entries on successful block installation, so an old motion cannot
+remain pending for a newly loaded NPC with the same name.
+
+A paired 60 Hz replay reads the shipped Q09Y roster and pathways
+through the native parsers, initializes stock `4104`, and runs
+steering before the actor update, as in `0x43c090`. Both dumps start
+the task on tick 1 and publish the first movement on tick 2.
+The cutoff on tick 1502 leaves the actor at approximately
+`(-3330.776, 219.076, -359.307)`. Tick 1503 clears the finished
+queue; tick 1504 starts a new task at that same pose. Neither tick
+publishes movement; the next position arrives on tick 1505.
+Explicit actor teardown clears both autonomous and scripted
+navigation state. Resetting the manager and reopening the stock
+files then initializes a distinct actor at the authored spawn;
+its first two movement positions match those of the original entry.
+
+The pose replay uses one NPC and a fixed CRT seed. It adapts file I/O,
+allocation, RenderWare pose publication, base animation and model
+teardown, and the floor intersection primitive (using shipped
+floor triangles). A separate paired replay drives the block-load
+entry (`0x43be50`): its roster scan registers all 32 stock Q09Y actors
+by name (`0x43be20` → `0x43c130`). Reloading the block invokes the
+manager teardown (`0x43be90`) before reading the fresh roster.
+It visits all 32 actors in name order, calls virtual teardown
+(`+0x2c`) and then the scalar deleting destructor (`+0x00`).
+By destructor entry, each actor has requested its authored pose,
+cleared both the behavior/task fields and seeded scripted-navigation
+state, and stopped accepting updates. All 32 names re-register on
+distinct actor allocations in the fixture. The new `4104` starts
+at the authored pose without a pending task or seeded scripted route;
+its first two movement positions reproduce initial entry exactly.
+This replay adapts model/animation loading, pose setters and heap
+release, and steps only `4104`; it does not establish the full town
+trajectory or effects of updating every registered actor.
+OpenPAL4 now runs the reproduced isolated pedestrian slice for a
+sole unconditional mode-0 group with a single type-0 member and
+a valid authored open route. The controller and task belong to the
+loaded block. Hidden actors freeze their authored task; a new block
+constructs fresh controllers. The field tick publishes authored
+movement before scripted NPC movement and keeps their positions
+separate. The floor probe uses the static floor collider and
+caches its span from the first publishing actor with valid model bounds.
+Stock Q09Y regressions check the finish and rollover ticks, force-cap
+and pathfollow controls, and the pose exposed when a script route
+releases. They are not a bit-exact or live town replay.
+Both retail dumps agree on `giNpcPauseBeh` (`0x5d3050`) and
+`giNpcResumeBeh` (`0x5d30b0`). Pause clears the authored task queue
+and group without restoring spawn or dropping the authored record.
+It requests `C01`, falling back to `Z01` only on failure. Resume
+rebuilds the queue with initial clocks even if the NPC was already
+running. Neither binding writes position or rotation or clears the
+independent scripted route. The fresh task samples the current actor
+frame at admission (`0x439618`–`0x4396ee`), retains the last authored
+speed, clears filtered acceleration and does not publish movement
+until a subsequent update.
+
+The paired Q09Y replay pauses stock `4104` after tick 8 and resumes
+after tick 12 while a controlled 14-unit `giNpcWalkTo` is still active.
+The task starts on tick 13 from the script-published pose and heading
+with authored speed approximately 0.052499, not script speed 45.
+Its first update is on tick 14; the script keeps writing last through
+tick 20 and exposes the resumed authored pose when it releases on
+tick 21. Scripted motion matches the pause-only control throughout.
+An isolated pause/resume retains speed approximately 4.905566 for
+the same actor, and a pose write between Resume and the next update
+confirms that the frame is read at task admission, not at the syscall.
+The replay adapts actor lookup and the animation request result;
+it exercises native metadata lookup and task reset, not clip playback.
+OpenPAL4 applies these bindings only to its supported mode-0 slice;
+the pause state does not survive block replacement. Competing groups,
+overlapping tasks, arbitrary neighbor or wander behavior, broader
+animation ownership and script coexistence across authored rollover
+remain outside the verified slice.
+
+The type-0 steering controller's endpoint check (`0x42a690`) uses a
+strict 3D distance comparison against the pathway float. On route
+`4100`, 29.875 units reverses travel at either endpoint with the
+controller's `+0xc5` gate enabled; 30.0 and 30.125 do not. Both
+dumps leave the direction unchanged even at the exact endpoints
+with that gate disabled. The pedestrian initializer looks up
+`AABPedestrian_NPC_walk_pathfollow` at `0x439411` and stores
+`value > 0` at `+0xc5` (`0x439601`). The stock `4104` value is
+zero, so the enabled test is a branch control, not the rule to use
+for `4104`'s walking strategy. The separate nearby-agent overlap helper
+(`0x42b4b0`, called from `0x42aa4d`) compares distance against the
+sum of the agents' radii. With fixture radii of 10, it returns zero
+at the authored `4104`/`4102` spawn positions and `(-5, 0, 0)` when
+the second agent is relocated five units to the first agent's +X
+at the same height. Both dumps agree. This is a steering control
+with real pathway and spawn data, not a floor collision or proof
+that the stock strategy takes this branch.
+
 The mixed registry also runs the authored pre-ready prefix from
 `func2005` `0x0202` under the native outer update. Both dumps enable
 `MN001` on fixture tick 2 and `MN002` on tick 5, then resolve
