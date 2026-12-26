@@ -863,6 +863,7 @@ impl Pal4VmContext {
                 target_deg,
                 gob_turn: None,
                 speed_deg_per_sec: 180.0,
+                aligned_npc_turn: false,
             },
         );
     }
@@ -901,24 +902,19 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Player(mapped))
     }
 
-    pub fn npc_rotate_to(&mut self, name: &str, target_deg: f32) {
+    pub(super) fn npc_rotate_to(&mut self, name: &str, target_deg: f32) -> bool {
         let Some(entity) = self.scene.borrow().get_npc(name) else {
-            return;
+            return false;
         };
 
-        let current_deg = yaw_from_transform(&entity);
-        self.npc_play_animation(name, Pal4ActorAnimation::Walk);
-        self.rotating_entities.borrow_mut().insert(
-            ActorId::Npc(name.to_string()),
-            RotatingEntity {
-                entity,
-                current_deg,
-                target_deg,
-                gob_turn: None,
-                // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
-                speed_deg_per_sec: 441.0,
-            },
-        );
+        let turn = RotatingEntity::npc_set_dir(entity, target_deg);
+        if !turn.aligned_npc_turn {
+            self.npc_play_animation(name, Pal4ActorAnimation::Walk);
+        }
+        self.rotating_entities
+            .borrow_mut()
+            .insert(ActorId::Npc(name.to_string()), turn);
+        true
     }
 
     pub fn npc_rotating(&self, name: &str) -> bool {
@@ -3848,9 +3844,25 @@ pub struct RotatingEntity {
     pub(crate) target_deg: f32,
     gob_turn: Option<FacingArc>,
     speed_deg_per_sec: f32,
+    pub(super) aligned_npc_turn: bool,
 }
 
 impl RotatingEntity {
+    fn npc_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> Self {
+        let current_deg = yaw_from_transform(&entity);
+        Self {
+            entity,
+            current_deg,
+            target_deg,
+            gob_turn: None,
+            // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
+            speed_deg_per_sec: 441.0,
+            aligned_npc_turn: (f64::from(target_deg) - f64::from(current_deg.rem_euclid(360.)))
+                .abs()
+                < f64::from(0.005_f32),
+        }
+    }
+
     fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
         let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
         let target_deg = gob_facing_yaw(offset);
@@ -3860,6 +3872,7 @@ impl RotatingEntity {
             target_deg,
             gob_turn: Some(FacingArc::new(current_deg, target_deg)),
             speed_deg_per_sec: 0.,
+            aligned_npc_turn: false,
         }
     }
 
@@ -4670,6 +4683,25 @@ fn evaluate_scene_music_from_module(
 #[cfg(test)]
 mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn npc_set_dir_distinguishes_aligned_tasks_from_active_turns() {
+        use super::RotatingEntity;
+        use radiance::scene::CoreEntity;
+
+        let npc = CoreEntity::create("MN001".into(), true);
+        for (target, aligned) in [(0., true), (-0.004, true), (0.005, false), (360., false)] {
+            assert_eq!(
+                RotatingEntity::npc_set_dir(npc.clone(), target).aligned_npc_turn,
+                aligned
+            );
+        }
+        npc.transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 267_f32.to_radians());
+        assert!(RotatingEntity::npc_set_dir(npc.clone(), 267.004).aligned_npc_turn);
+        assert!(!RotatingEntity::npc_set_dir(npc, 267.006).aligned_npc_turn);
+    }
 
     #[test]
     fn block_reentry_discards_outgoing_npc_motion() {

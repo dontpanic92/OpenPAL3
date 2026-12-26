@@ -326,6 +326,9 @@ impl OpenPAL4Director {
         let mut kept = HashMap::new();
 
         for (id, mut rot) in entities.into_iter() {
+            if rot.aligned_npc_turn {
+                continue;
+            }
             if let Some(finished) = rot.tick_gob_turn(delta_sec) {
                 if !finished {
                     kept.insert(id, rot);

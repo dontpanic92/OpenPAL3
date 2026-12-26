@@ -18174,6 +18174,17 @@ An instrumented retail replay published `244.8454 -> 237.4954 -> 234`
 for MN001 and `246.4534 -> 253.8034 -> 261.1534 -> 267` for MN002.
 The first change was on the tick after registration; the scheduler
 released each waiter on the tick that published its final yaw.
+
+Both retail builds separately replayed slot 275 admission with these
+M07 turns. Sync values `0/1/2/256/257` blocked only when the low byte
+was nonzero. A raw yaw difference strictly below the native
+`0.005f32`-degree threshold queued an already-complete `Npc-Rotate`
+task: the synchronous caller waited for one scheduler pass, with no yaw
+write or new clip selection. A missing NPC queued nothing and never
+blocked. The port applies these admission rules without changing its
+active turn updater. The offline replay supplied the NPC lookup and
+model callbacks; it did not compare live timing or visuals.
+
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
 4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.

@@ -886,10 +886,15 @@ pub(super) fn npc_set_rot(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 
 pub(super) fn npc_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_str: i32, direction: f32, sync: i32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    vm.vm_context.npc_rotate_to(&name, direction);
+    let admitted =
+        get_str(vm, npc_str as usize).filter(|name| vm.vm_context.npc_rotate_to(name, direction));
+    wait_npc_set_dir(admitted, sync)
+}
 
-    if sync == 1 && vm.vm_context.npc_rotating(&name) {
+fn wait_npc_set_dir(admitted: Option<String>, sync: i32) -> Pal4FunctionState {
+    if sync as u8 != 0
+        && let Some(name) = admitted
+    {
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
             if vm.vm_context.npc_rotating(&name) {
                 ContinuationState::Loop
@@ -899,6 +904,24 @@ pub(super) fn npc_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
         }))
     } else {
         Pal4FunctionState::Completed
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn npc_set_dir_waits_only_for_admitted_tasks_with_a_nonzero_sync_byte() {
+    for (sync, waiting) in [(0, false), (1, true), (2, true), (256, false), (257, true)] {
+        assert_eq!(
+            matches!(
+                wait_npc_set_dir(Some("MN001".into()), sync),
+                Pal4FunctionState::Yield(_)
+            ),
+            waiting
+        );
+        assert!(matches!(
+            wait_npc_set_dir(None, sync),
+            Pal4FunctionState::Completed
+        ));
     }
 }
 
