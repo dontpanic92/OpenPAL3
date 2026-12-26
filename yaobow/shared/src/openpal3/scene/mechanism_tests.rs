@@ -9457,7 +9457,7 @@ fn shipped_pal3_slot5_loot_settles_when_authored_target_is_off_walkable_terrain(
     let origin = scene.nav_origin(0).unwrap();
     for (id, start, item) in [
         (83, Vec3::new(586.2549, 121., -699.97205), 8101),
-        (15, Vec3::new(777.2549, 121., -251.97205), 83001),
+        (15, Vec3::new(742.2549, 121., -302.97205), 83001),
     ] {
         let target = scene
             .get_root_object(id)
@@ -9491,6 +9491,32 @@ fn shipped_pal3_slot5_loot_settles_when_authored_target_is_off_walkable_terrain(
         assert!(!scene.mechanism_input_locked(), "{id}");
         assert_eq!(scene.take_pickup_rewards(), [(item, 0)], "{id}");
         assert!(!scene.get_root_object(id).unwrap().visible(), "{id}");
+        let settled = player.transform().borrow().position();
+        let x = ((settled.x - origin.x) / 12.) as i32;
+        let z = ((settled.z - origin.z) / 12.) as i32;
+        let nav = scene.script_mutable_navigation().unwrap();
+        assert!(
+            nav.cell(0, x, z).is_some_and(|cell| cell.walkable),
+            "{id}: pickup stranded the player at {settled:?}, NAV cell ({x}, {z}) = {:?}, object = {:?}",
+            nav.cell(0, x, z),
+            nav.grid(0).unwrap().object_at((x, z)),
+        );
+        drop(nav);
+        let back = Vec3::normalized(&Vec3::new(start.x - settled.x, 0., start.z - settled.z));
+        assert!(
+            scene
+                .player_movement_target(
+                    0,
+                    settled,
+                    back,
+                    1. / 60.,
+                    Some(200.),
+                    false,
+                    Some(controller)
+                )
+                .is_some(),
+            "{id}: cannot walk back from {settled:?} toward {start:?}"
+        );
         scene.update_mechanisms(1.);
         assert!(scene.take_pickup_rewards().is_empty());
     }
@@ -12721,7 +12747,7 @@ fn world_mechanism_f_uses_native_facing_cone_only_outside_96_units() {
 
 #[test]
 fn world_pickup_f_stops_at_walls_without_detouring_or_cancelling_the_reward() {
-    for opening in [true, false] {
+    for (opening, wall) in [(true, 0), (false, 0x100)] {
         let mut pickup = node(24, 24, u16::MAX);
         pickup.position = Vec3::new(78., 10., 42.);
         pickup.ladder_nav_coord1.0 = 6201;
@@ -12737,7 +12763,8 @@ fn world_pickup_f_stops_at_walls_without_detouring_or_cancelling_the_reward() {
         ];
         for (z, row) in map.iter_mut().enumerate() {
             if z < if opening { 6 } else { 10 } {
-                row[4].distance_to_border = 0;
+                // Group 1 can pass the legacy floor query even with zero live clearance.
+                row[4].distance_to_border = wall;
             }
         }
         let scene = scene_with_nav(
@@ -12758,6 +12785,14 @@ fn world_pickup_f_stops_at_walls_without_detouring_or_cancelling_the_reward() {
             crate::GameType::PAL3,
         );
         scene.load_objects_for_test();
+        assert!(
+            !scene
+                .script_mutable_navigation()
+                .unwrap()
+                .cell(0, 4, 3)
+                .unwrap()
+                .walkable
+        );
         let start = Vec3::new(18., 10., 42.);
         cache_player(&scene, start);
         assert_eq!(scene.interact_mechanism(0, &start), Some(None));

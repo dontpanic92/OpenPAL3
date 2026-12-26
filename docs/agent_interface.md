@@ -2006,10 +2006,13 @@ PAL3 kind-24 pickups and kind-41 loot
 containers queue a direct walk toward the authored object position
 (`0x425f33`, `0x426ba0`, `0x42ee39`). A blocked step retires the walk and
 continues the action queue (`0x42f6de` through `0x42f793`), rather than
-cancelling the reward or requiring a path to the endpoint. The host retains
-collision checks during that walk and settles the reward once, after any
-container animation. Colored chests, switches and transports still use
-their route checks. The jump control is separate from interaction selection.
+cancelling the reward or requiring a path to the endpoint. The host checks
+the live NAV predicate (`0x421020`) before committing the position instead
+of relying on legacy floor-filtered clearance alone. In 璧山 (`M01/1`), the approach to 草鞋
+(`XA`, object 15) can otherwise enter cell `(213,123)`, whose live clearance
+is zero, and strand the actor after granting the item. The reward settles
+once, after any container animation. Colored chests, switches and transports
+still use their route checks. The jump control is separate from interaction selection.
 
 Right-click a landing point from an authored jump zone to jump in PAL3 or
 PAL3A. Yaobow also accepts a fresh **J** press in an authored zone as a

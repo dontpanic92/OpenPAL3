@@ -2503,13 +2503,16 @@ impl ScnScene {
             return;
         };
         let mut route = interaction.route.clone();
-        match self.walk_mechanism_route(
-            &player,
-            mechanism.layer as usize,
-            &interaction.target,
-            &mut route,
-            delta_sec,
-        ) {
+        let layer = mechanism.layer as usize;
+        let walk = if self.asset_mgr.game() == crate::GameType::PAL3
+            && let Ok(nav) = self.script_mutable_navigation()
+        {
+            // 0x42f6de checks the live NAV cell before committing a direct loot step.
+            self.walk_interaction_to(&player, layer, &interaction.target, delta_sec, Some(&nav))
+        } else {
+            self.walk_mechanism_route(&player, layer, &interaction.target, &mut route, delta_sec)
+        };
+        match walk {
             PickupWalk::Moving => {
                 mechanism
                     .pickup_mut()
