@@ -392,6 +392,10 @@ impl NpcFloor {
         }
     }
 
+    pub(super) fn can_project(&self, goal: Vec3) -> bool {
+        self.endpoint(goal).is_some()
+    }
+
     pub(super) fn route(&self, start: Vec3, goal: Vec3, radius: f32) -> Option<NpcRoute> {
         let start = self.endpoint(start)?;
         let goal = self.endpoint(goal)?;

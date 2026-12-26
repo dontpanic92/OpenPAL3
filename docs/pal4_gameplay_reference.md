@@ -18284,10 +18284,34 @@ the waiter. Replacing a same-key task for the same actor interrupts
 the newly installed route too, so the incoming task goes idle on
 its first poll; replacing an old task for a different actor does
 not stop the new actor's route. The port reuses floor navigation
-and binds each waiter to its own submission; it does not change
-the WalkTo or BackTo host rules. The separate wrapper replay
+and binds each waiter to its own submission without changing WalkTo.
+The separate wrapper replay
 adapted lookup, clip, hand, and route endpoints; live visual
 timing and loaded hand attachments were not compared.
+
+`giNpcBackTo` (slot 270, `0x5e1fd0`) independently follows the same
+floor projection and keyed task lifecycle. It sets speed to 45,
+retains `C02` or `Z02` if already selected, otherwise requests `C02`
+with `Z02` fallback, and sets `actor+0x604` to reverse facing.
+The actor update (`0x442180`) negates the horizontal route direction
+for yaw, not the route's XYZ. Completion requests `C01` or `Z01`
+before the low-byte sync waiter resumes. The two owned retail builds
+agree on admission, fallback, and same-key interruption.
+
+The stock calls are `M06::func2003@0x111e` (`MN001`, `-493.169891,
+0.2, -409.566498`, sync `0`) and `M13::func3003@0x4092` (`SN007`,
+`3307.614746, 1.079700, 1104.361694`, sync `1`). Separate native
+floor/actor replays constructed navigation from M06/4 and M13/1
+`*_floor.dff` and projected Y to `0.19999993` and `1.07972717`,
+respectively. At 45 units/sec the forward and backward controls
+published identical positions and opposite yaw through completion
+in both builds. M06 used the matching roster seed; M13 used an
+earlier `giNpcSetPos` in the same function. Neither is a live pose
+capture. The pose callbacks were adapted and optional BSP checks
+were not exercised in this replay. The port uses the shared authored
+floor route and captured task, not a scene-specific tween. It does
+not port native hand retirement here, and live animation timing
+remains unverified.
 
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:

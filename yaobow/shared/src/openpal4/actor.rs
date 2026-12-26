@@ -272,12 +272,17 @@ impl Pal4ActorAnimationController {
         Ok(())
     }
 
-    pub(super) fn play_script_run(&self) -> anyhow::Result<()> {
-        if !matches!(self.field_monster_clip.get(), Some("C03" | "Z02")) {
-            self.play_script_action("C03", 0)
+    pub(super) fn play_script_ground_move(
+        &self,
+        primary: &str,
+        animation: Pal4ActorAnimation,
+    ) -> anyhow::Result<()> {
+        let current = self.field_monster_clip.get();
+        if current != Some(primary) && current != Some("Z02") {
+            self.play_script_action(primary, 0)
                 .or_else(|_| self.play_script_action("Z02", 0))?;
         }
-        self.current.replace(Pal4ActorAnimation::Run);
+        self.current.replace(animation);
         Ok(())
     }
 
@@ -426,6 +431,9 @@ impl Pal4ActorAnimationController {
 
         if let Ok(anim) = anim {
             self.play_animation(anim.keyframes, anim.events, config);
+            if matches!(animation, Pal4ActorAnimation::Walk) {
+                self.field_monster_clip.set(Some("C02"));
+            }
             self.current.replace(animation);
         } else {
             log::error!(
@@ -541,7 +549,7 @@ impl Pal4ActorAnimationController {
         self.field_monster_clip.set(clip);
         if matches!(clip, Some("C01" | "Z01")) {
             self.current.replace(Pal4ActorAnimation::Idle);
-        } else if clip.is_some() {
+        } else if matches!(clip, Some("C03" | "Z02")) {
             self.current.replace(Pal4ActorAnimation::Run);
         }
         self.armature
@@ -585,7 +593,7 @@ impl Pal4ActorAnimationController {
 }
 
 fn field_monster_clip(name: &str) -> Option<&'static str> {
-    ["C01", "Z01", "Z02", "C03"]
+    ["C01", "Z01", "C02", "Z02", "C03"]
         .into_iter()
         .find(|clip| clip.eq_ignore_ascii_case(name))
 }

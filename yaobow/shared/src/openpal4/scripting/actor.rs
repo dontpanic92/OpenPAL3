@@ -11,7 +11,7 @@ use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationController},
     scene::{Pal4Scene, actor_animation_controller},
-    vm_context::{Pal4VmContext, ScriptNpcMotion},
+    vm_context::{Pal4VmContext, ScriptNpcGroundMotion},
 };
 
 pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -746,26 +746,28 @@ pub(super) fn npc_walk_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
     let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-    vm.vm_context
-        .npc_to(&npc_name, &Vec3::new(x, y, z), ScriptNpcMotion::Walk);
+    vm.vm_context.npc_walk_to(&npc_name, &Vec3::new(x, y, z));
     wait_npc_move(vm, npc_name, sync)
 }
 
 pub(super) fn npc_run_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
-    let task = get_str(vm, npc_file_str as usize)
-        .and_then(|name| vm.vm_context.start_npc_run(&name, Vec3::new(x, y, z)));
+    let task = get_str(vm, npc_file_str as usize).and_then(|name| {
+        vm.vm_context
+            .start_npc_ground_move(&name, Vec3::new(x, y, z), ScriptNpcGroundMotion::Run)
+    });
     wait_actor_blend(task, sync)
 }
 
 pub(super) fn npc_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32, x: f32, y: f32, z: f32, sync: i32);
 
-    let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-    vm.vm_context
-        .npc_to(&npc_name, &Vec3::new(x, y, z), ScriptNpcMotion::Back);
-    wait_npc_move(vm, npc_name, sync)
+    let task = get_str(vm, npc_file_str as usize).and_then(|name| {
+        vm.vm_context
+            .start_npc_ground_move(&name, Vec3::new(x, y, z), ScriptNpcGroundMotion::Back)
+    });
+    wait_actor_blend(task, sync)
 }
 
 pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
