@@ -1372,6 +1372,7 @@ impl Pal4VmContext {
             target: target.clone(),
             run,
             npc_walk: None,
+            cancelled: false,
         };
 
         let animation = if run {
@@ -1392,7 +1393,17 @@ impl Pal4VmContext {
         let player = self.map_player(player);
         self.moving_entities
             .borrow()
-            .contains_key(&ActorId::Player(player))
+            .get(&ActorId::Player(player))
+            .is_some_and(|movement| !movement.cancelled)
+    }
+
+    pub(super) fn set_script_player_visible(&self, slot: usize, visible: bool) {
+        set_script_player_visibility(
+            &self.scene.borrow(),
+            &mut self.moving_entities.borrow_mut(),
+            slot,
+            visible,
+        );
     }
 
     pub(super) fn end_player_move_effects(&self, player: i32) {
@@ -1507,6 +1518,7 @@ impl Pal4VmContext {
             target: target.clone(),
             run,
             npc_walk,
+            cancelled: false,
         };
 
         let animation = if run {
@@ -3576,6 +3588,19 @@ fn discard_block_npc_motion(moving: &mut HashMap<ActorId, MovingEntity>) {
     moving.retain(|actor, _| matches!(actor, ActorId::Player(_)));
 }
 
+fn set_script_player_visibility(
+    scene: &Pal4Scene,
+    moving: &mut HashMap<ActorId, MovingEntity>,
+    slot: usize,
+    visible: bool,
+) {
+    // Both native bindings detach first, even when showing an already-visible actor.
+    if let Some(motion) = moving.get_mut(&ActorId::Player(slot)) {
+        motion.cancelled = true;
+    }
+    scene.set_script_player_visible(slot, visible);
+}
+
 pub(super) enum ScriptNpcMotion {
     Walk,
     Run,
@@ -3595,6 +3620,7 @@ pub struct MovingEntity {
     pub(crate) target: Vec3,
     pub(crate) run: bool,
     npc_walk: Option<NpcWalkPhase>,
+    cancelled: bool,
 }
 
 impl MovingEntity {
@@ -3616,6 +3642,9 @@ impl MovingEntity {
     }
 
     fn step_from(&self, moving_distance: f32, pos: Vec3) -> Option<Vec3> {
+        if self.cancelled {
+            return None;
+        }
         let transform = self.entity.transform();
         let mut transform = transform.borrow_mut();
         let diff = Vec3::sub(&self.target, &pos);
@@ -4434,6 +4463,7 @@ mod tests {
             target: Vec3::new(100., 0., 0.),
             run,
             npc_walk,
+            cancelled: false,
         };
         let reentered_npc = ActorId::Npc("4104".into());
         let other_npc = ActorId::Npc("4102".into());
@@ -4451,6 +4481,48 @@ mod tests {
         assert!(!moving.contains_key(&reentered_npc));
         assert!(!moving.contains_key(&other_npc));
         assert!(!moving[&player].step(5.));
+    }
+
+    #[test]
+    fn cancelled_party_tween_finishes_without_publishing_another_pose() {
+        use super::{ActorId, MovingEntity, Pal4Scene, set_script_player_visibility};
+        use radiance::comdef::IEntityExt;
+        use std::collections::HashMap;
+
+        for visible in [false, true] {
+            let scene = Pal4Scene::new_empty();
+            scene.set_script_player_visible(1, true);
+            let mut motions: HashMap<_, _> = [0, 1]
+                .into_iter()
+                .map(|slot| {
+                    (
+                        ActorId::Player(slot),
+                        MovingEntity {
+                            entity: scene.get_player(slot),
+                            target: Vec3::new(100., 10., 20.),
+                            run: false,
+                            npc_walk: None,
+                            cancelled: false,
+                        },
+                    )
+                })
+                .collect();
+            let one = ActorId::Player(1);
+            assert!(!motions[&one].step(5.));
+            let transform = motions[&one].entity.transform();
+            let before = *transform.borrow().matrix();
+
+            set_script_player_visibility(&scene, &mut motions, 1, visible);
+            assert_eq!(scene.get_player(1).visible(), visible);
+            assert!(motions[&one].cancelled);
+            assert!(motions[&one].step(500.));
+            assert!(!motions[&ActorId::Player(0)].step(5.));
+            set_script_player_visibility(&scene, &mut motions, 1, true);
+            assert!(motions[&one].step(500.));
+            for row in 0..4 {
+                assert_eq!(transform.borrow().matrix()[row], before[row]);
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]

@@ -24140,6 +24140,35 @@ Both script show calls, `giPlayerSetVisible` (`0x5d2b70`) and
 `giPlayerCurrentSetVisible` (`0x5d45b0`), reattach through `0x51c0a0`,
 which calls `0x665750` with enable set. This resets the shown actor
 without changing the other party actors.
+
+The shipped `Q01.csb::func2005` witnesses transient party presence
+without directly changing the roster. It shows slot 1 at bytecode
+`0x00de`, walks it at `0x01fa`, then hides it at `0x0332`. It also moves
+slot 0 at `0x0376` and changes the two slots' visibility again later
+(`0x1746`, `0x175e`, `0x191c`, `0x1980`). This function directly calls
+neither `giPlayerInTeam` nor `giPlayerOutTeam` nor `giPlayerSetLeader`.
+The port's show/hide bindings likewise change scene actors independently
+of durable membership. Both native bindings detach even when showing
+an already-visible actor. Detach (`0x0051c130`) clears the actor's
+active flag (`+0x1f0`) and calls `0x00443a30` → `0x00603920`,
+which clears the route-active byte and its navigation binding without
+changing the actor's pose. Show sets the active flag and attaches a new
+navigation binding when the arena has one; it does not resume the old
+route. The field-load callback `0x0051b300` can rebind navigation even
+for an actor whose active flag remains clear, so an unshown actor's
+navigation binding is not synonymous with visibility or roster status.
+
+Both dumps replayed indexed hide, current-leader hide, and show of an
+already-visible slot during an active route. Each kept the last pose and
+released the existing move waiter on its next poll. Invoking the field-load
+attachment callback on the hidden slot restored its navigation binding
+but not the active flag; explicitly showing it still did not restart the
+route. The replay uses a synthetic route and substitutes RenderWare and
+effect endpoints; it does not run the full authored block transition.
+OpenPAL4 cancels only that slot's scripted tween in both bindings. The
+wait sees an inactive move immediately, and the next motion tick settles
+the previous clip without publishing another pose.
+
 The projector allocates a 64-pixel source raster and, with
 the shipped settings, downsamples to 32 pixels and applies two blur
 iterations (`0x5fba90`, `0x5fccd0`, `0x5fcef0`). Its orthographic camera

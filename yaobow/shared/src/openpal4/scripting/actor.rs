@@ -20,15 +20,9 @@ pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 
 pub(super) fn player_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, is_visible: i32);
-    set_script_player_visible(vm, player_id as usize, is_visible as u8 != 0);
-    Pal4FunctionState::Completed
-}
-
-fn set_script_player_visible(vm: &ScriptVm<Pal4VmContext>, player_id: usize, visible: bool) {
     vm.vm_context()
-        .scene
-        .borrow()
-        .set_script_player_visible(player_id, visible);
+        .set_script_player_visible(player_id as usize, is_visible as u8 != 0);
+    Pal4FunctionState::Completed
 }
 
 pub(super) fn player_attach_collision(
@@ -138,7 +132,8 @@ pub(super) fn player_current_set_visible(
 ) -> Pal4FunctionState {
     as_params!(vm, is_visible: i32);
     let leader = vm.vm_context.leader();
-    set_script_player_visible(vm, leader, is_visible as u8 != 0);
+    vm.vm_context()
+        .set_script_player_visible(leader, is_visible as u8 != 0);
     Pal4FunctionState::Completed
 }
 
