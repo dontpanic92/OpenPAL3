@@ -126,7 +126,7 @@ pub fn execute_skill_chain(
     );
 }
 
-pub(super) fn rebuild_knockout_passives(
+pub(super) fn rebuild_permanent_passives(
     sim: &mut BattleSimulation,
     actor_id: CombatantId,
     events: &mut Vec<CombatEvent>,
@@ -2945,7 +2945,7 @@ mod tests {
                     BattleConfig::default(),
                 );
                 if reserve {
-                    sim.reserve_enemies.push_back(2501);
+                    sim.queue_test_reserve_enemy(2501);
                 }
 
                 let mut events = Vec::new();

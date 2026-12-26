@@ -695,12 +695,12 @@ impl Pal4Service {
                 if let Some(auto_fight) = params.auto_fight {
                     config.auto_fight = auto_fight;
                 }
-                let monsters: Vec<(i32, usize)> = params
+                let monsters = params
                     .monsters
                     .into_iter()
                     .take(6)
                     .enumerate()
-                    .map(|(slot, id)| (id, slot))
+                    .map(|(slot, id)| super::combat::EncounterMonster::new(id, slot))
                     .collect();
                 self.session.borrow().request_battle(PendingBattleRequest {
                     config,

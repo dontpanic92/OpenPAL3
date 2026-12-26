@@ -59,7 +59,13 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
     assert_eq!(req.config.round_limit, 3);
     assert_eq!(req.config.round_limit_monster_id, 401);
     assert_eq!(req.config.round_limit_outcome, 2);
-    assert_eq!(req.monsters, vec![(401, 0), (402, 1)]);
+    assert_eq!(
+        req.monsters,
+        vec![
+            shared::openpal4::combat::EncounterMonster::new(401, 0),
+            shared::openpal4::combat::EncounterMonster::new(402, 1),
+        ]
+    );
 
     let dummy_settlement = BattleSettlement {
         outcome: BattleOutcome::Victory,

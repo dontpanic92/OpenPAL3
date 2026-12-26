@@ -15,8 +15,8 @@ use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
 use super::state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
-    Combatant, CombatantId, CombatantStats, EncounterAdvantage, HpState, PhysicalImpact,
-    PrizeTracker, ReserveMember, StatusKind,
+    Combatant, CombatantId, CombatantStats, EncounterAdvantage, EncounterMonster, HpState,
+    PhysicalImpact, PrizeTracker, ReserveMember, StatusKind,
 };
 
 pub const MAX_ACTIVE_PLAYERS: usize = 3;
@@ -187,7 +187,10 @@ pub struct BattleSimulation {
     /// Off-field reserve monsters (`pal4_dump.exe` `0x57a410` / `0x57a690`, `[m + 0x33c] == 0`):
     /// overflow monsters (`#7+`) from chained encounters or `>6` `giAddCombatMonster` calls
     /// that immediately enter a freed slot `0..5` whenever an active monster dies or flees.
-    pub reserve_enemies: VecDeque<i32>,
+    pub(super) reserve_enemies: VecDeque<Combatant>,
+    // Skill resolution can address the one monster being initialized or refreshed without
+    // registering it in the active roster or exposing waiting monsters as valid targets.
+    initializing_monster: Option<Combatant>,
     pub combatants: Vec<Combatant>,
     pub reserve: Vec<ReserveMember>,
     pub prize_tracker: PrizeTracker,
@@ -252,15 +255,21 @@ impl BattleSimulation {
         monsters: &[(i32, usize)],
         config: BattleConfig,
     ) -> Result<Self> {
+        let monsters: Vec<_> = monsters
+            .iter()
+            .map(|&(id, slot)| EncounterMonster::new(id, slot))
+            .collect();
         let rng = CombatRng::new(config.rng_seed);
-        Self::from_party_and_monster_slots_with_rng(gameplay, catalog, state, monsters, config, rng)
+        Self::from_party_and_encounter_monsters_with_rng(
+            gameplay, catalog, state, &monsters, config, rng,
+        )
     }
 
-    pub(crate) fn from_party_and_monster_slots_with_rng(
+    pub(crate) fn from_party_and_encounter_monsters_with_rng(
         gameplay: Rc<GameplayCatalog>,
         catalog: Rc<CombatCatalog>,
         state: &Pal4PersistentState,
-        monsters: &[(i32, usize)],
+        monsters: &[EncounterMonster],
         mut config: BattleConfig,
         rng: CombatRng,
     ) -> Result<Self> {
@@ -428,37 +437,33 @@ impl BattleSimulation {
 
         let mut any_boss = false;
         let mut used_slots = [false; MAX_ENEMIES];
-        let mut placed_monsters: Vec<(i32, usize)> =
-            Vec::with_capacity(monsters.len().min(MAX_ENEMIES));
-        let mut deferred_monsters: Vec<i32> = Vec::new();
-        let mut reserve_enemies: VecDeque<i32> = VecDeque::new();
+        let mut placed_monsters = Vec::with_capacity(monsters.len());
+        let mut deferred_monsters = Vec::new();
         // `pal4_dump.exe` (`0x574d60..0x574ee6` + `0x57a410`):
         // Pass 1 places explicit `slot < 6` monsters into unoccupied slots;
         // Pass 2 assigns deferred/auto (`>= 6` or colliding) monsters to the first free
         // slot in `0..6`; any monster beyond the 6 active slots waits in `reserve_enemies`
         // (`[m + 0x33c] == 0`) and enters immediately when an active monster dies (`0x57a690`).
-        for &(monster_id, req_slot) in monsters {
+        for &entry in monsters {
+            let req_slot = entry.preferred_slot;
             if req_slot < MAX_ENEMIES && !used_slots[req_slot] {
                 used_slots[req_slot] = true;
-                placed_monsters.push((monster_id, req_slot));
+                placed_monsters.push((entry, Some(req_slot)));
             } else {
-                deferred_monsters.push(monster_id);
+                deferred_monsters.push(entry);
             }
         }
-        for monster_id in deferred_monsters {
-            if let Some(free_slot) = used_slots.iter().position(|&used| !used) {
+        for entry in deferred_monsters {
+            let slot = used_slots.iter().position(|&used| !used);
+            if let Some(free_slot) = slot {
                 used_slots[free_slot] = true;
-                placed_monsters.push((monster_id, free_slot));
-            } else {
-                if let Some(def) = catalog.monsters.get(&monster_id) {
-                    if def.is_boss {
-                        any_boss = true;
-                    }
-                    reserve_enemies.push_back(monster_id);
-                }
             }
+            placed_monsters.push((entry, slot));
         }
-        for (monster_id, slot) in placed_monsters {
+        let mut initial_marks = Vec::new();
+        let mut waiting_monsters = Vec::new();
+        for (entry, slot) in placed_monsters {
+            let monster_id = entry.monster_id;
             let def = catalog
                 .monsters
                 .get(&monster_id)
@@ -466,9 +471,17 @@ impl BattleSimulation {
             if def.is_boss {
                 any_boss = true;
             }
-            let mut monster = Combatant::from_monster(next_id, slot, def, 0.0);
+            let mut monster =
+                Combatant::from_monster(next_id, slot.unwrap_or(MAX_ENEMIES), def, 0.0);
             enroll_monster_passive_skills(&mut monster, &gameplay);
-            combatants.push(monster);
+            if slot.is_some() {
+                if entry.monster_ab_state == 1 {
+                    initial_marks.push(next_id);
+                }
+                combatants.push(monster);
+            } else {
+                waiting_monsters.push((monster, entry.monster_ab_state));
+            }
             next_id += 1;
         }
 
@@ -490,7 +503,8 @@ impl BattleSimulation {
             pending_waves,
             next_combatant_id: next_id,
             defeated_monsters: Vec::new(),
-            reserve_enemies,
+            reserve_enemies: VecDeque::new(),
+            initializing_monster: None,
             combatants,
             reserve,
             prize_tracker: PrizeTracker::default(),
@@ -522,7 +536,12 @@ impl BattleSimulation {
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
-        sim.apply_initial_monster_ab_states(&mut init_events);
+        for id in initial_marks {
+            sim.apply_initial_monster_ab_state(id, 1, &mut init_events);
+        }
+        for (monster, state) in waiting_monsters {
+            sim.initialize_reserve_enemy(monster, state);
+        }
         sim.initialize_atb_bars();
         Ok(sim)
     }
@@ -530,22 +549,38 @@ impl BattleSimulation {
     /// Applies initial monster abnormal states (`cbMonsterManager::addMonster`,
     /// `pal4_dump.exe` `0x533390..0x5333a7`): when `MonsterAbState == 1`, calls
     /// `addState(17020, self)` on the newly spawned monster.
-    fn apply_initial_monster_ab_states(&mut self, events: &mut Vec<CombatEvent>) {
-        if self.config.monster_ab_states.is_empty() {
-            return;
-        }
-        let targets: Vec<CombatantId> = self
-            .combatants
-            .iter()
-            .filter(|c| c.side == CombatSide::Enemy)
-            .enumerate()
-            .filter_map(|(idx, c)| {
-                (self.config.monster_ab_states.get(idx).copied() == Some(1)).then_some(c.id)
-            })
-            .collect();
-        for enemy_id in targets {
+    fn apply_initial_monster_ab_state(
+        &mut self,
+        enemy_id: CombatantId,
+        state: i32,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        if state == 1 {
             execute_skill_chain(self, enemy_id, 17020, None, 0.0, &[enemy_id], events, 0);
         }
+    }
+
+    fn initialize_reserve_enemy(&mut self, monster: Combatant, state: i32) {
+        let id = monster.id;
+        self.initializing_monster = Some(monster);
+        let mut events = Vec::new();
+        self.apply_everlasting_skills_for(id, &mut events);
+        self.apply_initial_monster_ab_state(id, state, &mut events);
+        let monster = self
+            .initializing_monster
+            .take()
+            .expect("initializing reserve enemy");
+        self.reserve_enemies.push_back(monster);
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_test_reserve_enemy(&mut self, monster_id: i32) {
+        let id = self.next_combatant_id;
+        self.next_combatant_id += 1;
+        let mut monster =
+            Combatant::from_monster(id, MAX_ENEMIES, &self.catalog.monsters[&monster_id], 0.0);
+        enroll_monster_passive_skills(&mut monster, &self.gameplay);
+        self.initialize_reserve_enemy(monster, 0);
     }
 
     /// Initializes battle-start ATB bars matching `cbActionSequence::initATB`
@@ -631,6 +666,7 @@ impl BattleSimulation {
             next_combatant_id,
             defeated_monsters: Vec::new(),
             reserve_enemies: VecDeque::new(),
+            initializing_monster: None,
             combatants,
             reserve: Vec::new(),
             prize_tracker: PrizeTracker::default(),
@@ -675,11 +711,17 @@ impl BattleSimulation {
     }
 
     pub fn combatant(&self, id: CombatantId) -> Option<&Combatant> {
-        self.combatants.iter().find(|c| c.id == id)
+        self.combatants
+            .iter()
+            .chain(self.initializing_monster.iter())
+            .find(|c| c.id == id)
     }
 
     pub fn combatant_mut(&mut self, id: CombatantId) -> Option<&mut Combatant> {
-        self.combatants.iter_mut().find(|c| c.id == id)
+        self.combatants
+            .iter_mut()
+            .chain(self.initializing_monster.iter_mut())
+            .find(|c| c.id == id)
     }
 
     pub fn alive_ids(&self, side: CombatSide) -> Vec<CombatantId> {
@@ -1808,32 +1850,36 @@ impl BattleSimulation {
         else {
             return false;
         };
-        while let Some(next_id) = self.reserve_enemies.pop_front() {
-            let Some(def) = self.catalog.monsters.get(&next_id) else {
-                continue;
-            };
-            let dead = self.combatants.remove(dead_idx);
-            let slot = dead.slot;
-            if !dead.fled {
-                self.defeated_monsters.push(dead);
-            }
-            if def.is_boss {
-                self.config.allow_flee = false;
-            }
-            let spawned_id = self.next_combatant_id;
-            self.next_combatant_id += 1;
-            let mut monster = Combatant::from_monster(spawned_id, slot, def, 0.0);
-            enroll_monster_passive_skills(&mut monster, &self.gameplay);
-            self.combatants.push(monster);
-            self.apply_everlasting_skills_for(spawned_id, events);
-            events.push(CombatEvent::ReserveEnemyEntered {
-                replaced_id,
-                spawned_id,
-                slot,
-            });
-            return true;
+        let Some(mut monster) = self.reserve_enemies.pop_front() else {
+            return false;
+        };
+        let dead = self.combatants.remove(dead_idx);
+        let slot = dead.slot;
+        if !dead.fled {
+            self.defeated_monsters.push(dead);
         }
-        false
+        if monster.is_boss {
+            self.config.allow_flee = false;
+        }
+        let spawned_id = monster.id;
+        monster.slot = slot;
+        monster.atb_progress = 0.0;
+        // Retail refreshes the waiting actor before stage join, without replaying its encounter mark.
+        monster.statuses.clear();
+        self.initializing_monster = Some(monster);
+        super::skills::rebuild_permanent_passives(self, spawned_id, events);
+        let mut monster = self
+            .initializing_monster
+            .take()
+            .expect("refreshing reserve enemy");
+        monster.clamp_rebuilt_resources();
+        self.combatants.push(monster);
+        events.push(CombatEvent::ReserveEnemyEntered {
+            replaced_id,
+            spawned_id,
+            slot,
+        });
+        true
     }
 
     /// Summon a monster via skill `9115` (`pal4_dump.exe` `0x57f700` -> `0x57a360` ->
@@ -1845,7 +1891,7 @@ impl BattleSimulation {
     ///   EXP/money/drops while keeping one enemy per slot.
     /// - Starts the summoned monster with ATB `0.0` (`enterField` `0x52cce0`) and advances
     ///   `next_combatant_id`.
-    /// - If all `MAX_ENEMIES` slots are occupied by alive enemies, queues `monster_id` into
+    /// - If all `MAX_ENEMIES` slots are occupied by alive enemies, queues the initialized actor in
     ///   `reserve_enemies` so it enters the battlefield as soon as a slot frees up.
     pub(crate) fn summon_monster(
         &mut self,
@@ -1861,8 +1907,12 @@ impl BattleSimulation {
                 .any(|c| c.side == CombatSide::Enemy && c.alive() && c.slot == slot)
         });
 
+        let id = self.next_combatant_id;
+        self.next_combatant_id += 1;
+        let mut monster = Combatant::from_monster(id, free_slot.unwrap_or(MAX_ENEMIES), &def, 0.0);
+        enroll_monster_passive_skills(&mut monster, &self.gameplay);
         let Some(slot) = free_slot else {
-            self.reserve_enemies.push_back(monster_id);
+            self.initialize_reserve_enemy(monster, 0);
             return None;
         };
 
@@ -1876,10 +1926,6 @@ impl BattleSimulation {
             self.defeated_monsters.push(dead);
         }
 
-        let id = self.next_combatant_id;
-        self.next_combatant_id += 1;
-        let mut monster = Combatant::from_monster(id, slot, &def, 0.0);
-        enroll_monster_passive_skills(&mut monster, &self.gameplay);
         self.combatants.push(monster);
         self.apply_everlasting_skills_for(id, events);
         Some(id)
@@ -3802,7 +3848,7 @@ impl BattleSimulation {
         tgt.statuses.clear();
         tgt.atb_progress = 0.0;
         tgt.defending = false;
-        super::skills::rebuild_knockout_passives(self, target_id, events);
+        super::skills::rebuild_permanent_passives(self, target_id, events);
         if side == CombatSide::Enemy {
             self.prize_tracker.record(PrizeCategory::MonsterDead);
             let credited_actor = attacker_id.filter(|&attacker| attacker != target_id);
@@ -5943,7 +5989,7 @@ mod tests {
             },
         );
         if with_reserve {
-            sim.reserve_enemies.push_back(2007);
+            sim.queue_test_reserve_enemy(2007);
         }
         sim.execute_command(0, CombatCommand::Attack { target: 1 })
             .unwrap();
@@ -7532,44 +7578,181 @@ mod tests {
     }
 
     #[test]
-    fn monster_ab_state_applies_skill_17020_on_battle_start() {
+    fn encounter_monster_flags_follow_entries_through_placement_and_reserve_promotion() {
+        use crate::openpal4::gameplay::{MagicDefinition, SkillDefinition};
+
         let mut gp = GameplayCatalog::default();
         gp.skills.insert(
             17020,
-            crate::openpal4::gameplay::SkillDefinition {
-                kind: 1,
-                trigger: 0,
+            SkillDefinition {
+                kind: 0,
+                trigger: 1,
                 attached: 0,
-                duration: 2,
-                mutex: 0,
-                status: 4, // Sleep
+                duration: 3,
+                mutex: 40,
+                status: 5,
                 function: 9100,
-                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                parameters: [1.0, 0.0, 0.0, 40.0, 6.0, 2.0, 0.0, 0.0, 0.0],
             },
         );
-        let mut sim = BattleSimulation::from_combatants(
+        gp.skills.insert(
+            9000,
+            SkillDefinition {
+                kind: 0,
+                trigger: 1,
+                attached: 0,
+                duration: -1,
+                mutex: 0,
+                status: 0,
+                function: 9100,
+                parameters: [1.0, 0.0, 0.0, 39.0, 2.0, 2.0, 0.0, 0.0, 0.0],
+            },
+        );
+        gp.magics.insert(
+            900,
+            MagicDefinition {
+                id: 900,
+                name: String::new(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 9000,
+                consumed_mp: 0,
+                target: 0,
+                ai_cmd_type: 3,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2501,
+            super::super::catalog::MonsterDefinition {
+                id: 2501,
+                magics: [900, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).hp = 500;
+        let entries = [
+            (3, 0),
+            (3, 1),
+            (0, 1),
+            (1, 2),
+            (4, 1),
+            (5, 0),
+            (6, 1),
+            (6, 0),
+        ]
+        .map(|(preferred_slot, monster_ab_state)| EncounterMonster {
+            monster_id: 2501,
+            preferred_slot,
+            monster_ab_state,
+        });
+        let mut sim = BattleSimulation::from_party_and_encounter_monsters_with_rng(
             Rc::new(gp),
-            Rc::new(CombatCatalog::default()),
-            vec![
-                make_combatant(0, CombatSide::Player, 50, 500, 50),
-                make_combatant(1, CombatSide::Enemy, 50, 500, 50),
-                make_combatant(2, CombatSide::Enemy, 50, 500, 50),
-            ],
-            BattleConfig {
-                monster_ab_states: vec![0, 1],
-                ..BattleConfig::default()
-            },
-        );
+            Rc::new(catalog),
+            &state,
+            &entries,
+            BattleConfig::default(),
+            CombatRng::new(1),
+        )
+        .unwrap();
+        let enemy_in_slot = |sim: &BattleSimulation, slot| {
+            sim.combatants
+                .iter()
+                .find(|c| c.side == CombatSide::Enemy && c.slot == slot)
+                .unwrap()
+                .id
+        };
+        for (slot, marked) in [
+            (0, true),
+            (1, false),
+            (2, true),
+            (3, false),
+            (4, true),
+            (5, false),
+        ] {
+            assert_eq!(
+                sim.combatant(enemy_in_slot(&sim, slot))
+                    .unwrap()
+                    .has_status(StatusKind::Disorder),
+                marked,
+                "slot {slot}"
+            );
+        }
+        let [marked, unmarked] = [sim.reserve_enemies[0].id, sim.reserve_enemies[1].id];
+        let assert_off_field = |sim: &BattleSimulation| {
+            assert!(sim.combatant(marked).is_none());
+            assert!(sim.combatant(unmarked).is_none());
+            let reserve = &sim.reserve_enemies[0];
+            assert_eq!(reserve.atb_progress, 0.0);
+            let disorder = reserve
+                .statuses
+                .iter()
+                .find(|s| s.skill_id == 17020)
+                .unwrap();
+            assert_eq!(disorder.kind, StatusKind::Disorder);
+            assert_eq!(disorder.remaining_turns, 3);
+            assert!(!sim.reserve_enemies[1].has_status(StatusKind::Disorder));
+        };
+        assert_off_field(&sim);
+        let active = enemy_in_slot(&sim, 2);
+        let initial_atb = sim.combatant(active).unwrap().atb_progress;
+        sim.tick(1.0);
+        assert!(sim.combatant(active).unwrap().atb_progress > initial_atb);
+        assert_off_field(&sim);
+
         let mut events = Vec::new();
-        sim.apply_initial_monster_ab_states(&mut events);
+        for _ in 0..3 {
+            sim.tick_actor_statuses(active, &mut events);
+        }
         assert!(
-            !sim.combatant(1).unwrap().has_status(StatusKind::Sleep),
-            "enemy with MonsterAbState == 0 must not receive skill 17020"
+            !sim.combatant(active)
+                .unwrap()
+                .has_status(StatusKind::Disorder)
         );
-        assert!(
-            sim.combatant(2).unwrap().has_status(StatusKind::Sleep),
-            "enemy with MonsterAbState == 1 must receive skill 17020 (0x533390)"
-        );
+        assert_off_field(&sim);
+
+        for (slot, spawned_id) in [(2, marked), (4, unmarked)] {
+            let replaced_id = enemy_in_slot(&sim, slot);
+            sim.combatant_mut(replaced_id).unwrap().hp = 0;
+            events.clear();
+            assert!(sim.promote_reserve_enemy(replaced_id, &mut events));
+            assert!(
+                matches!(events.last(), Some(CombatEvent::ReserveEnemyEntered {
+                replaced_id: replaced, spawned_id: spawned, slot: entered_slot,
+            }) if (*replaced, *spawned, *entered_slot) == (replaced_id, spawned_id, slot))
+            );
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                CombatEvent::StatusApplied {
+                    skill_id: 17020,
+                    ..
+                }
+            )));
+            let promoted = sim.combatant(spawned_id).unwrap();
+            assert_eq!(promoted.atb_progress, 0.0);
+            assert_eq!(
+                promoted
+                    .statuses
+                    .iter()
+                    .map(|s| s.skill_id)
+                    .collect::<Vec<_>>(),
+                [9000]
+            );
+            for _ in 0..3 {
+                sim.tick_actor_statuses(spawned_id, &mut events);
+                assert!(
+                    !sim.combatant(spawned_id)
+                        .unwrap()
+                        .has_status(StatusKind::Disorder)
+                );
+            }
+        }
     }
 
     #[test]
@@ -8694,11 +8877,11 @@ mod tests {
         let mut state = Pal4PersistentState::new("PAL4".to_string());
         state.player_mut(0).in_team = true;
         let start = |rng| {
-            BattleSimulation::from_party_and_monster_slots_with_rng(
+            BattleSimulation::from_party_and_encounter_monsters_with_rng(
                 gameplay.clone(),
                 catalog.clone(),
                 &state,
-                &[(1001, 0)],
+                &[EncounterMonster::new(1001, 0)],
                 BattleConfig::default(),
                 rng,
             )
@@ -8817,7 +9000,7 @@ mod tests {
                 BattleConfig::default(),
             );
             if with_reserve {
-                sim.reserve_enemies.push_back(2007);
+                sim.queue_test_reserve_enemy(2007);
             }
             let events = sim
                 .execute_command(0, CombatCommand::Attack { target: 1 })
@@ -8887,7 +9070,7 @@ mod tests {
             6
         );
         assert_eq!(sim.reserve_enemies.len(), 1);
-        assert_eq!(sim.reserve_enemies[0], 2007);
+        assert_eq!(sim.reserve_enemies[0].monster_id, Some(2007));
 
         // Give player huge attack + guaranteed hit to one-shot enemy in slot 2 (monster 2003).
         let player_id = sim
@@ -9175,7 +9358,7 @@ mod tests {
             "7th monster must queue into reserve_enemies instead of dropping"
         );
         assert_eq!(sim.reserve_enemies.len(), 1);
-        assert_eq!(sim.reserve_enemies[0], 4003);
+        assert_eq!(sim.reserve_enemies[0].monster_id, Some(4003));
 
         // Killing slot 4 enemy immediately promotes the queued summoned monster 4003 into slot 4.
         let slot4_id = sim

@@ -204,16 +204,16 @@ impl Pal4BattleDirector {
         if monsters.is_empty() {
             // Fallback to first monster in catalog if script called giStartCombat without monsters.
             if let Some(&first_id) = catalog.monsters.keys().next() {
-                monsters.push((first_id, 1));
+                monsters.push(super::EncounterMonster::new(first_id, 1));
             } else {
-                monsters.push((1, 1));
+                monsters.push(super::EncounterMonster::new(1, 1));
             }
         }
         let sim = {
             let sess = session.borrow();
             let state = sess.state();
             config.favor = std::array::from_fn(|role| state.player_favor(role as i32, role as i32));
-            BattleSimulation::from_party_and_monster_slots_with_rng(
+            BattleSimulation::from_party_and_encounter_monsters_with_rng(
                 gameplay,
                 catalog,
                 state,
@@ -1622,7 +1622,7 @@ mod tests {
                 ComRc::from_object(ReturnDirector),
                 PendingBattleRequest {
                     config: super::super::BattleConfig::default(),
-                    monsters: vec![(2501, 0)],
+                    monsters: vec![super::super::EncounterMonster::new(2501, 0)],
                     source_monster_names: vec![],
                     seed: Some(1),
                 },

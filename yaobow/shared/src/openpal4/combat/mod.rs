@@ -18,5 +18,5 @@ pub use rng::CombatRng;
 pub use settlement::{BattleSettlement, CombatGrade};
 pub use state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
-    CombatantId, EncounterAdvantage, MidBattleCondition, MidBattleTrigger,
+    CombatantId, EncounterAdvantage, EncounterMonster, MidBattleCondition, MidBattleTrigger,
 };

@@ -8694,7 +8694,7 @@ mod tests {
                 Default::default(),
             );
             if lethal {
-                sim.reserve_enemies.push_back(target_def.id);
+                sim.queue_test_reserve_enemy(target_def.id);
             }
             sim.enable_timed_actions();
             sim.phase = BattlePhase::AwaitingPlayerCommand(0);
@@ -8798,7 +8798,7 @@ mod tests {
             vec![attacker, target],
             Default::default(),
         );
-        sim.reserve_enemies.push_back(def.id);
+        sim.queue_test_reserve_enemy(def.id);
         sim.phase = BattlePhase::AwaitingPlayerCommand(0);
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         pres.scene.load();
@@ -9746,7 +9746,7 @@ mod tests {
             vec![caster, target],
             Default::default(),
         );
-        sim.reserve_enemies.push_back(def.id);
+        sim.queue_test_reserve_enemy(def.id);
         sim.enable_timed_actions();
         sim.phase = BattlePhase::AwaitingPlayerCommand(0);
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
@@ -10732,7 +10732,7 @@ mod tests {
             .transform()
             .borrow_mut()
             .set_matrix(*outgoing_frame.matrix());
-        sim.reserve_enemies.push_back(def.id);
+        sim.queue_test_reserve_enemy(def.id);
         let mut events = vec![CombatEvent::MagicCast {
             caster: 0,
             magic_id: 1,
@@ -11396,7 +11396,8 @@ mod tests {
             vec![attacker, outgoing],
             BattleConfig::default(),
         );
-        sim.reserve_enemies.extend([2, 2]);
+        sim.queue_test_reserve_enemy(2);
+        sim.queue_test_reserve_enemy(2);
         let mut presentation =
             CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         let outgoing_pos = presentation.actors[&1].home_pos;

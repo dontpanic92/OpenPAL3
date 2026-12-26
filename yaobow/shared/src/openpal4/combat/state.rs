@@ -897,6 +897,26 @@ pub enum EncounterAdvantage {
     EnemyAmbush,
 }
 
+/// One encounter roster entry, distinct from any other entry with the same monster ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncounterMonster {
+    pub monster_id: i32,
+    /// Preferred slot; values outside the active formation defer placement.
+    pub preferred_slot: usize,
+    /// Native `MonsterAbState`: 1 requests self-sourced skill 17020 at initialization.
+    pub monster_ab_state: i32,
+}
+
+impl EncounterMonster {
+    pub fn new(monster_id: i32, preferred_slot: usize) -> Self {
+        Self {
+            monster_id,
+            preferred_slot,
+            monster_ab_state: 0,
+        }
+    }
+}
+
 /// Encounter configuration populated by `giConfigCombat*` syscalls or world encounters.
 #[derive(Debug, Clone)]
 pub struct BattleConfig {
@@ -932,9 +952,6 @@ pub struct BattleConfig {
     pub forbidden_skills: std::collections::BTreeSet<(usize, i32)>,
     /// Optional mid-battle scripted dialogue/event triggers (start/turn/boss HP thresholds).
     pub mid_battle_triggers: Vec<MidBattleTrigger>,
-    /// Per-monster initial abnormal state flags (`MonsterAbState` from field encounter;
-    /// `1` applies Skill `17020` per `cbMonsterManager::addMonster` at `0x533390`).
-    pub monster_ab_states: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -976,7 +993,6 @@ impl Default for BattleConfig {
             allow_defeat_continue: false,
             forbidden_skills: std::collections::BTreeSet::new(),
             mid_battle_triggers: Vec::new(),
-            monster_ab_states: Vec::new(),
         }
     }
 }

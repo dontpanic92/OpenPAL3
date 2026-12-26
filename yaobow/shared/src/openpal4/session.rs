@@ -23,7 +23,7 @@ use std::rc::Rc;
 use radiance::math::{Transform, Vec3};
 use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
-use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
+use super::combat::{BattleConfig, BattleOutcome, BattleSettlement, EncounterMonster};
 use super::gameplay::GameplayCatalog;
 use super::save_slots::BrowserMemory;
 use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
@@ -32,8 +32,8 @@ use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
 /// `giConfigCombat*` syscalls prior to `giStartCombat(combat_scene)`.
 #[derive(Debug, Clone, Default)]
 pub struct StagedCombatSetup {
-    /// `(monster_id, slot_0_to_5)` pairs added by `giAddCombatMonster`.
-    pub monsters: Vec<(i32, usize)>,
+    /// Entries added by `giAddCombatMonster`.
+    pub monsters: Vec<EncounterMonster>,
     /// `bMustWin` from `giConfigCombatParam` (`None` = default must-win; `Some(false)` = scripted loss allowed).
     pub must_win: Option<bool>,
     pub round_limit: i32,
@@ -50,8 +50,7 @@ pub struct StagedCombatSetup {
 #[derive(Debug, Clone)]
 pub struct PendingBattleRequest {
     pub config: BattleConfig,
-    /// `(monster_id, slot_0_to_5)` pairs to spawn into the battle.
-    pub monsters: Vec<(i32, usize)>,
+    pub monsters: Vec<EncounterMonster>,
     /// World monster entity names involved in this encounter (1 for normal
     /// encounters, >1 for chain battles), so Story mode can hide them on
     /// Victory or apply cooldown on Flee.
@@ -974,7 +973,7 @@ impl Pal4Session {
             .staged_combat
             .borrow_mut()
             .monsters
-            .push((monster_id, slot.min(5)));
+            .push(EncounterMonster::new(monster_id, slot.min(5)));
     }
 
     pub fn config_staged_combat_param(

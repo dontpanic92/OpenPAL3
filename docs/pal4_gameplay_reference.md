@@ -11996,6 +11996,25 @@ similarity does not establish that it implements the marker command.
 Slot 195 remains unchanged rather than adding a flag without its two
 action consumers.
 
+#### Encounter monster setup and reserve refresh
+
+OpenPAL4 carries the monster ID, requested formation slot and native
+`MonsterAbState` together on each encounter descriptor. Primary and
+chained groups pass their requested slots to one placement pass: valid
+free slots first, then deferred entries in original order. Duplicate IDs
+and slot collisions do not change which entry carries the flag.
+
+Both owned retail builds dispatch stock skill 17020 (three-turn Disorder)
+against the newly initialized monster itself for flag 1, including
+off-field reserves (`0x00533390`). OpenPAL4 likewise initializes the
+reserve without enrolling it in the active roster or ATB. Promotion
+moves that same instance into the freed slot, clearing existing statuses
+and rebuilding configured permanent passives before the stage entry
+event. It does not dispatch the encounter flag again, matching the
+native refresh before `me_join_stage` (`0x0057a690` → `0x0052cce0`).
+The field action and contact scan that would supply nonzero flags are
+not ported by this change.
+
 ### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
 
 Inspection of owned `pal4_dump.exe` (`0x0044fea0` Equipment list builder,

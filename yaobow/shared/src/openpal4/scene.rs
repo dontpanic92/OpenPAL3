@@ -38,6 +38,8 @@ use super::{
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
     combat::{
+        EncounterMonster,
+        battle::MAX_ENEMIES,
         eft_player::{EftCameraPose, EftCombatPlayer, THUNDER_PASS, parse_hef_strip_system},
         presentation::{find_eft_socket, find_named_child, load_weapon_entity, weapon_blade_pairs},
     },
@@ -372,35 +374,17 @@ pub fn classify_field_encounter_advantage(
     }
 }
 
-/// Assigns up to 6 monsters to 0-based formation slots (`0..6`) matching
-/// `pal4_dump.exe` `0x574dae..0x574e16`:
-/// - Pass 1 places each monster with a valid, unoccupied `preferred_slot < 6`
-///   directly into that slot.
-/// - Pass 2 places remaining monsters (missing/out-of-range/colliding slot)
-///   into the lowest unoccupied slots in `0..6`.
-pub fn assign_monster_formation_slots(
-    monster_ids: &[i32],
-    preferred_slots: &[Option<usize>],
-) -> Vec<(i32, usize)> {
-    let mut occupied = [false; 6];
-    let mut assigned = Vec::with_capacity(monster_ids.len().min(6));
-    let mut overflow = Vec::new();
-    for (i, &id) in monster_ids.iter().take(6).enumerate() {
-        let pref = preferred_slots.get(i).copied().flatten();
-        if let Some(slot) = pref.filter(|&s| s < 6 && !occupied[s]) {
-            occupied[slot] = true;
-            assigned.push((id, slot));
-        } else {
-            overflow.push(id);
-        }
-    }
-    for id in overflow {
-        if let Some(slot) = occupied.iter().position(|&used| !used) {
-            occupied[slot] = true;
-            assigned.push((id, slot));
-        }
-    }
-    assigned
+/// Field rows retain their requested formation until the combined encounter is placed.
+fn encounter_monsters(group: &FieldMonster) -> impl Iterator<Item = EncounterMonster> + '_ {
+    group.monster_ids.iter().enumerate().map(|(i, &id)| {
+        let slot = group
+            .monster_slots
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or(MAX_ENEMIES);
+        EncounterMonster::new(id, slot)
+    })
 }
 
 pub(super) type PlayerEntities = Rc<RefCell<[ComRc<IEntity>; 4]>>;
@@ -3482,7 +3466,7 @@ impl Pal4Scene {
         let chain_radius = self.field_monsters[primary_idx].chain_radius;
 
         let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
-        let mut chained_monsters: Vec<(i32, usize)> = Vec::new();
+        let mut chained_monsters = Vec::new();
 
         // Pull nearby chasing non-scripted field monster groups within
         // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
@@ -3509,10 +3493,7 @@ impl Pal4Scene {
             ) {
                 other.set_ai_state(FieldMonsterAiState::Idle);
                 source_monster_names.push(other.name.clone());
-                chained_monsters.extend(assign_monster_formation_slots(
-                    &other.monster_ids,
-                    &other.monster_slots,
-                ));
+                chained_monsters.extend(encounter_monsters(other));
             }
         }
 
@@ -3528,9 +3509,7 @@ impl Pal4Scene {
             .and_then(|c| c.resolve_combat_scene(&self.scene_name, alpha))
             .unwrap_or("x")
             .to_string();
-        let mut monsters =
-            assign_monster_formation_slots(&primary.monster_ids, &primary.monster_slots);
-        monsters.extend(chained_monsters);
+        let monsters = encounter_monsters(primary).chain(chained_monsters).collect();
         let config = super::combat::BattleConfig {
             combat_scene,
             advantage: triggered_advantage,
@@ -6697,20 +6676,6 @@ mod tests {
             ),
             EncounterAdvantage::Normal
         );
-    }
-
-    #[test]
-    fn assign_monster_formation_slots_matches_0x574dae_collision_overflow() {
-        // Explicit slots [2, 1] placed directly; colliding second `1` overflows
-        // into the lowest free slot (`0`).
-        let assigned =
-            assign_monster_formation_slots(&[2501, 2502, 2503], &[Some(2), Some(1), Some(1)]);
-        assert_eq!(assigned, vec![(2501, 2), (2502, 1), (2503, 0)]);
-
-        // Unspecified / out-of-range slots fill lowest free slots after valid ones.
-        let assigned2 =
-            assign_monster_formation_slots(&[2501, 2502, 2503], &[None, Some(4), Some(99)]);
-        assert_eq!(assigned2, vec![(2502, 4), (2501, 0), (2503, 1)]);
     }
 
     #[test]

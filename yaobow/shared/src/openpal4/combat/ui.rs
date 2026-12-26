@@ -5539,8 +5539,10 @@ mod tests {
 
         // guaishuliang counts both active alive enemies and reserve_enemies (0x54c440).
         let mut sim2 = sim;
-        sim2.reserve_enemies.push_back(2009);
-        sim2.reserve_enemies.push_back(2010);
+        sim2.reserve_enemies
+            .push_back(mk(2009, CombatSide::Enemy, 100));
+        sim2.reserve_enemies
+            .push_back(mk(2010, CombatSide::Enemy, 100));
         assert_eq!(remaining_enemy_count(&sim2), 3);
 
         sim2.combatant_mut(2).unwrap().statuses.push(ActiveStatus {
