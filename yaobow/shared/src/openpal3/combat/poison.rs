@@ -48,13 +48,10 @@ impl StatModifiers {
             if !self.active[index] {
                 continue;
             }
-            self.remaining[index] = self.remaining[index].saturating_sub(1);
-            if self.remaining[index] <= 0 && !invulnerable {
-                self.active[index] = false;
+            self.remaining[index] = self.remaining[index].wrapping_sub(1);
+            if self.remaining[index] <= 0 {
                 self.remaining[index] = 0;
-                if index >= 6 {
-                    speed_changed = true;
-                }
+                speed_changed |= self.set(index, false, invulnerable) && index >= 6;
             }
         }
         speed_changed
@@ -125,13 +122,15 @@ impl PoisonState {
         }
     }
 
-    pub(super) fn finish_turn(&mut self, index: usize, invulnerable: bool) {
+    pub(super) fn finish_turn(&mut self, index: usize, invulnerable: bool) -> bool {
         self.remaining[index] = self.remaining[index].wrapping_sub(1);
         if self.remaining[index] <= 0 {
-            self.set(index, false, invulnerable, false);
+            let cleared = self.set(index, false, invulnerable, false);
             // Native timer zeroing is unconditional even if clear was blocked.
             self.remaining[index] = 0;
+            return cleared;
         }
+        false
     }
 }
 

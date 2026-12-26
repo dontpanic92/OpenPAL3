@@ -8,6 +8,7 @@ use crate::{
     openpal3::{
         appraisal_art,
         asset_manager::AssetManager,
+        coin_throw::{self, Stake},
         combat::{
             encounters::EncounterWaitRegistry,
             trial::{self, StoryBattleTrial},
@@ -24,8 +25,8 @@ use crate::{
             SkiingInput, SkiingPhase, SkiingSession, parse_appraise_dft, record_minigame_unlock,
         },
         scene::{
-            FieldPointerTarget, LadderTestResult, NpcApproach, NpcInteraction, RoleController,
-            RoleState, ScnScene, WorldInteraction,
+            FieldPointerTarget, LadderTestResult, NpcApproach, NpcInteraction,
+            RoleAnimationRepeatMode, RoleController, RoleState, ScnScene, WorldInteraction,
         },
         skiing::{SkiingCourse, SkiingPresentation},
         states::{global_state::GlobalState, persistent_state::PersistentState},
@@ -601,6 +602,7 @@ impl AdventureDirector {
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
+                coin_throw: None,
                 field_mouse_drag: false,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
@@ -740,6 +742,7 @@ impl AdventureDirector {
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
+                coin_throw: None,
                 field_mouse_drag: false,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
@@ -923,6 +926,7 @@ impl IDirectorImpl for AdventureDirector {
             if let Some(phase) = props.pending_load {
                 props.update_field_footsteps(None);
                 props.finish_npc_interaction();
+                props.coin_throw.take();
                 match phase {
                     SaveLoadPhase::Paint => {
                         props.sce_vm.state().render_loading(0., 0.);
@@ -1168,6 +1172,7 @@ impl IDirectorImpl for AdventureDirector {
         let mut props = self.props_mut();
         props.update_field_footsteps(None);
         props.finish_npc_interaction();
+        props.coin_throw.take();
         props.leave_ghost_hunt();
         props.leave_encampment();
         props.leave_row();
@@ -1200,6 +1205,7 @@ struct AdventureDirectorProps {
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
     npc_interaction: Option<FieldNpcInteraction>,
+    coin_throw: Option<FieldCoinThrow>,
     field_mouse_drag: bool,
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
@@ -1219,6 +1225,27 @@ struct AdventureDirectorProps {
     /// synthetic-input overlay backing `/v1/input/*`.
     #[cfg(feature = "agent")]
     agent_bridge: Option<Rc<AgentBridge>>,
+}
+
+struct FieldCoinThrow {
+    scene: ComRc<IScene>,
+    player: ComRc<IEntity>,
+    phase: CoinThrowPhase,
+}
+
+enum CoinThrowPhase {
+    Throwing([String; 4]),
+    Stake,
+    Paid(Stake, Option<(ComRc<IEntity>, [String; 2])>),
+    Reward(CoinRewardActor),
+}
+
+struct CoinRewardActor(ComRc<IScene>, ComRc<IEntity>);
+
+impl Drop for CoinRewardActor {
+    fn drop(&mut self) {
+        self.0.remove_entity(&self.1);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1630,7 +1657,9 @@ impl AdventureDirectorProps {
             }
             let ended = arena.update_traps(delta_sec);
             for cue in arena.take_trap_cues() {
-                let _ = state.play_sound_with_count(cue, 1);
+                if let Err(error) = state.play_sound_with_count(cue, 1) {
+                    log::warn!("Cannot play PAL3A Ghost Hunt sound {cue}: {error}");
+                }
             }
             if ended {
                 arena.save_campaign_progress();
@@ -3082,6 +3111,9 @@ impl AdventureDirectorProps {
         interaction: WorldInteraction,
     ) {
         match interaction {
+            WorldInteraction::CoinThrow(midpoint) if !self.sce_vm.is_busy() => {
+                self.begin_coin_throw(scene.inner::<ScnScene>(), player, midpoint);
+            }
             WorldInteraction::Procedure(proc_id) => {
                 debug!("New proc triggered: {}", proc_id);
                 self.sce_vm.call_proc(proc_id);
@@ -3108,6 +3140,215 @@ impl AdventureDirectorProps {
             }
             _ => {}
         }
+    }
+
+    fn begin_coin_throw(&mut self, scene: &ScnScene, player: ComRc<IEntity>, midpoint: Vec3) {
+        if self.coin_throw.is_some() {
+            return;
+        }
+        let Some(owner_scene) = self.scene_manager.scene() else {
+            return;
+        };
+        let Some(labels) = self.coin_throw_labels(coin_throw::STAKE_LABELS) else {
+            return;
+        };
+        let Some(role) = RoleController::get_role_controller(player.clone()) else {
+            log::warn!("Cannot start PAL3 coin throw without a controlled role");
+            return;
+        };
+        let role = role.inner::<RoleController>();
+        if !role.try_play_anim("c10", RoleAnimationRepeatMode::Repeat(1)) {
+            log::warn!(
+                "Cannot play PAL3 coin throw action c10 for {}",
+                player.name()
+            );
+            return;
+        }
+        role.face_interaction_point(midpoint);
+        scene.clear_ground_control();
+        self.coin_throw = Some(FieldCoinThrow {
+            scene: owner_scene,
+            player,
+            phase: CoinThrowPhase::Throwing(labels),
+        });
+    }
+
+    fn coin_throw_labels<const N: usize>(&self, keys: [&str; N]) -> Option<[String; N]> {
+        let assets = self.sce_vm.state().asset_mgr();
+        let mut lines = [const { String::new() }; N];
+        for (line, key) in lines.iter_mut().zip(keys) {
+            let Some(text) = assets.field_notice(key) else {
+                log::warn!("Missing PAL3 coin throw text {key}");
+                return None;
+            };
+            *line = text;
+        }
+        Some(lines)
+    }
+
+    fn show_coin_throw_notice(&mut self, key: &str) {
+        if let Some([text]) = self.coin_throw_labels([key]) {
+            self.sce_vm.state_mut().show_mechanism_notice(text);
+        }
+    }
+
+    fn prepare_coin_reward(
+        &self,
+        player: &ComRc<IEntity>,
+    ) -> Option<(ComRc<IEntity>, [String; 2])> {
+        let labels = self.coin_throw_labels(coin_throw::REWARD_LABELS)?;
+        let Some(actor) =
+            self.sce_vm
+                .state()
+                .asset_mgr()
+                .load_role("368", "z1", "PAL3_COIN_REWARD".into(), true)
+        else {
+            log::warn!("Cannot load PAL3 coin throw reward actor 368");
+            return None;
+        };
+        let Some(role) = RoleController::get_role_controller(actor.clone()) else {
+            log::warn!("PAL3 coin throw reward actor has no role controller");
+            return None;
+        };
+        let role = role.inner::<RoleController>();
+        let position = Vec3::new(-5.19, -29.88, 27.82);
+        actor.transform().borrow_mut().set_position(&position);
+        role.face_interaction_point(player.transform().borrow().position());
+        role.set_active(true);
+        if !role.set_model_tint(Some([1., 81. / 255., 16. / 255.])) {
+            log::warn!("Cannot tint PAL3 coin throw reward actor 368");
+            return None;
+        }
+        Some((actor, labels))
+    }
+
+    fn update_coin_throw(&mut self, delta_sec: f32) -> bool {
+        let Some(FieldCoinThrow {
+            scene,
+            player,
+            phase,
+        }) = self.coin_throw.take()
+        else {
+            return false;
+        };
+        if self
+            .scene_manager
+            .scene()
+            .is_none_or(|current| current.ptr_value() != scene.ptr_value())
+        {
+            return false;
+        }
+        self.sce_vm.global_state_mut().update(delta_sec);
+        let next = match phase {
+            CoinThrowPhase::Throwing(labels) => {
+                let Some(role) = RoleController::get_role_controller(player.clone()) else {
+                    log::warn!("Lost PAL3 coin throw controlled role");
+                    return true;
+                };
+                if role.inner::<RoleController>().state() == RoleState::PlayingAnimation {
+                    CoinThrowPhase::Throwing(labels)
+                } else {
+                    self.sce_vm.state().begin_dialog_selection(&labels);
+                    CoinThrowPhase::Stake
+                }
+            }
+            CoinThrowPhase::Stake => {
+                let row = self.sce_vm.state().render_dialog_selection();
+                if row == -1 {
+                    CoinThrowPhase::Stake
+                } else {
+                    let Some(stake) = Stake::from_row(row) else {
+                        return true;
+                    };
+                    let (wallet, total) = {
+                        let state = self.sce_vm.global_state().persistent_state();
+                        (state.money(), state.coin_throw_total())
+                    };
+                    if wallet < stake.gold() {
+                        self.show_coin_throw_notice("NotMoney");
+                        return true;
+                    }
+                    let Some(total) = total.checked_add(stake.gold()) else {
+                        log::warn!("PAL3 coin throw total exceeds the supported range");
+                        return true;
+                    };
+                    let milestone = if total >= coin_throw::REWARD_TOTAL {
+                        let Some(reward) = self.prepare_coin_reward(&player) else {
+                            return true;
+                        };
+                        Some(reward)
+                    } else {
+                        None
+                    };
+                    let state = self.sce_vm.global_state_mut();
+                    if state.persistent_state_mut().pay_coin_throw(stake).is_none() {
+                        log::warn!("PAL3 coin throw payment was not accepted");
+                        return true;
+                    }
+                    if let Err(error) = state.play_sound_with_count("wb021", 1) {
+                        log::warn!("Cannot play PAL3 coin throw sound wb021: {error}");
+                    }
+                    CoinThrowPhase::Paid(stake, milestone)
+                }
+            }
+            CoinThrowPhase::Paid(_, Some((actor, labels))) => {
+                scene.add_entity(actor.clone());
+                self.sce_vm.state().begin_dialog_selection(&labels);
+                CoinThrowPhase::Reward(CoinRewardActor(scene.clone(), actor))
+            }
+            CoinThrowPhase::Paid(stake, None) => {
+                if let Some(item) =
+                    stake.roll_item(|| self.sce_vm.global_state_mut().next_chest_rng())
+                {
+                    let data = self.sce_vm.state().asset_mgr().stats_data();
+                    let (notices, sounds) = apply_pickup_rewards(
+                        &mut self.sce_vm.global_state_mut().persistent_state_mut(),
+                        &data,
+                        vec![(item, 0)],
+                    );
+                    self.sce_vm.state_mut().show_reward_notices(notices);
+                    for _ in 0..sounds {
+                        self.play_mechanism_sound("wa006");
+                    }
+                } else {
+                    self.show_coin_throw_notice("Nothing");
+                }
+                return true;
+            }
+            CoinThrowPhase::Reward(actor) => {
+                let row = self.sce_vm.state().render_dialog_selection();
+                if self
+                    .input_engine
+                    .borrow()
+                    .get_key_state(Key::Escape)
+                    .pressed()
+                {
+                    return true;
+                }
+                if row != -1 {
+                    if let Some(bonus) = coin_throw::reward_bonus(row) {
+                        let data = self.sce_vm.state().asset_mgr().stats_data();
+                        if !self
+                            .sce_vm
+                            .global_state_mut()
+                            .persistent_state_mut()
+                            .stats_mut()
+                            .add_base_attributes(0, bonus, &data)
+                        {
+                            log::warn!("Cannot apply PAL3 coin throw reward to role 0");
+                        }
+                    }
+                    return true;
+                }
+                CoinThrowPhase::Reward(actor)
+            }
+        };
+        self.coin_throw = Some(FieldCoinThrow {
+            scene,
+            player,
+            phase: next,
+        });
+        true
     }
 
     fn refresh_field_waits(&mut self, scn: &ScnScene) {
@@ -3139,6 +3380,9 @@ impl AdventureDirectorProps {
         footstep_cue: &mut Option<&'static str>,
     ) -> Option<ComRc<IDirector>> {
         let was_mouse_drag = std::mem::take(&mut self.field_mouse_drag);
+        if self.update_coin_throw(delta_sec) {
+            return None;
+        }
         if self.row.is_some() && self.update_combat_trial(delta_sec) {
             return None;
         }
@@ -3514,10 +3758,10 @@ impl AdventureDirectorProps {
                     }
                     FieldPointerTarget::Object(id) if clicked => {
                         let position = player.transform().borrow().position();
-                        if let Some(Some(proc_id)) =
+                        if let Some(action) =
                             scene.interact_field_object(controller.nav_layer(), &position, Some(id))
                         {
-                            self.sce_vm.call_proc(proc_id);
+                            self.dispatch_field_interaction(&scene_rc, player, action);
                         }
                         return None;
                     }

@@ -1,3 +1,4 @@
+use crate::GameType;
 use crate::openpal3::{
     asset_manager::AssetManager,
     encampment::language_entry,
@@ -262,13 +263,55 @@ impl SceCommand for SceCommandFavorAdd {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game().is_pal3_family() {
-            state
-                .global_state_mut()
+        let game = state.asset_mgr().game();
+        if game.is_pal3_family() {
+            let global = state.global_state_mut();
+            global
                 .persistent_state_mut()
                 .add_favor(self.role_id, self.amount);
+            if let Some(sound) = favor_change_sound(game, self.amount)
+                && let Err(error) = global.play_sound_with_count(sound, 1)
+            {
+                log::warn!("Cannot play favor-change sound {sound}: {error}");
+            }
         }
         true
+    }
+}
+
+fn favor_change_sound(game: GameType, amount: i32) -> Option<&'static str> {
+    // Retail PAL3 0x40eb10 and PAL3A 0x40d738 use the signed script delta.
+    match (game, amount) {
+        (GameType::PAL3, ..=-1) => Some("wa048"),
+        (GameType::PAL3A, ..=-1) => Some("wa007"),
+        (GameType::PAL3, 1..=3) | (GameType::PAL3A, 6..) => Some("wa008"),
+        (GameType::PAL3 | GameType::PAL3A, 4..=5) => Some("wa009"),
+        (GameType::PAL3, 6..) | (GameType::PAL3A, 1..=3) => Some("wa010"),
+        _ => None,
+    }
+}
+
+#[test]
+fn scripted_favor_audio_uses_each_titles_signed_delta_bands() {
+    let deltas = [i32::MIN, -1, 0, 1, 3, 4, 5, 6, i32::MAX];
+    for (game, [loss, small, medium, large]) in [
+        (GameType::PAL3, ["wa048", "wa008", "wa009", "wa010"]),
+        (GameType::PAL3A, ["wa007", "wa010", "wa009", "wa008"]),
+    ] {
+        assert_eq!(
+            deltas.map(|delta| favor_change_sound(game, delta)),
+            [
+                Some(loss),
+                Some(loss),
+                None,
+                Some(small),
+                Some(small),
+                Some(medium),
+                Some(medium),
+                Some(large),
+                Some(large)
+            ]
+        );
     }
 }
 

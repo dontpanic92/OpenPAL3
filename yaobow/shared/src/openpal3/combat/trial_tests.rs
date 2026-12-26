@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 struct SilentAudio;
 type RecordedTracks = Arc<Mutex<Vec<Vec<u8>>>>;
 struct RecordingAudio(RecordedTracks);
-struct SilentSource(Option<RecordedTracks>);
+struct SilentSource(Option<(RecordedTracks, Vec<u8>)>);
 
 fn adventure_pose(
     entity: &ComRc<radiance::comdef::IEntity>,
@@ -54,7 +54,7 @@ impl AudioEngine for SilentAudio {
 
 impl AudioEngine for RecordingAudio {
     fn create_source(&self) -> Box<dyn AudioMemorySource> {
-        Box::new(SilentSource(Some(self.0.clone())))
+        Box::new(SilentSource(Some((self.0.clone(), Vec::new()))))
     }
     fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
         unreachable!()
@@ -63,7 +63,11 @@ impl AudioEngine for RecordingAudio {
 
 impl AudioSource for SilentSource {
     fn update(&mut self) {}
-    fn play(&mut self, _: bool) {}
+    fn play(&mut self, _: bool) {
+        if let Some((recorded, data)) = &self.0 {
+            recorded.lock().unwrap().push(data.clone());
+        }
+    }
     fn restart(&mut self) {}
     fn pause(&mut self) {}
     fn resume(&mut self) {}
@@ -75,8 +79,8 @@ impl AudioSource for SilentSource {
 
 impl AudioMemorySource for SilentSource {
     fn set_data(&mut self, data: Vec<u8>, _: Codec) {
-        if let Some(recorded) = &self.0 {
-            recorded.lock().unwrap().push(data);
+        if let Some((_, stored)) = &mut self.0 {
+            *stored = data;
         }
     }
 }
@@ -1189,6 +1193,8 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     let changes = trial.host.take_victory_party_reversions();
     assert_eq!(changes, [(2, "103")]);
     trial.apply_party_model(&state, 2, "103").unwrap();
+    let expiry_sound = assets.load_snd_data("wd020").unwrap();
+    assert!(!tracks.lock().unwrap().contains(&expiry_sound));
     let human = RoleController::get_role_controller(trial.host.arena().actor(2).unwrap()).unwrap();
     let human = human.inner::<RoleController>();
     assert_eq!(human.model_name(), "103");
@@ -1232,6 +1238,7 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     let step = trial.host.advance_trial(0., &mut trial.terminal).unwrap();
     assert_eq!(step.party_transforms, [(2, "103")]);
     trial.apply_fighting_step(&mut state, &step).unwrap();
+    assert!(!tracks.lock().unwrap().contains(&expiry_sound));
     let human = RoleController::get_role_controller(trial.host.arena().actor(2).unwrap()).unwrap();
     assert_eq!(human.inner::<RoleController>().model_name(), "103");
     assert_eq!(
@@ -1248,6 +1255,45 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     );
     trial.host.advance_trial(0., &mut trial.terminal).unwrap();
     assert!(human.inner::<RoleController>().prepare_anim("z13"));
+    trial.host.arena().scene.unload();
+
+    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
+    context.render();
+    trial.host.arena().scene.set_active(true);
+    tracks.lock().unwrap().clear();
+    for turn in 1..=6 {
+        if turn <= 5 {
+            trial
+                .host
+                .commands_mut_for_test()
+                .battle_mut_for_test()
+                .process_poison_turn(2)
+                .unwrap();
+        }
+        let step = trial.host.advance_trial(0., &mut trial.terminal).unwrap();
+        if turn == 5 {
+            assert_eq!(step.party_transforms, [(2, "103")]);
+            assert_eq!(
+                step.effect_audio
+                    .iter()
+                    .filter(|cue| cue.name == "wd020")
+                    .count(),
+                1
+            );
+        } else {
+            assert!(step.party_transforms.is_empty());
+        }
+        trial.apply_fighting_step(&mut state, &step).unwrap();
+        assert_eq!(
+            tracks
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|data| **data == expiry_sound)
+                .count(),
+            if turn >= 5 { 2 } else { 0 },
+        );
+    }
     trial.host.arena().scene.unload();
 
     state.story_battle_mut().begin(id).unwrap();

@@ -1,11 +1,15 @@
-use crate::openpal3::{
-    completion::{
-        AttackTitleEvent, HEMOSTATIC_HERB_ID, NormalAttackTitleSource, SPIRIT_RESTORING_PILL_ID,
-        StealOutcome, WheelTitleEvent,
+use crate::{
+    GameType,
+    openpal3::{
+        completion::{
+            AttackTitleEvent, HEMOSTATIC_HERB_ID, NormalAttackTitleSource,
+            SPIRIT_RESTORING_PILL_ID, StealOutcome, WheelTitleEvent,
+        },
+        scene::{RoleAnimationRepeatMode, RoleController},
     },
-    scene::{RoleAnimationRepeatMode, RoleController},
 };
 use anyhow::{Context, Result, bail};
+use fileformats::pal3::gdb::ItemDefinition;
 use radiance::{
     comdef::{IEntityExt, ISceneExt},
     components::mesh::AnimatedMeshComponent,
@@ -89,6 +93,7 @@ pub struct PresentationHostStep {
     pub summoned_enemies: Vec<(usize, u32)>,
     /// Native PAL3A `0x4f345a..0x4f35ad`: pending in-place party model swaps (`(slot, model)`).
     pub party_transforms: Vec<(usize, &'static str)>,
+    pub(super) peach_beast_timeout: bool,
 }
 
 impl PresentationHostStep {
@@ -603,6 +608,29 @@ struct LineupMove {
     waypoint: Option<Vec3>,
     yaw: f32,
     travel: Option<LineupTravel>,
+}
+
+fn item_uses_recovery_pose(game: GameType, item: &ItemDefinition) -> bool {
+    let restores = |index: usize| {
+        item.modes[index] == 2 || (item.modes[index] <= 1 && item.amounts[index] > 0)
+    };
+    item.category == 1
+        && (restores(0)
+            || (game == GameType::PAL3A
+                && (restores(2)
+                    || item.conditions[..26]
+                        .iter()
+                        .enumerate()
+                        .any(|(index, value)| {
+                            !matches!(index, 23 | 24) && matches!(value, 1 | 2)
+                        }))))
+}
+
+fn item_attack_pose_audio(game: GameType, item_id: u32) -> Option<AudioCue> {
+    let last_bead = if game == GameType::PAL3A { 6124 } else { 6125 };
+    (!(6119..=last_bead).contains(&item_id)).then(|| AudioCue {
+        name: "we033".into(),
+    })
 }
 
 fn project_world_to_ndc(camera: &radiance::scene::Camera, point: [f32; 3]) -> [f32; 2] {
@@ -1360,6 +1388,7 @@ impl BattlePresentationHost {
     pub(super) fn take_victory_party_reversions(&mut self) -> Vec<(usize, &'static str)> {
         let battle = self.commands.battle_mut();
         battle.revert_peach_beast_for_victory();
+        battle.take_peach_beast_timeout();
         battle.take_pending_party_transforms()
     }
 
@@ -2417,9 +2446,14 @@ impl BattlePresentationHost {
             self.guard_result(result)?;
         }
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
+        report
+            .effect_audio
+            .extend(self.commands.battle_mut().take_packet_audio());
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
+        report.peach_beast_timeout = self.commands.battle_mut().take_peach_beast_timeout()
+            && report.party_transforms.contains(&(2, "103"));
         report.role_7412_zero_hp_events =
             self.commands.battle_mut().take_role_7412_zero_hp_events();
         report.low_cash_transactions = self.commands.battle_mut().take_low_cash_transactions();
@@ -2764,6 +2798,9 @@ impl BattlePresentationHost {
                     .activate_five_wheel_petal(source, slot)
                 {
                     report.wheel_title_event = Some(WheelTitleEvent::Petal);
+                    report.effect_audio.push(AudioCue {
+                        name: "wd034".into(),
+                    });
                     let element = self.commands.battle().five_lineup_element();
                     self.show_five_lineup_forbid_banner(source, element, self.time);
                     self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
@@ -2777,6 +2814,9 @@ impl BattlePresentationHost {
                     .activate_five_wheel_transform(source)
                 {
                     report.wheel_title_event = Some(WheelTitleEvent::Transform);
+                    report.effect_audio.push(AudioCue {
+                        name: "wd033".into(),
+                    });
                     // PAL3A 0x4f367e: party-only ground array, separate from effect 164.
                     self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
                     if let Some(effects) = &mut self.effects {
@@ -3478,6 +3518,9 @@ impl BattlePresentationHost {
         report: &mut PresentationHostStep,
     ) -> Result<()> {
         self.queued[source] = None;
+        report
+            .effect_audio
+            .extend(self.commands.battle_mut().take_packet_audio());
         let data = self
             .ui
             .spell_data_ref()
@@ -3527,7 +3570,9 @@ impl BattlePresentationHost {
             self.finish_lineup_moves_for_snap(report)?;
             self.arena.sync_party_formations(self.commands.battle());
         }
-        let item_def = data.item(item_report.item_id);
+        let item_def = data
+            .item(item_report.item_id)
+            .context("Resolved item is missing its definition")?;
         if item_report.flee_requested {
             let escaped = !self.no_flee;
             let caption = if escaped {
@@ -3537,16 +3582,18 @@ impl BattlePresentationHost {
                 self.flee_labels.1.clone()
             };
             self.show_action_banner(source, caption, now, 3.0, true, true);
-        } else if let Some(def) = item_def {
-            self.show_action_banner(source, def.name.clone(), now, 1.5, false, false);
+        } else {
+            self.show_action_banner(source, item_def.name.clone(), now, 1.5, false, false);
         }
-        let targets_enemies = item_def.is_some_and(|def| def.category == 2);
+        let targets_enemies = item_def.category == 2;
         if !report.escaped {
+            let game = self.commands.battle().game();
             let clips = self.commands.battle().action_clips();
-            let clip = if targets_enemies {
-                clips.use_item_attack
+            let (clip, attack_audio) = if item_uses_recovery_pose(game, item_def) {
+                (Some(clips.use_item_recover), None)
             } else {
-                clips.use_item_recover
+                let cue = item_attack_pose_audio(game, item_report.item_id);
+                (cue.as_ref().map(|_| clips.use_item_attack), cue)
             };
             let primary_target =
                 (item_report.targets.len() == 1).then(|| item_report.targets[0].target);
@@ -3559,7 +3606,12 @@ impl BattlePresentationHost {
                 targets_enemies,
                 now,
             )?;
+            // ItemReady is consumed once, at the PAL3A action-39 phase-4 boundary.
+            report.effect_audio.extend(attack_audio);
         }
+        report
+            .effect_audio
+            .extend(self.commands.battle_mut().take_packet_audio());
         let damaged: Vec<usize> = item_report
             .targets
             .iter()
@@ -3596,7 +3648,7 @@ impl BattlePresentationHost {
             .map_or(0.0, |link| link.effect_time.max(0.0));
         self.start_action_pose(
             source,
-            clip,
+            Some(clip),
             fallback,
             skill_id,
             target,
@@ -3738,7 +3790,7 @@ impl BattlePresentationHost {
             (skill_report.targets.len() == 1).then(|| skill_report.targets[0].target);
         self.start_action_pose(
             source,
-            clips.weapon_skill,
+            Some(clips.weapon_skill),
             Some(clips.skill1),
             skill_report.skill_id,
             primary_target,
@@ -3789,7 +3841,7 @@ impl BattlePresentationHost {
         );
         self.start_action_pose(
             source,
-            clips.magic,
+            Some(clips.magic),
             Some(clips.skill1),
             combined_id,
             primary_target,
@@ -3874,7 +3926,7 @@ impl BattlePresentationHost {
     fn start_action_pose(
         &mut self,
         source: usize,
-        clip: &'static str,
+        clip: Option<&'static str>,
         fallback_clip: Option<&'static str>,
         action_id: u32,
         primary_target: Option<usize>,
@@ -3910,7 +3962,8 @@ impl BattlePresentationHost {
                 }
             }
         }
-        let animation = self.start_actor_pose_animation(source, clip, fallback_clip);
+        let animation =
+            clip.and_then(|clip| self.start_actor_pose_animation(source, clip, fallback_clip));
         self.action_poses[source] =
             if animation.is_some() || !visuals.is_empty() || !active_effects.is_empty() {
                 Some(ActionPose {

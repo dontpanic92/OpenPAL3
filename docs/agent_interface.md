@@ -1398,8 +1398,8 @@ request neither positive resource recovery nor any of the five poison
 counters read by the field check. They cannot be armed even if the
 party is injured or poisoned. PAL3's category-seven activation
 (`0x4905ba`) handles synthesis, not Field Magic. The recovery data on
-the Combined Actions `2207`, `2218`, and `2221` does not make them field spells;
-neither title's Magic menu lists battle Combined Actions.
+the PAL3 Magic Sword tricks `2207`, `2218`, and `2221` does not make them field
+spells; the field Magic menu does not list those battle-only tricks.
 
 洒金笺 (`4102` in PAL3, `4106` in PAL3A) uses prerequisite `10`, mode
 `0`. It restores up to `2 × caster level + 40` HP per active ally,
@@ -3447,17 +3447,19 @@ safe command admission/effect validation is not relaxed.
 
 **Native revive (`conditions[24] == 2`) for spells, items, and skills.**
 Clean-room disassembly of `PAL3unpacked.exe` (`0x4f6cd0` `CanRevive`,
-`0x4fd61a..0x4fd653` target eligibility, `0x4ef4a0` `ApplyConditions`,
-`0x4f3e20 -> 0x4f44b2` `SetRoleState(role, 25, false)`, and
+`0x4fd61a..0x4fd653` target eligibility, `0x4ef4a0` `ApplyConditions`, and
 `0x4f2660`/`0x4f2690`/`0x4f2750` friendly spell/skill/item execution order)
 verified that revive is signalled by `conditions[24] == 2` on friendly
 spells/skills/items. When `CanRevive` holds, dead non-removed party slots
 (`0..5`, `!vitals.enabled || hp <= 0`) stay selectable alongside living allies
 and are preferred as the default target. Execution runs `ApplyConditions`
-before `ApplyResources`: on a dead target it re-enables the actor
+before `ApplyResources`. Yaobow's revive preparation re-enables a dead actor
 (`vitals.enabled = true`), clears pending death/poison/stat modifiers/barriers,
-and resets ATB timeline progress to `0` before healing HP; on an already-alive
-ally it only clears the Death byte, preserving ATB progress. Under player AI
+and resets ATB timeline progress to `0` before healing HP. As in the retail
+condition-25 clear (`0x4f44b2` / `0x4e6075`), an admitted packet requests
+`wd004` here only if the battle slot was already disabled, before any HP
+recovery cue. An already-alive ally only has its Death byte cleared, preserving
+ATB progress. Ordinary KO and field revival do not use this battle cue. Under player AI
 `strategy.negative`, dead-ally revival (`skill -> magic -> item`, native
 `+100000` bonus at `0x4f5adc`/`0x4f5def`/`0x4f60da`) takes priority over
 living-ally healing. PAL3 and PAL3A share this revive logic.
@@ -3573,6 +3575,14 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x5196c0..0x519717`,
   display the trick name banner (`0x4fd880`), apply `0x4f27b0` per target and
   `0x4f2910` source cost, reset `charge = 0.0` (`0x4f1c2d`) and ATB timeline
   (`0x514805`), and emit `MagicSwordCancelled` if charge drops before execution.
+
+PAL3 trick `2221` is an exception to that target filter: its `0x10d` target
+mask admits present, non-removed KO'd allies and does not filter Hermit.
+It applies resources before conditions. A KO'd ally receives
+no HP or MP; the subsequent Death clear requests `wd004` once, and zero-HP
+normalization disables the slot again. See
+[`pal3_windows_verification.md`](pal3_windows_verification.md) for the captured
+cue order and replay scope. This is not formal Combined Action command `0x10e`.
 
 **Zi Xuan (slot 3) melee presentation (`movement.rs`, `melee_presentation.rs`).**
 Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe660..0x4fe8a7`,

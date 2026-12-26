@@ -463,6 +463,10 @@ impl Pal3MenuState {
         std::mem::take(&mut *self.sounds.borrow_mut())
     }
 
+    pub(super) fn queue_menu_sound(&self, cue: &'static str) {
+        self.sounds.borrow_mut().push(cue);
+    }
+
     pub(crate) fn equip_stat_deltas(&self, role: i32, slot: i32, candidate: i32) -> [i32; 4] {
         let Some(data) = self.data.as_deref() else {
             return [0; 4];

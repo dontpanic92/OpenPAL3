@@ -12932,10 +12932,10 @@ fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
         };
         assert!(!scene.mechanism_input_locked());
         assert!(chest_is_closed());
-        assert_eq!(
+        assert!(matches!(
             scene.interact_field_object(0, &Vec3::new_zeros(), Some(9)),
-            Some(Some(500))
-        );
+            Some(super::WorldInteraction::Procedure(500))
+        ));
         assert!(chest_is_closed());
 
         scene.get_root_object(9).unwrap().set_visible(false);

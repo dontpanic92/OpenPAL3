@@ -8628,6 +8628,35 @@ fn shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels() {
 }
 
 #[test]
+fn packet_audio_item_pose_uses_title_specific_recovery_and_bead_rules() {
+    let mut item = ItemDefinition {
+        category: 1,
+        ..Default::default()
+    };
+    item.modes[2] = 2;
+    assert!(!item_uses_recovery_pose(GameType::PAL3, &item));
+    assert!(item_uses_recovery_pose(GameType::PAL3A, &item));
+
+    item.modes[2] = 0;
+    item.conditions[23] = 1;
+    item.conditions[24] = 2;
+    assert!(!item_uses_recovery_pose(GameType::PAL3A, &item));
+    item.conditions[25] = 2;
+    assert!(item_uses_recovery_pose(GameType::PAL3A, &item));
+    item.modes[0] = 2;
+    assert!(item_uses_recovery_pose(GameType::PAL3, &item));
+    item.category = 2;
+    assert!(!item_uses_recovery_pose(GameType::PAL3A, &item));
+
+    assert!(item_attack_pose_audio(GameType::PAL3, 6125).is_none());
+    assert!(item_attack_pose_audio(GameType::PAL3A, 6124).is_none());
+    assert_eq!(
+        item_attack_pose_audio(GameType::PAL3A, 6125).unwrap().name,
+        "we033"
+    );
+}
+
+#[test]
 fn skill_action_clip_matches_native_pal3_and_pal3a_tables() {
     assert_eq!(
         skill_action_clip(crate::GameType::PAL3, CombatActionClips::PAL3, 4101),
@@ -8773,8 +8802,14 @@ fn shipped_player_skill_and_item_play_native_clips_and_hit_reactions() {
     host.queued[0] = Some(atk_item_id);
     let mut saw_atk_item_clip = false;
     let mut saw_enemy_reaction = false;
+    let mut attack_cues = 0;
     for _ in 0..600 {
         let step = host.advance(1. / 60.).unwrap();
+        attack_cues += step
+            .effect_audio
+            .iter()
+            .filter(|cue| cue.name == "we033")
+            .count();
         let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
         if role.inner::<RoleController>().active_animation_name() == "z12" {
             saw_atk_item_clip = true;
@@ -8788,6 +8823,7 @@ fn shipped_player_skill_and_item_play_native_clips_and_hit_reactions() {
         }
     }
     assert!(saw_atk_item_clip, "attack item must play z12");
+    assert_eq!(attack_cues, 1);
     assert!(
         saw_enemy_reaction,
         "damaging attack item must trigger target hit reaction"
@@ -12702,13 +12738,21 @@ fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
             host.arena.scene.update(1. / 60.);
             target.transform().borrow_mut().set_position(&displaced);
             let step = host.advance(1. / 60.).unwrap();
+            let critical_cues = step
+                .melees
+                .iter()
+                .flat_map(|(_, melee)| &melee.attack_sounds)
+                .filter(|&&sound| sound == "wd036")
+                .count();
             if let Some(hit) = step.melees.iter().flat_map(|(_, step)| &step.hits).next() {
                 assert_eq!(hit.critical, critical);
+                assert_eq!(critical_cues, usize::from(critical));
                 assert_eq!(hit.recipient, lands.then_some(5));
                 assert_eq!(hit.hp_change < 0, lands);
                 impact = Some(host.time);
                 break;
             }
+            assert_eq!(critical_cues, 0);
         }
         let impact = impact.expect("shipped melee must reach its hit marker");
         assert!(impact > 0.3, "impact must occur after the debris duration");
@@ -13095,6 +13139,7 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     let mut report = PresentationHostStep::default();
     host.dispatch_pending_ui_command(&mut report).unwrap();
     assert_eq!(report.wheel_title_event, None);
+    assert!(report.effect_audio.is_empty());
     assert_eq!(host.party_lineup_pulse, None);
     assert!(!host.commands.battle().actor(0).unwrap().transformed);
 
@@ -13106,6 +13151,14 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     let mut report = PresentationHostStep::default();
     host.dispatch_pending_ui_command(&mut report).unwrap();
     assert_eq!(report.wheel_title_event, Some(WheelTitleEvent::Transform));
+    assert_eq!(
+        report
+            .effect_audio
+            .iter()
+            .map(|cue| cue.name.as_str())
+            .collect::<Vec<_>>(),
+        ["wd033"]
+    );
     let before = host.arena.actor(0).unwrap();
     let pose = *before.transform().borrow().matrix();
     let swap = host.advance(0.).unwrap().party_transforms;
@@ -13180,6 +13233,13 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         let mut report = PresentationHostStep::default();
         host.dispatch_pending_ui_command(&mut report).unwrap();
         assert_eq!(report.wheel_title_event, expected);
+        assert!(
+            report
+                .effect_audio
+                .iter()
+                .map(|cue| cue.name.as_str())
+                .eq(expected.map(|_| "wd034"))
+        );
     }
 
     // Test the live summon-install callback, not just direct group playback.

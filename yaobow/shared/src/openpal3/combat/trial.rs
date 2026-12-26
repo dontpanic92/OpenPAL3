@@ -665,6 +665,10 @@ impl ActiveTrial {
             self.apply_party_model(state, slot, model)?;
         }
         step.play_motion_audio(state)?;
+        if step.peach_beast_timeout {
+            // PAL3A 0x4f3598: the completed human-model swap has its own notified Hermit clear.
+            state.play_combat_sound("wd020")?;
+        }
         if let Some(Err(error)) = step.ui_command {
             log::warn!("PAL3 trial command rejected: {error:?}");
         }

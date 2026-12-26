@@ -25,6 +25,235 @@ fn actor() -> PhysicalActor {
 }
 
 #[test]
+fn natural_condition_expiry_requests_only_the_retail_cues() {
+    use crate::GameType;
+
+    for game in [GameType::PAL3, GameType::PAL3A] {
+        for id in 1..=23 {
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(actor());
+            let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+            battle.set_game(game);
+            battle.apply_native_state(0, id);
+            if id == 5 {
+                battle.process_poison_turn(0).unwrap();
+            }
+            let role = battle.actor_mut_for_test(0).unwrap();
+            match id {
+                1..=5 => {
+                    role.poison.delay[usize::from(id - 1)] = 0;
+                    role.poison.remaining[usize::from(id - 1)] = 1;
+                }
+                6..=13 => role.stat_modifiers.remaining[usize::from(id - 6)] = 1,
+                14 => role.hold_remaining = 1,
+                17 => role.sleep_remaining = 1,
+                20..=22 => role.barrier_remaining[usize::from(id - 20)] = 1,
+                23 => role.invulnerable_remaining = 1,
+                _ => {
+                    let index = [15, 16, 18, 19].iter().position(|&n| n == id).unwrap();
+                    assert_eq!(role.long_condition_remaining[index], i16::MAX);
+                    battle.process_poison_turn(0).unwrap();
+                    let role = battle.actor_mut_for_test(0).unwrap();
+                    assert_eq!(role.native_condition(i32::from(id)), Some(true));
+                    assert_eq!(role.long_condition_remaining[index], i16::MAX - 1);
+                    role.long_condition_remaining[index] = 1;
+                }
+            }
+            let ticks = battle.process_poison_turn(0).unwrap();
+            if id <= 5 {
+                assert!(ticks[0].hp_change < 0);
+            }
+            assert_eq!(
+                battle.actor(0).unwrap().native_condition(i32::from(id)),
+                Some(false)
+            );
+            let cues = battle.take_packet_audio();
+            let expected = match id {
+                1..=5 => Some("wd006"),
+                20..=23 => Some("wd020"),
+                _ => None,
+            };
+            assert!(
+                cues.iter().map(|cue| cue.name.as_str()).eq(expected),
+                "{game:?}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hermit_blocked_expiry_retries_in_order_on_the_next_turn() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut role = actor();
+        role.poison.set(2, true, false, false);
+        role.poison.remaining[2] = 1;
+        role.stat_modifiers.set(6, true, false);
+        role.stat_modifiers.remaining[6] = 1;
+        role.set_hold_condition(true);
+        role.hold_remaining = 1;
+        // Seed coexisting flags to exercise admission rather than exclusive application.
+        role.reflect = true;
+        role.barrier_remaining[0] = 1;
+        role.vitals.invulnerable = true;
+        role.invulnerable_remaining = 1;
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(role);
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        battle.set_game(game);
+        battle.process_poison_turn(0).unwrap();
+        assert_eq!(
+            battle.take_packet_audio(),
+            [AudioCue {
+                name: "wd020".into()
+            }]
+        );
+        let role = battle.actor(0).unwrap();
+        assert!(!role.vitals.invulnerable);
+        assert!(
+            role.poison.active[2]
+                && role.stat_modifiers.active[6]
+                && role.cannot_evade
+                && role.reflect
+        );
+        assert_eq!(
+            [
+                role.poison.remaining[2],
+                role.stat_modifiers.remaining[6],
+                role.hold_remaining,
+                role.barrier_remaining[0]
+            ],
+            [0; 4]
+        );
+
+        let ticks = battle.process_poison_turn(0).unwrap();
+        assert_eq!(ticks[0].requested_hp_change, 0);
+        let role = battle.actor(0).unwrap();
+        assert!(
+            !role.poison.active[2]
+                && !role.stat_modifiers.active[6]
+                && !role.cannot_evade
+                && !role.reflect
+        );
+        let cues = battle.take_packet_audio();
+        assert!(
+            cues.iter()
+                .map(|cue| cue.name.as_str())
+                .eq(["wd006", "wd020"])
+        );
+        battle.process_poison_turn(0).unwrap();
+        assert!(battle.take_packet_audio().is_empty());
+    }
+}
+
+#[test]
+fn packet_audio_uses_each_titles_resource_helper_returns() {
+    use crate::{GameType, openpal3::states::inventory::InventoryState};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    for game in [GameType::PAL3, GameType::PAL3A] {
+        for (hp, mp, at_cap, allocated, expected) in [
+            (0, 0, false, true, None),
+            (25, 0, false, true, Some("wd001")),
+            (0, 25, false, true, Some("wd002")),
+            (25, 25, false, true, Some("wd003")),
+            (25, 25, true, false, Some("wd003")),
+            (
+                25,
+                25,
+                true,
+                true,
+                (game == GameType::PAL3).then_some("wd002"),
+            ),
+        ] {
+            let mut item = ItemDefinition {
+                id: 6001,
+                category: 1,
+                use_context: 1,
+                use_scope: 1,
+                ..Default::default()
+            };
+            item.amounts[..3].copy_from_slice(&[hp, 1, mp]);
+            let data = crate::openpal3::loaders::stats::test_data_with_items(&[item]);
+            let mut bag = InventoryState::default();
+            bag.add_stack(6001, 1);
+            let mut actors = std::array::from_fn(|_| None);
+            let mut target = actor();
+            if !at_cap {
+                target.vitals.current.hp -= 50;
+                target.vitals.current.mp -= 50;
+            }
+            actors[0] = Some(target);
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            battle.set_game(game);
+            let report = battle
+                .resolve_player_item_with_notices(
+                    0,
+                    6001,
+                    SpellTargets::Single(0),
+                    &mut bag,
+                    &data,
+                    [true; ACTOR_SLOTS],
+                    |_, _| allocated,
+                )
+                .unwrap();
+            let cues = battle.take_packet_audio();
+            assert_eq!(
+                cues.iter().map(|cue| cue.name.as_str()).collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                report.targets[0].hp_change,
+                if at_cap { 0 } else { i32::from(hp) }
+            );
+            assert!(battle.take_packet_audio().is_empty());
+        }
+    }
+}
+
+#[test]
+fn packet_audio_distinguishes_setter_admission_from_authored_clear_bits() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        battle.set_game(game);
+        let mut apply = [0; 25];
+        apply[0] = 1;
+        apply[1] = 1; // Rejected because the first poison took effect.
+        apply[5] = 1;
+        apply[6] = 1;
+        apply[19] = 1;
+        apply[22] = 1; // Silently replaces Reflect.
+        assert!(battle.apply_packet_conditions(0, &apply, false));
+        let names = |battle: &mut BattleState| {
+            battle
+                .take_packet_audio()
+                .into_iter()
+                .map(|cue| cue.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&mut battle),
+            ["wd005", "wd021", "wd022", "wd016", "wd015"]
+        );
+
+        let mut clear = [0; 25];
+        clear[0] = 2; // Hermit rejects it.
+        clear[13] = 2;
+        clear[14] = 2;
+        clear[18] = 2;
+        clear[19] = 2; // Hermit rejects the individual wd020.
+        clear[22] = 2; // Hermit itself can be cleared.
+        assert!(!battle.apply_packet_conditions(0, &clear, false));
+        assert_eq!(names(&mut battle), ["wd020", "wd017", "wd017", "wd018"]);
+
+        clear[13..19].fill(2);
+        assert!(battle.apply_packet_conditions(0, &clear, false));
+        assert_eq!(names(&mut battle), ["wd006", "wd020", "wd020", "wd019"]);
+    }
+}
+
+#[test]
 fn skill_prerequisites_admit_effective_stats_and_apply_native_costs() {
     use crate::openpal3::states::magic::MagicState;
     use fileformats::pal3::gdb::MagicDefinition;
@@ -1154,6 +1383,15 @@ fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
         .resolve_player_item(0, 6301, SpellTargets::Single(1), &mut inv, &data)
         .unwrap();
     assert_eq!(report.targets[0].hp_change, 100);
+    assert_eq!(
+        battle
+            .take_packet_audio()
+            .into_iter()
+            .map(|cue| cue.name)
+            .collect::<Vec<_>>(),
+        ["wd004", "wd001"],
+        "the admitted condition clear precedes the HP recovery cue"
+    );
     let ally = battle.actor(1).unwrap();
     assert!(ally.vitals.enabled);
     assert_eq!(ally.vitals.current.hp, 100);
@@ -1175,6 +1413,7 @@ fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
         spell_report.targets[0].hp_change
     );
     assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+    assert_eq!(battle.take_packet_audio()[0].name, "wd004");
 
     // Kill ally again and test group revive spell: revives slot 1, heals slot 0,
     // and preserves living slot 0's ATB progress (native 0x4f44b2 no-op on living roles).
@@ -1207,6 +1446,15 @@ fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
         150 + group_report.targets[0].hp_change
     );
     assert_eq!(battle.timeline().meter(0).unwrap().ready, 750);
+    assert_eq!(
+        battle
+            .take_packet_audio()
+            .iter()
+            .filter(|cue| cue.name == "wd004")
+            .count(),
+        1,
+        "the living group target must not request wd004"
+    );
 
     // Kill ally again and test revive skill (+80 HP).
     battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
@@ -1222,6 +1470,120 @@ fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
         skill_report.targets[0].hp_change
     );
     assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+    assert_eq!(battle.take_packet_audio()[0].name, "wd004");
+}
+
+#[test]
+fn revive_cue_requires_a_disabled_slot_and_an_admitted_clear() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    let target = battle.actors[0].as_mut().unwrap();
+    target.vitals.current.hp = 0;
+    assert!(target.vitals.enabled);
+    assert!(battle.revive_dead_actor(0));
+    assert!(battle.take_packet_audio().is_empty());
+
+    battle.normalize_resources();
+    battle.actors[0].as_mut().unwrap().vitals.invulnerable = true;
+    assert!(!battle.revive_dead_actor(0));
+    assert!(battle.take_packet_audio().is_empty());
+
+    battle.actors[0].as_mut().unwrap().vitals.invulnerable = false;
+    assert!(battle.revive_dead_actor(0));
+    battle.revive_dead_actor(0);
+    assert_eq!(
+        battle.take_packet_audio(),
+        [AudioCue {
+            name: "wd004".into()
+        }]
+    );
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for the shipped Magic Sword trick"]
+fn shipped_pal3_magic_sword_2221_settles_resources_before_death_clear() {
+    use crate::GameType;
+    use crate::openpal3::loaders::stats::StatsData;
+    use common::store_ext::StoreExt2;
+
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let data = StatsData::load(
+        &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap(),
+        &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap(),
+    )
+    .unwrap();
+    let mut actors = std::array::from_fn(|slot| (slot <= 5).then(actor));
+    for (slot, entry) in actors[..5].iter_mut().enumerate() {
+        let role = entry.as_mut().unwrap();
+        role.vitals.current.mp = 10;
+        role.vitals.current.hp = if matches!(slot, 1 | 3) { 0 } else { 40 };
+        role.vitals.enabled = !matches!(slot, 1 | 3);
+        role.death_condition = !role.vitals.enabled;
+        role.vitals.invulnerable = matches!(slot, 2 | 3);
+        role.vitals.removed = slot == 4;
+    }
+    let source = actors[0].as_mut().unwrap();
+    source.magic_sword = true;
+    source.magic_sword_charge = Some(MagicSwordCharge {
+        charge: 200.0,
+        ..MagicSwordCharge::new(2221, 10)
+    });
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(GameType::PAL3A);
+    assert_eq!(battle.validate_magic_sword(0, &data).unwrap().2, [0]);
+    battle.set_game(GameType::PAL3);
+    assert_eq!(
+        battle.validate_magic_sword(0, &data).unwrap().2,
+        [0, 1, 2, 3]
+    );
+
+    let report = battle.resolve_magic_sword(0, &data).unwrap();
+    assert_eq!(
+        report
+            .targets
+            .iter()
+            .map(|target| (target.target, target.hp_change))
+            .collect::<Vec<_>>(),
+        [(0, 9960), (1, 0), (2, 0), (3, 0)]
+    );
+    for (slot, expected) in [
+        (0, (true, 10000, 100)),
+        (1, (true, 0, 10)),
+        (2, (true, 40, 10)),
+        (3, (false, 0, 10)),
+    ] {
+        let v = &battle.actor(slot).unwrap().vitals;
+        assert_eq!(
+            (v.enabled, v.current.hp, v.current.mp),
+            expected,
+            "slot {slot}"
+        );
+    }
+    assert_eq!(
+        battle
+            .take_packet_audio()
+            .iter()
+            .map(|cue| cue.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            &[
+                "wd003", "wd006", "wd006", "wd006", "wd006", "wd006", "wd019"
+            ][..],
+            &[
+                "wd006", "wd006", "wd006", "wd006", "wd006", "wd004", "wd019"
+            ],
+            &["wd019", "wd019"],
+        ]
+        .concat()
+    );
+    assert!(!battle.actor(1).unwrap().death_condition);
+    assert!(!battle.take_deaths()[1]);
+    assert!(battle.normalize_resources()[1]);
+    assert!(!battle.actor(1).unwrap().vitals.enabled);
+    assert!(battle.actor(1).unwrap().death_condition);
 }
 
 #[test]

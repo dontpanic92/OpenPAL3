@@ -13,6 +13,7 @@ use super::{
         AiError, EnemyAction, EnemyAiProfile, choose_noncasting_physical,
         choose_noncasting_physical_with_rest,
     },
+    audio_playback::AudioCue,
     lifecycle::M19_FINAL_BOSS,
     loot::{StealPool, TheftReport},
     magic::{
@@ -109,6 +110,8 @@ pub struct PhysicalActor {
     pub sleep_remaining: i16,
     /// Native condition 18 (`conditions[17]`, `0x4f429b`): Chaos (`乱`, auto-attacks random alive non-self actor).
     pub chaos: bool,
+    // Seal Magic, Seal Item, Chaos, Berserk (native IDs 15, 16, 18, 19).
+    long_condition_remaining: [i16; 4],
     /// Native `0x4f26e5` / `0x4ecb9b` (`+0x56e`/`+0x56f`): skill `0x1132`
     /// multi-turn HP drain active flag and tick counter (`0..=4`).
     pub drain_active: bool,
@@ -261,6 +264,7 @@ impl PhysicalActor {
         self.sleep_remaining = 0;
         self.chaos = false;
         self.double_damage = false;
+        self.long_condition_remaining = [0; 4];
         self.reflect = false;
         self.physical_barrier = false;
         self.magic_barrier = false;
@@ -316,6 +320,7 @@ impl PhysicalActor {
             self.clear_exclusive_conditions_14_to_23();
         }
         self.chaos = enabled;
+        self.long_condition_remaining[2] = if enabled { i16::MAX } else { 0 };
         before != self.chaos
     }
 
@@ -330,6 +335,7 @@ impl PhysicalActor {
             self.clear_exclusive_conditions_14_to_23();
         }
         self.double_damage = enabled;
+        self.long_condition_remaining[3] = if enabled { i16::MAX } else { 0 };
         before != self.double_damage
     }
 
@@ -348,6 +354,7 @@ impl PhysicalActor {
                     5
                 }
             }
+            2 if slot == 2 && self.transformed => 5,
             _ => 4,
         };
         let before = match index {
@@ -379,6 +386,7 @@ impl PhysicalActor {
             self.clear_exclusive_conditions_14_to_23();
         }
         self.magic_sealed = enabled;
+        self.long_condition_remaining[0] = if enabled { i16::MAX } else { 0 };
         before != self.magic_sealed
     }
 
@@ -393,6 +401,7 @@ impl PhysicalActor {
             self.clear_exclusive_conditions_14_to_23();
         }
         self.item_sealed = enabled;
+        self.long_condition_remaining[1] = if enabled { i16::MAX } else { 0 };
         before != self.item_sealed
     }
 
@@ -490,6 +499,7 @@ impl PhysicalActor {
             sleep: false,
             sleep_remaining: 0,
             chaos: false,
+            long_condition_remaining: [0; 4],
             drain_active: false,
             drain_ticks: 0,
             transformed: false,
@@ -656,10 +666,12 @@ pub struct BattleState {
     pending_deaths: [bool; ACTOR_SLOTS],
     pending_role_7412_zero_hp: usize,
     pending_low_cash_transactions: usize,
+    pending_packet_audio: Vec<AudioCue>,
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (e.g. `738 -> 739`).
     pending_boss_transforms: [Option<u32>; ACTOR_SLOTS],
     /// Native PAL3A `0x4f345a..0x4f35ad`: pending party model swaps (e.g. slot 2 `"106"` / `"103"`).
     pending_party_transforms: [Option<&'static str>; 5],
+    pending_peach_beast_timeout: bool,
     party_magic: Option<MagicState>,
     protect_target: Option<usize>,
     favor_deltas: [i32; 5],
@@ -721,8 +733,10 @@ impl BattleState {
             pending_deaths: [false; ACTOR_SLOTS],
             pending_role_7412_zero_hp: 0,
             pending_low_cash_transactions: 0,
+            pending_packet_audio: Vec::new(),
             pending_boss_transforms: [None; ACTOR_SLOTS],
             pending_party_transforms: [None; 5],
+            pending_peach_beast_timeout: false,
             party_magic: None,
             protect_target: None,
             favor_deltas: [0; 5],
@@ -1352,6 +1366,132 @@ impl BattleState {
 
     pub(super) fn take_low_cash_transactions(&mut self) -> usize {
         std::mem::take(&mut self.pending_low_cash_transactions)
+    }
+
+    pub(super) fn take_packet_audio(&mut self) -> Vec<AudioCue> {
+        std::mem::take(&mut self.pending_packet_audio)
+    }
+
+    fn queue_recovery_audio(&mut self, hp: i32, mp: i32) {
+        let name = match (hp > 0, mp > 0) {
+            (true, false) => "wd001",
+            (false, true) => "wd002",
+            (true, true) => "wd003",
+            (false, false) => return,
+        };
+        self.pending_packet_audio
+            .push(AudioCue { name: name.into() });
+    }
+
+    fn apply_packet_conditions(
+        &mut self,
+        target: usize,
+        conditions: &[i16],
+        clear_death_in_packet: bool,
+    ) -> bool {
+        const APPLY_CUES: [&str; 23] = [
+            "wd005", "wd005", "wd005", "wd005", "wd005", "wd021", "wd022", "wd021", "wd022",
+            "wd021", "wd022", "wd021", "wd022", "wd007", "wd008", "wd009", "wd010", "wd012",
+            "wd011", "wd016", "wd013", "wd014", "wd015",
+        ];
+        let actor = self.actors[target].as_mut().unwrap();
+        let mut poison_changed = false;
+        let mut speed_changed = false;
+        for (index, &request) in conditions[..24].iter().enumerate() {
+            if request == 0 {
+                continue;
+            }
+            let enabled = request == 1;
+            let sleep_duration = if index == 16 && enabled {
+                ((self.rng.next_u15() % 7) + 2) as i16
+            } else {
+                0
+            };
+            let invulnerable = actor.vitals.invulnerable;
+            let admitted = (!invulnerable || index == 22)
+                && !(index < 5
+                    && enabled
+                    && (actor.poison_immune || actor.poison.active.contains(&true)));
+            match index {
+                0..=4 => {
+                    poison_changed |=
+                        actor
+                            .poison
+                            .set(index, enabled, invulnerable, actor.poison_immune);
+                }
+                5..=12 => {
+                    speed_changed |=
+                        actor.stat_modifiers.set(index - 5, enabled, invulnerable) && index >= 11;
+                }
+                13 => {
+                    actor.set_hold_condition(enabled);
+                }
+                14 => {
+                    actor.set_magic_sealed_condition(enabled);
+                }
+                15 => {
+                    actor.set_item_sealed_condition(enabled);
+                }
+                16 => {
+                    actor.set_sleep_condition(enabled, sleep_duration);
+                }
+                17 => {
+                    actor.set_chaos_condition(enabled);
+                }
+                18 => {
+                    actor.set_berserk_condition(enabled);
+                }
+                19..=21 => {
+                    actor.set_barrier_condition(target, index - 19, enabled);
+                }
+                22 => {
+                    actor.set_invulnerable_condition(enabled);
+                }
+                23 => actor.set_dying_condition(request),
+                _ => unreachable!(),
+            }
+            if admitted {
+                let cue = match (request, index) {
+                    (1, 0..=22) => Some(APPLY_CUES[index]),
+                    (2, 0..=4) => Some("wd006"),
+                    (2, 19..=22) => Some("wd020"),
+                    _ => None,
+                };
+                if let Some(name) = cue {
+                    self.pending_packet_audio
+                        .push(AudioCue { name: name.into() });
+                }
+            }
+        }
+        if speed_changed {
+            self.timeline.update_speed(target, actor.effective_speed());
+        }
+        if clear_death_in_packet && conditions[24] == 2 && !actor.vitals.invulnerable {
+            if actor.vitals.enabled {
+                actor.death_condition = false;
+            } else if self.revive_dead_actor(target) {
+                self.actors[target].as_mut().unwrap().poison_immune = false;
+            }
+        }
+
+        // The packet tail counts authored clears, even when the setter rejects them.
+        let clears = &conditions[13..19];
+        if clears.iter().all(|&request| request == 2) {
+            self.pending_packet_audio.push(AudioCue {
+                name: "wd019".into(),
+            });
+        } else {
+            for (index, _) in clears
+                .iter()
+                .enumerate()
+                .filter(|(_, request)| **request == 2)
+            {
+                let name = if index < 3 { "wd017" } else { "wd018" };
+                self.pending_packet_audio
+                    .push(AudioCue { name: name.into() });
+            }
+        }
+        poison_changed
     }
 
     /// PAL3A's battle wallet mutator also tests zero-delta calls.
@@ -2842,67 +2982,12 @@ impl BattleState {
             if item.category == 1 && item.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
-            let actor = self.actors[target].as_mut().unwrap();
-            for (index, &request) in item.conditions[..5].iter().enumerate() {
-                if request != 0 {
-                    poison_changed |= actor.poison.set(
-                        index,
-                        request == 1,
-                        actor.vitals.invulnerable,
-                        actor.poison_immune,
-                    );
-                }
-            }
-            let mut speed_changed = false;
-            for (index, &request) in item.conditions[5..13].iter().enumerate() {
-                if request != 0
-                    && actor
-                        .stat_modifiers
-                        .set(index, request == 1, actor.vitals.invulnerable)
-                    && index >= 6
-                {
-                    speed_changed = true;
-                }
-            }
-            let sleep_duration = if item.conditions[16] == 1 {
-                ((self.rng.next_u15() % 7) + 2) as i16
-            } else {
-                0
-            };
-            let actor = self.actors[target].as_mut().unwrap();
-            if item.conditions[13] != 0 {
-                actor.set_hold_condition(item.conditions[13] == 1);
-            }
-            if item.conditions[14] != 0 {
-                actor.set_magic_sealed_condition(item.conditions[14] == 1);
-            }
-            if item.conditions[15] != 0 {
-                actor.set_item_sealed_condition(item.conditions[15] == 1);
-            }
-            if item.conditions[16] != 0 {
-                actor.set_sleep_condition(item.conditions[16] == 1, sleep_duration);
-            }
-            if item.conditions[17] != 0 {
-                actor.set_chaos_condition(item.conditions[17] == 1);
-            }
-            if item.conditions[18] != 0 {
-                actor.set_berserk_condition(item.conditions[18] == 1);
-            }
-            for (index, &request) in item.conditions[19..22].iter().enumerate() {
-                if request != 0 {
-                    actor.set_barrier_condition(target, index, request == 1);
-                }
-            }
-            if item.conditions[22] != 0 {
-                actor.set_invulnerable_condition(item.conditions[22] == 1);
-            }
-            actor.set_dying_condition(item.conditions[23]);
+            poison_changed |= self.apply_packet_conditions(target, &item.conditions, false);
             if item.conditions[25] != 0 {
-                actor.set_poison_immune_condition(item.conditions[25] == 1);
-            }
-            if speed_changed {
-                let speed = actor.effective_speed();
-                self.timeline.update_speed(target, speed);
+                self.actors[target]
+                    .as_mut()
+                    .unwrap()
+                    .set_poison_immune_condition(item.conditions[25] == 1);
             }
 
             let caster_heal_bonus = if source < 5 {
@@ -2929,11 +3014,11 @@ impl BattleState {
                 }
             };
 
-            let hp_change = if item.amounts[0] != 0 || item.modes[0] == 2 {
+            let (hp_change, hp_return) = if item.amounts[0] != 0 || item.modes[0] == 2 {
                 let v = &self.actors[target].as_ref().unwrap().vitals;
                 let delta =
                     compute_delta(item.modes[0], item.amounts[0], v.current.hp, v.maximum.hp);
-                self.apply_hp_with_notices(
+                self.apply_hp_with_nominal(
                     target,
                     delta,
                     source as i32,
@@ -2941,7 +3026,7 @@ impl BattleState {
                     &mut publish,
                 )
             } else {
-                0
+                (0, 0)
             };
             let qi_change = if item.amounts[1] != 0 || item.modes[1] == 2 {
                 let actor = self.actors[target].as_mut().unwrap();
@@ -2965,12 +3050,15 @@ impl BattleState {
                     actor.vitals.current.mp,
                     actor.vitals.maximum.mp,
                 );
-                actor
-                    .vitals
-                    .change_mp_with_notices(delta, visible[target], |n| publish(target, n))
+                actor.vitals.change_mp_with_notices(
+                    delta,
+                    self.game == crate::GameType::PAL3A && visible[target],
+                    |n| publish(target, n),
+                )
             } else {
                 0
             };
+            self.queue_recovery_audio(hp_return, mp_change);
             report.targets.push(ItemTargetReport {
                 target,
                 hp_change,
@@ -3219,6 +3307,7 @@ impl BattleState {
             skill_id,
             selected,
             is_multi_target,
+            false,
             data,
             visible,
             publish,
@@ -3227,7 +3316,7 @@ impl BattleState {
 
     /// Native 0x514610 (`0x10d`) + 0x4f085f (`FillTargets`) + 0x4f1b20 (`CalculateMagicSword`).
     /// Slot 0 (Jingtian) releases the charged Magic Sword spell (`charge > 199.9f`, `spell_id != 0`)
-    /// across all alive non-invulnerable targets on the spell's target side, then resets `charge = 0.0`.
+    /// across the spell's target side, then resets `charge = 0.0`.
     pub fn validate_magic_sword(
         &self,
         source: usize,
@@ -3276,6 +3365,7 @@ impl BattleState {
         if def.resource_amounts[3..].iter().any(|&v| v != 0) || (!has_resource && !has_condition) {
             return Err(SpellError::UnsupportedResources);
         }
+        let sword_2221 = self.is_pal3_sword_2221(charge.spell_id);
         let mut mask = [false; ACTOR_SLOTS];
         let mut selected = Vec::new();
         for slot in range {
@@ -3283,9 +3373,10 @@ impl BattleState {
                 continue;
             };
             if actor.vitals.removed
-                || !actor.vitals.enabled
-                || actor.vitals.current.hp <= 0
-                || actor.vitals.invulnerable
+                || (!sword_2221
+                    && (!actor.vitals.enabled
+                        || actor.vitals.current.hp <= 0
+                        || actor.vitals.invulnerable))
             {
                 continue;
             }
@@ -3299,6 +3390,10 @@ impl BattleState {
             return Err(SpellError::InvalidTarget);
         }
         Ok((charge.spell_id, SpellTargets::Group(mask), selected))
+    }
+
+    fn is_pal3_sword_2221(&self, spell_id: u32) -> bool {
+        self.game == crate::GameType::PAL3 && spell_id == 2221
     }
 
     pub fn resolve_magic_sword(
@@ -3323,6 +3418,7 @@ impl BattleState {
             spell_id,
             selected,
             is_multi_target,
+            self.is_pal3_sword_2221(spell_id),
             data,
             visible,
             publish,
@@ -3344,6 +3440,7 @@ impl BattleState {
         skill_id: u32,
         selected: Vec<usize>,
         is_multi_target: bool,
+        sword_2221: bool,
         data: &crate::openpal3::loaders::stats::StatsData,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
@@ -3368,70 +3465,12 @@ impl BattleState {
         };
         let mut last_hp_delta = 0;
         for target in selected {
-            if matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2 {
+            if !sword_2221 && matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
             let target_hp_before = self.actors[target].as_ref().unwrap().vitals.current.hp;
-            let actor = self.actors[target].as_mut().unwrap();
-            let mut poison_changed = false;
-            for (index, &request) in def.conditions[..5].iter().enumerate() {
-                if request != 0 {
-                    poison_changed |= actor.poison.set(
-                        index,
-                        request == 1,
-                        actor.vitals.invulnerable,
-                        actor.poison_immune,
-                    );
-                }
-            }
-            let mut speed_changed = false;
-            for (index, &request) in def.conditions[5..13].iter().enumerate() {
-                if request != 0
-                    && actor
-                        .stat_modifiers
-                        .set(index, request == 1, actor.vitals.invulnerable)
-                    && index >= 6
-                {
-                    speed_changed = true;
-                }
-            }
-            let sleep_duration = if def.conditions[16] == 1 {
-                ((self.rng.next_u15() % 7) + 2) as i16
-            } else {
-                0
-            };
-            let actor = self.actors[target].as_mut().unwrap();
-            if def.conditions[13] != 0 {
-                actor.set_hold_condition(def.conditions[13] == 1);
-            }
-            if def.conditions[14] != 0 {
-                actor.set_magic_sealed_condition(def.conditions[14] == 1);
-            }
-            if def.conditions[15] != 0 {
-                actor.set_item_sealed_condition(def.conditions[15] == 1);
-            }
-            if def.conditions[16] != 0 {
-                actor.set_sleep_condition(def.conditions[16] == 1, sleep_duration);
-            }
-            if def.conditions[17] != 0 {
-                actor.set_chaos_condition(def.conditions[17] == 1);
-            }
-            if def.conditions[18] != 0 {
-                actor.set_berserk_condition(def.conditions[18] == 1);
-            }
-            for (index, &request) in def.conditions[19..22].iter().enumerate() {
-                if request != 0 {
-                    actor.set_barrier_condition(target, index, request == 1);
-                }
-            }
-            if def.conditions[22] != 0 {
-                actor.set_invulnerable_condition(def.conditions[22] == 1);
-            }
-            actor.set_dying_condition(def.conditions[23]);
-            if speed_changed {
-                let speed = actor.effective_speed();
-                self.timeline.update_speed(target, speed);
-            }
+            let poison_changed =
+                !sword_2221 && self.apply_packet_conditions(target, &def.conditions, false);
 
             let compute_skill_delta =
                 |rng: &mut CombatRng, amount: i16, target: usize, maximum: i32| -> i32 {
@@ -3447,7 +3486,7 @@ impl BattleState {
                             }
                         }
                     }
-                    if !is_multi_target && target < 5 {
+                    if (sword_2221 || !is_multi_target) && target < 5 {
                         ((i64::from(maximum) * i64::from(value)) / 100) as i32
                     } else {
                         value
@@ -3456,11 +3495,11 @@ impl BattleState {
 
             let is_money_heal = (self.game != crate::GameType::PAL3A && def.id == 0x1006)
                 || (self.game == crate::GameType::PAL3A && def.id == 0x100a);
-            let hp_change = if is_money_heal {
+            let (hp_change, hp_return) = if is_money_heal {
                 // Native PAL3 `0x4ef0f6` (`0x1006`) / PAL3A `0x4e0d0e` (`0x100a`):
                 // heals each target by `slot0.level * 2 + 40`.
                 let delta = self.actor(0).map_or(0, |a| a.level) * 2 + 40;
-                self.apply_hp_with_notices(
+                self.apply_hp_with_nominal(
                     target,
                     delta,
                     source as i32,
@@ -3475,15 +3514,15 @@ impl BattleState {
                         .as_ref()
                         .is_some_and(|actor| actor.is_boss);
                 if boss_immune {
-                    0
+                    (0, 0)
                 } else {
-                    self.apply_death_condition(target, source)
+                    (self.apply_death_condition(target, source), 0)
                 }
             } else if def.resource_amounts[0] != 0 {
                 let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
                 let delta =
                     compute_skill_delta(&mut self.rng, def.resource_amounts[0], target, max_hp);
-                self.apply_hp_with_notices(
+                self.apply_hp_with_nominal(
                     target,
                     delta,
                     source as i32,
@@ -3491,7 +3530,7 @@ impl BattleState {
                     &mut publish,
                 )
             } else {
-                0
+                (0, 0)
             };
             let qi_change = if def.resource_amounts[1] != 0 {
                 let max_qi = self.actors[target].as_ref().unwrap().vitals.maximum.qi;
@@ -3509,11 +3548,21 @@ impl BattleState {
                 let delta =
                     compute_skill_delta(&mut self.rng, def.resource_amounts[2], target, max_mp);
                 let actor = self.actors[target].as_mut().unwrap();
-                actor
-                    .vitals
-                    .change_mp_with_notices(delta, visible[target], |n| publish(target, n))
+                actor.vitals.change_mp_with_notices(
+                    delta,
+                    self.game == crate::GameType::PAL3A && visible[target],
+                    |n| publish(target, n),
+                )
             } else {
                 0
+            };
+            self.queue_recovery_audio(hp_return, mp_change);
+            // PAL3 0x4f27b0: Sword 2221 attempts recovery before the notified
+            // Death clear. Disabled targets stay at zero HP until normalization.
+            let poison_changed = if sword_2221 {
+                self.apply_packet_conditions(target, &def.conditions, true)
+            } else {
+                poison_changed
             };
             last_hp_delta = hp_change;
             // Native PAL3 `0x4f2690` / PAL3A `0x4e3ab5` (`ApplySkill`) special hooks.
@@ -3928,73 +3977,15 @@ impl BattleState {
             if matches!(spell.kind, 1 | 3) && spell.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
-            let actor = self.actors[target].as_mut().unwrap();
-            for (index, &request) in spell.conditions[..5].iter().enumerate() {
-                if request != 0 {
-                    poison_changed |= actor.poison.set(
-                        index,
-                        request == 1,
-                        actor.vitals.invulnerable,
-                        actor.poison_immune,
-                    );
-                }
-            }
-            let mut speed_modifier_changed = false;
-            for (index, &request) in spell.conditions[5..13].iter().enumerate() {
-                if request != 0
-                    && actor
-                        .stat_modifiers
-                        .set(index, request == 1, actor.vitals.invulnerable)
-                    && index >= 6
-                {
-                    speed_modifier_changed = true;
-                }
-            }
-            let sleep_duration = if spell.conditions[16] == 1 {
-                ((self.rng.next_u15() % 7) + 2) as i16
-            } else {
-                0
-            };
-            let actor = self.actors[target].as_mut().unwrap();
-            if spell.conditions[13] != 0 {
-                actor.set_hold_condition(spell.conditions[13] == 1);
-            }
-            if spell.conditions[14] != 0 {
-                actor.set_magic_sealed_condition(spell.conditions[14] == 1);
-            }
-            if spell.conditions[15] != 0 {
-                actor.set_item_sealed_condition(spell.conditions[15] == 1);
-            }
-            if spell.conditions[16] != 0 {
-                actor.set_sleep_condition(spell.conditions[16] == 1, sleep_duration);
-            }
-            if spell.conditions[17] != 0 {
-                actor.set_chaos_condition(spell.conditions[17] == 1);
-            }
-            if spell.conditions[18] != 0 {
-                actor.set_berserk_condition(spell.conditions[18] == 1);
-            }
-            for (index, &request) in spell.conditions[19..22].iter().enumerate() {
-                if request != 0 {
-                    actor.set_barrier_condition(target, index, request == 1);
-                }
-            }
-            if spell.conditions[22] != 0 {
-                actor.set_invulnerable_condition(spell.conditions[22] == 1);
-            }
-            actor.set_dying_condition(spell.conditions[23]);
-            if speed_modifier_changed {
-                let speed = actor.effective_speed();
-                self.timeline.update_speed(target, speed);
-            }
-            let hp_change = if spell.resource_modes[0] == 2 {
+            poison_changed |= self.apply_packet_conditions(target, &spell.conditions, false);
+            let (hp_change, hp_return) = if spell.resource_modes[0] == 2 {
                 let actor = self.actors[target].as_ref().unwrap();
                 let delta = actor
                     .vitals
                     .maximum
                     .hp
                     .saturating_sub(actor.vitals.current.hp);
-                self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
+                self.apply_hp_with_nominal(target, delta, source as i32, visible[target], publish)
             } else if spell.resource_amounts[0] != 0 {
                 let raw_delta = if source < 5 {
                     player_spell_delta(
@@ -4042,10 +4033,11 @@ impl BattleState {
                 {
                     delta = super::native_integer((f64::from(delta) * f64::from(1.5_f32)) as f32);
                 }
-                self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
+                self.apply_hp_with_nominal(target, delta, source as i32, visible[target], publish)
             } else {
-                0
+                (0, 0)
             };
+            self.queue_recovery_audio(hp_return, 0);
             // Native PAL3A `0x4e2a22..0x4e2a81`: enemy `7811` (`0x1e83`) hit by a pure
             // `elements[2]` spell gains Attack Up (6), Defense Up (8), Speed Up (12), Luck Up (10).
             if self.game == crate::GameType::PAL3A
@@ -4186,7 +4178,11 @@ impl BattleState {
             if index == 4 && effect_requested {
                 actor.poison.earth_damage = (f64::from(actor.poison.earth_damage) * 1.5) as f32;
             }
-            actor.poison.finish_turn(index, actor.vitals.invulnerable);
+            if actor.poison.finish_turn(index, actor.vitals.invulnerable) {
+                self.pending_packet_audio.push(AudioCue {
+                    name: "wd006".into(),
+                });
+            }
             ticks.push(PoisonTick {
                 index,
                 requested_hp_change: delta,
@@ -4194,40 +4190,48 @@ impl BattleState {
             });
         }
         let actor = self.actors[slot].as_mut().unwrap();
-        for index in 0..3 {
-            let active = match index {
-                0 => actor.reflect,
-                1 => actor.physical_barrier,
-                _ => actor.magic_barrier,
-            };
-            if active && actor.barrier_remaining[index] > 0 {
-                actor.barrier_remaining[index] = actor.barrier_remaining[index].saturating_sub(1);
-                if actor.barrier_remaining[index] <= 0 && !actor.vitals.invulnerable {
-                    actor.set_barrier_condition(slot, index, false);
-                }
-            }
-        }
-        if actor.cannot_evade && actor.hold_remaining > 0 {
-            actor.hold_remaining = actor.hold_remaining.saturating_sub(1);
-            if actor.hold_remaining <= 0 && !actor.vitals.invulnerable {
-                actor.set_hold_condition(false);
-            }
-        }
-        if actor.sleep && actor.sleep_remaining > 0 {
-            actor.sleep_remaining = actor.sleep_remaining.saturating_sub(1);
-            if actor.sleep_remaining <= 0 && !actor.vitals.invulnerable {
-                actor.set_sleep_condition(false, 0);
-            }
-        }
-        if actor.vitals.invulnerable && actor.invulnerable_remaining > 0 {
-            actor.invulnerable_remaining = actor.invulnerable_remaining.saturating_sub(1);
-            if actor.invulnerable_remaining <= 0 {
-                actor.set_invulnerable_condition(false);
-            }
-        }
         if actor.stat_modifiers.finish_turn(actor.vitals.invulnerable) {
             let speed = actor.effective_speed();
             self.timeline.update_speed(slot, speed);
+        }
+        // Hermit (23) blocks earlier clears until the next accepted crossing,
+        // even when its own timer reaches zero in this pass.
+        for id in 14..=23 {
+            if actor.native_condition(id) != Some(true) {
+                continue;
+            }
+            let timer = match id {
+                14 => &mut actor.hold_remaining,
+                15 => &mut actor.long_condition_remaining[0],
+                16 => &mut actor.long_condition_remaining[1],
+                17 => &mut actor.sleep_remaining,
+                18 => &mut actor.long_condition_remaining[2],
+                19 => &mut actor.long_condition_remaining[3],
+                20..=22 => &mut actor.barrier_remaining[(id - 20) as usize],
+                23 => &mut actor.invulnerable_remaining,
+                _ => unreachable!(),
+            };
+            *timer = timer.wrapping_sub(1);
+            if *timer > 0 {
+                continue;
+            }
+            *timer = 0;
+            let cleared = match id {
+                14 => actor.set_hold_condition(false),
+                15 => actor.set_magic_sealed_condition(false),
+                16 => actor.set_item_sealed_condition(false),
+                17 => actor.set_sleep_condition(false, 0),
+                18 => actor.set_chaos_condition(false),
+                19 => actor.set_berserk_condition(false),
+                20..=22 => actor.set_barrier_condition(slot, (id - 20) as usize, false),
+                23 => actor.set_invulnerable_condition(false),
+                _ => unreachable!(),
+            };
+            if cleared && id >= 20 {
+                self.pending_packet_audio.push(AudioCue {
+                    name: "wd020".into(),
+                });
+            }
         }
         // Native PAL3A `0x4deae4..0x4deb0f` (slot 0 Wolf) & `0x4f34a5..0x4f35ad` (slot 2 4308):
         // decrement transformation round counter and revert on expiry.
@@ -4245,6 +4249,7 @@ impl BattleState {
                 self.revert_wolf_transform(slot);
             } else {
                 self.revert_wang_pengxu_transform(slot, false);
+                self.pending_peach_beast_timeout = self.game == crate::GameType::PAL3A;
             }
         }
         self.check_five_lineup_round(slot);
@@ -4595,10 +4600,9 @@ impl BattleState {
         -before
     }
 
-    /// Native `0x4f3e20` -> `0x4f44b2` (`SetRoleState(role, 25, false)`):
-    /// if `target` is dead (`hp <= 0`), clears all conditions/statuses/modifiers,
-    /// sets `hp = 0` ready for subsequent `ApplyResources` healing, releases timeline hold,
-    /// and resets ATB progress to 0. A live target only clears the Death byte.
+    /// Prepare a dead target for the healing phase of an authored revive packet.
+    /// The notified condition-25 clear (`0x4f44b2` / `0x4e6075`) plays
+    /// `wd004` only when the battle slot was already disabled.
     fn revive_dead_actor(&mut self, target: usize) -> bool {
         let Some(actor) = self.actors.get_mut(target).and_then(Option::as_mut) else {
             return false;
@@ -4610,6 +4614,7 @@ impl BattleState {
         if actor.vitals.enabled && actor.vitals.current.hp > 0 {
             return false;
         }
+        let was_disabled = !actor.vitals.enabled;
         actor.dying_condition = false;
         self.pending_deaths[target] = false;
         actor.death_credit = None;
@@ -4618,23 +4623,15 @@ impl BattleState {
         actor.vitals.defending = false;
         actor.poison.clear_on_death();
         actor.stat_modifiers = StatModifiers::default();
-        actor.double_damage = false;
-        actor.reflect = false;
-        actor.physical_barrier = false;
-        actor.magic_barrier = false;
-        actor.barrier_remaining = [0; 3];
-        actor.vitals.invulnerable = false;
-        actor.invulnerable_remaining = 0;
-        actor.magic_sealed = false;
-        actor.item_sealed = false;
-        actor.cannot_evade = false;
-        actor.hold_remaining = 0;
-        actor.sleep = false;
-        actor.sleep_remaining = 0;
-        actor.chaos = false;
+        actor.clear_exclusive_conditions_14_to_23();
         let speed = actor.effective_speed();
         self.timeline.hold_actor(target, false);
         self.timeline.reset_progress(target);
+        if was_disabled {
+            self.pending_packet_audio.push(AudioCue {
+                name: "wd004".into(),
+            });
+        }
         self.timeline.update_speed(target, speed);
         true
     }
@@ -4642,18 +4639,31 @@ impl BattleState {
     fn apply_hp_with_notices(
         &mut self,
         slot: usize,
-        mut delta: i32,
+        delta: i32,
         source: i32,
         visible: bool,
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> i32 {
+        self.apply_hp_with_nominal(slot, delta, source, visible, publish)
+            .0
+    }
+
+    // Reports and reactions use the actual HP delta; packet audio uses the retail helper return.
+    fn apply_hp_with_nominal(
+        &mut self,
+        slot: usize,
+        mut delta: i32,
+        source: i32,
+        visible: bool,
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> (i32, i32) {
         // Native 0x4f2d2d..0x4f2d78: 5-piece money-shield set (`+0x2bc`)
         // absorbs incoming HP damage from party money before touching HP.
         if delta < 0 && self.actors[slot].as_ref().unwrap().money_shield_set {
             let needed = delta.saturating_neg();
             if self.money >= needed {
                 self.apply_battle_wallet_delta(-needed);
-                return 0;
+                return (0, 0);
             }
             let absorbed = self.money.max(0);
             self.apply_battle_wallet_delta(-absorbed);
@@ -4683,7 +4693,7 @@ impl BattleState {
             if slot == 0 && actor.transformed {
                 actor.vitals.current.hp = 1;
                 self.revert_wolf_transform(slot);
-                return 1_i32.wrapping_sub(before);
+                return (1_i32.wrapping_sub(before), mutation.nominal);
             }
             // Native PAL3 `0x4f2e1f`: boss `738` (`0x2e2`) does not die at HP <= 0;
             // it runs `0x5136d0` cleanup and transforms in-place into `739` (`0x2e3`).
@@ -4701,20 +4711,7 @@ impl BattleState {
             actor.dying_condition = false;
             actor.death_condition = false;
             actor.stat_modifiers = StatModifiers::default();
-            actor.double_damage = false;
-            actor.reflect = false;
-            actor.physical_barrier = false;
-            actor.magic_barrier = false;
-            actor.barrier_remaining = [0; 3];
-            actor.vitals.invulnerable = false;
-            actor.invulnerable_remaining = 0;
-            actor.magic_sealed = false;
-            actor.item_sealed = false;
-            actor.cannot_evade = false;
-            actor.hold_remaining = 0;
-            actor.sleep = false;
-            actor.sleep_remaining = 0;
-            actor.chaos = false;
+            actor.clear_exclusive_conditions_14_to_23();
             let revert_on_ko = slot == 2 && actor.transformed;
             self.timeline.reset_progress(slot);
             if revert_on_ko {
@@ -4723,7 +4720,7 @@ impl BattleState {
                 self.revert_wang_pengxu_transform(slot, true);
             }
         }
-        after.wrapping_sub(before)
+        (after.wrapping_sub(before), mutation.nominal)
     }
 
     /// Native PAL3A `0x4e508d..0x4e50aa`: slot `0` in Wolf form uses `2 * base_attack`
@@ -4820,7 +4817,7 @@ impl BattleState {
         actor.transformed = true;
         actor.transform_rounds_remaining = 5;
         actor.set_barrier_condition(slot, 2, true);
-        actor.barrier_remaining[2] = 5;
+        self.pending_peach_beast_timeout = false;
         actor.attributes.speed = actor.attributes.speed.saturating_add(3);
         let speed = actor.effective_speed();
         self.timeline.update_speed(slot, speed);
@@ -4862,6 +4859,10 @@ impl BattleState {
             }
         }
         out
+    }
+
+    pub(super) fn take_peach_beast_timeout(&mut self) -> bool {
+        std::mem::take(&mut self.pending_peach_beast_timeout)
     }
 
     /// Drains pending native `0x4f2e1f -> 0x4f8fa0` in-place boss transforms (`(slot, role_id)`).

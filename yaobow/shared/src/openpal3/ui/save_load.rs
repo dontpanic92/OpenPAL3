@@ -58,6 +58,7 @@ pub(super) struct BrowserKeys {
     pub page_up: bool,
     pub page_down: bool,
     pub cancel: bool,
+    pub quit_shortcut: bool,
 }
 
 impl BrowserKeys {
@@ -73,6 +74,7 @@ impl BrowserKeys {
             page_up: input.key_pressed(Key::PageUp as i32),
             page_down: input.key_pressed(Key::PageDown as i32),
             cancel: input.key_pressed(Key::Escape as i32),
+            quit_shortcut: input.key_pressed(Key::Q as i32),
         }
     }
 }

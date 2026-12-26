@@ -1771,6 +1771,37 @@ fn accepted_turns_gate_poison_and_do_not_drain_crossing_backlog_in_one_call() {
 }
 
 #[test]
+fn natural_expiry_cue_waits_for_an_accepted_crossing_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut commands, _, _) = caster();
+        commands.battle.set_game(game);
+        commands.battle.set_poison(0, 2, true).unwrap();
+        let role = commands.battle.actor_mut_for_test(0).unwrap();
+        role.poison.delay[2] = 1;
+        role.poison.remaining[2] = 1;
+
+        let mut gates = idle_turns();
+        for time in 1..=2 {
+            commands.set_paused(false);
+            commands
+                .battle
+                .timeline_mut()
+                .set_progress(0, READY_THRESHOLD - 1, 0, false);
+            commands.advance_to(time as f32).unwrap();
+            gates.ui_open = true;
+            assert!(commands.accept_turns(gates).unwrap().turns.is_empty());
+            assert!(commands.battle.take_packet_audio().is_empty());
+            gates.ui_open = false;
+            assert_eq!(commands.accept_turns(gates).unwrap().turns.len(), 1);
+            let cues = commands.battle.take_packet_audio();
+            let expected = (time == 2).then_some("wd006");
+            assert!(cues.iter().map(|cue| cue.name.as_str()).eq(expected));
+            assert!(commands.accept_turns(gates).unwrap().turns.is_empty());
+        }
+    }
+}
+
+#[test]
 fn round_limit_counts_only_slot_ten_and_stops_before_the_next_actor_phase() {
     let mut actors = std::array::from_fn(|_| None);
     for slot in [0, 5, 10] {

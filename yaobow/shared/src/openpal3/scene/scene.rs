@@ -20,7 +20,6 @@ use super::{
     script_route::ScriptRoute,
 };
 use crate::openpal3::asset_manager::AssetManager;
-use crate::openpal3::combat::target_picking::PickRay;
 use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::nav_loader::{NavFile, NavMapPoint};
 use crate::openpal3::loaders::scn_loader::{ScnFile, ScnNode};
@@ -29,6 +28,7 @@ use crate::openpal3::scene::{
     RoleState,
 };
 use crate::openpal3::states::persistent_state::PersistentState;
+use crate::openpal3::{coin_throw, combat::target_picking::PickRay};
 use crosscom::ComRc;
 use radiance::comdef::{
     IAnimatedMeshComponent, IComponent, IComponentImpl, IEntity, IEntityExt, IScene, ISceneExt,
@@ -135,6 +135,7 @@ pub(crate) enum WorldInteraction {
     Npc(ComRc<IEntity>, Option<u32>),
     ConsumedNpc,
     Mechanism,
+    CoinThrow(Vec3),
 }
 
 pub(crate) enum FieldPointerTarget {
@@ -883,6 +884,25 @@ impl ScnScene {
                 }
             }
         }
+        if self.asset_mgr.game() == crate::GameType::PAL3
+            && self.name().eq_ignore_ascii_case("q02")
+            && self.sub_name().eq_ignore_ascii_case("n05")
+            && let Some(slot) = self
+                .scn_file
+                .nodes
+                .iter()
+                .position(|node| node.node_type == ScnNodeTypes::COIN_THROW)
+            && let Some(active) = if state.coin_throw_total() >= coin_throw::REWARD_TOTAL {
+                Some(false)
+            } else {
+                state
+                    .get_global(coin_throw::G_BINHUA)
+                    .map(|value| value as u8 != 0)
+            }
+            && let Err(error) = self.set_script_object_active(slot, active)
+        {
+            log::warn!("Cannot initialize PAL3 Q02/N05 coin throw: {error:#}");
+        }
         if self.asset_mgr.game().is_pal3_family()
             && self.persists_script_object_moves()
             && let Some(positions) = state.script_object_positions(self.name(), self.sub_name())
@@ -1619,6 +1639,10 @@ impl ScnScene {
     /// Outer Option marks a consumed interaction, even when no script is called.
     pub fn interact_mechanism(&self, layer: usize, position: &Vec3) -> Option<Option<u32>> {
         self.interact_field_object(layer, position, None)
+            .map(|action| match action {
+                WorldInteraction::Procedure(proc) => Some(proc),
+                _ => None,
+            })
     }
 
     fn field_mechanism_available(
@@ -1646,9 +1670,20 @@ impl ScnScene {
         layer: usize,
         position: &Vec3,
         pointer_id: Option<u16>,
-    ) -> Option<Option<u32>> {
+    ) -> Option<WorldInteraction> {
         if self.mechanism_input_locked() {
-            return Some(None);
+            return Some(WorldInteraction::Mechanism);
+        }
+        if let Some(id) = pointer_id
+            && self.asset_mgr.game() == crate::GameType::PAL3
+            && let Some((slot, node)) =
+                self.scn_file.nodes.iter().enumerate().find(|(_, node)| {
+                    node.index == id && node.node_type == ScnNodeTypes::COIN_THROW
+                })
+        {
+            return self
+                .coin_throw_available(slot, node)
+                .then(|| Self::coin_throw_activation(node, *position));
         }
         let plate_uses_contact = self.asset_mgr.game() == crate::GameType::PAL3
             && self.script_mutable_navigation().is_ok();
@@ -1714,14 +1749,18 @@ impl ScnScene {
             });
             if wins {
                 return (distance - radius * radius < 10000.).then(|| {
-                    if node.node_type == ScnNodeTypes::AABB_TRIGGER {
+                    if node.node_type == ScnNodeTypes::COIN_THROW {
+                        return Self::coin_throw_activation(node, *position);
+                    }
+                    let proc = if node.node_type == ScnNodeTypes::AABB_TRIGGER {
                         (node.sce_proc_id != 0).then_some(node.sce_proc_id)
                     } else if node.node_type == ScnNodeTypes::FIELD_BARRIER {
                         self.begin_field_barrier(ordinal, layer, radius);
                         None
                     } else {
                         self.begin_climb(node, layer, *position)
-                    }
+                    };
+                    proc.map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure)
                 });
             }
         }
@@ -1768,7 +1807,7 @@ impl ScnScene {
                     phase: SwitchPhase::Approach,
                     route,
                 });
-                return Some(None);
+                return Some(WorldInteraction::Mechanism);
             }
             if mechanism.kind == 29 {
                 if mechanism.activate(false) != Activation::Interact {
@@ -1776,7 +1815,7 @@ impl ScnScene {
                 }
                 if self.party_count.get() < mechanism.plate_requirement() {
                     self.mechanism_notices.borrow_mut().push("重量不够".into());
-                    return Some(None);
+                    return Some(WorldInteraction::Mechanism);
                 }
                 let target = mechanism.state.action.as_ref().unwrap().position;
                 if (position.x - target.x).hypot(position.z - target.z) > 36. {
@@ -1786,7 +1825,11 @@ impl ScnScene {
                     continue;
                 };
                 mechanism.begin_plate(player.name());
-                return Some(mechanism.activation_proc());
+                return Some(
+                    mechanism
+                        .activation_proc()
+                        .map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure),
+                );
             }
             if matches!(mechanism.kind, 24 | 41) {
                 if mechanism.pickup_claimed() || mechanism.state.remaining == 0 {
@@ -1798,7 +1841,7 @@ impl ScnScene {
                 if let Some(proc_id) = mechanism.activation_proc().filter(|_| mechanism.kind == 24)
                 {
                     mechanism.pickup_mut().unwrap().waiting_for_script = true;
-                    return Some(Some(proc_id));
+                    return Some(WorldInteraction::Procedure(proc_id));
                 }
                 let target = self.mechanism_approach_target(mechanism, position);
                 mechanism.pickup_mut().unwrap().interaction = Some(ApproachInteraction {
@@ -1806,7 +1849,11 @@ impl ScnScene {
                     target,
                     route,
                 });
-                return Some(mechanism.activation_proc());
+                return Some(
+                    mechanism
+                        .activation_proc()
+                        .map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure),
+                );
             }
             if mechanism.kind == 26 {
                 if mechanism.state.remaining == 0
@@ -1869,7 +1916,7 @@ impl ScnScene {
                             player: player.name(),
                             started: false,
                         };
-                        return Some(None);
+                        return Some(WorldInteraction::Mechanism);
                     }
                 }
                 mechanism.state.chest.as_mut().unwrap().phase =
@@ -1878,7 +1925,7 @@ impl ScnScene {
                         target: Vec3::new(target.x, position.y, target.z),
                         route,
                     });
-                return Some(None);
+                return Some(WorldInteraction::Mechanism);
             }
             if mechanism.kind == 5 {
                 let Some(state) = mechanism.transport() else {
@@ -1928,12 +1975,12 @@ impl ScnScene {
                 if mechanism.state.remaining != u8::MAX {
                     mechanism.state.remaining -= 1;
                 }
-                return Some(None);
+                return Some(WorldInteraction::Mechanism);
             }
             let was_switched = mechanism.state.switched;
             match mechanism.activate(false) {
                 Activation::Ignored => continue,
-                Activation::Script(proc_id) => return Some(Some(proc_id)),
+                Activation::Script(proc_id) => return Some(WorldInteraction::Procedure(proc_id)),
                 Activation::Started => {
                     self.apply_mechanism_pose(mechanism, false);
                     let switched = (mechanism.kind == 23
@@ -1947,7 +1994,7 @@ impl ScnScene {
                     if let Some(switched) = switched {
                         self.apply_live_type23_global_switch(switched);
                     }
-                    return Some(None);
+                    return Some(WorldInteraction::Mechanism);
                 }
                 Activation::Interact => {
                     let player = self.mechanism_player.borrow();
@@ -1988,12 +2035,12 @@ impl ScnScene {
                     if remaining.x.hypot(remaining.z) < 24. {
                         mechanism.begin_switch_action();
                     }
-                    return Some(None);
+                    return Some(WorldInteraction::Mechanism);
                 }
             }
         }
         // A selected object owns the press even if its action cannot start.
-        (pal3_family && consumes_press).then_some(None)
+        (pal3_family && consumes_press).then_some(WorldInteraction::Mechanism)
     }
 
     fn field_object_distance(
@@ -4229,13 +4276,29 @@ impl ScnScene {
             }
         }
         for (node, distance, radius, _) in self.field_node_candidates(layer, position, None) {
-            if distance - radius * radius < 10000.
+            if node.node_type != ScnNodeTypes::COIN_THROW
+                && distance - radius * radius < 10000.
                 && let Some(distance) = self
                     .get_root_object(i32::from(node.index))
                     .as_ref()
                     .and_then(object_depth)
             {
                 offer(distance, FieldPointerTarget::Object(node.index));
+            }
+        }
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
+            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
+                if node.node_type == ScnNodeTypes::COIN_THROW
+                    && self.coin_throw_available(slot, node)
+                    && let Some(depth) = coin_throw::ray_depth(
+                        ray.point_at(0.),
+                        ray.direction(),
+                        node.aabb_trigger_coord1,
+                        node.aabb_trigger_coord2,
+                    )
+                {
+                    offer(depth, FieldPointerTarget::Object(node.index));
+                }
             }
         }
         if let Some((_, target)) = hit {
@@ -4294,7 +4357,9 @@ impl ScnScene {
                     Some(proc)
                 }
                 WorldInteraction::Npc(_, proc) => proc,
-                WorldInteraction::Mechanism | WorldInteraction::ConsumedNpc => None,
+                WorldInteraction::Mechanism
+                | WorldInteraction::ConsumedNpc
+                | WorldInteraction::CoinThrow(_) => None,
             })
     }
 
@@ -4330,8 +4395,7 @@ impl ScnScene {
         if pal3_family && let Some(proc) = authored_object() {
             return Some(WorldInteraction::Procedure(proc));
         }
-        self.interact_mechanism(layer, position)
-            .map(|result| result.map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure))
+        self.interact_field_object(layer, position, None)
     }
 
     pub(crate) fn begin_npc_interaction(
@@ -4477,6 +4541,15 @@ impl ScnScene {
                     && has_player;
                 let object = live.as_ref().and_then(|nav| nav.object(slot));
                 let node_layer = node.nav_layer as u8 as usize;
+                if game == crate::GameType::PAL3 && node.node_type == ScnNodeTypes::COIN_THROW {
+                    let (center, layer_for_node) =
+                        object.map_or((node.position, node_layer), |o| (o.position, o.layer));
+                    return (layer_for_node == layer && self.coin_throw_available(slot, node))
+                        .then(|| Self::field_object_distance(frame, center, player))
+                        .flatten()
+                        // The nameless node retains the default radius; its AABB is separate.
+                        .map(|distance| (node, distance, 1., slot));
+                }
                 let candidate_layer = if barrier {
                     object.map_or(node_layer, |object| object.layer)
                 } else {
@@ -4499,6 +4572,7 @@ impl ScnScene {
                 {
                     return None;
                 }
+
                 let center = if barrier {
                     object.map_or(node.position, |object| object.position)
                 } else {
@@ -4514,6 +4588,27 @@ impl ScnScene {
                     });
                 Some((node, distance, radius, slot))
             })
+    }
+
+    fn coin_throw_available(&self, slot: usize, node: &ScnNode) -> bool {
+        node.remaining_triggers != 0
+            && self
+                .script_mutable_navigation()
+                .ok()
+                .and_then(|nav| nav.object(slot).map(|object| object.predicate.active))
+                .unwrap_or(node.active != 0)
+    }
+
+    fn coin_throw_activation(node: &ScnNode, position: Vec3) -> WorldInteraction {
+        let midpoint = Vec3::scalar_mul(
+            0.5,
+            &Vec3::add(&node.aabb_trigger_coord1, &node.aabb_trigger_coord2),
+        );
+        if Vec3::sub(&midpoint, &position).norm2() < 10000. {
+            WorldInteraction::CoinThrow(midpoint)
+        } else {
+            WorldInteraction::Mechanism
+        }
     }
 
     fn begin_field_barrier(&self, slot: usize, layer: usize, radius: f32) {
@@ -7844,6 +7939,7 @@ impl ScnNodeTypes {
     pub const AABB_TRIGGER: u16 = 20;
     pub const TRIGGER_TARGET: u16 = 22;
     pub const TRIGGER_SOURCE: u16 = 23;
+    const COIN_THROW: u16 = 27;
     pub const ITEM_TRIGGER3: u16 = 33;
 
     // Elevators

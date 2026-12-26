@@ -21,6 +21,7 @@ const COMMON: &str = "ui/GameMainUI/Communal/";
 const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
 const PAL3A_BOOK_EXIT: [f64; 4] = [745., 539., 56., 62.];
 const PAL3A_BOOK_COVER: [f64; 4] = [449., 116., 258., 371.];
+const JOURNAL_ROWS: i32 = 9;
 
 #[derive(Clone, Copy)]
 enum JusticeBook {
@@ -46,6 +47,11 @@ enum CompositionDialog {
     },
 }
 
+enum JournalExit {
+    Waiting(i32),
+    Ready,
+}
+
 pub(super) struct Menu {
     pub keys: BrowserKeys,
     tab: i32,
@@ -65,6 +71,7 @@ pub(super) struct Menu {
     browser: Browser,
     audio: AudioControls,
     exit_confirmation: bool,
+    journal_exit: Option<JournalExit>,
     released_at: i32,
     click_cycle: i32,
     was_down: bool,
@@ -119,6 +126,7 @@ impl Default for Menu {
             browser: Browser::default(),
             audio: AudioControls::default(),
             exit_confirmation: false,
+            journal_exit: None,
             released_at: 0,
             click_cycle: 0,
             was_down: false,
@@ -199,6 +207,7 @@ impl Menu {
         self.audio.finish(game);
         game.sword_purify_cancel();
         self.exit_confirmation = false;
+        self.journal_exit = None;
         self.composition_dialog = None;
         self.held = -1;
         self.click_cycle = 0;
@@ -221,6 +230,7 @@ impl Menu {
         self.sword_confirmation = false;
         self.sword_confirmation = false;
         self.exit_confirmation = false;
+        self.journal_exit = None;
         self.cancel_item();
         self.magic_target = None;
         if self.tab == 6 && game.is_pal3a() {
@@ -359,9 +369,16 @@ impl Menu {
         if self.tab == 5 && game.is_pal3a() {
             let count = game.journal_count();
             if count > 0 && (keys.up || keys.down) {
+                let had_selection = (0..count).contains(&self.list_cursor);
+                let first = self.page;
                 self.list_cursor =
                     (self.list_cursor + if keys.up { -1 } else { 1 }).clamp(0, count - 1);
-                self.page = self.page.min(self.list_cursor).max(self.list_cursor - 8);
+                self.page = first
+                    .min(self.list_cursor)
+                    .max(self.list_cursor - (JOURNAL_ROWS - 1));
+                if count > JOURNAL_ROWS && had_selection && self.page != first {
+                    game.inner::<Pal3MenuState>().queue_menu_sound("wa016");
+                }
                 self.description_first = 0;
                 self.held = -1;
                 return true;
@@ -685,18 +702,10 @@ impl Menu {
         }
         let composition_was_open = self.composition_dialog.is_some();
         let dialog_pointer = p;
-        if composition_was_open {
-            p = Pointer {
-                x: -1.,
-                y: -1.,
-                press: false,
-                release: false,
-                down: false,
-            };
-        }
-        let modal = composition_was_open
+        let mut modal = composition_was_open
             || self.browser.is_modal()
             || exiting
+            || self.journal_exit.is_some()
             || (self.tab == 7 && keys.confirm);
         if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
             if self.using_item != 0 || self.magic_target.is_some() {
@@ -708,10 +717,28 @@ impl Menu {
                 p.release = false;
                 keys = BrowserKeys::default();
             } else {
+                if keys.cancel && self.tab == 5 && game.is_pal3a() {
+                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+                }
                 self.audio.finish(game);
                 self.held = -1;
                 return false;
             }
+        }
+        if !modal && keys.quit_shortcut && self.tab == 5 && game.is_pal3a() {
+            self.journal_exit = Some(JournalExit::Waiting(self.now));
+            self.held = -1;
+            game.play_save_browser_sound(super::SaveBrowserSound::Dialog as i32);
+            modal = true;
+        }
+        if composition_was_open || self.journal_exit.is_some() {
+            p = Pointer {
+                x: -1.,
+                y: -1.,
+                press: false,
+                release: false,
+                down: false,
+            };
         }
         c.ui.fill_rect(
             0.,
@@ -1009,8 +1036,9 @@ impl Menu {
         if self.tab != 7 {
             self.audio.finish(game);
         }
+        const EXIT_PROMPT: &str = "退出游戏并返回主菜单？\n未保存的进度将丢失。";
         if self.exit_confirmation {
-            save_load::paint_confirmation(c, p, "退出游戏并返回主菜单？\n未保存的进度将丢失。");
+            save_load::paint_confirmation(c, p, EXIT_PROMPT);
             if exiting
                 && (keys.confirm
                     || (!keys.cancel && self.button(22, save_load::confirmation_yes(p), p)))
@@ -1026,6 +1054,42 @@ impl Menu {
                     || (!keys.confirm && self.button(23, save_load::confirmation_no(p), p)))
             {
                 self.exit_confirmation = false;
+            }
+        }
+        if let Some(journal_exit) = &mut self.journal_exit {
+            save_load::paint_confirmation(c, dialog_pointer, EXIT_PROMPT);
+            match journal_exit {
+                JournalExit::Waiting(started) if elapsed(self.now, *started) > 600 => {
+                    *journal_exit = JournalExit::Ready;
+                }
+                JournalExit::Waiting(_) => {}
+                JournalExit::Ready => {
+                    let yes = keys.confirm
+                        || keys.space
+                        || (!keys.cancel
+                            && self.button(
+                                22,
+                                save_load::confirmation_yes(dialog_pointer),
+                                dialog_pointer,
+                            ));
+                    let no = !yes
+                        && (keys.cancel
+                            || self.button(
+                                23,
+                                save_load::confirmation_no(dialog_pointer),
+                                dialog_pointer,
+                            ));
+                    if yes || no {
+                        self.journal_exit = None;
+                        game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+                        if yes && !game.request_return_to_menu() {
+                            log::warn!("Cannot return to the PAL3A title from the task journal");
+                        }
+                    }
+                    if yes || no || dialog_pointer.release {
+                        self.held = -1;
+                    }
+                }
             }
         }
         if self.composition_dialog.is_some() {
@@ -2610,8 +2674,19 @@ impl Menu {
         self.justice_book = JusticeBook::Turning { category, record };
     }
 
+    fn scroll_journal(&mut self, host: &Pal3MenuState, step: i32, last_page: i32) {
+        let first = self.page;
+        self.page = (first + step).clamp(0, last_page);
+        if self.page != first {
+            host.queue_menu_sound("wa016");
+        } else if first == 0 || first == last_page {
+            host.queue_menu_sound("wa004");
+        }
+    }
+
     fn paint_rwts(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
         let count = game.journal_count();
+        let host = game.inner::<Pal3MenuState>();
         for (name, x, y, w, h) in [
             ("tsk", 11., 2., 407., 540.),
             ("tp1", 602., 3., 184., 64.),
@@ -2626,20 +2701,20 @@ impl Menu {
             c.blit(&format!("{ROOT}RWTS/xsk.tga"), 110., 55., 223., 172.);
         }
         let wheel = c.ui.mouse_wheel();
-        let last_page = (count - 9).max(0);
-        if p.over(443., 129., 335., 326.) && wheel != 0. {
-            self.page -= wheel.signum() as i32;
-        }
+        let last_page = (count - JOURNAL_ROWS).max(0);
+        self.page = self.page.clamp(0, last_page);
         if last_page > 0 {
+            if p.over(443., 129., 335., 326.) && wheel != 0. {
+                self.scroll_journal(host, -(wheel.signum() as i32), last_page);
+            }
             let up = p.over(749., 146., 22., 26.);
             let down = p.over(749., 416., 22., 26.);
             if self.button(510, up, p) {
-                self.page -= 1;
+                self.scroll_journal(host, -1, last_page);
             }
             if self.button(511, down, p) {
-                self.page += 1;
+                self.scroll_journal(host, 1, last_page);
             }
-            self.page = self.page.clamp(0, last_page);
             let thumb_y = 172. + 218. * f64::from(self.page) / f64::from(last_page);
             for (art, y) in [
                 (
@@ -2672,22 +2747,24 @@ impl Menu {
                     26.,
                 );
             }
-        } else {
-            self.page = 0;
         }
         if count == 0 {
             c.menu_text(453., 145., "暂无任务", false);
         }
-        for row in 0..9 {
+        for row in 0..JOURNAL_ROWS {
             let index = self.page + row;
             if index >= count {
                 break;
             }
             let y = 135. + f64::from(row) * 34.;
             let over = p.over(443., y, 298., 34.);
-            if self.button(500 + row, over, p) {
+            if self.list_cursor == index && over && p.press {
+                host.queue_menu_sound("wa002");
+                self.held = -1;
+            } else if self.button(500 + row, over, p) {
                 self.list_cursor = index;
                 self.description_first = 0;
+                host.queue_menu_sound("wa002");
             }
             let selected = self.list_cursor == index;
             let frame = if selected {

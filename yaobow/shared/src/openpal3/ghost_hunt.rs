@@ -1133,7 +1133,11 @@ impl GhostHuntArena {
         });
         for ghost in &mut round.ghosts {
             ghost.engaging_bait = false;
+            let fading_in = matches!(ghost.recovery, GhostRecovery::FadeIn(_));
             if ghost.recover(delta, &round.eligible_spawns) {
+                if fading_in && matches!(ghost.recovery, GhostRecovery::None) {
+                    self.trap_cues.push("wd037");
+                }
                 continue;
             }
             let position = ghost.entity.transform().borrow().position();
@@ -2911,9 +2915,18 @@ mod tests {
                     .iter()
                     .any(|spawn| Vec3::sub(spawn, &position).norm() == 0.)
             );
-            assert!(ghost.recover(0.4, &round.eligible_spawns));
-            assert!(matches!(ghost.recovery, GhostRecovery::None));
         }
+        assert!(arena.take_trap_cues().is_empty());
+        arena.update_ghosts(0.25);
+        assert!(arena.take_trap_cues().is_empty());
+        arena.update_ghosts(0.15);
+        assert!(matches!(
+            arena.round.as_ref().unwrap().ghosts[1].recovery,
+            GhostRecovery::None
+        ));
+        assert_eq!(arena.take_trap_cues(), ["wd037"]);
+        arena.update_ghosts(0.01);
+        assert!(arena.take_trap_cues().is_empty());
         ordinary.transform().borrow_mut().set_position(&Vec3::new(
             position.x,
             position.y + 100.,

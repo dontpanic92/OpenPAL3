@@ -8785,6 +8785,377 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
 }
 
 #[test]
+fn pal3a_journal_row_audio_distinguishes_activation_from_selected_press() {
+    let native = journal_audio_harness(crate::GameType::PAL3A, 2);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let host = native.game.inner::<Pal3MenuState>();
+    let mut menu = Menu::default();
+    menu.select_page(&native.game, 5);
+    let row = |y| Pointer {
+        x: 470.,
+        y,
+        press: false,
+        release: false,
+        down: false,
+    };
+    let first = row(140.);
+    let second = row(175.);
+    let press = |p: Pointer| Pointer {
+        press: true,
+        down: true,
+        ..p
+    };
+    let release = |p: Pointer| Pointer { release: true, ..p };
+
+    menu.paint(&c, &native.game, second);
+    assert!(host.take_menu_sounds().is_empty());
+    menu.description_first = 2;
+    menu.paint(&c, &native.game, press(first));
+    assert_eq!(host.take_menu_sounds(), ["wa002"]);
+    menu.paint(&c, &native.game, release(first));
+    assert_eq!(menu.description_first, 2);
+    assert!(host.take_menu_sounds().is_empty());
+
+    menu.paint(&c, &native.game, press(second));
+    assert_eq!(menu.list_cursor, 0);
+    assert!(host.take_menu_sounds().is_empty());
+    menu.paint(&c, &native.game, release(row(300.)));
+    assert_eq!(menu.list_cursor, 0);
+    assert!(host.take_menu_sounds().is_empty());
+    menu.paint(&c, &native.game, press(second));
+    menu.paint(&c, &native.game, release(second));
+    assert_eq!(menu.list_cursor, 1);
+    assert_eq!(menu.description_first, 0);
+    assert_eq!(host.take_menu_sounds(), ["wa002"]);
+}
+
+#[test]
+fn pal3a_journal_scroll_audio_follows_notifications_and_keyboard_viewport_changes() {
+    let native = journal_audio_harness(crate::GameType::PAL3A, 12);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let host = native.game.inner::<Pal3MenuState>();
+    let mut menu = Menu::default();
+    menu.select_page(&native.game, 5);
+    let pointer = |x, y| Pointer {
+        x,
+        y,
+        press: false,
+        release: false,
+        down: false,
+    };
+    let list = pointer(470., 140.);
+    let description = pointer(155., 335.);
+    for (wheel, p, page, cue) in [
+        (1., list, 0, Some("wa004")),
+        (-1., list, 1, Some("wa016")),
+        (0., list, 1, None),
+        (-1., description, 1, None),
+        (-1., list, 2, Some("wa016")),
+        (-1., list, 3, Some("wa016")),
+        (-1., list, 3, Some("wa004")),
+    ] {
+        native.recorder.set_mouse_wheel(wheel);
+        menu.paint(&c, &native.game, p);
+        assert_eq!(menu.page, page);
+        assert!(host.take_menu_sounds().into_iter().eq(cue));
+    }
+    assert_eq!(menu.description_first, 1);
+    native.recorder.set_mouse_wheel(0.);
+
+    let up = pointer(755., 150.);
+    menu.paint(
+        &c,
+        &native.game,
+        Pointer {
+            press: true,
+            down: true,
+            ..up
+        },
+    );
+    assert!(host.take_menu_sounds().is_empty());
+    menu.paint(
+        &c,
+        &native.game,
+        Pointer {
+            release: true,
+            ..up
+        },
+    );
+    assert_eq!(menu.page, 2);
+    assert_eq!(host.take_menu_sounds(), ["wa016"]);
+
+    menu.select_page(&native.game, 5);
+    let idle = pointer(0., 0.);
+    for index in 1..=12 {
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+        let cue = (9..=11).contains(&index).then_some("wa016");
+        assert!(host.take_menu_sounds().into_iter().eq(cue));
+    }
+    assert_eq!((menu.list_cursor, menu.page), (11, 3));
+    menu.list_cursor = -1;
+    menu.keys.down = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(host.take_menu_sounds().is_empty());
+
+    let short = journal_audio_harness(crate::GameType::PAL3A, 9);
+    let c = Canvas::fitted(&short.ui, Some(&atlas)).unwrap();
+    menu.select_page(&short.game, 5);
+    short.recorder.set_mouse_wheel(-1.);
+    menu.keys.down = true;
+    menu.paint(&c, &short.game, list);
+    assert_eq!((menu.list_cursor, menu.page), (1, 0));
+    assert!(
+        short
+            .game
+            .inner::<Pal3MenuState>()
+            .take_menu_sounds()
+            .is_empty()
+    );
+}
+
+#[test]
+fn journal_keyboard_back_uses_the_shared_exit_cue_only_in_pal3a_rwts() {
+    for (game, expected) in [
+        (crate::GameType::PAL3, None),
+        (crate::GameType::PAL3A, Some("wa001")),
+    ] {
+        let native = journal_audio_harness(game, 0);
+        {
+            let mut state = native.state.borrow_mut();
+            let mut features = state.menu_features();
+            features.sword = true;
+            state.set_menu_features(features);
+        }
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let host = native.game.inner::<Pal3MenuState>();
+        let idle = Pointer {
+            x: 0.,
+            y: 0.,
+            press: false,
+            release: false,
+            down: false,
+        };
+        let mut menu = Menu::default();
+        menu.select_page(&native.game, 5);
+        assert_eq!(menu.tab, 5);
+        if game == crate::GameType::PAL3 {
+            menu.keys.quit_shortcut = true;
+            assert!(menu.paint(&c, &native.game, idle));
+            assert!(host.take_menu_sounds().is_empty());
+        }
+        menu.keys.cancel = true;
+        assert!(!menu.paint(&c, &native.game, idle));
+        assert!(host.take_menu_sounds().into_iter().eq(expected));
+
+        let exit = Pointer {
+            x: 780.,
+            y: 560.,
+            ..idle
+        };
+        assert!(menu.paint(
+            &c,
+            &native.game,
+            Pointer {
+                press: true,
+                down: true,
+                ..exit
+            }
+        ));
+        assert!(!menu.paint(
+            &c,
+            &native.game,
+            Pointer {
+                release: true,
+                ..exit
+            }
+        ));
+        assert_eq!(host.take_menu_sounds(), ["wa001"]);
+    }
+}
+
+#[test]
+fn journal_quit_shortcut_requires_a_fresh_unblocked_pal3a_press() {
+    use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
+    use radiance_scripting::services::InputService;
+
+    struct IdleInput;
+    impl InputEngine for IdleInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    let native = journal_audio_harness(crate::GameType::PAL3A, 0);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let host = native.game.inner::<Pal3MenuState>();
+    let bridge = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+        RefCell::new(IdleInput),
+    ))));
+    let input = InputService::create(bridge.clone());
+    let mut menu = Menu::default();
+    let frame = |menu: &mut Menu, now| {
+        menu.keys = BrowserKeys::read(&input);
+        menu.tick(now, false);
+        let stay = menu.paint(
+            &c,
+            &native.game,
+            Pointer {
+                x: 0.,
+                y: 0.,
+                press: false,
+                release: false,
+                down: false,
+            },
+        );
+        bridge.borrow().end_frame();
+        stay
+    };
+    bridge.borrow().tap(Key::Q);
+    assert!(frame(&mut menu, 0));
+    assert!(host.take_menu_sounds().is_empty());
+
+    menu.select_page(&native.game, 5);
+    assert_eq!(menu.list_cursor, -1);
+    bridge.borrow().tap(Key::Q);
+    bridge.borrow().tap(Key::Escape);
+    assert!(!frame(&mut menu, 1));
+    assert_eq!(host.take_menu_sounds(), ["wa001"]);
+
+    bridge.borrow().press_down(Key::Q);
+    assert!(frame(&mut menu, 100));
+    assert_eq!(host.take_menu_sounds(), ["wa003"]);
+    bridge.borrow().press_down(Key::Q);
+    assert!(frame(&mut menu, 701));
+    assert!(host.take_menu_sounds().is_empty());
+    bridge.borrow().tap(Key::Escape);
+    assert!(frame(&mut menu, 702));
+    assert_eq!(host.take_menu_sounds(), ["wa001"]);
+    assert!(!host.take_requested_return_to_menu());
+    bridge.borrow().press_down(Key::Q);
+    assert!(frame(&mut menu, 703));
+    assert!(host.take_menu_sounds().is_empty());
+    bridge.borrow().release(Key::Q);
+    assert!(frame(&mut menu, 704));
+    bridge.borrow().press_down(Key::Q);
+    assert!(frame(&mut menu, 705));
+    assert_eq!(host.take_menu_sounds(), ["wa003"]);
+}
+
+#[test]
+fn journal_quit_modal_accepts_one_result_after_the_arming_frame() {
+    let native = journal_audio_harness(crate::GameType::PAL3A, 12);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let host = native.game.inner::<Pal3MenuState>();
+    let idle = Pointer {
+        x: 0.,
+        y: 0.,
+        press: false,
+        release: false,
+        down: false,
+    };
+    let press = |p: Pointer| Pointer {
+        press: true,
+        down: true,
+        ..p
+    };
+    let release = |p: Pointer| Pointer { release: true, ..p };
+    let frame = |menu: &mut Menu, now, keys, p: Pointer| {
+        menu.keys = keys;
+        menu.tick(now, p.down);
+        assert!(menu.paint(&c, &native.game, p));
+    };
+
+    for (confirm, space, cancel, button_x, returns_to_title) in [
+        (true, false, true, None, true),
+        (false, true, false, None, true),
+        (false, false, true, None, false),
+        (false, false, false, Some(300.), true),
+        (false, false, false, Some(470.), false),
+    ] {
+        let mut menu = Menu::default();
+        menu.select_page(&native.game, 5);
+        assert_eq!(menu.list_cursor, 0);
+        let button = Pointer {
+            x: button_x.unwrap_or(300.),
+            y: 290.,
+            ..idle
+        };
+        let quit = BrowserKeys {
+            quit_shortcut: true,
+            ..BrowserKeys::default()
+        };
+        frame(&mut menu, 100, quit, idle);
+        assert_eq!(host.take_menu_sounds(), ["wa003"]);
+        let early_keys = BrowserKeys {
+            confirm: true,
+            cancel: true,
+            down: true,
+            ..quit
+        };
+        frame(&mut menu, 699, early_keys, press(button));
+        frame(&mut menu, 700, early_keys, release(button));
+        frame(&mut menu, 701, early_keys, idle);
+        assert_eq!(menu.list_cursor, 0);
+        assert!(host.take_menu_sounds().is_empty());
+        assert!(!host.take_requested_return_to_menu());
+
+        let keys = BrowserKeys {
+            confirm,
+            space,
+            cancel,
+            ..quit
+        };
+        if button_x.is_some() {
+            frame(&mut menu, 702, keys, press(button));
+            assert!(host.take_menu_sounds().is_empty());
+            frame(&mut menu, 703, keys, release(button));
+        } else {
+            frame(&mut menu, 703, keys, idle);
+        }
+        assert_eq!(host.take_menu_sounds(), ["wa001"]);
+        assert_eq!(host.take_requested_return_to_menu(), returns_to_title);
+        frame(&mut menu, 704, BrowserKeys::default(), idle);
+        assert!(host.take_menu_sounds().is_empty());
+        assert!(!host.take_requested_return_to_menu());
+    }
+}
+
+fn journal_audio_harness(game: crate::GameType, count: u32) -> StatusHarness {
+    let mut data = menu_data().with_game_for_test(game);
+    if count > 0 {
+        let mut tasks = String::from("BEGIN, task\n");
+        for id in 1..=count {
+            use std::fmt::Write;
+            writeln!(tasks, "#\ntname ${id}&\ntype ${id}&\ntitle $Task {id}&").unwrap();
+            writeln!(tasks, "info ${}&", "A long line of task text.\n".repeat(12)).unwrap();
+        }
+        tasks.push_str("END");
+        data.load_tasks(&tasks).unwrap();
+    }
+    let data = Rc::new(data);
+    let native = StatusHarness::new(Some(data.clone()), &[]);
+    native.recorder.set_display_size(800, 600);
+    for id in 1..=count {
+        native
+            .state
+            .borrow_mut()
+            .task_journal_mut()
+            .append(data.task(id).unwrap());
+    }
+    native
+}
+
+#[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_journal_scrolls_nine_revealed_tasks_without_mutating_save() {
     use common::store_ext::StoreExt2;

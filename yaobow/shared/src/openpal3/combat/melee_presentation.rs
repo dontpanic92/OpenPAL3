@@ -989,6 +989,10 @@ impl MeleePresentation {
                                 anyhow::anyhow!("Melee hit callback failed: {error:?}")
                             })?;
                         for packet in packets {
+                            // PAL3A 0x4e20fc fires on the critical roll, not on a successful hit.
+                            if self.game == crate::GameType::PAL3A && packet.critical {
+                                result.attack_sounds.push("wd036");
+                            }
                             result.packet_criticals.push(packet.critical);
                             result.hits.extend(packet.hits);
                         }

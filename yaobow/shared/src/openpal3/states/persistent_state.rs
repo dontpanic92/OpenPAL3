@@ -261,6 +261,8 @@ pub struct PersistentState {
     party: PartyState,
     money: i32,
     #[serde(default)]
+    coin_throw_total: i32,
+    #[serde(default)]
     hockshop_investment: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hockshop_snapshot: Option<HockShopSnapshot>,
@@ -394,6 +396,7 @@ impl PersistentState {
             role_controlled: 0,
             party: PartyState::default(),
             money: 0,
+            coin_throw_total: 0,
             hockshop_investment: 0,
             hockshop_snapshot: None,
             handbook_records: Vec::new(),
@@ -1265,6 +1268,24 @@ impl PersistentState {
     pub fn add_money(&mut self, amount: i32) {
         // Native 0x40fc90 adds signed 32-bit values before clamping below zero.
         self.money = self.money.wrapping_add(amount).max(0);
+    }
+
+    pub(in crate::openpal3) fn coin_throw_total(&self) -> i32 {
+        self.coin_throw_total
+    }
+
+    pub(in crate::openpal3) fn pay_coin_throw(
+        &mut self,
+        stake: super::super::coin_throw::Stake,
+    ) -> Option<i32> {
+        let gold = stake.gold();
+        if self.app_name != crate::GameType::PAL3.app_name() || self.money < gold {
+            return None;
+        }
+        let total = self.coin_throw_total.checked_add(gold)?;
+        self.money -= gold;
+        self.coin_throw_total = total;
+        Some(total)
     }
 
     pub fn add_favor(&mut self, role: i32, amount: i32) {

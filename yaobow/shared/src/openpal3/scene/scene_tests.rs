@@ -149,6 +149,91 @@ fn add_field_test_role(
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH; CPU scenes only"]
+fn shipped_pal3_coin_throw_uses_authored_ranking_and_runtime_bounds_separately() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3,
+    ));
+    let root = assets.load_scn("q02", "n05");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let (slot, node) = scene
+        .scn_file
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(_, node)| node.index == 7 && node.node_type == ScnNodeTypes::COIN_THROW)
+        .unwrap();
+    let midpoint = Vec3::scalar_mul(
+        0.5,
+        &Vec3::add(&node.aabb_trigger_coord1, &node.aabb_trigger_coord2),
+    );
+    let position = node.position;
+    let (player, owner) = add_field_test_role(scene, 0, position);
+    owner.inner::<RoleController>().set_active(true);
+    scene.set_mechanism_player(Some((player, 0)));
+    let mut state = PersistentState::new(GameType::PAL3.app_name().into());
+    let interact = |position, pointer| scene.interact_field_object(0, &position, pointer);
+    let starts = |interaction| matches!(interaction, Some(WorldInteraction::CoinThrow(p)) if Vec3::sub(&p, &midpoint).norm2() == 0.);
+    scene
+        .scene
+        .camera_mut()
+        .transform_mut()
+        .set_position(&Vec3::add(&midpoint, &Vec3::new(0., 0., 100.)))
+        .look_at(&midpoint);
+    let pointer = || {
+        scene.field_pointer_target(
+            owner.inner::<RoleController>(),
+            ([800., 600.], [400., 300.]),
+        )
+    };
+    scene.restore_mechanisms_excluding(&state, &[]);
+    assert!(scene.coin_throw_available(slot, node));
+    state.set_global(coin_throw::G_BINHUA, 256);
+    scene.restore_mechanisms_excluding(&state, &[]);
+    assert!(!matches!(pointer(), Some(FieldPointerTarget::Object(7))));
+    assert!(!starts(interact(position, Some(7))));
+    state.set_global(coin_throw::G_BINHUA, 257);
+    scene.restore_mechanisms_excluding(&state, &[]);
+    assert!(matches!(pointer(), Some(FieldPointerTarget::Object(7))));
+    assert!(starts(interact(position, None)));
+    assert!(starts(interact(position, Some(7))));
+
+    let outside = Vec3::add(&midpoint, &Vec3::new(100.01, 0., 0.));
+    assert!(
+        scene
+            .field_node_candidates(0, outside, Some(owner.inner::<RoleController>()))
+            .any(|(candidate, distance, radius, _)| candidate.index == 7
+                && radius == 1.
+                && distance < 10000. + radius * radius)
+    );
+    assert!(matches!(
+        interact(outside, None),
+        Some(WorldInteraction::Mechanism)
+    ));
+    assert!(starts(interact(
+        Vec3::add(&midpoint, &Vec3::new(99.99, 0., 0.)),
+        Some(7)
+    )));
+
+    state.add_money(coin_throw::REWARD_TOTAL);
+    for _ in 0..50 {
+        assert!(state.pay_coin_throw(coin_throw::Stake::Hundred).is_some());
+    }
+    scene.restore_mechanisms_excluding(&state, &[]);
+    assert!(!starts(interact(position, Some(7))));
+}
+
+#[test]
 fn pal3a_type20_keyboard_selection_competes_with_existing_field_objects() {
     use super::super::mechanism_tests::node;
 

@@ -351,7 +351,7 @@ The two `basedata/cbdata` GDBs each author IDs `501`–`510`, but the IDs do not
 1. **Native 3D item preview lighting comparison:** Compare 3D item preview shading and lighting in inventory/equipment/shop menus against original Windows rendering (the `+0x4b2c` scene flag skips world traversal rather than toggling lighting).
 2. **Menu visual/audio comparison:** Compare cover credits, dream gallery, minigame transitions, and inventory/system menu audio & visual polish against original Windows.
 3. **Non-Vulkan additive UI backends:** If a non-Vulkan renderer (e.g. Vita/GXM or future backend) is targeted, verify additive UI blending parity there.
-4. **PAL3A task journal (RWTS):** Compare artwork, text layout, sounds, transitions, and scrollbar interactions on Windows. RWTS is separate from the JusticeBook. The inspected installation did not contain the optional `ui/task/taskNNN.JPG` images referenced by the native executable; check other retail layouts before assuming they are unavailable in every release.
+4. **PAL3A task journal (RWTS):** Compare artwork, text layout, transitions, and scrollbar interactions on Windows. The offline sound dispatch audit is documented below; live playback remains unverified. RWTS is separate from the JusticeBook. The inspected installation did not contain the optional `ui/task/taskNNN.JPG` images referenced by the native executable; check other retail layouts before assuming they are unavailable in every release.
 5. **PAL3 smelting:** The staged Yes/No flow, timed grant, return to the parent screen, and Chat-only continuation follow the PAL3 executable trace. Compare exact row order, parent artwork placement, typography, prompt animation and pacing, sound, and 3D preview framing against the original Windows screen. PAL3A's smelting opcode remains a stub.
 6. **PAL3 Encampment:** The pointer motion, stopped-angle payout, affirmative acknowledgement, HP/MP meter fill, and table exit guard follow the retail routines. Compare rotation and meter cadence, exact keyboard and mouse button edges, status text and layering, button placement, and UI sounds on Windows. The executable references `DlgBackground.tga`, which is absent from the inspected PAL3 CPK; OpenPAL3 uses the shipped Yes button and localized notice without a substitute dialog background.
 7. **PAL3 HockShop investment:** The shipped frame, track, thumb, and buttons use the native rectangles. Isolated retail execution confirmed that a changed draft requests `wa005` once (`0x524ab1`), a repeated draft is silent, and both Yes and No request `wa001` once after dispatching the parent transition (`0x524c4f` / `0x524ae8`). OpenPAL3 submits those shipped cues for effective amount changes and admitted button answers, not for the host's Escape shortcut. The host tracks horizontal motion while captured and clamps to the track; retail compares incoming values before capping. Pointer restrictions, endpoint events, fonts, layering, and audible timing still need live Windows comparison. PAL3A's opcode 103 remains a native stub.
@@ -768,6 +768,309 @@ The same evaluation awards 风流剑客 (41, 6614, both Wen Hui and Wang Pengxu 
 The evaluator then checks eight composite titles in order (`0x40484c..0x404cf0`). Each requires all listed earned bits, and can qualify in the same visit as its last prerequisite: 30/6631 requires 2 and 3; 31/6632 requires 4 and 5; 32/6633 requires 6 and 7; 33/6634 requires 8, 13, and 18; 34/6635 requires 40, 45, and 44; 35/6636 requires 25, 41, and 42; 36/6637 requires 26, 1, and 46; 37/6638 requires 22, 27, 23, and 24. Isolated execution verified each missing prerequisite and confirmed that earned composites do not award again.
 
 Five-Spirit Wheel actions award 百变仙人 (23, 6624) on the 50th accepted transformation (`BBXR`) and 呼风唤雨 (24, 6625) on the 100th accepted petal activation (`HFHY`). The native transform and petal callbacks credit their counters at `0x508f34` and `0x508d8f`, respectively, in their initial action branch, not during subsequent polls. Isolated execution with controlled presentation leaves confirmed both initial credits, neither in-progress branch crediting again, and the transform's idle check rejecting credit. The counter writer (`0x403d86`) increments before comparing and stops counting once awarded. The host credits only successful wheel dispatches, not rejected requests or scripted entry in Wolf form.
+
+**Sound cues:** Scripted favor changes play once according to the signed delta
+(`0x40eb10` PAL3, `0x40d738` PAL3A). For negative, +1–3, +4–5, and +6 or
+higher, PAL3 uses `wa048`, `wa008`, `wa009`, `wa010`; PAL3A uses `wa007`,
+`wa010`, `wa009`, `wa008`. Zero is silent. In PAL3A, accepted Wheel petals
+play `wd034` (`0x508db1`) and accepted transformations play `wd033`
+(`0x4f3775`). Ordinary melee plays `wd036` on a critical roll even if the
+attack misses (`0x4e20fc`); the critical flash still requires a hit. Ghost Hunt
+plays `wd037` once on completing an ordinary ghost's fade-in (`0x5181d7`).
+
+**PAL3 paid coin throw:** The object update switch at
+`0x426fba` maps kind 27 to `0x428e2a`. The retail PAL3 scene packs contain
+one nameless kind-27 node, node 7 in Q02/N05. The SCN kind is at
+`+0x48`; `+0x44` is the maximum NAV Z coordinate, not the kind.
+This is not the PAL3A kind-27 linked floor switch. The retail menu offers
+localized `throw1`, `throw10`, `throw100`, and `throw0` in that order.
+Isolated execution of `0x426135` verified that only manual mode 1 on an idle
+node can start the interaction, strictly below 100 units from the runtime
+AABB midpoint. The player faces that midpoint and starts action 11 without
+an approach walk; the menu waits for that action to finish.
+Cancel closes without a debit or cue. An unaffordable stake posts `NotMoney`
+without debiting gold or playing `wb021`. An affordable stake, including an
+exact wallet match, first debits the wallet and increments the shared wager
+total, then advances the interaction phase and requests `wb021` once
+(`0x428f10`–`0x428f97`).
+
+The wager total is initialized at `0x4236b0` and preserved by retail saves
+(`0x538a02`, `0x537cc2`). The following phase, below a total of 5,000, draws
+`rand() % 100` and uses strict `>` against 90/75/25 for stakes 1/10/100. A
+win uses that same roll modulo six to select item 6205, 6201, 6207, 6101,
+6102, or 6203, through the ordinary pickup feedback path; a loss posts
+`Nothing` (`0x429115`–`0x4291a5`). At 5,000 or above, the next phase instead
+constructs a temporary actor from shipped role `368`, writes tint
+RGBA `(255, 81, 16, 255)`, passes the fixed vector `(-5.19, -29.88, 27.82)`
+to the actor position setter, then copies that vector back over the
+NAV-adjusted render position and faces it toward the controlled actor.
+It then opens a separate `AddSpeed`/`AddLuck` reward choice
+(`0x428fc1`–`0x429110`). The node draw callback renders the temporary
+actor at that position (`0x42458a`–`0x4245a8`, `0x412464`–`0x41246d`).
+Isolated execution with rendering and UI
+leaves stubbed confirmed this call sequence, and that accepted rows add
+two to the respective trio of slot-zero stat fields. An invalid row
+does not change stats. Closing the choice destroys the actor and clears
+the interaction without resetting the wager total (`0x4291aa`–`0x429246`).
+The Q02/N05 initializer scans for the first kind-27 node: below 5,000 it
+copies the low byte of `g_binhua` if the
+variable exists (PAL3 `init.scs` ordinal 9, default zero); at or above 5,000
+it clears the node's enable byte (`0x41fd4e`–`0x41fe0f`).
+
+The constructor copies the Q02/N05 bounds unchanged
+(`0x423bf9`–`0x423c1f`); their midpoint is approximately
+`(-3.19, -3.88, 26.82)`. The nameless node retains the default keyboard
+radius of 1 (`0x423dc8`, `0x4242a1`, `0x42454b`). The keyboard selector
+uses the authored XZ position `(67.81, 66.82)` at Y=0 (`0x420cd0`), so
+it can select the node even when the independent 100-unit activation
+check rejects the press. An offline replay with the shipped scene records
+selected node 7 at both 99.99 and 100.01 units from the midpoint, but
+only the first position reached the activation branch. The mouse selector
+uses the authored AABB through the runtime object (`0x429ad0`); Yaobow
+retains its existing hit-depth arbitration with other pointer targets.
+The original PAL3A linked-floor switch is unaffected.
+
+**Battle sound audit (PAL3 and PAL3A):** Both retail sound banks ship
+`wd001`–`wd022` and `we033`. None of these names occurs in either decompressed
+`flexeff.data` catalog or either `efflinker.dat`; the calls below are direct
+one-shot requests, not CBEFF audio tracks. PAL3A `0x528bd8` stops existing
+named voices; playback uses `0x528901` followed by `0x528b29`.
+
+- **Resource settlement:** PAL3 `0x4eef20` and PAL3A `0x4e0a96`
+  accumulate two flags across the twelve resource entries of each target
+  packet. A positive HP helper return sets the HP flag; a positive return
+  from the dedicated MP branch sets the MP flag. The tails (`0x4ef41c`,
+  `0x4e0eb0`) request `wd001` for HP only, `wd002` for MP only, `wd003` for
+  both, and nothing for neither. Both titles issue only one request when
+  both flags are set. Qi and direct max-stat mutations do not set the flags.
+  Both call HP with notification enabled; PAL3 calls MP with notification
+  off and PAL3A with it on. In particular, MP restoration can return a
+  positive request at the cap when the notice is skipped or fails to
+  allocate, whereas a successful notice can return the capped delta.
+  Dispatch must follow the helper returns, not final HP/MP differences or
+  a single action-wide summary.
+- **Notified condition setter:**
+  PAL3 `0x4f3e20` and PAL3A `0x4e5a5f` use the same one-based cue mapping:
+
+  | Setter branch | Cue |
+  | --- | --- |
+  | Apply poison 1–5 / clear poison 1–5 | `wd005` / `wd006` |
+  | Apply stat effects 6/8/10/12 or 7/9/11/13 | `wd021` or `wd022`, respectively |
+  | Apply Hold (14), Magic Seal (15), Item Seal (16), Sleep (17) | `wd007`, `wd008`, `wd009`, `wd010`, respectively |
+  | Apply Chaos (18), Double Damage (19), Reflect (20) | `wd012`, `wd011`, `wd016`, respectively |
+  | Apply Physical Barrier (21), Magic Barrier (22), Hermit (23) | `wd013`, `wd014`, `wd015`, respectively |
+  | Clear Reflect, Physical Barrier, Magic Barrier, or Hermit (20–23) | `wd020` |
+  | Notified Death clear (condition 25) on an already-disabled battle slot | `wd004` |
+
+  The cue follows the native branch and its notification flag, not simply a
+  change in the condition bit. Hermit rejects other condition calls up front;
+  poison application also has admission gates. Applying a condition in 14–23
+  clears that range with notification off, so replacement does not play those
+  clear cues. `wd004` is not a general damage or KO sound: condition-25 apply
+  can zero HP through a different branch. The retail clear handlers
+  (`0x4f44b2` / `0x4e6075`) require `+0x242 == 0` (disabled), set it to 1,
+  zero HP, and reset conditions before requesting `wd004` with count 1.
+  This is the battle revival preparation, before the packet applies healing.
+  Isolated replay using shipped GDB records and the native item, spell, and
+  skill execution wrappers verified this for items 6211–6213, spells 318/328,
+  PAL3 skill 4202, and PAL3A skill 4503. Each requests it once for a disabled
+  target, and not for an already-enabled target or one protected by Hermit.
+  A Win32 battle-state editor also calls this setter, but it is not needed
+  to reach the branch during gameplay. Audio interception establishes the
+  request and its order, not audible playback. PAL3 Magic Sword trick 2221
+  has a separate, resource-first route, detailed below. Victory Hermit clear
+  and PAL3A's transformed Wang Pengxu opening retain their independent
+  `wd020` and `wd014` requests.
+- **Authored condition-packet clears:** PAL3 `0x4ef4a0` and PAL3A
+  `0x4e0f52` pass authored values 1 (apply) and 2 (clear) to the notified
+  setter. Clears of 14–19 also set packet-local bits regardless of whether a
+  condition changed. All six bits produce `wd019` once. Otherwise, emit one
+  `wd017` per set bit for 14–16, then one `wd018` per set bit for 17–19, without
+  deduplicating filenames. This is separate from natural expiry; the packet
+  rule does not establish which timer-expiry callers notify.
+- **PAL3 Magic Sword 2221 (极咒返阴阳):** The stock GDB row is kind 4,
+  all allies (target mode 2), with HP and MP amounts of 100 and a Death
+  clear. None of the ten formal Combined Action records (IDs 501–510,
+  command `0x10e`) has 2221 as its ID or trigger. The purification
+  selection writes the trick ID at `0x4ab072`; battle setup copies it to
+  the actor at `0x4edae7`. The Magic Sword startup (`0x514610`) publishes
+  command `0x10d` with that ID, then uses `0x4f0830` to capture party
+  targets. It tests presence `+0x241` and removal `+0x598`, but neither
+  the enabled byte `+0x242` nor Hermit. Absent and removed allies and
+  opponents are excluded.
+
+  The effect callback calls `0x4ef8b0` at `0x500122`. The `0x10d` dispatch
+  goes through `0x4f1b20` to `0x4f27b0` for each captured slot, in ascending
+  order. Unlike ordinary revival items, spells, and skills, this wrapper
+  runs resources (`0x4eef20`) **before** conditions (`0x4ef4a0`). A KO'd
+  target receives neither HP nor MP from the first phase. Its notified
+  Death clear then re-enables it at zero HP and requests `wd004` once,
+  after five `wd006` requests and before the packet-tail `wd019`. There is no
+  recovery cue for that slot. The next resource normalization (`0x4f7880`)
+  disables it again at zero HP. A living ally missing both HP and MP
+  requests `wd003` before the five `wd006` requests and `wd019`, with no
+  `wd004`. Hermit prevents recovery and rejects the individual clears,
+  leaving only the authored aggregate `wd019` request.
+
+  Bounded Unicorn replay used the shipped GDB, native command startup
+  through target capture, and the native effect dispatcher, resource
+  mutators, condition setter, and normalization. Four target-state cases
+  covered living and KO'd allies with and without Hermit, with absent,
+  removed, and opposing slots as exclusion controls. The replay seeded
+  the selected trick, invoked the effect dispatcher separately from the
+  animation scheduler, and intercepted presentation and audio leaves.
+  Yaobow applies the verified target and packet order only to PAL3 Magic
+  Sword trick 2221; ordinary revival, other Sword tricks, and PAL3A retain
+  their existing paths.
+- **Item attack pose:** PAL3 callback `0x50f200` (registered at
+  `0x5005fa`) and PAL3A callback `0x502e37` (registered at `0x4f3934`) request
+  `we033` once when the action stage starts action 39 (`z12` in PAL3, shipped
+  `ACT_UseItemAttack = z10` in PAL3A). PAL3's separate recovery path takes
+  category-1 items with positive HP amount in modes 0/1 or HP mode 2
+  (`0x4f6ad0`). PAL3A also routes category-1 items to recovery with positive
+  or full MP recovery, or an apply/clear request for condition 1–26 except
+  24 and 25 (`0x4e7e03`, `0x4e7db1`). The attack callback requires phase 4,
+  entered at `0x509797`. In Yaobow, the consumed `ItemReady` event starts
+  the pose once. The bead predicate skips action 39 and its cue for IDs
+  6119–6125 in PAL3 and 6119–6124 in PAL3A, independently of targeting or
+  effect placement.
+
+Isolated native execution intercepted the one-shot requests for all four
+resource flag combinations and all 64 authored clear masks in each title.
+This verifies the dispatch matrices, not continuous playback, mixing, or
+every caller's eligibility. Yaobow emits these cues for supported authored
+item, skill, and spell packets and for the item attack pose. The natural
+expiry callers are traced below but are not wired. Other setter callers and
+the condition-25 reset remain separate from this mapping.
+
+**Natural battle condition expiry (PAL3 and PAL3A, trace only):**
+
+- **When the clock advances.** The present/idle actor scan in PAL3
+  (`0x513840`, call at `0x5138d4`) and PAL3A (`0x507302`, call at `0x507384`)
+  runs in battle mode 2, outside the open command UI, and skips the
+  no-remaining-enemy case. The actor-busy fields checked by the idle
+  predicates are `+0x188` and `+0x218` respectively. `CheckPerRound`
+  (`0x4ecb20` / `0x4debcd`) stops at the global round limit and accepts
+  exactly one crossing per call when that actor's processed count is less
+  than its meter's crossing count. It increments the processed count
+  before the status scan, and increments the global round count only for
+  slot 10. A timer does not advance per frame, by elapsed time, or on a
+  rejected crossing. Hold and Sleep are checked for action admission
+  **after** the status scan, so they can expire before that turn's action
+  decision.
+- **What expires.** The status loops (`0x4f48c0` / `0x4e6456`) visit active
+  conditions 1–23 in ascending one-based order. An inactive flag skips the
+  entire entry. A positive delay decrements and ends that entry's tick,
+  including the tick that takes delay to zero. Otherwise an active poison
+  with a positive timer calls the HP helper first, then the loop decrements
+  the signed 16-bit timer. The expiry branch is the post-decrement result
+  `<= 0`, not an extra tick after the result reaches zero. It calls
+  `(slot, id, enable=0, notify=1)` at `0x4f4a40` / `0x4e65b3`, then
+  unconditionally stores timer zero. The initial `(delay, timer)` for
+  poisons 1–5 is `(3,5)`, `(3,2)`, `(0,5)`, `(0,32767)`, `(0,32767)`.
+  Stats 6–13 last five accepted turns; Hold 14 lasts four; Sleep 17 lasts
+  `rand % 7 + 2`; Seal Magic/Item 15–16 and Chaos/Berserk 18–19 start at
+  `32767`, which is decremented normally, not a permanent sentinel.
+  Reflect 20 lasts three party or five enemy turns; barriers 21–22 last
+  four and Hermit 23 lasts five. PAL3A extends condition 22 to five turns
+  for transformed Wang Pengxu (`0x4e5ebc`–`0x4e5edc`). IDs 24–26 are not
+  scanned.
+- **What requests audio.** In both titles, an admitted clear of poison 1–5
+  requests `wd006`, and an admitted clear of Reflect, either barrier, or
+  Hermit (20–23) requests `wd020`, one play per setter call. Clears of
+  6–19 are silent, including natural Hold and Sleep expiry. There is no
+  timer-side `wd017`/`wd018`/`wd019` bundling; those belong to authored
+  clear packets. Separate admitted clears retain their order and repeats.
+  Hermit suppresses all other clears before notification but admits its
+  own clear. If an earlier condition was blocked in the same scan, its
+  timer is zero but its active flag remains set. It is tried again on a
+  later accepted crossing, not retroactively that turn. Speed refresh and
+  Hermit presentation work are separate from the sound request. Hermit's
+  `wd020` does not require allocating its visual group. The scan never
+  calls condition 25 or requests `wd004`; that cue belongs to authored
+  battle revival, not expiry or ordinary KO.
+- **PAL3A reversion is a second caller, not a duplicate of the scan.**
+  After condition expiry, `CheckPerRound` calls the form clock
+  (`0x4dec47` → `0x4deab6`). On the fifth accepted Wang Pengxu beast turn
+  it requests reversion (`0x4deb34`, `is_ko=0`). The authorized human-model
+  swap callback (`0x4f3341`) has its own slot-2 notified Hermit clear
+  (`0x4f3598`), which requests `wd020` even if Hermit was already absent.
+  The normal beast-form Magic Barrier (22) can therefore produce one
+  `wd020` in the fifth-turn status scan and the later swap a second
+  `wd020` from clearing condition 23. This is separate from the opening
+  `wd014`, the battle-end cleanup calls, and the KO route into the same
+  reversion group.
+
+Isolated Unicorn execution of the retail loops and setters checked all
+26 condition IDs in each title, delay and terminal-tick boundaries,
+counter backlog and round cap, repeated requests, and Hermit
+rejection/retry. The HP helper and presentation allocation were stubbed
+where needed; intercepted audio calls establish requests, not audible
+playback or mixing. Separate PAL3A runs checked the actual transformed
+barrier initializer, its fifth tick, form-clock dispatch, and the swap
+tail with Hermit present and absent. The runs did not reproduce live
+callback scheduling.
+
+Yaobow now advances the timers in that order on accepted crossings and
+retries active zero timers on the next crossing if Hermit blocked the
+clear. Admitted poison and 20–23 expiries enqueue their individual cues;
+6–19 stay silent. PAL3A issues Wang Pengxu's separate `wd020` after
+applying the timed human-model swap, in addition to any `wd020` from
+the same turn's condition scan. The opening cue, KO route, and victory
+cleanup are unchanged.
+
+**PAL3A task-journal sound audit:** The retail RWTS pane handles button and
+scroll messages at `0x4a6108` and keyboard input at `0x4a5dc4`. The sound table
+at `0x5d71c4`–`0x5d71ec` resolves to the shipped WAVs below. Each request uses
+Miles count `1`. PAL3 has no RWTS pane; its Sword and Handbook are separate.
+
+| Retail trigger | Cue and suppression | Yaobow coverage |
+| --- | --- | --- |
+| Task row activation | `0x3e9` for a row in the nine-entry control table at `0x55d8ac` selects the visible row and requests `wa002` (`0x4a6343`–`0x4a6367`). The already-selected widget can send `0x3fe` on a pointer press over that row; this also requests `wa002`, without reselecting. Hover and unrelated controls do not use either path. The row's generic widget sound is disabled (`0x4a524a`). | A new row sounds on completed activation. Pressing the selected row sounds once without resetting its description scroll. |
+| Task-list scrollbar notification | Only `0x3ee` from control `0xa00901` qualifies (`0x4a648c`). Compare the cached and current first rows. If both are at the top, or both are at `count - 9`, request `wa004`; if they differ, request `wa016`, including the first move onto an endpoint; an unchanged interior is silent. The scrollbar can notify for arrows, thumb drag, and wheel input; use its emitted notification rather than assuming every input moves the list. | The existing task-list wheel and arrow actions follow this rule. Yaobow's journal thumb is display-only; description-pane scrolling stays silent. |
+| Keyboard Up/Down | `wa016` when the long-list path finds the resulting clamped selection outside the current nine-row viewport and repositions the scrollbar (`0x4a5e61`–`0x4a5f69`). A resulting selection inside the viewport, no selection, and a short list are silent. This path sets the scrollbar directly, without a second mouse-scroll cue. | Only keyboard moves that reposition the viewport for an existing selection in a long list request `wa016`. |
+| Shared return-to-title confirmation | A fresh **Q** press opens the confirmation and requests `wa003` even without a selected task (`0x4a5e09`–`0x4a5e5c`). The pane must be active and not already showing the modal; a fresh Esc press takes the ordinary Back branch first. An accepted Yes or No requests `wa001`. | PAL3A's journal uses those same one-shot requests, reusing Yaobow's existing confirmation art, prompt, and return-to-title path. The System menu and PAL3 are unchanged. |
+| Toolbar switch or Back/Exit | Accepted shared toolbar/exit commands request `wa001`; keyboard Back routes through the same exit command `0xa00110` (`0x4a5dec`, `0x4a6317`). | Journal Back now requests `wa001`. Mouse toolbar and Exit keep their existing cue; journal entry adds no cue. |
+
+SCE append/update (169, `0x440bb5` → `0x41d667`) and finish (170,
+`0x440bc8` → `0x41d98a`, including the unpack DLL finish body at
+`0x10006a90`) do not request journal audio. Yaobow's silent script mutations
+are not a gap. Offline execution intercepted the sound requests in 29
+journal event cases with UI, registry, and playback leaves stubbed; the
+results establish dispatch and suppression, not live playback or mixing.
+
+**RWTS confirmation shortcut and lifetime:** The default binding initializer
+sets slot 43 (`0x8ac286`) to `0x71` at `0x408635`. DirectInput scan `0x10`
+maps to that value (`0x402ea8`), and the frame input reducer publishes the
+consecutive-down count at `0xc00964` (`0x4073ef`–`0x40742b`, `0x40324a`).
+The pane checks for exactly `1`: holding Q does not repeat the request. The
+check precedes the selected-row test. RWTS copies the shared `AssisLang.lang`
+`sec1` entry `Lang261` (the quit confirmation, not a task description) from
+`0xf968c4`, opens the modal, then requests one `wa003`; it does not check for
+empty text. The language loader starts the 256-byte slots at `0xf863c4`
+(`0x4068f6`, `0x45fe7f`).
+
+RWTS builds the shared dialog in mode 2 (`0x4a53bf`–`0x4a5427`), with Yes
+and No controls (`0xa0002` and `0xa0003`). Opening raises the modal count and
+sets the pane's keyboard guard (`0x49b948`); Q does not toggle the dialog
+closed. The first input-enabled update starts the dialog clock. The dialog
+arms only when elapsed clock ticks are **strictly greater than 600** and
+skips its keyboard checks on the arming update (`0x49be36`, `0x4509e8`).
+Once armed, a fresh Space or Enter selects Yes and a fresh Esc selects No;
+Yes takes priority if both are pressed. Pointer button activations send the
+same Yes/No notifications. A notification before arming does not dismiss
+the modal or request a cue. Either accepted result requests one `wa001` and
+clears the modal guard and count contribution (`0x49bfe9`, `0x49ba26`).
+No just dismisses the popup. Yes is consumed once by RWTS and sends parent
+action 9, whose screen dispatch returns to the PAL3A title screen
+(`0x4a5f82`–`0x4a5f91`, `0x49f05d`, `0x49fb39`–`0x49fb42`, `0x45606c`).
+
+Offline replay verified the default bindings, open and suppression cases,
+the 600/601 clock boundary, keyboard and pointer notification results, and
+the parent action with controlled clock, widget, and audio leaves. The
+shipped text entry was identified separately using the native language
+tokenizer. The downstream title transition was traced statically; keyboard
+delivery, pointer hit-testing, and playback were not observed live.
 
 霉星高照 (21, 6620) requires 100 enemy ambushes (`MXGZ`). At battle setup, the retail branch at `0x4dfb2a`–`0x4dfb70` requires an ordinary encounter, approach value 1, and a successful 50% roll before crediting the title. Flag `+0x219` gives enemy slots 5–10 full initiative and party slots zero (`0x4cf3ee`–`0x4cf42e`). The host counts the resolved enemy-first opening once at battle admission, not merely the contact direction or the result of the fight. Normal openings, party ambushes, and scripted battles do not count.
 

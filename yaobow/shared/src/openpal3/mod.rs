@@ -4,6 +4,7 @@ mod appraisal_art;
 #[cfg(vulkan)]
 mod appraisal_preview;
 pub mod asset_manager;
+mod coin_throw;
 #[macro_use]
 pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal3_comdef.rs"));

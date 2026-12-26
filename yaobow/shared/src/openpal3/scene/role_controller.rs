@@ -986,7 +986,7 @@ impl RoleController {
         }
     }
 
-    pub(super) fn face_interaction_point(&self, point: Vec3) {
+    pub(in crate::openpal3) fn face_interaction_point(&self, point: Vec3) {
         let position = self.entity.transform().borrow().position();
         let delta = Vec3::sub(&point, &position);
         if delta.x.hypot(delta.z) > f32::EPSILON {
