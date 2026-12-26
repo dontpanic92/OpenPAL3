@@ -2237,6 +2237,15 @@ impl Pal4VmContext {
         true
     }
 
+    pub(super) fn player_unhold_script_action(&self, player: i32) {
+        let player = self.map_player(player);
+        if let Some(controller) = self.scene.borrow().get_player_controller(player) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .unhold_player_script_action();
+        }
+    }
+
     pub fn player_unhold_act(&mut self, player: i32) {
         let player = self.map_player(player);
         if let Some(controller) = self.scene.borrow().get_player_controller(player) {

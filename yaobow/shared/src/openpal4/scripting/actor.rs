@@ -143,7 +143,7 @@ pub(super) fn player_current_set_visible(
 
 pub(super) fn player_unhold_act(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
-    vm.vm_context.player_unhold_act(player_id);
+    vm.vm_context.player_unhold_script_action(player_id);
     Pal4FunctionState::Completed
 }
 

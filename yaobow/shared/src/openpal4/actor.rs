@@ -129,8 +129,7 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
         if self.finite_script_action.get().is_some() {
             return;
         }
-        // Preserve the standalone unhold path's one-shot tail. Player
-        // EndAction has a separate model-cycle waiter.
+        // Legacy repeat and NPC paths finish the released tail as a one-shot.
         self.animation_config
             .replace(Pal4ActorAnimationConfig::OneTime);
         self.armature.set_looping(false);
@@ -278,6 +277,13 @@ impl Pal4ActorAnimationController {
     pub(super) fn finish_script_action(&self) {
         self.field_monster_clip.set(None);
         self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, false);
+    }
+
+    pub(super) fn unhold_player_script_action(&self) {
+        if *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold {
+            // Drop the hold listener without disabling this clip's native rewind.
+            self.release_player_action_hold();
+        }
     }
 
     pub(super) fn release_player_action_hold(&self) {
@@ -870,7 +876,7 @@ mod tests {
         assert!(hold > 0. && tail > 0.);
         field.update(hold);
         assert_eq!(armature.animation_state(), AnimationState::Paused);
-        actor.unhold();
+        actor.unhold_player_script_action();
         actor.release_player_action_hold();
         assert!(!actor.finish_player_action_at_model_end());
         field.update(tail * 0.5);
@@ -880,6 +886,67 @@ mod tests {
         assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
         assert_eq!(armature.animation_state(), AnimationState::Playing);
         assert_eq!(armature.animation_tick(), 0.);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn standalone_player_unhold_preserves_stock_action_rewind_and_finite_handoff() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let hold_tick = |clip| {
+            loader
+                .load_amf("103", clip)
+                .into_iter()
+                .find(|event| event.name.eq_ignore_ascii_case("hold"))
+                .unwrap()
+                .tick
+        };
+        let entity = loader.load_actor("player", "103", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+        let armature = actor.armature.inner::<ArmatureComponent>();
+
+        let hold = hold_tick("J01");
+        for (at, state) in [
+            (hold * 0.5, AnimationState::Playing),
+            (hold, AnimationState::Paused),
+        ] {
+            actor.play_script_action("J01", -1).unwrap();
+            field.update(at);
+            assert_eq!(armature.animation_state(), state);
+            let tick = armature.animation_tick();
+            actor.unhold_player_script_action();
+            actor.unhold_player_script_action();
+            assert_eq!(armature.animation_tick(), tick);
+            assert_eq!(armature.animation_state(), AnimationState::Playing);
+            field.update(armature.animation_length() - tick + 0.01);
+            assert_eq!(armature.animation_tick(), 0.);
+            field.update(hold + 0.01);
+            assert_eq!(armature.animation_state(), AnimationState::Playing);
+            assert!(armature.animation_tick() > hold);
+            assert_ne!(actor.current(), Pal4ActorAnimation::Idle);
+        }
+
+        actor.play_script_action("J02", 1).unwrap();
+        let hold = hold_tick("J02");
+        field.update(hold);
+        actor.unhold_player_script_action();
+        assert_eq!(armature.animation_tick(), hold);
+        let end = armature.animation_length();
+        field.update(end - hold + 0.01);
+        assert_eq!(armature.animation_tick(), end);
+        assert!(!actor.do_action_sync_completed(1));
+        field.update(0.01);
+        assert!(actor.do_action_sync_completed(1));
+        assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
     }
 
     #[cfg(vulkan)]

@@ -10330,6 +10330,23 @@ and wait semantics across all three PAL4 animation lifecycles:
   The wrapper replays injected model completion and substituted the
   clip and hand endpoints; live timing, visuals and general task
   replacement are unverified.
+- **Standalone `giPlayerUnHoldAct` (slot 117, `0x005d4700`):**
+  Both retail builds replayed the slot-1 `103/J01` held-action case and
+  `103/J02` count-1 control without submitting EndAction. The wrapper
+  clears model hold `+0x4c` and removes the named hold listener
+  (`0x00443ab0` → `0x00668d90`), leaving the interpolator time, rewind
+  `+0x44`, and an unrelated registered listener unchanged. Repeating
+  the call was harmless. Released `J01` resumed from its stock
+  `hold` marker (0.724138 s), rewound at its 2.666667 s endpoint,
+  and crossed the next hold without pausing or selecting idle. Releasing
+  before the first marker also prevented the hold. `J02` stayed at its
+  endpoint with rewind disabled until its finite DoAction task counted
+  completion and selected `C01` on the next poll. The port now resumes
+  hold-mode player clips without forcing a one-shot tail; finite actions,
+  NPCs, and the legacy repeat hosts retain their previous paths.
+  The replay used the native model clock and marker dispatch with stock
+  AMF/ANM timings and substituted interpolation and bone publication;
+  it does not verify live visuals or scene timing.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and
