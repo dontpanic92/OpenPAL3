@@ -1435,6 +1435,12 @@ Y=10,000, with Y=0 on an authored miss (PAL5 `0x86d770`, `0x86ef90`,
 NPC placement, `player.Add`, agent teleport, and save restore keep their
 separate placement rules.
 
+Every `servermap.bpd` in the audited installs uses byte layout `0x1e241`:
+58 entries in PAL5 `Map.pkg`
+(10 codec 1, 48 codec 2), 73 in PAL5Q `Map.pkg` (1 codec 1, 72 codec 2),
+and 75 in the loose PAL5Q Steam `Map` tree (1 codec 1, 74 codec 2). None
+uses the legacy `0x1e240` packed layout.
+
 Grounded Lua movement (`player.MoveTo`, `npc.MoveTo`/`RunTo`/`MoveBackTo`)
 uses the same initial endpoint query (PAL5 `0x86f690`, `0x876310`,
 `0x8765b0`, `0x871c90`; PAL5Q `0x8ab020`, `0x8b4c80`, `0x8b5040`,

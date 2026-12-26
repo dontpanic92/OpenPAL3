@@ -1514,6 +1514,17 @@ mod tests {
     }
 
     #[test]
+    fn server_map_admission_uses_the_retail_divisor_not_terrain_block_size() {
+        let mut cells = vec![0; 48];
+        cells[2 * 8 + 5] = WALKABLE_CELL;
+        let mut grid = movement_grid(8, cells);
+        grid.field_0c = 4;
+        assert!(server_map_allows_step(Some(&grid), [25., 10.]));
+        assert!(!server_map_allows_step(Some(&grid), [24.9, 10.]));
+        assert!(server_map_allows_step(Some(&grid), [40., 10.]));
+    }
+
+    #[test]
     fn neighbor_mask_includes_diagonals_and_second_cardinal_cells_only_in_the_interior() {
         let mut cells = vec![WALKABLE_CELL; 49];
         cells[5 * 7 + 3] = 0;
@@ -1740,17 +1751,6 @@ mod tests {
             ),
             Some([12., 4., 5.])
         );
-    }
-
-    #[test]
-    fn server_map_admission_uses_the_retail_divisor_not_terrain_block_size() {
-        let mut cells = vec![0; 48];
-        cells[2 * 8 + 5] = WALKABLE_CELL;
-        let mut grid = movement_grid(8, cells);
-        grid.field_0c = 4;
-        assert!(server_map_allows_step(Some(&grid), [25., 10.]));
-        assert!(!server_map_allows_step(Some(&grid), [24.9, 10.]));
-        assert!(server_map_allows_step(Some(&grid), [40., 10.]));
     }
 
     #[test]
