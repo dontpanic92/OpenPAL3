@@ -2184,33 +2184,6 @@ impl Pal4VmContext {
         }
     }
 
-    pub(super) fn begin_npc_end_action(&self, name: &str) -> bool {
-        let Some(controller) = self.scene.borrow().get_npc_controller(name) else {
-            return false;
-        };
-        controller
-            .inner::<Pal4ActorAnimationController>()
-            .release_script_action_hold();
-        true
-    }
-
-    pub(super) fn npc_end_action_completed(&self, name: &str) -> bool {
-        let scene = self.scene.borrow();
-        if scene.get_npc(name).is_none_or(|npc| !npc.enabled()) {
-            return true;
-        }
-        let Some(controller) = scene.get_npc_controller(name) else {
-            return true;
-        };
-        if !controller.animation_completed() {
-            return false;
-        }
-        controller
-            .inner::<Pal4ActorAnimationController>()
-            .finish_script_action();
-        true
-    }
-
     pub(super) fn begin_player_end_action(&self, player: usize) -> bool {
         let Some(controller) = self.scene.borrow().get_player_controller(player) else {
             return false;

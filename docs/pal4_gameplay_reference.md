@@ -10377,9 +10377,21 @@ and wait semantics across all three PAL4 animation lifecycles:
   cycle on one poll and requests `C01` (fallback `Z01`) before returning
   on the next. The port now shares the low-byte admission rule and polls
   the captured NPC, rather than resolving the name again. EndAction
-  (slot 272) was a control only and is unchanged. The wrapper replay
+  (slot 272) was only a control in that replay. The wrapper replay
   injected marker/cycle notifications and substituted model selection;
   live timing, visuals and broader keyed task replacement are unverified.
+- **NPC `giNpcEndAction` ownership (slot 272, `0x005e2790`):** Both
+  retail builds retained the submitted M07 `MN001`/`C07` actor in
+  task `+0x20` after the same name was rebound. With the original
+  incomplete and only the replacement complete, callback `0x005df780`
+  kept waiting. With only the original complete, it requested idle and
+  retired the original actor's hands before releasing the VM; it did
+  not touch the replacement. The port now captures the NPC and its
+  controller at submission instead of looking them up on each poll.
+  This scheduler replay supplied model completion flags and substituted
+  clip selection and hand teardown; it does not verify live timing or
+  visuals. The port's existing completion and disabled-actor rules
+  are unchanged.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and

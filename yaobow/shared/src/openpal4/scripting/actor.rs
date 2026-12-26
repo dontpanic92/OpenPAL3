@@ -10,7 +10,7 @@ use crate::{
 use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationController},
-    scene::actor_animation_controller,
+    scene::{Pal4Scene, actor_animation_controller},
     vm_context::{Pal4VmContext, ScriptNpcMotion},
 };
 
@@ -779,16 +779,88 @@ pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 pub(super) fn npc_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32, _end_action: i32);
     let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
-    if !vm.vm_context.begin_npc_end_action(&name) {
+    let Some(poll) = begin_npc_end_action(&vm.vm_context.scene.borrow(), &name) else {
         return Pal4FunctionState::Completed;
-    }
-    Pal4FunctionState::Yield(Box::new(move |vm, _| {
-        if vm.vm_context.npc_end_action_completed(&name) {
-            ContinuationState::Completed
-        } else {
-            ContinuationState::Loop
+    };
+    Pal4FunctionState::Yield(Box::new(move |_, _| poll()))
+}
+
+fn begin_npc_end_action(
+    scene: &Pal4Scene,
+    name: &str,
+) -> Option<impl Fn() -> ContinuationState + use<>> {
+    let npc = scene.get_npc(name)?;
+    let controller = actor_animation_controller(&npc)?;
+    controller
+        .inner::<Pal4ActorAnimationController>()
+        .release_script_action_hold();
+
+    Some(move || {
+        if !npc.enabled() {
+            return ContinuationState::Completed;
         }
-    }))
+        if !controller.animation_completed() {
+            return ContinuationState::Loop;
+        }
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .finish_script_action();
+        ContinuationState::Completed
+    })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+fn npc_end_action_polls_the_submitted_npc_after_same_name_replacement() {
+    use radiance::comdef::IEntityExt;
+
+    use crate::openpal4::{
+        actor::Pal4ActorAnimation, object_blend::tests::eft_fixture_loader, scene::TAG_NPC,
+    };
+
+    let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+        .join("gamedata/PALActor.cpk");
+    let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+        "/gamedata/PALActor",
+        packfs::cpk::CpkFs::new(archive).unwrap(),
+    ));
+    let hold = loader
+        .load_amf("261", "C07")
+        .into_iter()
+        .find(|event| event.name.eq_ignore_ascii_case("hold"))
+        .unwrap()
+        .tick;
+    let scene = Pal4Scene::new_empty();
+    let original = loader.load_actor("MN001", "261", None).unwrap();
+    let replacement = loader.load_actor("MN001", "261", None).unwrap();
+    let original_controller = actor_animation_controller(&original).unwrap();
+    let replacement_controller = actor_animation_controller(&replacement).unwrap();
+    let original_actor = original_controller.inner::<Pal4ActorAnimationController>();
+    let replacement_actor = replacement_controller.inner::<Pal4ActorAnimationController>();
+    original.add_tag(TAG_NPC);
+    scene.scene.add_entity(original.clone());
+    scene.scene.load();
+    original_actor.play_script_action("C07", -1).unwrap();
+    scene.scene.update(hold);
+    let poll = begin_npc_end_action(&scene, "MN001").unwrap();
+
+    original.remove_tag(TAG_NPC);
+    replacement.add_tag(TAG_NPC);
+    scene.scene.add_entity(replacement.clone());
+    assert_eq!(
+        scene.get_npc("MN001").unwrap().ptr_value(),
+        replacement.ptr_value()
+    );
+    assert!(replacement_controller.animation_completed());
+    assert!(matches!(poll(), ContinuationState::Loop));
+
+    replacement_actor.play_script_action("C07", -1).unwrap();
+    scene.scene.update(hold);
+    assert!(!replacement_controller.animation_completed());
+    assert!(matches!(poll(), ContinuationState::Completed));
+    assert_eq!(original_actor.current(), Pal4ActorAnimation::Idle);
+    assert_ne!(replacement_actor.current(), Pal4ActorAnimation::Idle);
 }
 
 pub(super) fn npc_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
