@@ -850,33 +850,18 @@ impl Pal4VmContext {
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {
         let mapped = self.map_player(player);
         let entity = self.scene.borrow().get_player(mapped);
-        self.start_player_turn(mapped, entity, target_deg, false);
-    }
-
-    fn start_player_turn(
-        &mut self,
-        mapped: usize,
-        entity: ComRc<IEntity>,
-        target_deg: f32,
-        gob_turn: bool,
-    ) {
         let current_deg = yaw_from_transform(&entity);
-        if gob_turn {
-            self.play_gob_turn_animation(mapped, true);
-            self.scene.borrow().clear_field_weapons(mapped);
-        } else {
-            self.scene
-                .borrow()
-                .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
-        }
+        self.scene
+            .borrow()
+            .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
         self.rotating_entities.borrow_mut().insert(
             ActorId::Player(mapped),
             RotatingEntity {
                 entity,
                 current_deg,
                 target_deg,
-                gob_turn,
-                speed_deg_per_sec: if gob_turn { 21.0 } else { 180.0 },
+                gob_turn: None,
+                speed_deg_per_sec: 180.0,
             },
         );
     }
@@ -896,17 +881,16 @@ impl Pal4VmContext {
             &gob.transform().borrow().position(),
             &entity.transform().borrow().position(),
         );
-        drop(scene);
-        self.start_player_turn(player, entity, gob_facing_yaw(offset), true);
-        Some(player)
-    }
-
-    pub(super) fn play_gob_turn_animation(&self, player: usize, turning: bool) {
-        if let Some(controller) = self.scene.borrow().get_player_controller(player) {
-            controller
-                .inner::<Pal4ActorAnimationController>()
-                .play_gob_turn_animation(turning);
+        let turn = RotatingEntity::toward_gob(entity, offset);
+        if turn.gob_turn.as_ref().is_some_and(|arc| arc.span > 0.) {
+            turn.play_gob_turn_animation(true);
+            scene.clear_field_weapons(player);
         }
+        drop(scene);
+        self.rotating_entities
+            .borrow_mut()
+            .insert(ActorId::Player(player), turn);
+        Some(player)
     }
 
     pub fn player_rotating(&self, player: i32) -> bool {
@@ -929,7 +913,7 @@ impl Pal4VmContext {
                 entity,
                 current_deg,
                 target_deg,
-                gob_turn: false,
+                gob_turn: None,
                 // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
                 speed_deg_per_sec: 441.0,
             },
@@ -3816,15 +3800,94 @@ impl MovingEntity {
     }
 }
 
+struct FacingArc {
+    start_deg: f32,
+    delta_deg: f32,
+    span: f32,
+    elapsed: f32,
+}
+
+impl FacingArc {
+    fn new(start_deg: f32, target_deg: f32) -> Self {
+        let raw_delta = f64::from(target_deg) - f64::from(start_deg);
+        let delta_deg = if raw_delta.abs() > 180. {
+            (raw_delta - 360.0_f64.copysign(raw_delta)) as f32
+        } else {
+            raw_delta as f32
+        };
+        let span = if raw_delta.abs() <= f64::from(0.005_f32) {
+            0.
+        } else {
+            (f64::from(delta_deg.abs()) / 21.) as f32
+        };
+        Self {
+            start_deg,
+            delta_deg,
+            span,
+            elapsed: 0.,
+        }
+    }
+
+    fn step(&mut self, delta_sec: f32) -> Option<(f32, bool)> {
+        if self.span == 0. {
+            return None;
+        }
+        // The native task uses the same rate for the span divisor and the clock.
+        let elapsed = f64::from(self.elapsed) + 21. * f64::from(delta_sec);
+        let finished = elapsed >= f64::from(self.span);
+        self.elapsed = (elapsed as f32).min(self.span);
+        let yaw = f64::from(self.start_deg)
+            + f64::from(self.elapsed) / f64::from(self.span) * f64::from(self.delta_deg);
+        Some((yaw as f32, finished))
+    }
+}
+
 pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
     pub(crate) target_deg: f32,
-    pub(crate) gob_turn: bool,
+    gob_turn: Option<FacingArc>,
     speed_deg_per_sec: f32,
 }
 
 impl RotatingEntity {
+    fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
+        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
+        let target_deg = gob_facing_yaw(offset);
+        Self {
+            entity,
+            current_deg,
+            target_deg,
+            gob_turn: Some(FacingArc::new(current_deg, target_deg)),
+            speed_deg_per_sec: 0.,
+        }
+    }
+
+    fn play_gob_turn_animation(&self, turning: bool) {
+        if let Some(controller) = actor_animation_controller(&self.entity) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_gob_turn_animation(turning);
+        }
+    }
+
+    pub(super) fn tick_gob_turn(&mut self, delta_sec: f32) -> Option<bool> {
+        let arc = self.gob_turn.as_mut()?;
+        let Some((yaw, finished)) = arc.step(delta_sec) else {
+            return Some(true);
+        };
+        if finished {
+            self.play_gob_turn_animation(false);
+        }
+        self.current_deg = yaw;
+        self.entity
+            .transform()
+            .borrow_mut()
+            .clear_rotation()
+            .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+        Some(finished)
+    }
+
     pub(super) fn advance(&mut self, delta_sec: f32) -> bool {
         let step = delta_sec * self.speed_deg_per_sec;
         let delta = wrap_deg(self.target_deg - self.current_deg);
@@ -4606,7 +4669,7 @@ fn evaluate_scene_music_from_module(
 
 #[cfg(test)]
 mod tests {
-    use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+    use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
 
     #[test]
     fn block_reentry_discards_outgoing_npc_motion() {
@@ -4993,17 +5056,36 @@ mod tests {
 
     #[test]
     fn gob_turn_crosses_zero_at_native_speed() {
-        let mut turn = super::RotatingEntity {
-            entity: radiance::scene::CoreEntity::create("player".into(), true),
-            current_deg: 350.0,
-            target_deg: 32.0,
-            speed_deg_per_sec: 21.0,
-            gob_turn: true,
-        };
-        assert!(!turn.advance(1.0));
-        assert_eq!(turn.current_deg, 371.0);
-        assert!(turn.advance(1.0));
-        assert_eq!(turn.current_deg, 32.0);
+        use super::RotatingEntity;
+        let entity = radiance::scene::CoreEntity::create("player".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 350_f32.to_radians());
+        let mut turn = RotatingEntity::toward_gob(entity.clone(), Vec3::new(1., 1., 1.));
+        assert_eq!(turn.tick_gob_turn(0.1), Some(false));
+        assert!((turn.current_deg - 394.1).abs() < 0.0001);
+        assert!((super::yaw_from_transform(&entity) - 34.1).abs() < 0.0001);
+        assert_eq!(turn.tick_gob_turn(0.1), Some(true));
+        assert!((super::yaw_from_transform(&entity) - 54.733963).abs() < 0.0001);
+    }
+
+    #[test]
+    fn gob_turn_alignment_completes_without_publishing_yaw() {
+        use super::RotatingEntity;
+        let entity = radiance::scene::CoreEntity::create("player".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 89.99413_f32.to_radians());
+        let before = *entity.transform().borrow().matrix();
+        let mut turn = RotatingEntity::toward_gob(entity.clone(), Vec3::new(0., 20., 0.));
+        assert_eq!(turn.tick_gob_turn(0.1), Some(true));
+        for row in 0..4 {
+            assert_eq!(entity.transform().borrow().matrix()[row], before[row]);
+        }
+        let mut arc = super::FacingArc::new(269.99613, 89.99613);
+        assert!((arc.step(0.1).unwrap().0 - 225.89612).abs() < 0.0001);
     }
 
     #[test]

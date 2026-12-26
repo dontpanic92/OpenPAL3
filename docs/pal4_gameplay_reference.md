@@ -22132,6 +22132,30 @@ the camera published in that same frame, rather than the incoming view
 axes. The camera-cut regression checks both signed quad edges, alongside
 the existing point-facing particle, Billboard and SequenceAnim cases.
 
+### Current player facing a GOB
+
+`giPlayerCurrentFaceToGOB` (AngelScript slot 311, both retail entries
+`0x005e7570`) reads the current party slot and resolves the named GOB.
+An unresolved GOB submits no task or wait. A resolved GOB supplies its
+initial XYZ offset from the actor to the native direction-to-yaw helper;
+moving the GOB after submission does not retarget the turn. Coincident
+and vertical-only offsets both give approximately 89.99613 degrees.
+Stock callers are eight M06 handlers (`func7001/7002/7003/7005/7006/7008/7009/7010`
+at `0x018e`) and `M10::func7002` at `0x00b6`.
+
+The type-2 `<party slot>-Player-Rotate` task keeps the signed 180-degree
+tie and adjusts longer arcs across zero. It advances a clock at 21
+units/sec against `abs(adjusted degrees) / 21` (about 441 degrees/sec).
+The active path tries `C02` then `Z02`, retires equipped field hands, and
+blends to `C01` (fallback `Z01`, 0.2 sec) before its final yaw write. A raw
+yaw difference of at most 0.005 degrees instead queues a completed task
+without touching clips, hands, or yaw. In both builds the next scheduler
+pass retires that task before the script VM boundary. For active turns
+the same boundary sees the final yaw before release. Only the sync
+argument's low byte controls waiting (`2` waits; `256` does not).
+These are offline scheduler observations, not a live visual or
+continuation comparison.
+
 ### Scripted actor hand EFTs
 
 The shipped scripts have nine indexed-player attach/detach pairs and

@@ -326,6 +326,12 @@ impl OpenPAL4Director {
         let mut kept = HashMap::new();
 
         for (id, mut rot) in entities.into_iter() {
+            if let Some(finished) = rot.tick_gob_turn(delta_sec) {
+                if !finished {
+                    kept.insert(id, rot);
+                }
+                continue;
+            }
             let snap = rot.advance(delta_sec);
 
             // `look_at` orients the entity so its forward (matrix column 2)
@@ -343,7 +349,7 @@ impl OpenPAL4Director {
                 .look_at(&target);
 
             if snap {
-                to_finish.push((id, rot.gob_turn));
+                to_finish.push(id);
             } else {
                 kept.insert(id, rot);
             }
@@ -351,14 +357,8 @@ impl OpenPAL4Director {
 
         *self.rotating_entities.borrow_mut() = kept;
 
-        for (id, gob_turn) in to_finish {
+        for id in to_finish {
             match id {
-                ActorId::Player(player) if gob_turn => {
-                    self.vm
-                        .borrow()
-                        .vm_context()
-                        .play_gob_turn_animation(player, false);
-                }
                 ActorId::Player(player) => {
                     self.vm
                         .borrow_mut()
