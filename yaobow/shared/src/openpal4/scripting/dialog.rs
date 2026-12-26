@@ -6,6 +6,7 @@ use crate::{
 use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
     native_dialog::{DialogKind, NativeDialogPresenter},
+    poetry::PoetryWindow,
     vm_context::Pal4VmContext,
 };
 
@@ -329,8 +330,28 @@ pub(super) fn show_tutorial(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 }
 
 pub(super) fn show_poetry(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_poetry_id:i32,_show_poetry :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, poetry_id: i32, sync: i32);
+    let window = match PoetryWindow::load(&vm.vm_context().loader, poetry_id) {
+        Ok(window) => window,
+        Err(error) => {
+            vm.vm_context().session_mut().replace_poetry(None);
+            log::warn!("giShowPoetry({poetry_id}): {error:#}");
+            return Pal4FunctionState::Completed;
+        }
+    };
+    let token = window.token();
+    vm.vm_context().session_mut().replace_poetry(Some(window));
+    if sync as u8 == 0 {
+        Pal4FunctionState::Completed
+    } else {
+        Pal4FunctionState::WaitNextSlice(Box::new(move |_, _| {
+            if token.strong_count() == 0 {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    }
 }
 
 pub(super) fn show_common_dialog_in_select_mode(

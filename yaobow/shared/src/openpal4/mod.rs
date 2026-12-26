@@ -66,6 +66,7 @@ pub mod pal4_debug;
 mod party_controller;
 mod platform_motion;
 mod platforms;
+mod poetry;
 mod quake_motion;
 mod random;
 mod repeat_touch;

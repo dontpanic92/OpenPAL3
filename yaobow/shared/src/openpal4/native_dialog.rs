@@ -480,14 +480,14 @@ impl DialogArtwork {
 }
 
 #[derive(Clone, Copy)]
-struct Canvas {
+pub(super) struct Canvas {
     x: f32,
     y: f32,
     scale: f32,
 }
 
 impl Canvas {
-    fn new([width, height]: [f32; 2]) -> Self {
+    pub(super) fn new([width, height]: [f32; 2]) -> Self {
         let scale = (width / 800.).min(height / 600.).max(f32::EPSILON);
         Self {
             x: (width - 800. * scale) / 2.,
@@ -495,12 +495,12 @@ impl Canvas {
             scale,
         }
     }
-    fn point(self, x: f32, y: f32) -> [f32; 2] {
+    pub(super) fn point(self, x: f32, y: f32) -> [f32; 2] {
         [self.x + x * self.scale, self.y + y * self.scale]
     }
 }
 
-fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool) -> [[f32; 2]; 2] {
+pub(super) fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool) -> [[f32; 2]; 2] {
     let (u0, v0, u1, v1) = uv_for(rect, width, height);
     let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
     [[u0, v0], [u1, v1]]

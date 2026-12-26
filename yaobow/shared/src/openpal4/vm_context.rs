@@ -434,6 +434,7 @@ impl ScriptVm<Pal4VmContext> {
         app.tick_world_effects(delta_sec);
         // The native GUI pulse follows the field update, including the EFT
         // manager. A timeout hides the window now but settles on the next poll.
+        app.session.borrow_mut().advance_poetry(delta_sec);
         app.session
             .borrow()
             .repeat_touch()

@@ -159,6 +159,7 @@ impl FieldLocomotion {
 pub struct Pal4SessionTransient {
     field_locomotion: Cell<FieldLocomotion>,
     repeat_touch: RefCell<super::repeat_touch::RepeatTouch>,
+    poetry: Option<super::poetry::PoetryWindow>,
     reward_busy: Cell<bool>,
     camera_input: RefCell<std::rc::Weak<Cell<bool>>>,
     reward_notice: Option<(String, f32)>,
@@ -421,6 +422,25 @@ impl Pal4Session {
 
     pub(crate) fn reward_busy(&self) -> bool {
         self.transient.reward_busy.get()
+    }
+
+    pub(super) fn replace_poetry(&mut self, window: Option<super::poetry::PoetryWindow>) {
+        self.transient.poetry = window;
+    }
+
+    pub(super) fn poetry(&self) -> Option<&super::poetry::PoetryWindow> {
+        self.transient.poetry.as_ref()
+    }
+
+    pub(super) fn advance_poetry(&mut self, delta: f32) {
+        if self
+            .transient
+            .poetry
+            .as_mut()
+            .is_some_and(|window| !window.advance(delta))
+        {
+            self.transient.poetry = None;
+        }
     }
 
     pub(crate) fn set_reward_busy(&self, busy: bool) {

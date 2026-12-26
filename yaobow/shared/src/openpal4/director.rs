@@ -1800,6 +1800,7 @@ impl IUiLayerImpl for OpenPAL4Director {
                 && vm.vm_context.session().menu_tab().is_none()
                 && vm.vm_context.session().reward_notice().is_none()
                 && !vm.vm_context.session().reward_busy()
+                && vm.vm_context.session().poetry().is_none()
                 && vm.vm_context.get_actdrop().current() == 0.
                 && !self.debug_visible.get()
         };
@@ -1807,6 +1808,9 @@ impl IUiLayerImpl for OpenPAL4Director {
         {
             let vm = self.vm.borrow();
             let session = vm.vm_context.session();
+            if let Some(window) = session.poetry() {
+                window.draw(vm.vm_context.ui.ui());
+            }
             if session.menu_tab().is_none() {
                 vm.vm_context.draw_obstacle_damage_labels(&ui);
             }

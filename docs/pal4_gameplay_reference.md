@@ -3972,6 +3972,29 @@ WA06/WA07 are acquisition/loss sounds. Native AddMoney plays WA40 even when its
 notice flag is false; PayMoney has no reward sound. Money follows the clamp
 at `0x004c5870`: zero through 9,999,999.
 
+**Scripted poetry (`giShowPoetry`, slot 313).** M01 `func2005@0x14e4` passes
+`(0, true)` and Q01 `func2005@0x1ee6` passes `(1, true)`. The wrapper
+(`0x005e7a60`) replaces the singleton window and attaches the new
+`gamedata/ui/layouts/PoetryWindow%d.xml` regardless of the boolean.
+Only a nonzero low byte queues the script task. It sets the current
+record's next-slice block (`0x007dd0d0`); the task polls attachment
+(`0x005e72a0`) and finishes after the window detaches.
+
+The window resets the alpha of the ordered `No01` through `No28` image
+nodes, not the XML traversal order (`0x004b2f90`, `0x004b3160`). Each
+UI pulse advances at most one glyph (`0x004b3210`); its alpha is elapsed
+seconds, capped at one. Earlier glyphs continue toward full opacity.
+The reveal cursor advances at alpha `0.618` except at the end of each
+seven-glyph line, where it waits for full opacity. All four line endings
+schedule `PoetryResume` for 1.5 seconds. The window updates before the
+strict timer poll (`0x004bea20`, `0x005ec4f0`), so that poll counts the
+scheduling pulse and the first post-hold reveal or fade is on a later
+pulse. After the fourth hold all glyphs fade together at 0.3 alpha per
+second, then detach (`0x004b33a0`). OpenPAL4 loads the layout and its
+authored imagesets by ID, keeps playback transient, and uses a
+next-slice waiter only when requested. Native wrapper and window replay
+substituted UI/asset endpoints; live visual composition is unverified.
+
 **Direct scene-script rewards and paid rest.** A static CALLSYS census covered
 the 37 loose retail `.csb` modules under
 `gamedata/script`, including their load/unload functions. It found 66 property
