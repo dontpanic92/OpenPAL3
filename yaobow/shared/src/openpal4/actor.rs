@@ -272,6 +272,15 @@ impl Pal4ActorAnimationController {
         Ok(())
     }
 
+    pub(super) fn play_script_run(&self) -> anyhow::Result<()> {
+        if !matches!(self.field_monster_clip.get(), Some("C03" | "Z02")) {
+            self.play_script_action("C03", 0)
+                .or_else(|_| self.play_script_action("Z02", 0))?;
+        }
+        self.current.replace(Pal4ActorAnimation::Run);
+        Ok(())
+    }
+
     pub(super) fn release_script_action_hold(&self) {
         if matches!(
             self.armature.animation_state(),

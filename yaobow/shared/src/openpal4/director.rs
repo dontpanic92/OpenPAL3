@@ -1010,6 +1010,7 @@ impl IDirectorImpl for OpenPAL4Director {
         // EFT updates. GOB task callbacks queued below wait for the next tick.
         let (can_start_scene_script, script_present) = {
             let mut vm = self.vm.borrow_mut();
+            vm.vm_context_mut().poll_npc_runs();
             vm.queue_pending_scene_events();
             let was_idle = vm.is_idle();
             let selected = !was_idle

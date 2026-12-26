@@ -18264,6 +18264,31 @@ manager; actor lookup, frame and clip calls, and initial walk
 route setup were adapted. This does not establish live floor or
 animation parity.
 
+`giNpcRunTo` (slot 269, `0x5e1d20`) is a routed ground move.
+`M18::func2001@0x5b00` passes `MN004`, `(1392.5776, 23.7657,
+-592.1538)`, and sync `1`. Both builds constructed navigation from
+the 2,526 triangles in M18/1's `1_floor.dff`, kept the authored XZ,
+projected Y to `23.752264`, and admitted the route when seeded from
+the NPC's roster pose. This is not an observation of the live pose
+at the callsite.
+
+The wrapper resolves the NPC, projects the goal (`0x603f60`), and
+submits the route before setting speed to 140. Missing NPC or
+failed navigation admission submits no new task. On success it
+keeps an existing `C03`/`Z02`, otherwise requests `C03` with `Z02`
+fallback. The native wrapper also retires hands on submission.
+The type-1 `<npc>-Npc-Movment` task (`0x84a574`) captures the actor.
+Its low sync byte gates VM suspension. When the captured route is
+inactive, the task requests `C01` (fallback `Z01`) before releasing
+the waiter. Replacing a same-key task for the same actor interrupts
+the newly installed route too, so the incoming task goes idle on
+its first poll; replacing an old task for a different actor does
+not stop the new actor's route. The port reuses floor navigation
+and binds each waiter to its own submission; it does not change
+the WalkTo or BackTo host rules. The separate wrapper replay
+adapted lookup, clip, hand, and route endpoints; live visual
+timing and loaded hand attachments were not compared.
+
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
 4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.

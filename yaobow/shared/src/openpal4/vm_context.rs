@@ -1426,6 +1426,7 @@ impl Pal4VmContext {
             target: target.clone(),
             run,
             npc_walk: None,
+            npc_run: None,
             cancelled: false,
         };
 
@@ -1525,12 +1526,61 @@ impl Pal4VmContext {
             .retain(|blend| blend.entity.ptr_value() != npc.ptr_value());
     }
 
+    pub(super) fn start_npc_run(&self, name: &str, target: Vec3) -> Option<Rc<Cell<bool>>> {
+        let scene = self.scene.borrow();
+        let Some(entity) = scene.get_npc(name) else {
+            log::debug!("giNpcRunTo: no NPC named {name:?}");
+            return None;
+        };
+        let Some((floor, controller)) = scene
+            .npc_floor
+            .as_ref()
+            .zip(actor_animation_controller(&entity))
+        else {
+            log::warn!("giNpcRunTo: NPC {name:?} requires a model and floor navigation");
+            return None;
+        };
+        if scene.game_context.is_none() {
+            log::warn!("giNpcRunTo: no scene context for NPC {name:?}");
+            return None;
+        }
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        let (model, loader) = controller.model_asset();
+        let Some((_, radius)) = loader.actor_local_sphere(model) else {
+            log::warn!("giNpcRunTo: no navigation radius for NPC {name:?}");
+            return None;
+        };
+        let start = entity.transform().borrow().position();
+        let key = ActorId::Npc(name.to_string());
+        let mut moving = self.moving_entities.borrow_mut();
+        let Some(route) = floor.route(start, target, radius) else {
+            log::warn!("giNpcRunTo: NPC {name:?} has no floor route to {target:?}");
+            if let Some(previous) = moving
+                .get_mut(&key)
+                .filter(|m| m.entity.ptr_value() == entity.ptr_value())
+            {
+                previous.npc_walk = Some(NpcWalkPhase::Arrived);
+            }
+            return None;
+        };
+        if let Err(error) = controller.play_script_run() {
+            log::warn!("giNpcRunTo: NPC {name:?} could not select C03 or Z02: {error:#}");
+        }
+        Some(schedule_npc_run(
+            &mut moving,
+            key,
+            entity,
+            target,
+            floor.clone(),
+            route,
+        ))
+    }
+
     pub(super) fn npc_to(&mut self, name: &str, target: &Vec3, motion: ScriptNpcMotion) {
         let scene = self.scene.borrow();
         let Some(entity) = scene.get_npc(name) else {
             return;
         };
-        let run = matches!(motion, ScriptNpcMotion::Run);
         let actor = ActorId::Npc(name.to_string());
         let start = entity.transform().borrow().position();
         let walk = matches!(motion, ScriptNpcMotion::Walk);
@@ -1570,21 +1620,29 @@ impl Pal4VmContext {
         let moving_entity = MovingEntity {
             entity,
             target: target.clone(),
-            run,
+            run: false,
             npc_walk,
+            npc_run: None,
             cancelled: false,
         };
 
-        let animation = if run {
-            Pal4ActorAnimation::Run
-        } else {
-            Pal4ActorAnimation::Walk
-        };
-
-        self.npc_play_animation(name, animation);
+        self.npc_play_animation(name, Pal4ActorAnimation::Walk);
         self.moving_entities
             .borrow_mut()
             .insert(actor, moving_entity);
+    }
+
+    pub(super) fn poll_npc_runs(&mut self) {
+        self.moving_entities.borrow_mut().retain(|_, movement| {
+            if movement.npc_run.is_some()
+                && matches!(movement.npc_walk, Some(NpcWalkPhase::Arrived))
+            {
+                finish_npc_run(&movement.entity);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn tick_scripted_npc_walks(&mut self, dt: f32) {
@@ -1637,11 +1695,19 @@ impl Pal4VmContext {
                         return false;
                     };
                     let game = game.inner::<Pal4GameContext>();
-                    match route.update(&floor, 45. * dt, |a, b| game.npc_bsp_clear(a, b)) {
+                    let speed = if movement.npc_run.is_some() {
+                        140.
+                    } else {
+                        45.
+                    };
+                    match route.update(&floor, speed * dt, |a, b| game.npc_bsp_clear(a, b)) {
                         RouteUpdate::Active => NpcWalkPhase::Routed(floor, route),
                         RouteUpdate::Moved { position, heading } => {
                             movement.publish_route_step(position, heading);
                             NpcWalkPhase::Routed(floor, route)
+                        }
+                        RouteUpdate::Finished if movement.npc_run.is_some() => {
+                            NpcWalkPhase::Arrived
                         }
                         RouteUpdate::Finished => {
                             finished.push(name.clone());
@@ -1649,6 +1715,7 @@ impl Pal4VmContext {
                         }
                     }
                 }
+                NpcWalkPhase::Arrived if movement.npc_run.is_some() => NpcWalkPhase::Arrived,
                 NpcWalkPhase::Arrived => {
                     finished.push(name.clone());
                     return false;
@@ -3800,8 +3867,61 @@ fn set_script_npc_position(
 
 pub(super) enum ScriptNpcMotion {
     Walk,
-    Run,
     Back,
+}
+
+fn schedule_npc_run(
+    moving: &mut HashMap<ActorId, MovingEntity>,
+    key: ActorId,
+    entity: ComRc<IEntity>,
+    target: Vec3,
+    floor: Rc<NpcFloor>,
+    route: NpcRoute,
+) -> Rc<Cell<bool>> {
+    // Retail installs the route before retiring the old keyed task, which
+    // stops the newly installed route if both tasks refer to the same actor.
+    let phase = if moving
+        .get(&key)
+        .is_some_and(|m| m.entity.ptr_value() == entity.ptr_value())
+    {
+        NpcWalkPhase::Arrived
+    } else {
+        NpcWalkPhase::Routed(floor, route)
+    };
+    let done = Rc::new(Cell::new(false));
+    moving.insert(
+        key,
+        MovingEntity {
+            entity,
+            target,
+            run: true,
+            npc_walk: Some(phase),
+            npc_run: Some(NpcRunTask(done.clone())),
+            cancelled: false,
+        },
+    );
+    done
+}
+
+fn finish_npc_run(entity: &ComRc<IEntity>) {
+    if let Some(controller) = actor_animation_controller(entity)
+        && let Err(error) = controller
+            .inner::<Pal4ActorAnimationController>()
+            .play_script_ground_idle()
+    {
+        log::warn!(
+            "giNpcRunTo: NPC {:?} could not select C01 or Z01: {error:#}",
+            entity.name()
+        );
+    }
+}
+
+struct NpcRunTask(Rc<Cell<bool>>);
+
+impl Drop for NpcRunTask {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
 }
 
 enum NpcWalkPhase {
@@ -3817,6 +3937,7 @@ pub struct MovingEntity {
     pub(crate) target: Vec3,
     pub(crate) run: bool,
     npc_walk: Option<NpcWalkPhase>,
+    npc_run: Option<NpcRunTask>,
     cancelled: bool,
 }
 
@@ -4844,6 +4965,7 @@ mod tests {
             target: Vec3::new(100., 0., 0.),
             run: false,
             npc_walk: None,
+            npc_run: None,
             cancelled: false,
         };
         let moving = RefCell::new(HashMap::from([
@@ -4984,6 +5106,7 @@ mod tests {
             target: Vec3::new(100., 0., 0.),
             run,
             npc_walk,
+            npc_run: None,
             cancelled: false,
         };
         let reentered_npc = ActorId::Npc("4104".into());
@@ -5023,6 +5146,7 @@ mod tests {
                             target: Vec3::new(100., 10., 20.),
                             run: false,
                             npc_walk: None,
+                            npc_run: None,
                             cancelled: false,
                         },
                     )
@@ -5730,6 +5854,74 @@ mod tests {
         recorder.calls.borrow_mut().clear();
         vm.vm_context().draw_obstacle_damage_labels(&ui);
         assert!(recorder.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn npc_run_waiter_tracks_its_task_and_replacement_stops_only_the_same_actor() {
+        use super::{ActorId, NpcFloor, NpcWalkPhase, Rc, schedule_npc_run};
+        use radiance::scene::CoreEntity;
+        use std::collections::HashMap;
+
+        let start = Vec3::new(1., 0., 1.);
+        let goal = Vec3::new(2., 0., 2.);
+        let floor = Rc::new(
+            NpcFloor::from_triangles(vec![[
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 0., 10.),
+                Vec3::new(10., 0., 0.),
+            ]])
+            .unwrap(),
+        );
+        let key = ActorId::Npc("MN004".into());
+        let first_actor = CoreEntity::create("MN004".into(), true);
+        let replacement = CoreEntity::create("MN004".into(), true);
+        let mut moving = HashMap::new();
+        let mut submit = |actor| {
+            let route = floor.route(start, goal, 0.).unwrap();
+            let task =
+                schedule_npc_run(&mut moving, key.clone(), actor, goal, floor.clone(), route);
+            let stopped = matches!(moving[&key].npc_walk, Some(NpcWalkPhase::Arrived));
+            (task, stopped)
+        };
+        let (first, stopped) = submit(first_actor.clone());
+        assert!(!stopped && !first.get());
+        let (second, stopped) = submit(first_actor);
+        assert!(stopped && first.get() && !second.get());
+        let (third, stopped) = submit(replacement);
+        assert!(!stopped && second.get() && !third.get());
+        moving.remove(&key);
+        assert!(third.get());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 M18/1 floor; set PAL4_ASSET_ROOT"]
+    fn npc_run_stock_m18_route_projects_the_script_destination() {
+        use super::NpcFloor;
+        use crate::openpal4::npc_navigation::RouteUpdate;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let bytes =
+            std::fs::read(root.join("gamedata/scenedata/scenedata/M18/1/1_floor.dff")).unwrap();
+        let floor = NpcFloor::from_clumps(&fileformats::rwbs::read_dff(&bytes).unwrap()).unwrap();
+        let start = Vec3::new(1323.4556, 24.663849, -568.1366);
+        let goal = Vec3::new(1392.5776, 23.7657, -592.1538);
+        let mut route = floor.route(start, goal, 25.).unwrap();
+        let mut position = start;
+        for _ in 0..120 {
+            match route.update(&floor, 140. / 60., |_, _| true) {
+                RouteUpdate::Moved { position: next, .. } => position = next,
+                RouteUpdate::Active => {}
+                RouteUpdate::Finished => {
+                    let expected = Vec3::new(goal.x, 23.752264, goal.z);
+                    assert!(
+                        Vec3::sub(&position, &expected).norm() < 0.001,
+                        "{position:?}"
+                    );
+                    return;
+                }
+            }
+        }
+        panic!("M18 run did not finish");
     }
 
     #[test]
