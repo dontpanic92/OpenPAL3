@@ -830,6 +830,13 @@ impl IDirectorImpl for OpenPAL4Director {
         let (advance, effective_dt) = self.compute_effective_dt(delta_sec);
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
+        let field_skill_requested = advance
+            && self
+                .vm
+                .borrow()
+                .vm_context
+                .session()
+                .take_pending_field_skill();
         if advance && self.vm.borrow_mut().vm_context.poll_final_movie() {
             #[cfg(feature = "agent")]
             self.end_agent_frame();
@@ -1173,7 +1180,12 @@ impl IDirectorImpl for OpenPAL4Director {
                 let catalog = ctx.loader.combat_catalog().ok();
                 (can_trigger, leader_pos, leader_facing, catalog)
             };
-            if let Some(req) = self.scene.borrow_mut().update_field_monsters(
+            let mut scene = self.scene.borrow_mut();
+            if field_skill_requested && can_trigger {
+                let vm = self.vm.borrow();
+                scene.use_field_skill(&mut vm.vm_context.session_mut(), leader_pos);
+            }
+            if let Some(req) = scene.update_field_monsters(
                 effective_dt,
                 leader_pos,
                 leader_facing,

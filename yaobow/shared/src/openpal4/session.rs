@@ -177,6 +177,7 @@ pub struct Pal4SessionTransient {
     field_save: Cell<bool>,
     pending_field_save_cue: Cell<bool>,
     pending_earth_ball: Cell<bool>,
+    pending_field_skill: Cell<bool>,
     pending_ui_sounds: RefCell<Vec<&'static str>>,
     menu_input_cooldown: Cell<u8>,
     menu_host_available: Cell<bool>,
@@ -424,7 +425,11 @@ impl Pal4Session {
     }
 
     pub(crate) fn show_reward_notice(&mut self, text: String) {
-        self.transient.reward_notice = Some((text, 1.));
+        self.show_timed_field_notice(text, 1.);
+    }
+
+    pub(super) fn show_timed_field_notice(&mut self, text: String, duration: f32) {
+        self.transient.reward_notice = Some((text, duration));
     }
 
     pub(crate) fn reward_notice(&self) -> Option<&str> {
@@ -592,6 +597,14 @@ impl Pal4Session {
 
     pub fn take_pending_earth_ball(&self) -> bool {
         self.transient.pending_earth_ball.replace(false)
+    }
+
+    pub(super) fn request_field_skill(&self) {
+        self.transient.pending_field_skill.set(true);
+    }
+
+    pub(super) fn take_pending_field_skill(&self) -> bool {
+        self.transient.pending_field_skill.replace(false)
     }
 
     pub fn queue_ui_sound(&self, sound: &'static str) {

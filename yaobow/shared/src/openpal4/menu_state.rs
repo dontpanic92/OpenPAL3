@@ -498,6 +498,10 @@ impl Pal4MenuState {
         self.pending_leader.take()
     }
 
+    pub(super) fn request_field_skill(&self) {
+        self.session.borrow().request_field_skill();
+    }
+
     pub(crate) fn update_preview(&self, tab: Option<i32>) {
         if let Some(preview) = self.preview.borrow_mut().as_mut() {
             preview.update(tab);

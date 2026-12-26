@@ -223,6 +223,32 @@ pub struct FieldMonster {
     pub pursuit_suppressed: bool,
     pub defeated: bool,
     pub flee_cooldown_sec: f32,
+    pub(super) enthralled: bool,
+}
+
+const ENTHRALL_ROLE: usize = 2;
+const ENTHRALL_COST: i32 = 20;
+const FIELD_SKILL_LIFETIME: f32 = 10.;
+const ENTHRALL_RADIUS: f32 = 150.;
+
+struct FieldSkillRecord {
+    role: usize,
+    origin: Vec3,
+    elapsed: f32,
+}
+
+fn scan_field_skill_contact(records: &[FieldSkillRecord], position: Vec3, enthralled: &mut bool) {
+    // Native 0x5215b0 scans the active records in insertion order. Only role 2
+    // creates records in the port so far; roles 1 and 3 clear the target mark.
+    for record in records {
+        match record.role {
+            ENTHRALL_ROLE if Vec3::sub(&record.origin, &position).norm() <= ENTHRALL_RADIUS => {
+                *enthralled = true;
+            }
+            1 | 3 => *enthralled = false,
+            _ => {}
+        }
+    }
 }
 
 const FIELD_MONSTER_REPATH_SEC: f32 = 1.;
@@ -375,15 +401,21 @@ pub fn classify_field_encounter_advantage(
 }
 
 /// Field rows retain their requested formation until the combined encounter is placed.
-fn encounter_monsters(group: &FieldMonster) -> impl Iterator<Item = EncounterMonster> + '_ {
-    group.monster_ids.iter().enumerate().map(|(i, &id)| {
+fn encounter_monsters(
+    group: &FieldMonster,
+    enthralled: bool,
+) -> impl Iterator<Item = EncounterMonster> + '_ {
+    group.monster_ids.iter().enumerate().map(move |(i, &id)| {
         let slot = group
             .monster_slots
             .get(i)
             .copied()
             .flatten()
             .unwrap_or(MAX_ENEMIES);
-        EncounterMonster::new(id, slot)
+        EncounterMonster {
+            monster_ab_state: i32::from(enthralled),
+            ..EncounterMonster::new(id, slot)
+        }
     })
 }
 
@@ -415,6 +447,7 @@ pub struct Pal4Scene {
     npc_talk: HashMap<String, NpcTalk>,
     npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     pub(crate) field_monsters: Vec<FieldMonster>,
+    field_skill_records: Vec<FieldSkillRecord>,
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
@@ -926,6 +959,7 @@ impl Pal4Scene {
             npc_talk: HashMap::new(),
             npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
+            field_skill_records: Vec::new(),
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
@@ -1742,6 +1776,7 @@ impl Pal4SceneLoader {
                     pursuit_suppressed: false,
                     defeated: false,
                     flee_cooldown_sec: 0.0,
+                    enthralled: false,
                 });
             }
         }
@@ -2243,6 +2278,7 @@ impl Pal4SceneLoader {
             npc_talk: std::mem::take(&mut self.npc_talk),
             npc_pedestrians: std::mem::take(&mut self.npc_pedestrians),
             field_monsters: std::mem::take(&mut self.field_monsters),
+            field_skill_records: Vec::new(),
             field_pet: None,
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
@@ -3327,6 +3363,36 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn use_field_skill(
+        &mut self,
+        session: &mut super::session::Pal4Session,
+        origin: Vec3,
+    ) {
+        let role = session.state().leader();
+        if role != ENTHRALL_ROLE {
+            return; // The other roles' actions are not implemented; do not debit them.
+        }
+        let Some(player) = session.state().player(role) else {
+            log::warn!("PAL4 field skill: active role {role} has no player state");
+            return;
+        };
+        if player.rage < ENTHRALL_COST {
+            if let Some(text) = session.catalog().game_strings.get(&108) {
+                session.show_timed_field_notice(text.clone(), 2.);
+            } else {
+                log::warn!("PAL4 field skill: missing GameString 108");
+            }
+            return;
+        }
+        let rage = (player.rage - ENTHRALL_COST).clamp(0, 100);
+        session.state_mut().player_mut(role).rage = rage;
+        self.field_skill_records.push(FieldSkillRecord {
+            role,
+            origin,
+            elapsed: 0.,
+        });
+    }
+
     /// Advances field monster sight-cone detection, pursuit/return-home
     /// AI, and checks contact encounter triggers (including PAL4 sneak-attack
     /// `偷袭` / ambush `被偷袭` classification and nearby-group chain battles
@@ -3339,28 +3405,31 @@ impl Pal4Scene {
         can_trigger_encounter: bool,
         combat_catalog: Option<&super::combat::catalog::CombatCatalog>,
     ) -> Option<super::session::PendingBattleRequest> {
-        if !delta_sec.is_finite() || delta_sec <= 0.0 || self.field_monsters.is_empty() {
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
             return None;
         }
 
         let mut triggered_idx: Option<usize> = None;
         let mut triggered_advantage = super::combat::EncounterAdvantage::Normal;
+        let mut encounter_marks = Vec::new();
         let mut newly_alerted: Vec<(usize, Vec3, f32)> = Vec::new();
         let game = self
             .game_context
             .as_ref()
             .map(|g| g.inner::<Pal4GameContext>());
 
-        for (idx, m) in self.field_monsters.iter_mut().enumerate() {
+        for idx in 0..self.field_monsters.len() {
+            let m = &mut self.field_monsters[idx];
             if m.defeated || !m.entity.visible() {
                 continue;
             }
+            let cur_pos = m.entity.transform().borrow().position();
             if m.flee_cooldown_sec > 0.0 {
                 m.flee_cooldown_sec = (m.flee_cooldown_sec - delta_sec).max(0.0);
+                scan_field_skill_contact(&self.field_skill_records, cur_pos, &mut m.enthralled);
                 continue;
             }
 
-            let cur_pos = m.entity.transform().borrow().position();
             let dx = leader_pos.x - cur_pos.x;
             let dz = leader_pos.z - cur_pos.z;
             let dist = (dx * dx + dz * dz).sqrt();
@@ -3387,7 +3456,15 @@ impl Pal4Scene {
                     );
                     m.set_ai_state(FieldMonsterAiState::Idle);
                     triggered_idx = Some(idx);
+                    // 0x43331d copies the primary and chained source states
+                    // before the triggering monster's tail scan at 0x43343f.
+                    encounter_marks.extend(self.field_monsters.iter().map(|m| m.enthralled));
                 }
+                scan_field_skill_contact(
+                    &self.field_skill_records,
+                    cur_pos,
+                    &mut self.field_monsters[idx].enthralled,
+                );
                 continue;
             }
 
@@ -3427,7 +3504,17 @@ impl Pal4Scene {
             {
                 m.advance_floor_route(floor, game, radius, delta_sec, leader_pos);
             }
+            if !self.field_skill_records.is_empty() {
+                let pos = m.entity.transform().borrow().position();
+                scan_field_skill_contact(&self.field_skill_records, pos, &mut m.enthralled);
+            }
         }
+
+        // Retail ticks the skill manager after the monster update (0x519963 -> 0x519992).
+        self.field_skill_records.retain_mut(|record| {
+            record.elapsed += delta_sec;
+            record.elapsed <= FIELD_SKILL_LIFETIME
+        });
 
         // One-hop alert propagation (`pal4_dump.exe` `0x4333fe -> 0x433df0 -> 0x432e90`):
         // when a monster transitions `Idle -> Chasing`, alert nearby `Idle` monsters
@@ -3493,7 +3580,7 @@ impl Pal4Scene {
             ) {
                 other.set_ai_state(FieldMonsterAiState::Idle);
                 source_monster_names.push(other.name.clone());
-                chained_monsters.extend(encounter_monsters(other));
+                chained_monsters.extend(encounter_monsters(other, encounter_marks[idx]));
             }
         }
 
@@ -3509,7 +3596,9 @@ impl Pal4Scene {
             .and_then(|c| c.resolve_combat_scene(&self.scene_name, alpha))
             .unwrap_or("x")
             .to_string();
-        let monsters = encounter_monsters(primary).chain(chained_monsters).collect();
+        let monsters = encounter_monsters(primary, encounter_marks[primary_idx])
+            .chain(chained_monsters)
+            .collect();
         let config = super::combat::BattleConfig {
             combat_scene,
             advantage: triggered_advantage,
@@ -6842,6 +6931,172 @@ mod tests {
         ));
     }
 
+    fn add_enthrall_test_monster(scene: &mut Pal4Scene, name: &str, pos: Vec3, slots: &[usize]) {
+        let entity = CoreEntity::create(name.into(), true);
+        entity.transform().borrow_mut().set_position(&pos);
+        scene.field_monsters.push(FieldMonster {
+            name: name.into(),
+            entity,
+            home_position: pos,
+            alert_radius: 250.,
+            alert_propagation_radius: 0.,
+            chain_radius: 200.,
+            has_script_func: false,
+            max_pursuit_speed: 0.,
+            monster_ids: vec![2501; slots.len()],
+            monster_slots: slots.iter().copied().map(Some).collect(),
+            facing_rad: 0.,
+            navigation: Default::default(),
+            ai_state: FieldMonsterAiState::Idle,
+            pursuit_suppressed: false,
+            defeated: false,
+            flee_cooldown_sec: 0.,
+            enthralled: false,
+        });
+    }
+
+    fn enthrall_test_session(rage: i32) -> super::super::session::Pal4Session {
+        let mut session = super::super::session::Pal4Session::new();
+        session
+            .state_mut()
+            .player_mut(0)
+            .base_stats
+            .integers
+            .insert("CA_MAX_HP".into(), 100);
+        let mut catalog = super::super::gameplay::GameplayCatalog::default();
+        catalog.game_strings.insert(108, "Rage shortage".into());
+        session.install_catalog(Rc::new(catalog)).unwrap();
+        session.state_mut().set_leader(ENTHRALL_ROLE);
+        session.state_mut().player_mut(ENTHRALL_ROLE).rage = rage;
+        session
+    }
+
+    #[test]
+    fn enthrall_action_checks_the_active_roles_rage_and_ages_in_an_empty_field() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = enthrall_test_session(19);
+        session.state_mut().player_mut(0).rage = 100;
+        let pos = Vec3::new(20., 30., 40.);
+        scene.use_field_skill(&mut session, pos);
+        assert_eq!(session.state().player(ENTHRALL_ROLE).unwrap().rage, 19);
+        assert!(scene.field_skill_records.is_empty());
+        assert_eq!(session.reward_notice(), Some("Rage shortage"));
+
+        session.state_mut().set_leader(0);
+        scene.use_field_skill(&mut session, pos);
+        assert!(scene.field_skill_records.is_empty());
+        assert_eq!(session.state().player(0).unwrap().rage, 100);
+
+        session.state_mut().set_leader(ENTHRALL_ROLE);
+        session.state_mut().player_mut(ENTHRALL_ROLE).rage = 20;
+        scene.use_field_skill(&mut session, pos);
+        assert_eq!(session.state().player(ENTHRALL_ROLE).unwrap().rage, 0);
+        assert_eq!(scene.field_skill_records.len(), 1);
+        assert_eq!(
+            Vec3::sub(&scene.field_skill_records[0].origin, &pos).norm(),
+            0.
+        );
+        assert_eq!(scene.field_skill_records[0].elapsed, 0.);
+        scene.update_field_monsters(10., pos, None, false, None);
+        assert_eq!(scene.field_skill_records.len(), 1);
+        scene.update_field_monsters(0.25, pos, None, false, None);
+        assert!(scene.field_skill_records.is_empty());
+    }
+
+    #[test]
+    fn enthrall_contact_uses_ordered_inclusive_3d_range_and_does_not_age_the_mark() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = enthrall_test_session(20);
+        let origin = Vec3::new(0., 0., 0.);
+        let edge = Vec3::new(90., 120., 0.);
+        let outside = Vec3::new(90., 120.25, 0.);
+        add_enthrall_test_monster(&mut scene, "edge", edge, &[]);
+        add_enthrall_test_monster(&mut scene, "outside", outside, &[]);
+        add_enthrall_test_monster(&mut scene, "second", Vec3::new(0., 0., 140.), &[]);
+        scene.use_field_skill(&mut session, origin);
+        let tick = |scene: &mut Pal4Scene, delta| {
+            scene.update_field_monsters(delta, Vec3::new(900., 0., 0.), None, false, None);
+        };
+        tick(&mut scene, 10.);
+        assert!(scene.field_monsters[0].enthralled);
+        assert!(!scene.field_monsters[1].enthralled);
+        assert!(scene.field_monsters[2].enthralled);
+
+        let moved = scene.field_monsters[1].entity.transform();
+        moved.borrow_mut().set_position(&edge);
+        tick(&mut scene, 0.125);
+        assert!(scene.field_monsters[1].enthralled);
+        assert!(scene.field_skill_records.is_empty());
+        moved.borrow_mut().set_position(&outside);
+
+        // A later logical reveal record clears the mark, and a subsequent
+        // in-range Enthrall in the same ordered scan writes it again.
+        let clear = |role| FieldSkillRecord {
+            role,
+            origin: Vec3::new(900., 0., 0.),
+            elapsed: 0.,
+        };
+        for role in [1, 3] {
+            scene.field_skill_records.push(clear(role));
+            tick(&mut scene, 0.125);
+            assert!(!scene.field_monsters[0].enthralled);
+            session.state_mut().player_mut(ENTHRALL_ROLE).rage = 20;
+            scene.use_field_skill(&mut session, origin);
+            tick(&mut scene, 0.125);
+            assert!(scene.field_monsters[0].enthralled);
+            scene
+                .field_skill_records
+                .retain(|record| record.role != role);
+        }
+        scene.field_monsters[0]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&outside);
+        tick(&mut scene, 10.);
+        assert!(scene.field_skill_records.is_empty());
+        tick(&mut scene, 20.);
+        assert!(scene.field_monsters[0].enthralled);
+        assert!(!scene.field_monsters[1].enthralled);
+    }
+
+    #[test]
+    fn enthrall_encounter_snapshots_primary_and_chained_sources_before_tail_scans() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = enthrall_test_session(40);
+        let origin = Vec3::new(0., 0., 0.);
+        add_enthrall_test_monster(&mut scene, "earlier", Vec3::new(80., 0., 0.), &[3]);
+        add_enthrall_test_monster(&mut scene, "primary", origin, &[0, 3]);
+        add_enthrall_test_monster(&mut scene, "later", Vec3::new(-80., 0., 0.), &[2]);
+        scene.use_field_skill(&mut session, Vec3::new(200., 0., 0.));
+        scene.use_field_skill(&mut session, Vec3::new(-130., 0., 0.));
+
+        let encounter = scene
+            .update_field_monsters(0.25, origin, None, true, None)
+            .unwrap();
+        assert_eq!(
+            encounter.source_monster_names,
+            ["primary", "earlier", "later"]
+        );
+        assert_eq!(
+            encounter
+                .monsters
+                .iter()
+                .map(|m| (m.monster_id, m.preferred_slot, m.monster_ab_state))
+                .collect::<Vec<_>>(),
+            [(2501, 0, 0), (2501, 3, 0), (2501, 3, 1), (2501, 2, 0)]
+        );
+        // The two tail scans mark their own sources, not the already formed encounter.
+        let next = scene
+            .update_field_monsters(0.25, origin, None, true, None)
+            .unwrap();
+        assert!(
+            next.monsters
+                .iter()
+                .all(|entry| entry.monster_ab_state == 1)
+        );
+    }
+
     #[test]
     fn field_monster_alert_uses_the_mst_pack_radius_not_the_detection_radius() {
         let mut scene = Pal4Scene::new_empty();
@@ -6866,6 +7121,7 @@ mod tests {
                 pursuit_suppressed: false,
                 defeated: false,
                 flee_cooldown_sec: 0.,
+                enthralled: false,
             });
         };
         // Stock M01/1 source radii with synthetic ally positions.
@@ -6925,6 +7181,7 @@ mod tests {
             pursuit_suppressed: false,
             defeated: false,
             flee_cooldown_sec: 0.,
+            enthralled: false,
         });
         scene
     }

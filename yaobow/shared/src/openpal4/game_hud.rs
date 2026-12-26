@@ -500,10 +500,15 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 press,
                 release,
             ) {
-                if let UiEvent::Clicked { name, .. } = ev
-                    && name == "BtnMinimap"
-                {
-                    event = 3;
+                if let UiEvent::Clicked { name, .. } = ev {
+                    match name.as_str() {
+                        "BtnMinimap" => event = 3,
+                        "BtnSkill" => self
+                            .game
+                            .inner::<super::menu_state::Pal4MenuState>()
+                            .request_field_skill(),
+                        _ => {}
+                    }
                 }
             }
             let scene = map.rect("StaticScene");

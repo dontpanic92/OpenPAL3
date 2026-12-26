@@ -12012,8 +12012,22 @@ moves that same instance into the freed slot, clearing existing statuses
 and rebuilding configured permanent passives before the stage entry
 event. It does not dispatch the encounter flag again, matching the
 native refresh before `me_join_stage` (`0x0057a690` → `0x0052cce0`).
-The field action and contact scan that would supply nonzero flags are
-not ported by this change.
+
+The role-2 field action debits 20 rage before adding a logical type-2
+record at the active actor's position. Insufficient rage shows GameString
+108 for two seconds without creating a record. The ordered scan marks
+targets within an inclusive 150-unit 3D radius, without consuming the
+source. The manager ages sources after the monster update (`0x00519963`
+then `0x00519992`) and retires them only after their ten-second lifetime
+is exceeded. A target's state 2 does not age with the source.
+
+Both retail builds collect primary and chained source states at
+`0x0043331d` before the triggering monster's own tail scan
+(`0x0043343f`). OpenPAL4 snapshots those source states at encounter
+selection, so a mark acquired on that tail cannot change rows already
+collected. The existing `BtnSkill` click event requests the action;
+live input and rendering, model/EFT delivery, and the other roles'
+actions were not verified or implemented here.
 
 ### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
 
