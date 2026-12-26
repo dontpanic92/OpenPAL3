@@ -1175,10 +1175,16 @@ removes both commands from `STUBS`.
 executor resolves the NPC and the current leader before calling `Actor::Follow`
 (PAL5 `0x872d10`, PAL5Q `0x8afa40`); neither actor is optional. The
 leader lookup happens when the command executes, not each frame. Yaobow
-keeps player roles separate from NPC handles and reads the bound leader's
-live position and move mode. If that role stops being the active leader,
-the follower idles rather than chasing the replacement. Following the old
-leader as a non-leader actor would require per-role field simulation.
+keeps player roles separate from NPC handles and reads the bound actor's
+live position and move mode. On `SetMainPlayer`, both retail games stop
+and restart followers whose last binding points to the old leader
+(PAL5 `0x7fcb80`–`0x7fcbbe`, PAL5Q `0x82c50b`–`0x82c567`). This is an
+explicit retarget, not a live lookup of the leader every frame. The old
+binding survives `Stop`; the active follow task keeps its own target
+(`FollowState +0x2c`). The selection path also runs when removing the
+current leader (`0x7fc87b`/`0x82c19b`); hiding the actor alone does not
+change its binding. Prequel exempts NPCs marked by `MapMonster::Respawn`
+(`0x80c5e9`, `0x80c6de`), a manager Yaobow does not yet instantiate.
 
 Both binaries also share `map.ChangeFog(start_pct, end_pct, r, g, b, duration_ms)`
 (PAL5 `0x87d1b0` -> opcode `0x1a` at `0x7dd908` -> `FogController::ChangeFog`

@@ -89,6 +89,7 @@ struct Npc {
     wander: actors::NpcWander,
     follow_dist: f32,
     follow: Option<actors::NpcFollow>,
+    follow_player_binding: Option<i32>,
     carrier: Option<actors::ActorCarrier>,
 }
 

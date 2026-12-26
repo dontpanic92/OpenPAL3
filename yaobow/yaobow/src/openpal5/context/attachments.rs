@@ -395,6 +395,7 @@ mod tests {
             wander: super::super::actors::NpcWander::new(Vec3::new(0.0, 0.0, 0.0)),
             follow_dist: 40.0,
             follow: None,
+            follow_player_binding: None,
             carrier: None,
         };
 

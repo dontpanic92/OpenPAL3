@@ -748,6 +748,30 @@ enum FollowTarget {
     Player(i32),
 }
 
+fn bind_follow(npc: &mut Npc, target: Option<FollowTarget>, restart: bool) -> bool {
+    // The actor remembers the binding even when an already-active FSM ignores re-entry.
+    npc.follow_player_binding = match target {
+        Some(FollowTarget::Player(role)) => Some(role),
+        _ => None,
+    };
+    if !restart && npc.follow.is_some() {
+        return false;
+    }
+    npc.move_target = None;
+    npc.patrol = None;
+    npc.turn_target = None;
+    npc.wander.task = None;
+    npc.follow = target.map(NpcFollow::new);
+    true
+}
+
+fn rebind_leader_follow(npc: &mut Npc, former: i32, selected: Option<i32>) -> bool {
+    if npc.follow_player_binding != Some(former) {
+        return false;
+    }
+    bind_follow(npc, selected.map(FollowTarget::Player), true)
+}
+
 impl FollowTarget {
     fn pose(
         self,
@@ -1750,6 +1774,7 @@ impl Pal5ScriptContext {
             if self.pal5_field_actors.active(role_id).is_none() {
                 return;
             }
+            self.rebind_leader_followers(former, Some(role_id));
             if former != Some(role_id) {
                 if let Some(former) = former {
                     self.save_pal5_leader(former);
@@ -1761,6 +1786,7 @@ impl Pal5ScriptContext {
             }
             return;
         }
+        self.rebind_leader_followers(former, Some(role_id));
         if let Some(pos) = self.party.iter().position(|&id| id == role_id) {
             self.party.remove(pos);
         }
@@ -1835,11 +1861,15 @@ impl Pal5ScriptContext {
             self.leave_pal5_party(role_id, false);
             return;
         }
+        let was_leader = self.party.first() == Some(&role_id);
         self.party.retain(|&id| id != role_id);
         self.player_visible.remove(&role_id);
         self.player_effects.remove(&role_id);
         if let Some(e) = self.players.remove(&role_id) {
             e.set_visible(false);
+        }
+        if was_leader {
+            self.rebind_leader_followers(Some(role_id), self.party.first().copied());
         }
     }
 
@@ -1910,6 +1940,12 @@ impl Pal5ScriptContext {
             {
                 self.adopt_pal5_leader(next, actor.position);
             }
+            let new_target = if destroy {
+                None
+            } else {
+                self.party.first().copied()
+            };
+            self.rebind_leader_followers(Some(role), new_target);
         }
     }
 
@@ -2000,6 +2036,7 @@ impl Pal5ScriptContext {
                     wander: NpcWander::new(origin),
                     follow_dist: NPC_DEFAULT_FOLLOW_DIST,
                     follow: None,
+                    follow_player_binding: None,
                     carrier: None,
                 },
             );
@@ -2318,16 +2355,25 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: could not start following for unknown NPC {handle}");
             return;
         };
-        if npc.follow.is_some() {
-            // Retail FSM::ChangeState(9, target) is a no-op when already in FollowState.
-            return;
+        if bind_follow(npc, Some(target), false) {
+            self.play_npc_anim(handle, IDLE, true);
         }
-        npc.move_target = None;
-        npc.patrol = None;
-        npc.turn_target = None;
-        npc.wander.task = None;
-        npc.follow = Some(NpcFollow::new(target));
-        self.play_npc_anim(handle, IDLE, true);
+    }
+
+    fn rebind_leader_followers(&mut self, former: Option<i32>, selected: Option<i32>) {
+        let Some(former) = former else {
+            return;
+        };
+        let changed: Vec<_> = self
+            .npcs
+            .iter_mut()
+            .filter_map(|(&handle, npc)| {
+                rebind_leader_follow(npc, former, selected).then_some(handle)
+            })
+            .collect();
+        for handle in changed {
+            self.play_npc_anim(handle, IDLE, true);
+        }
     }
 
     pub fn npc_set_follow_dist(&mut self, handle: f64, dist: f64) {
@@ -2369,7 +2415,19 @@ impl Pal5ScriptContext {
             else {
                 continue;
             };
-            let Some((target_pos, target_move_mode)) = target.pose(&self.npcs, leader) else {
+            let pose = match target {
+                FollowTarget::Player(role) if self.game == GameType::PAL5 => {
+                    self.pal5_field_actors.active(role).and_then(|actor| {
+                        if self.party.first() == Some(&role) {
+                            target.pose(&self.npcs, leader)
+                        } else {
+                            Some((actor.position, actor.move_mode))
+                        }
+                    })
+                }
+                _ => target.pose(&self.npcs, leader),
+            };
+            let Some((target_pos, target_move_mode)) = pose else {
                 if let Some(npc) = self.npcs.get_mut(&handle) {
                     npc.follow = None;
                 }
@@ -3539,6 +3597,7 @@ mod tests {
             wander: NpcWander::new(Vec3::new(0.0, 0.0, 0.0)),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+            follow_player_binding: None,
             carrier: None,
         };
         let start = 170.0f32.to_radians();
@@ -4050,6 +4109,7 @@ mod tests {
             wander: NpcWander::new(position),
             follow_dist: NPC_DEFAULT_FOLLOW_DIST,
             follow: None,
+            follow_player_binding: None,
             carrier: None,
         }
     }
@@ -4369,6 +4429,44 @@ mod tests {
             scripted_arrival_query(wrong_floor, 16.25, -2.75, probe),
             0.0
         );
+    }
+
+    #[test]
+    fn leader_change_restarts_only_npcs_bound_to_the_former_player_role() {
+        let origin = Vec3::new_zeros();
+        let mut active = test_npc(1, 0, origin);
+        let mut stopped = test_npc(2, 0, origin);
+        let mut unrelated = test_npc(3, 0, origin);
+        bind_follow(&mut active, Some(FollowTarget::Player(7)), false);
+        bind_follow(&mut stopped, Some(FollowTarget::Player(7)), false);
+        bind_follow(&mut unrelated, Some(FollowTarget::Npc(7)), false);
+        active.follow.as_mut().unwrap().waiting = false;
+        stopped.follow = None;
+
+        assert!(rebind_leader_follow(&mut active, 7, Some(8)));
+        assert!(rebind_leader_follow(&mut stopped, 7, Some(8)));
+        assert!(!rebind_leader_follow(&mut unrelated, 7, Some(8)));
+        assert!(unrelated.follow.unwrap().target == FollowTarget::Npc(7));
+        for follower in [&mut active, &mut stopped] {
+            let follow = follower.follow.as_mut().unwrap();
+            assert!(follow.waiting);
+            let old = (7, Vec3::new(100.0, 0.0, 0.0), 1);
+            let new = (8, Vec3::new(0.0, 0.0, -100.0), 0);
+            assert!(follow.target.pose(&HashMap::new(), Some(old)).is_none());
+            let (position, mode) = follow.target.pose(&HashMap::new(), Some(new)).unwrap();
+            let step = follow.advance(GameType::PAL5Q, origin, position, 40.0, mode, 1.0, 0.25);
+            assert!(matches!(
+                step,
+                FollowStep::ChaseMove {
+                    next_x: 0.0,
+                    next_z: -10.0,
+                    clip: WALK,
+                    ..
+                }
+            ));
+        }
+        assert!(rebind_leader_follow(&mut active, 8, None));
+        assert!(active.follow.is_none() && active.follow_player_binding.is_none());
     }
 
     #[test]
