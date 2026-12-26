@@ -28,6 +28,95 @@ struct StatusHarness {
 }
 
 #[test]
+fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
+    use crate::{
+        GameType,
+        openpal3::ui::inn::{InnAction, InnInput, InnView},
+    };
+    use imgui::MouseButton;
+
+    for (game, top, rest_y, price, yes_y) in [
+        (
+            GameType::PAL3,
+            [360., 136., 428., 168.],
+            205.,
+            [300., 200., 608., 309.],
+            290.,
+        ),
+        (
+            GameType::PAL3A,
+            [367., 147., 434., 173.],
+            210.,
+            [300., 200., 556., 328.],
+            310.,
+        ),
+    ] {
+        let native = StatusHarness::new(None, &[]);
+        native.recorder.set_display_size(800, 600);
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.fonts().build_rgba32_texture();
+        let labels = ["聊天", "住宿", "退出"].map(str::to_owned);
+        let mut input = InnInput::default();
+        let mut frame = |view, x, y, down| {
+            native.recorder.calls.borrow_mut().clear();
+            native.recorder.mouse_pos.replace((x, y));
+            native.recorder.mouse_is_down.replace(down);
+            imgui
+                .io_mut()
+                .add_mouse_button_event(MouseButton::Left, down);
+            let action = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+                &native.ui,
+                imgui.frame(),
+                game,
+                view,
+                &mut input,
+            );
+            imgui.render();
+            action
+        };
+        let draws = |name, rect| {
+            native.recorder.calls.borrow().iter().any(|call| {
+                matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                    if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)
+            })
+        };
+        assert_eq!(frame(InnView::Choice(&labels), 400., rest_y, true), None);
+        assert!(draws("ui/Assistant/Deal/FlagT.tga", top));
+        assert_eq!(
+            frame(InnView::Choice(&labels), 400., rest_y, false),
+            Some(InnAction::Rest)
+        );
+        let prompt = |ready| InnView::Price {
+            text: "住宿共需50文钱",
+            ready,
+        };
+        assert_eq!(frame(prompt(false), 370., yes_y, true), None);
+        assert!(draws(
+            "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
+            price
+        ));
+        assert_eq!(
+            native
+                .recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter(|call| matches!(call, UiCall::ImageRect { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(frame(prompt(true), 370., yes_y, false), None);
+        assert_eq!(frame(prompt(true), 370., yes_y, true), None);
+        assert_eq!(
+            frame(prompt(true), 370., yes_y, false),
+            Some(InnAction::Answer(true))
+        );
+    }
+}
+
+#[test]
 fn kill_flyer_native_entry_draws_gold_fly_and_start_control() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
@@ -6262,6 +6351,80 @@ fn native_pickup_notice_centers_stacked_text_and_fades_without_a_panel() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn field_minimap_hides_in_shipped_indoors_without_resetting_its_shutter() {
+    use crate::openpal3::{
+        asset_manager::AssetManager,
+        comdef::IScnSceneComponent,
+        scene::{ScnScene, mechanism_tests::UnusedFactory},
+        ui::minimap::{MapView, MinimapStyle},
+    };
+    use radiance::math::Vec3;
+
+    for (game, key, style, outdoor, indoor) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            MinimapStyle::Pal3,
+            ("q01", "x"),
+            ("q01", "xn01a"),
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            MinimapStyle::Pal3a,
+            ("m12", "1"),
+            ("q01", "n01"),
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var_os(key).unwrap(),
+                None,
+            )),
+            game,
+        ));
+        let native = StatusHarness::new(None, &[]);
+        native.recorder.set_display_size(800, 600);
+        native.recorder.mouse_pos.replace((30., 560.));
+        let status = native.renderer.inner::<Pal3StatusRenderer>();
+        status.prepare_minimap(style);
+        for ((map, block), indoor, click) in [
+            (outdoor, false, false),
+            (indoor, true, true),
+            (outdoor, false, false),
+        ] {
+            let root = assets.load_scn(map, block);
+            let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+            let scene = component.inner::<ScnScene>();
+            assert_eq!(scene.scene_type() == 1, indoor);
+            assert!(!scene.minimap_layers().is_empty());
+            native.recorder.calls.borrow_mut().clear();
+            native.recorder.mouse_clicked_buttons.borrow_mut()[0] = click;
+            let view = MapView {
+                center: Vec3::new(0., 0., 0.),
+                facing: [0., 1.],
+                target: None,
+                reveal_all: true,
+            };
+            assert_eq!(
+                status.render_minimap(&native.ui, scene, None, view, style, false, 2.),
+                click && !indoor
+            );
+            let calls = native.recorder.calls.borrow();
+            if indoor {
+                assert!(calls.is_empty());
+            } else {
+                assert!(calls.iter().any(|call| matches!(call,
+                    UiCall::RotatedImage { texture_com_id, .. }
+                    if *texture_com_id == sprite_id("/basedata/basedata/ui/scene/role.tga"))));
+            }
+        }
+    }
+}
+
+#[test]
 fn pal3a_chest_reaction_draws_the_tinted_bubble_above_its_anchor() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
@@ -6281,6 +6444,54 @@ fn pal3a_chest_reaction_draws_the_tinted_bubble_above_its_anchor() {
         UiCall::TextAt { x, y, size: Some(size), a, s, .. }
         if (*x, *y, *size, *a) == (332., 191., 16., 0.5) && s == "Chest reaction"
     )));
+}
+
+#[test]
+fn system_save_plays_the_native_cue_once_after_confirmation_even_on_failure() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        native.recorder.set_display_size(800, 600);
+        let c = Canvas::screen(&native.ui, None);
+        let mut menu = Menu {
+            tab: 7,
+            ..Menu::default()
+        };
+        let pal3a = game == crate::GameType::PAL3A;
+        menu.browser
+            .begin_adventure(native.game.save_slots(), pal3a, true);
+        let host = native.game.inner::<Pal3MenuState>();
+        let mut click = |x, y| {
+            for press in [true, false] {
+                menu.paint(
+                    &c,
+                    &native.game,
+                    Pointer {
+                        x,
+                        y,
+                        press,
+                        release: !press,
+                        down: press,
+                    },
+                );
+            }
+        };
+        click(100., 50.);
+        let (x, y) = if pal3a { (280., 515.) } else { (100., 50.) };
+        click(x, y);
+        assert!(host.take_menu_sounds().contains(&"wa003"));
+        click(480., 290.);
+        assert!(!host.take_menu_sounds().contains(&"wa029"));
+        if !pal3a {
+            click(100., 50.);
+        }
+        click(x, y);
+        assert!(host.take_menu_sounds().contains(&"wa003"));
+        click(320., 290.);
+        assert_eq!(host.take_menu_sounds(), ["wa029"]);
+        click(320., 290.);
+        assert!(!host.take_menu_sounds().contains(&"wa029"));
+        assert_eq!(menu.browser.feedback, "保存失败");
+    }
 }
 
 #[test]

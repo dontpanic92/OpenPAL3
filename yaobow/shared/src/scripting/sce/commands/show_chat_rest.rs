@@ -1,9 +1,18 @@
 use std::collections::HashMap;
 
-use crate::scripting::sce::{SceCommand, SceState, vm::ScriptInstanceId};
+use crate::scripting::sce::{
+    SceCommand, SceState,
+    fade::{FadeController, FadeKind, FadeWait},
+    vm::ScriptInstanceId,
+};
 use crate::{
     GameType,
-    openpal3::{G_STORY, encampment::language_entry, states::persistent_state::PersistentState},
+    openpal3::{
+        G_STORY,
+        encampment::language_entry,
+        states::persistent_state::PersistentState,
+        ui::inn::{InnAction, InnInput, InnView},
+    },
 };
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -28,14 +37,16 @@ impl SceCommand for SceCommandShowChatRest {
     ) -> bool {
         let assets = state.asset_mgr();
         let result = ChatRestConfig::load(assets.vfs(), &self.config_file).and_then(|config| {
-            let price_prompt = config.load_price_prompt(assets.vfs())?;
-            Ok(ChatRestState::new(
+            let language = config.load_language(assets.vfs())?;
+            let mut rest = ChatRestState::new(
                 config,
                 self.enough_money_proc,
                 self.not_enough_money_proc,
                 self.after_rest_proc,
-                price_prompt,
-            ))
+                language.price,
+            );
+            rest.labels = language.choices;
+            Ok(rest)
         });
         match result {
             Ok(rest) => state.start_chat_rest(rest),
@@ -124,20 +135,23 @@ impl ChatRestConfig {
         Ok(Self::parse(&text))
     }
 
-    fn load_price_prompt(&self, vfs: &mini_fs::MiniFs) -> anyhow::Result<String> {
+    fn load_language(&self, vfs: &mini_fs::MiniFs) -> anyhow::Result<InnLanguage> {
         let language = vfs
             .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let entry = |key| {
             language_entry(&language, key).ok_or_else(|| anyhow::anyhow!("Missing inn text {key}"))
         };
-        Ok(format!(
-            "{}{}{}",
-            entry("Lang346")?,
-            self.price,
-            entry("Lang347")?
-        ))
+        Ok(InnLanguage {
+            price: format!("{}{}{}", entry("Lang346")?, self.price, entry("Lang347")?),
+            choices: [entry("Lang348")?, entry("Lang349")?, entry("Lang350")?].map(str::to_owned),
+        })
     }
+}
+
+struct InnLanguage {
+    price: String,
+    choices: [String; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,13 +161,13 @@ enum Phase {
     PriceDelay,
     ConfirmRest,
     Waiting,
-    Resting,
+    FadingOut,
     BlackHold,
     Revealing,
+    AfterRest,
 }
 
 const PAL3A_REST_FADE: f32 = 2.5;
-const PAL3A_REST_BLACK_HOLD: f32 = 1.;
 
 pub(crate) enum ChatRestEvent {
     BeginRestDialogue,
@@ -167,7 +181,6 @@ pub(crate) enum ChatRestEvent {
     ComposeDonate,
     Settle(i32),
     AfterReveal(u32),
-    Finish(u32, i32),
 }
 
 impl ChatRestEvent {
@@ -188,10 +201,14 @@ pub(crate) struct ChatRestState {
     after: u32,
     phase: Phase,
     price_prompt: String,
+    labels: [String; 3],
+    input: InnInput,
     price_opened_at: Option<f64>,
     waiting: Option<ScriptInstanceId>,
     compose_checked: bool,
     elapsed: f32,
+    black_since: Option<f64>,
+    fade: FadeWait,
 }
 
 impl ChatRestState {
@@ -209,18 +226,30 @@ impl ChatRestState {
             after,
             phase: Phase::Choice,
             price_prompt,
+            labels: Default::default(),
+            input: Default::default(),
             price_opened_at: None,
             waiting: None,
             compose_checked: false,
             elapsed: 0.,
+            black_since: None,
+            fade: FadeWait::new(FadeKind::BlackOut),
         }
     }
 
-    pub(crate) fn set_wait(&mut self, waiting: Option<ScriptInstanceId>) {
-        self.waiting = waiting;
-        if waiting.is_none() {
-            self.phase = Phase::Resting;
-        }
+    pub(crate) fn wait_for_enough(&mut self, instance: ScriptInstanceId) {
+        self.waiting = Some(instance);
+    }
+
+    pub(crate) fn wait_for_after_rest(&mut self, instance: ScriptInstanceId) {
+        self.waiting = Some(instance);
+        self.phase = Phase::AfterRest;
+    }
+
+    pub(crate) fn start_reveal(&mut self, fades: &mut FadeController) {
+        self.phase = Phase::Revealing;
+        self.fade = FadeWait::new(FadeKind::BlackIn);
+        self.fade.poll(fades);
     }
 
     fn request_rest(&mut self, game: GameType, state: &PersistentState) -> ChatRestEvent {
@@ -274,131 +303,127 @@ impl ChatRestState {
         }
     }
 
-    fn finish_rest(&mut self, delta: f32, fast_forward: bool) -> Option<ChatRestEvent> {
-        if delta.is_finite() && delta > 0. {
-            self.elapsed += delta;
-        }
-        if fast_forward || self.elapsed > 1. {
-            Some(ChatRestEvent::Finish(self.after, self.config.price))
-        } else {
-            None
-        }
+    pub(crate) fn transitioning(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::FadingOut | Phase::BlackHold | Phase::Revealing
+        )
     }
 
     pub(crate) fn pal3a_curtain(&self) -> Option<f32> {
         match self.phase {
-            Phase::Resting => Some((self.elapsed / PAL3A_REST_FADE).min(1.)),
+            Phase::FadingOut => {
+                let alpha = (f64::from(self.elapsed) / f64::from(PAL3A_REST_FADE) * 255.) as u8;
+                Some(f32::from(alpha) / 255.)
+            }
             Phase::BlackHold => Some(1.),
-            Phase::Revealing => Some((1. - self.elapsed / PAL3A_REST_FADE).max(0.)),
             _ => None,
         }
     }
 
-    pub(crate) fn advance(
+    pub(crate) fn render(
+        &mut self,
+        paint: impl FnOnce(InnView<'_>, &mut InnInput) -> Option<InnAction>,
+    ) -> Option<InnAction> {
+        let view = match self.phase {
+            Phase::Choice => InnView::Choice(&self.labels),
+            Phase::PriceDelay | Phase::ConfirmRest => InnView::Price {
+                text: &self.price_prompt,
+                ready: self.phase == Phase::ConfirmRest,
+            },
+            _ => return None,
+        };
+        paint(view, &mut self.input)
+    }
+
+    pub(crate) fn advance_panel(
         &mut self,
         ui: &Ui,
+        game: GameType,
+        state: &PersistentState,
+        action: Option<InnAction>,
+    ) -> Option<ChatRestEvent> {
+        match self.phase {
+            Phase::Choice => match action {
+                Some(InnAction::Chat) => Some(ChatRestEvent::Chat(self.config.chat_proc)),
+                Some(InnAction::Rest) => Some(self.request_rest(game, state)),
+                Some(InnAction::Leave) => Some(ChatRestEvent::Close),
+                _ => None,
+            },
+            Phase::PriceDelay => self.update_price_guard(ui.time()),
+            Phase::ConfirmRest => {
+                let key = |key| ui.is_key_pressed_no_repeat(key);
+                if action == Some(InnAction::Answer(true))
+                    || key(imgui::Key::Enter)
+                    || (game == GameType::PAL3A && key(imgui::Key::Space))
+                {
+                    Some(self.confirm_rest(true, state.money()))
+                } else if action == Some(InnAction::Answer(false)) || key(imgui::Key::Escape) {
+                    Some(self.confirm_rest(false, state.money()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn advance_transition(
+        &mut self,
         delta: f32,
+        now: f64,
         fast_forward: bool,
         game: GameType,
         state: &PersistentState,
-        mut alive: impl FnMut(ScriptInstanceId) -> bool,
+        fades: &mut FadeController,
+        alive: impl FnOnce(ScriptInstanceId) -> bool,
     ) -> Option<ChatRestEvent> {
-        let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
+        if matches!(self.phase, Phase::Waiting | Phase::AfterRest) {
+            let id = self.waiting?;
+            if alive(id) {
+                return None;
+            }
+            self.waiting = None;
+            if self.phase == Phase::AfterRest {
+                return Some(ChatRestEvent::Close);
+            }
+            self.phase = Phase::FadingOut;
+        }
+        let pal3a = game == GameType::PAL3A;
+        if pal3a
+            && matches!(self.phase, Phase::FadingOut | Phase::BlackHold)
+            && !self.compose_checked
+        {
+            // Retail tests the already displayed alpha before advancing the fade.
+            if fast_forward || self.elapsed >= PAL3A_REST_FADE * 0.5 {
+                self.compose_checked = true;
+                if crate::openpal3::compose_donate::Session::eligible(state) {
+                    return Some(ChatRestEvent::ComposeDonate);
+                }
+            }
+        }
+        if self.phase == Phase::FadingOut {
+            let black = if pal3a {
+                if delta.is_finite() {
+                    self.elapsed = (self.elapsed + delta.max(0.)).min(PAL3A_REST_FADE);
+                }
+                fast_forward || self.elapsed >= PAL3A_REST_FADE
+            } else {
+                self.fade.poll(fades)
+            };
+            if black {
+                self.phase = Phase::BlackHold;
+                self.black_since = Some(now);
+            }
+        }
         match self.phase {
-            Phase::Choice | Phase::PriceDelay | Phase::ConfirmRest => {
-                let mut event = None;
-                let size = ui.io().display_size;
-                ui.window("客栈")
-                    .position(
-                        [
-                            ((size[0] - 360.).max(0.)) * 0.5,
-                            ((size[1] - 180.).max(0.)) * 0.5,
-                        ],
-                        imgui::Condition::Always,
-                    )
-                    .size([360., 180.], imgui::Condition::Always)
-                    .build(|| match self.phase {
-                        Phase::Choice => {
-                            if ui.button("聊天") {
-                                event = Some(ChatRestEvent::Chat(self.config.chat_proc));
-                            }
-                            ui.same_line();
-                            if ui.button("住宿") {
-                                event = Some(self.request_rest(game, state));
-                            }
-                            ui.same_line();
-                            if ui.button("离开") {
-                                event = Some(ChatRestEvent::Close);
-                            }
-                        }
-                        Phase::PriceDelay | Phase::ConfirmRest => {
-                            ui.text_wrapped(&self.price_prompt);
-                            let ready = self.phase == Phase::ConfirmRest;
-                            let _disabled = ui.begin_disabled(!ready);
-                            let yes = ui.button("是");
-                            ui.same_line();
-                            let no = ui.button("否");
-                            if !ready {
-                                event = self.update_price_guard(ui.time());
-                            } else if yes
-                                || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                                || (game == GameType::PAL3A
-                                    && ui.is_key_pressed_no_repeat(imgui::Key::Space))
-                            {
-                                event = Some(self.confirm_rest(true, state.money()));
-                            } else if no || ui.is_key_pressed_no_repeat(imgui::Key::Escape) {
-                                event = Some(self.confirm_rest(false, state.money()));
-                            }
-                        }
-                        _ => unreachable!(),
-                    });
-                event
+            Phase::BlackHold => (fast_forward
+                || self.black_since.is_some_and(|start| now > start + 1.))
+            .then_some(ChatRestEvent::Settle(self.config.price)),
+            Phase::Revealing if self.fade.poll(fades) => {
+                Some(ChatRestEvent::AfterReveal(self.after))
             }
-            Phase::RestDialogue => None,
-            Phase::Waiting => {
-                if self.waiting.is_none_or(|id| !alive(id)) {
-                    self.phase = Phase::Resting;
-                }
-                None
-            }
-            Phase::Resting if game == GameType::PAL3A => {
-                self.elapsed += delta;
-                if (fast_forward || self.elapsed >= PAL3A_REST_FADE * 0.5) && !self.compose_checked
-                {
-                    self.compose_checked = true;
-                    if crate::openpal3::compose_donate::Session::eligible(state) {
-                        self.elapsed = PAL3A_REST_FADE * 0.5;
-                        return Some(ChatRestEvent::ComposeDonate);
-                    }
-                }
-                if fast_forward {
-                    self.phase = Phase::Revealing;
-                    self.elapsed = 0.;
-                    Some(ChatRestEvent::Settle(self.config.price))
-                } else {
-                    if self.elapsed >= PAL3A_REST_FADE {
-                        self.phase = Phase::BlackHold;
-                        self.elapsed = 0.;
-                    }
-                    None
-                }
-            }
-            Phase::Resting => self.finish_rest(delta, fast_forward),
-            Phase::BlackHold => {
-                self.elapsed += delta;
-                if fast_forward || self.elapsed > PAL3A_REST_BLACK_HOLD {
-                    self.phase = Phase::Revealing;
-                    self.elapsed = 0.;
-                    Some(ChatRestEvent::Settle(self.config.price))
-                } else {
-                    None
-                }
-            }
-            Phase::Revealing => {
-                self.elapsed += delta;
-                (fast_forward || self.elapsed >= PAL3A_REST_FADE)
-                    .then_some(ChatRestEvent::AfterReveal(self.after))
-            }
+            _ => None,
         }
     }
 }
@@ -409,7 +434,7 @@ mod tests {
     use crate::openpal3::loaders::{sce_loader::sce_load_from_file, stats::test_data};
 
     #[test]
-    fn compose_donate_requires_the_pal3a_rest_gate() {
+    fn pal3a_pauses_at_the_displayed_alpha_and_resumes_through_the_shared_reveal() {
         use crate::openpal3::compose_donate::Session;
 
         let mut state = PersistentState::new(GameType::PAL3A.app_name().into());
@@ -418,57 +443,63 @@ mod tests {
         assert!(!Session::eligible(&state));
         state.set_global(G_STORY, 60100);
         assert!(Session::eligible(&state));
-        let mut rest = ChatRestState::new(ChatRestConfig::default(), 0, 0, 12, String::new());
-        rest.set_wait(None);
-        let mut imgui = imgui::Context::create();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
-        let ui = imgui.frame();
-        assert!(
-            rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false)
-                .is_none()
-        );
-        assert_eq!(rest.pal3a_curtain(), Some(0.4));
+        let mut rest = accepted_rest();
+        let mut fades = FadeController::default();
+        let tick = |rest: &mut ChatRestState, fades: &mut FadeController, dt, now| {
+            rest.advance_transition(dt, now, false, GameType::PAL3A, &state, fades, |_| false)
+        };
+        assert!(tick(&mut rest, &mut fades, 1., 1.).is_none());
+        assert_eq!(rest.pal3a_curtain(), Some(102. / 255.));
+        assert!(tick(&mut rest, &mut fades, 0.5, 1.5).is_none());
+        assert_eq!(rest.pal3a_curtain(), Some(153. / 255.));
         assert!(matches!(
-            rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false),
+            tick(&mut rest, &mut fades, 0.5, 2.),
             Some(ChatRestEvent::ComposeDonate)
         ));
-        assert_eq!(rest.pal3a_curtain(), Some(0.5));
-        assert!(
-            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false)
-                .is_none()
-        );
+        assert_eq!(rest.pal3a_curtain(), Some(153. / 255.));
+        assert!(!fades.has_pending_effects());
+        assert!(tick(&mut rest, &mut fades, 1., 6.).is_none());
         assert_eq!(rest.pal3a_curtain(), Some(1.));
-        assert!(
-            rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false)
-                .is_none()
-        );
+        assert!(tick(&mut rest, &mut fades, 0.1, 7.).is_none());
         assert!(matches!(
-            rest.advance(ui, 0.01, false, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::Settle(0))
+            tick(&mut rest, &mut fades, 0.01, 7.001),
+            Some(ChatRestEvent::Settle(50))
         ));
-        assert_eq!(rest.pal3a_curtain(), Some(1.));
-        assert!(
-            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false)
-                .is_none()
-        );
-        assert_eq!(rest.pal3a_curtain(), Some(0.5));
+        rest.start_reveal(&mut fades);
+        assert_eq!(rest.pal3a_curtain(), None);
+        assert_eq!(fades.frame(Some(0.25), true, false), Some(1.));
+        assert_eq!(fades.frame(Some(2.5), true, false), Some(0.));
+        assert!(tick(&mut rest, &mut fades, 0., 10.).is_none());
+        fades.frame(Some(0.001), true, false);
         assert!(matches!(
-            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false),
+            tick(&mut rest, &mut fades, 0., 10.001),
             Some(ChatRestEvent::AfterReveal(12))
+        ));
+
+        rest.wait_for_after_rest(ScriptInstanceId(2));
+        assert!(
+            rest.advance_transition(1., 11., false, GameType::PAL3A, &state, &mut fades, |id| {
+                assert_eq!(id, ScriptInstanceId(2));
+                true
+            })
+            .is_none()
+        );
+        assert!(matches!(
+            tick(&mut rest, &mut fades, 0., 11.1),
+            Some(ChatRestEvent::Close)
         ));
 
         state.party_mut().set_in_team(1, false);
         assert!(!Session::eligible(&state));
-        let mut rest = ChatRestState::new(ChatRestConfig::default(), 0, 0, 12, String::new());
-        rest.set_wait(None);
+        let mut rest = accepted_rest();
         assert!(matches!(
-            rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::Settle(0))
+            rest.advance_transition(0., 0., true, GameType::PAL3A, &state, &mut fades, |_| false),
+            Some(ChatRestEvent::Settle(50))
         ));
+        rest.start_reveal(&mut fades);
+        fades.frame(Some(0.), true, true);
         assert!(matches!(
-            rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
+            rest.advance_transition(0., 0., true, GameType::PAL3A, &state, &mut fades, |_| false),
             Some(ChatRestEvent::AfterReveal(12))
         ));
 
@@ -476,6 +507,79 @@ mod tests {
         pal3.party_mut().set_in_team(1, true);
         pal3.set_global(G_STORY, 60100);
         assert!(!Session::eligible(&pal3));
+    }
+
+    fn accepted_rest() -> ChatRestState {
+        let mut rest = ChatRestState::new(
+            ChatRestConfig {
+                price: 50,
+                ..Default::default()
+            },
+            10,
+            11,
+            12,
+            String::new(),
+        );
+        assert!(matches!(
+            rest.confirm_rest(true, 50),
+            ChatRestEvent::Enough(10)
+        ));
+        rest.wait_for_enough(ScriptInstanceId(1));
+        rest
+    }
+
+    #[test]
+    fn pal3a_still_checks_compose_when_one_frame_reaches_full_black() {
+        let mut state = PersistentState::new(GameType::PAL3A.app_name().into());
+        state.party_mut().set_in_team(1, true);
+        state.set_global(G_STORY, 60100);
+        let mut rest = accepted_rest();
+        let mut fades = FadeController::default();
+        let mut tick = |dt, now| {
+            rest.advance_transition(dt, now, false, GameType::PAL3A, &state, &mut fades, |_| {
+                false
+            })
+        };
+        assert!(tick(3., 3.).is_none());
+        assert!(matches!(tick(0.1, 4.1), Some(ChatRestEvent::ComposeDonate)));
+        assert!(matches!(tick(0.1, 6.), Some(ChatRestEvent::Settle(50))));
+    }
+
+    #[test]
+    fn pal3_waits_for_enough_script_then_two_native_fades_and_black_hold() {
+        let state = PersistentState::new(GameType::PAL3.app_name().into());
+        let mut rest = accepted_rest();
+        let mut fades = FadeController::default();
+        let tick = |rest: &mut ChatRestState, fades: &mut FadeController, now, active| {
+            rest.advance_transition(0., now, false, GameType::PAL3, &state, fades, |id| {
+                assert_eq!(id, ScriptInstanceId(1));
+                active
+            })
+        };
+        assert!(tick(&mut rest, &mut fades, 0., true).is_none());
+        assert_eq!(fades.frame(Some(1.), true, false), None);
+        assert!(tick(&mut rest, &mut fades, 1., false).is_none());
+        assert_eq!(fades.frame(Some(1.25), true, false), Some(0.5));
+        assert_eq!(fades.frame(Some(1.25), true, false), Some(1.));
+        assert!(tick(&mut rest, &mut fades, 3.5, false).is_none());
+        assert_eq!(rest.phase, Phase::FadingOut);
+        fades.frame(Some(0.001), true, false);
+        assert!(tick(&mut rest, &mut fades, 4., false).is_none());
+        assert_eq!(rest.phase, Phase::BlackHold);
+        assert!(tick(&mut rest, &mut fades, 5., false).is_none());
+        assert!(matches!(
+            tick(&mut rest, &mut fades, 5.001, false),
+            Some(ChatRestEvent::Settle(50))
+        ));
+        rest.start_reveal(&mut fades);
+        assert_eq!(fades.frame(Some(0.25), true, false), Some(1.));
+        assert_eq!(fades.frame(Some(1.25), true, false), Some(0.5));
+        assert!(tick(&mut rest, &mut fades, 6.5, false).is_none());
+        fades.frame(Some(1.251), true, false);
+        assert!(matches!(
+            tick(&mut rest, &mut fades, 8., false),
+            Some(ChatRestEvent::AfterReveal(12))
+        ));
     }
 
     #[test]
@@ -489,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_requires_confirmation_and_finishes_after_the_native_second() {
+    fn rest_requires_confirmation_and_enough_money_without_charging_on_admission() {
         use crate::openpal3::states::stats::Resource;
         let mut persistent = PersistentState::new(GameType::PAL3.config_key().into());
         let data = test_data();
@@ -524,11 +628,21 @@ mod tests {
             ChatRestEvent::Declined
         ));
         assert_eq!(state.phase, Phase::ConfirmRest);
+        let mut fades = FadeController::default();
+        let tick = |state: &mut ChatRestState,
+                    fades: &mut FadeController,
+                    persistent: &PersistentState| {
+            state.advance_transition(3., 3., true, GameType::PAL3, persistent, fades, |_| {
+                panic!("No script handle was registered")
+            })
+        };
+        assert!(tick(&mut state, &mut fades, &persistent).is_none());
         assert!(matches!(
             state.confirm_rest(true, persistent.money()),
             ChatRestEvent::NotEnough(11)
         ));
         assert_eq!(state.phase, Phase::ConfirmRest);
+        assert!(tick(&mut state, &mut fades, &persistent).is_none());
         assert_eq!(persistent.money(), 49);
         assert_eq!(persistent.get_global(G_STORY), Some(11101));
         assert_eq!(
@@ -542,12 +656,9 @@ mod tests {
             ChatRestEvent::Enough(10)
         ));
         assert_eq!(state.phase, Phase::Waiting);
-        state.set_wait(None);
-        assert!(state.finish_rest(1., false).is_none());
-        assert!(matches!(
-            state.finish_rest(0.01, false),
-            Some(ChatRestEvent::Finish(12, 50))
-        ));
+        assert!(tick(&mut state, &mut fades, &persistent).is_none());
+        assert!(!fades.has_pending_effects());
+        assert_eq!(persistent.money(), 50);
     }
 
     #[test]
@@ -624,7 +735,7 @@ mod tests {
             if let Some((key, down)) = key {
                 imgui.io_mut().add_key_event(key, down);
             }
-            let event = rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false);
+            let event = rest.advance_panel(imgui.frame(), game, &persistent, None);
             if frame == 0 {
                 let event = event.unwrap();
                 assert!(matches!(event, ChatRestEvent::OpenPricePrompt));
@@ -637,13 +748,13 @@ mod tests {
         assert_eq!(rest.phase, Phase::ConfirmRest);
         imgui.io_mut().add_key_event(Key::Enter, true);
         assert!(matches!(
-            rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false),
+            rest.advance_panel(imgui.frame(), game, &persistent, None),
             Some(ChatRestEvent::Enough(10))
         ));
         imgui.render();
         assert_eq!(persistent.money(), 50);
         assert!(
-            rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false)
+            rest.advance_panel(imgui.frame(), game, &persistent, None)
                 .is_none()
         );
         imgui.render();
@@ -684,7 +795,7 @@ mod tests {
             if let Some((key, down)) = key {
                 imgui.io_mut().add_key_event(key, down);
             }
-            let event = rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false);
+            let event = rest.advance_panel(imgui.frame(), game, &persistent, None);
             imgui.render();
             event
         };
@@ -751,7 +862,15 @@ mod tests {
                 GameType::PAL3
             };
             let persistent = PersistentState::new(game.config_key().into());
-            let price_prompt = config.load_price_prompt(&vfs).unwrap();
+            let language = config.load_language(&vfs).unwrap();
+            assert_eq!(
+                language
+                    .choices
+                    .each_ref()
+                    .map(|label| label.replace(' ', "")),
+                ["聊天", "住宿", "退出"]
+            );
+            let price_prompt = language.price;
             let mut rest = ChatRestState::new(config, enough, not_enough, after, price_prompt);
             assert!(matches!(
                 rest.request_rest(game, &persistent),
@@ -768,10 +887,6 @@ mod tests {
             assert_eq!(rest.phase, Phase::ConfirmRest);
             assert!(
                 matches!(rest.confirm_rest(true, 50), ChatRestEvent::Enough(id) if id == enough)
-            );
-            rest.set_wait(None);
-            assert!(
-                matches!(rest.finish_rest(1.01, false), Some(ChatRestEvent::Finish(id, 50)) if id == after)
             );
         }
     }
@@ -867,7 +982,7 @@ mod tests {
             persistent.set_scene_name(scene.into(), block.into());
             persistent.set_global(G_STORY, story);
             persistent.add_money(-persistent.money());
-            let price_prompt = config.load_price_prompt(&vfs).unwrap();
+            let price_prompt = config.load_language(&vfs).unwrap().price;
             let mut rest = ChatRestState::new(config.clone(), 5032, 5033, 5034, price_prompt);
             let event = rest.request_rest(game, &persistent);
             if bypass {

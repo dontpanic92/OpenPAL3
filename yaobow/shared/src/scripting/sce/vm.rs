@@ -131,7 +131,9 @@ impl SceVm {
             return None;
         }
         self.state.update_chat_rest(delta_sec);
-        if self.state.draw_pal3a_inn_transition() {
+        let pal3a = self.state.asset_mgr().game() == crate::GameType::PAL3A;
+        let inn_transitioning = self.state.draw_inn_transition();
+        if pal3a && inn_transitioning {
             self.state.global_state_mut().set_adv_input_enabled(false);
             return None;
         }
@@ -141,7 +143,6 @@ impl SceVm {
         }
 
         let ui = self.ui.ui();
-        let pal3a = self.state.asset_mgr().game() == crate::GameType::PAL3A;
         if pal3a {
             self.state
                 .context_mut()
@@ -154,8 +155,9 @@ impl SceVm {
         }
         if !self.state.context().is_running() {
             self.render_family_effects(delta_sec);
+            let inn_open = self.state.chat_rest_open();
             if self.active_commands.is_empty() {
-                if self.state.world_map_open() {
+                if self.state.world_map_open() || inn_open {
                     self.state.global_state_mut().set_adv_input_enabled(false);
                 } else {
                     self.state.global_state_mut().set_adv_input_enabled(true);
@@ -163,6 +165,9 @@ impl SceVm {
                         .render_status(delta_sec, self.scene_manager.clone());
                 }
             } else {
+                if inn_open {
+                    self.state.global_state_mut().set_adv_input_enabled(false);
+                }
                 self.state.render_script_overlays(delta_sec);
             }
             return None;
@@ -227,10 +232,18 @@ impl SceVm {
         if self.state.completion_pending() {
             self.state.global_state_mut().set_adv_input_enabled(false);
         } else if !self.state.context().is_running() && self.active_commands.is_empty() {
-            self.state.global_state_mut().set_adv_input_enabled(true);
+            let inn_open = self.state.chat_rest_open();
             self.state
-                .render_status(delta_sec, self.scene_manager.clone());
+                .global_state_mut()
+                .set_adv_input_enabled(!inn_open);
+            if !inn_open {
+                self.state
+                    .render_status(delta_sec, self.scene_manager.clone());
+            }
         } else {
+            if self.state.chat_rest_open() {
+                self.state.global_state_mut().set_adv_input_enabled(false);
+            }
             self.state.render_script_overlays(delta_sec);
         }
         None

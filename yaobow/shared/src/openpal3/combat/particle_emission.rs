@@ -20,6 +20,18 @@ pub fn compute_emission(
     remainder: &mut f64,
     rng: &mut ParticleRng,
 ) -> Result<i32, PlaybackError> {
+    compute_emission_with_loop(emitter, elapsed, delta, data, remainder, rng, None)
+}
+
+pub(super) fn compute_emission_with_loop(
+    emitter: &ParticleEmitter,
+    elapsed: f64,
+    delta: f64,
+    data: &mut [u32; 10],
+    remainder: &mut f64,
+    rng: &mut ParticleRng,
+    loop_override: Option<bool>,
+) -> Result<i32, PlaybackError> {
     if !elapsed.is_finite() {
         return Err(PlaybackError::InvalidClock);
     }
@@ -35,7 +47,7 @@ pub fn compute_emission(
         .and_then(X87::truncate_i32)
         .ok_or(PlaybackError::InvalidClock)?;
     if cycle > 1 {
-        if emitter.settings[2] == 0 {
+        if !loop_override.unwrap_or(emitter.settings[2] != 0) {
             return Ok(0);
         }
         time = time.add(X87::from(f64::from(cycle)).multiply(duration).negate());

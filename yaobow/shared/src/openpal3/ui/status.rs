@@ -13,6 +13,7 @@ use super::{
     hockshop_buy::BuyWindow,
     hockshop_notice::{HockShopNotice, SETTING_CHOICES, SETTING_GROUPS},
     hockshop_sale::SaleWindow,
+    inn::{InnAction, InnArt, InnInput, InnView},
     kill_flyer::KillFlyer,
     loading::LoadingScreen,
     menu::{Menu, description_lines, resource_fraction, wrap_description},
@@ -107,6 +108,7 @@ pub struct Pal3StatusRenderer {
     kill_flyer_started: Cell<bool>,
     smelting: RefCell<SmeltingWindow>,
     deal: RefCell<DealWindow>,
+    inn: RefCell<Option<InnArt>>,
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
@@ -544,6 +546,7 @@ impl Pal3StatusRenderer {
             kill_flyer_started: Cell::new(false),
             smelting: RefCell::default(),
             deal: RefCell::default(),
+            inn: RefCell::default(),
             hockshop: RefCell::new(None),
             hockshop_dialog: std::array::from_fn(|i| {
                 sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))
@@ -566,6 +569,20 @@ impl Pal3StatusRenderer {
 
     pub(crate) fn reset_deal(&self) {
         self.deal.borrow_mut().reset();
+    }
+
+    pub(crate) fn render_inn(
+        &self,
+        host: &ComRc<IUiHost>,
+        ui: &imgui::Ui,
+        game: crate::GameType,
+        view: InnView<'_>,
+        input: &mut InnInput,
+    ) -> Option<InnAction> {
+        self.inn
+            .borrow_mut()
+            .get_or_insert_with(|| InnArt::load(&self.atlas, &self.sprites, game))
+            .paint(host, ui, game, view, input)
     }
 
     pub(crate) fn prepare_deal(&self, pal3a: bool) {
@@ -637,6 +654,10 @@ impl Pal3StatusRenderer {
         pointer_blocked: bool,
         dt: f32,
     ) -> bool {
+        // Indoor scene entry hides the field widget without changing its shutter.
+        if style != MinimapStyle::GhostHunt && scene.scene_type() == 1 {
+            return false;
+        }
         let exploration = state
             .filter(|_| !view.reveal_all)
             .map(|state| state.minimap_exploration(scene.name(), scene.sub_name()));

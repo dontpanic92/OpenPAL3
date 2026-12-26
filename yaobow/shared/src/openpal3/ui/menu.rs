@@ -915,6 +915,7 @@ impl Menu {
                 match self.browser.confirmation_action {
                     SlotAction::Save => {
                         let saved = game.save_slot(slot);
+                        game.play_save_browser_sound(super::SaveBrowserSound::SaveAttempt as i32);
                         self.browser.slots = Some(game.save_slots());
                         self.browser.feedback = if saved {
                             "保存成功"

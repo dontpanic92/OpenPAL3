@@ -8,6 +8,7 @@ mod hockshop_buy;
 pub(crate) mod hockshop_invest;
 pub(crate) mod hockshop_notice;
 mod hockshop_sale;
+pub(crate) mod inn;
 mod kill_flyer;
 mod loading;
 mod menu;

@@ -2091,6 +2091,10 @@ impl SceState {
         self.chat_rest = Some(rest);
     }
 
+    pub(super) fn chat_rest_open(&self) -> bool {
+        self.chat_rest.is_some()
+    }
+
     pub(crate) fn open_world_map(&mut self) {
         if self.world_map.is_some() {
             return;
@@ -2225,17 +2229,20 @@ impl SceState {
         }
     }
 
-    pub(crate) fn draw_pal3a_inn_transition(&self) -> bool {
-        if self.asset_mgr.game() == crate::GameType::PAL3A
-            && let Some(alpha) = self
-                .chat_rest
-                .as_ref()
-                .and_then(commands::ChatRestState::pal3a_curtain)
-        {
-            draw_inn_curtain(self.ui.ui(), alpha);
+    pub(crate) fn draw_inn_transition(&self) -> bool {
+        if self.compose_donate.is_some() {
+            draw_inn_curtain(self.ui.ui(), 129. / 255.);
             return true;
         }
-        false
+        let Some(rest) = &self.chat_rest else {
+            return false;
+        };
+        if self.asset_mgr.game() == crate::GameType::PAL3A
+            && let Some(alpha) = rest.pal3a_curtain()
+        {
+            draw_inn_curtain(self.ui.ui(), alpha);
+        }
+        rest.transitioning()
     }
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
@@ -2250,14 +2257,31 @@ impl SceState {
             return;
         }
         let context = &self.context;
-        let event = rest.advance(
-            self.ui.ui(),
-            delta,
-            self.fast_forward,
-            self.asset_mgr.game(),
-            &self.global_state.persistent_state(),
-            |id| context.is_instance_alive(id),
-        );
+        let game = self.asset_mgr.game();
+        let ui = self.ui.ui();
+        let action = rest.render(|view, input| {
+            self.ui
+                .with_ui_host(|host| {
+                    self.status_renderer
+                        .inner::<Pal3StatusRenderer>()
+                        .render_inn(host, ui, game, view, input)
+                })
+                .flatten()
+        });
+        let event = {
+            let state = self.global_state.persistent_state();
+            rest.advance_panel(ui, game, &state, action).or_else(|| {
+                rest.advance_transition(
+                    delta,
+                    ui.time(),
+                    self.fast_forward,
+                    game,
+                    &state,
+                    &mut self.fades.borrow_mut(),
+                    |id| context.is_instance_alive(id),
+                )
+            })
+        };
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
         if let Some(sound) = event.sound(self.asset_mgr.game()) {
@@ -2303,7 +2327,14 @@ impl SceState {
                             .spawn_instance(proc, false, &mut self.global_state)
                     })
                     .flatten();
-                self.chat_rest.as_mut().unwrap().set_wait(id);
+                if let Some(id) = id {
+                    self.chat_rest.as_mut().unwrap().wait_for_enough(id);
+                } else {
+                    if proc != 0 {
+                        log::warn!("Inn rest procedure {proc} unavailable; cancelling paid rest");
+                    }
+                    self.chat_rest = None;
+                }
             }
             ChatRestEvent::ComposeDonate => {
                 use crate::openpal3::compose_donate::{GREETING_CUE, Session};
@@ -2334,24 +2365,23 @@ impl SceState {
                 self.global_state
                     .persistent_state_mut()
                     .settle_inn_rest(&data, price);
+                self.chat_rest
+                    .as_mut()
+                    .unwrap()
+                    .start_reveal(&mut self.fades.borrow_mut());
             }
             ChatRestEvent::AfterReveal(proc) => {
-                if proc != 0 {
-                    self.context
-                        .spawn_instance(proc, false, &mut self.global_state);
+                let id = (proc != 0)
+                    .then(|| {
+                        self.context
+                            .spawn_instance(proc, false, &mut self.global_state)
+                    })
+                    .flatten();
+                if let Some(id) = id.filter(|_| game == crate::GameType::PAL3A) {
+                    self.chat_rest.as_mut().unwrap().wait_for_after_rest(id);
+                } else {
+                    self.chat_rest = None;
                 }
-                self.chat_rest = None;
-            }
-            ChatRestEvent::Finish(proc, price) => {
-                let data = self.asset_mgr.stats_data();
-                self.global_state
-                    .persistent_state_mut()
-                    .settle_inn_rest(&data, price);
-                if proc != 0 {
-                    self.context
-                        .spawn_instance(proc, false, &mut self.global_state);
-                }
-                self.chat_rest = None;
             }
         }
     }

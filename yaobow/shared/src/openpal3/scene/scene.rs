@@ -61,6 +61,7 @@ pub struct ScnScene {
     carry: RefCell<Option<CarryPlatform>>,
     underweight_plate: Cell<Option<u16>>,
     pal3a_ground_contact: Cell<Option<u16>>,
+    field_barriers: RefCell<BTreeMap<usize, FieldBarrierAction>>,
     mechanisms: RefCell<Vec<Mechanism>>,
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
@@ -118,6 +119,12 @@ enum PickupWalk {
     Moving,
     Arrived,
     Blocked,
+}
+
+enum FieldBarrierAction {
+    Approach(ComRc<IEntity>, Vec3),
+    Strike(ComRc<IEntity>),
+    Breaking,
 }
 
 const NPC_INTERACTION_REACH: f32 = 12. * 5.;
@@ -326,6 +333,7 @@ impl ScnScene {
                     .collect(),
             ),
             script_object_models: RefCell::new(script_object_models),
+            field_barriers: RefCell::default(),
             type37_global_switch: Cell::new(None),
             script_initial_navigation: OnceCell::new(),
             script_mutable_navigation,
@@ -380,6 +388,16 @@ impl ScnScene {
         self.emitters
             .borrow_mut()
             .set_protagonist_smoke(&self.asset_mgr, enabled)
+    }
+
+    #[cfg(all(test, not(vita)))]
+    pub(super) fn advance_scene_emitters_for_test(&self, delta: f32) {
+        assert!(
+            self.emitters
+                .borrow_mut()
+                .update(&self.asset_mgr, &self.scene, delta)
+                .is_empty()
+        );
     }
 
     #[cfg(not(vita))]
@@ -711,6 +729,7 @@ impl ScnScene {
 
     pub(crate) fn restore_mechanisms_excluding(&self, state: &PersistentState, excluded: &[i32]) {
         self.carry.take();
+        self.field_barriers.borrow_mut().clear();
         self.underweight_plate.set(None);
         self.pal3a_ground_contact.set(None);
         self.mechanism_procs.borrow_mut().clear();
@@ -843,6 +862,15 @@ impl ScnScene {
                     continue;
                 }
                 self.set_mechanism_active(id, visible);
+                if !visible
+                    && self.asset_mgr.game() == crate::GameType::PAL3
+                    && let Some((slot, _)) =
+                        self.scn_file.nodes.iter().enumerate().find(|(_, node)| {
+                            node.index == id && node.node_type == ScnNodeTypes::FIELD_BARRIER
+                        })
+                {
+                    self.clear_field_barrier(slot);
+                }
                 if let Some(entity) = self.get_root_object(id as i32) {
                     entity.set_visible(visible);
                 }
@@ -1488,6 +1516,11 @@ impl ScnScene {
 
     pub fn mechanism_input_locked(&self) -> bool {
         self.traversal_in_progress()
+            || self
+                .field_barriers
+                .borrow()
+                .values()
+                .any(|action| !matches!(action, FieldBarrierAction::Breaking))
             || self.mechanisms.borrow().iter().any(|m| {
                 m.action_locked()
                     || m.state.interaction.is_some()
@@ -1650,6 +1683,9 @@ impl ScnScene {
                 return (distance - radius * radius < 10000.).then(|| {
                     if node.node_type == ScnNodeTypes::AABB_TRIGGER {
                         (node.sce_proc_id != 0).then_some(node.sce_proc_id)
+                    } else if node.node_type == ScnNodeTypes::FIELD_BARRIER {
+                        self.begin_field_barrier(ordinal, layer, radius);
+                        None
                     } else {
                         self.begin_climb(node, layer, *position)
                     }
@@ -2063,6 +2099,9 @@ impl ScnScene {
         let was_traversing = self.traversal_in_progress();
         self.update_climb(delta_sec);
         self.update_jump(delta_sec);
+        if delta_sec > 0. {
+            self.update_field_barriers(delta_sec);
+        }
         if was_traversing {
             self.update_carry_platform(delta_sec);
         } else if delta_sec > 0. {
@@ -4266,10 +4305,23 @@ impl ScnScene {
                 let ladder = node.node_type == ScnNodeTypes::LADDER && has_player;
                 let script_trigger =
                     game == crate::GameType::PAL3A && node.node_type == ScnNodeTypes::AABB_TRIGGER;
-                if !(ladder || script_trigger)
-                    || node.nav_layer as u8 as usize != layer
+                let barrier = game == crate::GameType::PAL3
+                    && node.node_type == ScnNodeTypes::FIELD_BARRIER
+                    && has_player;
+                let object = live.as_ref().and_then(|nav| nav.object(slot));
+                let node_layer = node.nav_layer as u8 as usize;
+                let candidate_layer = if barrier {
+                    object.map_or(node_layer, |object| object.layer)
+                } else {
+                    node_layer
+                };
+                if !(ladder || script_trigger || barrier)
+                    || candidate_layer != layer
                     || node.remaining_triggers == 0
-                    || !live.as_ref().and_then(|nav| nav.object(slot)).map_or_else(
+                    || (barrier
+                        && node.remaining_triggers == 1
+                        && self.field_barriers.borrow().contains_key(&slot))
+                    || !object.map_or_else(
                         || {
                             self.get_root_object(node.index as i32)
                                 .map_or(node.active != 0, |entity| entity.visible())
@@ -4279,9 +4331,15 @@ impl ScnScene {
                 {
                     return None;
                 }
-                let distance = Self::field_object_distance(frame, node.position, player)?;
+                let center = if barrier {
+                    object.map_or(node.position, |object| object.position)
+                } else {
+                    node.position
+                };
+                let distance = Self::field_object_distance(frame, center, player)?;
                 let radius = models[slot]
                     .as_ref()
+                    .filter(|model| !barrier || model.kind != 4)
                     .and_then(|model| model.bounds.as_ref())
                     .map_or(if ladder { 1. } else { 0. }, |bounds| {
                         0.5 * bounds.size.x.hypot(bounds.size.z)
@@ -4289,6 +4347,182 @@ impl ScnScene {
                 Some((node, distance, radius, slot))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    fn begin_field_barrier(&self, slot: usize, layer: usize, radius: f32) {
+        let node = &self.scn_file.nodes[slot];
+        let Some((player, _)) = self.mechanism_player.borrow().as_ref().cloned() else {
+            return;
+        };
+        let role = player
+            .name()
+            .strip_prefix("ROLE_")
+            .and_then(|id| id.parse::<i32>().ok());
+        let required = node.ladder_nav_coord1.0;
+        if role != Some(required) {
+            self.field_barrier_notice("cantopen");
+            return;
+        }
+        if self.field_barriers.borrow().contains_key(&slot) {
+            return;
+        }
+        let Some(owner) = RoleController::get_role_controller(player.clone()) else {
+            log::warn!("PAL3 field barrier {} has no controlled role", node.index);
+            return;
+        };
+        let controller = owner.inner::<RoleController>();
+        let Ok(nav) = self.script_mutable_navigation() else {
+            log::warn!("PAL3 field barrier {} has no live navigation", node.index);
+            return;
+        };
+        let Some(object) = nav.object(slot) else {
+            log::warn!("PAL3 field barrier {} is not registered", node.index);
+            return;
+        };
+        let center = object.position;
+        let physical = controller.physical_position();
+        let frame = player.transform().borrow().position();
+        let visible = self
+            .nav
+            .role_cell(layer, &frame)
+            .zip(self.nav.role_cell(layer, &center))
+            .is_some_and(|(from, to)| nav.interaction_line_visible(layer, from, to, slot));
+        if Vec3::sub(&physical, &center).norm() >= 600. || !visible {
+            self.field_barrier_notice("outdist");
+            return;
+        }
+        let dx = frame.x - center.x;
+        let dz = frame.z - center.z;
+        let distance = dx.hypot(dz);
+        let action = if distance < 37. {
+            if !self.start_field_barrier_strike(node, controller) {
+                return;
+            }
+            FieldBarrierAction::Strike(player)
+        } else {
+            // The native approach uses one grid unit, except for Long Kui's larger props.
+            let offset = if required == 2 { radius } else { 12. } / distance;
+            let target = Vec3::new(center.x + dx * offset, frame.y, center.z + dz * offset);
+            FieldBarrierAction::Approach(player, target)
+        };
+        self.field_barriers.borrow_mut().insert(slot, action);
+    }
+
+    fn field_barrier_notice(&self, key: &str) {
+        if let Some(text) = self.asset_mgr.field_notice(key) {
+            self.mechanism_notices.borrow_mut().push(text);
+        } else {
+            log::warn!("Missing PAL3 field barrier notice {key}");
+        }
+    }
+
+    fn start_field_barrier_strike(&self, node: &ScnNode, controller: &RoleController) -> bool {
+        if controller.try_play_anim("c07", RoleAnimationRepeatMode::Repeat(1)) {
+            true
+        } else {
+            log::warn!(
+                "Cannot play PAL3 field barrier {} role action c07",
+                node.index
+            );
+            false
+        }
+    }
+
+    fn update_field_barriers(&self, delta: f32) {
+        self.field_barriers.borrow_mut().retain(|&slot, action| {
+            let node = &self.scn_file.nodes[slot];
+            match action {
+                FieldBarrierAction::Approach(player, target) => {
+                    let Ok(nav) = self.script_mutable_navigation() else {
+                        log::warn!("Lost PAL3 field barrier {} navigation", node.index);
+                        return false;
+                    };
+                    let Some(object) = nav.object(slot) else {
+                        return false;
+                    };
+                    if matches!(
+                        self.walk_interaction_to(player, object.layer, target, delta, Some(&nav)),
+                        PickupWalk::Moving
+                    ) {
+                        return true;
+                    }
+                    let Some(owner) = RoleController::get_role_controller(player.clone()) else {
+                        return false;
+                    };
+                    let controller = owner.inner::<RoleController>();
+                    controller.face_interaction_point(object.position);
+                    if !self.start_field_barrier_strike(node, controller) {
+                        controller.idle();
+                        return false;
+                    }
+                    *action = FieldBarrierAction::Strike(player.clone());
+                }
+                FieldBarrierAction::Strike(player) => {
+                    let Some(owner) = RoleController::get_role_controller(player.clone()) else {
+                        return false;
+                    };
+                    if owner.inner::<RoleController>().state() == RoleState::PlayingAnimation {
+                        return true;
+                    }
+                    if let Some(entity) = self.get_root_object(i32::from(node.index)) {
+                        if node.name == "+0" {
+                            #[cfg(not(vita))]
+                            self.emitters.borrow_mut().break_barrier_fog(&entity);
+                        } else {
+                            cvd_entity::restart_once(&entity);
+                        }
+                    }
+                    if let Some(sound) = node.open_door_sound(self.asset_mgr.game()) {
+                        self.mechanism_sounds.borrow_mut().push(sound);
+                    }
+                    *action = FieldBarrierAction::Breaking;
+                }
+                FieldBarrierAction::Breaking => {
+                    if self
+                        .get_root_object(i32::from(node.index))
+                        .is_some_and(|entity| {
+                            #[cfg(not(vita))]
+                            if node.name == "+0" {
+                                return self.emitters.borrow().barrier_fog_has_particles(&entity);
+                            }
+                            !cvd_entity::animation_finished(&entity)
+                        })
+                    {
+                        return true;
+                    }
+                    self.clear_field_barrier(slot);
+                    return false;
+                }
+            }
+            true
+        });
+    }
+
+    fn clear_field_barrier(&self, slot: usize) {
+        let node = &self.scn_file.nodes[slot];
+        let result = (|| -> anyhow::Result<()> {
+            let mut nav = self.script_mutable_navigation_mut()?;
+            let object = nav
+                .object(slot)
+                .ok_or_else(|| anyhow::anyhow!("Unregistered PAL3 field barrier"))?;
+            let (position, yaw) = (object.position, object.yaw);
+            nav.apply_object_event_at_pose(
+                slot,
+                node,
+                position,
+                yaw,
+                0.,
+                ScriptObjectEvent::Footprint(1),
+            )?;
+            nav.apply_object_event(slot, ScriptObjectEvent::Activity(0))
+        })();
+        if let Err(error) = result {
+            log::warn!("Cannot clear PAL3 field barrier {}: {error:#}", node.index);
+            return;
+        }
+        if let Some(entity) = self.get_root_object(i32::from(node.index)) {
+            entity.set_visible(false);
+        }
     }
 
     fn begin_climb(&self, node: &ScnNode, layer: usize, position: Vec3) -> Option<u32> {
@@ -7041,6 +7275,20 @@ impl ScnScene {
                 },
             }
         } else if name.starts_with('+') {
+            if self.asset_mgr.game() == crate::GameType::PAL3
+                && obj.node_type == ScnNodeTypes::FIELD_BARRIER
+                && name == "+0"
+            {
+                let anchor = radiance::scene::CoreEntity::create(
+                    format!("OBJECT_{}", obj.index),
+                    obj.active != 0,
+                );
+                #[cfg(not(vita))]
+                self.emitters
+                    .borrow_mut()
+                    .register_barrier_fog(anchor.clone());
+                return (Some(anchor), 4);
+            }
             #[cfg(not(vita))]
             if let Some(effect) = obj.scene_emitter_effect(self.asset_mgr.game()) {
                 let anchor = radiance::scene::CoreEntity::create(
@@ -7425,6 +7673,7 @@ fn load_monster_scene_config(asset_mgr: &AssetManager) -> MonsterSceneConfig {
 
 struct ScnNodeTypes;
 impl ScnNodeTypes {
+    const FIELD_BARRIER: u16 = 12;
     pub const LADDER: u16 = 15;
     pub const ITEM_TRIGGER2: u16 = 11;
     pub const ITEM_TRIGGER: u16 = 16;

@@ -295,6 +295,8 @@ pub struct ParticlePlayback {
     #[cfg(not(vita))]
     runtime: Option<ParticleRuntime>,
     #[cfg(not(vita))]
+    first_emitter_loop: Option<bool>,
+    #[cfg(not(vita))]
     simple: Option<SParticleRuntime>,
 }
 
@@ -344,6 +346,8 @@ impl ParticlePlayback {
             #[cfg(not(vita))]
             runtime: None,
             #[cfg(not(vita))]
+            first_emitter_loop: None,
+            #[cfg(not(vita))]
             simple: None,
         })
     }
@@ -374,6 +378,18 @@ impl ParticlePlayback {
 
     pub fn emission_active(&self) -> bool {
         self.emission_active
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn stop_first_emitter_loop(&mut self) {
+        self.first_emitter_loop = Some(false);
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn first_group_has_particles(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.group_has_particles(0))
     }
 
     #[cfg(not(vita))]
@@ -514,13 +530,14 @@ impl ParticlePlayback {
                 }
                 if dt > 0. {
                     runtime.update_frame(f64::from(prev), f64::from(now), 1.)?;
-                    runtime.drain_simulated_with_emission(
+                    runtime.drain_simulated_with_loop_override(
                         world,
                         &asset.shapes,
                         &asset.shape_matrices,
                         rng,
                         DEFAULT_BIRTH_BUDGET,
                         emit,
+                        self.first_emitter_loop,
                     )?;
                 }
             }

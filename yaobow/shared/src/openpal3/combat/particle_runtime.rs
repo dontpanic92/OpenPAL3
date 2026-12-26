@@ -102,6 +102,10 @@ impl ParticleRuntime {
         self.groups.iter().map(|group| group.live).sum()
     }
 
+    pub(super) fn group_has_particles(&self, index: usize) -> bool {
+        self.groups.get(index).is_some_and(|group| group.live != 0)
+    }
+
     /// One selected render-queue group, without choosing queue order or advancing
     /// simulation. Supply the camera view for baked-world units, or the captured
     /// queue matrix for local units. Packets already contain camera-space vertices.

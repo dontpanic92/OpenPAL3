@@ -2,7 +2,7 @@ use std::ops::Index;
 
 use super::{
     ai::{AiError, EnemyAction, EnemyAiProfile},
-    battle::{AttackError, AttackReport, BattleState, CombinedActionPlan},
+    battle::{AttackError, AttackReport, BattleState, CombinedActionPlan, PhysicalAttackPacket},
     casting::{
         SpellAnimationSignals, SpellPresentation, SpellPresentationPlan, SpellPresentationSignals,
         SpellPresentationStep, SpellTiming, begin_preparation, enemy_cast_animation,
@@ -259,6 +259,7 @@ struct PendingCommand {
     captured_turn: i32,
     presentation_done: bool,
     markers: Option<AttackMarkers>,
+    attack_targets: [bool; ACTOR_SLOTS],
     consumed_markers: u8,
     spell: Option<PendingSpell>,
     flee: Option<FleePhase>,
@@ -556,7 +557,10 @@ impl BattleCommands {
         self.validate_attack_command(source, target, markers)?;
         let id = self.insert_command(source, target, CommandKind::Attack)?;
         let slot = self.find(id)?;
-        self.queue.command_mut(slot).markers = markers;
+        let mask = self.battle.physical_attack_mask(source, target);
+        let command = self.queue.command_mut(slot);
+        command.markers = markers;
+        command.attack_targets = mask;
         Ok(id)
     }
 
@@ -1784,7 +1788,7 @@ impl BattleCommands {
     ) -> Result<[bool; ACTOR_SLOTS], CommandError> {
         let command = self.queue[self.find(id)?].unwrap();
         Ok(match command.kind {
-            CommandKind::Attack => std::array::from_fn(|slot| slot == command.target),
+            CommandKind::Attack => command.attack_targets,
             CommandKind::Defend | CommandKind::Flee => [false; ACTOR_SLOTS],
             CommandKind::Spell => match command.spell.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
@@ -2123,9 +2127,46 @@ impl BattleCommands {
         }
         command.hit_consumed = true;
         self.queue.set(slot, Some(command));
+        if command
+            .attack_targets
+            .iter()
+            .filter(|&&selected| selected)
+            .count()
+            == 1
+        {
+            return self
+                .battle
+                .resolve_physical_with_theft_notice(command.source, command.target, allocate_notice)
+                .map_err(CommandError::Attack);
+        }
         self.battle
-            .resolve_physical_with_theft_notice(command.source, command.target, allocate_notice)
-            .map_err(CommandError::Attack)
+            .validate_physical(command.source, command.target)
+            .map_err(CommandError::Attack)?;
+        if !self.battle.physical_target_present(command.target) {
+            return Err(CommandError::Attack(AttackError::InvalidTarget));
+        }
+        // Preserve the headless API's anchor report; the packet still applies all hits.
+        let anchor_index = (0..command.target)
+            .filter(|&slot| {
+                command.attack_targets[slot] && self.battle.physical_target_present(slot)
+            })
+            .count();
+        self.battle
+            .resolve_physical_batch_with_notices(
+                command.source,
+                command.attack_targets,
+                1,
+                [true; ACTOR_SLOTS],
+                allocate_notice,
+                [false; ACTOR_SLOTS],
+                |_, _| false,
+                None,
+            )
+            .map_err(CommandError::Attack)?
+            .into_iter()
+            .flat_map(|packet| packet.hits)
+            .nth(anchor_index)
+            .ok_or(CommandError::Attack(AttackError::InvalidTarget))
     }
 
     pub fn hit_frame(
@@ -2145,22 +2186,26 @@ impl BattleCommands {
         frame: i32,
         allocate_notice: impl FnMut() -> bool,
     ) -> Result<Vec<AttackReport>, CommandError> {
-        self.hit_frame_with_notices(
-            id,
-            frame,
-            true,
-            allocate_notice,
-            [false; ACTOR_SLOTS],
-            |_, _, _| false,
-            None,
-        )
+        Ok(self
+            .hit_frame_with_notices(
+                id,
+                frame,
+                [true; ACTOR_SLOTS],
+                allocate_notice,
+                [false; ACTOR_SLOTS],
+                |_, _, _| false,
+                None,
+            )?
+            .into_iter()
+            .flat_map(|packet| packet.hits)
+            .collect())
     }
 
     pub(super) fn hit_frame_with_notices(
         &mut self,
         id: ActionId,
         frame: i32,
-        target_at_rest: bool,
+        at_rest: [bool; ACTOR_SLOTS],
         allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
@@ -2168,7 +2213,7 @@ impl BattleCommands {
             &mut crate::openpal3::states::inventory::InventoryState,
             &crate::openpal3::loaders::stats::StatsData,
         )>,
-    ) -> Result<Vec<AttackReport>, CommandError> {
+    ) -> Result<Vec<PhysicalAttackPacket>, CommandError> {
         let slot = self.find(id)?;
         let mut command = self.queue[slot].unwrap();
         if command.kind != CommandKind::Attack {
@@ -2189,9 +2234,6 @@ impl BattleCommands {
         if command.consumed_markers & matched != 0 {
             return Err(CommandError::HitAlreadyConsumed);
         }
-        command.consumed_markers |= matched;
-        self.queue.set(slot, Some(command));
-        self.battle.advance_magic_sword_charge(command.source);
         let actor = self.battle.actor(command.source).unwrap();
         let count = if command.source >= 5 && frame != markers.primary {
             0
@@ -2204,6 +2246,9 @@ impl BattleCommands {
         } else {
             1
         };
+        command.consumed_markers |= matched;
+        self.queue.set(slot, Some(command));
+        self.battle.advance_magic_sword_charge(command.source);
         if count == 0 {
             return Ok(vec![]);
         }
@@ -2211,9 +2256,9 @@ impl BattleCommands {
         self.battle
             .resolve_physical_batch_with_notices(
                 command.source,
-                command.target,
+                command.attack_targets,
                 count,
-                target_at_rest,
+                at_rest,
                 allocate_notice,
                 visible,
                 |target, notice| publish(queue, target, notice),
@@ -2471,6 +2516,7 @@ impl BattleCommands {
                 captured_turn: 0,
                 presentation_done: false,
                 markers: None,
+                attack_targets: [false; ACTOR_SLOTS],
                 consumed_markers: 0,
                 spell: None,
                 flee: None,

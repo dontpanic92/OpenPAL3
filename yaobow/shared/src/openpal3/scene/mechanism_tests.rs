@@ -10022,6 +10022,226 @@ fn scene_with_nav_on(
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_field_barrier_needs_the_controlled_role_and_clears_live_navigation() {
+    verify_shipped_pal3_field_barrier("m01", "2", 4, 0, "We026", false);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+#[cfg(not(vita))]
+fn shipped_pal3_field_barrier_poison_fog_waits_for_particles_to_drain() {
+    verify_shipped_pal3_field_barrier("m16", "5", 20, 1, "We027", true);
+}
+
+fn verify_shipped_pal3_field_barrier(
+    map: &str,
+    block: &str,
+    id: u16,
+    required_role: i32,
+    break_sound: &str,
+    fog: bool,
+) {
+    use super::RoleController;
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    let vfs = Rc::new(packfs::init_virtual_fs(
+        std::env::var("PAL3_ASSET_PATH").unwrap(),
+        None,
+    ));
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        vfs.clone(),
+        GameType::PAL3,
+    ));
+    let authored = crate::openpal3::loaders::scn_loader::scn_load_from_file(
+        &vfs,
+        format!("/scene/{map}/{block}.scn"),
+        GameType::PAL3,
+    );
+    let (slot, node) = authored
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(_, node)| node.index == id)
+        .unwrap();
+    assert_eq!(
+        (node.node_type, node.ladder_nav_coord1.0, node.nav_layer),
+        (12, required_role, 0)
+    );
+    assert_eq!(node.name == "+0", fog);
+
+    let core = assets.load_scn(map, block);
+    let owner = core.get_component(IScnSceneComponent::uuid()).unwrap();
+    let scene = owner.inner::<ScnScene>();
+    scene.set_type37_global_switch(Some(false));
+    core.load();
+    let barrier = scene.get_root_object(i32::from(id)).unwrap();
+    assert!(barrier.visible());
+    let origin = scene.nav_min_coord(0);
+    let cell = |p: Vec3| {
+        (
+            ((p.x - origin.x) / 12.) as i32,
+            ((p.z - origin.z) / 12.) as i32,
+        )
+    };
+    let center = cell(node.position);
+    let collision_cell = {
+        let nav = scene.script_mutable_navigation().unwrap();
+        (center.0 - 4..=center.0 + 4)
+            .flat_map(|x| (center.1 - 4..=center.1 + 4).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                nav.cell(0, x, z)
+                    .is_some_and(|p| p.clearance > 1 && !p.walkable)
+                    && nav.interaction_line_visible(0, (x, z), (x, z), slot)
+            })
+            .expect("intact barrier should block an otherwise walkable cell")
+    };
+    let admitted_pose = |distances: &[f32]| {
+        let nav = scene.script_mutable_navigation().unwrap();
+        distances
+            .iter()
+            .flat_map(|&d| [(d, 0.), (-d, 0.), (0., d), (0., -d)])
+            .find_map(|(x, z)| {
+                let mut pos = Vec3::new(node.position.x + x, node.position.y, node.position.z + z);
+                let from = cell(pos);
+                if !nav.cell(0, from.0, from.1).is_some_and(|c| c.walkable)
+                    || !nav.interaction_line_visible(0, from, center, slot)
+                {
+                    return None;
+                }
+                pos.y = scene.get_height(0, (from.0 as f32, from.1 as f32)) + 1.;
+                Some(pos)
+            })
+            .expect("walkable interaction pose")
+    };
+    let near = admitted_pose(&[24., 30., 35.]);
+    let far = admitted_pose(&[48., 55., 60.]);
+    let blocked = |scene: &ScnScene| {
+        !scene
+            .script_mutable_navigation()
+            .unwrap()
+            .cell(0, collision_cell.0, collision_cell.1)
+            .unwrap()
+            .walkable
+    };
+
+    #[cfg(not(vita))]
+    if fog {
+        for _ in 0..200 {
+            scene.advance_scene_emitters_for_test(0.05);
+        }
+    }
+
+    if !fog {
+        let mut rect = [center.0, center.1, center.0, center.1];
+        let original_owner = {
+            let mut nav = scene.script_mutable_navigation_mut().unwrap();
+            let obstacle = (0..authored.nodes.len())
+                .find(|&i| {
+                    i != slot
+                        && nav.object(i).is_some_and(|object| {
+                            !object.predicate.pass_state && !matches!(object.predicate.kind, 5 | 22)
+                        })
+                })
+                .expect("independent blocking object");
+            let grid = nav.grid_mut(0).unwrap();
+            let original_owner = grid.object_at(center).unwrap_or(u8::MAX);
+            grid.write_rectangle(&mut rect, u8::try_from(obstacle).unwrap());
+            assert!(!nav.interaction_line_visible(0, cell(far), center, slot));
+            original_owner
+        };
+        let player = scene.get_role_entity(required_role).unwrap();
+        player.transform().borrow_mut().set_position(&far);
+        let owner = RoleController::get_role_controller(player.clone()).unwrap();
+        owner.inner::<RoleController>().set_active(true);
+        scene.set_mechanism_player(Some((player, 0)));
+        assert_eq!(scene.interact_mechanism(0, &far), Some(None));
+        assert_eq!(
+            scene.take_mechanism_notices(),
+            [assets.field_notice("outdist").unwrap()]
+        );
+        assert!(blocked(scene) && !scene.mechanism_input_locked());
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .grid_mut(0)
+            .unwrap()
+            .write_rectangle(&mut rect, original_owner);
+    }
+
+    for role in [1 - required_role, required_role] {
+        let player = scene.get_role_entity(role).unwrap();
+        let position = if role == required_role { far } else { near };
+        player.transform().borrow_mut().set_position(&position);
+        let role_owner = RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = role_owner.inner::<RoleController>();
+        controller.set_active(true);
+        scene.set_mechanism_player(Some((player.clone(), 0)));
+        assert_eq!(scene.interact_mechanism(0, &position), Some(None));
+        assert!(blocked(scene));
+        if role != required_role {
+            assert_eq!(
+                scene.take_mechanism_notices(),
+                [assets.field_notice("cantopen").unwrap()]
+            );
+            assert!(!scene.mechanism_input_locked());
+            assert!(scene.take_mechanism_sounds().is_empty());
+            continue;
+        }
+        assert!(scene.mechanism_input_locked());
+        assert_ne!(controller.active_animation_name(), "c07");
+        scene.update_mechanisms(0.05);
+        let approached = player.transform().borrow().position();
+        assert!(
+            Vec3::sub(&approached, &node.position).norm() < Vec3::sub(&far, &node.position).norm()
+        );
+        for _ in 0..30 {
+            if controller.active_animation_name() == "c07" {
+                break;
+            }
+            scene.update_mechanisms(0.02);
+        }
+        assert_eq!(controller.active_animation_name(), "c07");
+        scene.update_mechanisms(0.01);
+        assert!(scene.take_mechanism_sounds().is_empty());
+        player.update(10.);
+        player.update(0.01);
+        scene.update_mechanisms(0.01);
+        assert_eq!(scene.take_mechanism_sounds(), [break_sound]);
+        assert!(barrier.visible() && blocked(scene));
+        assert!(!scene.mechanism_input_locked());
+        barrier.update(10.);
+        scene.update_mechanisms(0.01);
+        #[cfg(not(vita))]
+        if fog {
+            assert!(barrier.visible() && blocked(scene));
+            for _ in 0..200 {
+                if !barrier.visible() {
+                    break;
+                }
+                scene.advance_scene_emitters_for_test(0.05);
+                scene.update_mechanisms(0.05);
+            }
+        }
+        assert!(!barrier.visible() && !blocked(scene));
+        assert!(scene.take_mechanism_sounds().is_empty());
+        assert_eq!(scene.interact_mechanism(0, &near), None);
+    }
+
+    let mut state = PersistentState::new("PAL3".into());
+    scene.snapshot_mechanisms(&mut state);
+    let restored = assets.load_scn(map, block);
+    let component = restored.get_component(IScnSceneComponent::uuid()).unwrap();
+    let scene = component.inner::<ScnScene>();
+    scene.set_type37_global_switch(Some(false));
+    restored.load();
+    assert!(blocked(scene));
+    scene.restore_mechanisms(&state);
+    assert!(!scene.get_root_object(i32::from(id)).unwrap().visible() && !blocked(scene));
+}
+
+#[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_opcode_187_rewinds_q01_door_and_keeps_it_stopped() {
     use crate::openpal3::comdef::IScnSceneComponent;

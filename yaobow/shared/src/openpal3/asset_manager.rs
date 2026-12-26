@@ -142,6 +142,10 @@ impl AssetManager {
             FieldPoisonMode::HalfMaximum => "p2",
             FieldPoisonMode::FivePercent => "p3",
         };
+        self.field_notice(key)
+    }
+
+    pub(super) fn field_notice(&self, key: &str) -> Option<String> {
         let text = self
             .vfs
             .read_to_end_from_gbk(self.basedata_path.join("datascript/lang.txt"))

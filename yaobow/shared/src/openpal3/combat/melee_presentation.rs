@@ -149,6 +149,7 @@ fn party_attack_sound_for_game(
 #[derive(Default)]
 pub struct MeleeStep {
     pub hits: Vec<AttackReport>,
+    pub(super) packet_criticals: Vec<bool>,
     pub(super) attack_markers: usize,
     pub attack_sounds: Vec<&'static str>,
     pub travel: Option<TravelStep>,
@@ -963,23 +964,34 @@ impl MeleePresentation {
                         ) {
                             result.attack_sounds.push(sound);
                         }
-                        result.hits.extend(
-                            commands
-                                .hit_frame_with_notices(
-                                    self.id,
-                                    marker,
-                                    target_at_rest(self.target)?,
-                                    &mut allocate_theft_notice,
-                                    visible,
-                                    &mut publish,
-                                    steal_inventory
-                                        .as_mut()
-                                        .map(|(inv, data)| (&mut **inv, *data)),
-                                )
-                                .map_err(|error| {
-                                    anyhow::anyhow!("Melee hit callback failed: {error:?}")
-                                })?,
-                        );
+                        let targets = commands.command_targets(self.id).map_err(|error| {
+                            anyhow::anyhow!("Invalid melee callback targets: {error:?}")
+                        })?;
+                        let mut at_rest = [false; ACTOR_SLOTS];
+                        for (target, selected) in targets.into_iter().enumerate() {
+                            if selected && commands.battle().physical_target_present(target) {
+                                at_rest[target] = target_at_rest(target)?;
+                            }
+                        }
+                        let packets = commands
+                            .hit_frame_with_notices(
+                                self.id,
+                                marker,
+                                at_rest,
+                                &mut allocate_theft_notice,
+                                visible,
+                                &mut publish,
+                                steal_inventory
+                                    .as_mut()
+                                    .map(|(inv, data)| (&mut **inv, *data)),
+                            )
+                            .map_err(|error| {
+                                anyhow::anyhow!("Melee hit callback failed: {error:?}")
+                            })?;
+                        for packet in packets {
+                            result.packet_criticals.push(packet.critical);
+                            result.hits.extend(packet.hits);
+                        }
                     }
                 }
                 self.phase = if step.finished {

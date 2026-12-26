@@ -748,8 +748,11 @@ Both titles draw a field minimap in the bottom-left HUD using their shipped map
 shutter, compass and player arrow. Click the compass to expand the nine-piece
 map frame from its bottom corner or hide it immediately. The map is drawn from
 scene NAV layers and pans around the controlled role. Outdoor town blocks
-start fully revealed. In exploration maps, cells continue revealing with
-the shutter closed and progress persists per scene and block across visits
+start fully revealed. On each scene entry, retail hides the entire field
+minimap, including the compass, for SCN category 1 (indoors), and shows it
+again in other categories without resetting the shutter (PAL3
+`0x422cb7`–`0x422cd3`, PAL3A `0x4228a0`–`0x4228b9`). In exploration maps,
+cells continue revealing with the shutter closed and progress persists per scene and block across visits
 and save/load. Older saves start without any
 recorded exploration. **M** also toggles the shutter in both titles: native to
 PAL3A and added to PAL3 as a control modernization. The PAL3A Ghost
@@ -758,10 +761,13 @@ on the setup camera when placing traps, and shows the ghost boss when its
 marker fits inside the map.
 
 PAL3 and PAL3A use the shipped 16-pixel bitmap font for save-list rows and
-play the original selection, scrolling, and dialog cues. PAL3 keeps its
-in-game Save/Load modes; PAL3A has separate Save, Load, and Delete buttons in
-System and only Load and Delete at the title screen. PAL3A's last slot (99)
-is reserved and cannot be changed through the browser.
+play the original selection, scrolling, and dialog cues. On confirmed
+System-menu saves, PAL3 (`0x4b3217`–`0x4b322c`) and PAL3A
+(`0x4a3005`–`0x4a3019`) play `wa029` once after the write attempt, whether
+or not it succeeded. Quick saves and agent saves do not use this cue.
+PAL3 keeps its in-game Save/Load modes; PAL3A has separate Save, Load, and
+Delete buttons in System and only Load and Delete at the title screen.
+PAL3A's last slot (99) is reserved and cannot be changed through the browser.
 
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
@@ -1230,24 +1236,39 @@ gained on success and the ingredients lost on either outcome.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 (`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
 `ShowChatRest` (119) loads the shared inn configuration and presents chat,
-rest and leave choices. Chat plays `wa001`, closes the panel, and dispatches
+rest and leave choices. The original vertical `FlagT/M/B` panel uses each
+title's `rawbtn` artwork, rectangles, and `AssisLang.lang` labels
+(`Lang348`–`Lang350`). Choose with a left press and release on the same
+row. PAL3A also supports Up/Down and Tab to focus a row, and Enter to
+activate the focused row; PAL3's choice panel is pointer-only.
+Retail layout and dispatch are at PAL3 `0x44b470` / `0x44b710` and PAL3A
+`0x450095` / `0x450c43`; PAL3A's focus handler is `0x44c608`.
+Chat plays `wa001`, closes the panel, and dispatches
 the configured `M_ID` scene procedure if nonzero. The script owns story
 checks, dialogue and any state changes; the inn does not charge for Chat.
 Ordinary Rest opens the authored innkeeper dialogue in both titles. Advance it
 with Space or a left click; closing it opens the separate localized price
-prompt. PAL3A plays `wa003` when that prompt opens. After an update has passed
-the 600 ms guard, the prompt accepts a fresh Enter (Yes), Escape (No), or
-button click. PAL3A also accepts Space for Yes. Both play `wa001` for either
-answer.
+prompt with the original `MUIDialog/Normal` artwork and title-specific
+bounds. PAL3A plays `wa003` when that prompt opens. After an update has passed
+the 600 ms guard, the prompt shows Yes and No and accepts a fresh Enter
+(Yes), Escape (No), or button click. PAL3A also accepts Space for Yes.
+Both play `wa001` for either answer.
 Cancel closes without spending, restoring resources, or running a continuation.
 Confirm runs the configured enough/not-enough script. The
-host waits for the enough script, then after more than one second restores
-party HP/MP (not Qi) and deducts the price. Paid settlement then updates
-`g_story` from `11101` to `11200` or `120301` to `120302` before starting the
-after-rest script. In PAL3A `Q10/N02` at `g_story == 140300`, choosing Rest
+paid transition waits for the enough-money script to finish, then fades to
+black over 2.5 seconds. PAL3 borrows the shared blackout (`0x44b242`); PAL3A
+uses an inn-local curtain (`0x4506e7`–`0x450842`). PAL3A checks the fade it
+has already displayed for Compose/Donate eligibility, pauses without
+resetting the fade, and resumes it after the interlude. Once black for
+**more than** 1000 ms, both restore party HP/MP (not Qi), deduct the price,
+and update `g_story` from `11101` to `11200` or `120301` to `120302`. Both
+then borrow the shared black-in effect (`0x44b34f` / `0x4508d4`), which holds
+the first update and runs until its 2.5-second duration is exceeded. Only
+after it finishes does the after-rest script start. In PAL3A `Q10/N02` at
+`g_story == 140300`, choosing Rest
 instead immediately starts scene procedure 2007, without a confirmation,
 charge, or ordinary rest settlement.
-The host dialog does not reproduce the retail transition visuals.
+Live Windows visual comparison remains unverified.
 
 ### Current PAL3 / PAL3A parity disposition
 
@@ -1814,7 +1835,7 @@ an approach stopping 48 units short, task 19, then work state 1. Task 19
 target, minus half the larger horizontal box extent, exceeds 108. A rejection
 clears queued work and displays `outdist`. Acceptance publishes work state 1;
 the object update (`0x42c840`) clears it and opens window 4, overlay mode 6.
-Slot confirmation reaches the save writer (`0x49fad5` → `0x4a24f4` →
+The load callback reaches the slot reader (`0x49fad5` → `0x4a24f4` →
 `0x522a3f`). Bounded native replay verified the inclusive completion cutoff,
 queue disposal, and overlay state with model bounds and UI calls supplied.
 This identifies the original behavior; it does not add an in-game save
@@ -1944,6 +1965,29 @@ procedure lookup and all eight shipped records have procedure zero.
 Kind 59 can enter ranking, but its handler at `0x426863` rejects
 keyboard action mode 1 and requires mode 2. A selectable target need not
 perform a manual action; it can still occupy the one selection slot.
+
+PAL3 kind 12 is a field barrier. The keyboard action compares the
+controlled party slot against the SCN integer at `+0x4c`; merely having
+the required member in the party is not enough. Wrong roles get the
+shipped `cantopen` notice. With the correct role, the handler requires
+physical distance below 600 and a clear live NAV ray (ignoring the
+barrier's own footprint, not terrain or other objects); failures get
+`outdist`. At horizontal distance below 37 it starts role action `c07`
+immediately; otherwise it approaches first. The target offset is 12
+units, except slot 2 uses the cached model radius (`0x425581`–`0x425759`).
+
+After the strike, PAL3 plays the authored role's break cue and runs the
+CVD at double speed or stops the `+0` poison-fog emitter from looping.
+The object still blocks the path until the CVD finishes or particle
+group 0 empties, then the native footprint write clears collision and
+the object becomes inactive (`0x42837f`–`0x42844e`, `0x4bd900`,
+`0x4bd990`). The saved inactive flag also removes the footprint on
+reload (`0x42ba4c`). The shipped `M01/2` wood barrier uses slot 0;
+`M16/5` object 20 is poison fog and uses slot 1. PAL3 has 166
+kind-12 records, including 30 `+0` fog records. PAL3A has a dormant
+kind-12 handler (`0x427c06`) but no shipped kind-12 records. Its kinds
+2 and 45 check a linked object, and kind 55 uses an action/approach
+check; none inherit PAL3's party-slot gate.
 
 PAL3A kind-20 script triggers now compete with other field objects on a
 keyboard press instead of using the early 50-unit sphere/AABB test.
@@ -3497,6 +3541,18 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x4d8400..0x4d86c0`,
 - Enemy physical target selection (`0x4d97f9`) skips Hermit (`23`,
   `invulnerable`) targets, and actors with Hermit/Wall/Mirror/Hold/Berserk no
   longer trigger `UnsupportedStatusOrFormation`.
+
+**PAL3/PAL3A normal weapon line damage.** Retail mask builders PAL3 `0x4ef980`
+and PAL3A `0x4e1374` capture targets before the attack animation. Enemy
+columns are slots `{5,8}`, `{6,10}`, and `{7,9}`. Enemy row anchors `5/7/10`
+select `{5,7,10}`, anchors `8/9` select `{8,9}`, and anchor `6` selects itself.
+Party lines use occupied formation tiles and rotate with the arena element.
+Back-row protection is an anchor-selection rule, not a filter on secondary
+hits. Each animation hit packet rolls critical once, checks rest separately
+for every captured recipient, and in PAL3A credits titles once per packet
+rather than per recipient. PAL3 Jing Tian's ordinary attacks use a column even
+with the Wooden Sword (`6601`); Magic Sword (`6603`) charge and release are
+separate from that pattern. PAL3A uses the equipped weapon's own subtype.
 
 **PAL3 Magic Sword release (`0x10d`, `battle.rs`, `commands.rs`, `ui_skin.rs`, `ui.rs`, `presentation_host.rs`).**
 Clean-room disassembly of `PAL3unpacked.exe` (`0x5196c0..0x519717`,

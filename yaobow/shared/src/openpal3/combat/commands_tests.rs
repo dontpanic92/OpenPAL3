@@ -2312,6 +2312,181 @@ fn timed_turns_apply_damage_only_at_the_marker_and_reject_duplicate_callbacks() 
 }
 
 #[test]
+fn normal_attack_keeps_queued_column_and_samples_each_target_at_the_marker() {
+    use super::super::battle::AttackPattern;
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut battle = battle();
+        battle.set_game(game);
+        let enemy = battle.actor(5).unwrap().clone();
+        for slot in [6, 8, 10] {
+            battle.set_actor_for_test(slot, Some(enemy.clone()));
+        }
+        let attacker = battle.actor_mut_for_test(0).unwrap();
+        attacker.attack_pattern = AttackPattern::Column;
+        attacker.can_reach_back = true;
+        attacker.reduced_pattern = true;
+        let mut commands = BattleCommands::new(battle);
+        commands.set_running(true);
+        let markers = AttackMarkers::NATIVE;
+        let id = commands.queue_attack_with_markers(0, 10, markers).unwrap();
+        let mask = std::array::from_fn(|slot| matches!(slot, 6 | 10));
+        assert_eq!(commands.command_targets(id), Ok(mask));
+        commands
+            .battle
+            .actor_mut_for_test(0)
+            .unwrap()
+            .attack_pattern = AttackPattern::Row;
+        commands.advance_to(0.125).unwrap();
+
+        let mut notices = Vec::new();
+        let packets = commands
+            .hit_frame_with_notices(
+                id,
+                markers.primary,
+                std::array::from_fn(|slot| slot != 6),
+                || true,
+                [false; ACTOR_SLOTS],
+                |_, slot, _| {
+                    notices.push(slot);
+                    true
+                },
+                None,
+            )
+            .unwrap();
+        let [packet] = packets.as_slice() else {
+            panic!("expected one attack packet");
+        };
+        assert_eq!(packet.hits.len(), 2);
+        assert!(
+            packet
+                .hits
+                .iter()
+                .all(|hit| hit.critical == packet.critical)
+        );
+        assert_eq!(packet.hits[0].outcome, AttackOutcome::Miss);
+        assert_eq!(packet.hits[1].recipient, Some(10));
+        assert!(packet.hits[1].hp_change < 0);
+        assert_eq!(notices, [6]);
+
+        commands
+            .battle
+            .actor_mut_for_test(6)
+            .unwrap()
+            .vitals
+            .removed = true;
+        let hits = commands.hit_frame(id, markers.secondary).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].recipient, Some(10));
+        for untouched in [5, 6, 8] {
+            assert_eq!(
+                commands
+                    .battle()
+                    .actor(untouched)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp,
+                10000
+            );
+        }
+    }
+}
+
+#[test]
+fn normal_attack_rolls_critical_once_per_multihit_packet_even_with_no_recipients() {
+    use super::super::battle::AttackPattern;
+
+    let fixture = battle();
+    let mut actor = fixture.actor(0).unwrap().clone();
+    actor.attack_pattern = AttackPattern::Row;
+    actor.hit_divisor = 2;
+    let actors = std::array::from_fn(|slot| match slot {
+        2 => Some(actor.clone()),
+        5 | 7 | 10 => fixture.actor(5).cloned(),
+        _ => None,
+    });
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut commands = BattleCommands::new(battle);
+    commands.set_running(true);
+    let markers = AttackMarkers::NATIVE;
+    let id = commands.queue_attack_with_markers(2, 7, markers).unwrap();
+    commands.advance_to(0.125).unwrap();
+    let mut draw_count = commands.battle().rng().draws();
+    for (marker, expected_hits) in [(markers.primary, 3), (markers.secondary, 0)] {
+        if expected_hits == 0 {
+            for target in [5, 7, 10] {
+                commands
+                    .battle
+                    .actor_mut_for_test(target)
+                    .unwrap()
+                    .vitals
+                    .removed = true;
+            }
+        }
+        let packets = commands
+            .hit_frame_with_notices(
+                id,
+                marker,
+                [false; ACTOR_SLOTS],
+                || true,
+                [false; ACTOR_SLOTS],
+                |_, _, _| false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(packets.len(), 2);
+        for packet in packets {
+            assert_eq!(packet.hits.len(), expected_hits);
+            assert!(
+                packet
+                    .hits
+                    .iter()
+                    .all(|hit| hit.critical == packet.critical)
+            );
+        }
+        draw_count += 2;
+        assert_eq!(commands.battle().rng().draws(), draw_count);
+    }
+}
+
+#[test]
+fn normal_attack_party_masks_use_rotated_tiles_and_keep_covered_secondaries() {
+    use super::super::battle::AttackPattern;
+
+    let mut battle = battle();
+    let actor = battle.actor(0).unwrap().clone();
+    for (slot, formation) in [(0, 2), (1, 4), (2, 6), (3, 5), (4, 1)] {
+        let mut actor = actor.clone();
+        actor.formation = formation;
+        battle.set_actor_for_test(slot, Some(actor));
+    }
+    battle.set_ground_element(1);
+    battle.actor_mut_for_test(5).unwrap().attack_pattern = AttackPattern::Row;
+    assert!(!battle.can_attack_back_role(5, 3));
+    assert_eq!(
+        battle.physical_attack_mask(5, 2),
+        std::array::from_fn(|slot| matches!(slot, 0 | 2 | 3)),
+    );
+    battle.set_ground_element(3);
+    assert_eq!(
+        battle.physical_attack_mask(5, 2),
+        std::array::from_fn(|slot| matches!(slot, 1 | 2 | 3)),
+    );
+    battle.actor_mut_for_test(5).unwrap().attack_pattern = AttackPattern::Column;
+    assert_eq!(
+        battle.physical_attack_mask(5, 2),
+        std::array::from_fn(|slot| slot == 2),
+    );
+    battle.set_ground_element(4);
+    assert_eq!(
+        battle.physical_attack_mask(5, 2),
+        std::array::from_fn(|slot| matches!(slot, 1 | 2)),
+    );
+}
+
+#[test]
 fn clock_errors_and_cancelled_or_reused_slots_do_not_execute_stale_commands() {
     let mut commands = BattleCommands::new(battle());
     commands.set_running(true);
@@ -3002,6 +3177,7 @@ fn original_melee_start_and_completion_match_meter_transitions() {
                 captured_turn: 0,
                 presentation_done: false,
                 markers: None,
+                attack_targets: std::array::from_fn(|slot| slot == target),
                 consumed_markers: 0,
                 spell: None,
                 flee: None,

@@ -773,6 +773,28 @@ impl EffectWorld {
     }
 
     #[cfg(not(vita))]
+    pub(in crate::openpal3) fn stop_particle_loop(&mut self, group: u32) {
+        let id = self.pool.instances().find_map(|(id, instance)| {
+            (instance.group_id == group && !instance.finished).then_some(id)
+        });
+        if let Some(id) = id
+            && let Ok(instance) = self.pool.payload_mut(id)
+            && let Playback::Particle(particle) = &mut instance.playback
+        {
+            particle.stop_first_emitter_loop();
+        }
+    }
+
+    #[cfg(not(vita))]
+    pub(in crate::openpal3) fn particle_group_has_units(&self, group: u32) -> bool {
+        self.pool.instances().any(|(_, instance)| {
+            instance.group_id == group
+                && !instance.finished
+                && matches!(&instance.payload.playback, Playback::Particle(particle) if particle.first_group_has_particles())
+        })
+    }
+
+    #[cfg(not(vita))]
     pub(in crate::openpal3) fn set_group_origin(&mut self, group: u32, origin: [f32; 3]) {
         let ids: Vec<_> = self
             .pool

@@ -16,6 +16,7 @@ pub enum SaveBrowserSound {
     Dialog,
     Scroll,
     Relayout,
+    SaveAttempt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +27,13 @@ pub(super) enum SlotAction {
 }
 
 impl SaveBrowserSound {
-    pub const ALL: [Self; 4] = [Self::Select, Self::Dialog, Self::Scroll, Self::Relayout];
+    pub const ALL: [Self; 5] = [
+        Self::Select,
+        Self::Dialog,
+        Self::Scroll,
+        Self::Relayout,
+        Self::SaveAttempt,
+    ];
 
     pub fn asset(self) -> &'static str {
         match self {
@@ -34,6 +41,7 @@ impl SaveBrowserSound {
             Self::Dialog => "wa003",
             Self::Scroll => "wa004",
             Self::Relayout => "wa016",
+            Self::SaveAttempt => "wa029",
         }
     }
 }

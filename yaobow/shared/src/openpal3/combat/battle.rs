@@ -79,6 +79,7 @@ pub struct PhysicalActor {
     pub poison_immune: bool,
     pub unsupported_turn_effects: bool,
     pub reduced_pattern: bool,
+    pub(super) attack_pattern: AttackPattern,
     /// Native `[role + 0x28a] || [role + 0x28b]` (`IsAttackColumn` / `IsAttackAll`):
     /// allows normal attacks to bypass back-row blocking in `CanAttackBackRole`
     /// (`PAL3 0x4f0220` / `PAL3A 0x4e1a03`).
@@ -169,6 +170,7 @@ impl PhysicalActor {
         actor.qi_gain = self.qi_gain;
         actor.poison_immune = self.poison_immune;
         actor.reduced_pattern = self.reduced_pattern;
+        actor.attack_pattern = self.attack_pattern;
         actor.can_reach_back = self.can_reach_back;
         actor.element_table = self.element_table;
         actor.steal_pool = self.steal_pool;
@@ -473,6 +475,7 @@ impl PhysicalActor {
             poison_immune: false,
             unsupported_turn_effects: false,
             reduced_pattern: false,
+            attack_pattern: AttackPattern::Single,
             can_reach_back: false,
             double_damage: false,
             reflect: false,
@@ -610,6 +613,18 @@ pub struct AttackReport {
     pub theft: Option<TheftReport>,
     /// Item ID whose stack was stolen from the player's inventory by enemy attack `914` (`0x4f2202`).
     pub stolen_player_item: Option<u32>,
+}
+
+pub(super) struct PhysicalAttackPacket {
+    pub critical: bool,
+    pub hits: Vec<AttackReport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AttackPattern {
+    Single,
+    Row,
+    Column,
 }
 
 /// Native `0x40d2be..0x40d32d`: inventory `TypeArrayBuild` category `0x0e` filter
@@ -1656,14 +1671,14 @@ impl BattleState {
         self.resolve_physical_effect(source, target, &mut || true, Some((inventory, data)))
     }
 
-    /// An already-started native marker can dispatch multiple effects without
-    /// yielding to death presentation. HP zero is not completed actor removal.
+    /// One marker can emit multiple packets. Each rolls critical once and scans
+    /// the captured slots in ascending order before death presentation can run.
     pub(super) fn resolve_physical_batch_with_notices(
         &mut self,
         source: usize,
-        target: usize,
+        targets: [bool; ACTOR_SLOTS],
         count: usize,
-        target_at_rest: bool,
+        at_rest: [bool; ACTOR_SLOTS],
         mut allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
@@ -1671,8 +1686,15 @@ impl BattleState {
             &mut crate::openpal3::states::inventory::InventoryState,
             &StatsData,
         )>,
-    ) -> Result<Vec<AttackReport>, AttackError> {
-        self.validate_effect_pair(source, target)?;
+    ) -> Result<Vec<PhysicalAttackPacket>, AttackError> {
+        if self.actor(source).is_none() {
+            return Err(AttackError::InvalidActor);
+        }
+        for (target, selected) in targets.into_iter().enumerate() {
+            if selected && self.physical_target_present(target) {
+                self.validate_effect_pair(source, target)?;
+            }
+        }
         if source >= 5
             && self
                 .actor(source)
@@ -1681,23 +1703,32 @@ impl BattleState {
         {
             return Err(AttackError::UnsupportedOnHitEffect);
         }
-        let mut reports = Vec::with_capacity(count);
+        let mut packets = Vec::with_capacity(count);
         for _ in 0..count {
-            reports.push(
-                self.resolve_physical_effect_with_notices(
-                    source,
-                    target,
-                    target_at_rest,
-                    &mut allocate_notice,
-                    visible,
-                    &mut publish,
-                    steal_inventory
-                        .as_mut()
-                        .map(|(inv, data)| (&mut **inv, *data)),
-                )?,
-            );
+            let critical = self.roll_physical_critical(source);
+            let mut hits = Vec::new();
+            for (target, selected) in targets.into_iter().enumerate() {
+                if !selected || !self.physical_target_present(target) {
+                    continue;
+                }
+                hits.push(
+                    self.resolve_physical_effect_with_notices(
+                        source,
+                        target,
+                        critical,
+                        at_rest[target],
+                        &mut allocate_notice,
+                        visible,
+                        &mut publish,
+                        steal_inventory
+                            .as_mut()
+                            .map(|(inv, data)| (&mut **inv, *data)),
+                    )?,
+                );
+            }
+            packets.push(PhysicalAttackPacket { critical, hits });
         }
-        Ok(reports)
+        Ok(packets)
     }
 
     fn resolve_physical_effect(
@@ -1710,9 +1741,19 @@ impl BattleState {
             &StatsData,
         )>,
     ) -> Result<AttackReport, AttackError> {
+        if source >= 5
+            && self
+                .actor(source)
+                .is_some_and(|attacker| attacker.normal_attack == 914)
+            && steal_inventory.is_none()
+        {
+            return Err(AttackError::UnsupportedOnHitEffect);
+        }
+        let critical = self.roll_physical_critical(source);
         self.resolve_physical_effect_with_notices(
             source,
             target,
+            critical,
             true,
             allocate_notice,
             [false; ACTOR_SLOTS],
@@ -2079,10 +2120,21 @@ impl BattleState {
         }
     }
 
+    fn roll_physical_critical(&mut self, source: usize) -> bool {
+        let luck = self.actor(source).unwrap().effective_luck();
+        let chance = if luck > 0 {
+            (f64::from(luck / 2).sqrt() * 10.0) as i32
+        } else {
+            0
+        };
+        self.roll_percent(chance)
+    }
+
     fn resolve_physical_effect_with_notices(
         &mut self,
         source: usize,
         target: usize,
+        critical: bool,
         target_at_rest: bool,
         allocate_notice: &mut impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
@@ -2097,16 +2149,6 @@ impl BattleState {
             .actor(target)
             .ok_or(AttackError::InvalidTarget)?
             .clone();
-        if source >= 5 && attacker.normal_attack == 914 && steal_inventory.is_none() {
-            return Err(AttackError::UnsupportedOnHitEffect);
-        }
-        let attacker_luck = attacker.effective_luck();
-        let critical_chance = if attacker_luck > 0 {
-            (f64::from(attacker_luck / 2).sqrt() * 10.0) as i32
-        } else {
-            0
-        };
-        let critical = self.roll_percent(critical_chance);
         let mut report = AttackReport {
             outcome: AttackOutcome::Blocked,
             critical,
@@ -2276,6 +2318,63 @@ impl BattleState {
     ///   slot `10` is enabled, not removed, and alive (`hp > 0`).
     pub fn can_attack_back_role(&self, source: usize, target: usize) -> bool {
         Self::can_attack_back_role_in_actors(&self.actors, self.ground_element, source, target)
+    }
+
+    pub(super) fn physical_target_present(&self, target: usize) -> bool {
+        self.actor(target).is_some_and(|actor| {
+            actor.vitals.enabled && !actor.vitals.removed && !actor.escaped && !actor.imbibed_nimbus
+        })
+    }
+
+    /// Retail PAL3 0x4ef980 / PAL3A 0x4e1374 expand the selected side once.
+    /// Back-role admission applies to the anchor, not to secondary hits.
+    pub(super) fn physical_attack_mask(&self, source: usize, anchor: usize) -> [bool; ACTOR_SLOTS] {
+        let attacker = self.actor(source).unwrap();
+        let target = self.actor(anchor).unwrap();
+        // Party rows and columns use the rotated stage tables, not actor slot order.
+        let party_lines = match self.ground_element {
+            1 => [4, 3, 2, 5, 1],
+            2 => [3, 5, 4, 1, 2],
+            3 => [1, 2, 5, 4, 3],
+            4 => [5, 1, 3, 2, 4],
+            5 => [2, 4, 1, 3, 5],
+            _ => [0; 5],
+        };
+        let [a, b, c, d, e] = party_lines;
+        std::array::from_fn(|slot| {
+            if slot == anchor {
+                return true;
+            }
+            if (slot < 5) != (anchor < 5) || slot == source || !self.physical_target_present(slot) {
+                return false;
+            }
+            let candidate = self.actor(slot).unwrap();
+            if candidate.vitals.current.hp <= 0 {
+                return false;
+            }
+            match (attacker.attack_pattern, anchor) {
+                (AttackPattern::Single, _) => false,
+                (AttackPattern::Row, 5 | 7 | 10) => matches!(slot, 5 | 7 | 10),
+                (AttackPattern::Row, 8 | 9) => matches!(slot, 8 | 9),
+                (AttackPattern::Row, 6) => false,
+                (AttackPattern::Column, 5 | 8) => matches!(slot, 5 | 8),
+                (AttackPattern::Column, 6 | 10) => matches!(slot, 6 | 10),
+                (AttackPattern::Column, 7 | 9) => matches!(slot, 7 | 9),
+                (pattern, _) if a != 0 => {
+                    let matches_line = |line: &[i32]| {
+                        line.contains(&target.formation) && line.contains(&candidate.formation)
+                    };
+                    match pattern {
+                        AttackPattern::Row => matches_line(&[a, b]) || matches_line(&[c, d, 6]),
+                        AttackPattern::Column => {
+                            matches_line(&[a, c]) || matches_line(&[6, e]) || matches_line(&[b, d])
+                        }
+                        AttackPattern::Single => false,
+                    }
+                }
+                _ => false,
+            }
+        })
     }
 
     pub(super) fn can_attack_back_role_in_actors(
@@ -4671,6 +4770,7 @@ impl BattleState {
         let speed_delta = actor.effective_speed();
         actor.attributes.speed = actor.attributes.speed.saturating_add(speed_delta).max(0);
         actor.reduced_pattern = false;
+        actor.attack_pattern = AttackPattern::Single;
         actor.can_reach_back = false;
         let new_speed = actor.effective_speed();
         self.timeline.update_speed(slot, new_speed);
@@ -4696,6 +4796,7 @@ impl BattleState {
         actor.attributes.speed = actor.attributes.speed.saturating_add(speed_delta).max(0);
         if actor.weapon_subtype == 2 {
             actor.reduced_pattern = true;
+            actor.attack_pattern = AttackPattern::Row;
         }
         let new_speed = actor.effective_speed();
         self.timeline.update_speed(slot, new_speed);

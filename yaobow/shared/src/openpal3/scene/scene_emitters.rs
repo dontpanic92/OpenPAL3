@@ -25,6 +25,7 @@ use super::RoleController;
 #[derive(Default)]
 pub(super) struct SceneEmitters {
     nodes: Vec<Emitter>,
+    barrier_fog: Vec<BarrierFog>,
     pending_direct: Vec<(Vec3, i32)>,
     pending_preload: Vec<i32>,
     pending_round: Vec<(Vec3, i32)>,
@@ -35,6 +36,12 @@ pub(super) struct SceneEmitters {
     protagonist_smoke: Option<ProtagonistSmoke>,
     time: f32,
     faulted: bool,
+}
+
+struct BarrierFog {
+    anchor: ComRc<IEntity>,
+    group: Option<u32>,
+    failed: bool,
 }
 
 struct ProtagonistSmoke {
@@ -191,6 +198,38 @@ impl SceneEmitters {
         self.pending_direct.push((position, effect));
     }
 
+    pub(super) fn register_barrier_fog(&mut self, anchor: ComRc<IEntity>) {
+        self.barrier_fog.push(BarrierFog {
+            anchor,
+            group: None,
+            failed: false,
+        });
+    }
+
+    pub(super) fn break_barrier_fog(&mut self, anchor: &ComRc<IEntity>) {
+        if let Some(group) = self.barrier_fog_group(anchor)
+            && let Some(playback) = &mut self.playback
+        {
+            playback.world.stop_particle_loop(group);
+        }
+    }
+
+    pub(super) fn barrier_fog_has_particles(&self, anchor: &ComRc<IEntity>) -> bool {
+        !self.faulted
+            && self.barrier_fog_group(anchor).is_some_and(|group| {
+                self.playback
+                    .as_ref()
+                    .is_some_and(|playback| playback.world.particle_group_has_units(group))
+            })
+    }
+
+    fn barrier_fog_group(&self, anchor: &ComRc<IEntity>) -> Option<u32> {
+        self.barrier_fog
+            .iter()
+            .find(|fog| fog.anchor.name() == anchor.name())?
+            .group
+    }
+
     pub(super) fn preload(&mut self, effect: i32) {
         self.pending_preload.push(effect);
     }
@@ -297,6 +336,7 @@ impl SceneEmitters {
                 && self.pending_preload.is_empty()
                 && self.pending_round.is_empty()
                 && !self.nodes.iter().any(|node| node.anchor.visible())
+                && !self.barrier_fog.iter().any(|fog| fog.anchor.visible())
             {
                 return Ok(vec![]);
             }
@@ -308,6 +348,27 @@ impl SceneEmitters {
             )?);
         }
         let playback = self.playback.as_mut().unwrap();
+        for fog in &mut self.barrier_fog {
+            if !fog.anchor.visible() {
+                if let Some(group) = fog.group.take() {
+                    playback.world.remove_group(group);
+                }
+            } else {
+                let position = fog.anchor.transform().borrow().position();
+                let origin = [-position.x, position.y, -position.z];
+                if let Some(group) = fog.group {
+                    playback.world.set_group_origin(group, origin);
+                } else if !fog.failed {
+                    match playback.spawn_particle("effect/gbparticle/poisonfog.par", origin) {
+                        Ok(group) => fog.group = Some(group),
+                        Err(error) => {
+                            log::warn!("Cannot start PAL3 barrier fog: {error:#}");
+                            fog.failed = true;
+                        }
+                    }
+                }
+            }
+        }
         for node in self.nodes.iter_mut().filter(|node| !node.anchor.visible()) {
             // PAL3A's object-active handlers explicitly stop the effect. PAL3
             // stops ticking the emitter but leaves its effect manager to drain it.

@@ -4737,10 +4737,10 @@ impl BattlePresentationHost {
         } else {
             None
         };
-        for hit in &step.hits {
-            if let Some(source) = title_source {
+        if let Some(source) = title_source {
+            for &critical in &step.packet_criticals {
                 // PAL3A credits the critical roll first, regardless of the target outcome.
-                if hit.critical {
+                if critical {
                     report
                         .attack_title_events
                         .push(AttackTitleEvent::for_critical(source));
@@ -4749,6 +4749,8 @@ impl BattlePresentationHost {
                     .attack_title_events
                     .push(AttackTitleEvent::Normal(source));
             }
+        }
+        for hit in &step.hits {
             if let Some(item_id) = hit.stolen_player_item {
                 report.stolen_player_items.push(item_id);
             }

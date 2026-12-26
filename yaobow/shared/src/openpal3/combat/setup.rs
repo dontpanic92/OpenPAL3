@@ -1,7 +1,7 @@
 use super::{
     CombatRng,
     ai::EnemyAiProfile,
-    battle::{BattleState, PhysicalActor},
+    battle::{AttackPattern, BattleState, PhysicalActor},
     encounters::EncounterApproach,
     loot::StealPool,
     sword::MagicSwordCharge,
@@ -120,7 +120,7 @@ impl BattleSetup {
             let weapon = data
                 .item(weapon_id)
                 .ok_or(SetupError::UnknownEquipment(weapon_id))?;
-            let (mut reduced, mut can_reach_back) = if data.game() == crate::GameType::PAL3A {
+            let mut pattern = if data.game() == crate::GameType::PAL3A {
                 // Native PAL3A `0x4df9de..0x4dfa42` (`0x4dfade` jump table):
                 // subtype 0 rolls 30% (`+0x289` row vs `+0x28a` column/reach-back);
                 // subtypes 2, 10 set `+0x289` only; subtypes 4, 9 set `+0x28a` (`can_reach_back`);
@@ -128,15 +128,15 @@ impl BattleSetup {
                 match weapon.subtype {
                     0 => {
                         if rng.next_u15() % 1024 < 307 {
-                            (true, false)
+                            AttackPattern::Row
                         } else {
                             rng.next_u15();
-                            (true, true)
+                            AttackPattern::Column
                         }
                     }
-                    2 | 10 => (true, false),
-                    4 | 9 => (true, true),
-                    _ => (false, false),
+                    2 | 10 => AttackPattern::Row,
+                    4 | 9 => AttackPattern::Column,
+                    _ => AttackPattern::Single,
                 }
             } else {
                 // Native PAL3 `0x4eda07..0x4edac3` (`0x4edc1c` jump table):
@@ -145,21 +145,20 @@ impl BattleSetup {
                 match weapon.subtype {
                     0 => {
                         if rng.next_u15() % 1024 < 307 {
-                            (true, false)
+                            AttackPattern::Row
                         } else {
                             rng.next_u15();
-                            (true, true)
+                            AttackPattern::Column
                         }
                     }
-                    1 | 3 => (true, true),
-                    4 | 7 => (true, false),
-                    _ => (false, false),
+                    1 | 3 => AttackPattern::Column,
+                    4 | 7 => AttackPattern::Row,
+                    _ => AttackPattern::Single,
                 }
             };
             if data.game() != crate::GameType::PAL3A && role == 0 {
                 // Native PAL3 `0x4edacc..0x4edb13`: Jingtian always sets `+0x28a = 1, +0x289 = 0`.
-                reduced = true;
-                can_reach_back = true;
+                pattern = AttackPattern::Column;
             }
             if !party.contains(role as i32) {
                 continue;
@@ -177,8 +176,9 @@ impl BattleSetup {
             for (index, &value) in character.poisons().iter().enumerate() {
                 actor.poison.active[index] = value != 0;
             }
-            actor.reduced_pattern = reduced;
-            actor.can_reach_back = can_reach_back;
+            actor.attack_pattern = pattern;
+            actor.reduced_pattern = pattern != AttackPattern::Single;
+            actor.can_reach_back = pattern == AttackPattern::Column;
             actor.hit_divisor = weapon.hit_divisor.max(1);
             actor.weapon_subtype = weapon.subtype;
             actor.magic_sword =
@@ -413,6 +413,13 @@ pub(crate) fn build_enemy_actor(
     } else {
         matches!(actor.normal_attack, 918..=920 | 923 | 928)
     };
+    actor.attack_pattern = if actor.can_reach_back {
+        AttackPattern::Column
+    } else if actor.reduced_pattern {
+        AttackPattern::Row
+    } else {
+        AttackPattern::Single
+    };
     actor.element_table = definition.attack_elements.map(|value| {
         let value = value as u32;
         (value << 16) | value
@@ -425,6 +432,84 @@ mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
     use serde::Deserialize;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_weapons_select_retail_normal_attack_patterns() {
+        use AttackPattern::{Column, Row, Single};
+
+        for (game, asset_path, database, weapons, alternate) in [
+            (
+                crate::GameType::PAL3,
+                "PAL3_ASSET_PATH",
+                "PAL3_Softstar.gdb",
+                [
+                    (6603, Column),
+                    (82201, Single),
+                    (82111, Row),
+                    (82301, Column),
+                    (82007, Column),
+                ],
+                (6601, Column),
+            ),
+            (
+                crate::GameType::PAL3A,
+                "PAL3A_ASSET_PATH",
+                "PAL3A_Softstar.gdb",
+                [
+                    (82110, Row),
+                    (82209, Column),
+                    (82301, Single),
+                    (82409, Row),
+                    (82508, Column),
+                ],
+                (82101, Single),
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(asset_path).unwrap(), None);
+            let bytes = vfs
+                .read_to_end(format!("/basedata/basedata/cbdata/{database}"))
+                .unwrap();
+            let combat = vfs
+                .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap();
+            let data = StatsData::load_for_game(&bytes, &combat, game).unwrap();
+            let mut party = PartyState::default();
+            let mut stats = StatsState::default();
+            for (role, (id, _)) in weapons.into_iter().enumerate() {
+                party.set_in_team(role as i32, true);
+                for slot in 0..5 {
+                    stats.set_equipment(role as i32, slot, None, &data);
+                }
+                stats.set_equipment(role as i32, 5, Some(id), &data);
+            }
+            for (role_zero_weapon, role_zero_pattern) in [weapons[0], alternate] {
+                stats.set_equipment(0, 5, Some(role_zero_weapon), &data);
+                let battle = BattleSetup::new(
+                    &party,
+                    &stats,
+                    &MagicState::default(),
+                    &data,
+                    [None; 6],
+                    Opening::PartyReady,
+                    CombatRng::new(1),
+                    0,
+                )
+                .unwrap()
+                .battle;
+                for (role, (_, expected)) in weapons.into_iter().enumerate() {
+                    let actor = battle.actor(role).unwrap();
+                    let expected = if role == 0 {
+                        role_zero_pattern
+                    } else {
+                        expected
+                    };
+                    assert_eq!(actor.attack_pattern, expected, "{game:?} slot {role}");
+                    assert_eq!(actor.magic_sword, role == 0 && role_zero_weapon == 6603);
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]

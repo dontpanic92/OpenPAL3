@@ -5,7 +5,7 @@ use fileformats::pal3::particle::{ParticleFile, ParticleParameters};
 use super::{
     effect_playback::PlaybackError,
     particle_birth::{create_particle, native_byte},
-    particle_emission::compute_emission,
+    particle_emission::compute_emission_with_loop,
     particle_parameters::{sample_components, sample_curve},
     particle_runtime::{ParticleGroupState, ParticleRuntime, X87},
     particle_shapes::{ParticleEmitterShape, ParticleRng},
@@ -194,6 +194,7 @@ pub(super) fn simulate_group(
         rng,
         birth_budget,
         true,
+        None,
     )
 }
 
@@ -208,6 +209,7 @@ pub(super) fn simulate_group_with_emission(
     rng: &mut ParticleRng,
     birth_budget: &mut usize,
     emit: bool,
+    loop_override: Option<bool>,
 ) -> Result<(), PlaybackError> {
     if group.live > group.capacity
         || group.units.len() < group.live
@@ -229,13 +231,14 @@ pub(super) fn simulate_group_with_emission(
         .get(binding.parameter as usize)
         .ok_or(PlaybackError::InvalidParameters)?;
     if emit {
-        let count = usize::try_from(compute_emission(
+        let count = usize::try_from(compute_emission_with_loop(
             emitter,
             group.elapsed,
             delta,
             &mut group.emitter_data,
             &mut group.remainder,
             rng,
+            loop_override,
         )?)
         .map_err(|_| PlaybackError::InvalidParameters)?;
         let attempts = if definition.settings[1] == 0 {
@@ -286,8 +289,29 @@ impl ParticleRuntime {
         shapes: &[ParticleEmitterShape],
         shape_matrices: &[[f32; 16]],
         rng: &mut ParticleRng,
+        birth_budget: usize,
+        emit: bool,
+    ) -> Result<bool, PlaybackError> {
+        self.drain_simulated_with_loop_override(
+            world,
+            shapes,
+            shape_matrices,
+            rng,
+            birth_budget,
+            emit,
+            None,
+        )
+    }
+
+    pub(super) fn drain_simulated_with_loop_override(
+        &mut self,
+        world: [f32; 16],
+        shapes: &[ParticleEmitterShape],
+        shape_matrices: &[[f32; 16]],
+        rng: &mut ParticleRng,
         mut birth_budget: usize,
         emit: bool,
+        first_emitter_loop: Option<bool>,
     ) -> Result<bool, PlaybackError> {
         self.drain_with(world, |definition, index, group, delta| {
             let emitter = definition.groups[index].emitter as usize;
@@ -306,6 +330,11 @@ impl ParticleRuntime {
                 rng,
                 &mut birth_budget,
                 emit,
+                if emitter == 0 {
+                    first_emitter_loop
+                } else {
+                    None
+                },
             )
         })
     }

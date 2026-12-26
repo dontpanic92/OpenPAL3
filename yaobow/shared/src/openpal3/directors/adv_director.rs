@@ -987,6 +987,7 @@ impl IDirectorImpl for AdventureDirector {
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]
             props.submit_scene_emitters();
+            props.sce_vm.state().draw_inn_transition();
             props.sce_vm.state().finish_native_fades(None, true);
             return None;
         }
