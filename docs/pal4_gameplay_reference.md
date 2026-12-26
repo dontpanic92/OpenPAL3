@@ -24189,8 +24189,45 @@ still recenter the camera at `world_center - 0.5 * far * camera_at`
 pass is separate from the proxy mask draw (`0x5fbc80`, `0x5fbd60`);
 the clump receiver callback culls against projector bounds before
 temporarily replacing the draw pipeline (`0x5fc140`). Both retail dumps
-dispatch either the projected world/clump pipeline (`0x5fc3a0`,
-`0x5fc140`) or the world-triangle fallback (`0x5fd2b0`, callback
+have the same actor receiver wrapper (`0x666840`): it checks actor state,
+conditionally tests the transformed sphere, and requires the three
+shadow fields before entering the projector receiver pass (`0x5fbc80`).
+It does not query floor
+support or compare actor height against terrain. A high actor can pass
+actor admission without the projection reaching any supported receiver.
+An instruction replay in both dumps used the real sphere test with
+fixture camera planes at ±250 and a radius-10 sphere. The receiver call was
+reached at Y=0 and Y=200, but not at Y=275, with actor state `+0x24`
+cleared, or without the shadow fields. That replay stops at the
+receiver entry, before gathering or drawing triangles.
+OpenPAL4 similarly has no grounded-caster requirement; it only emits the
+combined mask/receiver packet when the fallback receiver query finds geometry.
+
+The shipped `M06` block `2` / sidecar `2A` provides a stock placement:
+`MN001` is visible, uses `103.dff` and `103_shadow.dff`, and starts at
+`(896.246, 6.700, 212.382)` with yaw 278 degrees. At that XZ the
+navigation floor is Y=0.7, while the BSP collision receiver is Y=0.
+Using the authored `MC001.cam` entry `001` pose with reconstructed 4:3
+camera planes, the two retail dumps and OpenPAL4 all admit the actor
+and accept six receiver triangles, all at Y=0 before the render bias.
+Controlled vertical lifts keep the stock actor, yaw and BSP fixed:
+at +63.625 the lower query bound is -0.0215 and the same six
+triangles survive; at +63.65625 it is +0.0097 and none survive, even
+though the caster is still admitted. The sphere remains admitted at
++120 with no triangles; at +300 it is outside the camera frustum.
+The cutoff is the query box clearing the receiver, not a floor or
+airborne gate on the actor.
+
+The retail replays execute the actor wrapper, the sphere test,
+the fallback query bounds, the triangle-box primitive, and the
+triangle acceptance callback. They use reconstructed camera and
+projector matrices and independently enumerate the shipped collision
+faces, rather than running the full native world traversal or drawing
+pixels. The lifted poses are controls, not authored animation frames.
+No field caster-admission mismatch was found in these samples.
+
+Both retail dumps dispatch either the projected world/clump pipeline
+(`0x5fc3a0`, `0x5fc140`) or the world-triangle fallback (`0x5fd2b0`, callback
 `0x5fd4e0`) from the same runtime flag. The fallback uses clamp
 addressing, linear filtering, and disables depth writes during the
 overlay. For the shipped positive shadow strength, it blends with
