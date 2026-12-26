@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -414,6 +414,7 @@ pub struct Pal4Scene {
     party_root: Option<ComRc<IEntity>>,
     pub(crate) player_interaction_diameters: [f32; 4],
     pub(crate) events: Vec<EvfEvent>,
+    hidden_projected_evfs: RefCell<HashSet<usize>>,
     pub(crate) module: Option<Rc<RefCell<ScriptModule>>>,
     /// Engine-owned `Pal4GameContext` CCW shared with the four
     /// scripted `Pal4ActorController` wrappers. `set_active_leader`
@@ -543,6 +544,7 @@ pub(crate) enum SceneInteraction {
     Camera(ComRc<IEntity>),
     FieldSave,
     NpcWithoutCallback,
+    EvfWithoutCallback,
     Script(String),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
@@ -744,14 +746,7 @@ impl Pal4Scene {
             .filter_map(|npc| {
                 let shadow = project(npc)?;
                 let name = npc.name();
-                let (key, _, invalid) = encoding_rs::GBK.encode(&name);
-                let key = if invalid {
-                    // Mod names outside the retail encoding have no native byte key.
-                    name.into_bytes()
-                } else {
-                    key.into_owned()
-                };
-                Some((key, shadow))
+                Some((Self::npc_name_key(&name).into_owned(), shadow))
             })
             .collect::<Vec<_>>();
         npc_shadows.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -938,6 +933,7 @@ impl Pal4Scene {
             ])),
             party_root: None,
             events: vec![],
+            hidden_projected_evfs: RefCell::default(),
             player_interaction_diameters: [0.; 4],
             module: None,
             game_context: None,
@@ -1083,14 +1079,36 @@ pub struct StageProgress {
 }
 
 fn evf_vertices(event: &EvfEvent) -> Vec<Vec3> {
+    iter_evf_vertices(event).collect()
+}
+
+fn iter_evf_vertices(event: &EvfEvent) -> impl Iterator<Item = Vec3> + '_ {
+    event.vertices.iter().map(|trigger| {
+        let center = &trigger.center;
+        Vec3::new(center.x, center.y, center.z)
+    })
+}
+
+fn evf_callback(event: &EvfEvent) -> Option<String> {
     event
-        .vertices
-        .iter()
-        .map(|trigger| {
-            let center = &trigger.center;
-            Vec3::new(center.x, center.y, center.z)
-        })
-        .collect()
+        .function
+        .function
+        .to_string()
+        .ok()
+        .filter(|f| !f.is_empty())
+}
+
+fn projected_evf_ray_distance(
+    event: &EvfEvent,
+    ray: &super::field_picker::ProjectedEvfRay,
+) -> Option<f32> {
+    super::field_picker::intersect_projected_evf(
+        ray,
+        &evf_vertices(event),
+        event.unknown,
+        event.unknown4 != 0,
+        event.unknown5 != 0,
+    )
 }
 
 fn register_movement_evf(
@@ -2233,6 +2251,7 @@ impl Pal4SceneLoader {
             party_root: self.party_root.take(),
             player_interaction_diameters,
             events: std::mem::take(&mut self.events),
+            hidden_projected_evfs: RefCell::default(),
             module: Some(module),
             game_context: Some(game_context),
             npc_floor: self.npc_floor.take().map(Rc::new),
@@ -3573,7 +3592,12 @@ impl Pal4Scene {
         else {
             return;
         };
-        // The native true branch also removes first, putting the registration at the tail.
+        if visible {
+            self.hidden_projected_evfs.borrow_mut().remove(&id);
+        } else {
+            self.hidden_projected_evfs.borrow_mut().insert(id);
+        }
+        // Only the movement registration is reinserted at the tail.
         if let Some(game) = self
             .game_context
             .as_ref()
@@ -3589,6 +3613,47 @@ impl Pal4Scene {
                 }
             }
         }
+    }
+
+    fn projected_class5_evf(
+        &self,
+        ray: &super::field_picker::ProjectedEvfRay,
+    ) -> Option<(usize, &EvfEvent)> {
+        let hidden = self.hidden_projected_evfs.borrow();
+        if !self
+            .events
+            .iter()
+            .enumerate()
+            .any(|(id, event)| event.event_class == 5 && !hidden.contains(&id))
+        {
+            return None;
+        }
+        let hits = self.events.iter().enumerate().filter_map(|(id, event)| {
+            if hidden.contains(&id) {
+                return None;
+            }
+            projected_evf_ray_distance(event, ray).map(|distance| (id, distance))
+        });
+        let (id, _) = super::field_picker::pick_closest_first_visited(hits)?;
+        let event = &self.events[id];
+        (event.event_class == 5).then_some((id, event))
+    }
+
+    fn proximity_class5_evf(&self, position: Vec3, diameter: f32) -> Option<(usize, &EvfEvent)> {
+        use super::field_picker::{evf_vertex_distances, pick_closest_first_visited};
+
+        let hidden = self.hidden_projected_evfs.borrow();
+        let candidates = self
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(id, event)| event.event_class == 5 && !hidden.contains(id))
+            .flat_map(|(id, event)| {
+                evf_vertex_distances(position, diameter, iter_evf_vertices(event))
+                    .map(move |distance| (id, distance))
+            });
+        let (id, _) = pick_closest_first_visited(candidates)?;
+        Some((id, &self.events[id]))
     }
 
     pub(crate) fn test_interaction(
@@ -3626,13 +3691,27 @@ impl Pal4Scene {
             .collision_world()
             .inner::<CollisionWorldComponent>()
             .nearest_proximity_trigger(&position);
-        let mut distance = nearest.as_ref().map_or(f32::INFINITY, |volume| {
+        let distance = nearest.as_ref().map_or(f32::INFINITY, |volume| {
             volume
                 .inner::<TriggerVolumeComponent>()
                 .distance_xz(&position)
         });
-        let mut interaction = nearest
-            .map(|volume| SceneInteraction::Script(volume.inner::<TriggerVolumeComponent>().tag()));
+        self.proximity_gob_at(position, tolerance, distance)
+            .map(|(_, interaction)| interaction)
+            .or_else(|| {
+                nearest.map(|volume| {
+                    SceneInteraction::Script(volume.inner::<TriggerVolumeComponent>().tag())
+                })
+            })
+    }
+
+    fn proximity_gob_at(
+        &self,
+        position: Vec3,
+        tolerance: f32,
+        mut distance: f32,
+    ) -> Option<(ComRc<IEntity>, SceneInteraction)> {
+        let mut interaction = None;
         let mut selected_gob_name: Option<Vec<u8>> = None;
         for entity in self.scene.find_entities_by_tag(TAG_OBJECT) {
             if !entity.enabled() || !entity.visible() {
@@ -3708,19 +3787,19 @@ impl Pal4Scene {
                     && selected_gob_name.as_deref().is_some_and(|best| name < best));
             if candidate <= component.trigger_distance() && preferred {
                 let selected = if quake_available {
-                    SceneInteraction::Quake(entity)
+                    SceneInteraction::Quake(entity.clone())
                 } else if item_activation_available {
-                    SceneInteraction::ItemActivation(entity)
+                    SceneInteraction::ItemActivation(entity.clone())
                 } else if traversal_available {
-                    SceneInteraction::Traversal(entity)
+                    SceneInteraction::Traversal(entity.clone())
                 } else if camera_available {
-                    SceneInteraction::Camera(entity)
+                    SceneInteraction::Camera(entity.clone())
                 } else if switch_available {
-                    SceneInteraction::Switch(entity)
+                    SceneInteraction::Switch(entity.clone())
                 } else if saver_available {
                     SceneInteraction::FieldSave
                 } else if reward_available {
-                    SceneInteraction::Reward(entity)
+                    SceneInteraction::Reward(entity.clone())
                 } else {
                     if !component.active.get()
                         || (component.object_type() == GobObjectType::GENERIC
@@ -3738,33 +3817,48 @@ impl Pal4Scene {
                 };
                 distance = candidate;
                 selected_gob_name = Some(name.to_vec());
-                interaction = Some(selected);
+                interaction = Some((entity, selected));
             }
         }
         interaction
     }
 
+    fn npc_name_key(name: &str) -> std::borrow::Cow<'_, [u8]> {
+        let (key, _, invalid) = encoding_rs::GBK.encode(name);
+        if invalid {
+            // Mod names outside the retail encoding have no native byte key.
+            std::borrow::Cow::Borrowed(name.as_bytes())
+        } else {
+            key
+        }
+    }
+
     fn nearest_npc_talk(&self, position: Vec3) -> Option<&NpcTalk> {
         let mut nearest = None;
         let mut nearest_distance = f32::INFINITY;
+        let mut nearest_name = String::new();
         for entity in self.scene.find_entities_by_tag(TAG_NPC) {
             if !entity.enabled() || !entity.visible() {
                 continue;
             }
-            let Some(talk) = self
-                .npc_talk
-                .get(&entity.name())
-                .filter(|talk| talk.enabled)
-            else {
+            let name = entity.name();
+            let Some(talk) = self.npc_talk.get(&name).filter(|talk| talk.enabled) else {
                 continue;
             };
             let distance = super::native_math::vector_length(Vec3::sub(
                 &entity.world_transform().position(),
                 &position,
             ));
-            if distance <= talk.radius && distance < nearest_distance {
+            // Retail retains the first equal-distance actor in its byte-ordered name tree.
+            if distance <= talk.radius
+                && (distance < nearest_distance
+                    || (nearest.is_some()
+                        && distance == nearest_distance
+                        && Self::npc_name_key(&name) < Self::npc_name_key(&nearest_name)))
+            {
                 nearest = Some(talk);
                 nearest_distance = distance;
+                nearest_name = name;
             }
         }
         nearest
@@ -3863,12 +3957,12 @@ impl Pal4Scene {
         leader: usize,
         confirmed_raster: Option<(u32, u32)>,
         client_cursor: Option<(i32, i32)>,
+        examine_claim: bool,
     ) -> super::field_picker::FieldPickSnapshot {
         use super::field_picker::{
-            FieldPickSnapshot, ProjectedActorCandidate, ProjectedEvfCandidate,
+            FieldPickSnapshot, ProjectedActorCandidate, ProjectedEvfCandidate, ProjectedEvfRay,
             ProjectedGobCandidate, ProximityCandidates, build_client_pick_ray,
-            evf_interaction_admitted, intersect_entity_segment, intersect_triangle_ray_distance,
-            pick_closest_first_visited,
+            intersect_entity_segment, pick_closest_first_visited, projected_evf_admitted,
         };
 
         let leader_pos = self.get_player(leader).world_transform().position();
@@ -3879,21 +3973,22 @@ impl Pal4Scene {
             .and_then(|(raster, cursor)| {
                 let camera = self.scene.camera();
                 let camera_world = *camera.transform().matrix();
-                build_client_pick_ray(
+                let segment = build_client_pick_ray(
                     cursor,
                     raster,
                     &camera_world,
                     camera.near_clip(),
                     camera.far_clip(),
                     0.5,
-                )
+                )?;
+                Some((segment, camera_world))
             });
 
         let mut projected_actor = None;
         let mut projected_gob = None;
         let mut projected_evf = None;
 
-        if let Some(segment) = pick_segment {
+        if let Some((segment, camera_world)) = pick_segment {
             // 1. Projected Actor (0x0043c5c0): smallest segment fraction, first-visited wins ties.
             let mut actor_hits = Vec::new();
             for entity in self.scene.find_entities_by_tag(TAG_NPC) {
@@ -3959,65 +4054,16 @@ impl Pal4Scene {
                 }
             }
 
-            // 3. Projected class-5 EVF (0x0064e060): camera-space ray world distance, first-visited wins ties.
-            if let Some(unit_dir) = segment.unit_direction() {
-                let mut evf_hits = Vec::new();
-                for (idx, event) in self.events.iter().enumerate() {
-                    if event.event_class != 5 {
-                        continue;
-                    }
-                    let verts = evf_vertices(event);
-                    if verts.len() < 3 {
-                        continue;
-                    }
-                    let mut best_d: Option<f32> = None;
-                    for tri in 1..verts.len() - 1 {
-                        if let Some(d) = intersect_triangle_ray_distance(
-                            &segment.start,
-                            &unit_dir,
-                            &verts[0],
-                            &verts[tri],
-                            &verts[tri + 1],
-                        ) {
-                            if best_d.is_none_or(|cur| d < cur) {
-                                best_d = Some(d);
-                            }
-                        }
-                    }
-                    if let Some(d) = best_d {
-                        evf_hits.push((idx, d));
-                    }
-                }
-                if let Some((idx, _)) = pick_closest_first_visited(evf_hits) {
-                    let event = &self.events[idx];
-                    let verts = evf_vertices(event);
-                    let center = if verts.is_empty() {
-                        leader_pos
-                    } else {
-                        let sum = verts.iter().fold(Vec3::new(0., 0., 0.), |acc, v| {
-                            Vec3::new(acc.x + v.x, acc.y + v.y, acc.z + v.z)
-                        });
-                        let n = verts.len() as f32;
-                        Vec3::new(sum.x / n, sum.y / n, sum.z / n)
-                    };
-                    let admitted = evf_interaction_admitted(
-                        leader_pos,
-                        leader_diameter,
-                        center,
-                        leader_diameter,
-                    );
-                    let function = event
-                        .function
-                        .function
-                        .to_string()
-                        .ok()
-                        .filter(|f| !f.is_empty());
-                    projected_evf = Some(ProjectedEvfCandidate {
-                        id: idx,
-                        admitted,
-                        function,
-                    });
-                }
+            // 3. Rank visible EVFs before the caller filters the winner by class.
+            let ray = ProjectedEvfRay::new(&segment, &camera_world);
+            if let Some((idx, event)) = self.projected_class5_evf(&ray) {
+                let admitted =
+                    projected_evf_admitted(leader_pos, leader_diameter, &evf_vertices(event));
+                projected_evf = Some(ProjectedEvfCandidate {
+                    id: idx,
+                    admitted,
+                    function: evf_callback(event),
+                });
             }
         }
 
@@ -4028,6 +4074,21 @@ impl Pal4Scene {
                 talk.function.clone(),
                 (!talk.function.is_empty()).then(|| talk.function.clone()),
             ));
+        }
+
+        if examine_claim && projected_evf.is_none() {
+            proximity.evf = self
+                .proximity_class5_evf(leader_pos, leader_diameter)
+                .map(|(id, event)| (id, evf_callback(event)));
+        }
+
+        if examine_claim
+            && projected_gob.is_none()
+            && (projected_evf.is_some() || proximity.evf.is_some())
+        {
+            proximity.gob = self
+                .proximity_gob_at(leader_pos, leader_diameter, f32::INFINITY)
+                .map(|(entity, _)| entity);
         }
 
         FieldPickSnapshot {
@@ -7358,6 +7419,39 @@ mod tests {
         assert!(matches!(
             scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
             Some(SceneInteraction::Script(name)) if name == "examine"
+        ));
+    }
+
+    #[test]
+    fn physical_npc_talk_distance_ties_use_native_name_bytes() {
+        let mut scene = Pal4Scene::new_empty();
+        for (name, callback, x) in [
+            ("\u{4e2d}", "first_inserted", -10.),
+            ("\u{56fd}", "first_in_gbk", 10.),
+        ] {
+            let npc = CoreEntity::create(name.into(), true);
+            npc.add_tag(TAG_NPC);
+            npc.transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 0., 0.));
+            npc.update_world_transform(&Transform::new());
+            scene.scene.add_entity(npc);
+            scene.npc_talk.insert(
+                name.into(),
+                NpcTalk {
+                    function: callback.into(),
+                    enabled: true,
+                    radius: 100.,
+                },
+            );
+        }
+        assert!(matches!(
+            scene.interaction_at(Vec3::new_zeros(), 30.),
+            Some(SceneInteraction::Script(name)) if name == "first_in_gbk"
+        ));
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(-1., 0., 0.), 30.),
+            Some(SceneInteraction::Script(name)) if name == "first_inserted"
         ));
     }
 
@@ -10868,6 +10962,160 @@ mod tests {
         assert!(!s.set_object_position_and_yaw("nope", 0.0, 0.0, 0.0, 0.0));
         assert!(!s.set_object_scale_xy("nope", 1.0, 1.0));
         assert!(!s.reset_object("nope"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m08_projected_evf_uses_paired_rings_and_native_distance_ranking() {
+        use crate::openpal4::field_picker::{
+            PickSegment, ProjectedEvfRay, intersect_projected_evf,
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/M08/3/3.evf")
+            .unwrap();
+        let events = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let candle = events
+            .events
+            .iter()
+            .find(|event| event.name.to_string().unwrap() == "ctrlA_1")
+            .unwrap();
+        let origin = Vec3::new(30.706_348, 20.753_841, 885.904_1);
+        let direction = Vec3::new(0., 0., 1.);
+        let ray = ProjectedEvfRay::test_line(origin, direction);
+        let distance = projected_evf_ray_distance(candle, &ray).unwrap();
+        assert!((distance - 92.541_89).abs() < 0.05, "{distance}");
+
+        let segment = PickSegment {
+            start: Vec3::new(-145.751_24, -116.949_92, 117.058_41),
+            end: Vec3::new(56.979_416, 47.165_344, 1082.442_5),
+        };
+        let mut camera = radiance::math::Mat44::new_identity();
+        camera[0] = [0.978_653_5, -0.033_728_52, 0.202_730_66, -145.953_98];
+        camera[1] = [0., 0.986_441_14, 0.164_115_3, -117.114_04];
+        camera[2] = [-0.205_517_23, -0.160_612, 0.965_384_07, 116.093_03];
+        let ray = ProjectedEvfRay::new(&segment, &camera);
+        let stock = projected_evf_ray_distance(candle, &ray).unwrap();
+        let shifted: Vec<_> = evf_vertices(candle)
+            .into_iter()
+            .map(|p| {
+                let shift = 0.010_803_222_656_25;
+                Vec3::new(
+                    (f64::from(p.x) - shift * 0.202_730_659_768_238_42) as f32,
+                    (f64::from(p.y) - shift * 0.164_115_296_002_859_68) as f32,
+                    (f64::from(p.z) - shift * 0.965_384_094_134_468_7) as f32,
+                )
+            })
+            .collect();
+        let copy = intersect_projected_evf(&ray, &shifted, 2, false, false).unwrap();
+        // Both dumps selected the translated copy, one RenderWare table step nearer.
+        assert_eq!((stock, copy), (892.421_45, 892.277_95));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m08_proximity_evf_selects_stock_candles_without_a_cursor() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        for (block, cases) in [
+            (
+                "3",
+                &[
+                    (Vec3::new(44.609, 2.054, 1009.857), "ctrlA_1", "func7007"),
+                    (Vec3::new(-704.549, 243.684, 623.075), "ctrlB_2", "func7011"),
+                ][..],
+            ),
+            (
+                "4",
+                &[(Vec3::new(817.874, 1.654, 565.529), "ctrlA_1", "func7013")][..],
+            ),
+        ] {
+            let bytes = vfs
+                .read_to_end(&format!("/gamedata/scenedata/M08/{block}/{block}.evf"))
+                .unwrap();
+            let mut scene = Pal4Scene::new_empty();
+            scene.events = EvfFile::read(&mut std::io::Cursor::new(bytes))
+                .unwrap()
+                .events;
+            for &(position, name, function) in cases {
+                scene
+                    .get_player(0)
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&position);
+                scene
+                    .get_player(0)
+                    .update_world_transform(&Transform::new());
+                scene.player_interaction_diameters[0] = 30.;
+                let claim = |scene: &Pal4Scene| {
+                    let snapshot = scene.build_field_pick_snapshot(0, None, None, true);
+                    snapshot.proximity.evf.map(|(id, callback)| {
+                        (scene.events[id].name.to_string().unwrap(), callback)
+                    })
+                };
+                assert_eq!(claim(&scene), Some((name.into(), Some(function.into()))));
+                scene.set_event_volume_visible(name, false);
+                assert_ne!(
+                    claim(&scene).as_ref().map(|(name, _)| name.as_str()),
+                    Some(name)
+                );
+                scene.set_event_volume_visible(name, true);
+                assert_eq!(claim(&scene), Some((name.into(), Some(function.into()))));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m07_projected_evf_ranks_visible_records_before_class_filtering() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/M07/1/1.evf")
+            .unwrap();
+        let mut scene = Pal4Scene::new_empty();
+        scene.events = EvfFile::read(&mut std::io::Cursor::new(bytes.clone()))
+            .unwrap()
+            .events;
+        let door = scene
+            .events
+            .iter()
+            .position(|e| e.event_class == 5)
+            .unwrap();
+        let forward = Vec3::new(0., 0., 1.);
+        let backward = Vec3::new(0., 0., -1.);
+        let near = Vec3::new(91.121_81, 32.722_164, -1755.175_9);
+        let far = Vec3::new(91.121_81, 32.722_164, 144.824_13);
+        let pick = |s: &Pal4Scene, position, direction| {
+            let ray =
+                crate::openpal4::field_picker::ProjectedEvfRay::test_line(position, direction);
+            s.projected_class5_evf(&ray).map(|(id, _)| id)
+        };
+        assert_eq!(pick(&scene, near, forward), Some(door));
+        assert_eq!(pick(&scene, far, backward), None);
+        scene.set_event_volume_visible("ev_M07_1_4", false);
+        assert_eq!(pick(&scene, far, backward), Some(door));
+        scene.set_event_volume_visible("ev_M07_1_4", true);
+        assert_eq!(pick(&scene, far, backward), None);
+
+        let duplicate = EvfFile::read(&mut std::io::Cursor::new(bytes))
+            .unwrap()
+            .events
+            .swap_remove(door);
+        scene.events.push(duplicate);
+        assert_eq!(pick(&scene, near, forward), Some(door));
+        scene.set_event_volume_visible("huaRongDoor01_ev", false);
+        assert_eq!(pick(&scene, near, forward), Some(scene.events.len() - 1));
+        scene.set_event_volume_visible("huaRongDoor01_ev", true);
+        assert_eq!(pick(&scene, near, forward), Some(door));
     }
 
     #[test]

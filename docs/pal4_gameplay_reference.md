@@ -4142,8 +4142,252 @@ visibility and the actor registry supplied. The claim is accepted at
 distances 0 and 60, but not at 61, on held input, or when hidden or
 talk-disabled. OpenPAL4 keeps eligible empty-callback NPCs in proximity
 selection and consumes the action without dispatching a script. The
-regressions cover the original placement and a staged competing GOB;
-they do not require a live cursor claim or change NPC tie ordering.
+empty-callback regressions cover the original placement and a staged
+competing GOB without requiring a live cursor claim.
+
+The keyboard NPC scan starts at the first entry of the live actor name
+tree (`0x0043c6e0`). Actor insertion constructs the key from the NPC
+name (`0x0043c130`–`0x0043c194`); the comparator (`0x00409450`) compares
+unsigned bytes, then length. Both dumps use the same comparator and
+retain the first entry at equal distance (`0x0043c79d`–`0x0043c7a6`).
+OpenPAL4 now breaks exact distance ties by that GBK name order rather
+than entity insertion order. A closer actor still wins regardless of
+name. The keyboard hit calls the script-context wrapper at `0x004256a0`
+directly; this branch does not first schedule an approach walk. This
+does not establish the mouse approach rules.
+
+The retail keyboard examine record is Space: driving the real
+DirectInput reducer (`0x004080b0`) in both dumps with scan `0x39`
+produces mode 1/duration 1 on the second down sample. F (`0x21`) and
+Enter (`0x1c`) do not populate this record in the default fixture.
+At field-resolver entry (`0x00425020`), a reduced Escape record still
+inhibits the first physical-up sample. Space held through release
+has already passed duration 1 when the resolver reopens. Starting
+Space on the first Escape-up sample instead arms the record and
+admits its fresh edge on the next poll. This replays the keyboard
+and field gate independently of a modal close.
+
+The retail `sysToolBar` Escape handler (`0x00482ec0`) and its
+`close_system_ui` subscriber (`0x004829f0`) converge on `0x00482e60`.
+It publishes seven child-panel hide requests, hides the toolbar,
+and normally requests `SwitchState(1, 0)` (adventure). Current state
+5 instead returns through `0x0050f840` to state 4. Both dumps execute
+these branches with GUI endpoints and state-switch calls intercepted.
+The switch implementation calls the old state's leave virtual and
+the new state's enter virtual before publishing the new state and
+refreshing the frame clock. The seven concrete hide handlers match
+in both dumps: property `0x00470fc0`, magic `0x00458c60`, role state
+`0x00476650`, equipment `0x0044f740`, mission `0x0046e4a0`, settings
+`0x0047d9c0`, and smith `0x00496e80`. None directly calls the input
+reset `0x00407760`. Some publish more UI events, so that does not
+exclude an indirect reset. In particular, the reset helper at
+`0x0047a3f0` is subscribed at `0x00477a61` to CEGUI's
+`EventMouseButtonUp`, not `EventHidden`.
+
+The outer loop polls input (`0x00409234`) before running the frame
+callback (`0x00409245`). The installed callback (`0x005c7150`) calls
+the current state's update and, if that changed the state, does not
+dispatch the new one in the same pass. This establishes the order
+for a switch during that update, not for every CEGUI delivery path.
+The adventure enter thunk (`0x0058e030` → `0x0058e1b0` →
+`0x00a30810`) jumps outside both dump images. Its input side
+effects and the poll supplying the first adventure scan after a real
+modal close remain unverified. This check is blocked on a fuller
+retail image or a live input/state trace, not the standalone keyboard
+replay. The port keeps its existing bindings and close cooldown.
+
+When neither an NPC nor a projected GOB owns the action, a fresh
+keyboard examine searches ordinary proximity GOBs (`0x0042538d` →
+`0x005a6610`) before testing the selected class-5 EVF (`0x0042541f`)
+or scanning the proximity EVF registry (`0x00425590`). In both dumps
+an eligible fixture GOB wrote controller `+0x54` and reached its
+activation virtual without entering either EVF branch. Removing the
+GOB or failing its `+0x84` predicate proceeded to the appropriate EVF
+branch. The replay supplied target-query results and stopped at
+dispatch; it does not establish an authored overlap pose or execute
+either target's script. OpenPAL4 now consults ordinary GOB proximity
+on a fresh examine before an otherwise admitted projected EVF when
+no projected GOB was found. Pure mouse primary still cannot use that
+fallback. The existing Q01 ladder mesh fallback is unchanged.
+
+Once the retail cursor query has returned a class-5 EVF, admission
+(`0x00425469`–`0x0042557e`) checks individual authored vertices.
+Vertical separation may equal twice the actor radius (`+0xdc`);
+native XZ length must be strictly below twice `+0xec`, which defaults
+to the same radius. Both dumps admitted the M08/3 `ctrlA_1` vertices
+from a floor stance near `(44.609, 2.054, 1009.857)` with the cursor
+result and actor dimensions supplied. Boundary controls confirmed
+inclusive Y and strict XZ, including rejection when only a
+too-high vertex is horizontally close. OpenPAL4 now tests those
+vertices against one actor diameter rather than testing the centroid
+against two. On fresh examine without a projected class-5 winner,
+the native proximity scan (`0x005215b0` → `0x00424c70`) keeps the
+closest qualifying vertex across visible class-5 records, retaining
+the first record on equal XZ distance. Both dumps admitted exact Y
+equality, rejected Y just above tolerance and exact XZ equality,
+and skipped hidden or other-class entries. A class-5 cursor target
+that fails its admission check does not retry with proximity. Both
+dumps picked M08/3 `ctrlA_1` and `ctrlB_2` and M08/4 `ctrlA_1` from
+the stock registries at floor-supported stances. The replay supplied
+the actor's pose and diameter and started after GOB arbitration; it
+did not inject EVF hits or run the callbacks. OpenPAL4 now collects
+this fresh-examine fallback, after existing NPC/GOB claims.
+
+The retail cursor query (`0x0064e060`) intersects each visible EVF
+(`0x0064d4f0`), keeps the smallest distance regardless of class, and
+keeps the first visited record on exact ties. Only the caller then
+checks for class 5. Both dumps replayed the actual builders, camera
+projection, intersections and selection with stock vertices and
+synthetic camera inputs; the fixture supplies allocation and
+RenderWare transform/math initialization, not a hit. On the same
+M07/1 sightline (`X=91.122, Y=32.722`), from `Z=-1755.176` toward
+positive Z, the class-5 door EVF wins at `89.577` over class-1
+`ev_M07_1_4` at `1699.920`. From `Z=144.824` facing the other
+way, the class-1 event wins at `199.960` over the door EVF at
+`1789.713`. Separate adapter controls changed the class and depth
+of a copy of M08/3 `ctrlA_1`: reversing registry order flipped
+the exact tie but not the nearer winner, and clearing its visibility
+removed the nearer record from the general query without changing
+its direct per-record hit.
+
+All 27 class-5 records in the loose census use geometry mode 2
+with eight vertices. Native mode 2 (`0x0064c3c0`) stitches two
+authored vertex rings into side walls and closes both caps; a
+single fan from the first vertex is not the same volume. Both
+dumps selected M08/3 `ctrlA_1` at `92.542` along +Z from
+`(30.706, 20.754, 885.904)`, where the old port fan missed.
+Mode 0 (`0x0064b530`) joins matching vertices from two halves into
+an uncapped strip. The first trailing flag adds the reverse strip,
+which uses the other diagonal on warped quads; the second closes
+the seam. Mode 1 (`0x0064bca0`) triangulates a single polygon from
+alternating ends, including odd vertex counts, and emits both
+windings. Mode 2 uses those same windings on both caps. Keep both
+windings in the distance test: changing the vertex order can change
+the rounded barycentric hit. Synthetic nonplanar strip and even/odd
+polygon rays reproduced the mode-0/1 behavior in both dumps.
+
+The native triangle test (`0x005fdd80`) intersects a line, not a
+clipped segment. Both dumps hit geometry entirely behind the near
+point and beyond the far endpoint. `0x0064d4f0` transforms both
+world endpoints and the triangle into camera space. It passes the
+transformed near point as the origin and the transformed far point
+itself as the direction (no endpoint subtraction or normalization).
+`0x005fdd80` reconstructs the hit from the three weighted vertices,
+adding them in order `(0,1,2)` for X, `(2,1,0)` for Y and `(0,2,1)`
+for Z. `0x00694370` looks up the unsigned length of the result minus
+the near point. OpenPAL4 now follows this sequence for EVFs only.
+
+At the native 24-bit x87 precision, the scalar RenderWare inverse,
+point transforms, triangle admission, reconstructed hits and squared
+lengths matched the single-precision model across 10,368 triangle
+tests (660 hits) per dump. These controls used M07/M08 geometry and
+synthetic copies, with centered, oblique, off-center and off-raster
+rays. The old world-space calculation tied at `892.42145` for M08/3
+`ctrlA_1` and a copy shifted 0.010803 units toward an oblique camera.
+Both dumps and the Rust asset regression instead rank the copy
+first (`892.27795` versus `892.42145`). The copy is synthetic, not
+a second shipped volume. The regression supplies captured world
+endpoints and camera pose; it does not establish bit-identical
+live frustum construction or other RenderWare transform backends.
+
+`giEventVolumeVisible` uses exact names (`0x0064e100`) and routes to
+`0x0051c3b0` / `0x0051c300`, which clear/set projected visibility
+without reordering the registry. In both dumps, calling the actual
+wrappers on the first of two equal `ctrlA_1` hits selected first,
+second after hide, then first again after show. Class 5 skips the
+separate movement registration in these wrappers. OpenPAL4 now
+tracks projected visibility independently and ranks all visible
+records in authored order before checking whether the winner is
+class 5.
+
+The stock M07/1, /2 and /5 `huaRongDoor0{1,2,3}` plus Q06/QN05
+`Jeffect001` are type-5 machines, not confirmed overlap witnesses.
+All four ship with the third GOB flag clear. Their native `+0x84`
+slot uses the base research/count predicate, which rejected that
+initial state in both dumps; setting research with nonzero count
+admitted the same fixture. Proximity of a door mesh to an EVF vertex
+does not establish a second keyboard target. A census of 287 loose
+EVFs found 27 class-5 records. Among same-block loose GOBs with
+authored research enabled, active state and nonzero count, the
+closest class-5 vertex beyond a GOB's authored radius was about
+204 XZ units past it (M08/2 `item001` / `ctrl01`). This is an
+anchor-distance screen, not a native admission replay. In the
+eleven subtype tables inspected, both dumps use the base `+0x84`
+predicate in ten and a constant-false implementation in the other.
+
+The loose script census found four direct GOB research changes.
+In Q01/N01, `Q01_N01_init` at story state `10201` hides the nearby
+class-5 `ev_Q01_N01_3` before enabling research on `MO002` and
+`MO003` (`+0x13a`, `+0x1a0`, `+0x206` in the script). The objects
+are about 31 and 34 XZ units from their nearest EVF vertices, but
+this authored path does not enable both targets at once. The other
+two research calls target `MO005` in Q03/Q03S, which has no class-5
+record in the loose census. The five direct GOB position setters
+target `JA01`–`JA03` in M10/10 (no class-5 record there) and
+`MO002` and `mark01` in M17 (no loose class-5 record in that scene).
+This does not cover indirect mechanism motion or save restoration.
+Ordinary block loading replaces the GOB and EVF registries
+(`0x00518f90`, `0x00518ff0`) before registering the new collections
+separately, so close coordinates in adjacent blocks do not establish
+coexistence. Native rays through the stock volumes selected the
+class-5 targets in M07/1, /2, /5 and Q06/QN05, but do not change
+the corresponding GOBs' shipped research state. A Q01/N01 ray
+selected `ev_Q01_N01_3` when visible and nothing after its native
+visibility flag was cleared, as in the scripted research phase.
+These are stock-geometry replays with reconstructed cameras, not
+live poses or proof of simultaneous keyboard eligibility.
+
+The type-0/16 motion screen in the 17 loose class-5 blocks includes
+each authored start and translation segment, not merely the spawn
+anchor. It only measures XZ distance from EVF vertices minus the GOB
+radius; it is neither an actor floor/height test nor a reachability
+proof. The three M07 `huaRongDoor` tasks move only vertically.
+Their class-5 wrappers touch the machines through `giGOMTouch`,
+which uses the separate `+0x50` activation virtual, not the keyboard
+`+0x84` predicate. The nearby `huaRongDoorNN_key` models are type 6
+with research also clear, not the research-enabled linked keys
+elsewhere in the map. The closest moved M08 door remains more than
+251 horizontal units beyond its radius from the candle vertices.
+Q06/QN05's starting `Jeffect001` uses quake tasks 20/21, not a
+translation. `Q06_Q06JH_init` calls `func2029` at story state
+141800. The same-name `giGOBMovment` call at `func2029+0x84fc`
+precedes its first `giArenaLoad` (`+0xbbd4`, to Q14/BN06). That
+path moves Q06JH's type-8 `Jeffect001`, not QN05's type-5 machine.
+Q06JH has no loose class-5 EVF.
+
+All five task-17 links in the loose class-5 blocks resolve to
+research-disabled `doorNN` targets in M07/2 and /5, not the
+similarly named `huaRongDoorNN` objects. The native link calls the
+target's `+0x50` touch virtual (`0x00598adf`); it does not set
+research enable. The expanded type-0/16 screen includes FLOAT
+programs in M15/1 and /2, including both legs of `JPuzzleC03`.
+The nearest swept M15 candidate is stored FLOAT `JPuzzleA03`,
+with research clear and a residual gap of about 299.617 XZ units
+beyond its GOB radius. M15 has no `giGOBMovment`, direct position
+setter, or attach-to-player/NPC call in its scene module. These
+checks do not model every task type or a live scripted history.
+
+Retail machine restore (`0x005a2090`) is gated by STORE (`+0x1a4`).
+It applies saved activation and pose and writes saved `researchNum`
+to `+0x198`; the late action branch restores animation-controller
+state, not a serialized task clock or research-enable field. The
+retained-block dispatcher (`0x0051e780`) selects a scene/block
+record (`0x0051dc90`), then resolves the object's name in the
+current registry and invokes restore `+0x7c` (`0x0051e010`).
+In both dumps a synthetic retained machine record did not apply
+on a different block or with STORE off. A matching stored record
+restored pose and count 7 but failed the real `+0x84` predicate
+with research enable `+0x18c` clear; it passed when research was
+already enabled. The replay provided decoded state and substituted
+the registry lookup and activation/pose endpoints; it did not
+run an active animation. FLOAT restore (`0x0059d0b0`) is also
+STORE-gated and writes count, not research enable. The available retail
+slot's Q01/N01 section contains only `effect001`; its nearby
+`MO002`/`MO003` models are authored non-stored. The slot has no
+machine record for the close M07/Q06 candidates. This excludes those
+archive records as overlap witnesses. No simultaneous shipped
+eligible pose was found; custom saves and live script histories
+were not exhaustively replayed.
 
 Validation: 58 PAL4 library tests pass with original assets enabled, including
 metadata parsing, signed/silent/capped grants, equipment instance counts,
@@ -9634,7 +9878,7 @@ cursor ray and checks NPC and GOB claims. The class-5 cursor branch
 (`0x0042541f`) tests the selected record; the no-class-5-cursor fallback
 (`0x00425590`) requires a fresh action edge and scans enabled class-5
 records in registry order (`0x005215b0`, `0x00424c70`). For each authored
-vertex, the fallback tests strict vertical separation against twice the
+vertex, the fallback tests inclusive vertical separation against twice the
 actor field at `+0xdc` and keeps the strictly closest XZ distance below
 twice actor `+0xec`. It stores the chosen record at controller `+0x58`
 and calls its activation virtual with argument zero.

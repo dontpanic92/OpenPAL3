@@ -949,8 +949,14 @@ impl Pal4VmContext {
             claim
                 .reducer
                 .sample(primary_down, examine_down, escape_down, dt_ms);
+            let examine_claim = claim.reducer.examine.is_fresh_claim();
             claim.resolve_tick(|| {
-                scene.build_field_pick_snapshot(leader, confirmed_raster, client_cursor)
+                scene.build_field_pick_snapshot(
+                    leader,
+                    confirmed_raster,
+                    client_cursor,
+                    examine_claim,
+                )
             })
         };
 
@@ -965,9 +971,10 @@ impl Pal4VmContext {
                 super::field_picker::ClaimedAction::Gob { entity } => {
                     scene.gob_interaction_for_entity(&entity)
                 }
-                super::field_picker::ClaimedAction::Evf { function, .. } => function
-                    .filter(|f| !f.is_empty())
-                    .map(SceneInteraction::Script),
+                super::field_picker::ClaimedAction::Evf { function, .. } => Some(function.map_or(
+                    SceneInteraction::EvfWithoutCallback,
+                    SceneInteraction::Script,
+                )),
             },
             _ => None,
         }
@@ -1012,7 +1019,7 @@ impl Pal4VmContext {
                 self.session.borrow().request_field_save();
                 None
             }
-            SceneInteraction::NpcWithoutCallback => None,
+            SceneInteraction::NpcWithoutCallback | SceneInteraction::EvfWithoutCallback => None,
             SceneInteraction::Script(function) => Some(function),
             SceneInteraction::Reward(entity) => {
                 self.start_object_reward(entity);

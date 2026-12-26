@@ -13,6 +13,7 @@ use radiance::{
 };
 
 use super::effect_tasks::{integer, number, property, text};
+use super::native_math::renderware_table_sqrt;
 use crate::compat::rw::math::RenderWareMat44Ext;
 
 const CUBOID_EMITTER_TYPE: &str = "长方体";
@@ -123,41 +124,12 @@ pub(crate) fn sample_particle_position(
     }
 }
 
-fn eft_table_sqrt(squared: f32, inverse: bool) -> f32 {
-    if squared == 0.0 {
-        return 0.0;
-    }
-
-    // Both RenderWare tables use the same rounded index, with opposite exponent adjustments.
-    let rounded = squared.to_bits().wrapping_add(0x800);
-    let index = (rounded >> 12) & 0xfff;
-    let low_exponent = index >= 0x800;
-    let sample = if low_exponent {
-        0x3f800000 + ((index - 0x800) << 12)
-    } else {
-        0x40000000 + (index << 12)
-    };
-    let root = f64::from(f32::from_bits(sample)).sqrt();
-    let (value, exponent) = if inverse {
-        ((1.0 / root) as f32, !rounded)
-    } else {
-        (root as f32, rounded)
-    };
-    let offset = if low_exponent == inverse {
-        0x20000000
-    } else {
-        0x1fc00000
-    };
-    let entry = value.to_bits().wrapping_sub(offset);
-    f32::from_bits(entry.wrapping_add((exponent >> 1) & 0x3fc00000))
-}
-
 pub(crate) fn eft_length_from_squared(squared: f32) -> f32 {
-    eft_table_sqrt(squared, false)
+    renderware_table_sqrt(squared, false)
 }
 
 pub(crate) fn normalize_eft_direction_rounded(direction: Vec3) -> Vec3 {
-    Vec3::scalar_mul(eft_table_sqrt(direction.norm2(), true), &direction)
+    Vec3::scalar_mul(renderware_table_sqrt(direction.norm2(), true), &direction)
 }
 
 pub(crate) fn apply_particle_gravitate(pos: &mut Vec3, target: Vec3, distance: f32) {

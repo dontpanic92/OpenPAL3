@@ -30,15 +30,30 @@ pub struct PickSegment {
     pub end: Vec3,
 }
 
-impl PickSegment {
-    /// Unit ray direction from `start` toward `end`, if non-degenerate.
-    pub fn unit_direction(&self) -> Option<Vec3> {
-        let delta = Vec3::sub(&self.end, &self.start);
-        let len = delta.norm();
-        if !len.is_finite() || len <= f32::EPSILON {
-            return None;
+pub(super) struct ProjectedEvfRay {
+    world_to_camera: Mat44,
+    near: Vec3,
+    direction: Vec3,
+}
+
+impl ProjectedEvfRay {
+    pub(super) fn new(segment: &PickSegment, camera_world: &Mat44) -> Self {
+        let world_to_camera = Mat44::inversed(camera_world);
+        Self {
+            near: transform_point(&world_to_camera, &segment.start),
+            // Retail passes the transformed far point, not far minus near.
+            direction: transform_point(&world_to_camera, &segment.end),
+            world_to_camera,
         }
-        Some(Vec3::new(delta.x / len, delta.y / len, delta.z / len))
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_line(near: Vec3, direction: Vec3) -> Self {
+        Self {
+            world_to_camera: Mat44::new_identity(),
+            near,
+            direction,
+        }
     }
 }
 
@@ -139,20 +154,20 @@ pub fn intersect_triangle_segment(
     }
 }
 
-/// Ray / triangle intersection returning non-negative world distance along
-/// `origin + d * unit_dir` (`d >= 0.0`), used by class-5 EVF picking (`0x0064e060`).
-pub fn intersect_triangle_ray_distance(
+/// EVF picking (`0x0064d4f0`) ranks intersections by unsigned distance
+/// from the near point, even behind that point or beyond the far clip.
+fn intersect_triangle_line_distance(
     origin: &Vec3,
-    unit_dir: &Vec3,
+    direction: &Vec3,
     v0: &Vec3,
     v1: &Vec3,
     v2: &Vec3,
 ) -> Option<f32> {
     let e1 = Vec3::sub(v1, v0);
     let e2 = Vec3::sub(v2, v0);
-    let p = Vec3::cross(unit_dir, &e2);
+    let p = Vec3::cross(direction, &e2);
     let det = Vec3::dot(&e1, &p);
-    if det.abs() <= 1e-8 {
+    if det == 0. || !det.is_finite() {
         return None;
     }
     let inv_det = 1.0 / det;
@@ -162,15 +177,98 @@ pub fn intersect_triangle_ray_distance(
         return None;
     }
     let q = Vec3::cross(&tvec, &e1);
-    let v = Vec3::dot(unit_dir, &q) * inv_det;
-    if v < 0.0 || u + v > 1.0 {
+    let v = Vec3::dot(direction, &q) * inv_det;
+    if !(v >= 0.0 && u + v <= 1.0) {
         return None;
     }
-    let d = Vec3::dot(&e2, &q) * inv_det;
-    if d >= 0.0 && d.is_finite() {
-        Some(d)
-    } else {
-        None
+    let w = 1.0 - u - v;
+    // The native x87 routine accumulates the three weighted vertices in
+    // different orders per axis. Reordering changes distance-table ties.
+    let hit = Vec3::new(
+        (v0.x * w + v1.x * u) + v2.x * v,
+        (v2.y * v + v1.y * u) + v0.y * w,
+        (v0.z * w + v2.z * v) + v1.z * u,
+    );
+    let offset = Vec3::sub(origin, &hit);
+    let squared = Vec3::dot(&offset, &offset);
+    squared
+        .is_finite()
+        .then(|| super::native_math::renderware_table_sqrt(squared, false))
+}
+
+pub(super) fn intersect_projected_evf(
+    ray: &ProjectedEvfRay,
+    vertices: &[Vec3],
+    mode: u32,
+    double_sided: bool,
+    closed: bool,
+) -> Option<f32> {
+    let vertices: Vec<_> = vertices
+        .iter()
+        .map(|v| transform_point(&ray.world_to_camera, v))
+        .collect();
+    let mut nearest = None;
+    let mut test = |a: usize, b: usize, c: usize| {
+        if let Some(d) = intersect_triangle_line_distance(
+            &ray.near,
+            &ray.direction,
+            &vertices[a],
+            &vertices[b],
+            &vertices[c],
+        ) {
+            if nearest.is_none_or(|best| d < best) {
+                nearest = Some(d);
+            }
+        }
+    };
+    let n = vertices.len() / 2;
+    match mode {
+        0 | 2 if n >= 2 => {
+            let closed = closed || mode == 2;
+            let edges = if closed { n } else { n - 1 };
+            for i in 0..edges {
+                let j = (i + 1) % n;
+                test(i, i + n, j);
+                test(i + n, j + n, j);
+            }
+            if mode == 0 && double_sided {
+                // The reverse strip uses the other diagonal of the quad.
+                for i in (0..n - 1).rev().chain(closed.then_some(n - 1)) {
+                    let j = (i + 1) % n;
+                    test(j, j + n, i);
+                    test(j + n, i + n, i);
+                }
+            }
+            if mode == 2 && n >= 3 {
+                zip_evf_polygon(0, n - 1, &mut test);
+                zip_evf_polygon(n, 2 * n - 1, &mut test);
+            }
+        }
+        1 if vertices.len() >= 3 => zip_evf_polygon(0, vertices.len() - 1, &mut test),
+        _ => {}
+    }
+    nearest
+}
+
+fn zip_evf_polygon(lo: usize, hi: usize, test: &mut impl FnMut(usize, usize, usize)) {
+    zip_evf_polygon_winding(lo, hi, test);
+    zip_evf_polygon_winding(lo, hi, &mut |a, b, c| test(a, c, b));
+}
+
+fn zip_evf_polygon_winding(
+    mut lo: usize,
+    mut hi: usize,
+    test: &mut impl FnMut(usize, usize, usize),
+) {
+    test(lo, lo + 1, hi);
+    lo += 1;
+    while hi - lo > 1 {
+        test(lo, lo + 1, hi);
+        lo += 1;
+        if hi - lo > 1 {
+            test(hi, lo, hi - 1);
+            hi -= 1;
+        }
     }
 }
 
@@ -383,7 +481,7 @@ pub struct ProjectedGobCandidate {
 #[derive(Debug, Clone)]
 pub struct ProjectedEvfCandidate {
     pub id: usize,
-    /// True if inclusive height tolerance and strict `< 2 * leader_diameter`
+    /// True if inclusive height tolerance and strict `< leader_diameter`
     /// horizontal distance pass.
     pub admitted: bool,
     pub function: Option<String>,
@@ -584,7 +682,7 @@ impl Pal4FieldClaimState {
             }
         }
 
-        //    (c) Projected GOB
+        //    (c) Projected GOB, or the examine-only proximity GOB path on a cursor miss.
         if let Some(gob) = snapshot.projected_gob {
             if gob.in_range {
                 if gob.admitted {
@@ -598,6 +696,10 @@ impl Pal4FieldClaimState {
                 return FieldClaimDecision::ConsumedGobAdmissionRejected;
             }
             // Range failure falls through to EVF.
+        } else if examine_claim && let Some(entity) = snapshot.proximity.gob {
+            self.cached_owner = Some(CursorClaimOwner::Gob(entity.clone()));
+            self.finish_special_claim();
+            return FieldClaimDecision::Claimed(ClaimedAction::Gob { entity });
         }
 
         //    (d) Projected Class-5 EVF
@@ -610,41 +712,45 @@ impl Pal4FieldClaimState {
                     function: evf.function,
                 });
             }
-        }
-
-        //    (e) Proximity GOB -> Proximity EVF (examine only)
-        if examine_claim {
-            if let Some(entity) = snapshot.proximity.gob {
-                self.cached_owner = Some(CursorClaimOwner::Gob(entity.clone()));
-                self.finish_special_claim();
-                return FieldClaimDecision::Claimed(ClaimedAction::Gob { entity });
-            }
-            if let Some((id, function)) = snapshot.proximity.evf {
-                self.cached_owner = Some(CursorClaimOwner::Evf(id));
-                self.finish_special_claim();
-                return FieldClaimDecision::Claimed(ClaimedAction::Evf { id, function });
-            }
+        } else if examine_claim && let Some((id, function)) = snapshot.proximity.evf {
+            self.cached_owner = Some(CursorClaimOwner::Evf(id));
+            self.finish_special_claim();
+            return FieldClaimDecision::Claimed(ClaimedAction::Evf { id, function });
         }
 
         FieldClaimDecision::None
     }
 }
 
-/// Check PAL4's class-5 EVF interaction admissibility:
-/// inclusive height tolerance and strict horizontal `< 2 * leader_diameter`.
-pub fn evf_interaction_admitted(
+/// A projected class-5 EVF needs a vertex within the leader's inclusive Y
+/// tolerance and strictly inside the horizontal diameter.
+pub(super) fn projected_evf_admitted(
     leader_pos: Vec3,
     leader_diameter: f32,
-    evf_pos: Vec3,
-    height_tolerance: f32,
+    vertices: &[Vec3],
 ) -> bool {
-    let dy = (evf_pos.y - leader_pos.y).abs();
-    if dy > height_tolerance {
-        return false;
-    }
-    let dx = evf_pos.x - leader_pos.x;
-    let dz = evf_pos.z - leader_pos.z;
-    (dx * dx + dz * dz).sqrt() < 2.0 * leader_diameter
+    evf_vertex_distances(leader_pos, leader_diameter, vertices.iter().copied())
+        .next()
+        .is_some()
+}
+
+pub(super) fn evf_vertex_distances(
+    leader_pos: Vec3,
+    leader_diameter: f32,
+    vertices: impl Iterator<Item = Vec3>,
+) -> impl Iterator<Item = f32> {
+    vertices.filter_map(move |vertex| {
+        let dy = (f64::from(vertex.y) - f64::from(leader_pos.y)).abs();
+        if !(dy <= f64::from(leader_diameter)) {
+            return None;
+        }
+        let distance = super::native_math::vector_length(Vec3::new(
+            vertex.x - leader_pos.x,
+            0.,
+            vertex.z - leader_pos.z,
+        ));
+        (distance < leader_diameter).then_some(distance)
+    })
 }
 
 #[cfg(test)]
@@ -767,6 +873,110 @@ mod tests {
     }
 
     #[test]
+    fn examine_held_through_escape_is_not_a_fresh_claim_after_release() {
+        let mut state = Pal4FieldClaimState::default();
+        for (examine, escape, claimed) in [
+            (false, true, false),
+            (true, true, false),
+            (true, true, false),
+            (true, false, false),
+            (true, false, false),
+            (false, false, false),
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+        ] {
+            state.reducer.sample(false, examine, escape, 120);
+            let result = state.resolve_tick(|| FieldPickSnapshot {
+                proximity: ProximityCandidates {
+                    actor: Some(("nearby".into(), None)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            assert_eq!(result.consumes_tick(), claimed);
+        }
+    }
+
+    #[test]
+    fn fresh_examine_at_a_gob_cursor_miss_prefers_proximity_gob_over_projected_evf() {
+        for (examine, projected_gob, expect_gob) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let mut state = Pal4FieldClaimState::default();
+            for _ in 0..2 {
+                state.reducer.sample(!examine, examine, false, 16);
+            }
+            let decision = state.resolve_tick(|| FieldPickSnapshot {
+                projected_gob: projected_gob.then(|| ProjectedGobCandidate {
+                    entity: dummy_entity("out_of_range"),
+                    in_range: false,
+                    admitted: false,
+                }),
+                projected_evf: Some(ProjectedEvfCandidate {
+                    id: 7,
+                    admitted: true,
+                    function: Some("evf_fn".into()),
+                }),
+                proximity: ProximityCandidates {
+                    gob: Some(dummy_entity("nearby")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            assert!(decision.consumes_tick());
+            if expect_gob {
+                assert!(matches!(
+                    decision,
+                    FieldClaimDecision::Claimed(ClaimedAction::Gob { .. })
+                ));
+            } else {
+                assert!(matches!(
+                    decision,
+                    FieldClaimDecision::Claimed(ClaimedAction::Evf { id: 7, .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn proximity_evf_requires_fresh_examine_and_no_projected_class5_target() {
+        for (examine, rejected_projected, gob, expected) in [
+            (true, false, false, Some(5)),
+            (false, false, false, None),
+            (true, true, false, None),
+            (true, false, true, Some(54)),
+        ] {
+            let mut state = Pal4FieldClaimState::default();
+            for _ in 0..2 {
+                state.reducer.sample(!examine, examine, false, 16);
+            }
+            let decision = state.resolve_tick(|| FieldPickSnapshot {
+                projected_evf: rejected_projected.then_some(ProjectedEvfCandidate {
+                    id: 7,
+                    admitted: false,
+                    function: None,
+                }),
+                proximity: ProximityCandidates {
+                    evf: Some((5, None)),
+                    gob: gob.then(|| dummy_entity("nearby")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let owner = match decision {
+                FieldClaimDecision::Claimed(ClaimedAction::Evf { id, .. }) => Some(id),
+                FieldClaimDecision::Claimed(ClaimedAction::Gob { .. }) => Some(54),
+                FieldClaimDecision::None => None,
+                _ => panic!("unexpected field claim"),
+            };
+            assert_eq!(owner, expected);
+        }
+    }
+
+    #[test]
     fn gob_post_range_rejection_consumes_without_cache_or_evf_fallback() {
         let mut state = Pal4FieldClaimState::default();
         let gob_entity = dummy_entity("locked_chest");
@@ -858,6 +1068,84 @@ mod tests {
     }
 
     #[test]
+    fn projected_evf_uses_a_height_valid_vertex_within_one_diameter() {
+        let leader = Vec3::new(0., 0., 0.);
+        let admits = |vertices: &[Vec3]| projected_evf_admitted(leader, 30., vertices);
+        assert!(admits(&[Vec3::new(12., 30., 16.), Vec3::new(130., 0., 0.)]));
+        assert!(!admits(&[Vec3::new(18., 0., 24.)]));
+        assert!(!admits(&[Vec3::new(0., 31., 0.), Vec3::new(36., 0., 0.)]));
+        assert!(!admits(&[]));
+    }
+
+    #[test]
+    fn projected_evf_intersects_paired_ring_caps_and_closing_wall() {
+        let vertices = [0., 2.]
+            .into_iter()
+            .flat_map(|y| {
+                [(0., 0.), (0., 2.), (2., 2.), (2., 0.)].map(move |(x, z)| Vec3::new(x, y, z))
+            })
+            .collect::<Vec<_>>();
+        let hit = |origin, direction| {
+            let ray = ProjectedEvfRay::test_line(origin, direction);
+            intersect_projected_evf(&ray, &vertices, 2, false, false)
+        };
+        assert_eq!(
+            hit(Vec3::new(1., 3., 1.5), Vec3::new(0., -1., 0.)),
+            Some(1.)
+        );
+        assert_eq!(
+            hit(Vec3::new(1.5, 1., -1.), Vec3::new(0., 0., 1.)),
+            Some(1.)
+        );
+        assert_eq!(hit(Vec3::new(3., 3., 1.5), Vec3::new(0., -1., 0.)), None);
+    }
+
+    #[test]
+    fn projected_evf_strip_flags_and_polygon_use_authored_diagonals() {
+        let a = Vec3::new(0., 0., 0.);
+        let b = Vec3::new(2., 0., 0.);
+        let c = Vec3::new(0., 2., 0.);
+        let d = Vec3::new(2., 2., 4.);
+        let ray = ProjectedEvfRay::test_line(Vec3::new(1., 1., 3.), Vec3::new(0., 0., 1.));
+        assert_eq!(
+            intersect_projected_evf(&ray, &[a, b, c, d], 0, false, false),
+            Some(3.)
+        );
+        assert_eq!(
+            intersect_projected_evf(&ray, &[a, b, c, d], 0, true, false),
+            Some(1.)
+        );
+        assert_eq!(
+            intersect_projected_evf(&ray, &[a, b, d, c], 1, false, false),
+            Some(3.)
+        );
+    }
+
+    #[test]
+    fn projected_evf_near_tie_keeps_first_after_renderware_distance_rounding() {
+        let origin = Vec3::new(0., 0., 0.);
+        let direction = Vec3::new(0., 0., 1.);
+        let hit = |z| {
+            intersect_triangle_line_distance(
+                &origin,
+                &direction,
+                &Vec3::new(-1., -1., z),
+                &Vec3::new(1., -1., z),
+                &Vec3::new(0., 1., z),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            pick_closest_first_visited([(0, hit(92.65)), (1, hit(92.649))]).map(|(id, _)| id),
+            Some(0)
+        );
+        assert_eq!(
+            pick_closest_first_visited([(0, hit(92.65)), (1, hit(92.625))]).map(|(id, _)| id),
+            Some(1)
+        );
+    }
+
+    #[test]
     fn triangle_segment_and_evf_ray_intersections_return_exact_fractions_and_distances() {
         let cam = Mat44::new_identity();
         let seg = build_client_pick_ray((640, 360), (1280, 720), &cam, 5.0, 1000.0, 0.5).unwrap();
@@ -870,11 +1158,16 @@ mod tests {
         let t = intersect_triangles_segment(&seg, &verts, &[0, 1, 2]).unwrap();
         assert!((t - 0.1).abs() < 1e-5, "t={t}");
 
-        let unit_dir = seg.unit_direction().unwrap();
-        let d =
-            intersect_triangle_ray_distance(&seg.start, &unit_dir, &verts[0], &verts[1], &verts[2])
-                .unwrap();
-        assert!((d - 99.5).abs() < 1e-4, "d={d}");
+        let ray = ProjectedEvfRay::new(&seg, &cam);
+        let d = intersect_triangle_line_distance(
+            &ray.near,
+            &ray.direction,
+            &verts[0],
+            &verts[1],
+            &verts[2],
+        )
+        .unwrap();
+        assert!((d - 99.5).abs() < 0.005, "d={d}");
 
         // Out-of-range actor falls through to GOB, and suppresses examine proximity actor.
         let mut state = Pal4FieldClaimState::default();
