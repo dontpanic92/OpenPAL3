@@ -28,6 +28,10 @@ impl ActDrop {
         self.darkness.value()
     }
 
+    pub fn is_finished(&self) -> bool {
+        self.darkness.elapsed >= self.darkness.duration_sec
+    }
+
     pub fn color(&self) -> [f32; 3] {
         self.color
     }

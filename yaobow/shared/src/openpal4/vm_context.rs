@@ -149,6 +149,7 @@ pub struct Pal4VmContext {
     sound_sources: HashMap<i32, Box<dyn AudioMemorySource>>,
     sound_id: i32,
     actdrop: ActDrop,
+    red_flash: Option<RedFlash>,
     /// Active voice line. Same lifetime contract as `bgm_source` —
     /// dropping the handle stops the voice immediately, so
     /// fast-forwarding through a dialog run can't stack voice samples.
@@ -216,6 +217,34 @@ pub struct Pal4VmContext {
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
     pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
     obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
+}
+
+struct RedFlash {
+    duration: f32,
+    elapsed: f32,
+    out: bool,
+    hold: bool,
+}
+
+impl RedFlash {
+    const COLOR: [f32; 3] = [229. / 255., 10. / 255., 10. / 255.];
+
+    fn advance(&mut self, delta_sec: f32, fast_forward: bool) -> (u8, bool) {
+        self.elapsed += delta_sec;
+        let finished = fast_forward || self.elapsed >= self.duration;
+        let alpha = if self.duration == 0. || (finished && !self.hold) {
+            0
+        } else {
+            let t = if finished {
+                1.
+            } else {
+                self.elapsed / self.duration
+            };
+            let (start, end) = if self.out { (0., 255.) } else { (255., 0.) };
+            ((1. - t as f64) * start + t as f64 * end) as u8
+        };
+        (alpha, finished)
+    }
 }
 
 struct ActorBlend {
@@ -471,6 +500,7 @@ impl Pal4VmContext {
             sound_sources: HashMap::new(),
             sound_id: 0,
             actdrop: ActDrop::new(),
+            red_flash: None,
             voice_source: None,
             main_camera_clip: Default::default(),
             camera_data: None,
@@ -715,7 +745,7 @@ impl Pal4VmContext {
             "pal4.app_context.rotating_entities",
             self.rotating_entities.borrow().len() as u64,
         );
-        self.actdrop.advance(delta_sec);
+        self.advance_actdrop(delta_sec);
     }
 
     fn tick_world_effects(&mut self, delta_sec: f32) {
@@ -1086,12 +1116,51 @@ impl Pal4VmContext {
     }
 
     pub fn set_actdrop(&mut self, darkness: InterpValue<f32>) {
+        self.red_flash = None;
         self.actdrop.set_darkness(darkness);
     }
 
     pub(crate) fn set_white_actdrop(&mut self, opacity: InterpValue<f32>) {
-        self.actdrop.set_darkness(opacity);
+        self.set_actdrop(opacity);
         self.actdrop.set_color([1.; 3]);
+    }
+
+    pub(super) fn start_red_flash(&mut self, duration: f32, out: bool, keep: i32) -> bool {
+        if self.red_flash.is_some() || !self.actdrop.is_finished() {
+            return false;
+        }
+        if !duration.is_finite() {
+            log::warn!("Ignoring PAL4 red flash with non-finite duration: {duration}");
+            return false;
+        }
+        self.actdrop.set_color(RedFlash::COLOR);
+        self.red_flash = Some(RedFlash {
+            duration,
+            elapsed: 0.,
+            out,
+            hold: out && keep as u8 != 0,
+        });
+        true
+    }
+
+    pub(super) fn red_flash_finished(&self) -> bool {
+        self.red_flash.is_none()
+    }
+
+    fn advance_actdrop(&mut self, delta_sec: f32) {
+        let fast_forward = self.fast_forward();
+        if let Some(flash) = self.red_flash.as_mut() {
+            let (alpha, finished) = flash.advance(delta_sec, fast_forward);
+            let opacity = f32::from(alpha) / 255.;
+            self.actdrop
+                .set_darkness(InterpValue::new(opacity, opacity, 0.));
+            self.actdrop.set_color(RedFlash::COLOR);
+            if finished {
+                self.red_flash = None;
+            }
+        } else {
+            self.actdrop.advance(delta_sec);
+        }
     }
 
     pub(crate) fn blend_player(
@@ -4523,6 +4592,41 @@ mod tests {
                 assert_eq!(transform.borrow().matrix()[row], before[row]);
             }
         }
+    }
+
+    #[test]
+    fn red_flash_out_reaches_the_endpoint_without_drawing_it_unless_held() {
+        for (hold, endpoint) in [(false, 0), (true, 255)] {
+            let mut flash = super::RedFlash {
+                duration: 0.5,
+                elapsed: 0.,
+                out: true,
+                hold,
+            };
+            assert_eq!(flash.advance(0.25, false), (127, false));
+            assert_eq!(flash.advance(0.25, false), (endpoint, true));
+        }
+    }
+
+    #[test]
+    fn red_flash_in_starts_opaque_and_zero_duration_out_is_transparent() {
+        let mut flash = super::RedFlash {
+            duration: 0.5,
+            elapsed: 0.,
+            out: false,
+            hold: false,
+        };
+        assert_eq!(flash.advance(0., false), (255, false));
+        assert_eq!(flash.advance(0.125, false), (191, false));
+        assert_eq!(flash.advance(0., true), (0, true));
+
+        let mut instant = super::RedFlash {
+            duration: 0.,
+            elapsed: 0.,
+            out: true,
+            hold: true,
+        };
+        assert_eq!(instant.advance(0., false), (0, true));
     }
 
     #[cfg(target_os = "windows")]

@@ -184,6 +184,9 @@ fn camera_playback_waiter(
 
 pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, _keep: i32, sync: i32);
+    if !vm.vm_context.red_flash_finished() {
+        return Pal4FunctionState::Completed;
+    }
 
     vm.vm_context
         .set_actdrop(InterpValue::new(0., 1., duration));
@@ -207,6 +210,9 @@ pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 
 pub(super) fn flash_in_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, sync: i32);
+    if !vm.vm_context.red_flash_finished() {
+        return Pal4FunctionState::Completed;
+    }
 
     vm.vm_context
         .set_actdrop(InterpValue::new(1., 0., duration));
@@ -244,6 +250,9 @@ fn flash_white(
     sync: i32,
     target: f32,
 ) -> Pal4FunctionState {
+    if !vm.vm_context.red_flash_finished() {
+        return Pal4FunctionState::Completed;
+    }
     vm.vm_context
         .set_white_actdrop(InterpValue::new(1. - target, target, duration));
     if sync == 1 {
@@ -264,13 +273,33 @@ fn flash_white(
 }
 
 pub(super) fn flash_out_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _flash_time:f32,_flash_out_red1 :i32,_flash_out_red2 :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, duration: f32, keep: i32, sync: i32);
+    flash_red(vm, duration, true, keep, sync)
 }
 
 pub(super) fn flash_in_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _flash_time:f32,_flash_in_red1 :i32,_flash_in_red2 :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, duration: f32, _keep: i32, sync: i32);
+    flash_red(vm, duration, false, 0, sync)
+}
+
+fn flash_red(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    duration: f32,
+    out: bool,
+    keep: i32,
+    sync: i32,
+) -> Pal4FunctionState {
+    if vm.vm_context.start_red_flash(duration, out, keep) && sync as u8 != 0 {
+        Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
+            if vm.vm_context.red_flash_finished() {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
 }
 
 const MOVIES_CONTAIN_BLACK_BARS: &[&str; 1] = &["pal4a.bik"];

@@ -9733,6 +9733,35 @@ selector (`0x005cc2f0`) are implemented below. The complete M14 transport
 controller subset is implemented below; other mixed groups remain gated.
 Camera obstruction/environmental correction remains unfinished.
 
+### Scripted red screen fades
+
+`giFlashOutRed` and `giFlashInRed` (`0x5e4a90`, `0x5e4b60`) use the
+shared fade controller. Its `+0x30` field is the **finished flag**, not
+a renderer pointer. The wrappers reject requests while it is clear.
+An accepted request resets elapsed time and enables drawing; the
+previous sampled alpha remains until the first update. Both use RGB
+`(229, 10, 10)`. Out interpolates alpha 0 to 255 and retains the full
+overlay at completion only when the second argument's low byte is
+nonzero. In interpolates 255 to 0 and never holds, regardless of its
+second argument.
+
+The third argument's low byte determines whether admission suspends
+the script. The native waiter (`0x84a5d4`, update `0x5e4820`) polls
+the same finished flag, not draw activity or the sampled alpha. The
+fade update (`0x41ece0`) finishes at elapsed time `>=` duration and
+disables a non-held overlay before the endpoint can draw. Draw
+(`0x41ec80`) truncates interpolated alpha to a byte. A held zero-time
+out finishes on the first update, but its endpoint interpolation
+produces a NaN that submits as alpha 0.
+
+Both retail dumps reproduced admission/rejection, low-byte sync,
+first-sample behavior, endpoint draw activity, and exact RGBA
+submission with task allocation and the final rectangle draw
+adapted. M19 `func2002` passes `(0.5, true, true)` at `0x19e68`
+and `(0.01, true, true)` at `0x1a384`. OpenPAL4 uses the existing
+act-drop draw layer and also settles this fade under engine
+fast-forward. No retail framebuffer was compared.
+
 ### Native 1200/1800 camera clipping-distance selector (`0x005cc2f0`)
 
 The original System Setting `SettingWindow1` clip toggle (`BtnClip1`/`BtnClip2`,
