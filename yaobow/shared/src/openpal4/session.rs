@@ -265,6 +265,7 @@ pub(super) enum MinimapUpdate {
 pub struct Pal4Session {
     state: Pal4PersistentState,
     pub(super) save_browser: Rc<BrowserMemory>,
+    pub(super) completed_rounds: Option<i32>,
     transient: Pal4SessionTransient,
     catalog: Option<Rc<GameplayCatalog>>,
     session_play_seconds: f64,
@@ -726,6 +727,7 @@ impl Pal4Session {
         Self {
             state: Pal4PersistentState::new(PAL4_APP_NAME.to_string()),
             save_browser: Rc::default(),
+            completed_rounds: None,
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
@@ -738,6 +740,7 @@ impl Pal4Session {
         Self {
             state,
             save_browser: Rc::default(),
+            completed_rounds: None,
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
@@ -796,6 +799,30 @@ impl Pal4Session {
 
     pub fn app_name(&self) -> &str {
         self.state.app_name()
+    }
+
+    pub(super) fn increment_completed_rounds(&mut self) -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let path = crate::ydirs::save_dir()
+            .join(PAL4_APP_NAME)
+            .join("completed_rounds.json");
+        self.increment_completed_rounds_at(&path)
+            .with_context(|| format!("could not update {}", path.display()))
+    }
+
+    fn increment_completed_rounds_at(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let previous: i32 = match self.completed_rounds {
+            Some(count) => count,
+            None => match std::fs::read(path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(error.into()),
+            },
+        };
+        let count = previous.wrapping_add(1);
+        self.completed_rounds = Some(count);
+        Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&count)?)
     }
 
     // === Cross-frame coordination channels (transient) ===============
@@ -1247,6 +1274,45 @@ pub type Pal4SessionHandle = Rc<RefCell<Pal4Session>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_rounds_persist_across_slot_restore_and_restart() {
+        let path = std::env::temp_dir().join(format!(
+            "pal4-completed-rounds-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut session = Pal4Session::new();
+        let old_slot = session.state().clone();
+        session.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+        session.restore_saved_state(old_slot);
+        session.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+
+        let mut restarted = Pal4Session::new();
+        restarted.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "3");
+        std::fs::write(&path, i32::MAX.to_string()).unwrap();
+        Pal4Session::new()
+            .increment_completed_rounds_at(&path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            i32::MIN.to_string()
+        );
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(
+            Pal4Session::new()
+                .increment_completed_rounds_at(&path)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn minimap_exploration_mode_ignores_invalid_values_and_resets_on_load() {

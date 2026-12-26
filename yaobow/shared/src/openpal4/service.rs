@@ -207,6 +207,7 @@ impl Pal4Service {
         let mut session = self.session.borrow_mut();
         let mut fresh = Pal4Session::new();
         fresh.save_browser = session.save_browser.clone();
+        fresh.completed_rounds = session.completed_rounds;
         if let Some(cache) = self.texture_cache.borrow().clone() {
             fresh.set_texture_cache(cache);
         }

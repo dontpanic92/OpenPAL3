@@ -595,7 +595,10 @@ pub(super) fn enable_shadow(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
     Pal4FunctionState::Completed
 }
 
-pub(super) fn add_round_times(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn add_round_times(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    if let Err(error) = vm.vm_context().session_mut().increment_completed_rounds() {
+        log::error!("giAddRoundTimes: {error:#}");
+    }
     Pal4FunctionState::Completed
 }
 

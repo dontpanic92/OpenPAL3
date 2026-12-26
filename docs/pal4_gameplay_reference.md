@@ -3995,6 +3995,27 @@ authored imagesets by ID, keeps playback transient, and uses a
 next-slice waiter only when requested. Native wrapper and window replay
 substituted UI/asset endpoints; live visual composition is unverified.
 
+**Completed playthroughs (`giAddRoundTimes`, slot 214).** M19
+`func2002@0x1a174` is the only stock call found; reaching it after the
+ending handoff is unverified. In both retail builds the zero-argument
+wrapper (`0x005d7950`) increments the 32-bit `palGlobalData + 0x24` word
+with wrapping arithmetic and immediately calls the profile writer
+(`0x005cc710`). The writer stores it at file offset `0x10` in `pal4.set`,
+the fourth of five words after the leading count. The profile reader
+(`0x005ccc40`) resets first (`0x005cd240`), then restores this field if
+the file prefix includes at least four words. It is not a story-slot
+field. The title shows `BtnPicture` and `youxia` only for a signed
+positive count (`0x00447eb9`). The picture preview starts with eight
+hidden entries (`0x00449367`); it shows the first four at one completion
+and all eight above one (`0x0044942a`).
+
+Offline replay in both executables covered the increment, default,
+settings read/write prefix, and visibility thresholds with file-stream
+and UI endpoints substituted. OpenPAL4 writes a separate
+`completed_rounds.json` in its per-game data directory and keeps the count
+outside story slots and playthrough resets. It does not modify or import
+retail `pal4.set`. The title's picture gallery remains unimplemented.
+
 **Direct scene-script rewards and paid rest.** A static CALLSYS census covered
 the 37 loose retail `.csb` modules under
 `gamedata/script`, including their load/unload functions. It found 66 property
