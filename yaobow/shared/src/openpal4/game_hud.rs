@@ -543,6 +543,10 @@ impl IPal4GameHudImpl for Pal4GameHud {
                             .game
                             .inner::<super::menu_state::Pal4MenuState>()
                             .request_field_skill(),
+                        "BtnMarker" => self
+                            .game
+                            .inner::<super::menu_state::Pal4MenuState>()
+                            .request_field_signpost(),
                         _ => {}
                     }
                 }

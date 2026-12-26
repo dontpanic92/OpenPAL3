@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
     collections::{BTreeMap, HashMap, HashSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crate::compat::rw::deferred::RwDeferredEntityExt;
@@ -518,6 +518,7 @@ pub struct Pal4Scene {
     npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     field_skill_records: Vec<FieldSkillRecord>,
+    signpost_layer: RefCell<Option<Rc<FieldSignpostLayer>>>,
     field_minimap_icons: FieldMinimapIcons,
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
@@ -556,6 +557,75 @@ impl FieldCameraClip {
 struct FieldWeapon {
     socket: ComRc<IEntity>,
     model: ComRc<IEntity>,
+}
+
+const SIGNPOST_LIMIT: usize = 10;
+
+struct FieldSignpostLayer {
+    scene: ComRc<IScene>,
+    effects: Rc<FieldEffects>,
+}
+
+pub(super) struct FieldSignpost {
+    model: ComRc<IEntity>,
+    position: Vec3,
+    layer: Weak<FieldSignpostLayer>,
+}
+
+impl FieldSignpost {
+    fn effect_tag(&self) -> String {
+        format!("field-signpost:{:p}", self.model.ptr_value())
+    }
+
+    fn attach(&mut self, layer: &Rc<FieldSignpostLayer>, effect: Option<&str>) {
+        if !self
+            .layer
+            .upgrade()
+            .is_some_and(|old| Rc::ptr_eq(&old, layer))
+        {
+            self.detach();
+            layer.scene.add_entity(self.model.clone());
+            self.layer = Rc::downgrade(layer);
+        }
+        if let Some(effect) = effect {
+            let tag = self.effect_tag();
+            let mut player = layer.effects.player.borrow_mut();
+            player.drain_tag(&tag);
+            if !player.play_tagged_script_effect(
+                &tag,
+                effect,
+                -1,
+                self.position,
+                &layer.scene,
+                &layer.effects.loader,
+            ) {
+                log::warn!("Could not play PAL4 signpost EFT {effect:?}");
+            }
+        }
+    }
+
+    fn has_effect(&self) -> bool {
+        self.layer
+            .upgrade()
+            .is_some_and(|layer| layer.effects.player.borrow().has_tag(&self.effect_tag()))
+    }
+
+    fn detach(&mut self) {
+        if let Some(layer) = std::mem::take(&mut self.layer).upgrade() {
+            layer
+                .effects
+                .player
+                .borrow_mut()
+                .drain_tag(&self.effect_tag());
+            layer.scene.remove_entity(&self.model);
+        }
+    }
+}
+
+impl Drop for FieldSignpost {
+    fn drop(&mut self) {
+        self.detach();
+    }
 }
 
 impl FieldWeapon {
@@ -1037,6 +1107,7 @@ impl Pal4Scene {
             world_gobs: BTreeMap::new(),
             waiting_for_arena_ready: false,
             field_effects: RefCell::new(None),
+            signpost_layer: RefCell::new(None),
             field_weapons: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
             applied_clip_distance: Cell::new(1200.),
@@ -2357,6 +2428,7 @@ impl Pal4SceneLoader {
             world_gobs: std::mem::take(&mut self.world_gobs),
             waiting_for_arena_ready: false,
             field_effects: RefCell::new(self.field_effects.take()),
+            signpost_layer: RefCell::new(None),
             field_weapons: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
@@ -3433,6 +3505,68 @@ impl Pal4Scene {
             if monster.ai_state == FieldMonsterAiState::Chasing && !monster.is_snared() {
                 monster.set_ai_state(FieldMonsterAiState::Returning);
             }
+        }
+    }
+
+    fn signpost_layer(&self, loader: &Rc<AssetLoader>) -> Rc<FieldSignpostLayer> {
+        self.signpost_layer
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Rc::new(FieldSignpostLayer {
+                    scene: self.scene.clone(),
+                    effects: self
+                        .field_effects
+                        .borrow_mut()
+                        .get_or_insert_with(|| {
+                            FieldEffects::new(loader, self.effect_playback_seq.clone())
+                        })
+                        .clone(),
+                })
+            })
+            .clone()
+    }
+
+    pub(super) fn place_field_signpost(
+        &self,
+        session: &Pal4Session,
+        loader: &Rc<AssetLoader>,
+        position: Vec3,
+    ) {
+        let Some(model) = loader.load_object("Signpost", "gamedata/PALObject/M001/", "M001") else {
+            return;
+        };
+        model.transform().borrow_mut().set_position(&position);
+        let mut signposts = session.field_signposts();
+        if signposts.len() == SIGNPOST_LIMIT {
+            signposts.pop_front();
+        }
+        let mut signpost = FieldSignpost {
+            model,
+            position,
+            layer: Weak::new(),
+        };
+        signpost.attach(&self.signpost_layer(loader), Some("M_001"));
+        signposts.push_back(signpost);
+    }
+
+    pub(super) fn hide_ga_skill_objects(&mut self, session: &Pal4Session) {
+        // Slot 179 destroys timed sources without running their expiry sweeps.
+        self.field_skill_records.clear();
+        for signpost in session.field_signposts().iter_mut() {
+            signpost.detach();
+        }
+    }
+
+    pub(super) fn show_field_signposts(&self, session: &Pal4Session, loader: &Rc<AssetLoader>) {
+        let mut signposts = session.field_signposts();
+        if signposts.is_empty() {
+            return;
+        }
+        let layer = self.signpost_layer(loader);
+        for signpost in signposts.iter_mut() {
+            // Slot 180 replaces only an effect that still has a live handle.
+            let effect = signpost.has_effect().then_some("Signpost");
+            signpost.attach(&layer, effect);
         }
     }
 
@@ -7125,6 +7259,73 @@ mod tests {
         session.state_mut().set_leader(role);
         session.state_mut().player_mut(role).rage = rage;
         session
+    }
+
+    #[test]
+    fn hiding_arena_skill_objects_discards_sources_without_running_expiry_sweeps() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = field_skill_test_session(ORE_ROLE, REVEAL_COST);
+        scene.use_field_skill(&mut session, Vec3::new(0., 0., 0.));
+        scene
+            .field_minimap_icons
+            .entry(FieldReveal::Ore.group())
+            .or_default()
+            .insert(b"ore".to_vec(), (1., 2.));
+        scene.hide_ga_skill_objects(&session);
+        assert!(scene.field_skill_records.is_empty());
+        assert_eq!(
+            scene
+                .field_minimap_icons(FieldReveal::Ore.group())
+                .collect::<Vec<_>>(),
+            [(1., 2.)]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_signposts_keep_the_last_ten_models_across_script_hide_and_show() {
+        let (_, loader) = super::super::world_effect::tests::original_field_fixture();
+        let mut original = Pal4Scene::new_empty();
+        let destination = Pal4Scene::new_empty();
+        let session = Pal4Session::new();
+        let models_at = |scene: &Pal4Scene| {
+            let mut models = scene
+                .scene
+                .root_entities()
+                .into_iter()
+                .filter(|entity| entity.name().as_str() == "Signpost")
+                .map(|entity| entity.transform().borrow().position().x as i32)
+                .collect::<Vec<_>>();
+            models.sort_unstable();
+            models
+        };
+        let effect_count = || {
+            session
+                .field_signposts()
+                .iter()
+                .filter(|signpost| signpost.has_effect())
+                .count()
+        };
+        for x in 0..=SIGNPOST_LIMIT {
+            original.place_field_signpost(&session, &loader, Vec3::new(x as f32, 2., 3.));
+        }
+        let expected = (1..=10).collect::<Vec<_>>();
+        assert_eq!(models_at(&original), expected);
+        assert_eq!(effect_count(), SIGNPOST_LIMIT);
+        original.show_field_signposts(&session, &loader);
+        assert_eq!(models_at(&original), expected);
+        assert_eq!(effect_count(), SIGNPOST_LIMIT);
+        original.hide_ga_skill_objects(&session);
+        original.hide_ga_skill_objects(&session);
+        assert!(models_at(&original).is_empty());
+        assert!(models_at(&destination).is_empty());
+        assert_eq!(session.field_signposts().len(), SIGNPOST_LIMIT);
+        assert_eq!(effect_count(), 0);
+
+        destination.show_field_signposts(&session, &loader);
+        destination.show_field_signposts(&session, &loader);
+        assert_eq!(models_at(&destination), expected);
+        assert_eq!(effect_count(), 0);
     }
 
     #[test]

@@ -50,10 +50,6 @@ pub(super) fn select_dialog_get_last_select(
     Pal4FunctionState::Completed
 }
 
-pub(super) fn show_signpost(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    Pal4FunctionState::Completed
-}
-
 pub(super) fn show_inn_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, show_delegate: i32);
     vm.vm_context.session().set_inn_dialog_result(0);

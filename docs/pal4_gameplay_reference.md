@@ -11980,18 +11980,28 @@ actor's position into a type-4 record with lifetime field `-1.0`. It creates
 the `M001` model (`M001.dff` and `M001.png` in `palobject.cpk`), requests the
 `M_001` effect at that position, and registers the model with the field
 world. At ten markers the next placement stops the oldest effect, schedules
-its model for deferred removal and replaces its queue entry. The suspend
-routine (`0x005220c0`) unregisters marker models and stops their effects
-without clearing their records; resume (`0x00522230`) reregisters the
-retained models and requests `Signpost` at the original positions.
-Both effect keys resolve to authored `.eft` assets in `effect/Effect/script`.
-Both dumps replayed eleven placements and a suspend/resume with asset
-creation and registration endpoints intercepted. This does not establish
-the outer transition triggers or live model and effect behavior.
+its model for deferred removal and replaces its queue entry. Both retail
+builds register slot 179 `giHideGASkillObject` (`0x005d6a60`) and slot 180
+`giShowSignpost` (`0x005d6a70`) against the same global skill manager as
+`BtnMarker`. Stock scripts call the two hosts explicitly around scripted
+sequences (for example, M09 `func2002`); a generic mode or scene-name
+heuristic is not needed for these calls.
 
-OpenPAL4 has no signpost record/lifecycle behind `BtnMarker`. The script
-`giShowSignpost` is also a stub; name similarity does not establish that
-it implements the marker command.
+Hide (`0x005220c0`) unregisters the marker models and stops their effects
+without clearing their records. It also discards the timed skill sources
+without invoking their expiry callbacks. Show (`0x00522230`) registers
+the retained models at their original positions. It requests `Signpost`
+only if the old EFT handle is still valid: a successful hide stops the
+effect and clears its handle (`0x00639b60` → `0x00639a00`), so a normal
+hide/show restores the models, not their effects. Both dumps replayed
+eleven placements and both show branches with the asset and effect
+endpoints intercepted and the stop endpoint preserving that handle reset.
+
+OpenPAL4 keeps the ten-marker FIFO in the transient play session, with
+scene-local model and EFT registrations and no implicit reattachment on
+scene load. It uses the stock `M001` model and authored `M_001` and
+`Signpost` EFT keys. Live button/keyboard delivery, transition visuals,
+and rendered or audible parity are not verified.
 
 #### Role-1 treasure reveal: authored marker property to minimap icon
 

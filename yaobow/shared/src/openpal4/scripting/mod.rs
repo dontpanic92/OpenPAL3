@@ -193,7 +193,7 @@ pub fn create_context() -> ScriptGlobalContext<Pal4VmContext> {
         ("giAddMoney", party::add_money),
         ("giPayMoney", party::pay_money),
         ("giHideGASkillObject", world::hide_ga_skill_object),
-        ("giShowSignpost", dialog::show_signpost),
+        ("giShowSignpost", world::show_signpost),
         ("giPlayerSetEmotion", actor::player_set_emotion),
         ("giPlayerResetEmotion", actor::player_reset_emotion),
         (

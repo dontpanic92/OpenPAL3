@@ -516,6 +516,10 @@ impl Pal4MenuState {
         self.session.borrow().request_field_skill();
     }
 
+    pub(super) fn request_field_signpost(&self) {
+        self.session.borrow().request_field_signpost();
+    }
+
     pub(super) fn bind_minimap_scene(&self, scene: Weak<RefCell<Pal4Scene>>) {
         *self.minimap_scene.borrow_mut() = scene;
     }

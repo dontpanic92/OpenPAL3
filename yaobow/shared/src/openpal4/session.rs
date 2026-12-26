@@ -18,6 +18,7 @@
 //! into a `RuntimeSnapshot` the director applies to the running context.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use radiance::math::{Transform, Vec3};
@@ -178,6 +179,8 @@ pub struct Pal4SessionTransient {
     pending_field_save_cue: Cell<bool>,
     pending_earth_ball: Cell<bool>,
     pending_field_skill: Cell<bool>,
+    pending_field_signpost: Cell<bool>,
+    field_signposts: RefCell<VecDeque<super::scene::FieldSignpost>>,
     pending_ui_sounds: RefCell<Vec<&'static str>>,
     menu_input_cooldown: Cell<u8>,
     menu_host_available: Cell<bool>,
@@ -605,6 +608,20 @@ impl Pal4Session {
 
     pub(super) fn take_pending_field_skill(&self) -> bool {
         self.transient.pending_field_skill.replace(false)
+    }
+
+    pub(super) fn request_field_signpost(&self) {
+        self.transient.pending_field_signpost.set(true);
+    }
+
+    pub(super) fn take_pending_field_signpost(&self) -> bool {
+        self.transient.pending_field_signpost.replace(false)
+    }
+
+    pub(super) fn field_signposts(
+        &self,
+    ) -> std::cell::RefMut<'_, VecDeque<super::scene::FieldSignpost>> {
+        self.transient.field_signposts.borrow_mut()
     }
 
     pub fn queue_ui_sound(&self, sound: &'static str) {

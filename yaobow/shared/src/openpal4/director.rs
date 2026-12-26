@@ -840,6 +840,13 @@ impl IDirectorImpl for OpenPAL4Director {
                 .vm_context
                 .session()
                 .take_pending_field_skill();
+        let field_signpost_requested = advance
+            && self
+                .vm
+                .borrow()
+                .vm_context
+                .session()
+                .take_pending_field_signpost();
         if advance && self.vm.borrow_mut().vm_context.poll_final_movie() {
             #[cfg(feature = "agent")]
             self.end_agent_frame();
@@ -1187,6 +1194,11 @@ impl IDirectorImpl for OpenPAL4Director {
             if field_skill_requested && can_trigger {
                 let vm = self.vm.borrow();
                 scene.use_field_skill(&mut vm.vm_context.session_mut(), leader_pos);
+            }
+            if field_signpost_requested && can_trigger {
+                let vm = self.vm.borrow();
+                let ctx = &vm.vm_context;
+                scene.place_field_signpost(&ctx.session(), &ctx.loader, leader_pos);
             }
             if let Some(req) = scene.update_field_monsters(
                 effective_dt,

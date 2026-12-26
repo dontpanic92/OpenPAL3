@@ -547,10 +547,17 @@ pub(super) fn gob_set_position(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
     Pal4FunctionState::Completed
 }
 
-pub(super) fn hide_ga_skill_object(
-    _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
-) -> Pal4FunctionState {
+pub(super) fn hide_ga_skill_object(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let ctx = &vm.vm_context;
+    ctx.scene.borrow_mut().hide_ga_skill_objects(&ctx.session());
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn show_signpost(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let ctx = &vm.vm_context;
+    ctx.scene
+        .borrow()
+        .show_field_signposts(&ctx.session(), &ctx.loader);
     Pal4FunctionState::Completed
 }
 
