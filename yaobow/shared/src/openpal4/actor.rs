@@ -15,7 +15,7 @@ use radiance::{
     },
 };
 
-use crate::compat::rw::animation::RenderWareArmatureExt;
+use crate::{compat::rw::animation::RenderWareArmatureExt, loaders::dff::DffMaterialDraw};
 
 use super::{
     asset_loader::AssetLoader,
@@ -64,6 +64,7 @@ pub struct Pal4ActorAnimationController {
     weapon_visibility_revision: Rc<Cell<u64>>,
     combat_events: RefCell<Option<Rc<RefCell<Vec<String>>>>>,
     field_footsteps: RefCell<Option<super::floor_audio::FieldFootsteps>>,
+    leg_material: RefCell<Option<(String, DffMaterialDraw)>>,
 }
 
 ComObject_Pal4ActorAnimationController!(super::Pal4ActorAnimationController);
@@ -89,6 +90,7 @@ impl Pal4ActorAnimationController {
             weapon_visibility_revision: Rc::new(Cell::new(0)),
             combat_events: RefCell::new(None),
             field_footsteps: RefCell::new(None),
+            leg_material: RefCell::new(None),
         });
 
         armature.add_animation_event_observer(
@@ -99,6 +101,26 @@ impl Pal4ActorAnimationController {
         );
 
         controller
+    }
+
+    pub(super) fn bind_leg_material(&self, binding: Option<(String, DffMaterialDraw)>) {
+        self.leg_material.replace(binding);
+    }
+
+    pub(super) fn set_leg_texture(&self, replacement: Option<&str>) -> bool {
+        let leg_material = self.leg_material.borrow();
+        let Some((default, draw)) = leg_material.as_ref() else {
+            return false;
+        };
+        let Some(texture) = self.asset_loader.resolve_actor_replacement_texture(
+            &self.actor_name,
+            replacement.unwrap_or(default),
+            draw.uses_straight_alpha(),
+        ) else {
+            return false;
+        };
+        draw.set_base_texture(texture);
+        true
     }
 }
 
@@ -669,6 +691,7 @@ impl IComponentImpl for Pal4ActorAnimationController {
     }
 
     fn on_unloading(&self) {
+        self.leg_material.borrow_mut().take();
         self.finite_script_action.set(None);
     }
 }
@@ -727,6 +750,100 @@ impl Pal4ActorAnimationConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn lingsha_leg_texture_requires_a_marker_and_restores_the_authored_base() {
+        use super::super::{object_blend::tests::eft_fixture_loader_with_factory, scene};
+        use mini_fs::{MiniFs, RamFs, StoreExt};
+        use radiance::{comdef::IEntityExt, rendering::HeadlessSceneRenderer};
+        use std::io::Read;
+
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let stock_vfs = || {
+            MiniFs::new(false).mount(
+                "/gamedata/PALActor",
+                packfs::cpk::CpkFs::new(&archive).unwrap(),
+            )
+        };
+        let renderer = HeadlessSceneRenderer::try_new(32, 32).unwrap();
+        let stock = eft_fixture_loader_with_factory(stock_vfs(), renderer.factory());
+        for model in ["103", "104"] {
+            let actor = stock.load_actor("Lingsha", model, None).unwrap();
+            let controller = scene::actor_animation_controller(&actor).unwrap();
+            let controller = controller.inner::<Pal4ActorAnimationController>();
+            assert!(!controller.set_leg_texture(Some("103_2 (ss)")));
+            assert!(!controller.set_leg_texture(None));
+        }
+
+        let vfs = stock_vfs();
+        let path = "/gamedata/PALActor/103/103.dff";
+        let mut dff = Vec::new();
+        vfs.open(path).unwrap().read_to_end(&mut dff).unwrap();
+        let source = b"Object173Shape\0";
+        let offset = dff
+            .windows(source.len())
+            .position(|part| part == source)
+            .unwrap();
+        dff[offset..offset + source.len()].copy_from_slice(b"LEGFixtureDraw\0");
+        let mut tagged = RamFs::new();
+        tagged.touch("103.dff", dff);
+        let loader = eft_fixture_loader_with_factory(
+            vfs.mount("/gamedata/PALActor/103", tagged),
+            renderer.factory(),
+        );
+        let actor = loader.load_actor("Lingsha", "103", None).unwrap();
+        let controller = scene::actor_animation_controller(&actor).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        actor.load();
+        actor.update(0.0);
+
+        let textures = || {
+            let mut pending = vec![actor.clone()];
+            let mut names = Vec::new();
+            while let Some(entity) = pending.pop() {
+                pending.extend(entity.children());
+                if let Some(rendering) = entity.get_rendering_component() {
+                    names.extend(
+                        rendering
+                            .render_objects()
+                            .iter()
+                            .map(|draw| draw.as_dyn().material_texture_name().map(str::to_owned)),
+                    );
+                }
+            }
+            names
+        };
+        let initial = textures();
+        assert!(controller.set_leg_texture(Some("103_2 (ss)")));
+        let injured = textures();
+        assert_eq!(initial.len(), injured.len());
+        let changed: Vec<_> = initial
+            .iter()
+            .zip(&injured)
+            .enumerate()
+            .filter(|(_, (old, new))| old != new)
+            .collect();
+        let [(index, (base, replacement))] = changed.as_slice() else {
+            panic!("expected one leg draw to change, got {changed:?}");
+        };
+        assert!(base.as_deref().unwrap().ends_with(":103_2|"));
+        assert!(replacement.as_deref().unwrap().ends_with(":103_2 (ss)"));
+        assert!(!controller.set_leg_texture(Some("missing_stock_leg_texture")));
+        assert_eq!(textures(), injured);
+        assert!(controller.set_leg_texture(None));
+        let healed = textures();
+        assert!(healed[*index].as_deref().unwrap().ends_with(":103_2"));
+        assert!(
+            initial
+                .iter()
+                .zip(&healed)
+                .enumerate()
+                .all(|(i, (a, b))| i == *index || a == b)
+        );
+    }
 
     #[test]
     fn script_flag_maps_native_repeat_and_loop_semantics() {

@@ -662,6 +662,7 @@ mod tests {
                     &config,
                     &chunks,
                     hooks,
+                    &[],
                 );
                 let scene = CoreScene::create();
                 {

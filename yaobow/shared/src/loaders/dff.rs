@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io::Read, path::Path, rc::Rc};
+use std::{cell::Cell, collections::HashMap, io::Read, path::Path, rc::Rc, sync::Arc};
 
 use crate::compat::rw::deferred::RwDeferredEntityExt;
 use anyhow::Context;
@@ -27,7 +27,7 @@ use radiance::{
     math::{Mat44, Vec3},
     rendering::{
         AddressMode, AlphaKind, BlendMode, ComponentFactory, CullMode, FilterMode, MaterialDef,
-        SamplerDef,
+        SamplerDef, TextureDef,
     },
     scene::CoreEntity,
 };
@@ -154,6 +154,7 @@ pub fn create_entity_from_dff_model<P: AsRef<Path>>(
         config,
         &chunks,
         DffHooks::None,
+        &[],
     ))
 }
 
@@ -175,6 +176,7 @@ pub(crate) fn create_pal4_effect_entity_from_dff_model(
         config,
         &chunks,
         DffHooks::Pal4Effect,
+        &[],
     ))
 }
 
@@ -196,6 +198,7 @@ pub(crate) fn create_pal4_object_entity_from_dff_chunks(
         config,
         chunks,
         DffHooks::Pal4Object,
+        &[],
     )
 }
 
@@ -238,6 +241,7 @@ pub fn create_entity_from_dff_chunks_ref(
         config,
         chunks,
         DffHooks::None,
+        &[],
     )
 }
 
@@ -264,6 +268,7 @@ pub(crate) fn create_pal4_world_layer_from_dff_chunks(
         } else {
             DffHooks::Pal4WorldLayer
         },
+        &[],
     )
 }
 
@@ -276,8 +281,10 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
     config: &DffLoaderConfig,
     chunks: &[Clump],
     field: bool,
-) -> ComRc<IEntity> {
-    create_dff_entity(
+) -> (ComRc<IEntity>, Option<(String, DffMaterialDraw)>) {
+    let legs = pal4_marked_atomic(chunks, "LEG");
+    let legs_draw = Cell::new(None);
+    let entity = create_dff_entity(
         component_factory,
         vfs,
         path,
@@ -290,7 +297,69 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
         } else {
             DffHooks::Pal4
         },
-    )
+        &[legs.as_ref().map(|(index, _)| (*index, &legs_draw))],
+    );
+    let binding = legs.and_then(|(_, default)| legs_draw.into_inner().map(|draw| (default, draw)));
+    (entity, binding)
+}
+
+type AtomicMaterialCapture<'a> = Option<(usize, &'a Cell<Option<DffMaterialDraw>>)>;
+
+#[cfg(feature = "pal4")]
+fn pal4_marked_atomic(chunks: &[Clump], marker: &str) -> Option<(usize, String)> {
+    let clump = chunks.first()?;
+    // The retail clump reader inserts each streamed atomic at the list head.
+    for (atomic_index, atomic) in clump.atomics.iter().enumerate().rev() {
+        let Some(geometry) = clump.geometries.get(atomic.geometry as usize) else {
+            continue;
+        };
+        let marked = geometry.extensions.iter().any(|extension| {
+            // The native accessor uses the entry's index again to select a value.
+            matches!(extension, Extension::UserDataPlugin(data) if data.indexed_strings()
+                .iter().any(|name| name.len() > marker.len() && name.starts_with(marker)))
+        });
+        if marked {
+            let Some(texture) = geometry.materials.first().and_then(|m| m.texture.as_ref()) else {
+                log::warn!("PAL4 {marker} geometry has no base texture on material zero");
+                return None;
+            };
+            return Some((atomic_index, texture.name.clone()));
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
+pub(crate) struct DffMaterialDraw {
+    component: ComRc<IComponent>,
+    index: usize,
+    material: MaterialDef,
+    skinned: bool,
+}
+
+impl DffMaterialDraw {
+    #[cfg(feature = "pal4")]
+    pub(crate) fn set_base_texture(&self, texture: Arc<TextureDef>) {
+        let material = self.material.clone().with_texture(0, texture);
+        if self.skinned {
+            self.component
+                .inner::<SkinnedMeshComponent>()
+                .override_material(self.index, material);
+        } else {
+            self.component
+                .inner::<StaticMeshComponent>()
+                .override_material(self.index, material);
+        }
+    }
+
+    #[cfg(feature = "pal4")]
+    pub(crate) fn uses_straight_alpha(&self) -> bool {
+        #[cfg(vulkan)]
+        if self.material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM {
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "pal4")]
@@ -347,6 +416,7 @@ pub(crate) fn create_pal4_weapon_from_dff_chunks(
         config,
         chunks,
         DffHooks::Pal4Weapon,
+        &[],
     )
 }
 
@@ -425,6 +495,7 @@ fn create_dff_entity(
     config: &DffLoaderConfig,
     chunks: &[Clump],
     hooks: DffHooks,
+    captures: &[AtomicMaterialCapture<'_>],
 ) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
     if hooks.captures_hef_hooks() {
@@ -441,6 +512,7 @@ fn create_dff_entity(
             clump_index,
             hooks,
             chunks.len() == 1,
+            if clump_index == 0 { captures } else { &[] },
         );
     }
 
@@ -554,6 +626,7 @@ fn load_clump(
     clump_index: usize,
     hooks: DffHooks,
     single_clump: bool,
+    captures: &[AtomicMaterialCapture<'_>],
 ) {
     let pal4_textures = Pal4DffTextures(config.texture_resolver);
     let mesh_textures = if hooks.uses_pal4_dds_reader() {
@@ -991,6 +1064,13 @@ fn load_clump(
                 .map(|ordinals| ordinals[atomic_index])
         })
         .flatten();
+        let captures = || {
+            captures
+                .iter()
+                .flatten()
+                .filter(|(index, _)| *index == atomic_index)
+        };
+        let material_draw = Cell::new(None);
         create_geometry(
             entity.clone(),
             component_factory,
@@ -1015,7 +1095,13 @@ fn load_clump(
             reflection.as_ref().filter(|_| !is_skinned),
             hooks.uses_pal4_prop_prelight() && !is_skinned && !atomic.matfx_enabled(),
             hooks.uses_pal4_field_skin_lighting() && is_skinned && !atomic.matfx_enabled(),
+            captures().next().map(|_| &material_draw),
         );
+        if let Some(draw) = material_draw.into_inner() {
+            for (_, capture) in captures() {
+                capture.set(Some(draw.clone()));
+            }
+        }
 
         if billboard {
             attach_billboard(None);
@@ -1298,6 +1384,7 @@ fn create_foliage_geometry(
         None,
         None,
         false,
+        None,
     );
 }
 
@@ -1438,6 +1525,7 @@ fn create_geometry(
     reflection: Option<&Pal4Reflection>,
     pal4_prop_prelight: bool,
     _pal4_skin_lighting: bool,
+    face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
 ) {
     if geometry.morph_targets.len() == 0 {
         return;
@@ -1707,6 +1795,7 @@ fn create_geometry(
         gloss,
         geometry_reflection,
         pal4_prop_prelight,
+        face_draw,
     );
     let target = &geometry.morph_targets[0];
     let sphere = radiance::math::BoundingSphere {
@@ -1932,6 +2021,7 @@ pub(crate) fn create_geometry_internal(
     gloss: Option<Pal5RigidGloss>,
     reflection: Option<GeometryReflection<'_>>,
     _pal4_prop_prelight: bool,
+    face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
 ) {
     let bump = match reflection.as_ref() {
         Some(GeometryReflection::Bump(bump, tangents, modulate)) => {
@@ -2463,6 +2553,11 @@ pub(crate) fn create_geometry_internal(
     }
 
     let mut shared_tangents = None;
+    let face_slot = face_draw.and_then(|_| {
+        material_to_indices
+            .iter()
+            .position(|(index, batch)| *index == 0 && !batch.material.textures().is_empty())
+    });
     let r_geometries: Vec<_> = material_to_indices
         .into_iter()
         .map(|(_, v)| {
@@ -2580,14 +2675,26 @@ pub(crate) fn create_geometry_internal(
         })
         .collect();
 
+    let bind_draw = |component: &ComRc<IComponent>, index, material: &MaterialDef, skinned| {
+        if let Some(draw) = face_draw {
+            draw.set(Some(DffMaterialDraw {
+                component: component.clone(),
+                index,
+                material: material.clone(),
+                skinned,
+            }));
+        }
+    };
     match skin_info {
         None => {
             let mesh_component =
                 StaticMeshComponent::new(entity.clone(), r_geometries, component_factory.clone());
-            entity.add_component(
-                IStaticMeshComponent::uuid(),
-                crosscom::ComRc::from_object(mesh_component),
-            );
+            let component = ComRc::<IComponent>::from_object(mesh_component);
+            if let Some(index) = face_slot {
+                let geometries = component.inner::<StaticMeshComponent>().get_geometries();
+                bind_draw(&component, index, &geometries[index].material, false);
+            }
+            entity.add_component(IStaticMeshComponent::uuid(), component);
         }
 
         Some(skin_info) => {
@@ -2604,7 +2711,7 @@ pub(crate) fn create_geometry_internal(
                 })
                 .collect();
 
-            let attach_mesh = |mut geometries: Vec<_>| {
+            let attach_mesh = |mut geometries: Vec<_>, face_slot: Option<usize>| {
                 let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
                 let (indices, weights) = if skin_info.keep_atomic {
                     (bone_id.clone(), skin_info.v_weights.clone())
@@ -2623,20 +2730,22 @@ pub(crate) fn create_geometry_internal(
                 )
                 .with_first_joint_shadows(skin_info.pal5_lighting);
 
-                child.add_component(
-                    ISkinnedMeshComponent::uuid(),
-                    ComRc::from_object(mesh_component),
-                );
+                let component = ComRc::<IComponent>::from_object(mesh_component);
+                if let Some(index) = face_slot {
+                    let geometries = component.inner::<SkinnedMeshComponent>().get_geometries();
+                    bind_draw(&component, index, &geometries[index].material, true);
+                }
+                child.add_component(ISkinnedMeshComponent::uuid(), component);
 
                 entity.attach(child);
             };
             if skin_info.keep_atomic {
                 if !r_geometries.is_empty() {
-                    attach_mesh(r_geometries);
+                    attach_mesh(r_geometries, face_slot);
                 }
             } else {
-                for geometry in r_geometries {
-                    attach_mesh(vec![geometry]);
+                for (index, geometry) in r_geometries.into_iter().enumerate() {
+                    attach_mesh(vec![geometry], (face_slot == Some(index)).then_some(0));
                 }
             }
         }
@@ -3299,6 +3408,32 @@ fn load_pal4_texture(
     .ok()
 }
 
+#[cfg(feature = "pal4")]
+pub(crate) fn load_pal4_actor_replacement_texture(
+    vfs: &MiniFs,
+    path: &Path,
+    resolver: &dyn TextureResolver,
+    name: &str,
+    straight_alpha: bool,
+) -> Option<Arc<TextureDef>> {
+    let name = name.replace('\\', "/");
+    if name.is_empty()
+        || name.contains(':')
+        || Path::new(&name)
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        log::debug!("PAL4 invalid actor replacement texture name {name:?} for {path:?}");
+        return None;
+    }
+    let request = format!("pal4-actor-replacement:{}:{name}", path.display());
+    let texture = fileformats::rwbs::material::Texture {
+        name,
+        ..Default::default()
+    };
+    load_pal4_texture(&texture, request, vfs, path, resolver, straight_alpha)
+}
+
 #[cfg(all(feature = "pal4", vulkan))]
 fn load_pal4_ordinary_lit_material(
     material: &Material,
@@ -3775,6 +3910,7 @@ mod lightmap_cache_key_tests {
                     None,
                     None,
                     false,
+                    None,
                 );
                 let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
                 component.inner::<StaticMeshComponent>().get_geometries()[0]
@@ -4061,6 +4197,7 @@ mod lightmap_cache_key_tests {
                 None,
                 false,
                 false,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let mesh = component.inner::<StaticMeshComponent>();
@@ -4281,7 +4418,7 @@ mod lightmap_cache_key_tests {
             let path = Path::new(&path);
             let chunks = read_dff_model(&vfs, path).unwrap();
             for field in [true, false] {
-                let entity = create_pal4_actor_entity_from_dff_chunks(
+                let (entity, _) = create_pal4_actor_entity_from_dff_chunks(
                     &factory,
                     &vfs,
                     path,
@@ -4334,7 +4471,7 @@ mod lightmap_cache_key_tests {
             let chunks = read_dff_model(&vfs, path).unwrap();
             let mut draw_counts = Vec::new();
             for field in [false, true] {
-                let entity = create_pal4_actor_entity_from_dff_chunks(
+                let (entity, _) = create_pal4_actor_entity_from_dff_chunks(
                     &factory,
                     &vfs,
                     path,
@@ -4406,7 +4543,7 @@ mod lightmap_cache_key_tests {
         let factory = renderer.factory();
         let path = Path::new("/gamedata/PALActor/429/429.dff");
         let chunks = read_dff_model(&vfs, path).unwrap();
-        let actor = create_pal4_actor_entity_from_dff_chunks(
+        let (actor, _) = create_pal4_actor_entity_from_dff_chunks(
             &factory,
             &vfs,
             path,
@@ -4683,6 +4820,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 false,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();
@@ -4759,6 +4897,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 false,
+                None,
             );
             let children = entity.children();
             assert_eq!(children.len(), expected_children);
@@ -4822,6 +4961,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 false,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             component.inner::<StaticMeshComponent>().get_geometries()[0]
@@ -5188,6 +5328,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 false,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();

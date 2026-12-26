@@ -12003,6 +12003,31 @@ scene load. It uses the stock `M001` model and authored `M_001` and
 `Signpost` EFT keys. Live button/keyboard delivery, transition visuals,
 and rendered or audible parity are not verified.
 
+#### Lingsha leg injury and healing
+
+Stock M03 `func2003` passes the texture basename `103_2 (ss)` to slot 185
+`giLINGSHALegsInjured` and later calls slot 186 `giLINGSHALegsHealing` with
+no argument. Both wrappers (`0x005d6b40`, `0x005d6b70`) resolve fixed party
+slot 1 rather than the current leader or a named NPC.
+
+At actor load, `0x004433b0` finds the first atomic in native clump order
+whose indexed geometry user data contains a case-sensitive `LEG` prefix
+with a nonempty suffix. It captures material zero and that material's
+authored base texture. Injury (`0x004435f0`) looks up the supplied basename
+in the actor model's texture scope; healing (`0x00443730`) looks up the
+captured authored name, not the previous override. Only the bound material's
+base texture changes. A missing actor, binding, or texture leaves it
+unchanged. Neither host changes gameplay state or resets facial expression.
+
+Both retail builds replayed the selector, wrappers and native material
+assignment with the texture dictionary endpoints substituted. OpenPAL4
+uses the DFF marker and model-local texture assets without an M03-specific
+rule. Neither the archived nor loose `103.dff` and `104.dff` in the examined
+asset set has a `LEG` marker, so the traced path is a no-op with those
+models even though the injury texture exists. The positive draw regression
+adds a marker in memory to exercise binding; it does not establish an
+injury texture change in the stock cutscene.
+
 #### Role-1 treasure reveal: authored marker property to minimap icon
 
 The role-1 start (`0x005218ab`) immediately walks the current field-object

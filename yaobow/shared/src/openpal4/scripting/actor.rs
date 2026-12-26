@@ -8,7 +8,11 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, get_str};
-use crate::openpal4::vm_context::{Pal4VmContext, ScriptNpcMotion};
+use crate::openpal4::{
+    actor::Pal4ActorAnimationController,
+    scene::actor_animation_controller,
+    vm_context::{Pal4VmContext, ScriptNpcMotion},
+};
 
 pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, leader_id: i32);
@@ -221,15 +225,24 @@ pub(super) fn player_current_reset_emotion(
 }
 
 pub(super) fn lingsha_legs_injured(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _injured_file_str: i32);
+    as_params!(vm, injured_file_str: i32);
+    let texture = get_str(vm, injured_file_str as usize).unwrap_or_default();
+    lingsha_leg_texture(vm.vm_context(), Some(&texture));
     Pal4FunctionState::Completed
 }
 
-pub(super) fn lingsha_legs_healing(
-    _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
-) -> Pal4FunctionState {
+pub(super) fn lingsha_legs_healing(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    lingsha_leg_texture(vm.vm_context(), None);
     Pal4FunctionState::Completed
+}
+
+fn lingsha_leg_texture(context: &Pal4VmContext, replacement: Option<&str>) {
+    let actor = context.scene.borrow().try_get_player(1);
+    if let Some(controller) = actor.as_ref().and_then(actor_animation_controller) {
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .set_leg_texture(replacement);
+    }
 }
 
 pub(super) fn npc_set_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

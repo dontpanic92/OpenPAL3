@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
+    collections::BTreeMap,
     rc::Rc,
 };
 
@@ -9,7 +10,7 @@ use serde::Serialize;
 use crate::{
     comdef::{IArmatureComponent, IComponentImpl, IEntity, IEntityExt, ISkinnedMeshComponentImpl},
     math::{BoundingSphere, Mat44, Quaternion, Vec3},
-    rendering::{ComponentFactory, VertexBuffer, VertexComponents},
+    rendering::{ComponentFactory, MaterialDef, VertexBuffer, VertexComponents},
 };
 
 use super::Geometry;
@@ -20,6 +21,7 @@ pub struct SkinnedMeshComponent {
     entity: ComRc<IEntity>,
     component_factory: Rc<dyn ComponentFactory>,
     geometries: Vec<Geometry>,
+    material_overrides: RefCell<BTreeMap<usize, MaterialDef>>,
     armature: ComRc<IArmatureComponent>,
     bones: Vec<ComRc<IEntity>>,
     v_bone_id: Vec<[usize; 4]>,
@@ -85,6 +87,7 @@ impl SkinnedMeshComponent {
             entity,
             component_factory,
             geometries,
+            material_overrides: RefCell::new(BTreeMap::new()),
             armature,
             bones,
             bond_poses,
@@ -107,6 +110,15 @@ impl SkinnedMeshComponent {
 
     pub fn get_geometries(&self) -> &[Geometry] {
         &self.geometries
+    }
+
+    pub fn override_material(&self, index: usize, material: MaterialDef) {
+        assert!(index < self.geometries.len());
+        self.material_overrides.borrow_mut().insert(index, material);
+        if self.entity.get_rendering_component().is_some() {
+            self.load_geometries();
+            self.on_updating(0.0);
+        }
     }
 
     pub fn supports_color_override(&self) -> bool {
@@ -198,14 +210,17 @@ impl SkinnedMeshComponent {
 
     fn load_geometries(&self) {
         self.skinned_once.set(false);
+        let material_overrides = self.material_overrides.borrow();
         let objects = self
             .geometries
             .iter()
-            .map(|geometry| {
+            .enumerate()
+            .map(|(index, geometry)| {
+                let material = material_overrides.get(&index).unwrap_or(&geometry.material);
                 let ro = self.component_factory.create_render_object(
                     geometry.vertices.clone(),
                     geometry.indices.clone(),
-                    &geometry.material,
+                    material,
                     true,
                 );
                 if !ro.as_dyn().set_color_override(self.color_override.get()) {

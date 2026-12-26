@@ -49,7 +49,7 @@ use crate::{
             DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
             create_pal4_object_entity_from_dff_chunks, create_pal4_world_layer_from_dff_chunks,
-            frame_transform,
+            frame_transform, load_pal4_actor_replacement_texture,
         },
         smp::load_smp,
     },
@@ -610,7 +610,7 @@ impl AssetLoader {
         if let Some(pick_mesh) = pick_mesh {
             Self::add_actor_pick_meshes(pick_mesh, &chunks);
         }
-        let entity = create_pal4_actor_entity_from_dff_chunks(
+        let (entity, legs) = create_pal4_actor_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
             std::path::Path::new(&model_path),
@@ -631,6 +631,9 @@ impl AssetLoader {
 
         let controller =
             Pal4ActorAnimationController::create(actor_name.to_string(), self.clone(), armature);
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .bind_leg_material(legs);
         entity.add_component(
             IPal4ActorAnimationController::uuid(),
             controller.query_interface::<IComponent>().unwrap(),
@@ -644,6 +647,22 @@ impl AssetLoader {
         }
 
         Ok(entity)
+    }
+
+    pub(super) fn resolve_actor_replacement_texture(
+        &self,
+        model: &str,
+        name: &str,
+        straight_alpha: bool,
+    ) -> Option<std::sync::Arc<radiance::rendering::TextureDef>> {
+        let path = format!("/gamedata/PALActor/{model}/{model}.dff");
+        load_pal4_actor_replacement_texture(
+            &self.vfs,
+            Path::new(&path),
+            &self.texture_resolver,
+            name,
+            straight_alpha,
+        )
     }
 
     pub(crate) fn actor_interaction_diameter(&self, actor_name: &str) -> f32 {

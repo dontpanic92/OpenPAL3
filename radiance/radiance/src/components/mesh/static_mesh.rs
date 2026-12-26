@@ -258,6 +258,14 @@ impl StaticMeshComponent {
         }
     }
 
+    pub fn override_material(&self, index: usize, material: MaterialDef) {
+        assert!(index < self.geometry_count());
+        self.replace_material(index, material);
+        if self.entity.get_rendering_component().is_some() {
+            self.on_loading();
+        }
+    }
+
     /// Number of geometries in this component. Convenience for
     /// callers that want to iterate `0..len` and call
     /// `replace_material` without holding a borrow.
