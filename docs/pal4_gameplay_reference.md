@@ -12048,6 +12048,36 @@ minimap layer with treasure while preserving ore's separate activation
 rule. Its group-2 icons draw using the authored ore sprite. Live input,
 sprite delivery and rendered presentation remain unverified.
 
+#### Role-0 field snare and pursuit recovery
+
+Role 0 spends 15 rage, including at exact cost; a shortage shows
+GameString 108 without a debit. The type-0 source is placed at the active
+actor's world position and expires after ten seconds if unused. On contact
+within an inclusive 40-unit 3D radius, `0x00434960` consumes the source
+immediately and writes target state 1 with a fresh five-second timer.
+The route-stop virtual (`0x00603c90`) cancels movement without clearing
+the high-level pursuit state or chase target. A later reveal or in-range
+Enthrall source can overwrite state 1 in the same ordered scan, but does
+not undo the route stop.
+
+At `0x00431000` an actor that starts its tick snared skips ordinary
+pursuit, encounter contact, idle-path updates and the skill-record scan.
+The base actor update still runs. Exactly five seconds leaves state 1
+active; the first tick past five seconds clears it, recovers the route
+at `0x00434aa0`, and still skips the ordinary branch. Recovery leaves
+idle actors idle, rebuilds a return for returning actors, and tries
+the retained target for chasers before falling back to return. The
+forced chase-to-return callback at `0x00433010` skips state 1. Another
+monster's encounter can still chain a snared chaser: `0x00434061` gates
+on pursuit, and `0x0043488c` maps only state 2 to Disorder.
+
+Both owned retail builds replayed these branches offline with route
+construction and presentation endpoints substituted. OpenPAL4 uses its
+existing floor routing to rebuild without advancing on the clearing
+tick. The native player-controller invincibility override is verified
+but not mapped to an OpenPAL4 field flag. Snare model, audio, animation
+selection, live input and rendered presentation are not covered.
+
 #### Encounter monster setup and reserve refresh
 
 OpenPAL4 carries the monster ID, requested formation slot and native

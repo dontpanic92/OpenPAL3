@@ -223,9 +223,13 @@ pub struct FieldMonster {
     pub pursuit_suppressed: bool,
     pub defeated: bool,
     pub flee_cooldown_sec: f32,
-    pub(super) enthralled: bool,
+    pub(super) skill_state: FieldMonsterSkillState,
 }
 
+const SNARE_ROLE: usize = 0;
+const SNARE_COST: i32 = 15;
+const SNARE_RADIUS: f32 = 40.;
+const SNARE_DURATION: f64 = 5.;
 const TREASURE_ROLE: usize = 1;
 const ORE_ROLE: usize = 3;
 const REVEAL_COST: i32 = 5;
@@ -238,16 +242,37 @@ struct FieldSkillRecord {
     role: usize,
     origin: Vec3,
     elapsed: f32,
+    consumed: bool,
 }
 
-fn scan_field_skill_contact(records: &[FieldSkillRecord], position: Vec3, enthralled: &mut bool) {
+#[derive(Debug, Default, PartialEq)]
+pub(super) enum FieldMonsterSkillState {
+    #[default]
+    Normal,
+    Snared {
+        elapsed: f32,
+    },
+    Enthralled,
+}
+
+fn scan_field_skill_contact(
+    records: &mut [FieldSkillRecord],
+    position: Vec3,
+    monster: &mut FieldMonster,
+) {
     // Native 0x5215b0 scans active records in insertion order.
-    for record in records {
+    for record in records.iter_mut().filter(|record| !record.consumed) {
         match record.role {
-            ENTHRALL_ROLE if Vec3::sub(&record.origin, &position).norm() <= ENTHRALL_RADIUS => {
-                *enthralled = true;
+            SNARE_ROLE if Vec3::sub(&record.origin, &position).norm() <= SNARE_RADIUS => {
+                record.consumed = true;
+                monster.skill_state = FieldMonsterSkillState::Snared { elapsed: 0. };
+                monster.navigation.route = None;
+                monster.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
             }
-            TREASURE_ROLE | ORE_ROLE => *enthralled = false,
+            ENTHRALL_ROLE if Vec3::sub(&record.origin, &position).norm() <= ENTHRALL_RADIUS => {
+                monster.skill_state = FieldMonsterSkillState::Enthralled;
+            }
+            TREASURE_ROLE | ORE_ROLE => monster.skill_state = FieldMonsterSkillState::Normal,
             _ => {}
         }
     }
@@ -298,6 +323,10 @@ pub(super) struct FieldMonsterNavigation {
 }
 
 impl FieldMonster {
+    fn is_snared(&self) -> bool {
+        matches!(self.skill_state, FieldMonsterSkillState::Snared { .. })
+    }
+
     fn set_ai_state(&mut self, state: FieldMonsterAiState) {
         if self.ai_state != state {
             if self.ai_state == FieldMonsterAiState::Idle && state == FieldMonsterAiState::Chasing {
@@ -311,10 +340,9 @@ impl FieldMonster {
         }
     }
 
-    fn advance_floor_route(
+    fn prepare_floor_route(
         &mut self,
         floor: &NpcFloor,
-        game: Option<&Pal4GameContext>,
         radius: f32,
         delta_sec: f32,
         leader_pos: Vec3,
@@ -357,6 +385,17 @@ impl FieldMonster {
                 }
             }
         }
+    }
+
+    fn advance_floor_route(
+        &mut self,
+        floor: &NpcFloor,
+        game: Option<&Pal4GameContext>,
+        radius: f32,
+        delta_sec: f32,
+        leader_pos: Vec3,
+    ) {
+        self.prepare_floor_route(floor, radius, delta_sec, leader_pos);
         let Some(route) = &mut self.navigation.route else {
             return;
         };
@@ -444,7 +483,7 @@ fn encounter_monsters(group: &FieldMonster) -> impl Iterator<Item = EncounterMon
             .flatten()
             .unwrap_or(MAX_ENEMIES);
         EncounterMonster {
-            monster_ab_state: i32::from(group.enthralled),
+            monster_ab_state: i32::from(group.skill_state == FieldMonsterSkillState::Enthralled),
             ..EncounterMonster::new(id, slot)
         }
     })
@@ -1809,7 +1848,7 @@ impl Pal4SceneLoader {
                     pursuit_suppressed: false,
                     defeated: false,
                     flee_cooldown_sec: 0.0,
-                    enthralled: false,
+                    skill_state: Default::default(),
                 });
             }
         }
@@ -3391,7 +3430,7 @@ impl Pal4Scene {
 
     pub(super) fn interrupt_field_monster_pursuit(&mut self) {
         for monster in &mut self.field_monsters {
-            if monster.ai_state == FieldMonsterAiState::Chasing {
+            if monster.ai_state == FieldMonsterAiState::Chasing && !monster.is_snared() {
                 monster.set_ai_state(FieldMonsterAiState::Returning);
             }
         }
@@ -3404,9 +3443,10 @@ impl Pal4Scene {
     ) {
         let role = session.state().leader();
         let cost = match role {
+            SNARE_ROLE => SNARE_COST,
             TREASURE_ROLE | ORE_ROLE => REVEAL_COST,
             ENTHRALL_ROLE => ENTHRALL_COST,
-            _ => return, // Do not debit roles with unimplemented actions.
+            _ => return,
         };
         let Some(player) = session.state().player(role) else {
             log::warn!("PAL4 field skill: active role {role} has no player state");
@@ -3429,6 +3469,7 @@ impl Pal4Scene {
             role,
             origin,
             elapsed: 0.,
+            consumed: false,
         });
     }
 
@@ -3503,10 +3544,28 @@ impl Pal4Scene {
             if m.defeated || !m.entity.visible() {
                 continue;
             }
+            let navigation = self.npc_floor.as_deref().zip(m.navigation.radius);
+            if let FieldMonsterSkillState::Snared { elapsed } = &mut m.skill_state {
+                let total = f64::from(*elapsed) + f64::from(delta_sec);
+                if total > SNARE_DURATION {
+                    m.skill_state = FieldMonsterSkillState::Normal;
+                    if m.ai_state != FieldMonsterAiState::Idle
+                        && let Some((floor, radius)) = navigation
+                    {
+                        m.navigation.route = None;
+                        m.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
+                        m.prepare_floor_route(floor, radius, 0., leader_pos);
+                    }
+                } else {
+                    *elapsed = total as f32;
+                }
+                // The native state-1 branch skips pursuit/contact and the scan even on expiry.
+                continue;
+            }
             let cur_pos = m.entity.transform().borrow().position();
             if m.flee_cooldown_sec > 0.0 {
                 m.flee_cooldown_sec = (m.flee_cooldown_sec - delta_sec).max(0.0);
-                scan_field_skill_contact(&self.field_skill_records, cur_pos, &mut m.enthralled);
+                scan_field_skill_contact(&mut self.field_skill_records, cur_pos, m);
                 continue;
             }
 
@@ -3540,9 +3599,9 @@ impl Pal4Scene {
                     encounter = Some(self.collect_field_encounter(idx, advantage, combat_catalog));
                 }
                 scan_field_skill_contact(
-                    &self.field_skill_records,
+                    &mut self.field_skill_records,
                     cur_pos,
-                    &mut self.field_monsters[idx].enthralled,
+                    &mut self.field_monsters[idx],
                 );
                 continue;
             }
@@ -3562,7 +3621,6 @@ impl Pal4Scene {
                 && m.alert_radius > 0.0
                 && in_sight
                 && dist_from_home <= leash;
-            let navigation = self.npc_floor.as_deref().zip(m.navigation.radius);
             if chase && (navigation.is_none() || m.ai_state != FieldMonsterAiState::Returning) {
                 if m.ai_state == FieldMonsterAiState::Idle {
                     newly_alerted.push((idx, cur_pos, m.alert_propagation_radius));
@@ -3585,13 +3643,16 @@ impl Pal4Scene {
             }
             if !self.field_skill_records.is_empty() {
                 let pos = m.entity.transform().borrow().position();
-                scan_field_skill_contact(&self.field_skill_records, pos, &mut m.enthralled);
+                scan_field_skill_contact(&mut self.field_skill_records, pos, m);
             }
         }
 
         // Retail ticks the skill manager after the monster update (0x519963 -> 0x519992).
         let mut expired_reveals = Vec::new();
         self.field_skill_records.retain_mut(|record| {
+            if record.consumed {
+                return false;
+            }
             record.elapsed += delta_sec;
             let active = record.elapsed <= FIELD_SKILL_LIFETIME;
             if !active && let Some(reveal) = FieldReveal::for_role(record.role) {
@@ -7046,7 +7107,7 @@ mod tests {
             pursuit_suppressed: false,
             defeated: false,
             flee_cooldown_sec: 0.,
-            enthralled: false,
+            skill_state: Default::default(),
         });
     }
 
@@ -7077,15 +7138,10 @@ mod tests {
         assert!(scene.field_skill_records.is_empty());
         assert_eq!(session.reward_notice(), Some("Rage shortage"));
 
-        session.state_mut().set_leader(0);
-        scene.use_field_skill(&mut session, pos);
-        assert!(scene.field_skill_records.is_empty());
-        assert_eq!(session.state().player(0).unwrap().rage, 100);
-
-        session.state_mut().set_leader(ENTHRALL_ROLE);
         session.state_mut().player_mut(ENTHRALL_ROLE).rage = 20;
         scene.use_field_skill(&mut session, pos);
         assert_eq!(session.state().player(ENTHRALL_ROLE).unwrap().rage, 0);
+        assert_eq!(session.state().player(0).unwrap().rage, 100);
         assert_eq!(scene.field_skill_records.len(), 1);
         assert_eq!(
             Vec3::sub(&scene.field_skill_records[0].origin, &pos).norm(),
@@ -7096,6 +7152,89 @@ mod tests {
         assert_eq!(scene.field_skill_records.len(), 1);
         scene.update_field_monsters(0.25, pos, None, false, None);
         assert!(scene.field_skill_records.is_empty());
+    }
+
+    #[test]
+    fn snare_admission_consumes_one_source_at_the_inclusive_3d_boundary() {
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = field_skill_test_session(SNARE_ROLE, 14);
+        let origin = Vec3::new(0., 0., 0.);
+        let edge = Vec3::new(24., 32., 0.);
+        let far = Vec3::new(900., 0., 0.);
+        scene.use_field_skill(&mut session, origin);
+        assert_eq!(session.state().player(SNARE_ROLE).unwrap().rage, 14);
+        assert_eq!(session.reward_notice(), Some("Rage shortage"));
+        assert!(scene.field_skill_records.is_empty());
+
+        session.state_mut().player_mut(SNARE_ROLE).rage = 30;
+        scene.use_field_skill(&mut session, origin);
+        scene.update_field_monsters(10., far, None, false, None);
+        assert_eq!(scene.field_skill_records.len(), 1);
+        scene.update_field_monsters(0.125, far, None, false, None);
+        assert!(scene.field_skill_records.is_empty());
+
+        add_enthrall_test_monster(&mut scene, "outside", Vec3::new(24., 32.25, 0.), &[]);
+        add_enthrall_test_monster(&mut scene, "edge", edge, &[]);
+        add_enthrall_test_monster(&mut scene, "later", origin, &[]);
+        scene.use_field_skill(&mut session, origin);
+        scene.update_field_monsters(0.125, far, None, false, None);
+        assert_eq!(session.state().player(SNARE_ROLE).unwrap().rage, 0);
+        assert!(!scene.field_monsters[0].is_snared());
+        assert_eq!(
+            scene.field_monsters[1].skill_state,
+            FieldMonsterSkillState::Snared { elapsed: 0. }
+        );
+        assert!(!scene.field_monsters[2].is_snared());
+        assert!(scene.field_skill_records.is_empty());
+    }
+
+    #[test]
+    fn snare_pauses_contact_and_tail_until_after_the_clearing_tick() {
+        let mut scene = Pal4Scene::new_empty();
+        let origin = Vec3::new(0., 0., 0.);
+        add_enthrall_test_monster(&mut scene, "target", origin, &[0]);
+        scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), origin);
+        scene.update_field_monsters(0.125, origin, None, false, None);
+        scene.use_field_skill(&mut field_skill_test_session(ENTHRALL_ROLE, 20), origin);
+        for (delta, state) in [
+            (4.75, FieldMonsterSkillState::Snared { elapsed: 4.75 }),
+            (0.25, FieldMonsterSkillState::Snared { elapsed: 5. }),
+            (0.125, FieldMonsterSkillState::Normal),
+        ] {
+            assert!(
+                scene
+                    .update_field_monsters(delta, origin, None, true, None)
+                    .is_none()
+            );
+            assert_eq!(scene.field_monsters[0].skill_state, state);
+        }
+        let request = scene
+            .update_field_monsters(0.125, origin, None, true, None)
+            .unwrap();
+        assert_eq!(request.monsters[0].monster_ab_state, 0);
+        assert_eq!(
+            scene.field_monsters[0].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
+    }
+
+    #[test]
+    fn snared_chaser_stays_chain_eligible_without_disorder() {
+        let mut scene = Pal4Scene::new_empty();
+        let chaser = Vec3::new(80., 0., 0.);
+        let leader = Vec3::new(0., 0., 0.);
+        add_enthrall_test_monster(&mut scene, "chaser", chaser, &[1]);
+        scene.field_monsters[0].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), chaser);
+        scene.update_field_monsters(0.125, leader, None, true, None);
+        scene.interrupt_field_monster_pursuit();
+        assert!(scene.field_monsters[0].is_snared());
+        add_enthrall_test_monster(&mut scene, "primary", leader, &[0]);
+        let request = scene
+            .update_field_monsters(0.125, leader, None, true, None)
+            .unwrap();
+        assert_eq!(request.source_monster_names, ["primary", "chaser"]);
+        assert!(request.monsters.iter().all(|row| row.monster_ab_state == 0));
     }
 
     #[test]
@@ -7113,14 +7252,26 @@ mod tests {
             scene.update_field_monsters(delta, Vec3::new(900., 0., 0.), None, false, None);
         };
         tick(&mut scene, 10.);
-        assert!(scene.field_monsters[0].enthralled);
-        assert!(!scene.field_monsters[1].enthralled);
-        assert!(scene.field_monsters[2].enthralled);
+        assert_eq!(
+            scene.field_monsters[0].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
+        assert_eq!(
+            scene.field_monsters[1].skill_state,
+            FieldMonsterSkillState::Normal
+        );
+        assert_eq!(
+            scene.field_monsters[2].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
 
         let moved = scene.field_monsters[1].entity.transform();
         moved.borrow_mut().set_position(&edge);
         tick(&mut scene, 0.125);
-        assert!(scene.field_monsters[1].enthralled);
+        assert_eq!(
+            scene.field_monsters[1].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
         assert!(scene.field_skill_records.is_empty());
         moved.borrow_mut().set_position(&outside);
 
@@ -7130,15 +7281,22 @@ mod tests {
             role,
             origin: Vec3::new(900., 0., 0.),
             elapsed: 0.,
+            consumed: false,
         };
         for role in [1, 3] {
             scene.field_skill_records.push(clear(role));
             tick(&mut scene, 0.125);
-            assert!(!scene.field_monsters[0].enthralled);
+            assert_eq!(
+                scene.field_monsters[0].skill_state,
+                FieldMonsterSkillState::Normal
+            );
             session.state_mut().player_mut(ENTHRALL_ROLE).rage = 20;
             scene.use_field_skill(&mut session, origin);
             tick(&mut scene, 0.125);
-            assert!(scene.field_monsters[0].enthralled);
+            assert_eq!(
+                scene.field_monsters[0].skill_state,
+                FieldMonsterSkillState::Enthralled
+            );
             scene
                 .field_skill_records
                 .retain(|record| record.role != role);
@@ -7151,8 +7309,14 @@ mod tests {
         tick(&mut scene, 10.);
         assert!(scene.field_skill_records.is_empty());
         tick(&mut scene, 20.);
-        assert!(scene.field_monsters[0].enthralled);
-        assert!(!scene.field_monsters[1].enthralled);
+        assert_eq!(
+            scene.field_monsters[0].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
+        assert_eq!(
+            scene.field_monsters[1].skill_state,
+            FieldMonsterSkillState::Normal
+        );
     }
 
     #[test]
@@ -7184,7 +7348,10 @@ mod tests {
             [(2501, 0, 0), (2501, 3, 0), (2501, 3, 1), (2501, 2, 0)]
         );
         // Later scans can mark sources or start a chase, but cannot change this request.
-        assert!(scene.field_monsters[2].enthralled);
+        assert_eq!(
+            scene.field_monsters[2].skill_state,
+            FieldMonsterSkillState::Enthralled
+        );
         assert_eq!(
             scene.field_monsters[3].ai_state,
             FieldMonsterAiState::Chasing
@@ -7227,7 +7394,7 @@ mod tests {
                 pursuit_suppressed: false,
                 defeated: false,
                 flee_cooldown_sec: 0.,
-                enthralled: false,
+                skill_state: Default::default(),
             });
         };
         // Stock M01/1 source radii with synthetic ally positions.
@@ -7287,7 +7454,7 @@ mod tests {
             pursuit_suppressed: false,
             defeated: false,
             flee_cooldown_sec: 0.,
-            enthralled: false,
+            skill_state: Default::default(),
         });
         scene
     }
@@ -7320,6 +7487,50 @@ mod tests {
             Vec3::sub(&monster.transform().borrow().position(), &anchor).norm(),
             0.
         );
+    }
+
+    #[test]
+    fn snare_stops_the_route_before_ordered_overwrites_and_rebuilds_without_moving() {
+        let leader = Vec3::new(90., 45., 35.);
+        for overwrite in [None, Some(TREASURE_ROLE), Some(ENTHRALL_ROLE)] {
+            let mut scene = sloped_field_monster_scene();
+            scene.update_field_monsters(0.125, leader, None, true, None);
+            assert!(scene.field_monsters[0].navigation.route.is_some());
+            let entity = scene.field_monsters[0].entity.clone();
+            let origin = entity.transform().borrow().position();
+            scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), origin);
+            if let Some(role) = overwrite {
+                scene.use_field_skill(&mut field_skill_test_session(role, ENTHRALL_COST), origin);
+            }
+            scene.update_field_monsters(0.01, leader, None, true, None);
+            assert_eq!(
+                scene.field_monsters[0].ai_state,
+                FieldMonsterAiState::Chasing
+            );
+            assert!(scene.field_monsters[0].navigation.route.is_none());
+            assert_eq!(
+                scene.field_monsters[0].skill_state,
+                match overwrite {
+                    Some(TREASURE_ROLE) => FieldMonsterSkillState::Normal,
+                    Some(ENTHRALL_ROLE) => FieldMonsterSkillState::Enthralled,
+                    _ => FieldMonsterSkillState::Snared { elapsed: 0. },
+                }
+            );
+            if overwrite.is_none() {
+                let stopped = entity.transform().borrow().position();
+                scene.update_field_monsters(5.125, leader, None, true, None);
+                assert_eq!(entity.transform().borrow().position().x, stopped.x);
+                assert_eq!(
+                    scene.field_monsters[0].skill_state,
+                    FieldMonsterSkillState::Normal
+                );
+                assert!(scene.field_monsters[0].navigation.route.is_some());
+                for _ in 0..2 {
+                    scene.update_field_monsters(0.01, leader, None, true, None);
+                }
+                assert!(entity.transform().borrow().position().x > stopped.x);
+            }
+        }
     }
 
     #[test]

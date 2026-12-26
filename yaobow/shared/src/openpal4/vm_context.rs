@@ -7225,7 +7225,7 @@ mod tests {
             pursuit_suppressed: false,
             defeated: false,
             flee_cooldown_sec: 0.,
-            enthralled: false,
+            skill_state: Default::default(),
         });
 
         let mut blends = Vec::new();
