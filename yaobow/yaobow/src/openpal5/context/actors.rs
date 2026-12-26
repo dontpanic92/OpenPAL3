@@ -492,6 +492,15 @@ impl NpcPatrol {
 }
 
 impl Npc {
+    fn snap_scripted_move(&mut self, target: Vec3, face_destination: bool) {
+        if face_destination {
+            let current = self.entity.transform().borrow().position();
+            set_npc_facing(self, target.x - current.x, target.z - current.z);
+        }
+        self.move_target = None;
+        self.entity.transform().borrow_mut().set_position(&target);
+    }
+
     fn start_scripted_move(&mut self, movement: NpcMove) -> i32 {
         self.turn_target = None;
         self.follow = None;
@@ -1620,6 +1629,12 @@ impl Pal5ScriptContext {
 
     pub fn player_move_to(&mut self, x: f64, z: f64) {
         self.auto_camera_pull.direction = CameraPullDirection::Release;
+        if self.cutscene_skipping() {
+            let target =
+                grounded_script_position(x, z, |x, z| self.scripted_placement_height(x, z));
+            self.snap_cutscene_player_move(target, true);
+            return;
+        }
         self.start_player_script_move(
             x,
             z,
@@ -1635,6 +1650,42 @@ impl Pal5ScriptContext {
         self.player_move_target = Some(grounded_script_position(x, z, |x, z| {
             self.scripted_placement_height(x, z)
         }));
+    }
+
+    fn snap_cutscene_player_move(&mut self, target: Vec3, face_destination: bool) {
+        if face_destination {
+            self.apply_player_facing(Vec3::sub(&target, &self.player_pos));
+        }
+        self.player_move_target = None;
+        self.apply_player_position(target);
+    }
+
+    pub(super) fn finish_cutscene_moves(&mut self) {
+        self.update_npc_turns(f32::INFINITY);
+        let finished: Vec<_> = self
+            .npcs
+            .iter_mut()
+            .filter_map(|(&handle, npc)| {
+                let movement = npc.move_target?;
+                npc.snap_scripted_move(movement.target, false);
+                Some((handle, npc.source_id, movement.grounded.is_none()))
+            })
+            .collect();
+        for (handle, source_id, floating) in finished {
+            let idle = if floating {
+                self.asset_loader
+                    .npc_default_animation(source_id)
+                    .filter(|&clip| clip != 0)
+                    .unwrap_or(IDLE)
+            } else {
+                IDLE
+            };
+            self.play_npc_anim(handle, idle, true);
+        }
+        if let Some(target) = self.player_move_target {
+            self.snap_cutscene_player_move(target, false);
+            self.player_stop();
+        }
     }
 
     pub fn player_move_back_to(&mut self, role_id: f64, x: f64, z: f64) {
@@ -2825,11 +2876,16 @@ impl Pal5ScriptContext {
         locomotion: Option<i32>,
     ) -> f64 {
         let y = explicit_y.unwrap_or_else(|| self.scripted_placement_height(x, z));
+        let skipping = self.cutscene_skipping();
         let Some(npc) = self.npcs.get_mut(&handle) else {
             log::warn!("PAL5: scripted movement could not find NPC {handle}");
             return 0.0;
         };
         let target = Vec3::new(x, y, z);
+        if skipping {
+            npc.snap_scripted_move(target, locomotion.is_some_and(|clip| clip != WALK_BACK));
+            return 1.0;
+        }
         let movement = if let Some(clip) = locomotion {
             NpcMove::locomotion(target, self.game, clip, npc.speed_scale)
         } else {
@@ -4112,6 +4168,24 @@ mod tests {
             follow_player_binding: None,
             carrier: None,
         }
+    }
+
+    #[test]
+    fn cutscene_snap_applies_final_grounded_pose_without_reversing_backward_facing() {
+        let mut npc = test_npc(7, 0, Vec3::new(0.0, 2.0, 0.0));
+        let destination = Vec3::new(10.0, 4.0, 0.0);
+        npc.snap_scripted_move(destination, true);
+        let pos = npc.entity.transform().borrow().position();
+        assert_eq!([pos.x, pos.y, pos.z], [10.0, 4.0, 0.0]);
+        assert_eq!([npc.facing.x, npc.facing.z], [1.0, 0.0]);
+
+        let origin = Vec3::new(0.0, 2.0, 0.0);
+        npc.start_scripted_move(NpcMove::locomotion(origin, GameType::PAL5Q, WALK_BACK, 1.0));
+        npc.snap_scripted_move(origin, false);
+        let pos = npc.entity.transform().borrow().position();
+        assert_eq!([pos.x, pos.y, pos.z], [0.0, 2.0, 0.0]);
+        assert_eq!([npc.facing.x, npc.facing.z], [1.0, 0.0]);
+        assert!(npc.move_target.is_none());
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub(super) mod ffi {
         fn lua_touserdata(state: *mut lua_State, index: c_int) -> *mut c_void;
         fn lua_tolstring(state: *mut lua_State, index: c_int, len: *mut usize) -> *const c_char;
         fn lua_pushnumber(state: *mut lua_State, number: lua_Number);
+        fn lua_pushboolean(state: *mut lua_State, value: c_int);
         fn lua_pushnil(state: *mut lua_State);
         fn lua_pushlightuserdata(state: *mut lua_State, data: *mut c_void);
         fn lua_pushcclosure(state: *mut lua_State, function: lua_CFunction, upvalues: c_int);

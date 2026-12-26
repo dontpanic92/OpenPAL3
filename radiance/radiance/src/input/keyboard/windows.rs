@@ -30,6 +30,7 @@ impl KeyboardInput {
             _ if scan_code == 0x33 => Key::Comma,
             _ if scan_code == 0x34 => Key::Period,
             0x30 => Key::Num0,
+            vk::VK_NUMPAD0 => Key::Numpad0,
             0x31 => Key::Num1,
             0x32 => Key::Num2,
             0x33 => Key::Num3,
@@ -105,6 +106,18 @@ mod tests {
         msg.message = winuser::WM_KEYUP;
         keyboard.process_message(&mut states, &msg);
         assert!(states[Key::F9 as usize].released());
+    }
+
+    #[test]
+    fn numpad_zero_is_distinct_from_the_number_row() {
+        let mut keyboard = KeyboardInput;
+        let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+        let mut msg: winuser::MSG = unsafe { std::mem::zeroed() };
+        msg.wParam = vk::VK_NUMPAD0 as usize;
+        msg.message = winuser::WM_KEYDOWN;
+        keyboard.process_message(&mut states, &msg);
+        assert!(states[Key::Numpad0 as usize].pressed());
+        assert!(!states[Key::Num0 as usize].pressed());
     }
 
     #[test]

@@ -20,13 +20,21 @@ use super::lua51::{Lua51Vm, ffi, ffi::lua_State};
 /// entry function (or nil). The dispatcher runs queued calls in Lua
 /// so the inner `Wait` can yield.
 const HARNESS: &str = r#"
+local function cutscene_skipping()
+  return __pal5_cutscene_skipping and __pal5_cutscene_skipping()
+end
+
+function __pal5_run_entry(fn)
+  return fn()
+end
+
 function global.Include(id)
   __pal5_load(id)
 end
 
 local function call_script(id)
   local f = __pal5_load(id)
-  if f then return f() end
+  if f then return __pal5_run_entry(f) end
 end
 
 function global.CallScript(id)
@@ -36,7 +44,7 @@ end
 local raw_pal5_dialog = ui.Dialog
 function ui.Dialog(a, b, c, d, e, f)
   raw_pal5_dialog(a, b, c, d, e, f)
-  while __pal5_dialog_open() == 1 do
+  while not cutscene_skipping() and __pal5_dialog_open() == 1 do
     global.Wait(0.05)
   end
 end
@@ -52,7 +60,7 @@ function battle.Begin(map_id, team_id)
 end
 
 local function wait_for_npc_pos(handle, x, y, z)
-  while __pal5_npc_at(handle, x, y, z) == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_npc_at(handle, x, y, z) == 0 do global.Wait(0.05) end
 end
 
 function global.WaitForNpcPos(handle, x, z)
@@ -92,17 +100,17 @@ if npc.__MoveBackTo then
 end
 
 function global.WaitForNpcAnim(handle, animation)
-  while __pal5_npc_anim_done(handle) == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_npc_anim_done(handle) == 0 do global.Wait(0.05) end
 end
 
 function global.WaitForNpcTurn(handle)
-  while __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
 end
 
 local raw_npc_set_appear = npc.SetAppear
 local npc_disappear_done = npc.__DisappearDone
 function global.WaitForNpcDisappear(handle)
-  while npc_disappear_done(handle) == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and npc_disappear_done(handle) == 0 do global.Wait(0.05) end
 end
 
 function npc.SetAppear(handle, mode, wait)
@@ -116,7 +124,7 @@ local raw_head_rot_to = npc.SetHeadRotTo
 local head_turn_done = npc.__HeadTurnDone
 local function wait_for_head_turn(handle, wait)
   if wait and wait ~= 0 then
-    while head_turn_done(handle) == 0 do global.Wait(0.05) end
+    while not cutscene_skipping() and head_turn_done(handle) == 0 do global.Wait(0.05) end
   end
 end
 
@@ -131,7 +139,7 @@ function npc.SetHeadRotTo(handle, target, wait, speed)
 end
 
 local function wait_for_player_pos(x, z)
-  while __pal5_player_at(x, z) == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_player_at(x, z) == 0 do global.Wait(0.05) end
 end
 global.WaitForPlayerPos = wait_for_player_pos
 
@@ -151,11 +159,11 @@ if player.__MoveBackTo then
 end
 
 function global.WaitForCgEnd()
-  while __pal5_movie_playing() == 1 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_movie_playing() == 1 do global.Wait(0.05) end
 end
 
 function global.WaitForCameraLerp()
-  while __pal5_camera_lerp_done() == 0 do global.Wait(0.05) end
+  while not cutscene_skipping() and __pal5_camera_lerp_done() == 0 do global.Wait(0.05) end
 end
 
 local raw_map_change = map.Change
@@ -167,6 +175,7 @@ function map.Change(variant, map_id)
 end
 
 function __pal5_loop()
+  if __pal5_reset_cutscene_queue then __pal5_reset_cutscene_queue() end
   while true do
     local next_id = __pal5_poll_script()
     if next_id and next_id > 0 then
@@ -187,7 +196,7 @@ end
 
 function __pal5_main()
   __pal5_set_script_active(1)
-  NewGame()
+  __pal5_run_entry(NewGame)
   __pal5_set_script_active(0)
   __pal5_loop()
 end
@@ -249,6 +258,24 @@ extern "C-unwind" fn pal5_defer_call(state: *mut lua_State) -> i32 {
         let id = ffi::lua_tonumber(state, 1) as u32;
         borrow_ctx!(state).borrow_mut().defer_script_call(id);
     }
+    0
+}
+
+extern "C-unwind" fn pal5_cutscene_skipping(state: *mut lua_State) -> i32 {
+    unsafe {
+        let skipping = borrow_ctx!(state).borrow().cutscene_skipping();
+        ffi::lua_pushboolean(state, i32::from(skipping));
+    }
+    1
+}
+
+extern "C-unwind" fn pal5_end_cutscene_skip(state: *mut lua_State) -> i32 {
+    unsafe { borrow_ctx!(state).borrow_mut().end_cutscene_skip() };
+    0
+}
+
+extern "C-unwind" fn pal5_commit_script_state(state: *mut lua_State) -> i32 {
+    unsafe { borrow_ctx!(state).borrow_mut().commit_script_state() };
     0
 }
 
@@ -518,6 +545,7 @@ extern "C-unwind" fn pal5_load(state: *mut lua_State) -> i32 {
 /// caller loads `NewGame` and sets `__pal5_main` as the entry.
 pub(super) fn create_lua_vm(
     context: std::rc::Rc<RefCell<Pal5ScriptContext>>,
+    interactive: bool,
 ) -> anyhow::Result<Lua51Vm<Pal5ScriptContext>> {
     let prequel = context.borrow().game() == shared::GameType::PAL5Q;
     let vm = Lua51Vm::create(context)?;
@@ -778,6 +806,12 @@ pub(super) fn create_lua_vm(
     }
 
     vm.load_chunk(HARNESS.as_bytes(), "pal5_harness")?;
+    if prequel && interactive {
+        vm.register("__pal5_cutscene_skipping", pal5_cutscene_skipping);
+        vm.register("__pal5_end_cutscene_skip", pal5_end_cutscene_skip);
+        vm.register("__pal5_commit_script_state", pal5_commit_script_state);
+        vm.load_chunk(include_bytes!("cutscene_queue.lua"), "pal5_cutscene_queue")?;
+    }
     Ok(vm)
 }
 
@@ -893,6 +927,157 @@ mod tests {
         .unwrap();
         vm.load_chunk(HARNESS.as_bytes(), "pal5_harness").unwrap();
         vm
+    }
+
+    fn cutscene_vm() -> Lua51Vm<()> {
+        let vm = Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
+        vm.register_namespaced("global", "Wait", pal5_wait);
+        vm.load_chunk(
+            br#"
+                flag, camera, effect, npc, player, ui, battle, map = {}, {}, {}, {}, {}, {}, {}, {}
+                local events = {}
+                local function record(event) events[#events + 1] = event end
+                function check_events(expected)
+                    local actual = table.concat(events, ",")
+                    assert(actual == expected, "dispatch: " .. actual)
+                end
+                function __pal5_cutscene_skipping() return skipping == true end
+                function __pal5_end_cutscene_skip() skipping = false end
+                local pending, committed
+                function flag.SetValue(id, value) assert(id == 12555); pending = value end
+                function flag.GetValue(id) assert(id == 12555); return committed end
+                function __pal5_commit_script_state() committed = pending end
+                function global.BeginScene() record("begin") end
+                function global.EndScene() record("end") end
+                function global.PlayCg(id) assert(id == 8); record("movie") end
+                function camera.Resume() record("camera") end
+                function npc.Disable(id) assert(id == 7); record("disable") end
+                function ui.Dialog() error("unexpected skipped dialogue") end
+                function npc.__MoveBackTo() error("unexpected backward movement") end
+                function npc.__RunTo(handle, x, z)
+                    assert(handle == 7 and x == 10 and z == 20)
+                    record(skipping and "snap" or "run")
+                    return 1
+                end
+                function __pal5_npc_at() return ready and 1 or 0 end
+                function __pal5_load(id)
+                    assert(id == 13588)
+                    return function()
+                        assert(flag.GetValue(12555) == 1)
+                        record("load-child")
+                        global.BeginScene()
+                        camera.Resume()
+                        global.EndScene()
+                    end
+                end
+            "#,
+            "cutscene bindings",
+        )
+        .unwrap();
+        vm.load_chunk(HARNESS.as_bytes(), "pal5_harness").unwrap();
+        vm.load_chunk(include_bytes!("cutscene_queue.lua"), "pal5_cutscene_queue")
+            .unwrap();
+        vm
+    }
+
+    #[test]
+    fn prequel_cutscene_skip_drains_to_end_scene_without_consuming_the_child_tail() {
+        let mut vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                function run()
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        global.Wait(3)
+                        npc.RunTo(7, 10, 20, 1)
+                        ui.Dialog(1, 2, 3, 4, 5, 6)
+                        flag.SetValue(12555, 1)
+                        global.CallScript(13588)
+                        npc.Disable(7)
+                        global.EndScene()
+                        global.Wait(5)
+                        camera.Resume()
+                    end)
+                    check_events("begin,snap,load-child,disable,end,camera,begin,camera,end")
+                    global.Wait(9)
+                end
+            "#,
+            "parent and nested cutscenes",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 3.0);
+        vm.load_chunk(b"check_events('begin'); skipping = true", "press skip")
+            .unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.0);
+        vm.load_chunk(
+            b"check_events('begin,snap,load-child,disable,end'); assert(not skipping)",
+            "skip boundary",
+        )
+        .unwrap();
+        assert_eq!(vm.execute().unwrap(), 5.0);
+        assert_eq!(vm.execute().unwrap(), 9.0);
+    }
+
+    #[test]
+    fn prequel_cutscene_keeps_normal_waits_and_stops_before_playing_a_movie() {
+        let mut vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                function run()
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        npc.RunTo(7, 10, 20, 1)
+                        global.Wait(3)
+                        global.PlayCg(8)
+                        global.Wait(5)
+                        global.EndScene()
+                    end)
+                    global.Wait(9)
+                end
+            "#,
+            "movie boundary",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.05_f32);
+        vm.load_chunk(b"check_events('begin,run'); ready = true", "actor arrived")
+            .unwrap();
+        assert_eq!(vm.execute().unwrap(), 3.0);
+        vm.load_chunk(b"skipping = true", "press skip").unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.0);
+        vm.load_chunk(
+            b"check_events('begin,run,movie'); assert(not skipping)",
+            "movie requested before stopping",
+        )
+        .unwrap();
+        assert_eq!(vm.execute().unwrap(), 5.0);
+        assert_eq!(vm.execute().unwrap(), 9.0);
+    }
+
+    #[test]
+    fn prequel_call_script_before_begin_scene_keeps_its_fifo_position() {
+        let mut vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                function run()
+                    __pal5_run_entry(function()
+                        flag.SetValue(12555, 1)
+                        global.CallScript(13588)
+                        global.BeginScene()
+                        flag.SetValue(12555, 2)
+                        global.EndScene()
+                    end)
+                    check_events("load-child,begin,end,begin,camera,end")
+                    assert(flag.GetValue(12555) == 2)
+                    global.Wait(9)
+                end
+            "#,
+            "call before begin scene",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 9.0);
     }
 
     #[test]

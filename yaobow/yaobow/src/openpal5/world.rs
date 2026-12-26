@@ -63,7 +63,7 @@ impl Pal5WorldRuntime {
         entry_script: Option<u32>,
     ) -> Result<Self> {
         let context = Rc::new(RefCell::new(context));
-        let mut vm = create_lua_vm(context.clone())?;
+        let mut vm = create_lua_vm(context.clone(), true)?;
 
         // Preload shared helper macros (`macro.lua`) so save-loads never miss
         // helpers like `fade()` even when `NewGame()` is cancelled before it runs.
@@ -125,7 +125,7 @@ impl Pal5WorldRuntime {
         )));
         context.borrow_mut().attach_passive_scene(scene, map_id);
 
-        let mut vm = create_lua_vm(context.clone())?;
+        let mut vm = create_lua_vm(context.clone(), false)?;
         let start_result = (|| -> Result<()> {
             ensure!(has_ground, "missing map {map_id} ground collision");
             let entry = entry.with_context(|| format!("missing map {map_id} script"))?;
@@ -157,6 +157,7 @@ impl Pal5WorldRuntime {
         dt: f32,
         advance: bool,
         fast_forward: bool,
+        cutscene_skip: bool,
     ) -> StoryStepOutcome {
         let mode = WorldFrameMode::Interactive;
         self.context.borrow_mut().begin_world_frame(dt, mode);
@@ -168,6 +169,8 @@ impl Pal5WorldRuntime {
 
         if fast_forward {
             self.context.borrow_mut().fast_forward_skip();
+        } else if advance && cutscene_skip {
+            self.context.borrow_mut().request_cutscene_skip();
         }
 
         if self.context.borrow_mut().take_needs_vm_reset() {

@@ -64,6 +64,7 @@ fn apply_key(states: &mut [KeyState], state: ElementState, code: KeyCode) {
 fn map_keycode(code: KeyCode) -> Key {
     match code {
         KeyCode::Digit0 => Key::Num0,
+        KeyCode::Numpad0 => Key::Numpad0,
         KeyCode::Digit1 => Key::Num1,
         KeyCode::Digit2 => Key::Num2,
         KeyCode::Digit3 => Key::Num3,

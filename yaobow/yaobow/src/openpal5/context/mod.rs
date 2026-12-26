@@ -365,6 +365,7 @@ pub struct Pal5ScriptContext {
     player_visible: HashMap<i32, bool>,
     player_control: bool,
     cinematic_lighting: bool,
+    cutscene_skipping: bool,
     player_move_target: Option<Vec3>,
     player_script_move: actors::PlayerScriptedMove,
     player_carrier: Option<actors::ActorCarrier>,
@@ -500,6 +501,7 @@ impl Pal5ScriptContext {
             player_visible: HashMap::new(),
             player_control: false,
             cinematic_lighting: false,
+            cutscene_skipping: false,
             player_move_target: None,
             player_script_move: Default::default(),
             player_carrier: None,
@@ -593,7 +595,7 @@ impl Pal5ScriptContext {
 
     pub fn set_sleep(&mut self, sec: f32) {
         // State commands before a Wait are committed even if the coroutine cannot resume yet.
-        self.script_schedule.apply_state_commands(&mut self.flags);
+        self.commit_script_state();
         let credit = if std::mem::take(&mut self.opening_title_fade_complete) {
             super::PREQUEL_TITLE_FADE_WAIT
         } else {
@@ -601,6 +603,10 @@ impl Pal5ScriptContext {
         };
         self.sleep_sec = (sec - credit).max(0.0);
         self.anykey_latch = false;
+    }
+
+    pub(super) fn commit_script_state(&mut self) {
+        self.script_schedule.apply_state_commands(&mut self.flags);
     }
 
     pub(super) fn complete_opening_title_fade(&mut self) {
@@ -824,6 +830,8 @@ impl Pal5ScriptContext {
         self.pending_script = None;
         self.script_schedule = WorldScriptSchedule::default();
         self.script_active = false;
+        self.cinematic_lighting = false;
+        self.cutscene_skipping = false;
         self.needs_vm_reset = true;
         self.finished = false;
         self.sleep_sec = 0.0;
@@ -887,6 +895,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn mark_finished(&mut self) {
+        self.cutscene_skipping = false;
         self.finished = true;
     }
 
@@ -917,6 +926,32 @@ impl Pal5ScriptContext {
 
     fn leader_role_id(&self) -> i32 {
         self.party.first().copied().unwrap_or(1)
+    }
+
+    pub(super) fn request_cutscene_skip(&mut self) {
+        if self.game != GameType::PAL5Q
+            || !self.cinematic_lighting
+            || !self.script_active
+            || self.pause_menu_open
+            || self.is_movie_playing()
+            || self.is_battle_active()
+            || self.is_choice_active()
+            || self.is_difficulty_picker_active()
+        {
+            return;
+        }
+        self.cutscene_skipping = true;
+        self.sleep_sec = 0.0;
+        self.dismiss_dialog();
+        self.finish_cutscene_moves();
+    }
+
+    pub(super) fn cutscene_skipping(&self) -> bool {
+        self.cutscene_skipping
+    }
+
+    pub(super) fn end_cutscene_skip(&mut self) {
+        self.cutscene_skipping = false;
     }
 
     /// Agent fast-forward tick: collapse any pending `Wait` sleep and
@@ -1142,6 +1177,11 @@ impl Pal5ScriptContext {
         {
             return;
         }
+        let duration_ms = if self.cutscene_skipping() {
+            0
+        } else {
+            duration_ms.trunc() as i32
+        };
         if let Some(scene) = self.scene.as_mut() {
             scene.change_fog(
                 start.trunc() as i32,
@@ -1151,7 +1191,7 @@ impl Pal5ScriptContext {
                     (g.trunc() as i32) as u8,
                     (b.trunc() as i32) as u8,
                 ],
-                duration_ms.trunc() as i32,
+                duration_ms,
             );
         }
     }

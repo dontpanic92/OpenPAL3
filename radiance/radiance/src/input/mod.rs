@@ -124,6 +124,7 @@ pub enum Key {
     Period,
     Control,
     F9,
+    Numpad0,
     Unknown,
 }
 
@@ -175,6 +176,7 @@ impl Key {
             "num8" | "8" => Self::Num8,
             "num9" | "9" => Self::Num9,
             "num0" | "0" => Self::Num0,
+            "numpad0" => Self::Numpad0,
             "tilde" | "~" | "`" => Self::Tilde,
             "escape" | "esc" => Self::Escape,
             "left" => Self::Left,

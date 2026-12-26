@@ -220,7 +220,11 @@ impl IDirectorImpl for Pal5StoryDirector {
         #[cfg(not(feature = "agent"))]
         let fast_forward = false;
 
-        match self.world.step_story(effective_dt, advance, fast_forward) {
+        let cutscene_skip = self.input.borrow().get_key_state(Key::Numpad0).pressed();
+        match self
+            .world
+            .step_story(effective_dt, advance, fast_forward, cutscene_skip)
+        {
             StoryStepOutcome::Continue => None,
             StoryStepOutcome::RestartRequested => {
                 let Some(create) = &self.return_to_harbor else {
