@@ -4,6 +4,25 @@ This document records completed portable evidence, remaining implementation gaps
 
 ---
 
+## Field and combat camera framing
+
+Both retail DLLs derive the vertical near-plane span from the authored
+horizontal FOV and viewport height/width (PAL3 `0x10021a10`, PAL3A
+`0x10021480`). The combat setup uses 50 degrees (PAL3 `0x504568`, PAL3A
+`0x4f7a4b`); field presets use 26 or 24.05 degrees. At 16:9, the original
+combat projection retains 50 degrees horizontally but drops from 38.55
+to 29.39 degrees vertically, cropping one quarter of the 4:3 vertical span
+at a given depth.
+
+Yaobow intentionally preserves the 4:3 vertical span on wider viewports:
+combat shows 63.74 degrees horizontally at 16:9 and 79.32 degrees at
+2560x1080. At 4:3 and narrower it keeps the retail horizontal span. The same
+rule applies separately to each authored field preset. Resizing updates
+the projection without moving the camera or waiting for a pose update;
+combat effects use the arena camera's projection. This does not change
+menu previews or minigame camera settings. Live visual comparison is still
+outstanding.
+
 ## MV3 actor lighting
 
 Both retail `gbengine.dll` builds decode the two stored normal bytes per keyframe

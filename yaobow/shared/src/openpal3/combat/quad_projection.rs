@@ -187,6 +187,23 @@ mod tests {
 
     #[cfg(not(vita))]
     #[test]
+    fn combat_effect_projection_matches_the_arena_after_each_resize() {
+        let mut camera = Camera::new_with_params(0.5, 4. / 3., 50., 6000.);
+        super::super::camera::configure_projection(&mut camera, 4. / 3.).unwrap();
+        for aspect in [4. / 3., 16. / 9., 2560. / 1080., 4. / 3.] {
+            camera.set_aspect(aspect);
+            let projection = QuadProjection::for_scene(&camera);
+            let scene = camera.projection_matrix();
+            assert_eq!(projection.uploaded[0][0], scene[0][0]);
+            assert_eq!(projection.uploaded[1][1], scene[1][1]);
+            let depth = |z| (z * projection.uploaded[2][2] + projection.uploaded[3][2]) / z;
+            assert!(depth(50_f32).abs() < 1e-6);
+            assert!((depth(6000.) - 1.).abs() < 1e-6);
+        }
+    }
+
+    #[cfg(not(vita))]
+    #[test]
     fn scene_effect_projection_preserves_the_scene_frustum_and_remaps_depth() {
         let mut camera = Camera::new_with_params(0.7, 1.8, 10., 100.);
         for orthographic in [false, true] {

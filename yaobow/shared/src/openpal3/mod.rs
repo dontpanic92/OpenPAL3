@@ -40,3 +40,7 @@ pub(crate) mod ui_art;
 pub mod ui_atlas;
 
 pub(crate) const G_STORY: i16 = i16::MIN;
+
+fn set_gameplay_camera_fov(camera: &mut radiance::scene::Camera, horizontal_degrees: f32) {
+    camera.set_perspective_fit_horizontal((horizontal_degrees.to_radians() * 0.5).tan(), 4. / 3.);
+}

@@ -157,6 +157,17 @@ impl CoreRadianceEngine {
             phase_start.elapsed().as_nanos() as u64,
         );
 
+        // Fitted cameras can submit scene-space effects during director update.
+        let fitted_extent = self.scene_manager.scene().and_then(|scene| {
+            let mut camera = scene.camera_mut();
+            if !camera.uses_fitted_projection() {
+                return None;
+            }
+            let extent = self.rendering_engine.borrow().view_extent();
+            camera.update_viewport_extent(extent);
+            Some(extent)
+        });
+
         let phase_start = std::time::Instant::now();
         self.input_engine.borrow_mut().update(delta_sec);
         crate::perf::count(
@@ -270,22 +281,14 @@ impl CoreRadianceEngine {
         let viewport = match scene.as_ref() {
             Some(s) => {
                 let mut camera = s.camera_mut();
-                match camera.viewport() {
-                    Viewport::FullExtent(_) => {
-                        let extent = rendering_engine.view_extent();
-                        camera.set_viewport(Viewport::FullExtent(Rect {
-                            x: 0.,
-                            y: 0.,
-                            width: extent.0 as f32,
-                            height: extent.1 as f32,
-                        }));
-                        camera.set_aspect(extent.0 as f32 / extent.1 as f32)
+                let extent = match camera.viewport() {
+                    Viewport::FullExtent(_) if camera.uses_fitted_projection() => {
+                        fitted_extent.unwrap_or_else(|| rendering_engine.view_extent())
                     }
-                    Viewport::CustomViewport(r) => {
-                        camera.set_aspect(r.width as f32 / r.height as f32);
-                    }
-                }
-
+                    Viewport::FullExtent(_) => rendering_engine.view_extent(),
+                    Viewport::CustomViewport(_) => (0, 0),
+                };
+                camera.update_viewport_extent(extent);
                 camera.viewport()
             }
             None => {

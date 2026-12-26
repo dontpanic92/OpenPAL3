@@ -26,6 +26,10 @@ pub struct Camera {
 enum PerspectiveHalfTan {
     Vertical(f32),
     LongestAxis(f32),
+    FitHorizontal {
+        half_tan: f32,
+        reference_aspect: f32,
+    },
 }
 
 /// Six-plane world-space view frustum.
@@ -98,6 +102,40 @@ impl Camera {
         self.orthographic_height = None;
         self.perspective_half_tan = Some(PerspectiveHalfTan::LongestAxis(half_tan));
         self.update_projection_matrix();
+    }
+
+    /// Keep the authored horizontal span on narrower viewports and the
+    /// reference vertical span on wider viewports.
+    pub fn set_perspective_fit_horizontal(&mut self, half_tan: f32, reference_aspect: f32) {
+        assert!(half_tan.is_finite() && half_tan > 0.);
+        assert!(reference_aspect.is_finite() && reference_aspect > 0.);
+        self.orthographic_height = None;
+        self.perspective_half_tan = Some(PerspectiveHalfTan::FitHorizontal {
+            half_tan,
+            reference_aspect,
+        });
+        self.update_projection_matrix();
+    }
+
+    pub(crate) fn uses_fitted_projection(&self) -> bool {
+        matches!(
+            self.perspective_half_tan,
+            Some(PerspectiveHalfTan::FitHorizontal { .. })
+        )
+    }
+
+    pub(crate) fn update_viewport_extent(&mut self, extent: (u32, u32)) {
+        let rect = match self.viewport {
+            Viewport::FullExtent(_) => {
+                let rect = Rect::new(0., 0., extent.0 as f32, extent.1 as f32);
+                self.set_viewport(Viewport::FullExtent(rect));
+                rect
+            }
+            Viewport::CustomViewport(rect) => rect,
+        };
+        if rect.width > 0. && rect.height > 0. {
+            self.set_aspect(rect.width / rect.height);
+        }
     }
 
     pub fn set_clip_planes(&mut self, near: f32, far: f32) {
@@ -254,6 +292,17 @@ impl Camera {
                     (value, value / self.aspect)
                 }
                 PerspectiveHalfTan::LongestAxis(value) => (value * self.aspect, value),
+                PerspectiveHalfTan::FitHorizontal {
+                    half_tan,
+                    reference_aspect,
+                } if self.aspect <= reference_aspect => (half_tan, half_tan / self.aspect),
+                PerspectiveHalfTan::FitHorizontal {
+                    half_tan,
+                    reference_aspect,
+                } => {
+                    let vertical = half_tan / reference_aspect;
+                    (vertical * self.aspect, vertical)
+                }
             };
             Self::perspective_matrix(
                 1. / horizontal,

@@ -415,16 +415,7 @@ impl AdventureCameraPose {
     }
 
     fn apply(&self, camera: &mut Camera) {
-        let horizontal = self.fov.to_radians();
-        let aspect = camera.aspect();
-        if aspect.is_finite() && aspect > 0. {
-            let fov43 = if aspect > 1. {
-                horizontal / (0.75 * aspect)
-            } else {
-                2. * ((horizontal * 0.5).tan() / aspect).atan()
-            };
-            camera.set_fov43(fov43);
-        }
+        crate::openpal3::set_gameplay_camera_fov(camera, self.fov);
         let eye = self.eye();
         let look_at = if self.distance > 0. {
             self.target
@@ -502,6 +493,30 @@ mod tests {
         assert!(Vec3::sub(&restored.target, &normal.target).norm() < 0.001);
         assert!(camera.advance(player, None, 0.05, 0., |_| None));
         assert_eq!(camera.pose().yaw, normal.yaw + 0.08);
+    }
+
+    #[test]
+    fn field_projection_preserves_each_preset_and_keeps_the_43_vertical_edges() {
+        for (id, horizontal, vertical) in [
+            (0, 26., 19.647),
+            (1, 24.05, 18.154),
+            (2, 24.05, 18.154),
+            (3, 24.05, 18.154),
+        ] {
+            let preset = AdventureCameraPose::preset(Vec3::new_zeros(), id).unwrap();
+            let mut camera = Camera::new();
+            preset.apply(&mut camera);
+            let baseline = *camera.projection_matrix();
+            let fov = |scale: f32| (2. * scale.recip().atan()).to_degrees();
+            assert!((fov(baseline[0][0]) - horizontal).abs() < 0.002);
+            assert!((fov(baseline[1][1]) - vertical).abs() < 0.002);
+            for (aspect, ratio) in [(16. / 9., 0.75), (2560. / 1080., 0.5625), (4. / 3., 1.)] {
+                camera.set_aspect(aspect);
+                let projection = camera.projection_matrix();
+                assert!((projection[0][0] / baseline[0][0] - ratio).abs() < 1e-6);
+                assert_eq!(projection[1][1], baseline[1][1]);
+            }
+        }
     }
 
     #[test]

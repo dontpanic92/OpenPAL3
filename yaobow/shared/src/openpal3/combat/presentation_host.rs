@@ -1656,31 +1656,8 @@ impl BattlePresentationHost {
         let Some(runtime) = self.effects.as_mut() else {
             return Ok(0);
         };
-        if !runtime.world.has_active_quads() {
-            return Ok(0);
-        }
-        let extent = rendering_engine.view_extent();
-        let width = if extent.0 > 0 {
-            extent.0
-        } else {
-            self.feedback_viewport[0]
-        };
-        let height = if extent.1 > 0 {
-            extent.1
-        } else {
-            self.feedback_viewport[1]
-        };
         let camera = self.arena.scene.camera();
-        let projection = super::quad_projection::QuadProjection::perspective(
-            50.,
-            width,
-            height,
-            camera.near_clip(),
-            camera.far_clip(),
-            0,
-        )
-        .map_err(|error| anyhow::anyhow!("Invalid quad projection: {error:?}"))?;
-        runtime.submit_quads(rendering_engine, &camera, &projection)
+        runtime.submit_scene_quads(rendering_engine, &camera)
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {

@@ -80,19 +80,13 @@ fn normalize(vector: Vec3) -> Vec3 {
 }
 
 /// Native 0x504540 sets horizontal FOV=50 degrees; the gbCamera constructor
-/// keeps near=50/far=6000. Compensate the engine's aspect-dependent fov43.
+/// keeps near=50/far=6000. Preserve that 4:3 framing on wider viewports.
 pub fn configure_projection(camera: &mut Camera, aspect: f32) -> Result<()> {
     if !aspect.is_finite() || aspect <= 0. {
         bail!("Invalid battle camera aspect");
     }
-    let horizontal = 50f32.to_radians();
-    let fov43 = if aspect > 1. {
-        horizontal / (0.75 * aspect)
-    } else {
-        2. * ((horizontal * 0.5).tan() / aspect).atan()
-    };
     camera.set_aspect(aspect);
-    camera.set_fov43(fov43);
+    crate::openpal3::set_gameplay_camera_fov(camera, 50.);
     Ok(())
 }
 
@@ -314,6 +308,26 @@ mod tests {
     }
 
     #[test]
+    fn battle_projection_preserves_43_framing_through_resize() {
+        let entry = EntryCamera::new(track()).unwrap();
+        let mut camera = entry.initial_camera(16. / 9.).unwrap();
+        for (aspect, horizontal, vertical) in [
+            (16. / 9., 63.742, 38.553),
+            (4. / 3., 50., 38.553),
+            (2560. / 1080., 79.317, 38.553),
+            (9. / 16., 50., 79.317),
+            (4. / 3., 50., 38.553),
+        ] {
+            camera.set_aspect(aspect);
+            let projection = camera.projection_matrix();
+            let fov = |axis: usize| (2. * projection[axis][axis].recip().atan()).to_degrees();
+            assert!((fov(0) - horizontal).abs() < 0.002, "{}", fov(0));
+            assert!((fov(1) - vertical).abs() < 0.002, "{}", fov(1));
+            assert_eq!((camera.near_clip(), camera.far_clip()), (50., 6000.));
+        }
+    }
+
+    #[test]
     fn entry_clock_arms_on_first_callback_and_rejects_rewind_without_losing_progress() {
         let mut camera = EntryCamera::new(track()).unwrap();
         let (first, done) = camera.advance_to(17.).unwrap();
@@ -488,7 +502,8 @@ mod tests {
             assert_eq!(camera.near_clip(), native["near"].as_f64().unwrap() as f32);
             assert_eq!(camera.far_clip(), native["far"].as_f64().unwrap() as f32);
             for i in 0..2 {
-                let expected = native["diagonal"][i].as_f64().unwrap() as f32;
+                let expected =
+                    native["diagonal"][i].as_f64().unwrap() as f32 * ((4. / 3.) / aspect).min(1.);
                 assert!((camera.projection_matrix()[i][i] - expected).abs() < 0.000005);
             }
         }
