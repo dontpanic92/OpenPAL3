@@ -18222,6 +18222,28 @@ replay adapted actor/record lookup and the rendering-facing calls;
 the roster load and lookup were replayed separately against the stock
 file. This is not a live scene comparison.
 
+`giNpcSetAng` (slot 285, `0x5e5c50`) is a distinct immediate setter.
+`M09::func2001@0x23ee` and `M09::func2002@0x0558` pass `MN001`
+and 268 and 96 degrees, respectively. Both retail builds resolve the
+live NPC and return on a miss. They replace its Y Euler component,
+preserve X/Z, and publish the frame before changing scheduler state.
+The native setter (`0x665990`) wraps negative and over-360 inputs;
+the replay measured -30 → 330, -360 → 360, 360 → 360, and 720 → 0.
+
+After the write, the wrapper registers an already-complete,
+nonblocking type-2 `<npc>-Npc-Rotate` task (vtable `0x84a548`). Its
+update writes nothing. A same-key turn blends to idle and a same-key
+Flight requests idle, both after the new yaw is visible; a separately
+keyed `Npc-Move` survives. A missing NPC submits nothing. The port
+retires the keyed work without queuing the inert marker, and does not
+change the other callers of the plain yaw helper. The replay uses
+the native setter and task manager with adapted frame, clip and lookup
+calls, and seeds a separate movement entry to test key matching.
+All 1,054 NPC records across the 195 extracted stock rosters have
+zero authored X/Z. For a tilted transform the port reconstructs X/Z
+from the current matrix using the upright Euler branch; the matrix
+cannot recover separate X/Z angles at a singular yaw.
+
 Using the same straight-walk entry yaw at both rates gives turn
 spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
 4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.

@@ -1024,8 +1024,9 @@ pub(super) fn npc_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
 
 pub(super) fn npc_set_ang(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_str: i32, ang: f32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    vm.vm_context.npc_set_ang(&name, ang);
+    if let Some(name) = get_str(vm, npc_str as usize) {
+        vm.vm_context.set_script_npc_angle(&name, ang);
+    }
     Pal4FunctionState::Completed
 }
 

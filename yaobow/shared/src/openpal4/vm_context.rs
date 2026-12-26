@@ -1724,6 +1724,25 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn set_script_npc_angle(&mut self, name: &str, yaw: f32) {
+        let Some(entity) = self.scene.borrow().get_npc(name) else {
+            log::debug!("giNpcSetAng: no NPC named {name:?}");
+            return;
+        };
+        if !yaw.is_finite() {
+            log::warn!("giNpcSetAng: nonfinite yaw for NPC {name:?}");
+            return;
+        }
+        publish_script_npc_yaw(&mut entity.transform().borrow_mut(), yaw);
+        let previous = self
+            .rotating_entities
+            .borrow_mut()
+            .remove(&ActorId::Npc(name.to_string()));
+        if let Some(previous) = previous {
+            previous.play_yaw_arc_animation(false);
+        }
+    }
+
     pub(super) fn npc_reset_dir(&mut self, name: &str) -> Option<Weak<()>> {
         let Some((actor, yaw)) = self.scene.borrow().npc_reset_facing(name) else {
             log::debug!("giNpcResetDir: no live NPC and authored facing pair for {name:?}");
@@ -4648,6 +4667,40 @@ pub(crate) fn wrap_deg(mut d: f32) -> f32 {
     d
 }
 
+fn publish_script_npc_yaw(transform: &mut Transform, yaw: f32) {
+    let mat = transform.matrix();
+    let right = Vec3::new(mat[0][0], mat[1][0], mat[2][0]);
+    let up = Vec3::new(mat[0][1], mat[1][1], mat[2][1]);
+    let forward = Vec3::new(mat[0][2], mat[1][2], mat[2][2]);
+    let scale = Vec3::new(right.norm(), up.norm(), forward.norm());
+    let up = Vec3::normalized(&up);
+    let forward = Vec3::normalized(&forward);
+    // Recover X and Z from Rz * Ry * Rx, choosing the upright branch
+    // because a matrix alone cannot distinguish the two Euler triples.
+    let (pitch, roll) = if up.z.hypot(forward.z) < Transform::EPS {
+        ((-forward.y).atan2(up.y), 0.)
+    } else {
+        let branch = if forward.z < 0. { -1. } else { 1. };
+        (
+            (up.z * branch).atan2(forward.z * branch),
+            (right.y * branch).atan2(right.x * branch),
+        )
+    };
+    let yaw = if yaw < 0. {
+        yaw % 360. + 360.
+    } else if yaw > 360. {
+        yaw % 360.
+    } else {
+        yaw
+    };
+    transform
+        .clear_rotation()
+        .rotate_axis_angle_local(&Vec3::BACK, roll)
+        .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+        .rotate_axis_angle_local(&Vec3::EAST, pitch)
+        .scale_local(&scale);
+}
+
 /// Recover the yaw (degrees) that `look_at(pos + (sin yaw, 0, cos yaw))`
 /// would produce, by reading the forward column of the transform matrix.
 /// `Transform::euler()` does NOT return yaw in `.y` — its Y component is
@@ -4746,6 +4799,35 @@ fn evaluate_scene_music_from_module(
 #[cfg(test)]
 mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn npc_set_ang_preserves_tilt_scale_and_position_when_replacing_yaw() {
+        use super::{Transform, publish_script_npc_yaw};
+
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .set_position(&Vec3::new(23., 4., -12.))
+                .rotate_axis_angle_local(&Vec3::BACK, 23_f32.to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 17_f32.to_radians())
+                .scale_local(&Vec3::new(1.2, 2., 0.5));
+            transform
+        };
+        for (input, expected) in [(268., 268.), (96., 96.), (-30., 330.), (720., 0.)] {
+            let mut actor = pose(250.);
+            publish_script_npc_yaw(&mut actor, input);
+            for (actual, expected) in actor
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(pose(expected).matrix().floats().iter().flatten())
+            {
+                assert!((actual - expected).abs() < 0.00001, "yaw {input}");
+            }
+        }
+    }
 
     #[test]
     fn npc_reset_dir_queues_authored_yaw_and_preserves_aligned_pose() {
