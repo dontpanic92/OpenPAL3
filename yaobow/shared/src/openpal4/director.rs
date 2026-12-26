@@ -830,6 +830,11 @@ impl IDirectorImpl for OpenPAL4Director {
         let (advance, effective_dt) = self.compute_effective_dt(delta_sec);
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
+        if advance && self.vm.borrow_mut().vm_context.poll_final_movie() {
+            #[cfg(feature = "agent")]
+            self.end_agent_frame();
+            return None;
+        }
         // Scene components still get a render tick when the story clock is paused.
         // Leaps and cameras use the step clock; a camera run owns only the camera.
         {
@@ -991,6 +996,12 @@ impl IDirectorImpl for OpenPAL4Director {
                 && radiance::perf::time("pal4.vm.execute_total_ns", || {
                     vm.execute_script_tick(effective_dt)
                 });
+            if vm.vm_context.final_movie_pending() {
+                drop(vm);
+                #[cfg(feature = "agent")]
+                self.end_agent_frame();
+                return None;
+            }
 
             // TimeScript runs after the VM tick and queues its function for
             // the next tick, rather than executing it in this frame.

@@ -30,6 +30,11 @@ pub trait VideoStream {
     fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId>;
     fn get_state(&self) -> VideoStreamState;
 
+    /// Whether playback has not reached its terminal frame, for input-driven skips.
+    fn has_unfinished_frame(&self) -> bool {
+        self.get_state() != VideoStreamState::Stopped
+    }
+
     /// Total duration in milliseconds, or 0 if unknown / not yet
     /// initialized.
     fn duration_ms(&self) -> i64 {

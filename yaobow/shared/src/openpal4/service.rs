@@ -492,12 +492,17 @@ impl Pal4Service {
         let action = self.session.borrow().take_system_action();
         let Some(action) = action else { return };
         let scene_manager = self.app.engine().borrow().scene_manager().clone();
-        if action == SystemAction::GameOverTitle {
+        if matches!(
+            action,
+            SystemAction::GameOverTitle | SystemAction::FinalMovieLogo
+        ) {
             if let Some(asset_path) = self.launch_asset_path.borrow().clone() {
                 let menu = self.build_start_menu(&asset_path);
                 self.reset_session();
                 scene_manager.pop_scene();
                 scene_manager.set_director(menu);
+            } else if action == SystemAction::FinalMovieLogo {
+                log::error!("Cannot enter Logo after the PAL4 final movie: no launch asset path");
             }
             return;
         }
@@ -552,7 +557,9 @@ impl Pal4Service {
                         .finish_system_action("无法返回标题画面。".into());
                 }
             }
-            SystemAction::GameOverTitle => unreachable!("handled above"),
+            SystemAction::GameOverTitle | SystemAction::FinalMovieLogo => {
+                unreachable!("handled above")
+            }
             SystemAction::Exit => self.app.request_exit(),
         }
     }

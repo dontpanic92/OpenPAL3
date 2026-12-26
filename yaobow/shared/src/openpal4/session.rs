@@ -69,6 +69,7 @@ pub(crate) enum SystemAction {
     /// (`pal4_dump.exe` `0x00579fc8` → `0x005756b0`). Bypasses the pause-menu
     /// `system_available()` gate.
     GameOverTitle,
+    FinalMovieLogo,
     Exit,
 }
 
@@ -623,6 +624,12 @@ impl Pal4Session {
 
     pub(crate) fn has_pending_game_over_title(&self) -> bool {
         self.transient.system_action.get() == Some(SystemAction::GameOverTitle)
+    }
+
+    pub(super) fn request_final_movie_logo(&self) {
+        self.transient
+            .system_action
+            .set(Some(SystemAction::FinalMovieLogo));
     }
 
     pub(crate) fn take_system_action(&self) -> Option<SystemAction> {

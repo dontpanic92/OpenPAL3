@@ -9789,6 +9789,79 @@ the exact pre-CG callback, including after repeated replacements. The
 CG callback currently submits the normal frame unchanged; no controller
 resources, preparation checks, updates, or visual passes are emulated.
 
+### Final movie waiter and Logo transition
+
+`giPlayMovieFinal` prefixes its argument with `gamedata\video\` and
+installs a final movie waiter before requesting mode 12,
+`PALIV_BINK`, twice (`0x5e8020`, mode dispatch `0x5b5820`). The
+ordinary movie requests the same mode once. Both completion
+(`0x5e5b30`, flag callback `0x5e5c40`) and cancellation (`0x5e5bb0`)
+restore audio state; only a final waiter clears the fade and requests
+mode 0 (`PALIV_LOGO`). `giGotoLogo` requests that mode directly.
+`giGotoLogoWait` requests it and installs a synchronized waiter
+that finishes on a missing current director or a director reporting
+mode 0 (`0x5e7e70`, `0x5e7f10`). Both dumps reproduced the cleanup
+branches and wait predicate with audio/director objects seeded and
+the mode-transition call adapted.
+
+M19 `func2002` plays `END1.bik` through the ordinary host, then
+`End2.bik` through the final host at `0x1a2fe`. If the script continues,
+the next calls set persisted movie flags 10, 11, and 12 (`0x1a320`,
+`0x1a334`, `0x1a348`), resume script music (`0x1a354`), request Logo
+again (`0x1a360`), and call `giFlashInRed` (`0x1a384`), with bytecode
+suspends between calls. The unlock host (`0x5d43d0`) accepts unsigned
+indices below 32, sets the bit, and calls the save helper. The order is
+from stock bytecode; it does not prove that those calls execute.
+
+The real dispatcher (`0x5b5820`) does not short-circuit same-mode
+requests. Its Bink entry (`0x589d50`) records the previous director
+kind, so the two final requests record Scene (1) and then Bink (12).
+The second request disables Bink's automatic fallback to Scene when
+no movie remains (`0x589df4`). On completion, the final waiter requests
+Logo **before** the scheduler removes the waiter, clears the
+suspension gate, and attempts execution in the same Bink tick
+(`0x589dcd`, `0x7dcb41`, `0x7dcb48`, `0x7dcd2a`). Logo's own tick
+also pumps that scheduler (`0x58ed10`).
+
+Both dumps replayed the actual Bink-to-Logo dispatch, concrete Logo
+entry (`0x58ea20`), and executor admission in the completion tick and
+a later Logo tick, using a seeded suspended context and adapted
+UI/media leaves. The probe stopped before the AngelScript execute
+virtual. The first Scene-to-Bink request calls the protected Scene
+exit (`0x58e160` → `0x58e380` → unmapped `0xa309e0`), which was
+bypassed only for the seeded replay. If M19 reaches its own
+`giGotoLogo`, that second Logo request calls the protected Logo exit
+(`0x58ed60` → `0x58ed80` → unmapped `0xa30aa0`). These gaps leave the
+stock M19 context's lifetime unverified across the first transition
+and across the script's later Logo request. In particular, the replay
+does not prove that flags 10–12 are saved or that the red flash runs.
+
+Keyboard skip is separate from task cancellation. The UI subscribes
+`0x4ae870` to CEGUI `EventKeyDown` at `0x4bc3b5`. Escape (scan code
+`1`) closes Bink when a decoder exists and the current and terminal
+frame numbers differ (`0x4aea34`, `0x65bda0`). The handler has no
+final-movie check; it calls the same close callback as natural
+completion, and the final waiter requests Logo on the next scheduler
+poll. Return does not take this path. Both movie hosts pass `1` to
+`0x65c020`; on the direct-file path it selects the movie texture
+sizing branch (`0x65c4c0`), not a skip policy. EOF closes through the
+Bink render path when a texture exists (`0x65c4a8`). With neither a
+decoder nor a texture, Escape and render do not signal completion;
+the final wrapper still installs a waiter and requests Bink after
+the open call. Forced task cancellation instead dispatches the
+waiter's cancel virtual (`0x7dca25` → `0x5e5bb0`), which stops
+the movie and requests Logo directly. Both dumps reproduced these
+branches with seeded decoder/texture state.
+
+OpenPAL4 implements this waiter and maps Logo to the existing start
+menu. EOF and accepted Escape signal one close callback; a later
+story scheduler tick restores the music gain, clears the fade, and
+queues the title handoff before polling the VM. Canceling the script
+waiter stops playback and queues that handoff without waiting for a
+close signal. A failed open does not synthesize EOF. The outgoing
+story VM is not executed during this handoff; post-Logo M19 script
+lifetime, movie unlocks, and the standalone Logo hosts are not ported.
+
 ### Native 1200/1800 camera clipping-distance selector (`0x005cc2f0`)
 
 The original System Setting `SettingWindow1` clip toggle (`BtnClip1`/`BtnClip2`,

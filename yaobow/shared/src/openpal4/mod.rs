@@ -30,6 +30,7 @@ pub mod effect_dust_tasks;
 pub mod effect_particles;
 pub mod effect_tasks;
 mod field_pet;
+mod final_movie;
 mod flat_motion;
 mod forging_menu;
 pub mod game_context;

@@ -115,6 +115,7 @@ pub struct Pal4VmContext {
     component_factory: Rc<dyn ComponentFactory>,
     pub(crate) audio_engine: Rc<dyn AudioEngine>,
     video_player: Box<VideoPlayer>,
+    final_movie: Option<super::final_movie::FinalMovieWaiter>,
     /// Currently playing background music. The engine auto-ticks the
     /// underlying source via its weak-source list, so we only need to
     /// keep the handle alive here. Dropping it (in `stop_bgm` / on
@@ -490,6 +491,7 @@ impl Pal4VmContext {
             component_factory: component_factory.clone(),
             audio_engine,
             video_player: component_factory.create_video_player(),
+            final_movie: None,
             bgm_source: None,
             bgm_current: None,
             field_pet_requested: false,
@@ -2463,6 +2465,88 @@ impl Pal4VmContext {
 
     pub fn video_player(&mut self) -> &mut VideoPlayer {
         &mut self.video_player
+    }
+
+    pub(super) fn start_final_movie(&mut self, name: &str) -> Rc<()> {
+        self.video_player.stop();
+        let size = match self.loader.load_video(name) {
+            Ok(reader) => {
+                let size = self
+                    .video_player
+                    .play(
+                        self.component_factory.clone(),
+                        self.audio_engine.clone(),
+                        reader,
+                        radiance::video::Codec::Bik,
+                        false,
+                    )
+                    .filter(|&(width, height)| width != 0 && height != 0);
+                if size.is_none() {
+                    log::warn!("PAL4 final movie '{name}' has no playable video stream");
+                }
+                size
+            }
+            Err(error) => {
+                log::warn!("Cannot open PAL4 final movie '{name}': {error:#}");
+                None
+            }
+        };
+        self.final_movie = None;
+        let wait = Rc::new(());
+        self.final_movie = Some(super::final_movie::FinalMovieWaiter::new(
+            &wait,
+            self.loader.audio_mix(),
+            size,
+        ));
+        wait
+    }
+
+    pub(super) fn final_movie_pending(&self) -> bool {
+        self.final_movie.is_some()
+    }
+
+    pub(super) fn poll_final_movie(&mut self) -> bool {
+        use super::final_movie::Poll;
+        use radiance::video::VideoStreamState;
+
+        let Some(waiter) = self.final_movie.as_mut() else {
+            return false;
+        };
+        let escape = self.input.borrow().get_key_state(Key::Escape).pressed();
+        let eof =
+            waiter.texture.is_some() && self.video_player.get_state() == VideoStreamState::Stopped;
+        let unfinished = waiter.size.is_some() && self.video_player.has_unfinished_frame();
+        match waiter.poll(eof, unfinished, escape.then_some(Key::Escape)) {
+            Poll::Pending => {
+                if let Some(size) = waiter.size {
+                    waiter.texture = crate::utils::play_movie(
+                        self.ui.ui(),
+                        &mut self.video_player,
+                        waiter.texture,
+                        size,
+                        false,
+                    );
+                    if waiter.texture.is_some()
+                        && self.video_player.get_state() == VideoStreamState::Stopped
+                    {
+                        waiter.close(&mut self.video_player);
+                    }
+                }
+            }
+            Poll::Close => waiter.close(&mut self.video_player),
+            Poll::Cancel => {
+                self.video_player.stop();
+                self.finish_final_movie();
+            }
+            Poll::Finish => self.finish_final_movie(),
+        }
+        true
+    }
+
+    fn finish_final_movie(&mut self) {
+        self.final_movie = None;
+        self.set_actdrop(InterpValue::new(0., 0., 0.));
+        self.session().request_final_movie_logo();
     }
 
     pub fn play_bgm(&mut self, name: &str) -> anyhow::Result<()> {

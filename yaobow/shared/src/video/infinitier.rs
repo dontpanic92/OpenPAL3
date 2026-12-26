@@ -253,6 +253,14 @@ impl VideoStream for VideoStreamBink {
         self.state
     }
 
+    fn has_unfinished_frame(&self) -> bool {
+        self.state != VideoStreamState::Stopped
+            && self
+                .playback
+                .as_ref()
+                .is_some_and(|playback| playback.frame_idx.max(1) < playback.header.frames.len())
+    }
+
     fn duration_ms(&self) -> i64 {
         self.playback
             .as_ref()

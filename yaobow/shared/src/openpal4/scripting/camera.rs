@@ -354,6 +354,12 @@ pub(super) fn play_movie(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 }
 
 pub(super) fn play_movie_final(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _movie_file_str:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, movie_file_str:i32);
+    let movie_name = get_str(vm, movie_file_str as usize).unwrap();
+    let wait = vm.vm_context.start_final_movie(&movie_name);
+    Pal4FunctionState::Yield(Box::new(move |_, _| {
+        // Logo takes ownership before the outgoing script may execute again.
+        let _keep_waiter_alive = &wait;
+        ContinuationState::Loop
+    }))
 }

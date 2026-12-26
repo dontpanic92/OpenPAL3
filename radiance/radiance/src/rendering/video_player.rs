@@ -77,6 +77,12 @@ impl VideoPlayer {
             .unwrap_or(VideoStreamState::Stopped)
     }
 
+    pub fn has_unfinished_frame(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.has_unfinished_frame())
+    }
+
     pub fn duration_ms(&self) -> i64 {
         self.stream.as_ref().map(|s| s.duration_ms()).unwrap_or(0)
     }
