@@ -1073,7 +1073,7 @@ impl Pal5ScriptContext {
             (fwd as f32, right as f32, orbit as f32)
         };
 
-        if orbit_in != 0.0 {
+        if orbit_in != 0.0 && !matches!(self.cam_mode, CameraMode::FixedDegree) {
             self.follow_yaw += orbit_in * 1.8 * delta_sec;
         }
 
