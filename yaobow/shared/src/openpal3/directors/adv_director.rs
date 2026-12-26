@@ -24,15 +24,15 @@ use crate::{
             SkiingInput, SkiingPhase, SkiingSession, parse_appraise_dft, record_minigame_unlock,
         },
         scene::{
-            LadderTestResult, NpcApproach, NpcInteraction, RoleController, RoleState, ScnScene,
-            WorldInteraction,
+            FieldPointerTarget, LadderTestResult, NpcApproach, NpcInteraction, RoleController,
+            RoleState, ScnScene, WorldInteraction,
         },
         skiing::{SkiingCourse, SkiingPresentation},
         states::{global_state::GlobalState, persistent_state::PersistentState},
         ui::{
             Pal3StatusRenderer,
             ghost_hunt_result::{self, ResultAction},
-            minimap::MinimapStyle,
+            minimap::{MinimapStyle, compass_owns_pointer},
         },
     },
     scripting::sce::{
@@ -601,6 +601,7 @@ impl AdventureDirector {
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
+                field_mouse_drag: false,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -739,6 +740,7 @@ impl AdventureDirector {
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
+                field_mouse_drag: false,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -1198,6 +1200,7 @@ struct AdventureDirectorProps {
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
     npc_interaction: Option<FieldNpcInteraction>,
+    field_mouse_drag: bool,
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
@@ -2849,6 +2852,7 @@ impl AdventureDirectorProps {
         scene_manager: ComRc<ISceneManager>,
         delta_sec: f32,
         scene: ComRc<IScene>,
+        mouse_goal: Option<Vec3>,
     ) -> bool {
         let role = scene_manager
             .get_resolved_role(self.sce_vm.state(), -1)
@@ -2874,15 +2878,26 @@ impl AdventureDirectorProps {
         } else {
             None
         };
-        let (moving_direction, walking) =
+        let (mut moving_direction, walking) =
             keyboard.unwrap_or_else(|| (input.world_direction(&basis), false));
+        let mut speed = keyboard.map(|(_, walking)| if walking { 100. } else { 200. });
+        if moving_direction.norm() <= 0.5
+            && let Some(goal) = mouse_goal
+        {
+            let offset = Vec3::new(goal.x - position.x, 0., goal.z - position.z);
+            let distance = offset.norm();
+            if distance.is_finite() && distance > 2. && delta_sec > 0. {
+                moving_direction = Vec3::scalar_mul(distance.recip(), &offset);
+                speed = Some((distance / delta_sec).min(200.));
+            }
+        }
         let nav_layer = controller.nav_layer();
         let target_position = scn.player_movement_target(
             nav_layer,
             position,
             moving_direction,
             delta_sec,
-            keyboard.map(|(_, walking)| if walking { 100. } else { 200. }),
+            speed,
             false,
             Some(controller),
         );
@@ -3037,6 +3052,64 @@ impl AdventureDirectorProps {
         true
     }
 
+    fn field_pointer_position(
+        &self,
+        scene: &ScnScene,
+        game: crate::GameType,
+    ) -> Option<([f32; 2], [f32; 2])> {
+        let io = self.ui.ui().io();
+        let size = io.display_size;
+        let mouse = io.mouse_pos;
+        let style = if game == crate::GameType::PAL3 {
+            MinimapStyle::Pal3
+        } else {
+            MinimapStyle::Pal3a
+        };
+        (!io.want_capture_mouse
+            && (0..2).all(|axis| {
+                size[axis].is_finite() && mouse[axis] >= 0. && mouse[axis] < size[axis]
+            })
+            && (scene.scene_type() == 1
+                || scene.nav().layer_count() == 0
+                || !compass_owns_pointer(style, size, mouse)))
+        .then_some((size, mouse))
+    }
+
+    fn dispatch_field_interaction(
+        &mut self,
+        scene: &ComRc<crate::openpal3::comdef::IScnSceneComponent>,
+        player: ComRc<IEntity>,
+        interaction: WorldInteraction,
+    ) {
+        match interaction {
+            WorldInteraction::Procedure(proc_id) => {
+                debug!("New proc triggered: {}", proc_id);
+                self.sce_vm.call_proc(proc_id);
+            }
+            WorldInteraction::NpcProcedure(proc_id) => {
+                if !self.sce_vm.is_busy() {
+                    self.record_npc_interaction_title();
+                }
+                self.sce_vm.call_proc(proc_id);
+            }
+            WorldInteraction::Npc(target, proc) if !self.sce_vm.is_busy() => {
+                // Retail 0x414116 credits the target before computing the approach.
+                self.record_npc_interaction_title();
+                if let Some(interaction) = scene
+                    .inner::<ScnScene>()
+                    .begin_npc_interaction(player, target, proc)
+                {
+                    self.npc_interaction = Some(FieldNpcInteraction {
+                        scene: scene.clone(),
+                        interaction,
+                        script: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn refresh_field_waits(&mut self, scn: &ScnScene) {
         let scene_key = (scn.name().to_owned(), scn.sub_name().to_owned());
         if self.tracked_scene_key.as_ref() != Some(&scene_key) {
@@ -3065,6 +3138,7 @@ impl AdventureDirectorProps {
         delta_sec: f32,
         footstep_cue: &mut Option<&'static str>,
     ) -> Option<ComRc<IDirector>> {
+        let was_mouse_drag = std::mem::take(&mut self.field_mouse_drag);
         if self.row.is_some() && self.update_combat_trial(delta_sec) {
             return None;
         }
@@ -3333,14 +3407,17 @@ impl AdventureDirectorProps {
             {
                 let ui = self.ui.ui();
                 let input = self.input_engine.borrow();
-                if adventure_jump_input(
-                    ui.is_mouse_clicked(imgui::MouseButton::Right),
-                    input
-                        .get_mouse_button_state(radiance::input::MouseButton::Right)
-                        .pressed(),
-                    ui.io().want_capture_mouse,
-                ) {
-                    scene.begin_mouse_jump(entity.clone(), ui.io().display_size, ui.io().mouse_pos);
+                if let Some((size, mouse)) = self.field_pointer_position(scene, game)
+                    && field_interact_was_available
+                    && adventure_jump_input(
+                        ui.is_mouse_clicked(imgui::MouseButton::Right),
+                        input
+                            .get_mouse_button_state(radiance::input::MouseButton::Right)
+                            .pressed(),
+                        ui.io().want_capture_mouse,
+                    )
+                {
+                    scene.begin_mouse_jump(entity.clone(), size, mouse);
                 } else if !ui.io().want_capture_keyboard
                     && input.get_key_state(FIELD_JUMP_KEY).pressed()
                 {
@@ -3401,10 +3478,65 @@ impl AdventureDirectorProps {
 
         self.test_save();
 
+        let mut mouse_goal = None;
+        let game = self.sce_vm.state().asset_mgr().game();
+        if game.is_pal3_family()
+            && field_interact_was_available
+            && !self.sce_vm.is_busy()
+            && let Some(scene_rc) = self.scene_manager.scn_scene()
+            && let Some(player) = self
+                .scene_manager
+                .get_resolved_role(self.sce_vm.state(), -1)
+            && let Some(owner) = RoleController::get_role_controller(player.clone())
+        {
+            let scene = scene_rc.inner::<ScnScene>();
+            let controller = owner.inner::<RoleController>();
+            if let Some(pointer) = self.field_pointer_position(scene, game)
+                && let Some(target) = scene.field_pointer_target(controller, pointer)
+            {
+                let ui = self.ui.ui();
+                let status = self.sce_vm.state().status_renderer();
+                status.inner::<Pal3StatusRenderer>().field_cursor.draw(
+                    ui,
+                    pointer.1,
+                    &target,
+                    |id| {
+                        self.ui
+                            .texture_resolver()
+                            .and_then(|cache| cache.borrow_mut().resolve(id))
+                    },
+                );
+                let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
+                match target {
+                    FieldPointerTarget::Npc(action) if clicked => {
+                        self.dispatch_field_interaction(&scene_rc, player, action);
+                        return None;
+                    }
+                    FieldPointerTarget::Object(id) if clicked => {
+                        let position = player.transform().borrow().position();
+                        if let Some(Some(proc_id)) =
+                            scene.interact_field_object(controller.nav_layer(), &position, Some(id))
+                        {
+                            self.sce_vm.call_proc(proc_id);
+                        }
+                        return None;
+                    }
+                    FieldPointerTarget::Ground(Some(point)) | FieldPointerTarget::Jump(point)
+                        if ui.is_mouse_down(imgui::MouseButton::Left)
+                            && (clicked || was_mouse_drag) =>
+                    {
+                        self.field_mouse_drag = true;
+                        mouse_goal = Some(point);
+                    }
+                    _ => {}
+                }
+            }
+        }
         let has_movement_input = self.move_role(
             self.scene_manager.clone(),
             delta_sec,
             self.scene_manager.scene().unwrap(),
+            mouse_goal,
         );
         if self.sce_vm.state().asset_mgr().game().is_pal3_family()
             && let Some(scene) = self.scene_manager.scn_scene()
@@ -3606,36 +3738,9 @@ impl AdventureDirectorProps {
                     self.sce_vm.global_state().role_controlled(),
                 )
             };
-            match trigger_proc_id {
-                Some(WorldInteraction::Procedure(proc_id)) => {
-                    debug!("New proc triggerd: {}", proc_id);
-                    self.sce_vm.call_proc(proc_id);
-                    return None;
-                }
-                Some(WorldInteraction::NpcProcedure(proc_id)) => {
-                    if !self.sce_vm.is_busy() {
-                        self.record_npc_interaction_title();
-                    }
-                    self.sce_vm.call_proc(proc_id);
-                    return None;
-                }
-                Some(WorldInteraction::Npc(target, proc)) => {
-                    if self.sce_vm.is_busy() {
-                        return None;
-                    }
-                    // Retail 0x414116 credits the target before computing the approach.
-                    self.record_npc_interaction_title();
-                    if let Some(interaction) = scn.begin_npc_interaction(player, target, proc) {
-                        self.npc_interaction = Some(FieldNpcInteraction {
-                            scene: scene_rc,
-                            interaction,
-                            script: None,
-                        });
-                    }
-                    return None;
-                }
-                Some(WorldInteraction::Mechanism | WorldInteraction::ConsumedNpc) => return None,
-                None => {}
+            if let Some(interaction) = trigger_proc_id {
+                self.dispatch_field_interaction(&scene_rc, player, interaction);
+                return None;
             }
 
             let result = {

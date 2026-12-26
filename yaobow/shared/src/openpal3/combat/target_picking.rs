@@ -19,6 +19,32 @@ impl PickRay {
         Vec3::add(&self.origin, &Vec3::scalar_mul(distance, &self.direction))
     }
 
+    pub(crate) fn bounds_depth(&self, min: [f32; 3], max: [f32; 3], far: f32) -> Option<f32> {
+        let mut near = 0_f32;
+        let mut far = far;
+        let origin = [self.origin.x, self.origin.y, self.origin.z];
+        let direction = [self.direction.x, self.direction.y, self.direction.z];
+        for i in 0..3 {
+            if !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i] {
+                return None;
+            }
+            if direction[i].abs() <= f32::EPSILON {
+                if origin[i] < min[i] || origin[i] > max[i] {
+                    return None;
+                }
+            } else {
+                let a = (min[i] - origin[i]) / direction[i];
+                let b = (max[i] - origin[i]) / direction[i];
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+                if near > far {
+                    return None;
+                }
+            }
+        }
+        Some(near)
+    }
+
     /// Original 41cac0 -> gbCamera::GetRayToScreen. Scene picking uses the
     /// whole viewport, independently of the centered 800x600 HUD canvas.
     pub fn from_screen(camera: &Camera, size: [f32; 2], mouse: [f32; 2]) -> Option<Self> {

@@ -50,8 +50,10 @@ pub use role_controller::{
 };
 #[cfg(test)]
 pub(crate) use scene::encounter_owner_tests::fixture as encounter_owner_fixture;
+pub(crate) use scene::{
+    FieldPointerTarget, NpcApproach, NpcInteraction, WorldEncounterTrigger, WorldInteraction,
+};
 pub use scene::{LadderTestResult, ScnScene};
-pub(crate) use scene::{NpcApproach, NpcInteraction, WorldEncounterTrigger, WorldInteraction};
 pub use script_footprint::{
     ScriptMeshBounds, ScriptPathBox, ScriptPathFootprint, ScriptPathFootprintShape,
 };

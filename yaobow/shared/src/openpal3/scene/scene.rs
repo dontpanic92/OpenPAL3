@@ -137,6 +137,13 @@ pub(crate) enum WorldInteraction {
     Mechanism,
 }
 
+pub(crate) enum FieldPointerTarget {
+    Ground(Option<Vec3>),
+    Jump(Vec3),
+    Npc(WorldInteraction),
+    Object(u16),
+}
+
 pub(crate) struct NpcInteraction {
     pub(crate) leader: ComRc<IEntity>,
     pub(crate) target: ComRc<IEntity>,
@@ -1611,6 +1618,35 @@ impl ScnScene {
 
     /// Outer Option marks a consumed interaction, even when no script is called.
     pub fn interact_mechanism(&self, layer: usize, position: &Vec3) -> Option<Option<u32>> {
+        self.interact_field_object(layer, position, None)
+    }
+
+    fn field_mechanism_available(
+        &self,
+        mechanism: &Mechanism,
+        layer: usize,
+        plate_uses_contact: bool,
+    ) -> bool {
+        let pal3_family = self.asset_mgr.game().is_pal3_family();
+        matches!(mechanism.kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
+            && mechanism.layer as usize == layer
+            && !(mechanism.kind == 29 && plate_uses_contact)
+            && (!pal3_family
+                || (mechanism.state.remaining != 0
+                    && !mechanism.pickup_claimed()
+                    && (mechanism.kind != 26
+                        || matches!(
+                            mechanism.state.chest.as_ref().map(|chest| &chest.phase),
+                            Some(ChestPhase::Closed)
+                        ))))
+    }
+
+    pub(crate) fn interact_field_object(
+        &self,
+        layer: usize,
+        position: &Vec3,
+        pointer_id: Option<u16>,
+    ) -> Option<Option<u32>> {
         if self.mechanism_input_locked() {
             return Some(None);
         }
@@ -1626,19 +1662,16 @@ impl ScnScene {
             .as_ref()
             .map(|owner| owner.inner::<RoleController>());
         let frame = player_controller.map_or(*position, RoleController::physical_position);
+        let facing = if pointer_id.is_none() {
+            player_controller
+        } else {
+            None
+        };
         let mut mechanisms = self.mechanisms.borrow_mut();
         let mut candidates = Vec::new();
         for (index, mechanism) in mechanisms.iter().enumerate() {
-            if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
-                || mechanism.layer as usize != layer
-                || (mechanism.kind == 29 && plate_uses_contact)
-                || (pal3_family && (mechanism.state.remaining == 0 || mechanism.pickup_claimed()))
-                || (pal3_family
-                    && mechanism.kind == 26
-                    && !matches!(
-                        mechanism.state.chest.as_ref().map(|chest| &chest.phase),
-                        Some(ChestPhase::Closed)
-                    ))
+            if pointer_id.is_some_and(|id| id != mechanism.id)
+                || !self.field_mechanism_available(mechanism, layer, plate_uses_contact)
             {
                 continue;
             }
@@ -1654,9 +1687,7 @@ impl ScnScene {
                     .and_then(Self::mechanism_interaction_radius)
                     .unwrap_or(0.);
                 if pal3_family && mechanism.kind != 29 {
-                    let Some(distance) =
-                        Self::field_object_distance(frame, center, player_controller)
-                    else {
+                    let Some(distance) = Self::field_object_distance(frame, center, facing) else {
                         continue;
                     };
                     candidates.push((index, distance, radius));
@@ -1669,8 +1700,10 @@ impl ScnScene {
         }
         // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((node, distance, radius, ordinal)) =
-            self.field_node_candidate(layer, frame, player_controller)
+        if let Some((node, distance, radius, ordinal)) = self
+            .field_node_candidates(layer, frame, facing)
+            .filter(|(node, ..)| pointer_id.is_none_or(|id| id == node.index))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
         {
             let wins = candidates.first().is_none_or(|&(index, nearest, _)| {
                 distance < nearest
@@ -4100,6 +4133,153 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn field_pointer_target(
+        &self,
+        player: &RoleController,
+        pointer: ([f32; 2], [f32; 2]),
+    ) -> Option<FieldPointerTarget> {
+        if !player.is_active() || self.treasure_mouse_active() || self.mechanism_input_locked() {
+            return None;
+        }
+        let (size, mouse) = pointer;
+        let camera = self.scene.camera();
+        let ray = PickRay::from_screen(&camera, size, mouse)?;
+        let far = camera.far_clip();
+        let position = player.physical_position();
+        let layer = player.nav_layer();
+        let depth = |entity: &ComRc<IEntity>, min: Vec3, max: Vec3| {
+            let (min, max) = radiance::math::transform_aabb(
+                [min.x, min.y, min.z],
+                [max.x, max.y, max.z],
+                entity.transform().borrow().matrix(),
+            );
+            ray.bounds_depth(min, max, far)
+        };
+        let object_depth = |entity: &ComRc<IEntity>| {
+            if !entity.visible() {
+                return None;
+            }
+            if let Some((min, max)) =
+                cvd_entity::model_bounds(entity).or_else(|| Self::mechanism_bounds(entity))
+            {
+                depth(entity, min, max)
+            } else {
+                let center = entity.transform().borrow().position();
+                ray.bounds_depth(
+                    [center.x - 12., center.y, center.z - 12.],
+                    [center.x + 12., center.y + 24., center.z + 12.],
+                    far,
+                )
+            }
+        };
+        let mut hit = None;
+        let mut offer = |distance, target| {
+            if hit.as_ref().is_none_or(|(nearest, _)| distance < *nearest) {
+                hit = Some((distance, target));
+            }
+        };
+        for entity in self.scene.entities() {
+            let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
+                continue;
+            };
+            let npc = owner.inner::<RoleController>();
+            if std::ptr::eq(npc, player)
+                || !entity.visible()
+                || !npc.is_active()
+                || npc.nav_layer() != layer
+                || npc.is_field_monster()
+                || (npc.is_field_party_member() && entity.name() == "ROLE_5")
+                || Vec3::sub(&npc.physical_position(), &position).norm2() > 435_f32.powi(2)
+            {
+                continue;
+            }
+            let interaction =
+                self.field_npc_action(entity.clone(), npc, npc.proc_id().max(0) as u32);
+            if matches!(interaction, None | Some(WorldInteraction::ConsumedNpc)) {
+                continue;
+            }
+            if let Some(distance) = npc
+                .collision_bounds()
+                .and_then(|(min, max)| depth(&entity, min, max))
+                && let Some(interaction) = interaction
+            {
+                offer(distance, FieldPointerTarget::Npc(interaction));
+            }
+        }
+        let plate_uses_contact = self.asset_mgr.game() == crate::GameType::PAL3
+            && self.script_mutable_navigation().is_ok();
+        for mechanism in self.mechanisms.borrow().iter() {
+            if !self.field_mechanism_available(mechanism, layer, plate_uses_contact) {
+                continue;
+            }
+            let id = mechanism.id;
+            if let Some(entity) = self.get_root_object(i32::from(id)) {
+                let center = entity.transform().borrow().position();
+                let radius = Self::mechanism_interaction_radius(&entity).unwrap_or(0.);
+                let in_range = if mechanism.kind == 29 {
+                    (center.x - position.x).powi(2) + (center.z - position.z).powi(2)
+                        < 10000. + radius * radius
+                } else {
+                    Self::field_object_distance(position, center, None)
+                        .is_some_and(|distance| distance - radius * radius < 10000.)
+                };
+                if in_range && let Some(distance) = object_depth(&entity) {
+                    offer(distance, FieldPointerTarget::Object(id));
+                }
+            }
+        }
+        for (node, distance, radius, _) in self.field_node_candidates(layer, position, None) {
+            if distance - radius * radius < 10000.
+                && let Some(distance) = self
+                    .get_root_object(i32::from(node.index))
+                    .as_ref()
+                    .and_then(object_depth)
+            {
+                offer(distance, FieldPointerTarget::Object(node.index));
+            }
+        }
+        if let Some((_, target)) = hit {
+            return Some(target);
+        }
+        let ground = pick_world(&ray, &self.nav.nav_file.unknown2, far, position.y);
+        if let Some((_, point)) = ground
+            && self.jump_target(player, position, ground, None).is_some()
+        {
+            return Some(FieldPointerTarget::Jump(point));
+        }
+        Some(FieldPointerTarget::Ground(
+            ground
+                .filter(|(picked_layer, point)| {
+                    let depth = Vec3::dot(&Vec3::sub(point, &ray.point_at(0.)), &ray.direction());
+                    *picked_layer == layer && (0. ..=far).contains(&depth)
+                })
+                .map(|(_, point)| point),
+        ))
+    }
+
+    fn field_npc_action(
+        &self,
+        entity: ComRc<IEntity>,
+        controller: &RoleController,
+        proc: u32,
+    ) -> Option<WorldInteraction> {
+        if controller.allows_object_interaction_fallback() {
+            None
+        } else if self.asset_mgr.game() == crate::GameType::PAL3A
+            && controller.uses_pal3a_companion_interaction()
+        {
+            Some(WorldInteraction::Npc(entity, None))
+        } else if proc == 0 || controller.is_field_monster() {
+            Some(WorldInteraction::ConsumedNpc)
+        } else if controller.uses_npc_interaction() {
+            Some(WorldInteraction::Npc(entity, Some(proc)))
+        } else if self.asset_mgr.game() == crate::GameType::PAL3A {
+            Some(WorldInteraction::NpcProcedure(proc))
+        } else {
+            Some(WorldInteraction::Procedure(proc))
+        }
+    }
+
     /// Resolve an authored field interaction, preserving role/item triggers ahead of
     /// physical mechanisms that can consume input while walking into position.
     pub fn interact_world(
@@ -4141,23 +4321,10 @@ impl ScnScene {
         } else if let Some((entity, proc)) = self.select_field_npc(layer, position, controlled_role)
         {
             let controller = RoleController::get_role_controller(entity.clone())?;
-            let controller = controller.inner::<RoleController>();
-            if !controller.allows_object_interaction_fallback() {
-                if self.asset_mgr.game() == crate::GameType::PAL3A
-                    && controller.uses_pal3a_companion_interaction()
-                {
-                    return Some(WorldInteraction::Npc(entity, None));
-                }
-                if proc == 0 || controller.is_field_monster() {
-                    return Some(WorldInteraction::ConsumedNpc);
-                }
-                if controller.uses_npc_interaction() {
-                    return Some(WorldInteraction::Npc(entity, Some(proc)));
-                }
-                if self.asset_mgr.game() == crate::GameType::PAL3A {
-                    return Some(WorldInteraction::NpcProcedure(proc));
-                }
-                return Some(WorldInteraction::Procedure(proc));
+            if let Some(action) =
+                self.field_npc_action(entity, controller.inner::<RoleController>(), proc)
+            {
+                return Some(action);
             }
         }
         if pal3_family && let Some(proc) = authored_object() {
@@ -4287,16 +4454,13 @@ impl ScnScene {
         }
     }
 
-    fn field_node_candidate(
+    fn field_node_candidates(
         &self,
         layer: usize,
         frame: Vec3,
         player: Option<&RoleController>,
-    ) -> Option<(&ScnNode, f32, f32, usize)> {
+    ) -> impl Iterator<Item = (&ScnNode, f32, f32, usize)> {
         let game = self.asset_mgr.game();
-        if !game.is_pal3_family() {
-            return None;
-        }
         let has_player = self.mechanism_player.borrow().is_some();
         let live = self.script_mutable_navigation().ok();
         let models = self.script_object_models.borrow();
@@ -4304,7 +4468,7 @@ impl ScnScene {
             .nodes
             .iter()
             .enumerate()
-            .filter_map(|(slot, node)| {
+            .filter_map(move |(slot, node)| {
                 let ladder = node.node_type == ScnNodeTypes::LADDER && has_player;
                 let script_trigger =
                     game == crate::GameType::PAL3A && node.node_type == ScnNodeTypes::AABB_TRIGGER;
@@ -4318,7 +4482,8 @@ impl ScnScene {
                 } else {
                     node_layer
                 };
-                if !(ladder || script_trigger || barrier)
+                if !game.is_pal3_family()
+                    || !(ladder || script_trigger || barrier)
                     || candidate_layer != layer
                     || node.remaining_triggers == 0
                     || (barrier
@@ -4349,7 +4514,6 @@ impl ScnScene {
                     });
                 Some((node, distance, radius, slot))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     fn begin_field_barrier(&self, slot: usize, layer: usize, radius: f32) {
@@ -4647,86 +4811,25 @@ impl ScnScene {
         mouse: Option<([f32; 2], [f32; 2])>,
         keyboard_target: Option<Vec3>,
     ) -> bool {
-        if self.mechanism_input_locked() || self.treasure_mouse_active() || self.scene_type() != 2 {
-            return false;
-        }
         let Some(owner) = RoleController::get_role_controller(player.clone()) else {
             return false;
         };
         let controller = owner.inner::<RoleController>();
-        if !controller.is_active() {
-            return false;
-        }
         let start = player.transform().borrow().position();
-        let layer = controller.nav_layer();
-        let Some((source, navigation)) = self
-            .nav
-            .role_cell(layer, &start)
-            .zip(self.script_mutable_navigation().ok())
-        else {
-            return false;
-        };
-        let kind_at = |cell| {
-            let slot = navigation.grid(layer)?.object_at(cell)?;
-            Some(navigation.object(usize::from(slot))?.predicate.kind)
-        };
-        if !matches!(kind_at(source), Some(44))
-            && !(kind_at(source) == Some(38) && self.asset_mgr.game() == crate::GameType::PAL3)
-        {
-            return false;
-        }
-        let picked = if let Some((size, mouse)) = mouse {
+        let picked = mouse.and_then(|(size, mouse)| {
             let camera = self.scene.camera();
-            let Some((picked_layer, picked)) =
-                PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
-                    pick_world(
-                        &ray,
-                        &self.nav.nav_file.unknown2,
-                        camera.far_clip(),
-                        start.y,
-                    )
-                })
-            else {
-                return false;
-            };
-            if picked_layer != layer {
-                return false;
-            }
-            picked
-        } else if let Some(target) = keyboard_target {
-            target
-        } else {
+            let ray = PickRay::from_screen(&camera, size, mouse)?;
+            pick_world(
+                &ray,
+                &self.nav.nav_file.unknown2,
+                camera.far_clip(),
+                start.y,
+            )
+        });
+        let Some(target) = self.jump_target(controller, start, picked, keyboard_target) else {
             return false;
         };
-        let mut target = capped_target(start, picked);
-        let Some(target_cell) = self.nav.role_cell(layer, &target) else {
-            return false;
-        };
-        let map = &self.nav.nav_file.maps[layer];
-        let fence = |cell: (i32, i32)| {
-            let (x, z) = cell;
-            map.map
-                .get(z as usize)
-                .and_then(|row| row.get(x as usize))
-                .is_some_and(|point| {
-                    let raw = point.distance_to_border;
-                    raw as u8 > 1 || (raw >> 8) as u8 == 1 || kind_at(cell) == Some(44)
-                })
-        };
-        let walkable = |(x, z)| {
-            navigation
-                .cell(layer, x, z)
-                .is_some_and(|cell| cell.walkable)
-        };
-        if let Some(last) = landing_fallback(source, target_cell, fence, walkable) {
-            let Some(center) = self.nav.role_grid_position(layer, last) else {
-                return false;
-            };
-            target = center;
-        }
-        target.y = self.nav.role_ground_height(layer, &target);
-        drop(navigation);
-
+        let layer = controller.nav_layer();
         let clip = if self.asset_mgr.game() == crate::GameType::PAL3A {
             "c05"
         } else {
@@ -4755,6 +4858,64 @@ impl ScnScene {
             hold_seen: false,
         });
         true
+    }
+
+    fn jump_target(
+        &self,
+        controller: &RoleController,
+        start: Vec3,
+        picked: Option<(usize, Vec3)>,
+        keyboard_target: Option<Vec3>,
+    ) -> Option<Vec3> {
+        if self.mechanism_input_locked()
+            || self.treasure_mouse_active()
+            || self.scene_type() != 2
+            || !controller.is_active()
+        {
+            return None;
+        }
+        let layer = controller.nav_layer();
+        let (source, navigation) = self
+            .nav
+            .role_cell(layer, &start)
+            .zip(self.script_mutable_navigation().ok())?;
+        let kind_at = |cell| {
+            let slot = navigation.grid(layer)?.object_at(cell)?;
+            Some(navigation.object(usize::from(slot))?.predicate.kind)
+        };
+        if !matches!(kind_at(source), Some(44))
+            && !(kind_at(source) == Some(38) && self.asset_mgr.game() == crate::GameType::PAL3)
+        {
+            return None;
+        }
+        let picked = keyboard_target.or_else(|| {
+            picked
+                .filter(|(picked_layer, _)| *picked_layer == layer)
+                .map(|(_, pos)| pos)
+        })?;
+        let mut target = capped_target(start, picked);
+        let target_cell = self.nav.role_cell(layer, &target)?;
+        let map = &self.nav.nav_file.maps[layer];
+        let fence = |cell: (i32, i32)| {
+            let (x, z) = cell;
+            map.map
+                .get(z as usize)
+                .and_then(|row| row.get(x as usize))
+                .is_some_and(|point| {
+                    let raw = point.distance_to_border;
+                    raw as u8 > 1 || (raw >> 8) as u8 == 1 || kind_at(cell) == Some(44)
+                })
+        };
+        let walkable = |(x, z)| {
+            navigation
+                .cell(layer, x, z)
+                .is_some_and(|cell| cell.walkable)
+        };
+        if let Some(last) = landing_fallback(source, target_cell, fence, walkable) {
+            target = self.nav.role_grid_position(layer, last)?;
+        }
+        target.y = self.nav.role_ground_height(layer, &target);
+        Some(target)
     }
 
     fn update_jump(&self, dt: f32) {

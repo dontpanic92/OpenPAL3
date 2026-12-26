@@ -1,6 +1,7 @@
 mod canvas;
 mod cover;
 pub(crate) mod deal;
+mod field_cursor;
 mod gallery;
 pub(crate) mod ghost_hunt_hud;
 pub(crate) mod ghost_hunt_result;

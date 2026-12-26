@@ -10,6 +10,7 @@ use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteServic
 use super::{
     canvas::{Canvas, Pointer},
     deal::{DealAction, DealView, DealWindow},
+    field_cursor::FieldCursor,
     hockshop_buy::BuyWindow,
     hockshop_notice::{HockShopNotice, SETTING_CHOICES, SETTING_GROUPS},
     hockshop_sale::SaleWindow,
@@ -83,6 +84,7 @@ const HOCKSHOP_EXIT_LABEL: &str = "退 出";
 pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
     sprites: ComRc<ISpriteService>,
+    pub(crate) field_cursor: FieldCursor,
     background: Option<ComRc<ISprite>>,
     game_over: RefCell<Option<ComRc<ISprite>>>,
     game_over_fade: Cell<Option<(f32, bool)>>,
@@ -523,6 +525,7 @@ impl Pal3StatusRenderer {
         ComRc::from_object(Self {
             atlas,
             sprites: sprites.clone(),
+            field_cursor: FieldCursor::load(&sprites),
             background: sprites.load_sprite(&format!("{face}bk.tga")),
             game_over: RefCell::new(None),
             game_over_fade: Cell::new(None),

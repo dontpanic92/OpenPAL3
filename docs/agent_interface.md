@@ -2017,8 +2017,8 @@ still use their route checks. The jump control is separate from interaction sele
 Right-click a landing point from an authored jump zone to jump in PAL3 or
 PAL3A. Yaobow also accepts a fresh **J** press in an authored zone as a
 keyboard convenience: it jumps in the controlled character's facing direction
-up to the native 168-unit cap. Physical
-right-click and ImGui clicks are both admitted when UI capture is inactive.
+up to the native 168-unit cap. Physical right-click and ImGui clicks are
+admitted when the field owns the pointer.
 Yaobow implements the normal same-layer field route, not the originals'
 separate runtime override. The jump owns movement until landing recovery;
 agent saves return 409 during traversal.

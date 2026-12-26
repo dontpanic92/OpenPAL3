@@ -145,6 +145,14 @@ impl Layout {
         }
     }
 
+    fn compass_hovered(&self, size: [f32; 2], mouse: [f32; 2]) -> bool {
+        let [w, h] = size.map(f64::from);
+        let [x, y] = mouse.map(f64::from);
+        let scale = (w / 800.).min(h / 600.);
+        let [x0, y0, x1, y1] = self.compass;
+        scale > 0. && inside(x / scale, (y - h) / scale + 600., x0, y0, x1 - x0, y1 - y0)
+    }
+
     fn pixels_per_cell(&self, style: MinimapStyle, reference: &NavMap) -> [f64; 2] {
         if style != MinimapStyle::Pal3 {
             [1.5, 1.5]
@@ -258,6 +266,10 @@ impl Default for MinimapHud {
     }
 }
 
+pub(crate) fn compass_owns_pointer(style: MinimapStyle, size: [f32; 2], mouse: [f32; 2]) -> bool {
+    Layout::new(style).compass_hovered(size, mouse)
+}
+
 impl MinimapHud {
     pub fn reset(&mut self) {
         self.open_elapsed = Some(SHUTTER_SECONDS);
@@ -287,15 +299,10 @@ impl MinimapHud {
         canvas.x = 0.;
         canvas.y = f64::from(ui.display_size_y()) - 600. * canvas.scale;
         let mut layout = Layout::new(style);
-        let [x0, y0, x1, y1] = layout.compass;
         let over = !input.pointer_blocked
-            && inside(
-                f64::from(ui.mouse_pos_x()) / canvas.scale,
-                (f64::from(ui.mouse_pos_y()) - canvas.y) / canvas.scale,
-                x0,
-                y0,
-                x1 - x0,
-                y1 - y0,
+            && layout.compass_hovered(
+                [ui.display_size_x() as f32, ui.display_size_y() as f32],
+                [ui.mouse_pos_x(), ui.mouse_pos_y()],
             );
         let clicked = over && ui.mouse_clicked(0);
         if input.toggle || clicked {

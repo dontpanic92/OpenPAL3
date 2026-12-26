@@ -9196,6 +9196,14 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             .look_at(&target);
         let size = [800., 600.];
         let mouse = [400., 300.];
+        assert!(matches!(
+            scene.field_pointer_target(controller, (size, mouse)),
+            Some(super::scene::FieldPointerTarget::Jump(_))
+        ));
+        assert!(
+            !scene.traversal_in_progress(),
+            "preview must not start a jump"
+        );
         assert!(
             scene.begin_mouse_jump(player.clone(), size, mouse),
             "{map}/{block}: model={}, layer={}",
@@ -12870,6 +12878,71 @@ fn world_interaction_chooses_nearest_eligible_mechanism() {
             matches!(chest.phase, ChestPhase::Approach(_)),
             rejected.is_none(),
         );
+    }
+}
+
+#[test]
+fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
+    use super::{RoleController, scene::FieldPointerTarget};
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut far = node(9, 23, u16::MAX);
+        far.position.x = 65.;
+        far.ladder_nav_coord1.1 = 2;
+        far.sce_proc_id = 500;
+        let mut near = node(26, 26, u16::MAX);
+        near.position.x = 25.;
+        let root = CoreScene::create();
+        let scene = scene_with_nav_on(
+            root.clone(),
+            vec![far, near],
+            "m17",
+            NavFile {
+                version: 1,
+                maps: vec![],
+                unknown2: vec![],
+            },
+            game,
+        );
+        let player = scene.get_role_entity(0).unwrap();
+        let (owner, _) =
+            super::role_controller::actor_animation_tests::fixture_for_game(player.clone(), game);
+        let controller = owner.inner::<RoleController>();
+        controller.set_active(true);
+        cache_player(&scene, Vec3::new(0., 0., 0.));
+        controller.sync_external_position(Vec3::new(0., 0., 0.));
+        root.camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(65., 12., 100.))
+            .look_at(&Vec3::new(65., 12., 0.));
+        let pointer = ([800., 600.], [400., 300.]);
+
+        assert!(matches!(
+            scene.field_pointer_target(controller, pointer),
+            Some(FieldPointerTarget::Object(9))
+        ));
+        let chest_is_closed = || {
+            let mut state = PersistentState::new("OpenPAL3".into());
+            scene.snapshot_mechanisms(&mut state);
+            let chest = state.mechanism_states("m17", "7").unwrap()[&26]
+                .chest
+                .as_ref()
+                .unwrap();
+            matches!(chest.phase, ChestPhase::Closed)
+        };
+        assert!(!scene.mechanism_input_locked());
+        assert!(chest_is_closed());
+        assert_eq!(
+            scene.interact_field_object(0, &Vec3::new_zeros(), Some(9)),
+            Some(Some(500))
+        );
+        assert!(chest_is_closed());
+
+        scene.get_root_object(9).unwrap().set_visible(false);
+        assert!(!matches!(
+            scene.field_pointer_target(controller, pointer),
+            Some(FieldPointerTarget::Object(_))
+        ));
     }
 }
 

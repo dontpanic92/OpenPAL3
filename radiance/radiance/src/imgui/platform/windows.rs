@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::HashMap, ptr::null_mut, rc::Rc};
 
 use imgui::{BackendFlags, ConfigFlags, Context, Key};
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, POINT, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::ScreenToClient,
     UI::{
         Input::KeyboardAndMouse as vk,
@@ -17,9 +17,7 @@ use crate::application::Platform;
 
 pub struct ImguiPlatform {
     context: Rc<RefCell<Context>>,
-    hinstance: HINSTANCE,
     hwnd: HWND,
-    last_mouse_cursor: i32,
 }
 
 impl ImguiPlatform {
@@ -27,9 +25,7 @@ impl ImguiPlatform {
         Self::setup_platform(&mut context.borrow_mut());
         let imgui_platform = Rc::new(RefCell::new(Self {
             context,
-            hinstance: platform.hinstance(),
             hwnd: platform.hwnd(),
-            last_mouse_cursor: -1,
         }));
 
         let imgui_platform_clone = imgui_platform.clone();
@@ -42,11 +38,12 @@ impl ImguiPlatform {
 
     pub fn new_frame(&mut self) {
         self.update_display_size();
-        self.update_cursor_shape();
         self.update_cursor_pos();
     }
 
-    pub fn prepare_render(&mut self, _ui: &mut imgui::Ui) {}
+    pub fn prepare_render(&mut self, ui: &mut imgui::Ui) {
+        self.update_cursor_shape(ui);
+    }
 
     fn setup_platform(context: &mut Context) {
         context.set_platform_name(Some(String::from(format!(
@@ -103,24 +100,24 @@ impl ImguiPlatform {
         ];
     }
 
-    fn update_cursor_shape(&mut self) {
-        let mut context = self.context.borrow_mut();
-
-        let mouse_cursor = unsafe { imgui::sys::igGetMouseCursor() };
-        if mouse_cursor == self.last_mouse_cursor {
-            return;
-        } else {
-            self.last_mouse_cursor = mouse_cursor;
-        }
-
-        let io = context.io_mut();
+    fn update_cursor_shape(&self, ui: &imgui::Ui) {
+        let io = ui.io();
         if io
             .config_flags
             .contains(ConfigFlags::NO_MOUSE_CURSOR_CHANGE)
         {
             return;
         }
+        let mut point = POINT { x: 0, y: 0 };
+        if unsafe {
+            winuser::GetCursorPos(&mut point) == 0 || winuser::WindowFromPoint(point) != self.hwnd
+        } || !(0..2)
+            .all(|axis| io.mouse_pos[axis] >= 0. && io.mouse_pos[axis] < io.display_size[axis])
+        {
+            return;
+        }
 
+        let mouse_cursor = unsafe { imgui::sys::igGetMouseCursor() };
         if io.mouse_draw_cursor || mouse_cursor == -1 {
             unsafe { winuser::SetCursor(null_mut()) };
         } else {
@@ -137,7 +134,7 @@ impl ImguiPlatform {
                 imgui::sys::ImGuiMouseCursor_NotAllowed => cursor_name = IDC_NO,
                 _ => cursor_name = IDC_ARROW,
             }
-            unsafe { winuser::SetCursor(winuser::LoadCursorW(self.hinstance, cursor_name)) };
+            unsafe { winuser::SetCursor(winuser::LoadCursorW(null_mut(), cursor_name)) };
         }
     }
 

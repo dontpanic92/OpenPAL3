@@ -92,6 +92,40 @@ fn pal3_family_npc_dispatch_precedes_objects_and_only_falls_through_when_allowed
     }
 }
 
+#[test]
+fn field_pointer_selects_the_visible_npc_under_the_ray() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = camera_entry_scene(game, "q05", "1", 0);
+        let (_, leader) = add_field_test_role(&scene, 0, Vec3::new_zeros());
+        let (npc, controller) = add_field_test_role(&scene, 6, Vec3::new(20., 0., 0.));
+        let controller = controller.inner::<RoleController>();
+        controller.set_proc_id(909);
+        controller
+            .active_animation()
+            .inner::<AnimatedMeshComponent>()
+            .set_model_bounds((Vec3::new(-8., 0., -8.), Vec3::new(8., 24., 8.)));
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(20., 12., 100.))
+            .look_at(&Vec3::new(20., 12., 0.));
+        let preview = || {
+            scene.field_pointer_target(
+                leader.inner::<RoleController>(),
+                ([800., 600.], [400., 300.]),
+            )
+        };
+        assert!(matches!(
+            preview(),
+            Some(FieldPointerTarget::Npc(WorldInteraction::Npc(entity, Some(909))))
+                if entity.ptr_value() == npc.ptr_value()
+        ));
+        npc.set_visible(false);
+        assert!(matches!(preview(), Some(FieldPointerTarget::Ground(_))));
+    }
+}
+
 fn add_field_test_role(
     scene: &ScnScene,
     id: i32,
