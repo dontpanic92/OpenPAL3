@@ -35,15 +35,15 @@ local function drain()
   reset_queue()
 end
 
-function __pal5_run_entry(fn)
+function __pal5_run_entry(fn, ...)
   if draining then
     -- Map/script callbacks produce records behind the existing tail.
     producing = true
-    fn()
+    fn(...)
     producing = false
   else
     producing = in_scene
-    fn()
+    fn(...)
     producing = false
     drain()
   end
@@ -61,8 +61,7 @@ end
 function global.CallScript(id)
   producing = true
   enqueue(function()
-    local fn = __pal5_load(id)
-    if fn then __pal5_run_entry(fn) end
+    __pal5_call_script(id)
   end)
 end
 
@@ -92,6 +91,8 @@ end
 queue_commands(global, {
   BeginScene = true, CallScript = true, Include = true, Print = true,
   GetGameCycle = true, GetGameMode = true, GetGameStat = true, GetMusicID = true,
+  GetItemName = true, GetMonsterPicID = true,
+  IsDLCActived = true, IsWaiting = true,
 }, {
   Wait = true, WaitForNpcPos = true, WaitForNpcPos3D = true, WaitForNpcAnim = true,
   WaitForNpcTurn = true, WaitForNpcDisappear = true, WaitForPlayerPos = true,
@@ -101,17 +102,22 @@ queue_commands(global, {
 })
 queue_commands(flag, {GetValue = true}, {}, {})
 queue_commands(npc, {
-  GetAt = true, GetCurrentID = true, IsArrive = true, IsCreated = true,
+  GetAt = true, GetCurrentAnim = true, GetCurrentID = true, GetMonsterPic = true,
+  GetPos = true, GetScriptID = true,
+  GetTemplateID = true, GetVisible = true, IsArrive = true, IsCreated = true, IsFly = true,
 }, {}, {})
 queue_commands(player, {
-  GetPos = true, GetLevel = true, GetMainPlayer = true, GetItemCount = true,
+  GetAt = true, GetPos = true, GetLevel = true, GetMainPlayer = true, GetItemCount = true,
+  GetMoney = true,
   GetTitle = true, GetTitleStat = true, GetWeaponModelID = true,
   IsArrive = true, IsPlayerInTeam = true,
 }, {}, {})
 queue_commands(camera, {}, {}, {})
 queue_commands(effect, {}, {}, {})
-queue_commands(map, {GetCurrentMapID = true}, {}, {Change = "stop", ChangeNoScript = "stop"})
-queue_commands(ui, {}, {Dialog = true, Dialog_t = true}, {
+queue_commands(map, {GetCurrentMapID = true, GetScriptID = true, StartWave = true, EndWave = true}, {}, {
+  Change = "stop", ChangeNoScript = "stop",
+})
+queue_commands(ui, {}, {Dialog = true, Dialog_t = true, ShowPicDlg = true}, {
   DialogChoose = "stop", PopoChoose = "stop", ShowModelDlg = "stop",
 })
 queue_commands(battle, {GetRndNumber = true}, {}, {Begin = "stop"})

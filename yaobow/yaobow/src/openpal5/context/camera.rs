@@ -465,7 +465,7 @@ impl Pal5ScriptContext {
     pub fn camera_set_target_y_offset(&mut self, y: f64) {
         let y = y.trunc();
         if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&y) {
-            log::warn!("PAL5Q: invalid SetTargetYOffset value {y}");
+            log::warn!("PAL5: invalid SetTargetYOffset value {y}");
             return;
         }
         self.camera_target_y_offset = y as f32;
@@ -473,15 +473,40 @@ impl Pal5ScriptContext {
 
     pub(super) fn apply_free_camera_lens(&self) {
         if self.free_camera_wheel && self.game == GameType::PAL5Q {
-            if let Some(scene) = &self.scene {
-                scene
-                    .scene
-                    .inner::<CoreScene>()
-                    .camera_mut()
-                    .set_perspective_vertical_half_tan(
-                        DEFAULT_VERTICAL_HALF_TAN * self.free_camera_lens_scale,
-                    );
-            }
+            self.set_camera_lens_scale(self.free_camera_lens_scale);
+        }
+    }
+
+    pub fn camera_set_fov(&self, horizontal: f64, vertical: f64) {
+        let Some([x, y]) = script_view_window(horizontal, vertical) else {
+            log::warn!("PAL5: invalid SetFOV view window ({horizontal}, {vertical})");
+            return;
+        };
+        if let Some(scene) = &self.scene {
+            scene
+                .scene
+                .inner::<CoreScene>()
+                .camera_mut()
+                .set_perspective_half_tans(x, y);
+        }
+    }
+
+    pub fn camera_set_fov_rate(&self, percent: f64) {
+        let percent = percent.trunc();
+        if !(1.0..=f64::from(i32::MAX)).contains(&percent) {
+            log::warn!("PAL5Q: invalid SetFOVRate value {percent}");
+            return;
+        }
+        self.set_camera_lens_scale(percent as f32 / 100.0);
+    }
+
+    fn set_camera_lens_scale(&self, scale: f32) {
+        if let Some(scene) = &self.scene {
+            scene
+                .scene
+                .inner::<CoreScene>()
+                .camera_mut()
+                .set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN * scale);
         }
     }
 
@@ -1117,8 +1142,22 @@ fn lerp_vec3(a: &Vec3, b: &Vec3, t: f32) -> Vec3 {
     )
 }
 
+fn script_view_window(horizontal: f64, vertical: f64) -> Option<[f32; 2]> {
+    let axes = [horizontal.trunc(), vertical.trunc()];
+    axes.iter()
+        .all(|axis| (1.0..=f64::from(i32::MAX)).contains(axis))
+        .then(|| axes.map(|axis| axis as f32 / 1000.0))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn script_view_window_truncates_each_axis_before_scaling() {
+        assert_eq!(super::script_view_window(625.9, 250.9), Some([0.625, 0.25]));
+        assert_eq!(super::script_view_window(625.9, 0.9), None);
+        assert_eq!(super::script_view_window(f64::NAN, 250.9), None);
+    }
+
     use super::*;
 
     #[test]

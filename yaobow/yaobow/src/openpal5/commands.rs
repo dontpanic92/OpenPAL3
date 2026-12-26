@@ -24,17 +24,24 @@ local function cutscene_skipping()
   return __pal5_cutscene_skipping and __pal5_cutscene_skipping()
 end
 
-function __pal5_run_entry(fn)
-  return fn()
+function __pal5_run_entry(fn, ...)
+  return fn(...)
 end
 
 function global.Include(id)
   __pal5_load(id)
 end
 
-local function call_script(id)
+local function call_script(id, is_call)
   local f = __pal5_load(id)
-  if f then return __pal5_run_entry(f) end
+  if f then
+    if is_call then return __pal5_run_entry(f, __pal5_take_script_param()) end
+    return __pal5_run_entry(f)
+  end
+end
+
+function __pal5_call_script(id)
+  return call_script(id, true)
 end
 
 function global.CallScript(id)
@@ -42,15 +49,21 @@ function global.CallScript(id)
 end
 
 local raw_pal5_dialog = ui.Dialog
-function ui.Dialog(a, b, c, d, e, f)
-  raw_pal5_dialog(a, b, c, d, e, f)
+local raw_pal5_timed_dialog = ui.Dialog_t
+local function wait_for_dialog()
   while not cutscene_skipping() and __pal5_dialog_open() == 1 do
     global.Wait(0.05)
   end
 end
 
-function ui.Dialog_t(a, b, c, d, e, f)
-  return ui.Dialog(a, b, c, d, e, f)
+function ui.Dialog(a, b, c, d, e, f)
+  raw_pal5_dialog(a, b, c, d, e, f)
+  wait_for_dialog()
+end
+
+function ui.Dialog_t(a, b, c, d, e, f, seconds)
+  raw_pal5_timed_dialog(a, b, c, d, e, f, seconds or 0)
+  wait_for_dialog()
 end
 
 local raw_battle_begin = battle.Begin
@@ -177,10 +190,10 @@ end
 function __pal5_loop()
   if __pal5_reset_cutscene_queue then __pal5_reset_cutscene_queue() end
   while true do
-    local next_id = __pal5_poll_script()
+    local next_id, is_call = __pal5_poll_script()
     if next_id and next_id > 0 then
       __pal5_set_script_active(1)
-      call_script(next_id)
+      call_script(next_id, is_call)
       __pal5_set_script_active(0)
     else
       global.Wait(0)
@@ -191,6 +204,18 @@ end
 local raw_show_model_dialog = ui.ShowModelDlg
 function ui.ShowModelDlg()
   raw_show_model_dialog()
+  global.Wait(0)
+end
+
+local raw_show_pic_dialog = ui.ShowPicDlg
+function ui.ShowPicDlg(picture, caption)
+  raw_show_pic_dialog(picture, caption)
+  global.Wait(0)
+end
+
+local raw_show_help_dialog = ui.ShowHelpDlg
+function ui.ShowHelpDlg(id)
+  raw_show_help_dialog(id)
   global.Wait(0)
 end
 
@@ -248,8 +273,100 @@ macro_rules! cmd {
     };
 }
 
-/// Logged no-op for commands not yet implemented for the bootstrap.
-extern "C-unwind" fn pal5_stub(_state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_noop(_state: *mut lua_State) -> i32 {
+    0
+}
+
+fn register_map_wave_commands<T>(vm: &Lua51Vm<T>) {
+    // Both retail exports are immediate no-ops, not deferred commands.
+    vm.register_namespaced("map", "StartWave", pal5_noop);
+    vm.register_namespaced("map", "EndWave", pal5_noop);
+}
+
+extern "C-unwind" fn pal5q_is_waiting(state: *mut lua_State) -> i32 {
+    // Retail tests the address of the wait structure, not its contents.
+    unsafe { ffi::lua_pushnumber(state, 1.0) };
+    1
+}
+
+extern "C-unwind" fn pal5_is_dlc_actived(state: *mut lua_State) -> i32 {
+    unsafe { ffi::lua_pushnumber(state, 1.0) };
+    1
+}
+
+extern "C-unwind" fn pal5_get_item_name(state: *mut lua_State) -> i32 {
+    unsafe {
+        let id = ffi::lua_tonumber(state, 1).trunc();
+        let context = borrow_ctx!(state).borrow();
+        let name = (f64::from(i32::MIN)..=f64::from(i32::MAX))
+            .contains(&id)
+            .then(|| context.asset_loader().item_name_gbk(id as i32))
+            .flatten();
+        if let Some(name) = name {
+            ffi::lua_pushlstring(state, name.as_ptr().cast(), name.len());
+        } else {
+            log::warn!("PAL5: global.GetItemName could not find item {id}");
+            ffi::lua_pushnil(state);
+        }
+    }
+    1
+}
+
+extern "C-unwind" fn pal5_npc_get_monster_pic(state: *mut lua_State) -> i32 {
+    unsafe {
+        let template = ffi::lua_tonumber(state, 1);
+        let context = borrow_ctx!(state).borrow();
+        if let Some(portrait) = context.npc_get_monster_pic(template) {
+            ffi::lua_pushnumber(state, f64::from(portrait));
+        } else {
+            ffi::lua_pushnil(state);
+        }
+    }
+    1
+}
+
+extern "C-unwind" fn pal5q_play_music(state: *mut lua_State) -> i32 {
+    unsafe {
+        borrow_ctx!(state).borrow_mut().play_script_music(
+            ffi::lua_tonumber(state, 1),
+            ffi::lua_tonumber(state, 2),
+            ffi::lua_tonumber(state, 3),
+        );
+    }
+    0
+}
+
+extern "C-unwind" fn pal5q_set_dialog_head_size(state: *mut lua_State) -> i32 {
+    unsafe {
+        let count = ffi::lua_gettop(state);
+        if matches!(count, 1 | 2) {
+            let first = ffi::lua_tonumber(state, 1);
+            let height = (count == 2).then(|| ffi::lua_tonumber(state, 2));
+            borrow_ctx!(state)
+                .borrow_mut()
+                .ui_set_dialog_head_size(first, height);
+        }
+    }
+    0
+}
+
+extern "C-unwind" fn pal5q_music_fade<const FADE_IN: bool>(state: *mut lua_State) -> i32 {
+    unsafe {
+        let percent = |index, default| {
+            if ffi::lua_type(state, index) <= ffi::LUA_TNIL {
+                default
+            } else {
+                ffi::lua_tonumber(state, index)
+            }
+        };
+        let (from, to) = if FADE_IN { (0.0, 100.0) } else { (100.0, 0.0) };
+        borrow_ctx!(state).borrow_mut().start_music_fade(
+            ffi::lua_tonumber(state, 1),
+            percent(2, from),
+            percent(3, to),
+            true,
+        );
+    }
     0
 }
 
@@ -388,11 +505,27 @@ extern "C-unwind" fn pal5_camera_lerp_done(state: *mut lua_State) -> i32 {
 extern "C-unwind" fn pal5_poll_script(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let next = context.borrow_mut().take_pending_script().unwrap_or(0);
+        let (next, is_call) = context
+            .borrow_mut()
+            .take_pending_script()
+            .unwrap_or((0, false));
         ffi::lua_settop(state, 0);
         ffi::lua_pushnumber(state, next as f64);
+        ffi::lua_pushboolean(state, i32::from(is_call));
     }
-    1
+    2
+}
+
+extern "C-unwind" fn pal5_take_script_param(state: *mut lua_State) -> i32 {
+    unsafe {
+        match borrow_ctx!(state).borrow_mut().take_script_param() {
+            Some(value) => {
+                ffi::lua_pushnumber(state, f64::from(value));
+                1
+            }
+            None => 0,
+        }
+    }
 }
 
 extern "C-unwind" fn pal5_set_script_active(state: *mut lua_State) -> i32 {
@@ -449,6 +582,28 @@ extern "C-unwind" fn pal5_npc_get_at(state: *mut lua_State) -> i32 {
         ffi::lua_settop(state, 0);
         ffi::lua_pushnumber(state, dx);
         ffi::lua_pushnumber(state, dz);
+    }
+    2
+}
+
+extern "C-unwind" fn pal5_npc_get_pos(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let handle = ffi::lua_tonumber(state, 1);
+        let pos = context.borrow().npc_get_pos(handle);
+        ffi::lua_pushnumber(state, f64::from(pos.x.trunc()));
+        ffi::lua_pushnumber(state, f64::from(pos.y.trunc()));
+        ffi::lua_pushnumber(state, f64::from(pos.z.trunc()));
+    }
+    3
+}
+
+extern "C-unwind" fn pal5_player_get_at(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let (x, z) = context.borrow().player_get_at();
+        ffi::lua_pushnumber(state, x);
+        ffi::lua_pushnumber(state, z);
     }
     2
 }
@@ -562,6 +717,7 @@ pub(super) fn create_lua_vm(
     vm.register("__pal5_player_at", pal5_player_at);
     vm.register("__pal5_camera_lerp_done", pal5_camera_lerp_done);
     vm.register("__pal5_poll_script", pal5_poll_script);
+    vm.register("__pal5_take_script_param", pal5_take_script_param);
     vm.register("__pal5_set_script_active", pal5_set_script_active);
 
     // Coroutine yields.
@@ -574,23 +730,49 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "global", "EndScene", global_end_scene);
     cmd!(vm, "global", "SetMotionSpeed", global_set_motion_speed, speed: number);
     cmd!(vm, "global", "SetWideScreen", global_set_wide_screen, a: number);
-    cmd!(vm, "global", "PlayMusic", global_play_music, a: number, b: number);
+    cmd!(vm, "global", "EnableSkipDialog", global_enable_skip_dialog, enabled: number);
+    if prequel {
+        vm.register_namespaced("global", "PlayMusic", pal5q_play_music);
+    } else {
+        cmd!(vm, "global", "PlayMusic", global_play_music, id: number, volume: number);
+    }
     cmd!(vm, "global", "GetMusicID", global_get_music_id => num);
+    cmd!(vm, "global", "GetMonsterPicID", global_get_monster_pic_id, handle: number => num);
+    vm.register_namespaced("global", "GetItemName", pal5_get_item_name);
+    cmd!(vm, "global", "PushParam", global_push_param, value: number);
     cmd!(vm, "global", "GetGameStat", global_get_game_stat => num);
     cmd!(vm, "global", "GetGameMode", global_get_game_mode => num);
+    vm.register_namespaced("global", "IsDLCActived", pal5_is_dlc_actived);
+    cmd!(vm, "global", "Restart", global_restart);
     if prequel {
         cmd!(vm, "global", "GetGameCycle", global_get_game_cycle => num);
+        vm.register_namespaced("global", "IsWaiting", pal5q_is_waiting);
         cmd!(vm, "global", "SetGameCycle", global_set_game_cycle, cycle: number);
-        cmd!(vm, "global", "Restart", global_restart);
-    } else {
-        vm.register_namespaced("global", "Restart", pal5_stub);
     }
     cmd!(vm, "global", "AddTimer", global_add_timer, delay: number, script: number);
     cmd!(vm, "global", "ClearTimer", global_clear_timer);
-    cmd!(vm, "global", "MusicFadeIn", global_music_fade_in, a: number);
-    cmd!(vm, "global", "MusicFadeOut", global_music_fade_out, a: number);
+    if prequel {
+        cmd!(vm, "global", "PauseTimer", global_pause_timer, paused: number);
+    }
+    if prequel {
+        vm.register_namespaced("global", "MusicFadeIn", pal5q_music_fade::<true>);
+        vm.register_namespaced("global", "MusicFadeOut", pal5q_music_fade::<false>);
+    } else {
+        cmd!(vm, "global", "MusicFadeIn", global_music_fade_in, ms: number);
+        cmd!(vm, "global", "MusicFadeOut", global_music_fade_out, ms: number);
+    }
     cmd!(vm, "global", "PlaySound", global_play_sound, a: number, b: number);
+    cmd!(vm, "global", "SetSoundVolume", global_set_sound_volume, volume: number);
+    cmd!(vm, "global", "PlaySoundLoop", global_play_sound_loop, id: number, volume: number);
     cmd!(vm, "global", "StopLastSound", global_stop_last_sound);
+    if prequel {
+        cmd!(
+            vm,
+            "global",
+            "StopLastLoopSound",
+            global_stop_last_loop_sound
+        );
+    }
     cmd!(vm, "global", "PlayCg", global_play_cg, a: number);
     cmd!(vm, "global", "CreateSE", global_create_se, id: number, x: number, y: number, z: number);
     cmd!(vm, "global", "CreateSERot", global_create_se_rot, id: number, x: number, y: number, z: number, rot: number);
@@ -630,6 +812,9 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetMoveMode", player_set_move_mode, mode: number);
     cmd!(vm, "player", "SetSpeed", player_set_speed, role: number, speed: number);
     vm.register_namespaced("player", "GetPos", pal5_player_get_pos);
+    if prequel {
+        vm.register_namespaced("player", "GetAt", pal5_player_get_at);
+    }
     cmd!(vm, "player", "GetLevel", player_get_level, a: number => num);
     cmd!(vm, "player", "SetAnim", player_set_anim, a: number, b: number);
     cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
@@ -637,6 +822,11 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
     cmd!(vm, "player", "SetWeapon", player_set_weapon, item: number, role: number);
     cmd!(vm, "player", "CreateSE", player_create_se, role: number, effect: number);
+    if prequel {
+        cmd!(vm, "player", "StopSE", player_stop_se, role: number);
+        cmd!(vm, "player", "AddRefItem", player_add_ref_item, role: number, socket: number, model: number);
+        cmd!(vm, "player", "RemoveRefItem", player_remove_ref_item, role: number, socket: number);
+    }
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "AddPointLight", player_add_point_light,
         socket: number, r: number, g: number, b: number, radius: number, gain: number);
@@ -647,6 +837,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "GetItemCount", player_get_item_count, a: number => num);
     cmd!(vm, "player", "AddItem", player_add_item, a: number, b: number);
     cmd!(vm, "player", "AddMoney", player_add_money, a: number);
+    cmd!(vm, "player", "GetMoney", player_get_money => num);
+    cmd!(vm, "player", "AutoSave", player_auto_save);
     cmd!(vm, "player", "AddMagic", player_add_magic, a: number);
     if prequel {
         cmd!(vm, "player", "AddTitleList", player_add_title, id: number, state: number);
@@ -701,6 +893,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "Disable", npc_disable, handle: number);
     cmd!(vm, "npc", "Enable", npc_enable, handle: number);
     cmd!(vm, "npc", "SetAppear", npc_set_appear, handle: number, mode: number, wait: number => num);
+    cmd!(vm, "npc", "SetAppearTime", npc_set_appear_time, handle: number, seconds: number);
     cmd!(vm, "npc", "__DisappearDone", npc_disappear_done, handle: number => num);
     cmd!(vm, "npc", "Destroy", npc_destroy, a: number);
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
@@ -716,7 +909,16 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "__HeadTurnDone", npc_head_turn_done, handle: number => num);
     cmd!(vm, "npc", "TurnToPlayer", npc_turn_to_player, a: number);
     cmd!(vm, "npc", "GetCurrentID", npc_get_current_id => num);
+    vm.register_namespaced("npc", "GetPos", pal5_npc_get_pos);
     vm.register_namespaced("npc", "GetAt", pal5_npc_get_at);
+    cmd!(vm, "npc", "GetVisible", npc_get_visible, handle: number => num);
+    cmd!(vm, "npc", "IsFly", npc_is_fly, handle: number => num);
+    vm.register_namespaced("npc", "GetMonsterPic", pal5_npc_get_monster_pic);
+    cmd!(vm, "npc", "GetScriptID", npc_get_script_id, handle: number => num);
+    if prequel {
+        cmd!(vm, "npc", "GetTemplateID", npc_get_template_id, handle: number => num);
+        cmd!(vm, "npc", "GetCurrentAnim", npc_get_current_anim, handle: number => num);
+    }
     cmd!(vm, "npc", "SetAnim", npc_set_anim, a: number, b: number);
     cmd!(vm, "npc", "SetAnimSpeed", npc_set_anim_speed, handle: number, speed: number);
     cmd!(vm, "npc", "AddAnimChain", npc_add_anim_chain, a: number, b: number, c: number);
@@ -743,10 +945,12 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "camera", "SetBindNpcOffset", camera_set_bind_npc_offset,
         a: number, b: number, c: number);
     cmd!(vm, "camera", "ResetLerp", camera_reset_lerp, a: number);
+    cmd!(vm, "camera", "SetFOV", camera_set_fov, x: number, y: number);
+    cmd!(vm, "camera", "SetTargetYOffset", camera_set_target_y_offset, y: number);
     if prequel {
         cmd!(vm, "camera", "ResetLerpS", camera_reset_lerp_speed, a: number);
         cmd!(vm, "camera", "LockWheel", camera_lock_wheel, a: number);
-        cmd!(vm, "camera", "SetTargetYOffset", camera_set_target_y_offset, a: number);
+        cmd!(vm, "camera", "SetFOVRate", camera_set_fov_rate, percent: number);
     }
     cmd!(vm, "camera", "ChangeCameraFree", camera_change_free);
     cmd!(vm, "camera", "Shake", camera_shake, duration: number, amplitude: number);
@@ -756,6 +960,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "effect", "FadeOut", effect_fade_out, a: number, b: number);
     cmd!(vm, "effect", "FadeInWhite", effect_fade_in_white, a: number, b: number);
     cmd!(vm, "effect", "FadeOutWhite", effect_fade_out_white, a: number, b: number);
+    cmd!(vm, "effect", "Clear", effect_clear);
+    cmd!(vm, "effect", "SetFilterTexture", effect_set_filter_texture, picture: number, mode: number);
     if prequel {
         cmd!(vm, "effect", "SetFadeTarget", effect_set_fade_target, percent: number);
     }
@@ -764,23 +970,39 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "ui", "Dialog", ui_dialog,
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "ui", "Dialog_t", ui_dialog_t,
-        a: number, b: number, c: number, d: number, e: number, f: number);
+        a: number, b: number, c: number, d: number, e: number, f: number, seconds: number);
     cmd!(vm, "ui", "DialogChoose", ui_dialog_choose,
         a: number, b: number, c: number, d: number, e: number, f: number);
     vm.register_namespaced("ui", "PopoChoose", pal5_ui_popo_choose);
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
     cmd!(vm, "ui", "ShowModelDlg", ui_show_model_dialog);
+    cmd!(vm, "ui", "ShowPicDlg", ui_show_pic_dialog, picture: number, caption: number);
+    cmd!(vm, "ui", "ShowHelpDlg", ui_show_help_dialog, id: number);
+    cmd!(vm, "ui", "ShowTimerDlg", ui_show_timer_dialog, show: number, seconds: number);
+    cmd!(vm, "ui", "ShowCount", ui_show_count, flag: number, show: number);
     cmd!(vm, "ui", "SetDialogFontSize", ui_set_dialog_font_size, a: number);
+    if prequel {
+        vm.register_namespaced("ui", "SetDialogHeadSize", pal5q_set_dialog_head_size);
+    }
 
     // ---- map ----
+    register_map_wave_commands(&vm);
     cmd!(vm, "map", "CreateNameSE", map_create_name_se, a: number);
     cmd!(vm, "map", "ChangeNoScript", map_change_no_script, a: number, b: number);
     cmd!(vm, "map", "Change", map_change, a: number, b: number => num);
     cmd!(vm, "map", "GetCurrentMapID", map_get_current_map_id => num);
+    if prequel {
+        cmd!(vm, "map", "GetScriptID", map_get_script_id => num);
+    }
     cmd!(vm, "map", "SetViewRange", map_set_view_range, a: number);
     cmd!(vm, "map", "AddEvent", map_add_event,
         a: number, b: number, c: number, d: number, e: number);
+    if prequel {
+        cmd!(vm, "map", "ClearAllEvents", map_clear_script_events);
+        cmd!(vm, "map", "DestroyMonster", map_destroy_monster, handle: number);
+        cmd!(vm, "map", "ClearAllMonsters", map_clear_all_monsters);
+    }
     cmd!(vm, "map", "Weather", map_weather, a: number, b: number, c: number);
     cmd!(vm, "map", "SetGrassColor", map_set_grass_color, r: number, g: number, b: number);
     cmd!(vm, "map", "SetAmbColor", map_set_amb_color, r: number, g: number, b: number);
@@ -805,7 +1027,7 @@ pub(super) fn create_lua_vm(
 
     // ---- stubs (logged no-ops for deferred systems) ----
     for (ns, name) in STUBS {
-        vm.register_namespaced(ns, name, pal5_stub);
+        vm.register_namespaced(ns, name, pal5_noop);
     }
 
     vm.load_chunk(HARNESS.as_bytes(), "pal5_harness")?;
@@ -823,15 +1045,12 @@ pub(super) fn create_lua_vm(
 const STUBS: &[(&str, &str)] = &[
     // global extras.
     ("global", "EndSceu67ne"),
-    ("global", "PlaySoundLoop"),
-    ("global", "SetSoundVolume"),
     // player grants / stats / lighting.
     ("player", "AddEquip"),
     ("player", "AddFormula"),
     ("player", "ChangeLevel"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
-    ("player", "AutoSave"),
     ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
     ("npc", "SetFightSpace"),
@@ -840,11 +1059,9 @@ const STUBS: &[(&str, &str)] = &[
     // map / effect / ui extras.
     ("map", "SceneEffect"),
     ("effect", "BlackWhite"),
-    ("effect", "Clear"),
     ("effect", "Heat"),
     ("effect", "MotionBlur"),
     ("effect", "Sepia"),
-    ("effect", "SetFilterTexture"),
     ("effect", "Transition"),
     ("ui", "CloseFan"),
     ("ui", "CloseSmallRender"),
@@ -854,9 +1071,7 @@ const STUBS: &[(&str, &str)] = &[
     ("ui", "Popo"),
     ("ui", "Popo_Auto"),
     ("ui", "SetSmallRenderPos"),
-    ("ui", "ShowHelpDlg"),
     ("ui", "ShowSmallRender"),
-    ("ui", "ShowTimerDlg"),
     ("ui", "ShowWorldMap"),
 ];
 
@@ -865,6 +1080,44 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn native_map_wave_exports_return_nothing_without_queuing() {
+        for prequel in [false, true] {
+            let vm = Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
+            register_map_wave_commands(&vm);
+            vm.load_chunk(
+                br##"
+                    function check_waves()
+                        assert(select("#", map.StartWave(1, nil, "ignored")) == 0)
+                        assert(select("#", map.EndWave()) == 0)
+                    end
+                    check_waves()
+                    flag, camera, effect, npc, player, ui, battle = {}, {}, {}, {}, {}, {}, {}
+                    global = {BeginScene = function() end}
+                    local commits = 0
+                    function __pal5_commit_script_state() commits = commits + 1 end
+                    function __pal5_cutscene_skipping() return false end
+                    function __pal5_end_cutscene_skip() end
+                    function check_cutscene()
+                        __pal5_run_entry(function()
+                            global.BeginScene()
+                            check_waves()
+                        end)
+                        assert(commits == 2) -- Drain setup and BeginScene only.
+                    end
+                "##,
+                "native_map_wave_exports",
+            )
+            .unwrap();
+            if prequel {
+                vm.load_chunk(include_bytes!("cutscene_queue.lua"), "pal5_cutscene_queue")
+                    .unwrap();
+                vm.load_chunk(b"check_cutscene()", "native_map_wave_cutscene")
+                    .unwrap();
+            }
+        }
+    }
 
     fn movement_wait_vm(prequel: bool) -> Lua51Vm<()> {
         let vm = Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
@@ -935,6 +1188,8 @@ mod tests {
     fn cutscene_vm() -> Lua51Vm<()> {
         let vm = Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
         vm.register_namespaced("global", "Wait", pal5_wait);
+        vm.register_namespaced("global", "IsWaiting", pal5q_is_waiting);
+        vm.register_namespaced("global", "IsDLCActived", pal5_is_dlc_actived);
         vm.load_chunk(
             br#"
                 flag, camera, effect, npc, player, ui, battle, map = {}, {}, {}, {}, {}, {}, {}, {}
@@ -950,12 +1205,110 @@ mod tests {
                 function flag.SetValue(id, value) assert(id == 12555); pending = value end
                 function flag.GetValue(id) assert(id == 12555); return committed end
                 function __pal5_commit_script_state() committed = pending end
-                function global.BeginScene() record("begin") end
-                function global.EndScene() record("end") end
+                local script_param
+                function global.PushParam(value) script_param = value end
+                function __pal5_take_script_param()
+                    if script_param and script_param > 0 then
+                        local value = script_param
+                        script_param = nil
+                        return value
+                    end
+                end
+                local game_state = 1
+                function global.BeginScene() game_state = 3; record("begin") end
+                function global.EndScene() game_state = 1; record("end") end
+                function global.GetGameStat() return game_state end
+                function global.GetMonsterPicID(handle) assert(handle == 7); return 8194 end
+                function global.GetItemName(id) assert(id == 7); return string.char(178, 226, 202, 212) end
                 function global.PlayCg(id) assert(id == 8); record("movie") end
+                function global.SetSoundVolume(volume)
+                    assert(volume == 50)
+                    record("sound-volume")
+                end
+                function global.PlaySoundLoop(id, volume)
+                    assert(id == 10 and volume == 80)
+                    record("loop")
+                end
+                function global.StopLastLoopSound() record("stop-loop") end
+                function npc.GetPos(id) assert(id == 7); return -10, 20, 30 end
+                function npc.GetVisible(id) assert(id == 7); return 0 end
+                function npc.GetScriptID(id) assert(id == 7); return 23 end
+                function npc.GetTemplateID(id) assert(id == 7); return 42 end
+                function npc.GetMonsterPic(id) assert(id == 5621); return 8007 end
+                function npc.IsFly(id) assert(id == 7); return -2 end
+                function npc.GetCurrentAnim(id) assert(id == 7); return 2 end
+                function player.GetAt() return -0.6, 0.8 end
+                function player.GetMoney() return 100 end
+                function player.AutoSave(...)
+                    assert(select('#', ...) == 0 and flag.GetValue(12555) == 1)
+                    record("autosave")
+                end
+                function player.CreateSE(role, effect)
+                    assert(role == 16 and effect == 10)
+                    record("create-se")
+                end
+                function player.StopSE(role)
+                    assert(role == 16)
+                    record("stop-se")
+                end
+                function player.AddRefItem(role, socket, model)
+                    assert(role == 16 and socket == 49 and model == 701)
+                    record("attach")
+                end
+                function player.RemoveRefItem(role, socket)
+                    assert(role == 16 and socket == 49)
+                    record("detach")
+                end
+                function map.GetScriptID() return 7001 end
+                function camera.SetFOVRate(rate) assert(rate == 85); record("fov") end
+                function camera.SetTargetYOffset(y) assert(y == -20.5); record("target-offset") end
+                function camera.SetFOV(x, y)
+                    assert(x == 625.9 and y == 250.9)
+                    record("view-window")
+                end
                 function camera.Resume() record("camera") end
+                function effect.SetFilterTexture(picture, mode)
+                    record("filter-" .. picture .. "-" .. mode)
+                end
+                function effect.Clear() record("clear-effects") end
+                function map.AddEvent(...) record("add" .. select(4, ...)) end
+                function map.ClearAllEvents() record("clear-events") end
+                function npc.CreateMonster(template, handle, x, z)
+                    assert(template == 5736 and handle == 303 and x == 1970 and z == 4979)
+                    record("create-monster")
+                end
+                function map.DestroyMonster(handle)
+                    assert(handle == 303)
+                    record("destroy-monster")
+                end
                 function npc.Disable(id) assert(id == 7); record("disable") end
                 function ui.Dialog() error("unexpected skipped dialogue") end
+                function ui.ShowTimerDlg(show, seconds) record("timer-" .. show .. "-" .. seconds) end
+                function ui.ShowCount(id, show) record("count-" .. id .. "-" .. show) end
+                function ui.ShowHelpDlg(id) assert(id == 5); record("help") end
+                function ui.ShowPicDlg(id, caption)
+                    if id == 13226 and caption == 0 then
+                        record("picture")
+                    elseif id == 8007 and caption == 22201 then
+                        record("bestiary-picture")
+                    else
+                        error("unexpected picture arguments")
+                    end
+                end
+                function ui.SetDialogHeadSize(width, height)
+                    assert(width == 400 and height == 500)
+                    record("portrait-size")
+                end
+                function global.EnableSkipDialog(enabled)
+                    record(enabled == 0 and "advance-off" or "advance-on")
+                end
+                function ui.Dialog_t(a, b, c, d, e, f, seconds)
+                    assert(a == 1 and b == 2 and c == 3 and d == 4 and e == 5 and f == 6)
+                    assert(seconds == 0.75)
+                    record("timed-dialog")
+                    dialog_open = true
+                end
+                function __pal5_dialog_open() return dialog_open and 1 or 0 end
                 function npc.__MoveBackTo() error("unexpected backward movement") end
                 function npc.__RunTo(handle, x, z)
                     assert(handle == 7 and x == 10 and z == 20)
@@ -981,6 +1334,449 @@ mod tests {
         vm.load_chunk(include_bytes!("cutscene_queue.lua"), "pal5_cutscene_queue")
             .unwrap();
         vm
+    }
+
+    #[test]
+    fn prequel_is_waiting_returns_the_native_numeric_result_during_production() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    assert(global.IsWaiting() == 1)
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        assert(global.IsWaiting() == 1)
+                        check_events("")
+                        global.EndScene()
+                    end)
+                    check_events("begin,end")
+                "#,
+                "immediate IsWaiting getter",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn dlc_activation_ignores_the_id_even_during_prequel_production() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    assert(global.IsDLCActived(1) == 1)
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        assert(global.IsDLCActived(-23.5) == 1)
+                        assert(global.IsDLCActived() == 1)
+                        check_events("")
+                        global.EndScene()
+                    end)
+                    check_events("begin,end")
+                "#,
+                "immediate DLC activation getter",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_call_script_passes_the_queued_parameter_only_to_a_loaded_entry() {
+        cutscene_vm()
+            .load_chunk(
+                br##"
+                    local seen = {}
+                    function __pal5_load(id)
+                        if id == 1 then return nil end
+                        return function(...)
+                            local count = select("#", ...)
+                            seen[#seen + 1] = count == 0 and "none" or tostring((...))
+                        end
+                    end
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        global.PushParam(9)
+                        global.PushParam(17)
+                        global.CallScript(1)
+                        global.CallScript(2)
+                        global.CallScript(3)
+                        global.EndScene()
+                        assert(#seen == 0)
+                    end)
+                    assert(table.concat(seen, ",") == "17,none")
+                "##,
+                "queued one-shot script parameter",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_portrait_size_dispatches_before_the_queued_dialogue() {
+        let mut vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                function run()
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        ui.SetDialogHeadSize(400, 500)
+                        ui.Dialog_t(1, 2, 3, 4, 5, 6, 0.75)
+                        check_events("")
+                        global.EndScene()
+                    end)
+                end
+            "#,
+            "dialogue portrait size",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.05_f32);
+        vm.load_chunk(
+            b"check_events('begin,portrait-size,timed-dialog')",
+            "portrait size applied before dialogue",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prequel_timed_dialog_preserves_duration_and_is_omitted_during_skip() {
+        let mut vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                function run()
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        global.EnableSkipDialog(0)
+                        ui.Dialog_t(1, 2, 3, 4, 5, 6, 0.75)
+                        global.EnableSkipDialog(1)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,advance-off,timed-dialog,advance-on,end")
+                    skipping = true
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        global.EnableSkipDialog(0)
+                        ui.Dialog_t(1, 2, 3, 4, 5, 6, 0.75)
+                        global.EnableSkipDialog(1)
+                        global.EndScene()
+                    end)
+                    check_events("begin,advance-off,timed-dialog,advance-on,end,begin,advance-off,advance-on,end")
+                    global.Wait(9)
+                end
+            "#,
+            "produce timed dialogue",
+        )
+        .unwrap();
+        vm.start_function("run").unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.05_f32);
+        vm.load_chunk(
+            b"check_events('begin,advance-off,timed-dialog'); dialog_open = false",
+            "dialogue expired",
+        )
+        .unwrap();
+        assert_eq!(vm.execute().unwrap(), 0.0);
+        assert_eq!(vm.execute().unwrap(), 9.0);
+    }
+
+    #[test]
+    fn prequel_field_queries_return_immediately_but_loop_audio_keeps_queue_order() {
+        let vm = cutscene_vm();
+        vm.load_chunk(
+            br#"
+                __pal5_run_entry(function()
+                    global.BeginScene()
+                    global.SetSoundVolume(50)
+                    global.PlaySoundLoop(10, 80)
+                    local x, y, z = npc.GetPos(7)
+                    assert(x == -10 and y == 20 and z == 30)
+                    assert(npc.GetVisible(7) == 0 and npc.GetScriptID(7) == 23)
+                    assert(npc.GetTemplateID(7) == 42)
+                    assert(npc.IsFly(7) == -2)
+                    assert(global.GetMonsterPicID(7) == 8194)
+                    assert(global.GetItemName(7) == string.char(178, 226, 202, 212))
+                    assert(npc.GetCurrentAnim(7) == 2)
+                    local dx, dz = player.GetAt()
+                    assert(dx == -0.6 and dz == 0.8)
+                    assert(player.GetMoney() == 100 and map.GetScriptID() == 7001)
+                    camera.SetFOV(625.9, 250.9)
+                    camera.SetFOVRate(85)
+                    camera.SetTargetYOffset(-20.5)
+                    global.StopLastLoopSound()
+                    global.EndScene()
+                    check_events("")
+                end)
+                check_events("begin,sound-volume,loop,view-window,fov,target-offset,stop-loop,end")
+            "#,
+            "queued loop audio and immediate getters",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prequel_autosave_dispatches_after_prior_story_commands() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        flag.SetValue(12555, 1)
+                        player.AutoSave()
+                        assert(flag.GetValue(12555) == nil)
+                        check_events("")
+                        global.EndScene()
+                    end)
+                    assert(flag.GetValue(12555) == 1)
+                    check_events("begin,autosave,end")
+                "#,
+                "queued autosave",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_timer_dialog_show_and_hide_keep_cutscene_order() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        ui.ShowTimerDlg(1, 120)
+                        ui.ShowTimerDlg(0, 0)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,timer-1-120,timer-0-0,end")
+                "#,
+                "queued timer dialog",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_effect_clear_replays_between_filter_commands_during_skip() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    skipping = true
+                    local script = coroutine.create(function()
+                        __pal5_run_entry(function()
+                            global.BeginScene()
+                            effect.SetFilterTexture(10343, 1)
+                            effect.Clear()
+                            camera.Resume()
+                            effect.SetFilterTexture(0, 0)
+                            global.EndScene()
+                            check_events("")
+                        end)
+                    end)
+                    assert(coroutine.resume(script))
+                    check_events("begin,filter-10343-1,clear-effects,camera,filter-0-0,end")
+                    assert(coroutine.status(script) == "suspended")
+                    assert(coroutine.resume(script))
+                    assert(coroutine.status(script) == "dead")
+                "#,
+                "queued screen filter",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_help_dispatches_and_yields_even_during_skip() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    skipping = true
+                    local script = coroutine.create(function()
+                        __pal5_run_entry(function()
+                            global.BeginScene()
+                            ui.ShowHelpDlg(5)
+                            camera.Resume()
+                            global.EndScene()
+                        end)
+                    end)
+                    assert(coroutine.resume(script))
+                    assert(coroutine.status(script) == "suspended")
+                    check_events("begin,help")
+                    assert(coroutine.resume(script))
+                    check_events("begin,help,camera,end")
+                    assert(coroutine.resume(script))
+                    assert(coroutine.status(script) == "dead")
+                "#,
+                "queued scripted help",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_template_portrait_is_immediate_when_used_by_a_queued_picture_dialog() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    local script = coroutine.create(function()
+                        __pal5_run_entry(function()
+                            global.BeginScene()
+                            ui.ShowPicDlg(npc.GetMonsterPic(5621), 22201)
+                            check_events("")
+                            global.EndScene()
+                        end)
+                    end)
+                    assert(coroutine.resume(script))
+                    assert(coroutine.status(script) == "suspended")
+                    check_events("begin,bestiary-picture")
+                    assert(coroutine.resume(script))
+                    check_events("begin,bestiary-picture,end")
+                "#,
+                "immediate template portrait",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_picture_dialog_yields_in_order_and_is_omitted_during_skip() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    local function scene()
+                        __pal5_run_entry(function()
+                            global.BeginScene()
+                            ui.ShowPicDlg(13226, 0)
+                            camera.Resume()
+                            global.EndScene()
+                        end)
+                    end
+                    local normal = coroutine.create(scene)
+                    assert(coroutine.resume(normal))
+                    assert(coroutine.status(normal) == "suspended")
+                    check_events("begin,picture")
+                    assert(coroutine.resume(normal))
+                    assert(coroutine.status(normal) == "dead")
+                    check_events("begin,picture,camera,end")
+                    skipping = true
+                    local skip = coroutine.create(scene)
+                    assert(coroutine.resume(skip))
+                    check_events("begin,picture,camera,end,begin,camera,end")
+                    assert(coroutine.status(skip) == "suspended")
+                    assert(coroutine.resume(skip))
+                    assert(coroutine.status(skip) == "dead")
+                "#,
+                "queued scripted picture",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_flag_counter_show_replace_and_hide_keep_cutscene_order() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        ui.ShowCount(12555, 1)
+                        flag.SetValue(12555, 7)
+                        ui.ShowCount(12556, -1)
+                        ui.ShowCount(12556, 0)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,count-12555-1,count-12556--1,count-12556-0,end")
+                    assert(flag.GetValue(12555) == 7)
+                "#,
+                "queued flag counter",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_destroy_monster_uses_the_spawn_handle_in_queue_order() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        npc.CreateMonster(5736, 303, 1970, 4979)
+                        map.DestroyMonster(303)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,create-monster,destroy-monster,end")
+                "#,
+                "queued monster destruction",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_clear_events_dispatches_between_old_and_new_events() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        map.AddEvent(10, 20, 30, 1001, 0)
+                        map.ClearAllEvents()
+                        map.AddEvent(10, 20, 30, 1002, 0)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,add1001,clear-events,add1002,end")
+                "#,
+                "queued clear map events",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_player_effect_stop_dispatches_after_creation() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        player.CreateSE(16, 10)
+                        player.StopSE(16)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,create-se,stop-se,end")
+                "#,
+                "queued player effect stop",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_game_state_query_is_immediate_and_observes_dispatched_commands() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        assert(global.GetGameStat() == 1)
+                    end)
+                    assert(global.GetGameStat() == 3)
+                    __pal5_run_entry(function()
+                        global.EndScene()
+                        assert(global.GetGameStat() == 3)
+                    end)
+                    assert(global.GetGameStat() == 1)
+                "#,
+                "immediate gameplay state",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prequel_player_ref_items_dispatch_in_order() {
+        cutscene_vm()
+            .load_chunk(
+                br#"
+                    __pal5_run_entry(function()
+                        global.BeginScene()
+                        player.AddRefItem(16, 49, 701)
+                        player.RemoveRefItem(16, 49)
+                        global.EndScene()
+                        check_events("")
+                    end)
+                    check_events("begin,attach,detach,end")
+                "#,
+                "queued player ref items",
+            )
+            .unwrap();
     }
 
     #[test]

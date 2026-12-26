@@ -20,6 +20,16 @@ pub(super) fn title_composite(table: &[u8], id: u32) -> anyhow::Result<TitleComp
         .ok_or_else(|| anyhow::anyhow!("invalid title composite {id}"))
 }
 
+pub(super) fn title_entry_composites(
+    table: &[u8],
+    returning: bool,
+) -> anyhow::Result<(Option<TitleComposite>, TitleComposite)> {
+    let opening = (!returning)
+        .then(|| title_composite(table, TITLE_OPENING))
+        .transpose()?;
+    Ok((opening, title_composite(table, TITLE_MAIN)?))
+}
+
 #[derive(Debug, Clone)]
 pub struct FlashTimeline {
     pub tracks: Vec<FlashTrack>,
@@ -90,22 +100,20 @@ impl FlashTimeline {
         Self::load_with_entry(vfs, false)
     }
 
-    pub fn load_harbor_return(vfs: &MiniFs) -> anyhow::Result<Self> {
+    pub fn load_title_return(vfs: &MiniFs) -> anyhow::Result<Self> {
         Self::load_with_entry(vfs, true)
     }
 
-    fn load_with_entry(vfs: &MiniFs, harbor_return: bool) -> anyhow::Result<Self> {
+    fn load_with_entry(vfs: &MiniFs, returning: bool) -> anyhow::Result<Self> {
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
         let text = String::from_utf8_lossy(&ini);
         let mut tracks = Vec::new();
         let table = vfs.read_to_end("/Config/SETable.tb")?;
-        let (reveal, opening) = if harbor_return {
-            (0.0, Vec::new())
-        } else {
-            let effect = title_composite(&table, TITLE_OPENING)?;
-            (effect.duration, effect.flashes)
-        };
-        let main = title_composite(&table, TITLE_MAIN)?;
+        let (opening, main) = title_entry_composites(&table, returning)?;
+        let (reveal, opening) = opening.map_or_else(
+            || (0.0, Vec::new()),
+            |effect| (effect.duration, effect.flashes),
+        );
         let effects = TitleEffects {
             reveal,
             opening,
@@ -176,6 +184,51 @@ impl FlashTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_return_does_not_require_the_opening_composite() {
+        let payload = [
+            7,
+            10.0f32.to_bits(),
+            0,
+            u32::MAX,
+            0,
+            1,
+            100,
+            2,
+            3,
+            0,
+            1,
+            2,
+            31,
+            0,
+            0,
+            0,
+            0,
+            1,
+            9,
+            0,
+            0,
+            0,
+            0,
+            2.0f32.to_bits(),
+        ];
+        let size = (payload.len() * 4) as u32 + 4;
+        let mut table = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        for value in [size, u32::MAX]
+            .into_iter()
+            .chain(payload)
+            .chain([16, size, 944])
+        {
+            table.extend_from_slice(&value.to_le_bytes());
+        }
+
+        assert!(title_entry_composites(&table, false).is_err());
+        let (opening, main) = title_entry_composites(&table, true).unwrap();
+        assert!(opening.is_none());
+        assert_eq!(main.flashes, [(0.0, 31)]);
+        assert_eq!(main.button_open, Some(2.0));
+    }
 
     #[test]
     fn startup_clock_ignores_loading_time_and_allows_skip() {

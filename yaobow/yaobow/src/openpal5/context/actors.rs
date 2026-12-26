@@ -11,6 +11,7 @@ use radiance::input::Key;
 use radiance::math::{Mat44, Quaternion, Transform, Vec3};
 use shared::GameType;
 use shared::loaders::anm::load_anm;
+use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::ground::{ActorContacts, ActorFootprint};
 
 use super::{
@@ -889,6 +890,7 @@ pub(super) enum AppearState {
 pub(super) struct AppearFade {
     pub state: AppearState,
     pub alpha: f32,
+    duration_secs: i32,
 }
 
 impl Default for AppearFade {
@@ -896,17 +898,23 @@ impl Default for AppearFade {
         Self {
             state: AppearState::Idle,
             alpha: 1.0,
+            duration_secs: 1,
         }
     }
 }
 
 impl AppearFade {
     pub(super) fn advance(&mut self, dt: f32, visible: &mut bool) -> bool {
+        let step = if dt == 0.0 {
+            0.0
+        } else {
+            dt / self.duration_secs as f32
+        };
         match self.state {
             AppearState::Idle => false,
             AppearState::Appearing => {
                 *visible = true;
-                self.alpha += dt;
+                self.alpha += step;
                 if self.alpha >= 0.99 {
                     self.alpha = 1.0;
                     self.state = AppearState::Idle;
@@ -914,7 +922,7 @@ impl AppearFade {
                 true
             }
             AppearState::Disappearing => {
-                self.alpha -= dt * 2.0;
+                self.alpha -= 2.0 * step;
                 if self.alpha <= 0.01 {
                     self.alpha = 0.0;
                     self.state = AppearState::Idle;
@@ -2071,6 +2079,7 @@ impl Pal5ScriptContext {
                     appear: AppearFade::default(),
                     model_id,
                     source_id: npc_id,
+                    field_monster: matches!(placement, NpcPlacement::Monster),
                     collision_mask: 1,
                     model_scale,
                     facing: Vec3::new(0.0, 0.0, 1.0),
@@ -2638,12 +2647,24 @@ impl Pal5ScriptContext {
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.visible = visible != 0.0;
-            npc.appear = AppearFade {
-                state: AppearState::Idle,
-                alpha: if npc.visible { 1.0 } else { 0.0 },
-            };
+            npc.appear.state = AppearState::Idle;
+            npc.appear.alpha = if npc.visible { 1.0 } else { 0.0 };
             super::attachments::sync_npc_visibility(npc);
         }
+    }
+
+    pub fn npc_set_appear_time(&mut self, handle: f64, seconds: f64) {
+        let (handle, seconds) = (handle.trunc(), seconds.trunc());
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        if !range.contains(&handle) || !range.contains(&seconds) {
+            log::warn!("PAL5: invalid npc.SetAppearTime({handle}, {seconds})");
+            return;
+        }
+        let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
+            log::warn!("PAL5: npc.SetAppearTime could not find NPC {handle}");
+            return;
+        };
+        npc.appear.duration_secs = seconds as i32;
     }
 
     pub fn npc_set_appear(&mut self, handle: f64, mode: f64, wait: f64) -> f64 {
@@ -2709,6 +2730,27 @@ impl Pal5ScriptContext {
             return;
         };
         npc.disabled = disabled;
+    }
+
+    pub fn map_clear_all_monsters(&mut self) {
+        for handle in field_monster_handles(&self.npcs, &self.npc_contact_order) {
+            self.npc_destroy(f64::from(handle));
+        }
+    }
+
+    pub fn map_destroy_monster(&mut self, handle: f64) {
+        let handle = handle.trunc();
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&handle) {
+            log::warn!("PAL5Q: invalid map.DestroyMonster handle {handle}");
+            return;
+        }
+        if self
+            .npcs
+            .get(&(handle as i32))
+            .is_some_and(|npc| npc.field_monster)
+        {
+            self.npc_destroy(handle);
+        }
     }
 
     pub fn npc_destroy(&mut self, handle: f64) {
@@ -2943,8 +2985,103 @@ impl Pal5ScriptContext {
             .unwrap_or((0.0, 1.0))
     }
 
+    pub fn player_get_at(&self) -> (f64, f64) {
+        (
+            f64::from(self.player_facing.x),
+            f64::from(self.player_facing.z),
+        )
+    }
+
+    pub fn npc_get_pos(&self, handle: f64) -> Vec3 {
+        self.npc_for_query(handle, "npc.GetPos")
+            .map(|npc| npc.entity.transform().borrow().position())
+            .unwrap_or_else(|| Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    pub fn npc_get_visible(&self, handle: f64) -> f64 {
+        self.npc_for_query(handle, "npc.GetVisible")
+            .map_or(0.0, |npc| f64::from(u8::from(npc.visible)))
+    }
+
+    pub fn npc_is_fly(&self, handle: f64) -> f64 {
+        self.npc_template_number(handle, "npc.IsFly", AssetLoader::npc_flight_flag)
+    }
+
+    pub fn global_get_monster_pic_id(&self, handle: f64) -> f64 {
+        self.npc_template_number(
+            handle,
+            "global.GetMonsterPicID",
+            AssetLoader::npc_portrait_id,
+        )
+    }
+
+    pub fn npc_get_monster_pic(&self, template: f64) -> Option<i32> {
+        let portrait =
+            super::title_arg(template).and_then(|id| self.asset_loader.npc_portrait_id(id));
+        if portrait.is_none() {
+            log::warn!("PAL5: npc.GetMonsterPic could not find template {template}");
+        }
+        portrait
+    }
+
+    fn npc_template_number(
+        &self,
+        handle: f64,
+        command: &str,
+        getter: fn(&AssetLoader, i32) -> Option<i32>,
+    ) -> f64 {
+        let Some(npc) = self.npc_for_query(handle, command) else {
+            return 0.0;
+        };
+        match getter(&self.asset_loader, npc.source_id) {
+            Some(value) => f64::from(value),
+            None => {
+                log::warn!(
+                    "PAL5: {command} could not find template {} for NPC {handle}",
+                    npc.source_id
+                );
+                0.0
+            }
+        }
+    }
+
+    pub fn npc_get_template_id(&self, handle: f64) -> f64 {
+        self.npc_for_query(handle, "npc.GetTemplateID")
+            .map_or(0.0, |npc| f64::from(npc.source_id))
+    }
+
+    pub fn npc_get_current_anim(&self, handle: f64) -> f64 {
+        self.npc_for_query(handle, "npc.GetCurrentAnim")
+            .and_then(|npc| {
+                let state = npc_armature(&npc.entity)?.animation_state();
+                active_animation_id(npc.animation, state)
+            })
+            .map_or(-1.0, f64::from)
+    }
+
+    pub fn npc_get_script_id(&self, handle: f64) -> f64 {
+        if self.npc_for_query(handle, "npc.GetScriptID").is_none() {
+            return 0.0;
+        }
+        self.interactables
+            .iter()
+            .find(|object| object.handle == handle as i32)
+            .map_or(0.0, |object| f64::from(object.script_id))
+    }
+
+    fn npc_for_query(&self, handle: f64, command: &str) -> Option<&Npc> {
+        let npc = handle
+            .is_finite()
+            .then(|| self.npcs.get(&(handle as i32)))
+            .flatten();
+        if npc.is_none() {
+            log::warn!("PAL5: {command} could not find NPC {handle}");
+        }
+        npc
+    }
+
     pub fn npc_get_current_id(&self) -> f64 {
-        0.0
+        f64::from(self.last_interaction_handle)
     }
 
     pub fn npc_turn_to_player(&mut self, handle: f64) {
@@ -3300,10 +3437,40 @@ fn actor_footprint(
     )
 }
 
+fn field_monster_handles(npcs: &HashMap<i32, Npc>, order: &[i32]) -> Vec<i32> {
+    order
+        .iter()
+        .copied()
+        .filter(|handle| npcs.get(handle).is_some_and(|npc| npc.field_monster))
+        .collect()
+}
+
 fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
     entity
         .get_component(IArmatureComponent::uuid())
         .and_then(|component| component.query_interface::<IArmatureComponent>())
+}
+
+fn active_animation_id(
+    animation: Option<i32>,
+    state: radiance::components::mesh::skinned_mesh::AnimationState,
+) -> Option<i32> {
+    use radiance::components::mesh::skinned_mesh::AnimationState;
+    animation.filter(|&id| id >= 0 && matches!(state, AnimationState::Playing))
+}
+
+#[cfg(test)]
+#[test]
+fn npc_animation_query_excludes_held_end_poses() {
+    use radiance::components::mesh::skinned_mesh::AnimationState;
+
+    assert_eq!(
+        active_animation_id(Some(0), AnimationState::Playing),
+        Some(0)
+    );
+    assert_eq!(active_animation_id(Some(2), AnimationState::Paused), None);
+    assert_eq!(active_animation_id(Some(2), AnimationState::Stopped), None);
+    assert_eq!(active_animation_id(None, AnimationState::Playing), None);
 }
 
 fn play_npc_startup_clips(
@@ -3637,6 +3804,7 @@ mod tests {
             appear: AppearFade::default(),
             model_id: 0,
             source_id: 0,
+            field_monster: false,
             collision_mask: 0,
             model_scale: Vec3::new(0.3, 0.4, 0.5),
             facing: Vec3::new(0.0, 0.0, 1.0),
@@ -4137,6 +4305,19 @@ mod tests {
         assert_eq!(step, FollowStep::StopToIdle);
     }
 
+    #[test]
+    fn clear_all_monsters_selects_only_monster_spawn_handles_in_order() {
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let ordinary = test_npc(5736, 1, origin);
+        let mut first = test_npc(5736, 1, origin);
+        let mut second = test_npc(5737, 1, origin);
+        first.field_monster = true;
+        second.field_monster = true;
+        second.disabled = true;
+        let npcs = HashMap::from([(17, ordinary), (312, first), (303, second)]);
+        assert_eq!(field_monster_handles(&npcs, &[312, 17, 303]), [312, 303]);
+    }
+
     fn test_npc(source_id: i32, collision_mask: i32, position: Vec3) -> Npc {
         let entity = CoreEntity::create("actor".into(), true);
         entity.transform().borrow_mut().set_position(&position);
@@ -4149,6 +4330,7 @@ mod tests {
             appear: AppearFade::default(),
             model_id: 0,
             source_id,
+            field_monster: false,
             collision_mask,
             model_scale: Vec3::new(0.8, 0.9, 1.1),
             facing: Vec3::new(0.0, 0.0, 1.0),
@@ -4641,6 +4823,7 @@ mod tests {
         let mut fade = AppearFade {
             state: AppearState::Appearing,
             alpha: 0.0,
+            ..AppearFade::default()
         };
         let mut visible = false;
 
@@ -4666,5 +4849,28 @@ mod tests {
         assert!(!visible);
         assert_eq!(fade.state, AppearState::Idle);
         assert_eq!(fade.alpha, 0.0);
+    }
+
+    #[test]
+    fn npc_appear_duration_changes_the_active_fade_without_restarting_it() {
+        let mut fade = AppearFade {
+            state: AppearState::Disappearing,
+            duration_secs: 4,
+            ..AppearFade::default()
+        };
+        let mut visible = true;
+
+        assert!(!fade.advance(1.0, &mut visible));
+        assert!(visible);
+        assert_eq!(fade.alpha, 0.5);
+
+        fade.duration_secs = 2;
+        assert!(fade.advance(0.5, &mut visible));
+        assert!(!visible);
+
+        fade.state = AppearState::Appearing;
+        assert!(fade.advance(1.0, &mut visible));
+        assert!(visible);
+        assert_eq!(fade.alpha, 0.5);
     }
 }

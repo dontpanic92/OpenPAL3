@@ -13,7 +13,7 @@ use shared::GameType;
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::scene::{DEFAULT_VERTICAL_HALF_TAN, Pal5Scene, SceneLoadOptions};
 
-use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
+use super::flash::title_entry_composites;
 use crate::openpal5::effect_camera::{EffectCamera, lens_multiplier};
 use crate::openpal5::model_effects::TimedModelEffect;
 
@@ -38,8 +38,9 @@ impl TitleScene {
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
         asset_path: &str,
+        returning: bool,
     ) -> Option<(Self, Option<Pal5Scene>)> {
-        Self::load_inner(vfs, component_factory, game, asset_path)
+        Self::load_inner(vfs, component_factory, game, asset_path, returning)
             .map_err(|error| log::warn!("{} title scene unavailable: {error:#}", game.app_name()))
             .ok()
     }
@@ -49,10 +50,10 @@ impl TitleScene {
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
         asset_path: &str,
+        returning: bool,
     ) -> anyhow::Result<(Self, Option<Pal5Scene>)> {
         let table = vfs.read_to_end("/Config/SETable.tb")?;
-        let opening = title_composite(&table, TITLE_OPENING)?;
-        let main = title_composite(&table, TITLE_MAIN)?;
+        let (opening, main) = title_entry_composites(&table, returning)?;
         let loader = AssetLoader::new(component_factory, vfs, game, asset_path);
 
         if game == GameType::PAL5Q {
@@ -81,7 +82,10 @@ impl TitleScene {
                 pal5_scene: None,
                 camera: Some(camera),
                 model_effects: Vec::new(),
-                lens_cues: [opening.lens_cues, main.lens_cues],
+                lens_cues: [
+                    opening.map_or_else(Vec::new, |effect| effect.lens_cues),
+                    main.lens_cues,
+                ],
                 effect_clock: None,
                 elapsed: 0.0,
             };
@@ -107,7 +111,9 @@ impl TitleScene {
             &loader,
             &table,
             &scene,
-            &opening.model_effects,
+            opening
+                .as_ref()
+                .map_or(&[], |effect| effect.model_effects.as_slice()),
             &main.model_effects,
         )?;
         let camera = EffectCamera::load(
@@ -137,7 +143,10 @@ impl TitleScene {
                 pal5_scene: Some(pal5_scene),
                 camera,
                 model_effects,
-                lens_cues: [opening.lens_cues, main.lens_cues],
+                lens_cues: [
+                    opening.map_or_else(Vec::new, |effect| effect.lens_cues),
+                    main.lens_cues,
+                ],
                 effect_clock: None,
                 elapsed: 0.0,
             },

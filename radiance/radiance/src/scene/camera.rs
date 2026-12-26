@@ -30,6 +30,7 @@ enum PerspectiveHalfTan {
         half_tan: f32,
         reference_aspect: f32,
     },
+    FixedAxes(f32, f32),
 }
 
 /// Six-plane world-space view frustum.
@@ -93,6 +94,15 @@ impl Camera {
         assert!(half_tan.is_finite() && half_tan > 0.);
         self.orthographic_height = None;
         self.perspective_half_tan = Some(PerspectiveHalfTan::Vertical(half_tan));
+        self.update_projection_matrix();
+    }
+
+    /// Perspective with independent tan(FOV / 2) values for both axes.
+    pub fn set_perspective_half_tans(&mut self, horizontal: f32, vertical: f32) {
+        assert!(horizontal.is_finite() && horizontal > 0.);
+        assert!(vertical.is_finite() && vertical > 0.);
+        self.orthographic_height = None;
+        self.perspective_half_tan = Some(PerspectiveHalfTan::FixedAxes(horizontal, vertical));
         self.update_projection_matrix();
     }
 
@@ -303,6 +313,7 @@ impl Camera {
                     let vertical = half_tan / reference_aspect;
                     (vertical * self.aspect, vertical)
                 }
+                PerspectiveHalfTan::FixedAxes(horizontal, vertical) => (horizontal, vertical),
             };
             Self::perspective_matrix(
                 1. / horizontal,
@@ -392,6 +403,20 @@ mod tests {
         }
         camera.set_fov43(0.5);
         assert!((camera.projection_matrix()[1][1] - 8. / 3.).abs() > 0.1);
+    }
+
+    #[test]
+    fn fixed_perspective_axes_survive_aspect_changes_and_yield_to_vertical_mode() {
+        let mut camera = Camera::new();
+        camera.set_perspective_half_tans(0.625, 0.25);
+        for aspect in [4. / 3., 16. / 9.] {
+            camera.set_aspect(aspect);
+            let projection = camera.projection_matrix();
+            assert!((projection[0][0] - 1.6).abs() < 1e-6);
+            assert_eq!(projection[1][1], 4.);
+        }
+        camera.set_perspective_vertical_half_tan(0.25);
+        assert_eq!(camera.projection_matrix()[0][0], 2.25);
     }
 
     #[test]

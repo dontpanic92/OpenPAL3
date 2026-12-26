@@ -196,7 +196,7 @@ impl Pal5WorldRuntime {
         }
 
         let mut context = self.context.borrow_mut();
-        if context.take_return_to_harbor() {
+        if context.take_restart_requested() {
             return StoryStepOutcome::RestartRequested;
         }
         context.finish_world_frame(dt, mode);

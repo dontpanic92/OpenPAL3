@@ -194,7 +194,7 @@ pub struct Pal5StartMenuDirector {
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
     world: Option<Pal5WorldRuntime>,
-    harbor_return: bool,
+    returning: bool,
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
     scene_frame_started: Cell<bool>,
@@ -238,14 +238,17 @@ impl Pal5StartMenuDirector {
         Self::with_entry(app, asset_path, game, texture_cache, false)
     }
 
-    pub(super) fn return_to_harbor(
+    pub(super) fn return_to_title(
         app: ComRc<IApplication>,
         asset_path: &str,
+        game: GameType,
         texture_cache: Option<super::TitleTextureCache>,
         water_time: f32,
     ) -> Self {
-        let title = Self::with_entry(app, asset_path, GameType::PAL5Q, texture_cache, true);
-        if let Some(scene) = title.title_scene.borrow().as_ref() {
+        let title = Self::with_entry(app, asset_path, game, texture_cache, true);
+        if game == GameType::PAL5Q
+            && let Some(scene) = title.title_scene.borrow().as_ref()
+        {
             scene.scene.inner::<CoreScene>().set_water_time(water_time);
         }
         title
@@ -263,7 +266,7 @@ impl Pal5StartMenuDirector {
         asset_path: &str,
         game: GameType,
         texture_cache: Option<super::TitleTextureCache>,
-        harbor_return: bool,
+        returning: bool,
     ) -> Self {
         let vfs = Rc::new(create_menu_vfs(asset_path, game));
         let (input, audio_engine, ui, component_factory, scene_manager) = {
@@ -277,11 +280,16 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let (title_scene, prequel_map) =
-            match TitleScene::load(vfs.clone(), component_factory.clone(), game, asset_path) {
-                Some((title, map)) => (Some(title), map),
-                None => (None, None),
-            };
+        let (title_scene, prequel_map) = match TitleScene::load(
+            vfs.clone(),
+            component_factory.clone(),
+            game,
+            asset_path,
+            returning,
+        ) {
+            Some((title, map)) => (Some(title), map),
+            None => (None, None),
+        };
         let world = prequel_map.and_then(|map| {
             match Pal5WorldRuntime::attach_passive_map(
                 &app.engine().borrow(),
@@ -320,14 +328,14 @@ impl Pal5StartMenuDirector {
             }
         };
 
-        let flash = if harbor_return {
-            FlashTimeline::load_harbor_return(&vfs)
+        let flash = if returning {
+            FlashTimeline::load_title_return(&vfs)
         } else {
             FlashTimeline::load(&vfs)
         }
         .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
         .ok();
-        let splash = if harbor_return {
+        let splash = if returning {
             None
         } else {
             StartupSplash::load(&vfs, game)
@@ -435,7 +443,7 @@ impl Pal5StartMenuDirector {
             widescreen_layout,
             world,
             title_scene: RefCell::new(title_scene),
-            harbor_return,
+            returning,
             texture_cache,
             scene_pushed: Cell::new(false),
             scene_frame_started: Cell::new(false),
@@ -921,7 +929,7 @@ fn load_save_slots(
     } else {
         None
     };
-    (i32::from(game != GameType::PAL5Q)..=100)
+    (0..=100)
         .filter_map(|slot| {
             let raw =
                 std::fs::read_to_string(Pal5ScriptContext::save_slot_path(game, slot)).ok()?;
@@ -1383,7 +1391,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn activate(&self) {
         log::info!("PAL5 start menu activated");
         self.scene_frame_started.set(false);
-        if self.harbor_return && !self.scene_pushed.get() {
+        if self.returning && !self.scene_pushed.get() {
             if let Some(title) = self.title_scene.borrow().as_ref() {
                 self.scene_manager.push_scene(title.scene.clone());
                 self.scene_pushed.set(true);
@@ -1394,7 +1402,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         // The first update's delta includes asset loading, not visible animation time.
         if self.game == GameType::PAL5Q
-            && (!self.harbor_return || self.scene_frame_started.get())
+            && (!self.returning || self.scene_frame_started.get())
             && let Some(world) = &self.world
         {
             world.advance_water_time(delta_sec);
@@ -1424,7 +1432,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         }
         let intro_elapsed = self.intro_elapsed.get();
         let reveal = self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal);
-        if let Some(elapsed) = intro_elapsed.or(self.harbor_return.then_some(reveal))
+        if let Some(elapsed) = intro_elapsed.or(self.returning.then_some(reveal))
             && let Some(title_scene) = self.title_scene.borrow_mut().as_mut()
         {
             title_scene.update_effects(elapsed >= reveal, delta_sec);

@@ -238,19 +238,16 @@ fn create_story_director_with_slot(
                     return None;
                 }
             }
-            if game == GameType::PAL5Q {
-                let asset_path = asset_path.to_owned();
-                director.set_harbor_return(move |water_time| {
-                    ComRc::<IDirector>::from_object(
-                        start_menu::Pal5StartMenuDirector::return_to_harbor(
-                            app.clone(),
-                            &asset_path,
-                            title_texture_cache.clone(),
-                            water_time,
-                        ),
-                    )
-                });
-            }
+            let asset_path = asset_path.to_owned();
+            director.set_title_return(move |water_time| {
+                ComRc::<IDirector>::from_object(start_menu::Pal5StartMenuDirector::return_to_title(
+                    app.clone(),
+                    &asset_path,
+                    game,
+                    title_texture_cache.clone(),
+                    water_time,
+                ))
+            });
             Some(ComRc::<IDirector>::from_object(director))
         }
         Err(e) => {

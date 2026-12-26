@@ -12,6 +12,243 @@ use radiance::scene::Viewport;
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
 impl Pal5ScriptContext {
+    pub fn ui_show_pic_dialog(&mut self, picture: f64, caption: f64) {
+        let (Some(pic), Some(caption_id)) = (super::title_arg(picture), super::title_arg(caption))
+        else {
+            log::warn!("PAL5: invalid ShowPicDlg({picture}, {caption})");
+            return;
+        };
+        let pic = u32::try_from(pic as f32 as i32).unwrap_or_default();
+        let caption_id = caption_id as f32 as i32;
+        let mode = PictureDialogMode::for_script(self.game, caption_id);
+        let display = self.ui.ui().io().display_size;
+        let variant = crate::openpal5::ui::xml::LayoutVariant::for_display(display[0], display[1]);
+        let stem = mode.layout_stem();
+        let vfs = self.asset_loader.vfs();
+        let raw = vfs
+            .read_to_end(format!("/UI/{stem}{}.xml", variant.suffix()))
+            .or_else(|_| vfs.read_to_end(format!("/UI/{stem}.xml")));
+        let Some(layout) = raw.ok().and_then(|raw| parse_picture_dialog(&raw, mode)) else {
+            log::warn!("PAL5: unable to open ShowPicDlg without valid {stem} layout");
+            return;
+        };
+        let factory = self.component_factory.as_ref();
+        if self.ui_atlas.sprite_frame(vfs, factory, pic).is_none() {
+            log::warn!("PAL5: missing ShowPicDlg picture {picture}");
+        }
+        if self
+            .ui_atlas
+            .sprite_frame(vfs, factory, layout.close_pics.0)
+            .is_none()
+        {
+            log::warn!("PAL5: unable to open ShowPicDlg without its close-button picture");
+            return;
+        }
+        let caption = match mode {
+            PictureDialogMode::Framed if caption_id != 0 => {
+                match self.asset_loader.string(caption_id) {
+                    Some(caption) => clean_dialog_markup(caption),
+                    None => {
+                        log::warn!("PAL5: missing ShowPicDlg caption {caption_id}");
+                        String::new()
+                    }
+                }
+            }
+            _ => String::new(),
+        };
+        self.picture_dialog = Some(PictureDialog {
+            pic,
+            caption,
+            layout,
+            opacity: 0,
+        });
+    }
+
+    pub(super) fn update_picture_dialog(&mut self, delta_sec: f32) {
+        let Some(dialog) = &mut self.picture_dialog else {
+            return;
+        };
+        dialog.opacity = dialog
+            .opacity
+            .saturating_add((delta_sec * 254.0 * 3.0).max(1.0) as u8);
+        let alpha = f32::from(dialog.opacity) / 255.0;
+        let tint = [1.0, 1.0, 1.0, alpha];
+        let ui = self.ui.ui();
+        let display = ui.io().display_size;
+        let (scale, ox, bottom) = dialog_canvas(display, 1024.0, 768.0);
+        let origin = match &dialog.layout.art {
+            PictureDialogArt::Framed { .. } => [ox, bottom * 0.5],
+            PictureDialogArt::Centered { canvas } => [
+                (display[0] - canvas.width * scale) * 0.5,
+                (display[1] - canvas.height * scale) * 0.5,
+            ],
+        };
+        let screen = |rect: PictureRect| {
+            (
+                [origin[0] + rect.x * scale, origin[1] + rect.y * scale],
+                [rect.width * scale, rect.height * scale],
+            )
+        };
+        let vfs = self.asset_loader.vfs();
+        let factory = self.component_factory.as_ref();
+        let mut clicked = false;
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+        ui.window("pal5_script_picture")
+            .position([0.0, 0.0], imgui::Condition::Always)
+            .size(display, imgui::Condition::Always)
+            .draw_background(false)
+            .no_decoration()
+            .movable(false)
+            .build(|| {
+                let draw = ui.get_window_draw_list();
+                let picture_rect = match &dialog.layout.art {
+                    PictureDialogArt::Framed {
+                        background,
+                        picture,
+                        ..
+                    } => {
+                        self.ui_atlas.draw_tinted(
+                            vfs,
+                            factory,
+                            &draw,
+                            background.0,
+                            screen(background.1),
+                            false,
+                            tint,
+                        );
+                        *picture
+                    }
+                    PictureDialogArt::Centered { canvas } => *canvas,
+                };
+                self.ui_atlas.draw_tinted(
+                    vfs,
+                    factory,
+                    &draw,
+                    dialog.pic,
+                    screen(picture_rect),
+                    false,
+                    tint,
+                );
+                if let PictureDialogArt::Framed { caption, .. } = &dialog.layout.art
+                    && !dialog.caption.is_empty()
+                {
+                    let ([x, y], [width, _]) = screen(caption.rect);
+                    let _font =
+                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                    with_dialog_font(ui, |base| {
+                        ui.set_window_font_scale(scale * caption.font_size / base);
+                        ui.set_cursor_pos([x, y]);
+                        let _wrap = ui.push_text_wrap_pos_with_pos(x + width);
+                        let [r, g, b, a] = caption.color;
+                        ui.text_colored([r, g, b, a * alpha], &dialog.caption);
+                    });
+                }
+                let (pos, size) = screen(dialog.layout.close);
+                ui.set_cursor_pos(pos);
+                clicked = ui.invisible_button("##close_picture", size);
+                let pics = dialog.layout.close_pics;
+                let pic = if ui.is_item_active() {
+                    pics.2
+                } else if ui.is_item_hovered() {
+                    pics.1
+                } else {
+                    pics.0
+                };
+                self.ui_atlas
+                    .draw_tinted(vfs, factory, &draw, pic, (pos, size), false, tint);
+            });
+        if clicked {
+            let sound = dialog.layout.close_sound;
+            self.picture_dialog = None;
+            if let Some(sound) = sound {
+                self.global_play_sound(f64::from(sound), 100.0);
+            }
+        }
+    }
+
+    pub fn ui_show_count(&mut self, flag: f64, show: f64) {
+        let (Some(flag_id), Some(visible)) = (super::title_arg(flag), super::title_arg(show))
+        else {
+            log::warn!("PAL5: invalid ShowCount({flag}, {show})");
+            return;
+        };
+        if visible != 0 && self.count_dialog_layout.is_none() {
+            log::warn!("PAL5: unable to display ShowCount without a valid /UI/CountDlg.xml");
+        }
+        self.count_dialog_flag = (visible != 0).then_some(flag_id as f32 as i32);
+    }
+
+    pub(super) fn draw_count_dialog(&mut self) {
+        let (Some(flag), Some(layout)) = (self.count_dialog_flag, &self.count_dialog_layout) else {
+            return;
+        };
+        let ui = self.ui.ui();
+        let draw = ui.get_background_draw_list();
+        let rects = layout.digit_rects(ui.io().display_size);
+        for (pic, rect) in count_picture_ids(&self.flags, flag).into_iter().zip(rects) {
+            if let Ok(pic) = u32::try_from(pic) {
+                self.ui_atlas.draw(
+                    self.asset_loader.vfs(),
+                    self.component_factory.as_ref(),
+                    &draw,
+                    pic,
+                    rect,
+                    false,
+                );
+            }
+        }
+    }
+
+    pub fn ui_show_timer_dialog(&mut self, show: f64, seconds: f64) {
+        let Some(show) = super::title_arg(show) else {
+            log::warn!("PAL5: invalid ShowTimerDlg visibility {show}");
+            return;
+        };
+        if show == 0 {
+            self.timer_dialog_seconds = None;
+            return;
+        }
+        let Some(seconds) = super::title_arg(seconds) else {
+            log::warn!("PAL5: invalid ShowTimerDlg duration {seconds}");
+            return;
+        };
+        if self.timer_dialog_layout.is_none() {
+            log::warn!("PAL5: unable to display ShowTimerDlg without a valid /UI/TimerDlg.xml");
+        }
+        self.timer_dialog_seconds = Some(seconds as f32);
+    }
+
+    pub(super) fn update_timer_dialog(&mut self, delta_sec: f32) {
+        let Some(remaining) = &mut self.timer_dialog_seconds else {
+            return;
+        };
+        let paused =
+            !self.scene_loaded || self.pause_menu_open || self.script_schedule.timers_paused;
+        let caption = timer_dialog_caption(remaining, if paused { 0.0 } else { delta_sec });
+        let Some(layout) = &self.timer_dialog_layout else {
+            return;
+        };
+        let ui = self.ui.ui();
+        let display = ui.io().display_size;
+        let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+        ui.window("pal5_timer_dialog")
+            .position([0.0, 0.0], imgui::Condition::Always)
+            .size(display, imgui::Condition::Always)
+            .draw_background(false)
+            .no_decoration()
+            .no_inputs()
+            .build(|| {
+                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                with_dialog_font(ui, |base| {
+                    layout.time.draw(ui, &caption, [ox, oy], scale, base);
+                    if let Some(label) = &layout.label {
+                        label.draw(ui, &label.text, [ox, oy], scale, base);
+                    }
+                });
+            });
+    }
+
     pub fn is_battle_active(&self) -> bool {
         self.active_battle.is_some()
     }
@@ -182,12 +419,14 @@ impl Pal5ScriptContext {
             end_script,
             fail_script,
         });
+        self.script_game_state = super::ScriptGameState::Battle;
     }
 
     pub fn finish_battle(&mut self, won: bool) {
         let Some(battle) = self.active_battle.take() else {
             return;
         };
+        self.script_game_state = super::ScriptGameState::Field;
         let next_script = if won {
             battle.end_script
         } else {
@@ -504,8 +743,13 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub(super) fn update_dialog(&mut self, bottom_inset: f32) {
-        if self.anykey_latch {
+    pub(super) fn update_dialog(&mut self, delta_sec: f32, bottom_inset: f32) {
+        let timed_out = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.timeout.as_mut())
+            .is_some_and(|timeout| timeout.advance(delta_sec));
+        if timed_out {
             self.dismiss_dialog();
         }
         let ui = self.ui.ui();
@@ -548,7 +792,7 @@ impl Pal5ScriptContext {
                             .build();
                     }
                     if let Some((pic, side)) = dialog.portrait {
-                        let rect = layout.portraits[side];
+                        let rect = layout.portrait_rect(side, self.dialog_head_size);
                         self.ui_atlas.draw(
                             vfs,
                             factory,
@@ -675,6 +919,10 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn global_enable_skip_dialog(&mut self, enabled: f64) {
+        self.dialog_skip_enabled = enabled.trunc() == 1.0;
+    }
+
     pub fn ui_dialog_t(
         &mut self,
         string_id: f64,
@@ -683,8 +931,17 @@ impl Pal5ScriptContext {
         speaker: f64,
         expression: f64,
         arg6: f64,
+        seconds: f64,
     ) {
+        let seconds = seconds as f32;
+        if !seconds.is_finite() {
+            log::warn!("PAL5: invalid ui.Dialog_t duration {seconds}");
+            return;
+        }
         self.ui_dialog(string_id, sound_id, side, speaker, expression, arg6);
+        if let Some(dialog) = &mut self.dialog {
+            dialog.timeout = super::DialogTimeout::new(seconds);
+        }
     }
 
     pub fn ui_set_dialog_font_size(&mut self, size: f64) {
@@ -693,9 +950,43 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn ui_set_dialog_head_size(&mut self, width_or_pic: f64, height: Option<f64>) {
+        let width_or_pic = width_or_pic as i32;
+        let size = match height {
+            Some(height) => {
+                let height = height as i32;
+                (width_or_pic > 0 && height > 0).then_some([width_or_pic as f32, height as f32])
+            }
+            None => self.ui_atlas.sprite_size(
+                self.asset_loader.vfs(),
+                self.component_factory.as_ref(),
+                width_or_pic.max(0) as u32,
+            ),
+        };
+        if let Some(size) = size {
+            self.dialog_head_size = Some(size);
+        } else {
+            log::warn!("PAL5Q: invalid SetDialogHeadSize arguments ({width_or_pic}, {height:?})");
+        }
+    }
+
     pub fn ui_close_start_menu(&mut self) {}
 
     // ---- command handlers: map -----------------------------------
+}
+
+impl super::DialogTimeout {
+    fn new(seconds: f32) -> Option<Self> {
+        (f64::from(seconds) > 0.1).then_some(Self {
+            duration: seconds,
+            elapsed: 0.0,
+        })
+    }
+
+    fn advance(&mut self, delta_sec: f32) -> bool {
+        self.elapsed += delta_sec;
+        self.elapsed >= self.duration
+    }
 }
 
 impl Dialog {
@@ -714,6 +1005,7 @@ impl Dialog {
             visible_text,
             font_size_px: None,
             portrait,
+            timeout: None,
         }
     }
 
@@ -731,7 +1023,7 @@ impl Dialog {
     }
 }
 
-fn with_dialog_font(ui: &imgui::Ui, draw: impl FnOnce(f32)) {
+pub(super) fn with_dialog_font(ui: &imgui::Ui, draw: impl FnOnce(f32)) {
     ui.set_window_font_scale(1.0);
     draw(ui.current_font_size());
     ui.set_window_font_scale(1.0);
@@ -775,6 +1067,254 @@ pub(super) struct DialogLayout {
     portraits: [[f32; 4]; 2],
 }
 
+pub(super) struct TimerDialogLayout {
+    canvas: [f32; 2],
+    time: TimerLabel,
+    label: Option<TimerLabel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PictureDialogMode {
+    Framed,
+    Centered,
+}
+
+impl PictureDialogMode {
+    fn for_script(game: shared::GameType, caption: i32) -> Self {
+        if game == shared::GameType::PAL5Q && caption <= 0 {
+            Self::Centered
+        } else {
+            Self::Framed
+        }
+    }
+
+    fn layout_stem(self) -> &'static str {
+        match self {
+            Self::Framed => "ShowPicDlg",
+            Self::Centered => "ShowPicDlg2",
+        }
+    }
+}
+
+type PictureRect = radiance::ui::UiRect;
+
+struct PictureCaption {
+    rect: PictureRect,
+    font_size: f32,
+    color: [f32; 4],
+}
+
+enum PictureDialogArt {
+    Framed {
+        background: (u32, PictureRect),
+        picture: PictureRect,
+        caption: PictureCaption,
+    },
+    Centered {
+        canvas: PictureRect,
+    },
+}
+
+struct PictureDialogLayout {
+    art: PictureDialogArt,
+    close: PictureRect,
+    close_pics: (u32, u32, u32),
+    close_sound: Option<u32>,
+}
+
+pub(super) struct PictureDialog {
+    pic: u32,
+    caption: String,
+    layout: PictureDialogLayout,
+    opacity: u8,
+}
+
+fn parse_picture_dialog(raw: &[u8], mode: PictureDialogMode) -> Option<PictureDialogLayout> {
+    use crate::openpal5::ui::xml::{argb_color, local_rect, required_f32, required_u32};
+
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(raw);
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let plane = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("Plane"))?;
+    let root = local_rect(&plane).ok()?;
+    let at = |node: roxmltree::Node<'_, '_>, parent: PictureRect| {
+        let mut rect = local_rect(&node).ok()?;
+        rect.x += parent.x;
+        rect.y += parent.y;
+        Some(rect)
+    };
+    let (art, close, rect) = match mode {
+        PictureDialogMode::Framed => {
+            let pic = plane
+                .children()
+                .find(|node| node.has_tag_name("LabelPic"))?;
+            let picture = at(pic, root)?;
+            let find = |name| pic.children().find(|node| node.has_tag_name(name));
+            let background = find("Plane1")?;
+            let caption = find("LabelDesc")?;
+            let close = find("ButtonClose")?;
+            let color = caption
+                .attribute("NormalCapFontFColor")
+                .and_then(|color| color.parse().ok())
+                .map_or([1.0; 4], argb_color);
+            let art = PictureDialogArt::Framed {
+                background: (
+                    required_u32(&background, "NormalPic").ok()?,
+                    at(background, picture)?,
+                ),
+                picture,
+                caption: PictureCaption {
+                    rect: at(caption, picture)?,
+                    font_size: required_f32(&caption, "CapFontSize").ok()?,
+                    color,
+                },
+            };
+            (art, close, at(close, picture)?)
+        }
+        PictureDialogMode::Centered => {
+            let canvas = PictureRect {
+                x: 0.0,
+                y: 0.0,
+                ..root
+            };
+            let close = plane
+                .children()
+                .find(|node| node.has_tag_name("ButtonEsc"))?;
+            (
+                PictureDialogArt::Centered { canvas },
+                close,
+                at(close, canvas)?,
+            )
+        }
+    };
+    let pic = |attr| required_u32(&close, attr).ok();
+    Some(PictureDialogLayout {
+        art,
+        close: rect,
+        close_pics: (pic("NormalPic")?, pic("MouseOnPic")?, pic("MouseDownPic")?),
+        close_sound: pic("DownSound"),
+    })
+}
+
+pub(super) struct CountDialogLayout {
+    plane: radiance::ui::UiRect,
+    digits: [radiance::ui::UiRect; 2],
+}
+
+impl CountDialogLayout {
+    fn digit_rects(&self, display: [f32; 2]) -> [([f32; 2], [f32; 2]); 2] {
+        let (scale, ox, _) = dialog_canvas(display, 1024.0, 768.0);
+        let scaled = |value: f32| (value * scale).trunc();
+        let x = (scaled(self.plane.x) + ox).trunc();
+        let y = scaled(self.plane.y);
+        self.digits.map(|digit| {
+            (
+                [x + scaled(digit.x), y + scaled(digit.y)],
+                [scaled(digit.width), scaled(digit.height)],
+            )
+        })
+    }
+}
+
+pub(super) fn load_count_dialog_layout(vfs: &MiniFs) -> Option<CountDialogLayout> {
+    parse_count_dialog_layout(&vfs.read_to_end("/UI/CountDlg.xml").ok()?)
+}
+
+fn parse_count_dialog_layout(raw: &[u8]) -> Option<CountDialogLayout> {
+    use crate::openpal5::ui::xml::local_rect;
+
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(raw);
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let plane = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("Plane"))?;
+    let digit = |name| local_rect(&plane.children().find(|node| node.has_tag_name(name))?).ok();
+    Some(CountDialogLayout {
+        plane: local_rect(&plane).ok()?,
+        digits: [digit("LabelNumHigh")?, digit("LabelNumLow")?],
+    })
+}
+
+fn count_picture_ids(flags: &HashMap<i32, i32>, flag: i32) -> [i32; 2] {
+    let value = flags.get(&flag).copied().unwrap_or_default();
+    [2020 + value / 10, 2020 + value % 10]
+}
+
+struct TimerLabel {
+    rect: [f32; 4],
+    align_x: f32,
+    align_y: f32,
+    font_size: f32,
+    color: [f32; 4],
+    text: String,
+}
+
+impl TimerLabel {
+    fn draw(&self, ui: &imgui::Ui, text: &str, [ox, oy]: [f32; 2], scale: f32, base: f32) {
+        ui.set_window_font_scale(scale * self.font_size / base);
+        let [tw, th] = ui.calc_text_size(text);
+        let [x, y, w, h] = self.rect;
+        ui.set_cursor_pos([
+            ox + x * scale + (w * scale - tw) * self.align_x,
+            oy + y * scale + (h * scale - th) * self.align_y,
+        ]);
+        ui.text_colored(self.color, text);
+    }
+}
+
+pub(super) fn load_timer_dialog_layout(vfs: &MiniFs) -> Option<TimerDialogLayout> {
+    let raw = vfs.read_to_end("/UI/TimerDlg.xml").ok()?;
+    parse_timer_dialog_layout(&raw)
+}
+
+fn parse_timer_dialog_layout(raw: &[u8]) -> Option<TimerDialogLayout> {
+    use crate::openpal5::ui::xml::{argb_color, local_rect, required_f32};
+
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(raw);
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let plane = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("Plane"))?;
+    let tag = |name| plane.children().find(|node| node.has_tag_name(name));
+    let parse_label = |node: roxmltree::Node<'_, '_>| {
+        let rect = local_rect(&node).ok()?;
+        let alignment = |attr| match node.attribute(attr) {
+            Some("1") => 0.5,
+            Some("2") => 1.0,
+            _ => 0.0,
+        };
+        Some(TimerLabel {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            align_x: alignment("ALignH"),
+            align_y: alignment("ALignV"),
+            font_size: required_f32(&node, "CapFontSize").ok()?,
+            color: argb_color(node.attribute("NormalCapFontFColor")?.parse().ok()?),
+            text: node.attribute("CapText").unwrap_or_default().to_owned(),
+        })
+    };
+    Some(TimerDialogLayout {
+        canvas: [
+            required_f32(&plane, "Width").ok()?,
+            required_f32(&plane, "Height").ok()?,
+        ],
+        time: parse_label(tag("LabelTime")?)?,
+        label: match tag("LabelTime0") {
+            Some(node) => Some(parse_label(node)?),
+            None => None,
+        },
+    })
+}
+
+fn timer_dialog_caption(remaining: &mut f32, delta_sec: f32) -> String {
+    *remaining -= delta_sec;
+    let seconds = remaining.max(0.0) as i32;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
 pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
     let standard = DialogLayout {
         canvas: [1280.0, 1024.0],
@@ -806,6 +1346,12 @@ pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
 }
 
 impl DialogLayout {
+    fn portrait_rect(&self, side: usize, size: Option<[f32; 2]>) -> [f32; 4] {
+        let [x, y, default_width, default_height] = self.portraits[side];
+        let [width, height] = size.unwrap_or([default_width, default_height]);
+        [x, y, width, height]
+    }
+
     fn parse(bytes: &[u8]) -> Option<Self> {
         let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
         let doc = roxmltree::Document::parse(&text).ok()?;
@@ -860,22 +1406,16 @@ impl UiAtlas {
         }
     }
 
-    pub(super) fn draw(
+    pub(super) fn sprite_frame(
         &mut self,
         vfs: &MiniFs,
         factory: &dyn ComponentFactory,
-        draw: &imgui::DrawListMut<'_>,
         pic: u32,
-        ([x, y], [w, h]): ([f32; 2], [f32; 2]),
-        mirror: bool,
-    ) -> bool {
-        let Some(frame) = pic
+    ) -> Option<(&fileformats::pal5::uvlist::UvFrame, &Sprite)> {
+        let frame = pic
             .checked_sub(1)
             .and_then(|id| self.uvlist.entries.get(&id))
-            .and_then(|entry| entry.frames.first())
-        else {
-            return false;
-        };
+            .and_then(|entry| entry.frames.first())?;
         let sprite = self.textures.entry(frame.atlas.clone()).or_insert_with(|| {
             let path = format!(
                 "/Texture/{}.dds",
@@ -887,26 +1427,212 @@ impl UiAtlas {
                 .to_rgba8();
             Some(Sprite::load_from_image(image, factory))
         });
-        if let Some(sprite) = sprite {
-            let (left, right) = if mirror {
-                (frame.u1, frame.u0)
-            } else {
-                (frame.u0, frame.u1)
-            };
-            draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
-                .uv_min([left, frame.v0])
-                .uv_max([right, frame.v1])
-                .build();
-        }
-        sprite.is_some()
+        Some((frame, sprite.as_ref()?))
+    }
+
+    fn sprite_size(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        pic: u32,
+    ) -> Option<[f32; 2]> {
+        let (frame, sprite) = self.sprite_frame(vfs, factory, pic)?;
+        let [w, h] = [sprite.width() as f32, sprite.height() as f32];
+        let width = (frame.u1 * w).round() - (frame.u0 * w).round();
+        let height = (frame.v1 * h).round() - (frame.v0 * h).round();
+        (width > 0.0 && height > 0.0).then_some([width, height])
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        draw: &imgui::DrawListMut<'_>,
+        pic: u32,
+        rect: ([f32; 2], [f32; 2]),
+        mirror: bool,
+    ) -> bool {
+        self.draw_tinted(vfs, factory, draw, pic, rect, mirror, [1.0; 4])
+    }
+
+    fn draw_tinted(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        draw: &imgui::DrawListMut<'_>,
+        pic: u32,
+        ([x, y], [w, h]): ([f32; 2], [f32; 2]),
+        mirror: bool,
+        tint: [f32; 4],
+    ) -> bool {
+        let Some((frame, sprite)) = self.sprite_frame(vfs, factory, pic) else {
+            return false;
+        };
+        let (left, right) = if mirror {
+            (frame.u1, frame.u0)
+        } else {
+            (frame.u0, frame.u1)
+        };
+        draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
+            .uv_min([left, frame.v0])
+            .uv_max([right, frame.v1])
+            .col(tint)
+            .build();
+        true
     }
 }
 
 #[cfg(test)]
 mod dialog_tests {
+    #[test]
+    fn picture_dialog_selects_prequel_centered_mode_only_for_nonpositive_captions() {
+        use super::PictureDialogMode::{Centered, Framed};
+        use shared::GameType::{PAL5, PAL5Q};
+
+        assert_eq!(super::PictureDialogMode::for_script(PAL5, 0), Framed);
+        assert_eq!(super::PictureDialogMode::for_script(PAL5, -1), Framed);
+        assert_eq!(super::PictureDialogMode::for_script(PAL5Q, 1), Framed);
+        assert_eq!(super::PictureDialogMode::for_script(PAL5Q, 0), Centered);
+        assert_eq!(super::PictureDialogMode::for_script(PAL5Q, -1), Centered);
+    }
+
+    #[test]
+    fn picture_dialog_parses_nested_and_centered_controls() {
+        let framed = super::parse_picture_dialog(
+            br#"<Head><Plane Left="256" Top="130" Width="700" Height="500">
+                <LabelPic Left="45" Top="96" Width="320" Height="320">
+                    <LabelDesc Left="345" Top="74" Width="225" Height="210" CapFontSize="20"/>
+                    <ButtonClose Left="546" Top="-82" Width="24" Height="20"
+                                 NormalPic="2376" MouseOnPic="2377" MouseDownPic="2377" DownSound="1205"/>
+                    <Plane1 Left="-45" Top="-96" Width="700" Height="500" NormalPic="1270"/>
+                </LabelPic>
+            </Plane></Head>"#,
+            super::PictureDialogMode::Framed,
+        )
+        .unwrap();
+        let super::PictureDialogArt::Framed {
+            background,
+            picture,
+            caption,
+        } = framed.art
+        else {
+            panic!("expected framed layout");
+        };
+        assert_eq!([picture.x, picture.y], [301.0, 226.0]);
+        assert_eq!([caption.rect.x, caption.rect.y], [646.0, 300.0]);
+        assert_eq!([background.1.x, background.1.y], [256.0, 130.0]);
+        assert_eq!([framed.close.x, framed.close.y], [847.0, 144.0]);
+
+        let centered = super::parse_picture_dialog(
+            br#"<Head><Plane Left="0" Top="0" Width="800" Height="600">
+                <ButtonEsc Left="716" Top="561" Width="24" Height="20"
+                           NormalPic="2376" MouseOnPic="2377" MouseDownPic="2377" DownSound="1205"/>
+            </Plane></Head>"#,
+            super::PictureDialogMode::Centered,
+        )
+        .unwrap();
+        let super::PictureDialogArt::Centered { canvas } = centered.art else {
+            panic!("expected centered layout");
+        };
+        assert_eq!([canvas.width, canvas.height], [800.0, 600.0]);
+        assert_eq!([centered.close.x, centered.close.y], [716.0, 561.0]);
+    }
+
+    #[test]
+    fn count_dialog_uses_relative_digit_rects_on_a_top_anchored_canvas() {
+        let layout = super::parse_count_dialog_layout(
+            br#"<Head><Plane Left="431" Top="3" Width="71" Height="48">
+                <LabelNumHigh Left="3" Top="5" Width="26" Height="34"/>
+                <LabelNumLow Left="31" Top="5" Width="26" Height="34"/>
+            </Plane></Head>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layout.digit_rects([1024.0, 768.0]),
+            [([434.0, 8.0], [26.0, 34.0]), ([462.0, 8.0], [26.0, 34.0]),]
+        );
+        assert_eq!(
+            layout.digit_rects([1600.0, 900.0]),
+            [([708.0, 8.0], [30.0, 39.0]), ([741.0, 8.0], [30.0, 39.0]),]
+        );
+    }
+
+    #[test]
+    fn count_dialog_picks_two_sprites_from_the_live_signed_flag() {
+        let mut flags = std::collections::HashMap::from([(8, 99)]);
+        assert_eq!(super::count_picture_ids(&flags, 7), [2020, 2020]);
+        flags.insert(7, 4);
+        assert_eq!(super::count_picture_ids(&flags, 7), [2020, 2024]);
+        flags.insert(7, 124);
+        assert_eq!(super::count_picture_ids(&flags, 7), [2032, 2024]);
+        flags.insert(7, -14);
+        assert_eq!(super::count_picture_ids(&flags, 7), [2019, 2016]);
+    }
+
+    #[test]
+    fn timer_dialog_displays_truncated_time_and_stays_visible_at_zero() {
+        let mut remaining = 120.0;
+        assert_eq!(super::timer_dialog_caption(&mut remaining, 0.0), "02:00");
+        assert_eq!(super::timer_dialog_caption(&mut remaining, 0.25), "01:59");
+        assert_eq!(super::timer_dialog_caption(&mut remaining, 0.0), "01:59");
+        assert_eq!(remaining, 119.75);
+        assert_eq!(super::timer_dialog_caption(&mut remaining, 120.0), "00:00");
+        assert_eq!(super::timer_dialog_caption(&mut remaining, 1.0), "00:00");
+    }
+
+    #[test]
+    fn timer_dialog_uses_the_authored_label_positions_and_alignment() {
+        let layout = super::parse_timer_dialog_layout(
+            br#"<Head><Plane Width="1024" Height="768">
+                <LabelTime Left="18" Top="235" Width="230" Height="50"
+                    CapFontSize="28" ALignH="2" ALignV="1" NormalCapFontFColor="-1"/>
+                <LabelTime0 Left="29" Top="235" Width="230" Height="50"
+                    CapFontSize="28" CapText="Remaining" ALignH="0" NormalCapFontFColor="-1"/>
+            </Plane></Head>"#,
+        )
+        .unwrap();
+        assert_eq!(layout.canvas, [1024.0, 768.0]);
+        assert_eq!(layout.time.rect, [18.0, 235.0, 230.0, 50.0]);
+        assert_eq!([layout.time.align_x, layout.time.align_y], [1.0, 0.5]);
+        let label = layout.label.unwrap();
+        assert_eq!(label.text, "Remaining");
+        assert_eq!(label.align_x, 0.0);
+    }
+
     use super::*;
 
     static IMGUI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn portrait_size_changes_both_sides_without_replacing_the_layout_origins() {
+        for layout in load_dialog_layouts(&MiniFs::new(false)) {
+            for side in 0..2 {
+                let [x, y, _, _] = layout.portraits[side];
+                assert_eq!(layout.portrait_rect(side, None), layout.portraits[side]);
+                assert_eq!(
+                    layout.portrait_rect(side, Some([400.0, 500.0])),
+                    [x, y, 400.0, 500.0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn timed_dialog_expires_at_the_authored_fractional_duration() {
+        let mut timeout = super::super::DialogTimeout::new(0.75).unwrap();
+        assert!(!timeout.advance(0.5));
+        assert!(!timeout.advance(0.125));
+        assert!(timeout.advance(0.125));
+    }
+
+    #[test]
+    fn dialog_timeout_uses_the_retail_double_precision_cutoff() {
+        let boundary = 0.1_f32;
+        for seconds in [-1.0, 0.0, f32::from_bits(boundary.to_bits() - 1)] {
+            assert!(super::super::DialogTimeout::new(seconds).is_none());
+        }
+        assert!(super::super::DialogTimeout::new(boundary).is_some());
+    }
 
     #[test]
     fn cinematic_viewport_uses_width_and_integer_centering() {

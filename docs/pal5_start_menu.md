@@ -12,7 +12,7 @@ Both titles read the startup flash cue and lifetime from composite 976 in `SETab
 
 In Yaobow, Escape during the opening logo sequence starts effect 944 at time zero. Its flash 32 starts with the screen fully white in both titles, then the rest of the reveal plays, including the normal root-open cue and button fade. Escape does not skip the reveal itself. Adding Escape to PAL5Q is a Yaobow convenience: in the tested Prequel retail build, Escape, Space, Enter, and left-click did not skip the startup cards or the partially revealed logo. The retail effect completion handler enqueues effect 944 when 943 ends (`0x7b9e07`–`0x7b9f56`).
 
-A separate direct-to-harbor route (`0x861ec0`, effect creation at `0x86215b`) loads map 9999 and creates a fresh effect 944. The registered script command `Restart` (`0x9cb520` → `0x8bc140`) queues that route; the final story script `m045_1.lua` calls it after updating the cycle. Yaobow handles this after the current Lua tick, retires the story scenes and audio, and rebuilds the harbor from the persisted cycle with effect 944 starting at zero. Neither startup cards nor the opening logo effect play on that route. This restart is not a desktop logo-skip binding.
+A separate direct-to-title route loads map 9999 and creates a fresh effect 944 in both games. PAL5 `global.Restart` (`0x87c110` → `0x87c0f0` → `0x82b770`, effect creation at `0x82b9b3`) is called by `m038_8.lua:84`. The Prequel export (`0x8bc140` → `0x8bc120` → `0x861ec0`, effect creation at `0x86215b`) is called by the final story script `m045_1.lua` after updating the cycle. Yaobow handles the restart after the current Lua tick, retires the story scenes and audio, and rebuilds the current title with effect 944 starting from its first phase. The Prequel retains its persisted cycle and continuous harbor water clock. Neither startup cards nor opening effect 943 play on this route; the authored effect-944 root-open cue still controls when the buttons become available.
 
 PAL5Q composites flash effects in playback order, sorting authored layers only within each effect. The black matte (279) uses normal alpha and draws before the lettering (280). Mode 3 fades in the crystal, ornaments, and portrait by remapping source alpha against a falling threshold; mode 4 also multiplies by a separately sampled mask. The seven root buttons draw after the logo effects, so the glow does not tint their black plates.
 
@@ -301,6 +301,57 @@ PAL5Q's `NewGame.lua` stops the title timers and latest sound, starts the screen
 
 Prequel's in-scene `effect.SetFadeTarget` is separate from the title transition and is absent from PAL5's Lua effect table. The Prequel binding (`0x9cc1f0` → `0x8c33a0`) queues a truncated integer percentage and writes it as a normalized blend limit (`0x8c3360`). The active fade advances by elapsed time times the authored speed, capping an increasing blend or flooring a decreasing one at a positive target (`0x9182d6`–`0x91843b`). A nonnegative target suppresses the next enabled fade's initial blend reset and is then cleared (`0x91af90`–`0x91b189`); it does not become the next fade's endpoint. Thus the white cover, target 40, and white reveal at `m001_3.lua:361`–`363` execute in order without a wait or a forced full-white reset between them.
 
+`effect.SetFilterTexture(picture, mode)` sets or clears a nonblocking screen
+raster in both games. PAL5 (`0x8820e0` → `0x8820c0` → `0x827ce0`) and
+Prequel (`0x8c3250` → `0x8c3230` → `0x85dda0`) truncate both Lua arguments,
+clear on picture `0`, and otherwise resolve the low 16 bits through the
+texture registry. Both draws (`0x827da0` / `0x85de60`) stretch the whole
+raster over the camera viewport with depth disabled. Mode `1` uses `ONE/ONE`;
+all other modes use `SRCALPHA/INVSRCALPHA`. The Prequel callback does not
+test the cutscene skip flag, so set and clear stay in queue order during
+replay. The engine submits this raster before UI and keeps it separate from
+the screen fade. The texture is data-driven: PAL5 `m001_2.lua:68,116` sets
+picture `7005` then clears it; the Prequel's lake event uses `7010` (a TGA),
+and its scripts also use DDS rasters such as `10259` and `10343`.
+PAL5 draws the raster before Glow (`0x82256b`, `0x8225a2`), whereas Prequel
+draws it after Glow (`0x8574ae`, `0x85756f`). Yaobow's transient quad pass
+precedes bloom extraction in both titles; exact Prequel compositing with
+Glow enabled still needs a post-composite, pre-UI quad pass.
+
+`effect.Clear()` queues opcode `0x0b` with selector `0` in both titles
+(`0x882000` / `0x8c3170`). Both ordinary dispatch and skip replay reach the
+same disable loop (`0x8cec82`–`0x8cecb1` / `0x91b232`–`0x91b261`), which
+clears 21 post-effect enable bytes without resetting fade progress or the
+Prequel fade target. The separate screen raster is not part of that
+registry; for example, Prequel `m006_3.lua` explicitly clears it with
+`SetFilterTexture(0,0)` before its later `Clear()`. Yaobow disables the
+currently implemented scripted fade while leaving the raster, map effects,
+and pending fade target alone.
+
+`effect.BlackWhite`, `Sepia`, `Heat`, `MotionBlur`, and `Transition`
+also queue opcode `0x0b` in both titles. Their selectors are `1`, `2`,
+`3`, `4`, and `17`, respectively. Each truncates the first argument;
+`Heat` preserves the second as a float, while `Transition` truncates
+both. The entry points are PAL5 `0x881660`, `0x881750`, `0x881840`,
+`0x881960`, and `0x881ed0`; PAL5Q `0x8c27d0`, `0x8c28c0`, `0x8c29b0`,
+`0x8c2ad0`, and `0x8c3040`. The dispatcher writes separate enable
+slots (`0x8ced32` / `0x91b2e2`). PAL5Q `mainline/m006_2.lua:462–476`
+enables motion blur and heat together before a single `Clear()`.
+
+The shipped post shaders show distinct resource requirements:
+BlackWhite samples scene color; Sepia additionally consumes a color
+matrix; Heat takes a volume sampler and time; MotionBlur samples
+the current render and a separate accumulation texture; Transition
+uses source and destination color, a wipe mask, and a LUT. Selector
+17 explicitly copies the current camera color into a separate raster
+(`0x8cebde`–`0x8cec33` / `0x91b18e`–`0x91b1e3`). The exact
+Glow-relative ordering and parameter lifetimes still need tracing.
+Radiance's current custom fullscreen hook receives one scene sampler
+and replaces the bloom composite rather than chaining with it. It
+can supply a fullscreen draw primitive, but not the independently
+enabled, ordered passes, history, and transition capture these
+commands need. The five compatibility stubs remain unchanged.
+
 **In-scene cutscene skip.**
 
 In the inspected PAL5Q build, `CGameSpace` enters the skip drain only in state 3, on key code `0x60` (Windows `VK_NUMPAD0`, not Escape), and when the guard at `0x84fde0` returns false (`0x85a885`–`0x85a8af`). PAL5's matching `CGameSpace` virtual method (`0x824d90`) has no state-3 skip branch. PAL5 contains a drain routine at `0x7db540`, but no direct call, jump, or literal function pointer to that entry was found. Its player-facing trigger is not confirmed.
@@ -312,6 +363,347 @@ NPC `RunTo` takes the grounded destination from the normal resolver but writes t
 PAL5Q's `huanmuxiaojing\daoluan_ren.lua` supplies a short fixture. On the branch that sets flag 12555 and queues `CallScript(13588)` at line 59, the registry resolves the call to `huanmuxiaojing\check.lua`. The callback runs the nested Lua function synchronously (`0x8b7e80` → `0x91c770` → `0x91e5c0`), but regular commands emitted by that function append to the same queue (`0x804680` → `0x80a9a0`); they do not run as an inline block. The parent's subsequent disables and `EndScene` therefore dispatch first, and the parent's camera reset and resume remain queued ahead of the nested scene's commands if the child takes its scene-producing branch.
 
 Yaobow's interactive Prequel runtime buffers scene commands and nested `CallScript` records separately from immediate Lua queries. Normal playback honors waits; Numpad 0 drains pending records in order, bypassing delay, condition waits, and ordinary dialogue. The skip completes active field moves and applies the destination of subsequent skip-aware moves without playing their travel; the retail active movement states use their completion path while skip is set (`0x7c1cf5`, `0x7c20dc` → `0x7c2c93`). Map changes, battles, and interactive choices also end the Prequel drain rather than having their effects bypassed. Startup Escape, the passive harbor, PAL5's input, and agent fast-forward are unchanged.
+
+PAL5Q `global.PauseTimer(value)` queues a global timer gate: a truncated
+nonzero value pauses elapsed time, and zero resumes it. The native
+gate (`0x8bac40` → `0x8c73b0`) is tested before advancing the timer
+list (`0x85ff1d`–`0x85ffbc`); it does not clear timers or block already
+dispatched scripts. The shipped `xueshilu` choice and ending scripts
+bracket the interaction with `PauseTimer(1)` and `PauseTimer(0)`.
+
+Both games queue `ui.ShowTimerDlg(show, seconds)` with integer arguments
+(PAL5 `0x87e620` → `0x87e5c0`; PAL5Q `0x8beb00` → `0x8beaa0`).
+Zero hides the overlay; any nonzero value shows it and replaces the remaining
+time. The visible timer subtracts field frame delta and formats truncated
+minutes and seconds as `MM:SS`, clamping the caption to `00:00` without hiding
+it or firing a script (PAL5 `0x8c92e0`, PAL5Q `0x915780`). PAL5Q additionally
+checks the byte set by `global.PauseTimer` before ticking (`0x85ff1d`,
+`0x8bac67`); this freezes the caption while leaving it visible. The timed
+encounter in `chengzhenshijian/tafang_begin.lua:65,70` shows the overlay and
+schedules `global.AddTimer` separately.
+
+The installed assets in both titles use `UI/TimerDlg.xml`: PAL5 centers
+`LabelTime` near the top; PAL5Q right-aligns it on the left side beside
+the authored `LabelTime0` caption. Yaobow reads that layout rather than
+selecting coordinates by title. Retail saves store visibility and the
+remaining float, then truncate the value when reopening a visible timer
+(PAL5 `0x828748`–`0x8287ad`, `0x8290a9`–`0x8290c4`; PAL5Q
+`0x85e86b`–`0x85e8d0`, `0x85f2cc`–`0x85f2e7`). Yaobow saves a visible
+timer and opens older saves without one.
+
+`ui.ShowCount(flag_id, show)` is a separate nonmodal flag counter in both
+titles (PAL5 `0x87e4c0` → `0x7de2a7`; PAL5Q `0x8be9a0` → `0x808159`).
+Zero hides it; any nonzero visibility shows it and replaces the watched
+flag. The field update reads that flag each frame, defaulting to zero
+when absent, and selects picture IDs `2020 + value / 10` and
+`2020 + value % 10` using signed integer arithmetic
+(PAL5 `0x88f290`, PAL5Q `0x8d4850`). This preserves the leading zero and
+does not clamp values to two decimal digits. Both shipped `UI/CountDlg.xml`
+files specify the same two picture rectangles relative to the plane;
+the native fit centers the scaled 1024×768 reference area horizontally
+and keeps its top edge at the top of the viewport
+(`0x8c9e0c`, `0x9162ac`). Yaobow draws the authored layout after field
+command dispatch and skips picture IDs missing from the atlas. Both
+native map-change callbacks and save restore hide the counter through
+field cleanup (`0x81ff50`, `0x854a90`); Yaobow likewise clears it and
+does not serialize the overlay.
+
+`ui.ShowPicDlg(picture_id, caption_id)` queues two truncated integer
+arguments in both titles (PAL5 `0x880040` → `0x880020`; PAL5Q
+`0x8c0e20` → `0x8c0df0`). The command sets the modal field latch until
+the close-button callback clears it. PAL5 always uses `ShowPicDlg.xml`:
+caption `0` hides the description, and a nonzero ID reads the string
+table (`0x8c3430`, `0x8c3690`). Prequel uses that same framed layout
+for positive IDs and instead centers `ShowPicDlg2.xml` for nonpositive
+IDs (`0x90e62f` → `0x90e890`, close at `0x90eb60`). Both use the numeric
+picture ID in the UI atlas. Prequel skips dispatch entirely while
+cutscene skip is active (`0x8c0df3`); its `gz06_1.lua:242,244` places two
+captionless dialogs around a sound, so normal playback must dismiss
+each before continuing. Yaobow reads the authored controls, preserves
+the modal wait, and applies Prequel's skip rule. The PAL5 Shushan
+bestiary supplies `npc.GetMonsterPic(...)` to this binding.
+
+`ui.ShowHelpDlg(id)` queues a truncated integer in both titles
+(PAL5 `0x87efe0` → `0x897c00`; PAL5Q `0x8bf4c0` → `0x8ddea0`).
+PAL5 treats the argument as a UI picture ID, e.g. `4505` in
+`item/item501.lua:6`, and displays it in `UI/Help.xml`. PAL5Q instead
+uses a topic ID: topic `5` in `battleevent/begin_huayao.lua:11` resolves
+to picture `4502`. It starts at page one, reads `数量` and ordered
+`图片idN` entries from `Config/Data/help.xml`, and uses the authored
+`HelpWindow` layout. The page controls disable at their respective
+boundaries and the caption is the current one-based page number
+(`0x8de060`). Both set the modal latch until Return closes the panel.
+Unlike `ShowPicDlg`, the Prequel callback does not omit this command
+during cutscene skip. Yaobow implements the scripted viewer, not the
+separate help menu or its native seen-topic registry (`0x8313d0`).
+The shipped Prequel atlas has no entry for picture `4501`, the last
+page of topic `4`; the viewer retains that page position and leaves
+the missing picture blank rather than substituting a different ID.
+
+`ui.CloseFan()` is a field-menu exit, not a script dialog dismissal.
+Both retail exports queue a no-argument callback (PAL5 `0x87ec80` →
+`0x87ec00`, PAL5Q `0x8bf160` → `0x8bf0e0`). The callback clears
+the Fan controller's state, restores the field HUD through its
+state-aware helper (PAL5 `0x8abf90`, PAL5Q `0x8f4d30`), and closes
+the menu controls (`0x8aa560` / `0x8f3210`). Prequel's
+`item/item920.lua:2–4` separately disables player control before
+calling CloseFan and then continues with the item script. Yaobow has
+no corresponding in-field Fan controller or HUD restoration path.
+Closing a script dialog or the generic pause overlay would target
+different state, so the existing compatibility stub is unchanged.
+
+Prequel alone exports `ui.HideMiniMap(hide)` (`0x8bf820`). It truncates
+the numeric argument and queues callback `0x8bf7f0`, with no skip or wait
+gate. A nonzero value hides the field minimap control (`0x8f7c40` calls
+its visibility method with zero); zero runs the normal HUD restore
+routine (`0x8f4d30`), which checks HUD availability and selects the
+controls to show from the current HUD state. This does not open the
+world map or toggle a saved preference. Prequel's
+`chengzhenshijian/tafang_begin.lua:11` hides it and `tafang_end.lua:56`
+restores it. Both games ship `miniMap1280.xml` and `miniMap1440.xml`, but
+Yaobow does not instantiate the field minimap HUD. The binding needs
+that authored control tree and its restore path; a standalone Boolean
+would not restore any visible HUD.
+
+Both titles export `ui.AddMinimapTarget` and `ui.RemoveMinimapTarget`,
+but neither had direct calls in the scanned Lua corpus. Add (PAL5
+`0x87e890`, PAL5Q `0x8bed70`) truncates five numbers before packing
+them into the queued float slots of opcode `0x3e7`. The callback
+(`0x87e860` / `0x8bed40`) appends a five-word HUD marker only if its
+first word (the key) is not already present (`0x8aed90` / `0x8f7c90`).
+The field UI draw paths read that list (`0x8ad2a9`, `0x8addb5` /
+`0x8f6129`, `0x8f6c75`).
+
+Remove (PAL5 `0x87ea50`, PAL5Q `0x8bef30`) queues only the truncated key.
+Despite the name, both Lua callbacks (`0x87ea20` / `0x8bef00`) call
+the same add routine, not the separate native erase path (`0x8aeea5`
+through `0x8aef01` / `0x8f7da5` through `0x8f7e01`). An existing key
+is therefore left unchanged; the wrapper does not initialize the
+remaining marker arguments for an absent key. Keep both unregistered
+until the field HUD owns and draws its marker list; do not implement
+Remove as an ordinary erase based on its name.
+
+`ui.ShowInfoList` and `global.WaitForInfoList` are exported by both
+titles, with no direct calls found in the scanned Lua. `ShowInfoList`
+(PAL5 `0x87ee70`, PAL5Q `0x8bf350`) queues three truncated numbers on
+opcode `0x3e7`. The callback (`0x87ee10` / `0x8bf2f0`) shows the field
+scroller only when the first value is exactly 1; any other value
+hides it. On show, the second value sets scroll speed and the third
+sets the end threshold. The controller starts the text at the
+viewport bottom (`0x82be70` / `0x862650`) and advances its offset
+against a millisecond clock during drawing (`0x7f1720` / `0x81f4c0`).
+
+`WaitForInfoList` ignores Lua arguments and queues opcode `0x2c`,
+kind 9 (`0x879b50` / `0x8b8b90`). The field renderer clears that
+wait only when the offset plus the content height is strictly above
+the end in screen space, i.e. their sum is less than the end threshold
+(`0x82bc60` / `0x862440`, calling `0x7f1620` / `0x81f3c0`).
+The bindings remain unregistered: Yaobow has no field scroller that
+owns the native list rows and supplies this render-time completion
+signal. The title menu's Info panel is a separate, manually scrolled
+caption, not a substitute. The source of the field list rows still
+needs tracing.
+
+`ui.ShowWorldMap(show)` controls the field travel UI, not the minimap.
+Both retail titles truncate the numeric argument and queue a callback
+(PAL5 `0x87e780` → `0x87e730`, PAL5Q `0x8bec60` → `0x8bec10`).
+Zero dispatches the world-map controller's virtual close method;
+nonzero enters the map (`0x8ca1d0` / `0x916670`), hides field HUD
+controls, resets map interaction state, and refreshes destination
+buttons from the live destination state (`0x8ca2d0` / `0x916770`).
+Both ship `WorldMap1280.xml` and `WorldMap1440.xml`. Prequel's
+`mainline/feixingshi_touch.lua:8` opens this interface from a flight
+stone, and `mapchange/Map_chiyouyiji1_to_out.lua:5` uses it on a map
+exit. Yaobow has no world-map prompt, destination availability and
+selection controller, or matching HUD transition. Opening the
+authored background alone would not let these scripts continue travel,
+so the compatibility stub remains unchanged.
+
+`ui.ShowSmallRender`, `ui.SetSmallRenderPos`, and `ui.CloseSmallRender`
+control a live secondary scene view in both titles. `ShowSmallRender`
+queues six truncated integers and configures the auxiliary pane and
+camera raster (PAL5 `0x87fd10` → `0x87fc80` → `0x8c37d0`, PAL5Q
+`0x8c0ae0` → `0x8c0a50` → `0x90edc0`). `SetSmallRenderPos` queues
+six truncated placement values, resolves the NPC selected by the pane
+controller, and writes the auxiliary camera pose (`0x87f890` /
+`0x8c0660`). `CloseSmallRender` selects one of two slots by whether
+the truncated argument is zero and dispatches its close callback
+(`0x87fed0` / `0x8c0ca0`). PAL5's `mainline/m006_2.lua:114–126`
+shows and repositions the inset twice without changing the main
+view, then closes slot zero at line 146. The Prequel exports use the
+same paths, but the audited Prequel Lua corpus had no direct calls.
+Yaobow would need independently posed auxiliary camera rendering
+and composition of its live raster in the field UI. Neither the
+main camera nor a readback of the main view can supply that inset;
+the existing compatibility stubs remain unchanged.
+
+PAL5Q `npc.GetCurrentAnim(handle)` reads animation slot 0 immediately
+and returns its clip ID, or `-1` when the slot is inactive or stopped
+(`0x8b2370`, `0x502900`, `0x50bd40`). A retained end pose is not a playing
+clip. Town NPC AI branches on the returned IDs, for example
+`chengzhenshijian/xueqiu_ai.lua` at lines 6 and 27.
+
+Both games queue `npc.SetTimer(handle, delay, script_id, repeat)` as
+opcode `0x2b` (PAL5 `0x878a40` → `0x7dde7e`, PAL5Q `0x8b7950` →
+`0x807ac3`). Dispatch replaces the addressed NPC's timer and resets
+elapsed time. The actor update advances it only in field state `1` and
+expires it at `elapsed >= delay` (`0x7a795a` / `0x7ab6bc`). A positive
+repeat argument resets elapsed to zero rather than carrying overshoot;
+otherwise the timer is removed. This cleanup happens even if script
+admission fails.
+
+Expiry first tries to prepare the timer's script in the shared field Lua
+state (`0x8d0180` / `0x91c730`). Only if that succeeds and the actor's
+class is `1` does it set the numeric argument from the actor's own
+context (`0x798bf0` / `0x79c670`, then `0x8d0020` / `0x91c5d0`) and
+invoke the prepared callback during the actor update (`0x8d01c0` /
+`0x91c770`). Yaobow's global timers enqueue a bare script ID for the
+ordinary script scheduler, and `npc.GetCurrentID` reads the last
+interaction handle. Neither provides this actor-bound callback entry,
+with its independent numeric argument and native update-phase ordering.
+No direct shipped call was found in either title; the binding remains
+unregistered pending that dispatch path.
+
+Both titles queue speech bubbles through opcode `2` (PAL5
+`ui.Popo` at `0x87e120`, `ui.Popo_Auto` at `0x87e270`; PAL5Q
+`0x8be5c0` / `0x8be730`). The first three arguments are truncated
+integers: text ID, speaker kind, and speaker identifier. Dispatch
+resolves kind `1` as an NPC handle and kind `2` as a party role
+(zero means the selected leader). The auto variant passes its fourth
+argument as a float lifetime. PAL5 uses one bubble controller and
+sets its script wait for the non-auto form. PAL5Q rotates through
+five slots (`0x909260`) and assigns the auto timer to the slot just
+opened (`0x9093a0`). A nonzero optional fourth argument to PAL5Q
+`Popo` (fifth to `Popo_Auto`) selects the independent mode; in
+particular, plain `Popo` then does not set the immediate bubble wait
+(`0x8057a8`–`0x80582f`). PAL5 parses but does not queue those extra
+arguments.
+
+Both titles export the queued `ui.SetPopoFontSize` and
+`ui.SetPopoShowTitle`. The latter writes the title-suppression flag
+as `argument == 0` on the one PAL5 controller or all five PAL5Q
+slots (`0x87f0d0` / `0x8bfe70`); PAL5Q likewise applies font size to
+all five slots (`0x909340`). Only PAL5Q exports `global.WaitForPopo`
+(`0x8bb200`): it queues opcode `0x2c` with wait kind `17` and reads
+no Lua arguments. Its exact release predicate remains unverified.
+
+In PAL5Q `mainline/m001_5.lua:624–629`, the script hides titles,
+opens three independent NPC bubbles followed by a blocking one,
+then restores titles. Retail ships a separate `Popo.xml` alongside
+`PopoChoose.xml`. The port's choice and modal-dialog paths cannot
+represent this sequence: it needs actor-bound speech bubble slots
+that can be drawn concurrently and advance their own timers and
+wait state. The existing bubble stubs remain unchanged; accepting the
+title setter alone would hide the missing presentation and wait.
+
+Both games queue `global.CreateCameraSE(npc_handle, effect_id)` with
+truncated integers (PAL5 `0x87bfd0` → `0x87be40`, PAL5Q `0x8bbfc0` →
+`0x8bbd90`). Dispatch resolves the NPC and passes the current camera
+vectors to the actor effect path with task type 7. The effect manager
+accepts only type-7 `SETable.tb` records, replaces prior camera effects
+on successful admission, and draws them through a dedicated path
+(`0x674810` / `0x675810`; draw at `0x6755af` / `0x6765af`).
+`global.WaitForCameraSE` does not read a handle even where scripts pass
+one: both bindings queue opcode `0x2c` with wait kind 8 (`0x879a90` /
+`0x8b8ad0`). PAL5Q also takes an optional third argument in `CreateCameraSE`
+(default zero); a nonzero truncated value queues the same wait after the
+create callback's early guard. Only PAL5Q exports `global.ClearCameraSE`
+(`0x8bb450` → `0x8bb400`); it uses the remembered effect ID to stop the
+camera effect and resets the stored ID to `-1`.
+
+Prequel's `mainline/m001_9.lua:346` creates effect 3890 with the implicit
+wait. Its shipped record contains eleven timed Flash cues and a
+50-second lifetime. Effect 2331, used by `battleevent/begin_duying.lua`,
+instead contains a camera track and two type-16 commands.
+The port needs a field type-7 composite player with its own cue clock,
+draw path, camera ownership, and wait/clear lifecycle. Its world effects
+only accept types 1 and 3, and neither the title-only composite playback
+nor the single scene-title Flash slot handles these field records. The
+bindings remain unregistered rather than emulating the wait with a timer
+or silently dropping cues. The exact wait-kind-8 completion predicate
+still needs tracing before implementation.
+
+Both games queue `global.PlayFlash(id, loop)` with two truncated
+integers (PAL5 `0x87a020` → `0x879fd0`, PAL5Q `0x8b9060` →
+`0x8b9010`). This loads a registered Flash directly and appends a new
+instance, not a scene-name composite from `SETable.tb`. The manager
+sets one play for zero or unlimited plays for nonzero (`0x7a3600` /
+`0x7a7200`). The player advances an integer millisecond clock and
+wraps an unlimited instance modulo its playback duration
+(`0x6378e0` / `0x6386c0`). The manager draws instances in insertion
+order, fitted to a 1024x768 reference (`0x7a3980` / `0x7a7580`).
+`global.ClearFlash()` queues teardown of that collection (`0x87a140`
+→ `0x7a3840`, `0x8b92a0` → `0x7a7440`).
+
+Yaobow can reuse its Flash asset parsing and draw primitives, but its
+field scene-title slot replaces the previous title, samples a
+one-shot composite on a frame clock, and draws in the foreground
+ImGui overlay. Retail dispatches direct flashes separately before
+later field UI draws (`0x822726`, `0x8576de`). The bindings need a
+field Flash collection with native duration, looping, cleanup and
+draw order; aliasing either binding to scene-title replacement would
+change both what is drawn and what is cleared. No direct shipped Lua
+calls were observed in either title.
+
+Retail `map.StartWave()` and `map.EndWave()` are immediate no-ops in
+both titles (PAL5 `0x87d8b0` / `0x87d8c0`, PAL5Q `0x8bda30` /
+`0x8bda40`). Both Lua callbacks return zero values without reading
+arguments or creating a dispatch record. Yaobow registers the same
+exports without allocating a wave effect or adding a Prequel queue
+barrier.
+
+`map.CreateData()` is Prequel-only (`0x8bce80`), with no direct calls
+in the scanned retail Lua. Unlike the wave exports, it ignores Lua
+arguments but queues opcode `0x3e7`. The callback (`0x8bce60`) uses
+the currently loaded map, not a map ID supplied by the script.
+The initializer (`0x862a80`) walks three map-owned collections.
+Its NPC pass (`0x862ad3`–`0x862e10`) uses the common NPC factory,
+selecting explicit height or sampling ground based on the record.
+Grounded records also drive yaw, flag-range visibility and optional
+path setup. The second pass (`0x862e15`–`0x863268`) uses the same
+field-monster factory as `npc.CreateMonster` (`0x80cb80`), after
+checking a record's flag range. The final pass submits records to
+the map-event manager (`0x863437`–`0x863442`).
+
+Yaobow can spawn individual script-specified actors and events, but
+does not load or materialize these map-owned placement collections.
+Leave `CreateData` unregistered pending the placement decoding and
+population lifecycle, including field monsters and event registration.
+Reloading the whole scene or making the binding a no-op would not
+reproduce the queued initializer. The exact mapping from loaded files
+to the three collections still needs tracing.
+
+PAL5Q `player.StopSE(role)` queues a stop of the named role's attached
+effects, not the leader's effects or global scene effects. The callback
+(`0x8a9780`) resolves the specified role and invokes the same actor
+effect-list clear as `npc.StopSE` (`0x7b3c20`). A shipped field example is
+`chengzhenshijian/genzong_re.lua:16`.
+
+PAL5Q `map.ClearAllEvents()` queues removal of script-added map events.
+The retail callback (`0x8b3480`) selects the filtered clear path
+(`0x7e0c10`), which removes the record kind created by Lua
+`map.AddEvent` (`0x7e126e`), not every native map record. Yaobow clears
+only its Lua map event list, leaving object interactions intact.
+The shipped `mainline/macro.lua:88` uses this binding.
+
+PAL5Q `map.DestroyMonster(handle)` queues removal by field spawn handle,
+not by monster template ID (`0x8b3230` → `0x80db10`). It uses the same
+registry as `npc.CreateMonster` (`0x8b65b0`–`0x8b65b7`), separate from
+ordinary NPC destruction. For example, `huanmuxiaojing.lua:219,367`
+creates template 5736 at handle 303, then destroys handle 303.
+`map.ClearAllMonsters()` queues a traversal of the same field-monster
+registry and leaves ordinary NPCs in place (PAL5Q `0x8b3160` →
+`0x80ccd0`). The shipped `binglindao/bingdao_beike.lua:16` uses this
+binding. Neither map-level monster removal binding is exported by PAL5.
+
+PAL5Q `player.AddRefItem(role, socket, model)` and
+`player.RemoveRefItem(role, socket)` target the specified role's model
+attachments, not inventory. The native handlers (`0x8a9da0`, `0x8a9f40`)
+use the same model operations as the NPC commands (`0x50a790`, `0x50a890`):
+add appends a socket reference and remove deletes the first match. The
+shipped defense scripts attach weapon models at sockets 49 and 50
+(`chengzhenshijian/tafang_begin.lua:54,56`) and remove those references
+at the end (`tafang_end.lua:35,37`). PAL5 exports only the NPC variants.
 
 The retail difficulty dialog disables the selected control (`0x8ddae0`–`0x8ddbd4`). Enabled controls play their authored `DownSound` on the press (`0x5a6150`–`0x5a6210`); selection and Start still require activation on release. Yaobow ignores clicks on the selected mode and plays the enabled control's sound on press, even if the player subsequently releases outside it.
 
@@ -327,7 +719,19 @@ At 1280×720 the retail soundtrack gallery is modal, with the live harbor, title
 
 The Prequel's Load, CG Replay, History, and Info dialogs use the same backdrop. Retail retained the logo and visible root buttons with each dialog open; Escape left each dialog open, and its X closed it. Yaobow keeps that root artwork visible but non-interactive behind those dialogs. PAL5's panel behavior and the controller back shortcut are unchanged.
 
-The Prequel title Load panel embeds `PlaneSLContent` from `OptionDlg1280.xml` or `OptionDlg1440.xml` at `ButtonLoadContent` (`0x910621`–`0x91069f`). Both templates specify four 582×78 cards with an 84-unit pitch. The refresh path (`0x8ff911`–`0x8ffb2e`) switches slot zero to the automatic artwork and draws numbered slots with digit sprites. Retail shows Automatic and 01–03 first; arrows move one slot, track clicks move four, and the final page is 96–99. Empty cards highlight but do not load, and Down and the wheel do not scroll the picker. Yaobow uses the shipped card and scrollbar art, keeps D-pad scrolling, and only enables cards backed by readable Yaobow saves. An existing Yaobow slot 100 remains accessible. This does not add an autosave writer or retail save import.
+The Prequel title Load panel embeds `PlaneSLContent` from `OptionDlg1280.xml` or `OptionDlg1440.xml` at `ButtonLoadContent` (`0x910621`–`0x91069f`). Both templates specify four 582×78 cards with an 84-unit pitch. The refresh path (`0x8ff911`–`0x8ffb2e`) switches slot zero to the automatic artwork and draws numbered slots with digit sprites. Retail shows Automatic and 01–03 first; arrows move one slot, track clicks move four, and the final page is 96–99. Empty cards highlight but do not load, and Down and the wheel do not scroll the picker. Yaobow uses the shipped card and scrollbar art, keeps D-pad scrolling, and only enables cards backed by readable Yaobow saves. An existing Yaobow slot 100 remains accessible. The picker does not import retail saves.
+
+Both games queue the no-argument `player.AutoSave()` as opcode `0x1b`
+(PAL5 `0x870bd0` → `0x7dda84`; PAL5Q `0x8ad170` → `0x807644`).
+The command sets a pending byte, then queues a separate notification command
+`0x1c`. PAL5Q also calls the world render entry immediately
+(`0x807674` → `0x856e60`). Both render paths capture the frame for the
+automatic slot and consume the byte (PAL5 `0x822663`–`0x8226dc`; PAL5Q
+`0x857577`–`0x8575f0`). Yaobow coalesces requests until interactive
+world-frame completion, writes slot zero through its existing save writer,
+and makes the automatic slot loadable from both title menus. It does not
+re-enter rendering from Lua or reproduce the separate save notification.
+The static audit found no shipped script calls in either title.
 
 Prequel's save rows have no `DownSound`. In title Load mode (`0x8fe871`), releasing a populated row opens the authored `AskBox` with system string 33 (`0x901ce1`–`0x901d29`); opening it plays 1003 (`0x8f4801`–`0x8f480d`). OK starts the selected load (`0x8f4b50` → `0x8f4890`), and Cancel closes only the confirmation (`0x8f4bb0`). Both buttons use their authored press cue 1002. The picker remains visible and cannot scroll or select another slot while the confirmation is up. PAL5's picker is unchanged.
 
@@ -1020,6 +1424,27 @@ to `Actor + 0x324` (default `1.0`, initialized at `Pal5 0x502b7f` / `Pal5Q
 on each NPC's `ArmatureComponent` via `bind_playback_rate` and wires
 `npc.SetAnimSpeed` directly in `commands.rs`.
 
+Only Prequel exports `npc.SetRelaxAnim(handle, clip)` (`0x8af4f0`).
+The scanned retail Lua contains no direct calls. The export truncates
+both arguments and queues opcode `0x3e7`; callback `0x8af4b0` looks
+up the NPC and replaces its stored relax clip if found (`0x8c74b0`).
+It neither starts playback nor restarts the timer. Prequel initializes
+normal idle to clip 200 and relax to 204 (`0x7aad40`); a nonzero
+`npcdata.xml` `休闲动作` value overrides the relax default
+(`0x815ac2`, `0x80f533`–`0x80f55d`).
+
+The actor update accumulates time only while the live model's base
+animation matches its normal idle clip and the game is in field
+state 1 (`0x7ab339`–`0x7ab399`). At the threshold it zeroes elapsed
+time, selects a new integer threshold from 5 through 10 seconds
+(`0x7b3410`, `0x58c940`), and requests the stored relax clip through
+the actor animation virtual call with second argument 0
+(`0x7ab39b`–`0x7ab3ca`). Yaobow's NPC data loader does not read the
+relax field, and its animation runtime lacks this timed idle/relax
+lifecycle. Leave the binding unregistered until that path exists;
+verify the playback argument and completion-to-idle behavior before
+wiring it to the existing clip player.
+
 Both binaries also share `npc.SetRot(handle, angle)` (`Pal5 0x875910` ->
 `0x875760` -> `0x7a8de0`, 2 uncommented Lua callsites; `Pal5Q 0x8b3f20` ->
 `0x8b3d70` -> `0x7ace50`, 27 uncommented Lua callsites): both truncate `handle`
@@ -1030,6 +1455,15 @@ T(pos)` with `rwCOMBINEPOSTCONCAT`, `RwMatrixRotate` at `Pal5 0x45a4f0` /
 `(fx*cos + fz*sin, 0, -fx*sin + fz*cos)`. Yaobow now implements `npc.SetRot`
 via `rotate_npc_yaw` / `set_npc_facing` (preserving position and `model_scale`
 and updating `npc.facing` for `npc.GetAt`) and removes it from `STUBS`.
+
+Both titles export **`npc.IsFly(handle)`** (PAL5 `0x875060`, PAL5Q `0x8b2200`).
+The handle resolves to a field NPC, and the getter returns the raw signed
+`飞行` value from its template, not its height, animation, or `FloatTo` task.
+Both loaders zero-initialize the record and read the attribute from `npcdata.xml`
+and then `msdata.xml` (PAL5 `0x7ea194`, `0x7ea974`; PAL5Q `0x815274`,
+`0x815b33`). Yaobow preserves the signed value and table order and reads it
+immediately during PAL5Q cutscene production. Retail dereferences a missing
+handle without a guard; Yaobow logs the lookup failure and returns `0` instead.
 
 Both binaries also share `npc.SetAppear` and `global.WaitForNpcDisappear` on the
 same `Npc` alpha-fade state machine (`Npc + 0x31c` alpha, `Npc + 0x3cc = 1`s
@@ -1044,11 +1478,218 @@ fade-out):
   the same disappear wait (`opcode 0x2c`, `wait_type = 4.0`, `handle`) as
   `global.WaitForNpcDisappear` (`Pal5Q 0x8bb780`).
 - **Fade timing** (`Pal5 0x7a76a7..0x7a77b2`, `Pal5Q 0x7ab3d8..0x7ab4e8`):
-  fade-in adds `dt / 1.0` and snaps to `1.0` at `>= 0.99`; fade-out subtracts
-  `2.0 * dt / 1.0` (0.5s full fade), snaps to `0.0` at `<= 0.01`, hides the actor
+  fade-in adds `dt / duration` and snaps to `1.0` at `>= 0.99`; fade-out subtracts
+  `2.0 * dt / duration` (0.5s by default), snaps to `0.0` at `<= 0.01`, hides the actor
   body (keeping SE effects visible when `se_visible` is set), and unblocks
   `WaitForNpcDisappear`. Yaobow now implements `AppearFade`, `npc.SetAppear`, and
   `global.WaitForNpcDisappear`, removing both from `STUBS`.
+- **`npc.SetAppearTime(handle, seconds)`** is exported by both PAL5 (`0x8752d0`)
+  and PAL5Q (`0x8b3710`), though the audit found shipped calls only in PAL5Q
+  (e.g. `mainline/m006_2.lua:647`). Both truncate the arguments and set the
+  duration on the addressed NPC, including during a fade. Yaobow uses the
+  duration for visibility and script waits; intermediate alpha is not yet
+  rendered.
+- **`npc.GetCurrentID()`** immediately returns the last NPC interaction
+  handle, not its template or script ID. Both titles initialize the slot to
+  `-1` (PAL5 `0x7fafa4`, PAL5Q `0x82a11a`) and write the selected actor's
+  handle in the interaction dispatcher (PAL5 `0x803906`, PAL5Q `0x834a5a`).
+  The getter reads that slot directly (PAL5 `0x877e70`, PAL5Q `0x8b6d10`).
+  Yaobow records the handle when queuing a field interaction and retains it
+  for later callbacks such as PAL5Q `chengzhenshijian/caoyao_choose.lua:4`;
+  timer and map scripts do not replace it.
+- **`global.GetMonsterPicID(handle)`** is immediate in both titles (PAL5
+  `0x87add0`, PAL5Q `0x8ba110`). It looks up a spawned field actor by handle,
+  then returns its template's signed `情报图示id` value—not the template ID
+  itself or the `战斗头像id` battle portrait (PAL5 `0x7ea5e1`, PAL5Q
+  `0x8156c1`). It shares the `npcdata.xml` then `msdata.xml` registry with
+  `npc.IsFly`. Missing or blank fields read as zero; unlike the unchecked
+  retail lookup, Yaobow logs a missing actor or template and returns zero.
+- **`npc.GetMonsterPic(template_id)`** reads the same `情报图示id` column
+  immediately, but indexes the template registry directly, with no
+  spawned actor or battle required (PAL5 `0x8750e0` → `0x7eaa10`, PAL5Q
+  `0x8b2280` → `0x815c20`). It truncates the Lua number to a signed
+  integer and returns the raw picture ID. A known blank column returns
+  zero; an unknown template warns and returns `nil` rather than
+  dereferencing null. Prequel's difficulty tables replace existing rows,
+  but their shared template IDs have the same portrait values as normal
+  and the one normal-only ID is retained by the upsert (`0x815bb9`).
+  PAL5 `shushan/shushan_bossnpc.lua:34–53` passes templates `5621`–`5626`
+  into `ui.ShowPicDlg`; their shipped picture IDs are `8007`, `8013`,
+  `8138`, `8082`, `8005`, and `8134`.
+- **`global.GetItemName(id)`** is immediate in both titles (PAL5 `0x87af40`,
+  PAL5Q `0x8ba280`). It truncates the numeric ID and returns the `名称`
+  string from the first matching `编号` in `Config/Data/item.xml`, not
+  from inventory or equipment (PAL5 `0x7c388a`, PAL5Q `0x7cb4da`). A blank
+  `编号` converts to zero in both loaders (`0x722090`, `0x723a60`). Both
+  exports pass the GBK bytes directly to Lua. Yaobow preserves that byte
+  encoding and distinguishes an empty authored name from an unknown ID,
+  which logs a warning and returns `nil` rather than dereferencing null.
+- **`global.GetGameStat()`** reads the current game-space state immediately
+  (PAL5 `0x87a440`, PAL5Q `0x8b94a0`), independently of difficulty and whether
+  a script is running. Both titles use 1 for field, 2 for battle, and 3 for
+  cutscene. `BeginScene` enters 3; `EndScene` and battle exit set 1 (PAL5
+  `0x7ddb42`, `0x7ddbed`, `0x78fa9e`; PAL5Q `0x807741`, `0x807883`,
+  `0x791c1d`). PAL5Q `xueshilu/xueliantong_touch.lua:5` tests for state 3.
+  Yaobow reports these gameplay states, including 2 while the battle
+  bridge is active; retail-only auxiliary states are not modeled.
+- **`global.IsWaiting()`** is PAL5Q-only (`0x8b94f0`). It returns numeric
+  `1`: the export checks the non-null address of the command manager's
+  embedded wait structure (`0x57a230` returns `this + 0x24`), not its
+  contents. Yaobow returns the same value immediately, including while
+  producing a cutscene command queue.
+- **`global.IsDLCActived(id)`** is exported by both PAL5 (`0x87afb0`) and
+  PAL5Q (`0x8ba2f0`). Both convert the argument to an integer, but their
+  activation helpers (`0x7d2dc0`, `0x7dc630`) ignore it and unconditionally
+  return byte `1`, which the exports push as a Lua number. Yaobow returns
+  the same number immediately, without consulting the DLC menu or file list.
+- **`global.PushParam(value)`** is exported by both PAL5 (`0x879120`) and
+  PAL5Q (`0x8b8030`); the scanned PAL5 board-game script `qipan/qiziClick.lua`
+  calls it at lines 107 and 243. Opcode `0x3e7` truncates to signed integer,
+  stores the value in a `float` command slot, and converts it back to signed
+  integer on dispatch. Each push replaces a single pending value. A
+  successfully loaded `global.CallScript` target consumes a positive value
+  as its sole Lua argument and clears the slot (PAL5 `0x878f70`, PAL5Q
+  `0x8b7e80`); a nonpositive value supplies no argument. Yaobow preserves the
+  queue order and keeps map, timer, and other automatic entries independent.
+- **`global.EnableSkipDialog(enabled)`** is exported by both PAL5
+  (`0x87a240`) and PAL5Q (`0x8b91b0`). The queued callbacks enable the
+  dialog-input gate only when the converted integer equals `1` (PAL5
+  `0x87a210`, PAL5Q `0x8b9180`). Both titles start enabled (PAL5
+  `0x81fd28`, PAL5Q `0x8547d5`) and route Space and pointer dialogue
+  advancement through the gate (PAL5 `0x82c2d0`, PAL5Q `0x8639a0`).
+  PAL5Q `hfz/hfz06_5.lua:360–366` disables dismissal around several
+  `ui.Dialog_t` calls and enables it again once they finish. Yaobow gates
+  input dismissal of its modal dialogue, not automatic timeout, movie
+  controls, or PAL5Q Numpad 0 cutscene skip.
+- **`ui.Dialog_t(..., seconds)`** reads argument seven as a float (PAL5
+  `0x87e00b`, PAL5Q `0x8be4ab`). Opcode 3 opens the dialog and blocks
+  the script queue. Retail enables the timeout only when the converted float
+  exceeds the double-precision cutoff `0.1` (`0x88f602` / `0x8d4bc2`),
+  then closes at elapsed time greater than or equal to the duration
+  (`0x88fb5c` / `0x8d511c`). Yaobow uses the UI frame delta for this
+  timeout, closes through the ordinary dialog and voice cleanup path, and
+  omits queued timed dialogs during PAL5Q cutscene skip.
+- **`ui.SetDialogHeadSize(width, height)`** is PAL5Q-only (`0x8bdf10`).
+  Its queued callback (`0x8bdd50`) truncates to integer dimensions and
+  updates both portrait controls (IDs 2 and 3), independently of the active
+  line. One argument instead supplies a picture ID whose dimensions are
+  read from its atlas region. Shipped DLC scripts use `400,500` and `450,500`
+  before opening dialogue. Yaobow retains the override across lines and
+  uses the selected dialogue layout's portrait origins and UI scale.
+- **`ui.SetDialogTextLeft(value)`** is shared (PAL5 `0x87f2d0`, PAL5Q
+  `0x8c00a0`). Both truncate one Lua number and queue opcode `0x31`.
+  Dispatch writes the integer into dialog controller offset `+0x864`
+  (`0x890434` / `0x8d5a54`); dialog initialization also seeds that
+  field from the `LabelName` control's layout getter (`0x890724`–`0x890732` /
+  `0x8d5d44`–`0x8d5d52`). No direct reader of the controller field was
+  identified in either executable, and no direct calls were found in
+  the scanned scripts. Unlike `SetDialogHeadSize`, the setter does
+  not call a control geometry method. Leave it unregistered until a
+  render consumer or observable effect is established; the binding's
+  name alone does not justify changing text alignment or position.
+- **`global.SetUpdateScript(scriptId)`** is exported by PAL5 (`0x87c2f0`)
+  and PAL5Q (`0x8bc330`), although the scanned retail call sites were only
+  in PAL5. It immediately replaces one signed integer field-update script
+  slot (PAL5 controller `+0x248`, PAL5Q `+0x3e0`); `0` disables it. The
+  field update loads and runs the selected script each tick (PAL5
+  `0x829b56` → `0x8d0180` / `0x8d01c0`, PAL5Q `0x85fed6` →
+  `0x91c730` / `0x91c770`). This uses a separate Lua runner, not the
+  ordinary scene script runner (PAL5 `0x7d54e0` vs `0x7dfd80`, PAL5Q
+  `0x91cd80` vs `0x8098d0`). Yaobow's timer and field-event queues feed
+  the same resumable story coroutine, so reusing them would defer ticks
+  behind foreground waits and change which Lua globals the update script
+  sees. The binding needs an independent field-tick Lua runner before it
+  can be registered.
+- **`global.CreatePointLight(x, y, z, r, g, b, gain, radius, low, high,
+  speed)`** and **`global.ClearPointLight()`** are PAL5Q-only (`0x8b8410`
+  and `0x8b8500`). Create queues eleven floats as opcode `0x35`, builds
+  a world-positioned RenderWare point light, and appends it to the script
+  light list (`0x807ef2`–`0x8080ee`). Its update (`0x74258b`–`0x742879`)
+  scales the base RGB by a gain ramp between the authored bounds, stepping
+  by frame delta times speed and a random factor between 0.1 and 1.
+  Clear (`0x36`, `0x8080f8`–`0x808152`) destroys the lights in that list
+  without clearing unrelated lights. The two live creates in
+  `mainline/m002_2.lua:244,522` change the gain envelope; the second
+  follows a clear. Yaobow needs a scene-owned collection for independently
+  animated script lights, submitted alongside map lights and the existing
+  player socket light. Reusing the single socket-light slot or baking a
+  static light into the map would lose the native lifetime and pulse.
+- **`player.SetAppear(role, mode)`** is PAL5Q-only (`0x8a9910`). The queued
+  callback (`0x8a98a0`) resolves the role through the same registry lookup as
+  `player.AddRefItem` (`0x82c1c0`, flag `1`), then starts the shared actor fade
+  for mode `0` (out) or `1` (in). Both arguments are truncated to integers;
+  other modes do nothing. The audit found only two calls, both for role 64
+  in `skill/skill322.lua:6,9`. Yaobow's battle bridge does not execute skill
+  scripts or render combat actors, and the field renderer does not apply
+  intermediate actor opacity. A field-only visibility toggle would not
+  support these calls or reproduce the fade.
+- **`battle.ChangePlayerWeapon(role, item)`** is exported by both
+  titles (PAL5 `0x883170`, PAL5Q `0x8c4bf0`), with no direct calls
+  found in the scanned Lua. Both truncate the two IDs and queue opcode
+  `0x3e7`. The callback (`0x8830e0` / `0x8c4b60`) looks up the role
+  in the active party and resolves the item record. It uses the
+  role's separate combat actor (`+0x434` / `+0x454`), passing both
+  weapon model IDs and the item record's `+0x0c` field to rebuild
+  the combat attachments (`0x81b4c0` / `0x84e530`). It then enables
+  weapon visibility on that actor (`0x81bb10` / `0x84eb80`).
+  Yaobow already reads the two model IDs for field attachments, but
+  lacks the live combat actor and its weapon attachment lifecycle.
+  Leave this binding unregistered; using `player.SetWeapon` instead
+  would change the saved field selection rather than the battle model.
+- **`battle.GetTargetNpc()`** is shared (PAL5 `0x8839d0`, PAL5Q
+  `0x8c5a80`). It synchronously reads the battle manager's current
+  target (`0x7b63e0` / `0x7bd6c0`). If the actor exists and has NPC
+  kind 1, the wrapper pushes the first ID field from that actor;
+  otherwise it pushes `-1`. **`battle.GetNext()`** is Prequel-only
+  (`0x8c4370`). It copies the battle manager's live ordering list
+  (`0x7bd950`), returns the actor ID from its second entry only
+  when it has more than two entries, and returns `0` otherwise.
+  This is a read, not an advance of the live list. No direct calls
+  to either binding were found in the scanned Lua. Yaobow's battle
+  bridge retains the authored team and result scripts, not a current
+  combat target or live actor ordering. Keep both unregistered;
+  indexing the authored monster list or always returning the
+  native fallback would not reproduce those queries.
+- **`npc.SetTexture(handle, texture_id)`** is PAL5Q-only (`0x8b24a0`).
+  It queues two truncated integers. The callback (`0x8b2430`) looks up the
+  NPC by handle, stores the requested ID at `+0x50c`, and passes its low
+  16 bits to the UV resource lookup (`0x7b4030` → `0x654e50`). The shipped
+  `Config/uvlist.tb` maps card IDs such as 2969 and 2970 to the Baiyue
+  Jiaozhu and Chonglou atlases. `kapaiqipan/kapaiqipan.lua:101,109` and its
+  two variants use the binding to change card faces.
+  Yaobow already decodes the atlas table, but still needs the native
+  per-atomic material/layer selection (`0x50c8b0` → `0x698d20`) and a
+  per-instance UV/material update for the live DFF actor. Replacing every
+  texture on the actor or reloading the model would not establish parity.
+
+Both titles support `global.MusicFadeIn(ms)` (PAL5 callback `0x87b180`,
+PAL5Q `0x8ba640`). PAL5 ramps from mute to full music gain; PAL5Q also
+accepts `MusicFadeIn(ms, from_percent, to_percent)`, defaulting to 0 and
+100. Percentages and milliseconds are truncated. The ramp is linear
+(`0x82b407` in PAL5, `0x861ac0` in PAL5Q) and leaves the track playing
+even if the target is zero, as in PAL5Q `mainline/m003_5.lua:326`.
+A nonpositive duration applies the start level without starting a ramp;
+PAL5Q cutscene skip applies the target immediately. Percentages are
+relative to Yaobow's existing BGM level; retail's separate music mix
+scaling remains separate.
+
+`global.MusicFadeOut(ms)` ramps from full track gain to mute in PAL5
+(`0x87b020` → `0x82b3b0`). PAL5Q also accepts start and end percentages,
+defaulting to 100 and 0 (`0x8ba3d0` → `0x8619a0`), and applies the end
+level immediately during cutscene skip. Both use truncated numeric
+arguments and leave the track playing and its ID unchanged at the end,
+even at zero gain. A nonpositive duration cancels the ramp; PAL5 keeps its
+current gain, while PAL5Q still applies the supplied start level outside
+skip. PAL5Q `mainline/m001_6.lua:272` uses the three-argument form.
+
+`global.PlayMusic(id, volume)` sets the new track's gain using a truncated
+percent in PAL5 (`0x87aa50`) and PAL5Q (`0x8b9c90`). Music fades scale that
+level rather than overwriting it, matching retail's per-track gain times its
+music-bus gain (`PAL5Q 0x6cbb34`). Reissuing the current track ID does not
+restart playback, and ID `-1` stops music. PAL5Q also accepts an optional
+fade time in milliseconds: `hfz/hfz06_5.lua:27` starts track 117 at 60% with
+a three-second fade. Omitting the time or passing zero skips the ramp;
+cutscene skip applies the final gain without waiting.
 
 Both binaries also share `npc.Disable(handle)` and `npc.Enable(handle)` (PAL5
 `0x877470` / `0x877570` -> `0x877400` -> `0x7e5d30` / `0x7e5d10`, 584 Disable /
@@ -1199,6 +1840,23 @@ binding survives `Stop`; the active follow task keeps its own target
 current leader (`0x7fc87b`/`0x82c19b`); hiding the actor alone does not
 change its binding. Prequel exempts NPCs marked by `MapMonster::Respawn`
 (`0x80c5e9`, `0x80c6de`), a manager Yaobow does not yet instantiate.
+
+`player.Follow(npc_id)` is exported by both titles, with no direct
+calls in the scanned Lua (PAL5 `0x86fbb0`, PAL5Q `0x8ab6b0`).
+It truncates its one argument and queues opcode `0x3e7`. The callback
+(`0x86fb50` / `0x8ab650`) looks up the selected party actor at dispatch
+time and resolves the supplied NPC handle. If either is missing,
+it leaves the current task alone. Otherwise the *player* enters the
+shared actor follow state 9 with that NPC as its target; it does not
+make the NPC follow the player or select a new leader.
+
+Yaobow's follow update applies to NPC actors only. The binding needs
+a player-owned follow task that participates in the same movement
+arbitration as direct input and scripted player movement, including
+task replacement and leader switches. Those transitions for a
+player following an NPC still need tracing. Leave the binding
+unregistered rather than running an NPC update alongside player
+movement or treating the target as a live leader lookup.
 
 Both binaries also share `map.ChangeFog(start_pct, end_pct, r, g, b, duration_ms)`
 (PAL5 `0x87d1b0` -> opcode `0x1a` at `0x7dd908` -> `FogController::ChangeFog`
@@ -1371,6 +2029,21 @@ field-monster AI manager (`MapMonsterMgr`, `Pal5 0x7e3da0 -> 0x7e3b50`, `Pal5Q
 Because OpenPAL5 currently has no `MapMonsterMgr` / field-monster AI aggro,
 chase, or encounter-trigger subsystem (`npc_create_monster` delegates directly
 to `create_npc`), `npc.SetViewSpace` remains in `STUBS`.
+
+`npc.SetViewQuotiety` applies to the whole field-monster manager, not
+to a named NPC. Both retail bindings read Lua argument 2 twice as `f32`
+and immediately set both the cone-distance multiplier and its remaining
+time to that value (PAL5 `0x877ca0` → `0x7e3be0`, PAL5Q `0x8b6b40` →
+`0x80dbd0`). Argument 1 is unused. The manager starts with multiplier
+`1.0` and timer `0.0` (`0x7e2ebe` / `0x80cb3e`). The timer update only
+subtracts frame delta when the previous value is greater than `0.0001`;
+when the result is strictly below `0.001`, it resets both fields to
+their initial values (`0x7e3213`–`0x7e3260` / `0x80cebe`–`0x80cf0b`).
+The multiplier feeds the vision and chase comparisons, not ordinary
+NPC visibility. Neither title had a direct call in the shipped-script
+audit. The port leaves the export unregistered until field-monster
+perception and its manager tick exist; a standalone timer or a per-NPC
+visibility flag would not implement it.
 
 Auditing `npc.SetRefreshTime(handle, seconds)` across both retail installations
 and binaries (`Pal5 0x877d50 -> 0x877d10`, 4 uncommented Lua callsites; `Pal5Q
@@ -1580,6 +2253,60 @@ Accordingly, two eligible roles may equip the same title independently.
 (`0x8aa220`). Selections persist in port saves; combat equipment effects
 remain separate from the field movement bonuses above.
 
+`player.GetAtk(role)` and `player.GetMagicAtk(role)` are Prequel-only
+exports (`0x8a92b0` and `0x8aa530`); neither has a direct call in the
+scanned retail Lua. Both truncate the role ID, look it up in the active
+party pool only (`0x82c1c0`, flag `1`), and synchronously push one Lua
+number from the actor's virtual getter. The lookup can return null;
+the native wrappers dereference the result without a fallback.
+
+The Prequel player getters (`0x8233e0`, `0x823830`) sum bonuses from
+the six equipped records at actor offsets `0x4d8` through `0x4ec`,
+using item-record offset `0x44c` for physical attack and `0x450` for
+magic attack. Physical attack adds 25 and five times the live role-data
+field at `+0x58`; magic attack adds 14 and three times `+0x64`.
+If any of the four modifier entries at `+0x0c` in the first equipped
+record is `0x1b0`, physical attack alone is scaled by `0.7` and
+truncated (`0x826e20`, `0x8235b2`–`0x8235e6`). Yaobow tracks
+field weapon visuals and title selection, not the live role attributes,
+six equipped item instances, or modifier slots these getters read.
+Leave both unregistered rather than returning base-table or visual
+equipment values as if they were current stats.
+
+`player.SetPosID` is Prequel-only (`0x8aaab0`), with no direct calls
+in the scanned retail Lua. It truncates and queues only two numeric
+arguments on opcode `0x3e7`. The generic dispatcher converts the
+third payload slot to an integer too (`0x80760a`), but this wrapper
+leaves that slot at its `0xcccccccc` stack-fill value. The callback
+(`0x8aa970`) uses the first slot as an active-party role ID, the
+second as X, and the unwritten third as Z. It ground-samples Y,
+moves the looked-up actor if present, then runs the party-manager
+and scene refresh calls (`0x8aaa33`–`0x8aaa54`).
+
+The port can place named actors, but there is no verified Lua
+contract for a valid Z coordinate here. Leave the binding
+unregistered: a three-argument setter or a default Z would invent
+behavior absent from the retail wrapper.
+
+`player.ToggleBaoziMode()` queues a callback with no Lua arguments in
+both titles (PAL5 `0x8705e0` → `0x8705a0` → `0x8034e0`, PAL5Q
+`0x8ac420` → `0x8ac3e0` → `0x834570`). It flips the party manager's
+mode at dispatch and visits four active slots. On entry, the in-place
+model setter receives IDs 155–158 for roles 1, 2, 4, and 8 respectively,
+with a `0.25` parameter. On exit, each occupied slot restores the
+actor's configured model ID with `-1.0` and requests animation 5.
+The party reactivation path also consults the mode (`0x7fc469` /
+`0x82bd84`), so a one-off change to the visible leader is not equivalent.
+
+Only PAL5Q exports `player.ChangeModel(role, model_id)` (`0x8aa100` →
+`0x8aa0a0`). Its queued callback resolves the named field actor and uses
+the same virtual model setter at slot `+0x114` with a `1.0` parameter.
+No direct shipped calls were found for either export. Yaobow can load a
+model when spawning a role but cannot yet replace the model of an
+existing party actor while retaining its identity and task state.
+Both bindings remain unregistered pending that lifecycle support;
+Baozi mode also needs the party-wide override applied on reactivation.
+
 Ordinary `player.MoveBackTo` takes `(role, x, z)` in PAL5 (`0x871da0`)
 and `(x, z[, wait])` in PAL5Q (`0x8ae480`), where it addresses the active
 leader. Both queue the grounded movement task and set the backward flag
@@ -1621,6 +2348,20 @@ actor visibility, without unlinking the actor (`0x7de147`–`0x7de1c0`,
 `SetMainPlayer` selects an active actor and applies the manager's saved
 pose to that actor (`0x86ddc7` → `0x7fcb10`, `0x7fccb8`–`0x7fcd40`);
 it is not an actor deletion or a movement command for the other actors.
+
+Prequel also exports `player.Destroy(role)` (`0x8a7af0` → `0x8a7ad0`).
+Like PAL5, it truncates the role ID and queues a callback with no skip
+gate. The Prequel manager (`0x82ba40`) searches active actors at `+0xf0`
+and then inactive actors at `+0x100`, destroys the matching instance,
+and clears the selected actor pointer at `+0x110` if it matched. It does
+not select a replacement. By contrast, Prequel `player.Remove` transfers
+the actor from active to inactive (`0x82c125`–`0x82c14c`) and has a
+separate leader-selection path (`0x82c155`–`0x82c19b`).
+Yaobow already registers Destroy for PAL5, but Prequel lacks the inactive
+actor registry and represents the selected role via party order. Do not
+alias Prequel Destroy to Remove: that cannot delete an inactive actor or
+leave selection empty while other actors remain active. No direct calls
+were found in the audited retail Lua corpus for either title.
 
 The 2,266 Lua members in the retail PAL5 `script.pkg` yielded one direct
 `player.MoveBackTo` call (`mainline/m022_3.lua:208`), which passes
@@ -1750,10 +2491,13 @@ eye/look pair at zero delta, rather than immediately rebuilding the orbit
 around the leader. The port retains the published pose until the next free
 update and keeps the free obstruction history independent of script cameras.
 
-PAL5Q `SetTargetYOffset` adds a truncated signed Y offset only to the
-look in mode 3, and to both eye and look in mode 7. A new
-`ChangeCameraFixDegree` clears that offset even when its Cartesian offset
-is unchanged (`0x8c2150`, `0x5762c4`, `0x576c0c`, `0x578964`).
+`SetTargetYOffset` queues a truncated signed Y offset in both titles (PAL5
+export `0x881110`, callback `0x8810f0`; PAL5Q `0x8c2170`, `0x8c2150`).
+It shifts only the look point in live path mode 3 and shifts both eye and
+look in fixed-degree mode 7 (PAL5 `0x576252`, `0x57590a`; PAL5Q
+`0x576c0f`, `0x5762c7`). A new `ChangeCameraFixDegree` clears the Y offset
+even when its Cartesian offset is unchanged (PAL5 `0x577dd7`, PAL5Q
+`0x578967`). The static script audit found no calls in either title.
 
 On mode-3 or mode-7 `ResetLerp`, the port blends from the captured pose toward each
 frame's newly sampled target. It samples elapsed time before advancing it
@@ -1872,3 +2616,71 @@ so simultaneous opposing presses use a fixed tie-break.
 The debug frame is kept separately from the rendered camera and publishes
 a look point 100 units ahead, as both native mode-5 updates do.
 These rules have not been compared against matched live retail.
+
+### Field Lua queries and looping sound
+
+The retail Lua registration tables are installed at PAL5 `0x86d461`–`0x86d511`
+and PAL5Q `0x8a75b1`–`0x8a7661`, covering nine game namespaces per title.
+In both games `npc.GetPos(handle)` returns three numbers in X/Y/Z order,
+truncating each world coordinate toward zero (PAL5 `0x8753f0`, PAL5Q
+`0x8b3a00`). `npc.GetVisible` returns a numeric visibility flag, and
+`player.GetMoney` reads the party balance, not an individual role's state.
+PAL5Q `player.GetAt()` returns the leader's floating-point X/Z facing
+(`0x8a9340`). These getters read current state immediately even while
+PAL5Q is producing a cutscene command queue.
+
+`global.PlaySoundLoop(id, volume)` uses integer percent gain and a looping
+voice (PAL5 `0x87a760`, PAL5Q `0x8b9870`). PAL5Q adds a loop to both its
+last-sound and last-loop histories; `StopLastLoopSound` (`0x8b9b90`) can
+stop the latest loop without interrupting a newer one-shot. In PAL5,
+`StopLastSound` also addresses loop voices.
+
+`global.SetSoundVolume(percent)` truncates its argument, divides by 100,
+and multiplies by 0.8 in both retail builds (PAL5 `0x879e80`, PAL5Q
+`0x8b8ec0`). The native setter stores the result only if it falls in
+0–1, and voice startup multiplies the stored gain by the per-play gain
+(PAL5 `0x6c2429`, PAL5Q `0x6c3eb9`). Yaobow applies this to newly started
+`PlaySound` and `PlaySoundLoop` voices, without changing active voices
+or saved audio settings. PAL5 `mainline/m036_5.lua` calls the setter at
+lines 5 and 71.
+
+PAL5Q-only `global.GetMusicVolume()` (`0x8ba360`) returns the live
+BGM bus gain multiplied by 100 and truncated to an integer. It reads
+the audio manager's `+0x1f8` field, not a track's gain or the saved
+profile setting. Only PAL5Q exports `global.SetMusicVolume(percent)`
+(`0x8bb310` → `0x8bb2c0`). It queues one truncated integer, divides
+by 100 at dispatch, and directly sets the bus. This replaces the
+current bus value rather than multiplying the saved gain. The mixer
+setter (`0x6cbab0`) clamps it and applies it to the active tracks;
+the Lua callback does not alter the scene's fade timers.
+
+Both titles restore the saved music slider (`setting 20 × 0.1`) to
+the bus after starting a different track (`0x82a446`–`0x82a4e2` /
+`0x8607d6`–`0x860872`); the same-track check bypasses that reset.
+The native fade updates instead multiply the slider by the fade
+level and by `0.6` before writing the bus (`0x82b48f`, `0x82b564` /
+`0x861b60`, `0x861c85`). PAL5Q's skipped nonzero-duration `PlayMusic`
+also writes the slider times `0.6`, not an unscaled slider
+(`0x8b9d0e`–`0x8b9d3d`). The per-track percentage remains a
+separate gain.
+
+Yaobow currently fades the individual BGM source and leaves the
+channel at the saved settings gain. Neither is the authoritative
+retail bus: a setter implemented as another source multiplier
+would double-apply the profile gain, and a getter of either
+existing value would disagree during fades and overrides. Implement
+the pair together with a live bus shared by playback, fades and
+settings, without persisting script overrides. Neither PAL5Q
+export had direct shipped calls in the audit.
+
+Both titles export `camera.SetFOV(x, y)` (PAL5 `0x880b60`, PAL5Q
+`0x8c1940`). The queued callbacks truncate both arguments and divide
+each by 1000 before writing RenderWare's independent horizontal and
+vertical view-window half-spans (`0x457b00` in both titles). These are
+half-angle tangents, not degrees or aspect-derived values. Yaobow
+preserves both spans on aspect changes and rejects nonpositive spans.
+
+PAL5Q `camera.SetFOVRate` (`0x8c1a60`) truncates its percentage argument
+and writes the same vertical view-window scale used by the wheel
+(`0x57fda0`). The command works independently of the free-camera setting
+and does not modify the wheel's accumulated lens factor.

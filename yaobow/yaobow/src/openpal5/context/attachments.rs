@@ -9,7 +9,10 @@ use shared::openpal5::asset_loader::WeaponMount;
 
 use crate::openpal5::model_effects::MountedModelEffect;
 
-use super::{Npc, Pal5ScriptContext, WorldEffect, point_light::socket_anchor};
+use super::{
+    Npc, Pal5ScriptContext, WorldEffect,
+    point_light::{find_socket_anchor, socket_anchor},
+};
 
 const FIELD_WEAPON_NAMES: [&str; 2] = ["pal5-field-weapon-1", "pal5-field-weapon-2"];
 
@@ -44,6 +47,47 @@ impl Pal5ScriptContext {
                 self.attach_model(&anchor, name, model, mount_offset(mount));
             }
         }
+    }
+
+    pub fn player_add_ref_item(&self, role: f64, socket: f64, model: f64) {
+        if let Some(anchor) = self.player_ref_item_anchor(role, socket, "AddRefItem") {
+            self.attach_model(
+                &anchor,
+                &player_ref_item_name(socket as u8),
+                model as u32,
+                Transform::new(),
+            );
+        }
+    }
+
+    pub fn player_remove_ref_item(&self, role: f64, socket: f64) {
+        if let Some(anchor) = self.player_ref_item_anchor(role, socket, "RemoveRefItem") {
+            detach_player_ref_item(&anchor, socket as u8);
+        }
+    }
+
+    fn player_ref_item_anchor(
+        &self,
+        role: f64,
+        socket: f64,
+        command: &str,
+    ) -> Option<ComRc<IEntity>> {
+        let role = role.trunc();
+        if !(0.0..=f64::from(u8::MAX)).contains(&socket.trunc())
+            || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&role)
+        {
+            log::warn!("PAL5Q: invalid player.{command} role {role} or socket {socket}");
+            return None;
+        }
+        let Some(player) = self.players.get(&(role as i32)) else {
+            log::warn!("PAL5Q: player.{command} could not find role {role}");
+            return None;
+        };
+        let anchor = find_socket_anchor(player, socket as u8);
+        if anchor.is_none() {
+            log::warn!("PAL5Q: player.{command} could not find socket {socket} on role {role}");
+        }
+        anchor
     }
 
     pub fn npc_add_ref_item(&mut self, handle: f64, socket: f64, model: f64) {
@@ -188,6 +232,15 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn player_stop_se(&mut self, role: f64) {
+        let role = role.trunc();
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&role) {
+            log::warn!("PAL5Q: invalid player.StopSE role {role}");
+            return;
+        }
+        self.player_effects.remove(&(role as i32));
+    }
+
     pub(super) fn update_world_and_player_effects(&mut self, delta_sec: f32) {
         let scene = self.scene.as_ref().map(|scene| scene.scene.clone());
         self.world_effects.retain_mut(|entry| {
@@ -281,6 +334,16 @@ fn world_se_transform(x: f64, y: f64, z: f64, rot_y_deg: f64) -> Option<Transfor
     Some(transform)
 }
 
+fn player_ref_item_name(socket: u8) -> String {
+    format!("pal5-player-ref-item-{socket}")
+}
+
+fn detach_player_ref_item(anchor: &ComRc<IEntity>, socket: u8) {
+    anchor
+        .inner::<CoreEntity>()
+        .detach_first(&player_ref_item_name(socket));
+}
+
 fn attach_at_socket(anchor: &ComRc<IEntity>, name: &str, offset: Transform, model: ComRc<IEntity>) {
     let node = CoreEntity::create(name.into(), true);
     *node.transform().borrow_mut() = offset;
@@ -303,6 +366,32 @@ fn mount_offset(mount: WeaponMount) -> Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_ref_item_removal_preserves_later_items_and_the_equipped_weapon() {
+        let anchor = CoreEntity::create("player hand".into(), true);
+        for (name, model) in [
+            (FIELD_WEAPON_NAMES[0].to_owned(), "equipped"),
+            (player_ref_item_name(b'1'), "older"),
+            (player_ref_item_name(b'1'), "newer"),
+            (player_ref_item_name(b'2'), "other socket"),
+        ] {
+            attach_at_socket(
+                &anchor,
+                &name,
+                Transform::new(),
+                CoreEntity::create(model.into(), true),
+            );
+        }
+
+        detach_player_ref_item(&anchor, b'1');
+
+        let children = anchor.children();
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].children()[0].name(), "equipped");
+        assert_eq!(children[1].children()[0].name(), "newer");
+        assert_eq!(children[2].children()[0].name(), "other socket");
+    }
 
     #[test]
     fn pal5_attachment_follows_socket_pose_with_native_rotation_order() {
@@ -379,6 +468,7 @@ mod tests {
             appear: super::super::actors::AppearFade::default(),
             model_id: 0,
             source_id: 0,
+            field_monster: false,
             collision_mask: 0,
             model_scale: Vec3::new(1., 1., 1.),
             facing: Vec3::new(0., 0., 1.),

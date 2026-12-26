@@ -118,6 +118,7 @@ pub struct AssetLoader {
     pub index: HashMap<u32, AssetItem>,
     clump_pipeline_by_path: HashMap<String, Option<bool>>,
     npc_models: HashMap<i32, NpcModel>,
+    npc_template_queries: HashMap<i32, NpcTemplateQueries>,
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
@@ -128,6 +129,7 @@ pub struct AssetLoader {
     weapon_mounts: HashMap<usize, WeaponMount>,
     titles: BTreeMap<i32, TitleDefinition>,
     strings: HashMap<i32, String>,
+    item_names: HashMap<i32, Vec<u8>>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
     animations: RoleAnimations,
@@ -184,6 +186,7 @@ impl AssetLoader {
             None => VideoOptions::default(),
         };
         let npc_models = load_npc_models(&vfs);
+        let npc_template_queries = load_npc_template_queries(&vfs);
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts, map_indoor_flags) = load_map_info(&vfs);
         let terrain_textures = load_terrain_textures(&vfs);
@@ -200,6 +203,7 @@ impl AssetLoader {
             .map(|raw| parse_weapon_mounts(&decode_gbk(raw)))
             .unwrap_or_default();
         let strings = load_strings(&vfs);
+        let item_names = load_item_names(&vfs);
         let titles = if prequel {
             match vfs.read_to_end("/Config/Data/title.xml") {
                 Ok(raw) => parse_title_definitions(&decode_gbk(raw)),
@@ -221,6 +225,7 @@ impl AssetLoader {
             index,
             clump_pipeline_by_path,
             npc_models,
+            npc_template_queries,
             npc_names,
             map_names,
             map_scripts,
@@ -231,6 +236,7 @@ impl AssetLoader {
             weapon_mounts,
             titles,
             strings,
+            item_names,
             music_paths,
             sound_paths,
             animations,
@@ -502,6 +508,14 @@ impl AssetLoader {
             .map(|npc| npc.default_animation)
     }
 
+    pub fn npc_flight_flag(&self, npc_id: i32) -> Option<i32> {
+        Some(self.npc_template_queries.get(&npc_id)?.flight_flag)
+    }
+
+    pub fn npc_portrait_id(&self, npc_id: i32) -> Option<i32> {
+        Some(self.npc_template_queries.get(&npc_id)?.portrait_id)
+    }
+
     pub fn npc_collision_extents(&self, npc_id: i32) -> Option<[f32; 2]> {
         self.npc_models.get(&npc_id)?.collision_extents
     }
@@ -528,6 +542,10 @@ impl AssetLoader {
 
     pub fn string(&self, string_id: i32) -> Option<&str> {
         self.strings.get(&string_id).map(String::as_str)
+    }
+
+    pub fn item_name_gbk(&self, item_id: i32) -> Option<&[u8]> {
+        self.item_names.get(&item_id).map(Vec::as_slice)
     }
 
     pub fn animation_path(&self, model_id: i32, animation_id: i32) -> Option<&str> {
@@ -1087,6 +1105,42 @@ fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, NpcModel> {
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct NpcTemplateQueries {
+    flight_flag: i32,
+    portrait_id: i32,
+}
+
+fn load_npc_template_queries(vfs: &MiniFs) -> HashMap<i32, NpcTemplateQueries> {
+    let mut templates = HashMap::new();
+    for path in ["/Config/Data/npcdata.xml", "/Config/Data/msdata.xml"] {
+        let Ok(raw) = vfs.read_to_end(path) else {
+            continue;
+        };
+        templates.extend(decode_gbk(raw).lines().filter_map(|row| {
+            let id = xml_attr(row, "编号")?.parse::<i32>().ok()?;
+            let integer = |attr: &str| {
+                let value = xml_attr(row, attr).unwrap_or_default();
+                if value.trim().is_empty() {
+                    return 0;
+                }
+                value.trim().parse().unwrap_or_else(|err| {
+                    log::warn!("PAL5: invalid {attr} '{value}' for NPC template {id}: {err}");
+                    0
+                })
+            };
+            Some((
+                id,
+                NpcTemplateQueries {
+                    flight_flag: integer("飞行"),
+                    portrait_id: integer("情报图示id"),
+                },
+            ))
+        }));
+    }
+    templates
+}
+
 fn parse_npc_model(row: &str) -> Option<(i32, NpcModel)> {
     let id = xml_attr(row, "编号")?.parse().ok()?;
     let model_id = xml_attr(row, "模型id")?.parse().ok()?;
@@ -1340,6 +1394,54 @@ fn parse_mstteam_xml(text: &str) -> HashMap<u32, BattleTeam> {
         );
     }
     teams
+}
+
+fn load_item_names(vfs: &MiniFs) -> HashMap<i32, Vec<u8>> {
+    let raw = match vfs.read_to_end("/Config/Data/item.xml") {
+        Ok(raw) => raw,
+        Err(err) => {
+            log::warn!("PAL5: could not load item.xml: {err}");
+            return HashMap::new();
+        }
+    };
+    let mut items = HashMap::new();
+    for row in decode_gbk(raw).lines().map(str::trim_start) {
+        let Some(attributes) = row
+            .strip_prefix("<row")
+            .filter(|rest| rest.starts_with(|ch: char| ch.is_ascii_whitespace()))
+        else {
+            continue;
+        };
+        let mut id = None;
+        let mut name = "";
+        let mut parts = attributes.split('"');
+        while let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+            match key.trim().strip_suffix('=').map(str::trim_end) {
+                Some("编号") => id = Some(value),
+                Some("名称") => name = value,
+                _ => {}
+            }
+        }
+        let Some(id) = id else {
+            continue;
+        };
+        let id = id.trim();
+        let id = if id.is_empty() {
+            0
+        } else if let Ok(id) = id.parse::<i32>() {
+            id
+        } else {
+            log::warn!("PAL5: invalid item ID '{id}' in item.xml");
+            continue;
+        };
+        let (name, _, had_errors) = encoding_rs::GBK.encode(name);
+        if had_errors {
+            log::warn!("PAL5: invalid GBK name for item {id}");
+            continue;
+        }
+        items.entry(id).or_insert_with(|| name.into_owned());
+    }
+    items
 }
 
 fn load_strings(vfs: &MiniFs) -> HashMap<i32, String> {
@@ -1654,6 +1756,61 @@ fn load_role_table(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn item_names_preserve_gbk_bytes_and_use_the_first_matching_id() {
+        let mut package = mini_fs::RamFs::new();
+        let (xml, _, _) = encoding_rs::GBK.encode(
+            r#"<row 编号="7" 名称="测试" 描述="Other text" />
+               <row 编号="7" 名称="Later duplicate" />
+               <row 编号="8" 名称="" />
+               <row 符编号="9" 名称="Not an item ID" />
+               <row	编号 = "10" 名称="Whitespace" />
+               <row 编号="" 名称="" />"#,
+        );
+        package.touch("item.xml", xml.as_ref());
+        let names = load_item_names(&MiniFs::new(false).mount("/Config/Data", package));
+        assert_eq!(names[&7], b"\xb2\xe2\xca\xd4");
+        assert!(names[&8].is_empty());
+        assert!(!names.contains_key(&9));
+        assert_eq!(names[&10], b"Whitespace");
+        assert!(names[&0].is_empty());
+    }
+
+    #[test]
+    fn npc_template_queries_read_both_tables_in_retail_order() {
+        let mut package = mini_fs::RamFs::new();
+        for (path, xml) in [
+            (
+                "npcdata.xml",
+                r#"<row 编号="7" 飞行="-2" 情报图示id="-4" />
+                   <row 编号="8" 飞行="1" 情报图示id="41" />
+                   <row 编号="9" />"#,
+            ),
+            (
+                "msdata.xml",
+                r#"<row 编号="8" 飞行="" 情报图示id="" />
+                   <row 编号="10" 飞行="1" 情报图示id="8194" 战斗头像id="9000" />"#,
+            ),
+        ] {
+            let (bytes, _, _) = encoding_rs::GBK.encode(xml);
+            package.touch(path, bytes.as_ref());
+        }
+        let vfs = MiniFs::new(false).mount("/Config/Data", package);
+        assert_eq!(
+            load_npc_template_queries(&vfs),
+            [(7, -2, -4), (8, 0, 0), (9, 0, 0), (10, 1, 8194)]
+                .into_iter()
+                .map(|(id, flight_flag, portrait_id)| (
+                    id,
+                    NpcTemplateQueries {
+                        flight_flag,
+                        portrait_id
+                    }
+                ))
+                .collect()
+        );
+    }
 
     #[test]
     fn server_map_prefers_loose_files_and_falls_back_on_open_failure() {

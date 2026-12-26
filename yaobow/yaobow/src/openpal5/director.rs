@@ -12,6 +12,7 @@ use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
 use radiance::utils::free_view::FreeViewController;
+use shared::GameType;
 
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
@@ -39,7 +40,7 @@ pub struct Pal5StoryDirector {
     input: Rc<RefCell<dyn InputEngine>>,
     scene_manager: ComRc<ISceneManager>,
     ui: Rc<UiManager>,
-    return_to_harbor: Option<Box<dyn Fn(f32) -> ComRc<IDirector>>>,
+    return_to_title: Option<Box<dyn Fn(f32) -> ComRc<IDirector>>>,
     title_water_time: Cell<f32>,
 }
 
@@ -83,13 +84,13 @@ impl Pal5StoryDirector {
             input,
             scene_manager,
             ui,
-            return_to_harbor: None,
+            return_to_title: None,
             title_water_time: Cell::new(0.0),
         })
     }
 
-    pub(super) fn set_harbor_return(&mut self, create: impl Fn(f32) -> ComRc<IDirector> + 'static) {
-        self.return_to_harbor = Some(Box::new(create));
+    pub(super) fn set_title_return(&mut self, create: impl Fn(f32) -> ComRc<IDirector> + 'static) {
+        self.return_to_title = Some(Box::new(create));
     }
 
     pub(super) fn set_title_water_time(&self, seconds: f32) {
@@ -205,7 +206,8 @@ impl IDirectorImpl for Pal5StoryDirector {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
 
-        if self.return_to_harbor.is_some() {
+        if self.return_to_title.is_some() && self.world.context().borrow().game() == GameType::PAL5Q
+        {
             self.title_water_time
                 .set(self.title_water_time.get() + effective_dt);
         }
@@ -227,8 +229,8 @@ impl IDirectorImpl for Pal5StoryDirector {
         {
             StoryStepOutcome::Continue => None,
             StoryStepOutcome::RestartRequested => {
-                let Some(create) = &self.return_to_harbor else {
-                    log::error!("PAL5Q: story director has no harbor return factory");
+                let Some(create) = &self.return_to_title else {
+                    log::error!("PAL5: story director has no title return factory");
                     self.world.finish_story_frame(effective_dt);
                     return None;
                 };

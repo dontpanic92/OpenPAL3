@@ -14,9 +14,11 @@ mod actors;
 mod attachments;
 mod camera;
 mod difficulty;
+mod help;
 mod path_camera;
 pub(super) mod point_light;
 mod scene_title;
+mod screen_filter;
 mod ui;
 
 pub use ui::decode_gbk;
@@ -62,6 +64,12 @@ struct Dialog {
     visible_text: String,
     font_size_px: Option<f32>,
     portrait: Option<(u32, usize)>,
+    timeout: Option<DialogTimeout>,
+}
+
+struct DialogTimeout {
+    duration: f32,
+    elapsed: f32,
 }
 
 struct Npc {
@@ -73,6 +81,7 @@ struct Npc {
     appear: actors::AppearFade,
     model_id: i32,
     source_id: i32,
+    field_monster: bool,
     collision_mask: i32,
     model_scale: Vec3,
     facing: Vec3,
@@ -98,17 +107,36 @@ struct WorldEffect {
     effect: super::model_effects::MountedModelEffect,
 }
 
+struct ScriptSound {
+    source: Box<dyn AudioMemorySource>,
+    looping: bool,
+}
+
+fn script_sound_volume(volume: f64) -> Option<f32> {
+    let gain = ((volume.trunc() as f32 / 100.0) as f64 * 0.8) as f32;
+    (0.0..=1.0).contains(&gain).then_some(gain)
+}
+
+fn stop_last_loop_sound(sounds: &mut Vec<ScriptSound>) {
+    if let Some(index) = sounds.iter().rposition(|sound| sound.looping) {
+        sounds.remove(index).source.stop();
+    }
+}
+
 enum DeferredScriptCommand {
     Call(u32),
+    PushParam(i32),
     Flag(i32, i32),
     AddTimer(f32, u32),
     ClearTimer,
+    PauseTimer(bool),
     ScreenFade(ScreenFadeCommand),
 }
 
 enum ScreenFadeCommand {
     SetMode(ScreenFadeMode, bool, f32),
     SetTarget(f32),
+    Clear,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,6 +167,7 @@ struct PrequelScreenFade {
 impl PrequelScreenFade {
     fn apply(&mut self, command: ScreenFadeCommand) {
         match command {
+            ScreenFadeCommand::Clear => self.mode = None,
             ScreenFadeCommand::SetTarget(target) => self.target = (target >= 0.0).then_some(target),
             ScreenFadeCommand::SetMode(mode, true, speed) => {
                 if self.target.take().is_none() {
@@ -175,14 +204,18 @@ impl PrequelScreenFade {
 #[derive(Default)]
 struct WorldScriptSchedule {
     commands: VecDeque<DeferredScriptCommand>,
+    script_param: i32,
     timers: super::script_timers::ScriptTimers<u32>,
+    timers_paused: bool,
     expired_timers: VecDeque<u32>,
     screen_fade: PrequelScreenFade,
 }
 
 impl WorldScriptSchedule {
     fn advance(&mut self, dt: f32) {
-        if let Some(script) = self.timers.advance(dt) {
+        if !self.timers_paused
+            && let Some(script) = self.timers.advance(dt)
+        {
             self.expired_timers.push_back(script);
         }
     }
@@ -198,7 +231,9 @@ impl WorldScriptSchedule {
                 }
                 DeferredScriptCommand::AddTimer(delay, script) => self.timers.add(delay, script),
                 DeferredScriptCommand::ClearTimer => self.timers.clear(),
+                DeferredScriptCommand::PauseTimer(paused) => self.timers_paused = paused,
                 DeferredScriptCommand::ScreenFade(command) => self.screen_fade.apply(command),
+                DeferredScriptCommand::PushParam(value) => self.script_param = value,
                 DeferredScriptCommand::Call(_) => unreachable!(),
             }
         }
@@ -208,14 +243,33 @@ impl WorldScriptSchedule {
         &mut self,
         flags: &mut HashMap<i32, i32>,
         pending: &mut Option<u32>,
-    ) -> Option<u32> {
+    ) -> Option<(u32, bool)> {
         self.apply_state_commands(flags);
         match self.commands.pop_front() {
-            Some(DeferredScriptCommand::Call(id)) => Some(id),
-            None => pending.take().or_else(|| self.expired_timers.pop_front()),
+            Some(DeferredScriptCommand::Call(id)) => Some((id, true)),
+            None => pending
+                .take()
+                .or_else(|| self.expired_timers.pop_front())
+                .map(|id| (id, false)),
             Some(_) => unreachable!(),
         }
     }
+
+    fn take_script_param(&mut self) -> Option<i32> {
+        (self.script_param > 0).then(|| std::mem::take(&mut self.script_param))
+    }
+}
+
+fn script_param_from_lua(value: f64) -> i32 {
+    fn cvtt_i32(value: f64) -> i32 {
+        if (f64::from(i32::MIN)..-f64::from(i32::MIN)).contains(&value.trunc()) {
+            value as i32
+        } else {
+            i32::MIN
+        }
+    }
+    // The native opcode stores the truncated integer in a float record.
+    cvtt_i32(f64::from(cvtt_i32(value) as f32))
 }
 
 fn motion_speed_from_lua(speed: f64) -> Option<f32> {
@@ -309,6 +363,8 @@ fn title_arg(value: f64) -> Option<i32> {
 pub struct Pal5SaveData {
     pub map_id: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    timer_dialog_seconds: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_time_seconds: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_png: Option<Vec<u8>>,
@@ -386,6 +442,13 @@ struct ActiveBattle {
     fail_script: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+enum ScriptGameState {
+    Field = 1,
+    Battle = 2,
+    Cutscene = 3,
+}
+
 #[derive(Clone, Debug)]
 struct ActiveChoice {
     prompt: String,
@@ -444,6 +507,7 @@ pub struct Pal5ScriptContext {
     map_events: Vec<MapEvent>,
     interactables: Vec<Interactable>,
     active_battle: Option<ActiveBattle>,
+    script_game_state: ScriptGameState,
     active_choice: Option<ActiveChoice>,
     difficulty: difficulty::Difficulty,
     difficulty_picker: Option<difficulty::Picker>,
@@ -475,17 +539,27 @@ pub struct Pal5ScriptContext {
     actdrop: ActDrop,
     dialog: Option<Dialog>,
     dialog_layouts: [ui::DialogLayout; 2],
+    timer_dialog_layout: Option<ui::TimerDialogLayout>,
+    timer_dialog_seconds: Option<f32>,
+    count_dialog_layout: Option<ui::CountDialogLayout>,
+    count_dialog_flag: Option<i32>,
+    picture_dialog: Option<ui::PictureDialog>,
+    help_dialog: Option<help::HelpDialog>,
+    dialog_head_size: Option<[f32; 2]>,
     ui_atlas: ui::UiAtlas,
+    screen_filter: Option<radiance::rendering::MaterialDef>,
     dialog_voice: Option<Box<dyn AudioMemorySource>>,
     scene_title: Option<scene_title::SceneTitle>,
     scene_title_sprites: scene_title::SceneTitleSprites,
     anykey_latch: bool,
+    dialog_skip_enabled: bool,
 
     bgm: Box<dyn AudioMemorySource>,
     scripted_music_id: Option<i32>,
-    music_fade_remaining: Option<f32>,
-    music_fade_duration: f32,
-    sounds: Vec<RefCell<Box<dyn AudioMemorySource>>>,
+    music_track_gain: f32,
+    music_fade: Option<MusicFade>,
+    sounds: Vec<ScriptSound>,
+    script_sound_gain: f32,
     video_player: Box<VideoPlayer>,
     movie_texture: Option<TextureId>,
     wide_screen: bool,
@@ -495,11 +569,13 @@ pub struct Pal5ScriptContext {
     opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
+    last_interaction_handle: i32,
     npc_effect_table: Option<Vec<u8>>,
     script_schedule: WorldScriptSchedule,
     needs_vm_reset: bool,
     finished: bool,
-    return_to_harbor: bool,
+    restart_requested: bool,
+    autosave_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -530,6 +606,8 @@ impl Pal5ScriptContext {
         let bgm = audio_engine.create_source();
         let video_player = component_factory.create_video_player();
         let dialog_layouts = ui::load_dialog_layouts(asset_loader.vfs());
+        let timer_dialog_layout = ui::load_timer_dialog_layout(asset_loader.vfs());
+        let count_dialog_layout = ui::load_count_dialog_layout(asset_loader.vfs());
         let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
         let config = shared::config::YaobowConfig::load();
         let camera_settings = config.game.get(game.config_key());
@@ -579,6 +657,7 @@ impl Pal5ScriptContext {
             map_events: Vec::new(),
             interactables: Vec::new(),
             active_battle: None,
+            script_game_state: ScriptGameState::Field,
             active_choice: None,
             difficulty: difficulty::Difficulty::default(),
             difficulty_picker: None,
@@ -608,16 +687,26 @@ impl Pal5ScriptContext {
             actdrop: ActDrop::new(),
             dialog: None,
             dialog_layouts,
+            timer_dialog_layout,
+            timer_dialog_seconds: None,
+            count_dialog_layout,
+            count_dialog_flag: None,
+            picture_dialog: None,
+            help_dialog: None,
+            dialog_head_size: None,
             ui_atlas,
+            screen_filter: None,
             dialog_voice: None,
             scene_title: None,
             scene_title_sprites: HashMap::new(),
             anykey_latch: false,
+            dialog_skip_enabled: true,
             bgm,
             scripted_music_id: None,
-            music_fade_remaining: None,
-            music_fade_duration: 0.0,
+            music_track_gain: 1.0,
+            music_fade: None,
             sounds: Vec::new(),
+            script_sound_gain: 1.0,
             video_player,
             movie_texture: None,
             wide_screen: false,
@@ -626,11 +715,13 @@ impl Pal5ScriptContext {
             opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
+            last_interaction_handle: -1,
             npc_effect_table: None,
             script_schedule: WorldScriptSchedule::default(),
             needs_vm_reset: false,
             finished: false,
-            return_to_harbor: false,
+            restart_requested: false,
+            autosave_requested: false,
         }
     }
 
@@ -645,19 +736,23 @@ impl Pal5ScriptContext {
     }
 
     pub(super) fn global_restart(&mut self) {
-        self.return_to_harbor = true;
+        self.restart_requested = true;
     }
 
-    pub(super) fn take_return_to_harbor(&mut self) -> bool {
-        std::mem::take(&mut self.return_to_harbor)
+    pub(super) fn take_restart_requested(&mut self) -> bool {
+        std::mem::take(&mut self.restart_requested)
     }
 
     pub(super) fn stop_presentation(&mut self) {
+        self.screen_filter = None;
         self.dismiss_dialog();
+        self.picture_dialog = None;
+        self.help_dialog = None;
         self.bgm.stop();
+        self.music_fade = None;
         self.scripted_music_id = None;
-        for sound in &self.sounds {
-            sound.borrow_mut().stop();
+        for mut sound in self.sounds.drain(..) {
+            sound.source.stop();
         }
         self.video_player.stop();
     }
@@ -718,12 +813,26 @@ impl Pal5ScriptContext {
     }
 
     pub(super) fn script_ready(&self) -> bool {
-        !self.is_sleeping() && (self.is_script_active() || self.has_pending_script())
+        !self.is_sleeping()
+            && !self.script_picture_modal_open()
+            && (self.is_script_active() || self.has_pending_script())
     }
 
-    pub fn take_pending_script(&mut self) -> Option<u32> {
+    pub(super) fn take_pending_script(&mut self) -> Option<(u32, bool)> {
         self.script_schedule
             .next_script(&mut self.flags, &mut self.pending_script)
+    }
+
+    pub(super) fn take_script_param(&mut self) -> Option<i32> {
+        self.script_schedule.take_script_param()
+    }
+
+    pub fn global_push_param(&mut self, value: f64) {
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::PushParam(script_param_from_lua(
+                value,
+            )));
     }
 
     pub(super) fn defer_script_call(&mut self, id: u32) {
@@ -793,6 +902,7 @@ impl Pal5ScriptContext {
     pub fn snapshot_save_data(&self) -> Pal5SaveData {
         Pal5SaveData {
             map_id: self.current_map_id.unwrap_or(14),
+            timer_dialog_seconds: self.timer_dialog_seconds,
             play_time_seconds: self.play_time_seconds,
             thumbnail_png: None,
             player_pos: [self.player_pos.x, self.player_pos.y, self.player_pos.z],
@@ -830,6 +940,10 @@ impl Pal5ScriptContext {
         self.write_save(&path)?;
         log::info!("PAL5: saved slot {} to {}", slot, path.display());
         Ok(path)
+    }
+
+    pub(super) fn player_auto_save(&mut self) {
+        self.autosave_requested = true;
     }
 
     pub(super) fn write_save(&self, path: &std::path::Path) -> anyhow::Result<()> {
@@ -882,6 +996,13 @@ impl Pal5ScriptContext {
     }
 
     pub fn apply_save_data(&mut self, data: Pal5SaveData) {
+        self.screen_filter = None;
+        self.autosave_requested = false;
+        self.count_dialog_flag = None;
+        self.timer_dialog_seconds = data
+            .timer_dialog_seconds
+            .filter(|seconds| seconds.is_finite())
+            .map(f32::trunc);
         if self.play_time_seconds.is_some() {
             self.play_time_seconds = Some(
                 data.play_time_seconds
@@ -892,7 +1013,10 @@ impl Pal5ScriptContext {
         self.dismiss_dialog();
         self.scene_title = None;
         self.active_battle = None;
+        self.script_game_state = ScriptGameState::Field;
         self.active_choice = None;
+        self.picture_dialog = None;
+        self.help_dialog = None;
         self.difficulty_picker = None;
         self.difficulty = data.difficulty;
         self.pause_menu_open = false;
@@ -1010,6 +1134,7 @@ impl Pal5ScriptContext {
             || self.is_battle_active()
             || self.is_choice_active()
             || self.is_difficulty_picker_active()
+            || self.script_picture_modal_open()
         {
             return;
         }
@@ -1034,6 +1159,8 @@ impl Pal5ScriptContext {
     pub fn fast_forward_skip(&mut self) {
         self.sleep_sec = 0.0;
         self.dismiss_dialog();
+        self.picture_dialog = None;
+        self.help_dialog = None;
         self.scene_title = None;
         if self.video_player.get_state() != VideoStreamState::Stopped {
             self.video_player.stop();
@@ -1083,6 +1210,10 @@ impl Pal5ScriptContext {
         }
         self.anykey_latch = self.anykey_pressed()
             || (self.dialog.is_some() && self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left));
+        // Consume dialog advance before the Lua wait can clear the frame's input latch.
+        if self.dialog_skip_enabled && self.dialog.is_some() && self.anykey_latch {
+            self.dismiss_dialog();
+        }
         self.advance_script_wait(delta_sec, self.anykey_latch);
 
         let world_dt = delta_sec * self.motion_speed;
@@ -1093,6 +1224,7 @@ impl Pal5ScriptContext {
             && self.dialog.is_none()
             && self.active_battle.is_none()
             && self.active_choice.is_none()
+            && !self.script_picture_modal_open()
             && !self.is_movie_playing();
         if can_free_roam
             && self
@@ -1130,7 +1262,10 @@ impl Pal5ScriptContext {
         }
         self.translate_debug_camera(free_roam, delta_sec);
 
-        if self.game() == GameType::PAL5Q && !self.opening_title_fade_complete {
+        if self.game() == GameType::PAL5Q
+            && (!self.opening_title_fade_complete
+                || self.script_schedule.screen_fade.mode.is_none())
+        {
             let (opacity, white) = self
                 .script_schedule
                 .screen_fade
@@ -1147,11 +1282,14 @@ impl Pal5ScriptContext {
         self.update_video();
         let dialog_inset = self.update_wide_screen();
         self.update_scene_title(world_dt);
-        self.update_dialog(dialog_inset);
+        self.update_timer_dialog(delta_sec);
+        self.update_dialog(delta_sec, dialog_inset);
         self.update_battle();
         self.update_choice();
         self.update_pause_menu();
         self.update_difficulty_picker();
+        self.update_picture_dialog(delta_sec);
+        self.update_help_dialog();
     }
 
     pub(super) fn finish_world_frame(&mut self, delta_sec: f32, mode: WorldFrameMode) {
@@ -1165,6 +1303,7 @@ impl Pal5ScriptContext {
             }
             WorldFrameMode::Interactive => {}
         }
+        self.draw_count_dialog();
         self.update_world_and_player_effects(world_dt);
         self.update_player_point_light(world_dt);
         self.advance_camera_pull(world_dt);
@@ -1192,6 +1331,13 @@ impl Pal5ScriptContext {
             scene.update_atmosphere(world_dt, self.player_pos, self.cam_eye, self.cam_look);
         }
         self.update_camera_effects(world_dt);
+        self.submit_screen_filter();
+        if self.scene_loaded
+            && std::mem::take(&mut self.autosave_requested)
+            && let Err(error) = self.save_to_slot(0)
+        {
+            log::warn!("PAL5: automatic save failed: {error:#}");
+        }
     }
 
     pub(super) fn update_camera_effects(&mut self, delta_sec: f32) {
@@ -1305,33 +1451,29 @@ impl Pal5ScriptContext {
                 || input.get_key_state(Key::GamePadSouth).pressed()
         };
         if interact {
-            if let Some(script_id) = select_nearest_interactable(&self.interactables, pos, |h| {
-                self.npcs.get(&h).is_some_and(|npc| npc.disabled)
-            }) {
+            if let Some((handle, script_id)) =
+                select_nearest_interactable(&self.interactables, pos, |h| {
+                    self.npcs.get(&h).is_some_and(|npc| npc.disabled)
+                })
+            {
+                self.last_interaction_handle = handle;
                 self.queue_script(script_id);
             }
         }
     }
 
     fn update_audio(&mut self, delta_sec: f32) {
-        for s in &self.sounds {
-            s.borrow_mut().update();
+        for sound in &mut self.sounds {
+            sound.source.update();
         }
         self.sounds
-            .retain(|s| s.borrow().state() != AudioSourceState::Stopped);
+            .retain(|sound| sound.source.state() != AudioSourceState::Stopped);
         self.bgm.update();
-        if let Some(remaining) = self.music_fade_remaining.as_mut() {
-            *remaining = (*remaining - delta_sec).max(0.0);
-            let gain = if self.music_fade_duration > 0.0 {
-                music_fade_gain(*remaining, self.music_fade_duration)
-            } else {
-                0.0
-            };
-            self.bgm.set_gain(gain);
-            if *remaining == 0.0 {
-                self.bgm.stop();
-                self.scripted_music_id = None;
-                self.music_fade_remaining = None;
+        if let Some(fade) = self.music_fade.as_mut() {
+            self.bgm
+                .set_gain(fade.advance(delta_sec, self.music_track_gain));
+            if fade.elapsed >= fade.duration {
+                self.music_fade = None;
             }
         }
     }
@@ -1462,6 +1604,7 @@ impl Pal5ScriptContext {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
         }
         self.cinematic_lighting = true;
+        self.script_game_state = ScriptGameState::Cutscene;
         if let Some(scene) = &self.scene {
             scene.apply_cinematic_lighting(&self.asset_loader, true);
         }
@@ -1470,6 +1613,7 @@ impl Pal5ScriptContext {
 
     pub fn global_end_scene(&mut self) {
         self.cinematic_lighting = false;
+        self.script_game_state = ScriptGameState::Field;
         if let Some(scene) = &self.scene {
             scene.enable_prelight(true);
         }
@@ -1497,26 +1641,51 @@ impl Pal5ScriptContext {
         self.wide_screen = on != 0.0;
     }
 
-    pub fn global_play_music(&mut self, music_id: f64, _vol: f64) {
+    pub fn global_play_music(&mut self, music_id: f64, volume: f64) {
+        self.play_script_music(music_id, volume, 0.0);
+    }
+
+    pub(super) fn play_script_music(&mut self, music_id: f64, volume: f64, fade_ms: f64) {
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        if ![music_id, volume, fade_ms]
+            .into_iter()
+            .all(|arg| range.contains(&arg.trunc()))
+        {
+            log::warn!("PAL5: invalid PlayMusic({music_id}, {volume}, {fade_ms})");
+            return;
+        }
         let id = music_id as i32;
-        if id < 0 {
-            self.music_fade_remaining = None;
+        if id == -1 {
+            self.music_fade = None;
             self.bgm.stop();
             self.scripted_music_id = None;
             return;
         }
-        self.music_fade_remaining = None;
-        match self.asset_loader.load_music(id) {
-            Ok((data, codec)) => {
-                self.bgm.set_data(data, codec);
-                self.bgm.set_gain(1.0);
-                self.bgm.play(true);
-                self.scripted_music_id = Some(id);
-                if self.game == shared::GameType::PAL5Q {
-                    super::profile::unlock_soundtrack(self.game, id as u32);
-                }
+        if self.scripted_music_id == Some(id) && self.bgm.state() != AudioSourceState::Stopped {
+            if fade_ms.trunc() != 0.0 {
+                self.start_music_fade(fade_ms, 0.0, 100.0, true);
             }
-            Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
+            return;
+        }
+        let (data, codec) = match self.asset_loader.load_music(id) {
+            Ok(music) => music,
+            Err(e) => {
+                log::error!("PAL5: PlayMusic({id}) failed: {e}");
+                return;
+            }
+        };
+        self.music_fade = None;
+        self.music_track_gain = volume.trunc() as f32 / 100.0;
+        self.bgm.set_data(data, codec);
+        if fade_ms.trunc() != 0.0 {
+            self.start_music_fade(fade_ms, 0.0, 100.0, true);
+        } else {
+            self.bgm.set_gain(self.music_track_gain);
+        }
+        self.bgm.play(true);
+        self.scripted_music_id = Some(id);
+        if self.game == shared::GameType::PAL5Q {
+            super::profile::unlock_soundtrack(self.game, id as u32);
         }
     }
 
@@ -1524,22 +1693,36 @@ impl Pal5ScriptContext {
         f64::from(self.scripted_music_id.unwrap_or(0))
     }
 
-    pub fn global_get_game_stat(&mut self) -> f64 {
-        0.0
+    pub fn global_get_game_stat(&self) -> f64 {
+        f64::from(self.script_game_state as u8)
     }
 
-    pub fn global_music_fade_in(&mut self, _ms: f64) {}
+    pub fn global_music_fade_in(&mut self, ms: f64) {
+        self.start_music_fade(ms, 0.0, 100.0, true);
+    }
 
     pub fn global_music_fade_out(&mut self, ms: f64) {
-        let duration = (ms as f32 / 1000.0).max(0.0);
-        if duration == 0.0 {
-            self.bgm.stop();
-            self.scripted_music_id = None;
-            self.music_fade_remaining = None;
-        } else {
-            self.music_fade_duration = duration;
-            self.music_fade_remaining = Some(duration);
+        self.start_music_fade(ms, 100.0, 0.0, false);
+    }
+
+    pub(super) fn start_music_fade(&mut self, ms: f64, from: f64, to: f64, apply_start: bool) {
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        if ![ms, from, to]
+            .into_iter()
+            .all(|arg| range.contains(&arg.trunc()))
+        {
+            log::warn!("PAL5: invalid music fade ({ms}, {from}, {to})");
+            return;
         }
+        let duration = ms.trunc() as f32 / 1000.0;
+        let from = from.trunc() as f32 / 100.0;
+        let to = to.trunc() as f32 / 100.0;
+        let skipping = self.cutscene_skipping();
+        if skipping || apply_start {
+            self.bgm
+                .set_gain(self.music_track_gain * if skipping { to } else { from });
+        }
+        self.music_fade = (!skipping && duration > 0.0).then(|| MusicFade::new(duration, from, to));
     }
 
     pub fn replace_bgm(&mut self, mut source: Box<dyn AudioMemorySource>) {
@@ -1547,29 +1730,49 @@ impl Pal5ScriptContext {
         self.scripted_music_id = None;
         source.set_gain(1.0);
         self.bgm = source;
-        self.music_fade_remaining = None;
-        self.music_fade_duration = 0.0;
+        self.music_track_gain = 1.0;
+        self.music_fade = None;
     }
 
     pub fn global_play_sound(&mut self, sound_id: f64, volume: f64) {
+        self.play_script_sound("PlaySound", sound_id, volume, false);
+    }
+
+    pub fn global_set_sound_volume(&mut self, volume: f64) {
+        if let Some(gain) = script_sound_volume(volume) {
+            self.script_sound_gain = gain;
+        } else {
+            log::warn!("PAL5: invalid SetSoundVolume value {volume}");
+        }
+    }
+
+    pub fn global_play_sound_loop(&mut self, sound_id: f64, volume: f64) {
+        self.play_script_sound("PlaySoundLoop", sound_id, volume.trunc(), true);
+    }
+
+    fn play_script_sound(&mut self, command: &str, sound_id: f64, volume: f64, looping: bool) {
         let sound_id = sound_id as i32;
         match self.asset_loader.load_sound(sound_id) {
             Ok(Some((data, codec))) => {
                 let mut source = self.audio_engine.create_source();
                 source.set_data(data, codec);
-                source.set_gain((volume as f32 / 100.0).clamp(0.0, 1.0));
-                source.play(false);
-                self.sounds.push(RefCell::new(source));
+                source.set_gain((volume as f32 / 100.0).clamp(0.0, 1.0) * self.script_sound_gain);
+                source.play(looping);
+                self.sounds.push(ScriptSound { source, looping });
             }
-            Ok(None) => log::error!("PAL5: PlaySound({sound_id}) has no sound table entry"),
-            Err(e) => log::error!("PAL5: PlaySound({sound_id}) failed: {e}"),
+            Ok(None) => log::error!("PAL5: {command}({sound_id}) has no sound table entry"),
+            Err(e) => log::error!("PAL5: {command}({sound_id}) failed: {e}"),
         }
     }
 
     pub fn global_stop_last_sound(&mut self) {
-        if let Some(source) = self.sounds.pop() {
-            source.into_inner().stop();
+        if let Some(mut sound) = self.sounds.pop() {
+            sound.source.stop();
         }
+    }
+
+    pub fn global_stop_last_loop_sound(&mut self) {
+        stop_last_loop_sound(&mut self.sounds);
     }
 
     pub fn global_play_cg(&mut self, cg_id: f64) {
@@ -1606,6 +1809,16 @@ impl Pal5ScriptContext {
     }
 
     // ---- command handlers: screen fades --------------------------
+
+    pub(super) fn effect_clear(&mut self) {
+        if self.game() == GameType::PAL5Q {
+            self.script_schedule
+                .commands
+                .push_back(DeferredScriptCommand::ScreenFade(ScreenFadeCommand::Clear));
+        } else {
+            self.actdrop.set_darkness(InterpValue::new(0.0, 0.0, 0.0));
+        }
+    }
 
     fn queue_screen_fade(&mut self, mode: ScreenFadeMode, enable: f64, speed: f64) {
         let speed = speed as f32;
@@ -1674,11 +1887,22 @@ impl Pal5ScriptContext {
     // ---- command handlers: ui ------------------------------------
 
     pub fn map_change_no_script(&mut self, _variant: f64, map_id: f64) {
+        self.count_dialog_flag = None;
         self.ensure_scene(map_id as i32);
     }
 
     pub fn map_get_current_map_id(&mut self) -> f64 {
         self.current_map_id.unwrap_or(0) as f64
+    }
+
+    pub fn map_get_script_id(&self) -> f64 {
+        self.current_map_id
+            .and_then(|map_id| self.asset_loader.map_script_id(map_id))
+            .map_or(0.0, f64::from)
+    }
+
+    pub fn player_get_money(&self) -> f64 {
+        f64::from(self.money)
     }
 
     pub fn global_add_timer(&mut self, delay: f64, script: f64) {
@@ -1702,8 +1926,20 @@ impl Pal5ScriptContext {
             .push_back(DeferredScriptCommand::ClearTimer);
     }
 
+    pub fn global_pause_timer(&mut self, paused: f64) {
+        let paused = paused.trunc();
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&paused) {
+            log::warn!("PAL5Q: invalid PauseTimer value {paused}");
+            return;
+        }
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::PauseTimer(paused != 0.0));
+    }
+
     pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {
         let map_id = map_id as i32;
+        self.count_dialog_flag = None;
         // Clear map triggers before re-running the map script, even when
         // staying on the same map_id, so repeated map.Change calls never
         // accumulate duplicate triggers.
@@ -1711,6 +1947,10 @@ impl Pal5ScriptContext {
         self.interactables.clear();
         self.ensure_scene(map_id);
         self.asset_loader.map_script_id(map_id).unwrap_or(0) as f64
+    }
+
+    pub fn map_clear_script_events(&mut self) {
+        self.map_events.clear();
     }
 
     pub fn map_add_event(&mut self, x: f64, z: f64, radius: f64, script_id: f64, event_type: f64) {
@@ -1751,7 +1991,7 @@ fn select_nearest_interactable(
     interactables: &[Interactable],
     pos: Vec3,
     is_disabled: impl Fn(i32) -> bool,
-) -> Option<u32> {
+) -> Option<(i32, u32)> {
     interactables
         .iter()
         .filter(|item| !is_disabled(item.handle))
@@ -1759,14 +1999,38 @@ fn select_nearest_interactable(
             let dx = pos.x - item.x;
             let dz = pos.z - item.z;
             let dist = (dx * dx + dz * dz).sqrt();
-            (dist <= 95.0).then_some((dist, item.script_id))
+            (dist <= 95.0).then_some((dist, item.handle, item.script_id))
         })
         .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(_, script_id)| script_id)
+        .map(|(_, handle, script_id)| (handle, script_id))
 }
 
-fn music_fade_gain(remaining: f32, duration: f32) -> f32 {
-    (remaining / duration).clamp(0.0, 1.0)
+struct MusicFade {
+    duration: f32,
+    elapsed: f32,
+    from: f32,
+    to: f32,
+}
+
+impl MusicFade {
+    fn new(duration: f32, from: f32, to: f32) -> Self {
+        Self {
+            duration,
+            elapsed: 0.0,
+            from,
+            to,
+        }
+    }
+
+    fn advance(&mut self, dt: f32, track_gain: f32) -> f32 {
+        self.elapsed = (self.elapsed + dt).min(self.duration);
+        let fade_gain = if self.elapsed == self.duration {
+            self.to
+        } else {
+            self.from + (self.to - self.from) * self.elapsed / self.duration
+        };
+        track_gain * fade_gain
+    }
 }
 
 #[cfg(test)]
@@ -1774,6 +2038,39 @@ mod tests {
     use super::actors::actor_look_target;
     use super::ui::{clean_dialog_markup, dialog_canvas};
     use super::*;
+
+    #[test]
+    fn script_sound_volume_uses_native_percent_conversion_and_ignores_out_of_range_values() {
+        assert_eq!(script_sound_volume(0.0), Some(0.0));
+        assert_eq!(script_sound_volume(50.9), Some(0.4));
+        assert_eq!(script_sound_volume(100.0), Some(0.8));
+        assert_eq!(script_sound_volume(125.9), Some(1.0));
+        assert_eq!(script_sound_volume(126.0), None);
+        assert_eq!(script_sound_volume(-1.0), None);
+        assert_eq!(script_sound_volume(f64::NAN), None);
+    }
+
+    #[test]
+    fn stopping_the_latest_loop_keeps_newer_one_shots_in_playback_order() {
+        use radiance::audio::SoftwareAudioEngine;
+
+        let engine = SoftwareAudioEngine::new_headless(44100);
+        let mut sounds: Vec<_> = [true, false, true, false]
+            .into_iter()
+            .map(|looping| ScriptSound {
+                source: engine.create_source(),
+                looping,
+            })
+            .collect();
+        stop_last_loop_sound(&mut sounds);
+        assert_eq!(
+            sounds.iter().map(|sound| sound.looping).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        stop_last_loop_sound(&mut sounds);
+        stop_last_loop_sound(&mut sounds);
+        assert_eq!(sounds.len(), 2);
+    }
 
     #[test]
     fn prequel_white_fade_target_caps_the_current_fade_and_preserves_the_next_start() {
@@ -1792,6 +2089,26 @@ mod tests {
         assert_eq!(fade.advance(0.25), None);
         fade.apply(SetMode(WhiteIn, true, 1.0));
         assert_eq!(fade.advance(0.25), Some((0.75, true)));
+    }
+
+    #[test]
+    fn prequel_effect_clear_disables_the_fade_without_consuming_its_target() {
+        use ScreenFadeCommand::{Clear, SetMode, SetTarget};
+        use ScreenFadeMode::{WhiteIn, WhiteOut};
+
+        let mut schedule = WorldScriptSchedule::default();
+        schedule.screen_fade.apply(SetMode(WhiteOut, true, 1.0));
+        assert_eq!(schedule.screen_fade.advance(0.5), Some((0.5, true)));
+        schedule.commands.extend(
+            [SetTarget(0.4), Clear]
+                .into_iter()
+                .map(DeferredScriptCommand::ScreenFade),
+        );
+        schedule.apply_state_commands(&mut HashMap::new());
+        assert_eq!(schedule.screen_fade.advance(1.0), None);
+
+        schedule.screen_fade.apply(SetMode(WhiteIn, true, 1.0));
+        assert_eq!(schedule.screen_fade.advance(0.125), Some((0.375, true)));
     }
 
     #[test]
@@ -1824,12 +2141,93 @@ mod tests {
         schedule.apply_state_commands(&mut flags);
         assert_eq!(flags[&1], 7);
         schedule.advance(2.0);
-        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(33));
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((33, true))
+        );
         assert_eq!(flags[&1], 7);
         assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
         assert_eq!(flags[&1], 8);
         schedule.advance(1.0);
-        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(44));
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((44, false))
+        );
+    }
+
+    #[test]
+    fn pushed_script_parameters_follow_deferred_call_order() {
+        use DeferredScriptCommand::{Call, PushParam};
+
+        let mut schedule = WorldScriptSchedule::default();
+        let mut flags = HashMap::new();
+        let mut pending = Some(5);
+        schedule.commands.extend([
+            PushParam(script_param_from_lua(16_777_217.9)),
+            Call(10),
+            Call(11),
+            PushParam(3),
+            PushParam(script_param_from_lua(-2.9)),
+            Call(12),
+            PushParam(4),
+        ]);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((10, true))
+        );
+        assert_eq!(schedule.take_script_param(), Some(16_777_216));
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((11, true))
+        );
+        assert_eq!(schedule.take_script_param(), None);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((12, true))
+        );
+        assert_eq!(schedule.take_script_param(), None);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((5, false))
+        );
+        assert_eq!(schedule.take_script_param(), Some(4));
+        assert_eq!(script_param_from_lua(2_147_483_647.0), i32::MIN);
+    }
+
+    #[test]
+    fn timer_pause_freezes_elapsed_time_without_retracting_an_expired_callback() {
+        use DeferredScriptCommand::{AddTimer, Call, PauseTimer};
+
+        let mut schedule = WorldScriptSchedule::default();
+        let mut flags = HashMap::new();
+        let mut pending = None;
+        schedule
+            .commands
+            .extend([AddTimer(0.25, 101), AddTimer(1.0, 102)]);
+        schedule.apply_state_commands(&mut flags);
+        schedule.advance(0.25);
+        schedule.advance(0.25);
+
+        schedule
+            .commands
+            .extend([PauseTimer(true), Call(103), PauseTimer(false)]);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((103, true))
+        );
+        schedule.advance(10.0);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((101, false))
+        );
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
+        schedule.advance(0.5);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
+        schedule.advance(0.25);
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((102, false))
+        );
     }
 
     #[test]
@@ -1845,7 +2243,7 @@ mod tests {
                 handle: 20,
                 x: 40.0,
                 z: 0.0,
-                script_id: 2002,
+                script_id: 1001,
             },
         ];
         let pos = Vec3::new(0.0, 0.0, 0.0);
@@ -1853,12 +2251,12 @@ mod tests {
         // Both enabled: nearest (handle 10) is selected.
         assert_eq!(
             select_nearest_interactable(&interactables, pos, |_| false),
-            Some(1001)
+            Some((10, 1001))
         );
         // Handle 10 disabled: falls through to next nearest enabled interactable (handle 20).
         assert_eq!(
             select_nearest_interactable(&interactables, pos, |h| h == 10),
-            Some(2002)
+            Some((20, 1001))
         );
         // Both disabled: nothing selectable.
         assert_eq!(
@@ -1880,7 +2278,10 @@ mod tests {
         schedule.apply_state_commands(&mut flags);
         schedule.advance(1.0);
         schedule.commands.push_back(ClearTimer);
-        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(33));
+        assert_eq!(
+            schedule.next_script(&mut flags, &mut pending),
+            Some((33, false))
+        );
         schedule.advance(2.0);
         assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
     }
@@ -1996,6 +2397,7 @@ mod tests {
         inventory.insert(2001, 3);
         let mut original = Pal5SaveData {
             map_id: 70,
+            timer_dialog_seconds: Some(26.75),
             play_time_seconds: Some(3723.75),
             thumbnail_png: Some(vec![1, 2, 3]),
             player_pos: [3218.0, 12.5, 1829.0],
@@ -2016,11 +2418,13 @@ mod tests {
         assert_eq!(restored, original);
 
         original.play_time_seconds = None;
+        original.timer_dialog_seconds = None;
         original.thumbnail_png = None;
         original.title_progress = TitleProgress::default();
         original.equipped_titles = EquippedTitles::default();
         let json = serde_json::to_string(&original).expect("serialize PAL5-shaped save");
         assert!(!json.contains("play_time_seconds"));
+        assert!(!json.contains("timer_dialog_seconds"));
         assert!(!json.contains("thumbnail_png"));
         assert!(!json.contains("title_progress"));
         assert!(!json.contains("equipped_titles"));
@@ -2029,10 +2433,26 @@ mod tests {
     }
 
     #[test]
-    fn music_fade_uses_normalized_remaining_time() {
-        assert_eq!(music_fade_gain(1.0, 1.0), 1.0);
-        assert_eq!(music_fade_gain(0.5, 1.0), 0.5);
-        assert_eq!(music_fade_gain(0.0, 1.0), 0.0);
+    fn music_fade_supports_descending_ramps() {
+        let mut fade = MusicFade::new(3.0, 1.0, 0.0);
+        assert_eq!(fade.advance(0.0, 1.0), 1.0);
+        assert_eq!(fade.advance(1.5, 1.0), 0.5);
+        assert_eq!(fade.advance(2.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn music_fade_out_can_end_at_a_nonzero_scripted_level() {
+        let mut fade = MusicFade::new(1.0, 0.8, 0.2);
+        assert_eq!(fade.advance(0.5, 0.5), 0.25);
+        assert_eq!(fade.advance(2.0, 0.5), 0.1);
+    }
+
+    #[test]
+    fn music_fade_preserves_the_scripted_track_gain() {
+        let mut fade = MusicFade::new(3.0, 0.0, 1.0);
+        assert_eq!(fade.advance(0.0, 0.6), 0.0);
+        assert_eq!(fade.advance(1.5, 0.6), 0.3);
+        assert_eq!(fade.advance(1.5, 0.6), 0.6);
     }
 
     #[test]
