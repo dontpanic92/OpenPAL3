@@ -5877,6 +5877,18 @@ and scripted movement retain their existing handling; the fix neither
 runs the native archive initializer on port saves nor changes the
 duration of a load.
 
+`giArenaReadyRestore` (slot 66; 191 decoded shipped callsites) remains
+a no-op in OpenPAL4. On a successful save restore, the transition
+installs the incoming field ready and applies the snapshot, including
+the keyboard reset, in the same director update. The scene manager
+runs the incoming field's first update only after that director
+update returns. Title and system-menu restores and the synchronous
+load path all converge on `OpenPAL4Director::apply_snapshot`.
+This reproduces ready and keyboard admission at the first observable
+field update, not the retail archive-initializer sequence. On normal
+scripted travel, the incoming gate stays closed until `giArenaReady`;
+the restore-only call does not open it or reset input a second time.
+
 A separate descending-owner replay in both retail dumps supplied support
 and segment-hit results, reused the logical actor's loaded animation
 object, and called the next actor prepass (`0x0043ec90` → `0x00442180` →
