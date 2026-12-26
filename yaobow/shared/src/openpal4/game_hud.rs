@@ -325,6 +325,38 @@ impl Pal4GameHud {
                     u[3],
                 );
             }
+            if let Some((sprite, rects)) = self
+                .game
+                .inner::<super::menu_state::Pal4MenuState>()
+                .treasure_minimap_icons()
+            {
+                let left = ox + r.x * scale;
+                let top = oy + r.y * scale;
+                let width = r.w * scale;
+                let height = r.h * scale;
+                let paint_ui = ui.clone();
+                ui.clip_rect(
+                    left,
+                    top,
+                    left + width,
+                    top + height,
+                    ui_action(move || {
+                        for &[l, t, r, b] in &rects {
+                            paint_ui.image_rect(
+                                sprite.com_id(),
+                                left + l * width,
+                                top + t * height,
+                                left + r * width,
+                                top + b * height,
+                                0.,
+                                0.,
+                                1.,
+                                1.,
+                            );
+                        }
+                    }),
+                );
+            }
             if self.game.minimap_viewport(8) > 0.5 {
                 if let Some(arrow) = self.game.minimap_actor_icon() {
                     let cx = r.x + r.w * 0.5;

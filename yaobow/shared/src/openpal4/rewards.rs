@@ -309,7 +309,11 @@ impl ObjectRewards {
     }
 
     pub fn available(&self) -> bool {
-        self.progress.remaining != 0 && self.progress.next_task.is_none()
+        self.has_remaining_research() && self.progress.next_task.is_none()
+    }
+
+    pub(super) fn has_remaining_research(&self) -> bool {
+        self.progress.remaining != 0
     }
 
     fn start(&mut self, leader: usize) -> Result<bool, i32> {

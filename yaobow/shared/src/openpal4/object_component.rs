@@ -18,7 +18,7 @@
 //! [`Pal4Scene`]: super::scene::Pal4Scene
 
 use crosscom::ComRc;
-use fileformats::pal4::gob::GobEntry;
+use fileformats::pal4::gob::{GobEntry, GobFixedProperty, GobProperty};
 use radiance::math::Mat44;
 
 use super::comdef::{IPal4ObjectComponent, IPal4ObjectComponentImpl};
@@ -129,6 +129,19 @@ impl Pal4ObjectComponent {
     /// The object's GOB type tag (`GobObjectType::*`).
     pub fn object_type(&self) -> u32 {
         self.object_type
+    }
+
+    pub(super) fn has_remaining_research(&self) -> bool {
+        self.rewards.as_ref().map_or_else(
+            || {
+                self.entry
+                    .get_property(GobFixedProperty::RESEARCH_NUM)
+                    .and_then(GobProperty::value_i32)
+                    .unwrap_or(-1)
+                    != 0
+            },
+            |rewards| rewards.borrow().has_remaining_research(),
+        )
     }
 
     pub(crate) fn ordered_float_motion(

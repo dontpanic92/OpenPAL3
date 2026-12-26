@@ -1,10 +1,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
+use radiance_scripting::comdef::services::ISprite;
 
 use super::{
     comdef::{
@@ -20,6 +21,7 @@ use super::{
     menu_shell::Pal4MenuShell,
     mission_menu::Pal4MissionMenu,
     random::Pal4CrtRandom,
+    scene::{Pal4Scene, TREASURE_MINIMAP_GROUP},
     session::{MinimapUpdate, Pal4Session},
     system_menu::Pal4SystemMenu,
 };
@@ -41,6 +43,8 @@ pub struct Pal4MenuState {
     minimap_playthrough: Cell<u64>,
     minimap_actor_icon:
         RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
+    minimap_scene: RefCell<Weak<RefCell<Pal4Scene>>>,
+    minimap_treasure_icon: RefCell<Option<Option<ComRc<ISprite>>>>,
     pub(super) leap_hud: Cell<super::leap_hud::LeapHudState>,
     scratch: RefCell<String>,
     audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
@@ -172,6 +176,14 @@ fn minimap_texel(def: &MiniMapDef, width: u32, height: u32, x: f32, z: f32) -> O
         .then(|| (px as u32, py as u32))
 }
 
+fn minimap_icon_rect(def: &MiniMapDef, center: (u32, u32), (x, z): (f32, f32)) -> [f32; 4] {
+    let left =
+        ((x - def.min_x) / def.scale).trunc() - center.0 as f32 + (MINIMAP_VIEW / 2) as f32 - 8.;
+    let top =
+        ((z - def.min_z) / def.scale).trunc() - center.1 as f32 + (MINIMAP_VIEW / 2) as f32 - 8.;
+    [left, top, left + 16., top + 16.].map(|edge| edge / MINIMAP_VIEW as f32)
+}
+
 /// Native `palColorMiniMapManager` (`0x40c388`, `0x40df3b`) world-to-viewport crop:
 /// returns `[dx0, dy0, dx1, dy1, u0, v0, u1, v1, has_actor]`.
 pub fn compute_minimap_viewport(
@@ -291,6 +303,8 @@ impl Pal4MenuState {
             minimap_textures: RefCell::new(HashMap::new()),
             minimap_playthrough: Cell::new(0),
             minimap_actor_icon: RefCell::new(None),
+            minimap_scene: RefCell::new(Weak::new()),
+            minimap_treasure_icon: RefCell::new(None),
             leap_hud: Cell::default(),
             scratch: RefCell::new(String::new()),
             audio_mix,
@@ -500,6 +514,50 @@ impl Pal4MenuState {
 
     pub(super) fn request_field_skill(&self) {
         self.session.borrow().request_field_skill();
+    }
+
+    pub(super) fn bind_minimap_scene(&self, scene: Weak<RefCell<Pal4Scene>>) {
+        *self.minimap_scene.borrow_mut() = scene;
+    }
+
+    pub(super) fn treasure_minimap_icons(&self) -> Option<(ComRc<ISprite>, Vec<[f32; 4]>)> {
+        let scene = self.minimap_scene.borrow().upgrade()?;
+        let scene = scene.borrow();
+        let mut icons = scene.field_minimap_icons(TREASURE_MINIMAP_GROUP).peekable();
+        icons.peek()?;
+        let block = self.load_minimap_block()?;
+        let layer = block.active_layer()?;
+        let def = layer.def?;
+        let center = layer.view.borrow().as_ref()?.center?;
+        let rects = icons
+            .map(|pos| minimap_icon_rect(&def, center, pos))
+            .filter(|[l, t, r, b]| *l < 1. && *t < 1. && *r > 0. && *b > 0.)
+            .collect::<Vec<_>>();
+        if rects.is_empty() {
+            return None;
+        }
+        let mut cached = self.minimap_treasure_icon.borrow_mut();
+        if cached.is_none() {
+            let loader = self.loader.borrow();
+            let uploader = self.thumbnail_uploader.borrow();
+            let (loader, uploader) = (loader.as_ref()?, uploader.as_ref()?);
+            let sprite = (|| -> anyhow::Result<_> {
+                use common::store_ext::StoreExt2;
+                let vfs = loader.vfs();
+                let bytes = vfs
+                    .read_to_end("/gamedata/ui/minimapIcon/Treasure.png")
+                    .or_else(|_| vfs.read_to_end("/gamedata/ui/minimapicon/Treasure.png"))?;
+                let image = image::load_from_memory(&bytes)?.to_rgba8();
+                let (width, height) = image.dimensions();
+                uploader
+                    .upload(image.into_raw(), width, height)
+                    .ok_or_else(|| anyhow::anyhow!("sprite upload failed"))
+            })()
+            .map_err(|err| log::warn!("PAL4 minimap Treasure.png: {err:#}"))
+            .ok();
+            *cached = Some(sprite);
+        }
+        Some((cached.as_ref()?.clone()?, rects))
     }
 
     pub(crate) fn update_preview(&self, tab: Option<i32>) {
@@ -2010,6 +2068,24 @@ mod tests {
         assert_eq!(pixels.get_pixel(40, 40)[3], 254, "keep the old center");
         assert_eq!(pixels.get_pixel(61, 40)[3], 253, "raise the overlap");
         assert_eq!(pixels.get_pixel(70, 40)[3], 253, "reveal new terrain");
+    }
+
+    #[test]
+    fn treasure_reveal_projects_signed_texels_and_centers_the_icon_in_the_crop() {
+        let def = MiniMapDef {
+            scale: 10.,
+            min_x: -50.,
+            min_z: 20.,
+            max_x: 500.,
+            max_y: 0.,
+            min_y: 0.,
+            max_z: 500.,
+        };
+        let rect = minimap_icon_rect(&def, (85, 6), (-69., 139.));
+        assert_eq!(
+            rect.map(|edge| edge * MINIMAP_VIEW as f32),
+            [-6., 85., 10., 101.]
+        );
     }
 
     #[test]

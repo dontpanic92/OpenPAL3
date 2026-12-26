@@ -399,6 +399,9 @@ impl OpenPAL4Director {
         };
         let state =
             super::menu_state::Pal4MenuState::create_with_audio(session.clone(), random, audio_mix);
+        state
+            .inner::<super::menu_state::Pal4MenuState>()
+            .bind_minimap_scene(Rc::downgrade(&self.scene));
         let input = radiance_scripting::services::input::InputService::create(input);
         let menu = factory.make_pal4_game_menu(state.clone(), input);
         session.borrow().set_menu_host_available(true);

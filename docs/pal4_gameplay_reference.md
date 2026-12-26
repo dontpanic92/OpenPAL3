@@ -11989,12 +11989,40 @@ Both dumps replayed eleven placements and a suspend/resume with asset
 creation and registration endpoints intercepted. This does not establish
 the outer transition triggers or live model and effect behavior.
 
-OpenPAL4 has reusable UI visibility, model loading and field EFT playback
-primitives, but no generic marker record/lifecycle or role-skill consumer
-behind these two buttons. The script `giShowSignpost` is also a stub; name
-similarity does not establish that it implements the marker command.
-Slot 195 remains unchanged rather than adding a flag without its two
-action consumers.
+OpenPAL4 has no signpost record/lifecycle behind `BtnMarker`. The script
+`giShowSignpost` is also a stub; name similarity does not establish that
+it implements the marker command.
+
+#### Role-1 treasure reveal: authored marker property to minimap icon
+
+The role-1 start (`0x005218ab`) immediately walks the current field-object
+tree (`0x005a63a0`) with callback `0x005222c0` and argument 1. Expiry
+(`0x00521208`) repeats the walk with argument 0. Neither walk tests distance.
+
+The comparison to 4 uses the fixed `PAL4-GameObject-object-marker`
+property (`+0x1b0`), not the GOB header kind; stock Q01 `item101` (`OM07`)
+is one example. A wrong marker, nonzero authored `object-hide` (`+0x1b8`),
+or zero runtime activation (`+0x184`) skips both add and remove. Once
+admitted, a start adds only if the chest predicate (`0x00599a50`) finds
+research enabled (`+0x18c`) and remaining count nonzero (`+0x198`).
+A rejected predicate or an expiry removes the matching icon.
+
+Both retail dumps reproduced projection, deduplication and removal using
+the stock chest's metadata. `0x0040f000` / `0x0040f1e0` operate on minimap
+group 3 by GOB name, leaving neighboring groups untouched. Add truncates
+the projected world X/Z and centers the 16x16 `Treasure.png` sprite.
+Expiry still skips an existing row if the marker, hide or activation
+guard now fails. Sprite loading and release were intercepted.
+
+OpenPAL4 debits five rage through the shared `BtnSkill` action. Each
+type-1 record immediately sweeps the current scene's GOBs, then repeats
+the sweep when its elapsed time exceeds ten seconds. The scene-owned
+group-3 table retains the first sampled X/Z on duplicate add; expiry of
+an earlier record can remove that row even when a newer record is still
+active. The HUD projects the stored X/Z into its minimap crop and draws
+the authored sprite separately from exploration pixels. This does not
+activate chests or award loot. Live input, sprite delivery and rendered
+presentation remain unverified.
 
 #### Encounter monster setup and reserve refresh
 
