@@ -2212,23 +2212,24 @@ impl Pal4VmContext {
         true
     }
 
-    pub(super) fn begin_current_player_end_action(&self, player: usize) -> bool {
+    pub(super) fn begin_player_end_action(&self, player: usize) -> bool {
         let Some(controller) = self.scene.borrow().get_player_controller(player) else {
             return false;
         };
         controller
             .inner::<Pal4ActorAnimationController>()
-            .release_current_player_action_hold();
+            .release_player_action_hold();
         true
     }
 
-    pub(super) fn current_player_end_action_completed(&self, player: usize) -> bool {
+    pub(super) fn player_end_action_completed(&self, player: usize) -> bool {
         let scene = self.scene.borrow();
+        // Disabled actors don't advance their armature clock.
         if scene.get_player(player).enabled()
             && let Some(controller) = scene.get_player_controller(player)
             && !controller
                 .inner::<Pal4ActorAnimationController>()
-                .finish_current_player_action_at_model_end()
+                .finish_player_action_at_model_end()
         {
             return false;
         }
@@ -2247,13 +2248,7 @@ impl Pal4VmContext {
         let player = self.map_player(player);
         let scene = self.scene.borrow();
 
-        // A disabled entity is skipped by the scene-graph update walk
-        // (`CoreEntity::update` early-returns on `!enabled()`), so its
-        // armature clock never advances and the animation can never
-        // reach `Stopped`. PAL4 cutscenes routinely hide a party
-        // member with `giPlayerEnable(_, 0)` while an action is still
-        // pending and then call `giPlayerEndAction` on it (Q04C's
-        // `func2002`); without this guard the script wedges forever.
+        // Disabled actors don't advance their armature clock.
         let completed = !scene.get_player(player).enabled()
             || scene
                 .get_player_controller(player)

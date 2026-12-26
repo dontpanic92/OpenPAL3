@@ -10307,6 +10307,29 @@ and wait semantics across all three PAL4 animation lifecycles:
   The replay substituted clip and hand callbacks and injected model
   completion; live sequencing, asset presentation, and wider replacement
   interactions are not verified.
+- **Indexed player action pair (slots 244/245, `0x005df380`/`0x005df6d0`):**
+  Both wrappers resolve the authored party slot through `0x00441210`,
+  not the leader; slot 4 is rejected before a task is created. Both
+  retail builds submitted the same type-3 actor-name-keyed DoAction
+  callback and unkeyed EndAction callback as the current-player pair.
+  Counts `-2/-1/0/1/2` with sync `0/1/2/256/257` confirmed low-byte
+  admission independently of repeat count. The `-1` task retires at
+  the `hold` event; the standalone `giPlayerUnHoldAct` clears the model
+  hold and removes its hold listener without writing rewind.
+  The scene replay below supplied the M07 `J02` action-wait reference.
+  Separately, the loose `M07::func2005` bytecode at `0x04da` authors slot 1,
+  `J02`, count 1, sync off. It also authors slot 1 `J01`, count `-1`,
+  sync off at `0x0784`, with explicit unhold at `0x0866` and EndAction
+  at `0x087a`. Controlled two-build wrapper replays covered both shapes:
+  indexed EndAction clears hold on submission, then waits for the model
+  cycle rather than DoAction retirement. At that boundary it selects
+  `C01` (fallback `Z01`), enables rewind, and retires the hands before
+  the scheduler releases the script. In the finite overlap, DoAction
+  was still queued when the EndAction waiter released. Both player
+  paths now share the proven completion check and idle/hand handoff.
+  The wrapper replays injected model completion and substituted the
+  clip and hand endpoints; live timing, visuals and general task
+  replacement are unverified.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and

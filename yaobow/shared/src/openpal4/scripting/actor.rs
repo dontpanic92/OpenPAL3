@@ -315,8 +315,12 @@ pub(super) fn pet_show(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functio
 }
 
 fn wait_player_do_action(player: i32, flag: i32, sync: i32, started: bool) -> Pal4FunctionState {
-    if !started || sync == 0 || (flag <= 0 && flag != -1) {
+    if !started || sync as u8 == 0 {
         return Pal4FunctionState::Completed;
+    }
+    if flag < -1 || flag == 0 {
+        // The waiter is admitted even though the task cannot complete on its own.
+        return Pal4FunctionState::Yield(Box::new(|_, _| ContinuationState::Loop));
     }
 
     let mut waited = 0.0f32;
@@ -342,58 +346,51 @@ fn wait_player_do_action(player: i32, flag: i32, sync: i32, started: bool) -> Pa
 pub(super) fn player_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player: i32, action_str: i32, flag: i32, sync: i32);
 
-    let action = get_str(vm, action_str as usize).unwrap();
+    if indexed_action_player("giPlayerDoAction", player).is_none() {
+        return Pal4FunctionState::Completed;
+    }
+    let Some(action) = get_str(vm, action_str as usize) else {
+        log::warn!("giPlayerDoAction: invalid action name argument");
+        return Pal4FunctionState::Completed;
+    };
     let started = vm.vm_context.player_do_action(player, &action, flag);
-
     wait_player_do_action(player, flag, sync, started)
 }
 
-/// Upper bound on how long `giPlayerEndAction` /
-/// `giPlayerCurrentEndAction` will wait for an action to play out
-/// before giving up and letting the script continue. PAL4 actions are
-/// only a few seconds long, so anything beyond this is an engine-side
-/// stall — and stalling here freezes the entire game.
+fn indexed_action_player(host: &str, player: i32) -> Option<usize> {
+    let count = super::super::states::persistent_state::PLAYER_COUNT as i32;
+    if !(0..count).contains(&player) {
+        log::warn!("{host}: invalid party slot {player}");
+        return None;
+    }
+    Some(player as usize)
+}
+
 const END_ACTION_TIMEOUT_SEC: f32 = 10.0;
 
 pub(super) fn player_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
 
-    wait_player_end_action(vm, player_id)
+    let Some(player) = indexed_action_player("giPlayerEndAction", player_id) else {
+        return Pal4FunctionState::Completed;
+    };
+    wait_player_action_model_end(vm, player)
 }
 
 fn wait_player_end_action(vm: &mut ScriptVm<Pal4VmContext>, player_id: i32) -> Pal4FunctionState {
-    // PAL4 cutscenes pair `giPlayerDoAction(_, _, -1)` (which
-    // starts an animation in `PauseOnHold` mode — playback
-    // pauses at the "hold" event marker) with a later
-    // `giPlayerEndAction(_)` that semantically means "release
-    // any pending hold and wait for the animation to finish
-    // playing out". The retail engine implicitly unholds; if we
-    // don't, scripts wedge at the first unbalanced
-    // PauseOnHold/EndAction pair (very common in M01 / Q01
-    // dialog scenes — see `progress notes #M01-wedge`). Issue
-    // the unhold up front so the continuation can observe a
-    // natural Stopped state.
     vm.vm_context.player_unhold_act(player_id);
 
-    let mut waited = 0.0f32;
+    let mut waited = 0.;
     Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
         if vm.vm_context.player_act_completed(player_id) {
-            ContinuationState::Completed
-        } else {
-            // Safety net: never let a stuck armature wedge the whole
-            // script (and with it the game). Actions in PAL4 are at
-            // most a few seconds long.
-            waited += delta_sec;
-            if waited > END_ACTION_TIMEOUT_SEC {
-                log::warn!(
-                    "giPlayerEndAction({}): action did not complete within {}s; continuing",
-                    player_id,
-                    END_ACTION_TIMEOUT_SEC
-                );
-                return ContinuationState::Completed;
-            }
-            ContinuationState::Loop
+            return ContinuationState::Completed;
         }
+        waited += delta_sec;
+        if waited > END_ACTION_TIMEOUT_SEC {
+            log::warn!("giPlayerEndActionRepeat({player_id}): action did not complete; continuing");
+            return ContinuationState::Completed;
+        }
+        ContinuationState::Loop
     }))
 }
 
@@ -409,23 +406,7 @@ pub(super) fn player_current_do_action(
     };
     let player = vm.vm_context.leader() as i32;
     let started = vm.vm_context.player_do_action(player, &action, flag);
-    wait_current_player_do_action(player, flag, sync, started)
-}
-
-fn wait_current_player_do_action(
-    player: i32,
-    flag: i32,
-    sync: i32,
-    started: bool,
-) -> Pal4FunctionState {
-    if !started || sync as u8 == 0 {
-        return Pal4FunctionState::Completed;
-    }
-    if flag == 0 || flag < -1 {
-        // Slot 246 submits a waiter even for an action with no terminal cycle.
-        return Pal4FunctionState::Yield(Box::new(|_, _| ContinuationState::Loop));
-    }
-    wait_player_do_action(player, flag, 1, true)
+    wait_player_do_action(player, flag, sync, started)
 }
 
 pub(super) fn player_current_end_action(
@@ -433,17 +414,24 @@ pub(super) fn player_current_end_action(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     let player = vm.vm_context.leader();
-    if !vm.vm_context.begin_current_player_end_action(player) {
+    wait_player_action_model_end(vm, player)
+}
+
+fn wait_player_action_model_end(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    player: usize,
+) -> Pal4FunctionState {
+    if !vm.vm_context.begin_player_end_action(player) {
         return Pal4FunctionState::Completed;
     }
     let mut waited = 0.;
     Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-        if vm.vm_context.current_player_end_action_completed(player) {
+        if vm.vm_context.player_end_action_completed(player) {
             return ContinuationState::Completed;
         }
         waited += delta_sec;
         if waited > END_ACTION_TIMEOUT_SEC {
-            log::warn!("giPlayerCurrentEndAction({player}): action did not complete; continuing");
+            log::warn!("PAL4 player EndAction({player}): action did not complete; continuing");
             return ContinuationState::Completed;
         }
         ContinuationState::Loop
@@ -452,12 +440,12 @@ pub(super) fn player_current_end_action(
 
 #[cfg(test)]
 #[test]
-fn current_player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
+fn player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
     for flag in [-2, -1, 0, 1, 2] {
         for (sync, waiting) in [(0, false), (1, true), (2, true), (256, false), (257, true)] {
             assert_eq!(
                 matches!(
-                    wait_current_player_do_action(2, flag, sync, true),
+                    wait_player_do_action(2, flag, sync, true),
                     Pal4FunctionState::Yield(_)
                 ),
                 waiting,
@@ -466,9 +454,18 @@ fn current_player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
         }
     }
     assert!(matches!(
-        wait_current_player_do_action(2, 1, 1, false),
+        wait_player_do_action(2, 1, 1, false),
         Pal4FunctionState::Completed
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_player_action_rejects_out_of_range_slots_without_leader_aliasing() {
+    assert_eq!(indexed_action_player("fixture", 0), Some(0));
+    assert_eq!(indexed_action_player("fixture", 3), Some(3));
+    assert_eq!(indexed_action_player("fixture", -1), None);
+    assert_eq!(indexed_action_player("fixture", 4), None);
 }
 
 pub(super) fn player_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
