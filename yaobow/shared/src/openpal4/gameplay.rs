@@ -313,7 +313,16 @@ pub struct GameplayCatalog {
     scene_types: HashMap<(String, String), i32>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
+    pub(super) picture_previews: Vec<PicturePreview>,
     pub monster_species_count: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct PicturePreview {
+    pub id: i32,
+    pub thumbnail: String,
+    pub description: String,
+    pub file: String,
 }
 
 impl GameplayCatalog {
@@ -1036,6 +1045,20 @@ impl GameplayCatalog {
                 let row = Row { table, values };
                 self.game_strings
                     .insert(row.integer("ID")?, row.text("STRING")?);
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "PreviewInfo") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                let id = row.integer("ID")?;
+                if id >= 100 {
+                    self.picture_previews.push(PicturePreview {
+                        id,
+                        thumbnail: row.text("PREVIEW")?,
+                        description: row.text("DESC")?,
+                        file: row.text("FILE")?,
+                    });
+                }
             }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Monster") {

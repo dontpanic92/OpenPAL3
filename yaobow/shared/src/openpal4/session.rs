@@ -801,26 +801,41 @@ impl Pal4Session {
         self.state.app_name()
     }
 
+    fn completed_rounds_path() -> std::path::PathBuf {
+        crate::ydirs::save_dir()
+            .join(PAL4_APP_NAME)
+            .join("completed_rounds.json")
+    }
+
+    pub(super) fn completed_rounds(&self) -> anyhow::Result<i32> {
+        use anyhow::Context;
+
+        let path = Self::completed_rounds_path();
+        self.completed_rounds_at(&path)
+            .with_context(|| format!("could not read {}", path.display()))
+    }
+
     pub(super) fn increment_completed_rounds(&mut self) -> anyhow::Result<()> {
         use anyhow::Context;
 
-        let path = crate::ydirs::save_dir()
-            .join(PAL4_APP_NAME)
-            .join("completed_rounds.json");
+        let path = Self::completed_rounds_path();
         self.increment_completed_rounds_at(&path)
             .with_context(|| format!("could not update {}", path.display()))
     }
 
+    fn completed_rounds_at(&self, path: &std::path::Path) -> anyhow::Result<i32> {
+        if let Some(count) = self.completed_rounds {
+            return Ok(count);
+        }
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn increment_completed_rounds_at(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
-        let previous: i32 = match self.completed_rounds {
-            Some(count) => count,
-            None => match std::fs::read(path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-                Err(error) => return Err(error.into()),
-            },
-        };
-        let count = previous.wrapping_add(1);
+        let count = self.completed_rounds_at(path)?.wrapping_add(1);
         self.completed_rounds = Some(count);
         Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&count)?)
     }

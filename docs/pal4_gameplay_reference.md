@@ -4005,16 +4005,39 @@ the fourth of five words after the leading count. The profile reader
 (`0x005ccc40`) resets first (`0x005cd240`), then restores this field if
 the file prefix includes at least four words. It is not a story-slot
 field. The title shows `BtnPicture` and `youxia` only for a signed
-positive count (`0x00447eb9`). The picture preview starts with eight
-hidden entries (`0x00449367`); it shows the first four at one completion
-and all eight above one (`0x0044942a`).
+positive count (`0x00447eb9`). The separate `olInfo` online-info
+controller starts with eight hidden text entries (`0x00449367`) and
+shows four at one completion or eight above one (`0x0044942a`).
+That threshold does not apply to the title picture gallery.
 
 Offline replay in both executables covered the increment, default,
 settings read/write prefix, and visibility thresholds with file-stream
 and UI endpoints substituted. OpenPAL4 writes a separate
 `completed_rounds.json` in its per-game data directory and keeps the count
 outside story slots and playthrough resets. It does not modify or import
-retail `pal4.set`. The title's picture gallery remains unimplemented.
+retail `pal4.set`.
+
+**Title picture gallery.** `BtnPicture` closes the title and emits
+`show_picture_preview` (`0x00448110`). The registered
+`picturePreviewWindow` constructor (`0x0044b7d0`) binds ten authored
+`Img1`–`Img10` widgets. Its refresh (`0x0044bf90`) checks stock
+`PreviewInfo` IDs 100–109, regardless of the completion count. Present
+rows use `PREVIEW` from the `biaoti20` atlas; a missing row clears and
+disables that slot. Mouse movement and arrow navigation move
+`ImgSelectMask` and set `StaticInfo` from `DESC` (`0x0044bc60`,
+`0x0044c180`), without overriding the caption parent's authored
+visibility. Left click or Enter opens the selected row (`0x0044bbc0`,
+`0x0044bbe0`). The authored
+`PictureViewWindow` viewer keeps `PreviewInfo` rows with signed IDs
+at least 100 in database order (`0x00449a90`, `0x0044a650`). It displays
+the row's `FILE` from `gamedata/ui/picture/` and disables the respective
+left/right button at each end (`0x00449f80`, `0x0044a5b0`, `0x0044a5f0`).
+Close or Escape returns from the viewer to the preview and restores the
+preview slot by the viewer cursor ordinal (`0x0044a450`, `0x0044a660`,
+`0x0044c2e0`). Preview Close or Escape returns to the title
+(`0x0044bb60`, `0x0044c180`). Both retail executables contain the same
+gallery instructions. The OpenPAL4 port uses the authored layouts,
+database, and archived images; live visual composition is unverified.
 
 **Direct scene-script rewards and paid rest.** A static CALLSYS census covered
 the 37 loose retail `.csb` modules under

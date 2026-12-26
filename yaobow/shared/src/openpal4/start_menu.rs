@@ -19,6 +19,9 @@ use super::{
     ui_action::ui_action,
 };
 
+mod picture_gallery;
+use picture_gallery::PictureGallery;
+
 const MAIN_LAYOUT: &str = "/gamedata/ui/layouts/MainWindow.xml";
 const LOAD_LAYOUT: &str = "/gamedata/ui/layouts/loadWindow.xml";
 const BGM: &str = "p01-1";
@@ -107,11 +110,13 @@ pub(crate) struct Pal4StartMenuDirector {
     app: ComRc<IApplication>,
     scenes: ComRc<ISceneManager>,
     input: FreeViewController,
+    gallery_input: Rc<RefCell<dyn InputEngine>>,
     asset_path: String,
     layout: Option<ComRc<IUiLayoutHandle>>,
     load_layout: Option<ComRc<IUiLayoutHandle>>,
     main_tree: Rc<RefCell<Option<UiTree>>>,
     load_tree: Rc<RefCell<Option<UiTree>>>,
+    gallery: Rc<RefCell<Option<PictureGallery>>>,
     bgm: Option<ComRc<IAudioSource>>,
     rows: SaveRows,
     state: Rc<RefCell<State>>,
@@ -130,7 +135,39 @@ impl Pal4StartMenuDirector {
     ) -> ComRc<IDirector> {
         let layout = service.open_layout(MAIN_LAYOUT);
         let load_layout = service.open_layout(LOAD_LAYOUT);
-        let main_tree = layout.as_ref().map(build_ui_tree);
+        let mut main_tree = layout.as_ref().map(build_ui_tree);
+        let native = service.inner::<Pal4Service>();
+        let unlocked = match native.session_handle().borrow().completed_rounds() {
+            Ok(count) => count > 0,
+            Err(error) => {
+                log::warn!("PAL4 picture gallery unlock: {error:#}");
+                false
+            }
+        };
+        if let Some(tree) = &mut main_tree {
+            for name in ["BtnPicture", "youxia"] {
+                if let Some(node) = tree.find_mut(name) {
+                    node.visible = unlocked;
+                }
+            }
+        }
+        let gallery = if unlocked {
+            match PictureGallery::load(&service) {
+                Ok(gallery) => Some(gallery),
+                Err(error) => {
+                    log::warn!("PAL4 picture gallery: {error:#}");
+                    if let Some(node) = main_tree
+                        .as_mut()
+                        .and_then(|tree| tree.find_mut("BtnPicture"))
+                    {
+                        node.enabled = false;
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut load_tree = load_layout.as_ref().map(build_ui_tree);
         if let Some(tree) = &mut load_tree {
             for hidden in ["ImgSelectMask", "StaticSelectMask"] {
@@ -145,12 +182,14 @@ impl Pal4StartMenuDirector {
             service,
             app,
             scenes,
-            input: FreeViewController::new(input),
+            input: FreeViewController::new(input.clone()),
+            gallery_input: input,
             asset_path: asset_path.into(),
             layout,
             load_layout,
             main_tree: Rc::new(RefCell::new(main_tree)),
             load_tree: Rc::new(RefCell::new(load_tree)),
+            gallery: Rc::new(RefCell::new(gallery)),
             bgm,
             rows,
             state: Rc::new(RefCell::new(State {
@@ -224,6 +263,8 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         let load_layout = self.load_layout.clone();
         let main_tree = self.main_tree.clone();
         let load_tree = self.load_tree.clone();
+        let gallery = self.gallery.clone();
+        let gallery_input = self.gallery_input.clone();
         let load_available = load_layout.is_some();
         let rows = self.rows.clone();
         let state = self.state.clone();
@@ -232,8 +273,11 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
             "##pal4_start_menu",
             128,
             ui_action(move || {
+                let mut gallery = gallery.borrow_mut();
                 let load = state.borrow().load;
-                if load {
+                if let Some(gallery) = gallery.as_mut().filter(|gallery| gallery.is_open()) {
+                    gallery.paint(&paint_ui, &service, &*gallery_input.borrow());
+                } else if load {
                     if let (Some(layout), Some(tree)) =
                         (&load_layout, load_tree.borrow_mut().as_mut())
                     {
@@ -247,7 +291,11 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                 } else if let (Some(layout), Some(tree)) =
                     (&layout, main_tree.borrow_mut().as_mut())
                 {
-                    paint_main(&paint_ui, layout, tree, &state, &service, load_available);
+                    if paint_main(&paint_ui, layout, tree, &state, &service, load_available) {
+                        if let Some(gallery) = gallery.as_mut() {
+                            gallery.open();
+                        }
+                    }
                 } else {
                     missing(
                         &paint_ui,
@@ -282,16 +330,20 @@ fn paint_main(
     state: &RefCell<State>,
     service: &ComRc<IPal4Service>,
     load_available: bool,
-) {
+) -> bool {
     let (fitted, scale) = fit(ui, layout);
     if scale <= 0. {
-        return;
+        return false;
     }
     let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
     for event in events {
         if let UiEvent::Clicked { id, name } = event {
             if name == "BtnLoadGame" && !load_available {
                 continue;
+            }
+            if name == "BtnPicture" {
+                play_button_click(layout, id, service);
+                return true;
             }
             let mut state = state.borrow_mut();
             if state.main_click(&name, load_available) {
@@ -300,6 +352,7 @@ fn paint_main(
             play_button_click(layout, id, service);
         }
     }
+    false
 }
 
 fn paint_load(

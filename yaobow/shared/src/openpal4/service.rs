@@ -200,6 +200,26 @@ impl Pal4Service {
         self.session.clone()
     }
 
+    pub(super) fn title_picture_assets(
+        &self,
+    ) -> anyhow::Result<(
+        Rc<AssetLoader>,
+        radiance_scripting::services::sprite::SpriteUploader,
+    )> {
+        use anyhow::Context;
+
+        Ok((
+            self.launch_loader
+                .borrow()
+                .clone()
+                .context("no PAL4 title asset loader")?,
+            self.save_preview_uploader
+                .borrow()
+                .clone()
+                .context("no PAL4 UI texture uploader")?,
+        ))
+    }
+
     /// Start a fresh playthrough — replace the shared session in place
     /// so every existing handle observes the reset. Called when a new
     /// playthrough begins (New Game) or the player returns to title.
