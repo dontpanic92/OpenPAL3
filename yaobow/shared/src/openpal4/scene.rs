@@ -401,11 +401,8 @@ pub fn classify_field_encounter_advantage(
 }
 
 /// Field rows retain their requested formation until the combined encounter is placed.
-fn encounter_monsters(
-    group: &FieldMonster,
-    enthralled: bool,
-) -> impl Iterator<Item = EncounterMonster> + '_ {
-    group.monster_ids.iter().enumerate().map(move |(i, &id)| {
+fn encounter_monsters(group: &FieldMonster) -> impl Iterator<Item = EncounterMonster> + '_ {
+    group.monster_ids.iter().enumerate().map(|(i, &id)| {
         let slot = group
             .monster_slots
             .get(i)
@@ -413,7 +410,7 @@ fn encounter_monsters(
             .flatten()
             .unwrap_or(MAX_ENEMIES);
         EncounterMonster {
-            monster_ab_state: i32::from(enthralled),
+            monster_ab_state: i32::from(group.enthralled),
             ..EncounterMonster::new(id, slot)
         }
     })
@@ -3409,9 +3406,7 @@ impl Pal4Scene {
             return None;
         }
 
-        let mut triggered_idx: Option<usize> = None;
-        let mut triggered_advantage = super::combat::EncounterAdvantage::Normal;
-        let mut encounter_marks = Vec::new();
+        let mut encounter = None;
         let mut newly_alerted: Vec<(usize, Vec3, f32)> = Vec::new();
         let game = self
             .game_context
@@ -3447,18 +3442,17 @@ impl Pal4Scene {
                 && dist <= FIELD_MONSTER_CONTACT_RADIUS
                 && (leader_pos.y - cur_pos.y).abs() <= FIELD_MONSTER_HEIGHT_TOLERANCE
             {
-                if can_trigger_encounter && triggered_idx.is_none() && !m.monster_ids.is_empty() {
-                    triggered_advantage = classify_field_encounter_advantage(
+                if can_trigger_encounter && encounter.is_none() && !m.monster_ids.is_empty() {
+                    let advantage = classify_field_encounter_advantage(
                         leader_pos,
                         leader_facing_rad,
                         cur_pos,
                         m.facing_rad,
                     );
                     m.set_ai_state(FieldMonsterAiState::Idle);
-                    triggered_idx = Some(idx);
-                    // 0x43331d copies the primary and chained source states
-                    // before the triggering monster's tail scan at 0x43343f.
-                    encounter_marks.extend(self.field_monsters.iter().map(|m| m.enthralled));
+                    // 0x43331d collects the primary and chained rows before the
+                    // triggering monster's tail scan at 0x43343f.
+                    encounter = Some(self.collect_field_encounter(idx, advantage, combat_catalog));
                 }
                 scan_field_skill_contact(
                     &self.field_skill_records,
@@ -3520,7 +3514,7 @@ impl Pal4Scene {
         // when a monster transitions `Idle -> Chasing`, alert nearby `Idle` monsters
         // within its propagation radius (`mst+0x38`) so packs chase together and join
         // chain battles.
-        if triggered_idx.is_none() && !newly_alerted.is_empty() {
+        if encounter.is_none() && !newly_alerted.is_empty() {
             for (src_idx, src_pos, propagation_radius) in newly_alerted {
                 for (other_idx, other) in self.field_monsters.iter_mut().enumerate() {
                     if other_idx == src_idx {
@@ -3544,16 +3538,25 @@ impl Pal4Scene {
             }
         }
 
-        let primary_idx = triggered_idx?;
-        let primary_pos = self.field_monsters[primary_idx]
-            .entity
-            .transform()
-            .borrow()
-            .position();
-        let chain_radius = self.field_monsters[primary_idx].chain_radius;
+        let (request, chained) = encounter?;
+        for idx in chained {
+            self.field_monsters[idx].set_ai_state(FieldMonsterAiState::Idle);
+        }
+        Some(request)
+    }
 
-        let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
-        let mut chained_monsters = Vec::new();
+    fn collect_field_encounter(
+        &self,
+        primary_idx: usize,
+        advantage: super::combat::EncounterAdvantage,
+        combat_catalog: Option<&super::combat::catalog::CombatCatalog>,
+    ) -> (super::session::PendingBattleRequest, Vec<usize>) {
+        let primary = &self.field_monsters[primary_idx];
+        let primary_pos = primary.entity.transform().borrow().position();
+        let chain_radius = primary.chain_radius;
+        let mut source_monster_names = vec![primary.name.clone()];
+        let mut monsters: Vec<_> = encounter_monsters(primary).collect();
+        let mut chained = Vec::new();
 
         // Pull nearby chasing non-scripted field monster groups within
         // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
@@ -3561,7 +3564,7 @@ impl Pal4Scene {
         // into the flat encounter monster queue (`[esi + 0x710]` -> `0x434875`).
         // The first 6 occupy active slots `0..5`; monsters #7+ sit in reserve and
         // immediately enter freed slots as active monsters die (`0x57a690`).
-        for (idx, other) in self.field_monsters.iter_mut().enumerate() {
+        for (idx, other) in self.field_monsters.iter().enumerate() {
             if idx == primary_idx {
                 continue;
             }
@@ -3578,13 +3581,12 @@ impl Pal4Scene {
                 pos,
                 chain_radius,
             ) {
-                other.set_ai_state(FieldMonsterAiState::Idle);
+                chained.push(idx);
                 source_monster_names.push(other.name.clone());
-                chained_monsters.extend(encounter_monsters(other, encounter_marks[idx]));
+                monsters.extend(encounter_monsters(other));
             }
         }
 
-        let primary = &self.field_monsters[primary_idx];
         let alpha = self.game_context.as_ref().map_or(0, |context| {
             context
                 .inner::<Pal4GameContext>()
@@ -3596,21 +3598,21 @@ impl Pal4Scene {
             .and_then(|c| c.resolve_combat_scene(&self.scene_name, alpha))
             .unwrap_or("x")
             .to_string();
-        let monsters = encounter_monsters(primary, encounter_marks[primary_idx])
-            .chain(chained_monsters)
-            .collect();
         let config = super::combat::BattleConfig {
             combat_scene,
-            advantage: triggered_advantage,
+            advantage,
             ..super::combat::BattleConfig::default()
         };
 
-        Some(super::session::PendingBattleRequest {
-            config,
-            monsters,
-            source_monster_names,
-            seed: None,
-        })
+        (
+            super::session::PendingBattleRequest {
+                config,
+                monsters,
+                source_monster_names,
+                seed: None,
+            },
+            chained,
+        )
     }
 
     /// Talk handler for an NPC, as authored in `npcInfo.npc`. `None`
@@ -7068,6 +7070,8 @@ mod tests {
         add_enthrall_test_monster(&mut scene, "earlier", Vec3::new(80., 0., 0.), &[3]);
         add_enthrall_test_monster(&mut scene, "primary", origin, &[0, 3]);
         add_enthrall_test_monster(&mut scene, "later", Vec3::new(-80., 0., 0.), &[2]);
+        scene.field_monsters[2].set_ai_state(FieldMonsterAiState::Chasing);
+        add_enthrall_test_monster(&mut scene, "new chase", Vec3::new(100., 0., 0.), &[1]);
         scene.use_field_skill(&mut session, Vec3::new(200., 0., 0.));
         scene.use_field_skill(&mut session, Vec3::new(-130., 0., 0.));
 
@@ -7086,10 +7090,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(2501, 0, 0), (2501, 3, 0), (2501, 3, 1), (2501, 2, 0)]
         );
-        // The two tail scans mark their own sources, not the already formed encounter.
+        // Later scans can mark sources or start a chase, but cannot change this request.
+        assert!(scene.field_monsters[2].enthralled);
+        assert_eq!(
+            scene.field_monsters[3].ai_state,
+            FieldMonsterAiState::Chasing
+        );
         let next = scene
             .update_field_monsters(0.25, origin, None, true, None)
             .unwrap();
+        assert_eq!(
+            next.source_monster_names,
+            ["primary", "earlier", "new chase"]
+        );
         assert!(
             next.monsters
                 .iter()

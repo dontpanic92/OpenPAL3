@@ -12023,10 +12023,11 @@ is exceeded. A target's state 2 does not age with the source.
 
 Both retail builds collect primary and chained source states at
 `0x0043331d` before the triggering monster's own tail scan
-(`0x0043343f`). OpenPAL4 snapshots those source states at encounter
-selection, so a mark acquired on that tail cannot change rows already
-collected. The existing `BtnSkill` click event requests the action;
-live input and rendering, model/EFT delivery, and the other roles'
+(`0x0043343f`). OpenPAL4 constructs the descriptors and selects chained
+participants at that point, using only the pursuit state and marks
+already published. Later updates can neither join the encounter nor
+change its collected rows. The existing `BtnSkill` click event requests
+the action; live input and rendering, model/EFT delivery, and the other roles'
 actions were not verified or implemented here.
 
 ### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
