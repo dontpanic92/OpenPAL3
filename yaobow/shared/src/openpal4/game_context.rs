@@ -657,6 +657,7 @@ impl Pal4GameContext {
     }
 
     pub fn set_session(&self, session: Weak<RefCell<super::session::Pal4Session>>) {
+        self.foot_visuals.borrow_mut().set_session(session.clone());
         *self.session.borrow_mut() = session;
     }
 

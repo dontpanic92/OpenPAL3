@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
@@ -10,7 +10,9 @@ use radiance::{
     math::{Mat44, Transform, Vec3},
 };
 
-use super::{asset_loader::AssetLoader, combat::eft_player::effect_rotation_snapshot};
+use super::{
+    asset_loader::AssetLoader, combat::eft_player::effect_rotation_snapshot, session::Pal4Session,
+};
 
 #[derive(Default)]
 pub(super) struct FloorSurface {
@@ -113,6 +115,7 @@ fn bottom_hook(actor: &ComRc<IEntity>) -> Option<HookTransforms> {
 
 #[derive(Default)]
 pub(super) struct FieldFootVisuals {
+    session: Weak<RefCell<Pal4Session>>,
     obstacle_clock: ObstacleFootClock,
     interior_mode: bool,
     controller_mode_zero: bool,
@@ -127,6 +130,16 @@ pub(super) struct FieldFootVisual {
 }
 
 impl FieldFootVisuals {
+    pub(super) fn set_session(&mut self, session: Weak<RefCell<Pal4Session>>) {
+        self.session = session;
+    }
+
+    fn player_locked(&self) -> bool {
+        self.session
+            .upgrade()
+            .is_some_and(|session| session.borrow().state().player_locked())
+    }
+
     pub(super) fn set_control_mode(&mut self, mode: i32) {
         self.interior_mode = mode == 1;
     }
@@ -200,7 +213,10 @@ impl FieldFootsteps {
     }
 
     pub(super) fn on_marker(&mut self, marker: &str, loader: &AssetLoader) {
-        if self.leader.get() != self.actor_index || !matches!(marker, "FL" | "FR") {
+        if self.leader.get() != self.actor_index
+            || !matches!(marker, "FL" | "FR")
+            || self.visuals.borrow().player_locked()
+        {
             return;
         }
         let Some(sound) = self.surface.borrow().sound() else {
@@ -479,5 +495,23 @@ mod tests {
         assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
         game.refresh_script_position_surface(0, above_wf011);
         assert_eq!(game.floor_surface.borrow().sound(), Some("WF011"));
+
+        audio.mixer().render_stereo_f32(&mut pcm);
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        game.set_session(Rc::downgrade(&session));
+        session.borrow_mut().state_mut().set_player_locked(true);
+        observer.on_animation_event("FL");
+        audio.mixer().render_stereo_f32(&mut pcm);
+        assert!(pcm.iter().all(|&sample| sample == 0.));
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+
+        session.borrow_mut().state_mut().set_player_locked(false);
+        observer.on_animation_event("FR");
+        audio.mixer().render_stereo_f32(&mut pcm);
+        assert!(pcm.iter().any(|&sample| sample.abs() > 0.001));
+        assert_eq!(
+            game.foot_visuals.borrow_mut().take_pending()[0].name,
+            "foot_2"
+        );
     }
 }

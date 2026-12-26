@@ -4899,9 +4899,9 @@ sound. Confirmed registrations include RGB `(255,204,153)` → `WF011.wav`,
 occur in the shipped Q01/Q01 support mesh `Q01_floor.dff`, alongside slightly
 different neighboring values; do not round those values to a palette
 entry without evidence. The player registers `FL` and `FR` at
-`0x004232d7`–`0x004232f9`. Both use the callback at `0x00421b80`, which reads
-the cached path and emits it at the actor's current position only when
-nonempty (`0x00421be3`–`0x00421c1d`). The shipped locomotion clips author
+`0x004232d7`–`0x004232f9`. Both use the callback at `0x00421b80`, which first
+requires active field control, then emits the nonempty cached path at the
+bound actor's current position (`0x00421be3`–`0x00421c1d`). The shipped locomotion clips author
 both markers at clip-specific times: for actor `101`, walk `C02` uses `FR`
 at 0.172414 s and `FL` at 0.758621 s. Ordinary run selects `C03`
 (`0x0042748e`–`0x004274c3`); `C04` is a separate action with its own `FL`
@@ -4948,8 +4948,8 @@ root (`0x0062fe9f`–`0x0062feb6`, `0x00627f20`), then copies the actor's
 Euler angles (actor `+0xa0`) through `0x00639590` and `0x00627f90`.
 `0x00629cc0` applies these angles about X, Y, and Z before translating
 by the saved hook position. Neither value follows the actor. The dispatch
-is also conditional on a bound actor and
-hook, a nonzero controller mode, the scene/control-mode switch (`+0x70`),
+is also conditional on active field control (`+0x00`), a bound actor and
+hook, a nonzero gait (`+0x84`), the scene/control-mode switch (`+0x70`),
 and no active native climb controller (`+0x2dc`, entered via `0x0059ad73`).
 These guards run after the timer's reset, not before accumulation.
 The retail console registers `setControlMode` at `0x005ba5dc`; its handler
@@ -5022,6 +5022,45 @@ after it. A separate owned-asset fixture runs all three one-shots to
 completion and checks that their render quads leave the scene. The Q01 fixture
 also verifies the scripted probe can refresh above walking range but
 leaves the cached sound untouched on a miss or for a nonleader.
+
+The shipped `Q01.csb::func2005` is a scripted-movement control:
+`giPlayerLock` at `0x000a` precedes the slot-1 walk at bytecode `0x01fa`
+and the slot-0 walk at `0x0376`; the first `giPlayerUnLock` is at `0x21a2`.
+The field controller binds both marker descriptors to its selected actor
+at `0x00423a89`–`0x00423af6`; merely walking another party slot does not
+give that actor the field marker subscription. The callback checks the
+first word of the controller returned by `0x00423190`
+(`0x00421b85`–`0x00421b92`). This is **the input mode** that
+`giPlayerLock` clears and `giPlayerUnLock` sets through `0x004236b0`, not a
+separate context pointer. Mode 0 exits before even reading the cached
+WAV, suppressing both positional sound and the visual callback.
+OpenPAL4 reads the same durable script-lock state for marker admission;
+the scene switch and obstacle slow still gate visuals separately.
+
+`giPlayerWalkTo`, `giPlayerRunTo`, `giPlayerCurrentWalkTo`, and
+`giPlayerBackTo` resolve the goal against the arena navigation mesh and
+start a route at actor `+0x564`. The party prepass (`0x0043ec90`) ticks
+animation and the route through `0x00442180` and publishes the route
+pose through `0x0043e5c0`. The shared scheduled task (`0x005e11f0`)
+polls the route-active byte and requests an idle clip when it finishes;
+it does not move the actor. This route does not call the field floor
+attribute processor. The cache-update call at `0x00427da0` belongs to
+ordinary interior point walking (`0x00428507` → `0x00427ab0`), and
+`0x00426eb8` belongs to the restored controller's setup path, not
+scripted locomotion. OpenPAL4 keeps the cache unchanged during its
+scripted walk/run tween; explicit scripted position setters retain
+their separate support refresh.
+
+In both retail dumps, an isolated replay with a connected sloped
+navigation fixture produced 49 pose publications before task release on
+tick 52. A disconnected target projected onto a different component
+released on the first poll without a pose publication. Neither route
+changed the cache, regardless of leader and input mode. Marker calls
+injected during the moving route reached the positional mixer and the
+visual selector only for an unlocked bound leader with a nonempty
+cached path. The replay supplies animation/RenderWare boundary adapters
+and does not run the full authored Q01 cutscene or measure its marker
+positions frame by frame.
 
 The native evidence distinguishes controllers from rollback scheduling:
 
