@@ -21,7 +21,7 @@ use super::{
     menu_shell::Pal4MenuShell,
     mission_menu::Pal4MissionMenu,
     random::Pal4CrtRandom,
-    scene::{Pal4Scene, TREASURE_MINIMAP_GROUP},
+    scene::{FieldReveal, Pal4Scene},
     session::{MinimapUpdate, Pal4Session},
     system_menu::Pal4SystemMenu,
 };
@@ -44,7 +44,7 @@ pub struct Pal4MenuState {
     minimap_actor_icon:
         RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
     minimap_scene: RefCell<Weak<RefCell<Pal4Scene>>>,
-    minimap_treasure_icon: RefCell<Option<Option<ComRc<ISprite>>>>,
+    minimap_reveal_sprites: RefCell<HashMap<FieldReveal, Option<ComRc<ISprite>>>>,
     pub(super) leap_hud: Cell<super::leap_hud::LeapHudState>,
     scratch: RefCell<String>,
     audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
@@ -304,7 +304,7 @@ impl Pal4MenuState {
             minimap_playthrough: Cell::new(0),
             minimap_actor_icon: RefCell::new(None),
             minimap_scene: RefCell::new(Weak::new()),
-            minimap_treasure_icon: RefCell::new(None),
+            minimap_reveal_sprites: RefCell::new(HashMap::new()),
             leap_hud: Cell::default(),
             scratch: RefCell::new(String::new()),
             audio_mix,
@@ -520,10 +520,13 @@ impl Pal4MenuState {
         *self.minimap_scene.borrow_mut() = scene;
     }
 
-    pub(super) fn treasure_minimap_icons(&self) -> Option<(ComRc<ISprite>, Vec<[f32; 4]>)> {
+    pub(super) fn field_reveal_minimap_icons(
+        &self,
+        reveal: FieldReveal,
+    ) -> Option<(ComRc<ISprite>, Vec<[f32; 4]>)> {
         let scene = self.minimap_scene.borrow().upgrade()?;
         let scene = scene.borrow();
-        let mut icons = scene.field_minimap_icons(TREASURE_MINIMAP_GROUP).peekable();
+        let mut icons = scene.field_minimap_icons(reveal.group()).peekable();
         icons.peek()?;
         let block = self.load_minimap_block()?;
         let layer = block.active_layer()?;
@@ -536,28 +539,35 @@ impl Pal4MenuState {
         if rects.is_empty() {
             return None;
         }
-        let mut cached = self.minimap_treasure_icon.borrow_mut();
-        if cached.is_none() {
+        let mut cached = self.minimap_reveal_sprites.borrow_mut();
+        let sprite = if let Some(sprite) = cached.get(&reveal) {
+            sprite.clone()
+        } else {
             let loader = self.loader.borrow();
             let uploader = self.thumbnail_uploader.borrow();
             let (loader, uploader) = (loader.as_ref()?, uploader.as_ref()?);
+            let name = match reveal {
+                FieldReveal::Ore => "Ore.png",
+                FieldReveal::Treasure => "Treasure.png",
+            };
             let sprite = (|| -> anyhow::Result<_> {
                 use common::store_ext::StoreExt2;
                 let vfs = loader.vfs();
                 let bytes = vfs
-                    .read_to_end("/gamedata/ui/minimapIcon/Treasure.png")
-                    .or_else(|_| vfs.read_to_end("/gamedata/ui/minimapicon/Treasure.png"))?;
+                    .read_to_end(&format!("/gamedata/ui/minimapIcon/{name}"))
+                    .or_else(|_| vfs.read_to_end(&format!("/gamedata/ui/minimapicon/{name}")))?;
                 let image = image::load_from_memory(&bytes)?.to_rgba8();
                 let (width, height) = image.dimensions();
                 uploader
                     .upload(image.into_raw(), width, height)
                     .ok_or_else(|| anyhow::anyhow!("sprite upload failed"))
             })()
-            .map_err(|err| log::warn!("PAL4 minimap Treasure.png: {err:#}"))
+            .map_err(|err| log::warn!("PAL4 minimap {name}: {err:#}"))
             .ok();
-            *cached = Some(sprite);
-        }
-        Some((cached.as_ref()?.clone()?, rects))
+            cached.insert(reveal, sprite.clone());
+            sprite
+        };
+        Some((sprite?, rects))
     }
 
     pub(crate) fn update_preview(&self, tab: Option<i32>) {

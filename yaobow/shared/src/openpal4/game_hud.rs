@@ -12,6 +12,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
     native_ui::{NativeLayout, Rect, Sprite},
+    scene::FieldReveal,
     ui_action::ui_action,
 };
 
@@ -325,11 +326,14 @@ impl Pal4GameHud {
                     u[3],
                 );
             }
-            if let Some((sprite, rects)) = self
-                .game
-                .inner::<super::menu_state::Pal4MenuState>()
-                .treasure_minimap_icons()
-            {
+            for reveal in [FieldReveal::Ore, FieldReveal::Treasure] {
+                let Some((sprite, rects)) = self
+                    .game
+                    .inner::<super::menu_state::Pal4MenuState>()
+                    .field_reveal_minimap_icons(reveal)
+                else {
+                    continue;
+                };
                 let left = ox + r.x * scale;
                 let top = oy + r.y * scale;
                 let width = r.w * scale;

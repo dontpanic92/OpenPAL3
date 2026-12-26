@@ -12024,6 +12024,30 @@ the authored sprite separately from exploration pixels. This does not
 activate chests or award loot. Live input, sprite delivery and rendered
 presentation remain unverified.
 
+#### Role-3 ore reveal: marker-1 pickups to minimap group 2
+
+Creation (`0x00521ae0`) and expiry (`0x0052121b`) walk the current
+field-object tree (`0x005a63a0`) using callback `0x00522370`, with no
+distance test. Wrong fixed `PAL4-GameObject-object-marker` (anything but
+1) and nonzero `object-hide` skip both insertion and cleanup. The stock
+marker-1 objects use several meshes and header kind 7, but neither the
+mesh nor the header kind is the reveal key. The stock pickup predicate
+requires nonzero research enable (`+0x18c`) and remaining count (`+0x198`).
+Start only adds when that predicate and activation (`+0x184`) pass;
+otherwise it removes. Expiry removes even if activation is zero, unlike
+role-1 treasure.
+
+Both retail dumps replayed the callbacks with M07/9 `item201` (`CKE`),
+`item202` (`OM06`), and Q11/Q11Z `item001` (`DFL`). The add path truncates
+the projected X/Z and centers `Ore.png` (16x16) in name-keyed group 2.
+Duplicates retain the existing row; cleanup leaves adjacent groups alone.
+The replay intercepted sprite loading and release and did not award items.
+
+OpenPAL4 shares the five-rage gate, type-specific record expiry and
+minimap layer with treasure while preserving ore's separate activation
+rule. Its group-2 icons draw using the authored ore sprite. Live input,
+sprite delivery and rendered presentation remain unverified.
+
 #### Encounter monster setup and reserve refresh
 
 OpenPAL4 carries the monster ID, requested formation slot and native

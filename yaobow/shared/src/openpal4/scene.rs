@@ -227,8 +227,8 @@ pub struct FieldMonster {
 }
 
 const TREASURE_ROLE: usize = 1;
-const TREASURE_COST: i32 = 5;
-pub(super) const TREASURE_MINIMAP_GROUP: u32 = 3;
+const ORE_ROLE: usize = 3;
+const REVEAL_COST: i32 = 5;
 const ENTHRALL_ROLE: usize = 2;
 const ENTHRALL_COST: i32 = 20;
 const FIELD_SKILL_LIFETIME: f32 = 10.;
@@ -247,8 +247,38 @@ fn scan_field_skill_contact(records: &[FieldSkillRecord], position: Vec3, enthra
             ENTHRALL_ROLE if Vec3::sub(&record.origin, &position).norm() <= ENTHRALL_RADIUS => {
                 *enthralled = true;
             }
-            TREASURE_ROLE | 3 => *enthralled = false,
+            TREASURE_ROLE | ORE_ROLE => *enthralled = false,
             _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum FieldReveal {
+    Ore,
+    Treasure,
+}
+
+impl FieldReveal {
+    fn for_role(role: usize) -> Option<Self> {
+        match role {
+            TREASURE_ROLE => Some(Self::Treasure),
+            ORE_ROLE => Some(Self::Ore),
+            _ => None,
+        }
+    }
+
+    pub(super) fn group(self) -> u32 {
+        match self {
+            Self::Ore => 2,
+            Self::Treasure => 3,
+        }
+    }
+
+    fn marker(self) -> i32 {
+        match self {
+            Self::Ore => 1,
+            Self::Treasure => 4,
         }
     }
 }
@@ -3374,7 +3404,7 @@ impl Pal4Scene {
     ) {
         let role = session.state().leader();
         let cost = match role {
-            TREASURE_ROLE => TREASURE_COST,
+            TREASURE_ROLE | ORE_ROLE => REVEAL_COST,
             ENTHRALL_ROLE => ENTHRALL_COST,
             _ => return, // Do not debit roles with unimplemented actions.
         };
@@ -3392,8 +3422,8 @@ impl Pal4Scene {
         }
         let rage = (player.rage - cost).clamp(0, 100);
         session.state_mut().player_mut(role).rage = rage;
-        if role == TREASURE_ROLE {
-            self.sweep_treasure_minimap(true);
+        if let Some(reveal) = FieldReveal::for_role(role) {
+            self.sweep_field_reveal(reveal, true);
         }
         self.field_skill_records.push(FieldSkillRecord {
             role,
@@ -3409,12 +3439,9 @@ impl Pal4Scene {
             .flat_map(|icons| icons.values().copied())
     }
 
-    fn sweep_treasure_minimap(&mut self, reveal: bool) {
+    fn sweep_field_reveal(&mut self, reveal: FieldReveal, start: bool) {
         let objects = self.object_entities();
-        let icons = self
-            .field_minimap_icons
-            .entry(TREASURE_MINIMAP_GROUP)
-            .or_default();
+        let icons = self.field_minimap_icons.entry(reveal.group()).or_default();
         for entity in objects {
             let Some(component) = object_component(&entity) else {
                 continue;
@@ -3424,14 +3451,18 @@ impl Pal4Scene {
             if entry
                 .get_property(GobFixedProperty::MARKER)
                 .and_then(GobProperty::value_i32)
-                != Some(4)
+                != Some(reveal.marker())
                 || entry.is_initially_hidden()
-                || !object.active.get()
             {
                 continue;
             }
+            let active = object.active.get();
+            // Inactive treasure skips cleanup; inactive ore removes its row.
+            if reveal == FieldReveal::Treasure && !active {
+                continue;
+            }
             let name = gob_name_key(&entry.name);
-            if reveal && object.research_enabled.get() && object.has_remaining_research() {
+            if start && active && object.research_enabled.get() && object.has_remaining_research() {
                 icons.entry(name.to_vec()).or_insert_with(|| {
                     // Like the GOB's native +0xac, this pose already includes
                     // gameplay writes from this tick, before scene publication.
@@ -3559,17 +3590,17 @@ impl Pal4Scene {
         }
 
         // Retail ticks the skill manager after the monster update (0x519963 -> 0x519992).
-        let mut expired_treasure = 0;
+        let mut expired_reveals = Vec::new();
         self.field_skill_records.retain_mut(|record| {
             record.elapsed += delta_sec;
             let active = record.elapsed <= FIELD_SKILL_LIFETIME;
-            if !active && record.role == TREASURE_ROLE {
-                expired_treasure += 1;
+            if !active && let Some(reveal) = FieldReveal::for_role(record.role) {
+                expired_reveals.push(reveal);
             }
             active
         });
-        for _ in 0..expired_treasure {
-            self.sweep_treasure_minimap(false);
+        for reveal in expired_reveals {
+            self.sweep_field_reveal(reveal, false);
         }
 
         // One-hop alert propagation (`pal4_dump.exe` `0x4333fe -> 0x433df0 -> 0x432e90`):
@@ -7436,47 +7467,54 @@ mod tests {
         s.scene.add_entity(entity);
     }
 
+    fn add_reveal_test_object(
+        scene: &Pal4Scene,
+        name: &str,
+        marker: i32,
+        hidden: i32,
+        count: i32,
+    ) -> ComRc<IEntity> {
+        use fileformats::pal4::gob::GobPropertyI32;
+        let mut entry = test_gob_entry();
+        entry.name = name.into();
+        entry.flags[2] = 1;
+        entry.properties = [
+            (GobFixedProperty::MARKER, marker),
+            (GobFixedProperty::HIDE, hidden),
+            (GobFixedProperty::RESEARCH_NUM, count),
+        ]
+        .map(|(name, value)| {
+            GobProperty::GobPropertyI32(GobPropertyI32 {
+                ty: 1,
+                name: name.into(),
+                value,
+            })
+        })
+        .into();
+        let entity = CoreEntity::create(name.into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(320., 40., -80.));
+        add_test_gob(
+            scene,
+            entity.clone(),
+            entry,
+            GobObjectType::GENERIC,
+            Mat44::new_identity(),
+        );
+        entity
+    }
+
     #[test]
     fn treasure_reveal_sweeps_current_objects_and_expires_independently_of_recasts() {
-        use fileformats::pal4::gob::GobPropertyI32;
         let mut scene = Pal4Scene::new_empty();
         let mut session = field_skill_test_session(TREASURE_ROLE, 4);
-        let make_object = |name: &str, marker, hidden, count| {
-            let mut entry = test_gob_entry();
-            entry.name = name.into();
-            entry.flags[2] = 1;
-            entry.properties = [
-                (GobFixedProperty::MARKER, marker),
-                (GobFixedProperty::HIDE, hidden),
-                (GobFixedProperty::RESEARCH_NUM, count),
-            ]
-            .map(|(name, value)| {
-                GobProperty::GobPropertyI32(GobPropertyI32 {
-                    ty: 1,
-                    name: name.into(),
-                    value,
-                })
-            })
-            .into();
-            let entity = CoreEntity::create(name.into(), true);
-            entity
-                .transform()
-                .borrow_mut()
-                .set_position(&Vec3::new(320., 40., -80.));
-            add_test_gob(
-                &scene,
-                entity.clone(),
-                entry,
-                GobObjectType::GENERIC,
-                Mat44::new_identity(),
-            );
-            entity
-        };
-        let chest = make_object("chest", 4, 0, -1);
-        make_object("authored hidden", 4, 1, 1);
-        make_object("other marker", 1, 0, 1);
-        make_object("depleted chest", 4, 0, 0);
-        let inactive = make_object("inactive chest", 4, 0, 1);
+        let chest = add_reveal_test_object(&scene, "chest", 4, 0, -1);
+        add_reveal_test_object(&scene, "authored hidden", 4, 1, 1);
+        add_reveal_test_object(&scene, "other marker", 1, 0, 1);
+        add_reveal_test_object(&scene, "depleted chest", 4, 0, 0);
+        let inactive = add_reveal_test_object(&scene, "inactive chest", 4, 0, 1);
         object_component(&inactive)
             .unwrap()
             .inner::<Pal4ObjectComponent>()
@@ -7487,7 +7525,7 @@ mod tests {
         let pos = Vec3::new(9000., 0., 9000.);
         let icons = |scene: &Pal4Scene| {
             scene
-                .field_minimap_icons(TREASURE_MINIMAP_GROUP)
+                .field_minimap_icons(FieldReveal::Treasure.group())
                 .collect::<Vec<_>>()
         };
         scene
@@ -7539,43 +7577,118 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
-    fn treasure_reveal_uses_stock_q01_chest_metadata() {
-        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
-        let path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
-            .join("gamedata/scenedata/scenedata/q01/Q01/GameObjs.gob");
-        let file = GobFile::read(&mut std::io::BufReader::new(
-            std::fs::File::open(path).unwrap(),
-        ))
-        .unwrap();
-        let (index, entry) = file
-            .entries
-            .into_iter()
-            .enumerate()
-            .find(|(_, entry)| gob_name_key(&entry.name) == b"item101")
-            .unwrap();
-        let [x, y, z] = entry.position;
+    fn ore_reveal_removes_inactive_icons_on_start_and_expiry_but_preserves_skipped_rows() {
         let mut scene = Pal4Scene::new_empty();
-        let mut session = field_skill_test_session(TREASURE_ROLE, 5);
-        let entity = CoreEntity::create("item101".into(), true);
-        entity
-            .transform()
+        let mut session = field_skill_test_session(ORE_ROLE, 4);
+        let ore = add_reveal_test_object(&scene, "ore", 1, 0, 1);
+        let expiring = add_reveal_test_object(&scene, "expiring", 1, 0, 1);
+        add_reveal_test_object(&scene, "still active", 1, 0, 1);
+        add_reveal_test_object(&scene, "hidden", 1, 1, 1);
+        add_reveal_test_object(&scene, "wrong marker", 4, 0, 1);
+        let ore_group = FieldReveal::Ore.group();
+        let treasure_group = FieldReveal::Treasure.group();
+        let skipped = BTreeMap::from([
+            (b"hidden".to_vec(), (1., 2.)),
+            (b"wrong marker".to_vec(), (3., 4.)),
+        ]);
+        scene.field_minimap_icons.insert(ore_group, skipped.clone());
+        scene
+            .field_minimap_icons
+            .entry(treasure_group)
+            .or_default()
+            .insert(b"ore".to_vec(), (8., 9.));
+
+        let pos = Vec3::new(9000., 0., 9000.);
+        scene.use_field_skill(&mut session, pos);
+        assert_eq!(session.state().player(ORE_ROLE).unwrap().rage, 4);
+        assert_eq!(session.reward_notice(), Some("Rage shortage"));
+        assert_eq!(scene.field_minimap_icons[&ore_group], skipped);
+        assert!(scene.field_skill_records.is_empty());
+
+        let cast = |scene: &mut Pal4Scene, session: &mut super::super::session::Pal4Session| {
+            session.state_mut().player_mut(ORE_ROLE).rage = 5;
+            scene.use_field_skill(session, pos);
+            assert_eq!(session.state().player(ORE_ROLE).unwrap().rage, 0);
+        };
+        cast(&mut scene, &mut session);
+        let initial_icons = scene.field_minimap_icons[&ore_group].clone();
+        assert_eq!(initial_icons.len(), 5);
+        assert_eq!(initial_icons[b"ore".as_slice()], (320., -80.));
+        ore.transform()
             .borrow_mut()
-            .set_position(&Vec3::new(x, y, z));
-        add_test_gob(
-            &scene,
-            entity,
-            entry,
-            file.header.object_types[index],
-            Mat44::new_identity(),
-        );
-        scene.use_field_skill(&mut session, Vec3::new(0., 0., 0.));
+            .set_position(&Vec3::new(440., 40., -80.));
+        cast(&mut scene, &mut session);
+        assert_eq!(scene.field_minimap_icons[&ore_group], initial_icons);
+
+        object_component(&ore)
+            .unwrap()
+            .inner::<Pal4ObjectComponent>()
+            .active
+            .set(false);
+        cast(&mut scene, &mut session);
+        assert!(!scene.field_minimap_icons[&ore_group].contains_key(b"ore".as_slice()));
+        object_component(&expiring)
+            .unwrap()
+            .inner::<Pal4ObjectComponent>()
+            .active
+            .set(false);
+        scene.update_field_monsters(10., pos, None, false, None);
+        assert!(scene.field_minimap_icons[&ore_group].contains_key(b"expiring".as_slice()));
+        scene.update_field_monsters(0.25, pos, None, false, None);
+        assert!(scene.field_skill_records.is_empty());
+        assert_eq!(scene.field_minimap_icons[&ore_group], skipped);
         assert_eq!(
             scene
-                .field_minimap_icons(TREASURE_MINIMAP_GROUP)
+                .field_minimap_icons(treasure_group)
                 .collect::<Vec<_>>(),
-            [(x, z)]
+            [(8., 9.)]
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
+    fn field_reveals_use_stock_gob_metadata() {
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/scenedata/scenedata");
+        for (block, name, role, group) in [
+            ("q01/Q01", "item101", TREASURE_ROLE, 3),
+            ("M07/9", "item201", ORE_ROLE, 2),
+            ("M07/9", "item202", ORE_ROLE, 2),
+            ("Q11/Q11Z", "item001", ORE_ROLE, 2),
+        ] {
+            let file = GobFile::read(&mut std::io::BufReader::new(
+                std::fs::File::open(root.join(block).join("GameObjs.gob")).unwrap(),
+            ))
+            .unwrap();
+            let (index, entry) = file
+                .entries
+                .into_iter()
+                .enumerate()
+                .find(|(_, entry)| gob_name_key(&entry.name) == name.as_bytes())
+                .unwrap();
+            let [x, y, z] = entry.position;
+            let mut scene = Pal4Scene::new_empty();
+            let mut session = field_skill_test_session(role, 5);
+            let entity = CoreEntity::create(name.into(), true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, y, z));
+            add_test_gob(
+                &scene,
+                entity,
+                entry,
+                file.header.object_types[index],
+                Mat44::new_identity(),
+            );
+            scene.use_field_skill(&mut session, Vec3::new(0., 0., 0.));
+            assert_eq!(
+                scene.field_minimap_icons(group).collect::<Vec<_>>(),
+                [(x, z)],
+                "{block}/{name}"
+            );
+        }
     }
 
     fn field_script_effect_fixture(names: &[&str]) -> Rc<AssetLoader> {
