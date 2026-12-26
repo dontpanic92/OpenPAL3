@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, fmt::Display, rc::Rc};
 
 use radiance::math::Vec3;
 
@@ -9,7 +9,7 @@ use crate::{
 
 use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
-    actor::Pal4ActorAnimationController,
+    actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationController},
     scene::actor_animation_controller,
     vm_context::{Pal4VmContext, ScriptNpcMotion},
 };
@@ -315,6 +315,18 @@ pub(super) fn pet_show(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functio
 }
 
 fn wait_player_do_action(player: i32, flag: i32, sync: i32, started: bool) -> Pal4FunctionState {
+    wait_actor_do_action(player, flag, sync, started, move |vm| {
+        vm.vm_context.player_do_action_sync_completed(player, flag)
+    })
+}
+
+fn wait_actor_do_action(
+    actor: impl Display + 'static,
+    flag: i32,
+    sync: i32,
+    started: bool,
+    completed: impl Fn(&mut ScriptVm<Pal4VmContext>) -> bool + 'static,
+) -> Pal4FunctionState {
     if !started || sync as u8 == 0 {
         return Pal4FunctionState::Completed;
     }
@@ -325,16 +337,13 @@ fn wait_player_do_action(player: i32, flag: i32, sync: i32, started: bool) -> Pa
 
     let mut waited = 0.0f32;
     Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-        if vm.vm_context.player_do_action_sync_completed(player, flag) {
+        if completed(vm) {
             ContinuationState::Completed
         } else {
             waited += delta_sec;
             if waited > END_ACTION_TIMEOUT_SEC {
                 log::warn!(
-                    "giPlayerDoAction({}, flag={}): action did not complete within {}s; continuing",
-                    player,
-                    flag,
-                    END_ACTION_TIMEOUT_SEC
+                    "PAL4 DoAction({actor}, flag={flag}): action did not complete within {END_ACTION_TIMEOUT_SEC}s; continuing"
                 );
                 return ContinuationState::Completed;
             }
@@ -440,12 +449,12 @@ fn wait_player_action_model_end(
 
 #[cfg(test)]
 #[test]
-fn player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
+fn actor_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
     for flag in [-2, -1, 0, 1, 2] {
         for (sync, waiting) in [(0, false), (1, true), (2, true), (256, false), (257, true)] {
             assert_eq!(
                 matches!(
-                    wait_player_do_action(2, flag, sync, true),
+                    wait_actor_do_action("MN001", flag, sync, true, |_| unreachable!()),
                     Pal4FunctionState::Yield(_)
                 ),
                 waiting,
@@ -454,7 +463,7 @@ fn player_do_action_wait_uses_the_low_byte_even_for_looping_actions() {
         }
     }
     assert!(matches!(
-        wait_player_do_action(2, 1, 1, false),
+        wait_actor_do_action("MN001", 1, 1, false, |_| unreachable!()),
         Pal4FunctionState::Completed
     ));
 }
@@ -759,29 +768,12 @@ pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
     as_params!(vm, npc_file_str: i32, action_file_str: i32, flag: i32, sync: i32);
     let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
     let action = get_str(vm, action_file_str as usize).unwrap_or_default();
-    let started = vm.vm_context.npc_do_action(&name, &action, flag);
-    if !started || sync == 0 || (flag <= 0 && flag != -1) {
+    let Some((npc, controller)) = vm.vm_context.npc_do_action(&name, &action, flag) else {
         return Pal4FunctionState::Completed;
-    }
-
-    let mut waited = 0.0f32;
-    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-        if vm.vm_context.npc_do_action_sync_completed(&name, flag) {
-            ContinuationState::Completed
-        } else {
-            waited += delta_sec;
-            if waited > END_ACTION_TIMEOUT_SEC {
-                log::warn!(
-                    "giNpcDoAction('{}', flag={}): action did not complete within {}s; continuing",
-                    name,
-                    flag,
-                    END_ACTION_TIMEOUT_SEC
-                );
-                return ContinuationState::Completed;
-            }
-            ContinuationState::Loop
-        }
-    }))
+    };
+    wait_actor_do_action(name, flag, sync, true, move |_| {
+        !npc.enabled() || controller.do_action_sync_completed(flag)
+    })
 }
 
 pub(super) fn npc_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -893,7 +885,7 @@ pub(super) fn npc_do_action_repeat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
     as_params!(vm, npc_file_str: i32, action_file_str: i32);
     let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
     let action = get_str(vm, action_file_str as usize).unwrap_or_default();
-    vm.vm_context.npc_do_action(&name, &action, 0);
+    let _ = vm.vm_context.npc_do_action(&name, &action, 0);
     Pal4FunctionState::Completed
 }
 

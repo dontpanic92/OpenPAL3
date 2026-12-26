@@ -350,7 +350,7 @@ impl Pal4ActorAnimationController {
     /// - `flag == -1` (`PauseOnHold`): completes when `"hold"` pauses the
     ///   armature (or if the clip stops without a `"hold"` event).
     /// - `flag > 0`: completes after the finite task's default action handoff.
-    /// Nonterminating player actions are handled by the host's waiter.
+    /// Nonterminating actions are handled by the host's waiter.
     pub fn do_action_sync_completed(&self, flag: i32) -> bool {
         if flag == -1 {
             self.armature.animation_state() != AnimationState::Playing
@@ -775,6 +775,51 @@ impl Pal4ActorAnimationConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn npc_do_action_sync_uses_the_stock_c07_hold_and_delays_finite_handoff() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let hold = loader
+            .load_amf("261", "C07")
+            .into_iter()
+            .find(|event| event.name.eq_ignore_ascii_case("hold"))
+            .unwrap()
+            .tick;
+        let npc = loader.load_actor("MN001", "261", None).unwrap();
+        let controller = scene::actor_animation_controller(&npc).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(npc);
+        field.load();
+        let armature = actor.armature.inner::<ArmatureComponent>();
+
+        actor.play_script_action("C07", -1).unwrap();
+        assert!(hold > 0. && armature.animation_length() > hold);
+        field.update(hold * 0.5);
+        assert!(!actor.do_action_sync_completed(-1));
+        field.update(hold * 0.5);
+        assert_eq!(armature.animation_state(), AnimationState::Paused);
+        assert!(actor.do_action_sync_completed(-1));
+        assert_ne!(actor.current(), Pal4ActorAnimation::Idle);
+
+        actor.play_script_action("C07", 2).unwrap();
+        let end = armature.animation_length();
+        field.update(end);
+        assert!(!actor.do_action_sync_completed(2));
+        field.update(end);
+        assert!(!actor.do_action_sync_completed(2));
+        field.update(0.01);
+        assert!(actor.do_action_sync_completed(2));
+        assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+        assert_eq!(armature.animation_tick(), 0.);
+    }
 
     #[test]
     #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]

@@ -10347,6 +10347,25 @@ and wait semantics across all three PAL4 animation lifecycles:
   The replay used the native model clock and marker dispatch with stock
   AMF/ANM timings and substituted interpolation and bone publication;
   it does not verify live visuals or scene timing.
+- **NPC `giNpcDoAction` (slot 271, `0x005e2590`):** Starting from the
+  two-build M07 `MN001`/`C07` scene replay, a narrower wrapper/scheduler
+  replay in both builds verified exact, case-sensitive NPC registry
+  resolution (`0x0043c340`); a missing or lowercased name submitted
+  nothing. The type-3 task key is `<requested name>-Npc-Action`. The
+  callback retains the NPC resolved at submission: replacing the
+  registry value and setting only the replacement model's completion
+  flag did not complete the pending task. There is no player hand
+  dispatch on submission.
+  Counts `-2/-1/0/1/2` with sync `0/1/2/256/257` verified low-byte
+  waiter admission even for nonterminating counts, which did not retire
+  on a hold or a cycle notification. A `-1` task retires at the hold
+  marker without selecting idle; a positive task counts the final
+  cycle on one poll and requests `C01` (fallback `Z01`) before returning
+  on the next. The port now shares the low-byte admission rule and polls
+  the captured NPC, rather than resolving the name again. EndAction
+  (slot 272) was a control only and is unchanged. The wrapper replay
+  injected marker/cycle notifications and substituted model selection;
+  live timing, visuals and broader keyed task replacement are unverified.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and

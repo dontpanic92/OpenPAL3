@@ -81,6 +81,7 @@ use super::{
     },
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
+    comdef::IPal4ActorAnimationController,
     effect_particles::eft_length_from_squared,
     game_context::Pal4GameContext,
     npc_navigation::{NpcFloor, NpcRoute, RouteUpdate},
@@ -2106,33 +2107,23 @@ impl Pal4VmContext {
             .map(|controller| controller.play(animation, Pal4ActorAnimationConfig::Looping));
     }
 
-    pub fn npc_do_action(&mut self, name: &str, action: &str, flag: i32) -> bool {
+    pub(super) fn npc_do_action(
+        &self,
+        name: &str,
+        action: &str,
+        flag: i32,
+    ) -> Option<(ComRc<IEntity>, ComRc<IPal4ActorAnimationController>)> {
         let scene = self.scene.borrow();
-        let Some(controller) = scene.get_npc_controller(name) else {
-            return false;
-        };
+        let npc = scene.get_npc(name)?;
+        let controller = actor_animation_controller(&npc)?;
         let inner = controller.inner::<Pal4ActorAnimationController>();
         if let Err(error) = inner.play_script_action(action, flag) {
             let (model, _) = inner.model_asset();
             log::error!("npc_do_action: cannot load action '{action}' for '{model}': {error:#}");
             controller.play_default();
-            return false;
+            return None;
         }
-        true
-    }
-
-    pub fn npc_do_action_sync_completed(&self, name: &str, flag: i32) -> bool {
-        let scene = self.scene.borrow();
-        let Some(entity) = scene.get_npc(name) else {
-            return true;
-        };
-        if !entity.enabled() {
-            return true;
-        }
-        scene
-            .get_npc_controller(name)
-            .map(|c| c.do_action_sync_completed(flag))
-            .unwrap_or(true)
+        Some((npc, controller))
     }
 
     /// Script-driven game-object animation (`giObjectDoAction`).
