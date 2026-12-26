@@ -150,6 +150,7 @@ pub struct Pal4VmContext {
     sound_id: i32,
     actdrop: ActDrop,
     red_flash: Option<RedFlash>,
+    pub(super) cg_effect: super::cg_effect::CgEffect,
     /// Active voice line. Same lifetime contract as `bgm_source` —
     /// dropping the handle stops the voice immediately, so
     /// fast-forwarding through a dialog run can't stack voice samples.
@@ -501,6 +502,7 @@ impl Pal4VmContext {
             sound_id: 0,
             actdrop: ActDrop::new(),
             red_flash: None,
+            cg_effect: Default::default(),
             voice_source: None,
             main_camera_clip: Default::default(),
             camera_data: None,

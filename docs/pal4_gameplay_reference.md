@@ -9762,6 +9762,33 @@ and `(0.01, true, true)` at `0x1a384`. OpenPAL4 uses the existing
 act-drop draw layer and also settles this fade under engine
 fast-forward. No retail framebuffer was compared.
 
+### Cutscene CG controller lifecycle
+
+`giCGEffPlay` increments the signed script ID with 32-bit wraparound
+and substitutes 15 only when the result is greater than 16
+(`0x5d4bd0`). The native CG manager registers 15 distinct indexed
+controllers (`0x41a7a0`, keys 1–15). This is not an EFT lookup.
+`0x41a6c0` stops the previous controller before searching, including
+on a missing key, prepares a controller that is not ready, and
+records it only after invoking Play. `giCGEffStop` stops and releases
+that one controller. The manager also swaps the frame-render
+callback at `0x94a5ec` while CG is active and restores its saved value
+on stop or failed replacement (`0x5227c0`, `0x522830`; frame
+dispatch `0x5c732a` -> `0x5fb3c0`).
+
+Both dumps replayed the actual index wrappers and tree lookup with
+a seeded key 15 and adapted controller virtuals: script IDs 14 and
+16 select key 15, script ID 15 misses the unregistered key 16 and
+stops earlier playback, and negative/wrapped indices miss. This does
+not exercise the real controllers' passes, textures, or frame
+composition.
+
+OpenPAL4 selects one controller key at a time and swaps the actual
+engine frame callback. Stop, failed lookup, and story teardown restore
+the exact pre-CG callback, including after repeated replacements. The
+CG callback currently submits the normal frame unchanged; no controller
+resources, preparation checks, updates, or visual passes are emulated.
+
 ### Native 1200/1800 camera clipping-distance selector (`0x005cc2f0`)
 
 The original System Setting `SettingWindow1` clip toggle (`BtnClip1`/`BtnClip2`,

@@ -21,6 +21,7 @@ pub mod actor;
 pub mod agent;
 mod camera_collision;
 mod camera_quake;
+mod cg_effect;
 pub mod combat;
 pub mod director;
 mod effect_cache;

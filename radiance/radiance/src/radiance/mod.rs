@@ -1,10 +1,12 @@
 mod core_engine;
+mod frame_render;
 mod task_manager;
 mod ui_frame;
 mod ui_layer;
 mod ui_manager;
 
 pub use core_engine::CoreRadianceEngine;
+pub use frame_render::{FrameRenderCallback, FrameRenderSlot};
 pub use task_manager::{TaskHandle, TaskManager};
 pub use ui_frame::UiFrameRenderer;
 pub use ui_layer::{UiLayerBand, UiLayerHandle, UiLayerStack};

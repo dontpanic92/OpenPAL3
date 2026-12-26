@@ -97,11 +97,13 @@ pub(super) fn camera_set_dist_opt_enable(
 }
 
 pub(super) fn cg_eff_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _eff_id: i32);
+    as_params!(vm, eff_id: i32);
+    vm.vm_context.cg_effect.play(eff_id);
     Pal4FunctionState::Completed
 }
 
-pub(super) fn cg_eff_stop(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn cg_eff_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.cg_effect.stop();
     Pal4FunctionState::Completed
 }
 

@@ -1262,6 +1262,7 @@ impl Pal4Service {
         let scene_manager = engine.scene_manager().clone();
         let ui = engine.ui_manager();
         let rendering_engine = engine.rendering_engine();
+        let frame_render = engine.frame_render_slot();
         drop(engine);
 
         #[cfg(feature = "agent")]
@@ -1300,6 +1301,8 @@ impl Pal4Service {
             task_manager,
             self.session_handle(),
         );
+        director.vm.borrow_mut().vm_context.cg_effect =
+            super::cg_effect::CgEffect::new(frame_render);
 
         director.set_debug_bundle(self.build_debug_bundle());
         let factory = self.native_factory();

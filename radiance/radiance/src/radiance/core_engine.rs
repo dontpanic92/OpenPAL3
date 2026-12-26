@@ -1,8 +1,8 @@
 use crosscom::ComRc;
 
-use super::TaskManager;
 use super::ui_frame::UiFrameRenderer;
 use super::ui_manager::UiManager;
+use super::{FrameRenderSlot, TaskManager};
 use crate::asset::AssetManager;
 use crate::comdef::{ISceneExt, ISceneManager, IUiLayer};
 use crate::rendering::{self, RenderingEngine};
@@ -35,6 +35,7 @@ pub struct CoreRadianceEngine {
     /// Per-frame UI renderer that drives the registered UI layers inside
     /// the imgui frame scope. See [`UiFrameRenderer`].
     ui_renderer: RefCell<Option<Rc<dyn UiFrameRenderer>>>,
+    frame_render: FrameRenderSlot,
     skip_scene_draw: Cell<bool>,
 }
 
@@ -56,6 +57,7 @@ impl CoreRadianceEngine {
             task_manager: Rc::new(TaskManager::new()),
             services: RefCell::new(HashMap::new()),
             ui_renderer: RefCell::new(None),
+            frame_render: FrameRenderSlot::default(),
             skip_scene_draw: Cell::new(false),
         }
     }
@@ -116,6 +118,10 @@ impl CoreRadianceEngine {
     /// Clear the previously-installed UI renderer.
     pub fn clear_ui_frame_renderer(&self) {
         *self.ui_renderer.borrow_mut() = None;
+    }
+
+    pub fn frame_render_slot(&self) -> FrameRenderSlot {
+        self.frame_render.clone()
     }
 
     /// Present only UI this frame without changing the loaded scene or its updates.
@@ -306,7 +312,7 @@ impl CoreRadianceEngine {
             }
         };
 
-        rendering_engine.render(scene, viewport, ui_frame);
+        (self.frame_render.current())(&mut *rendering_engine, scene, viewport, ui_frame);
         drop(rendering_engine);
         crate::perf::count(
             "engine.scene_render_total_ns",
