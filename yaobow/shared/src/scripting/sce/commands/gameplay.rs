@@ -110,7 +110,7 @@ impl SceCommand for SceCommandInTeam {
                 self.apply(persistent.party_mut(), &assets)
             };
             match result {
-                Ok(text) => state.show_script_field_notice(text),
+                Ok(text) => state.show_party_notice(text),
                 Err(error) => log::warn!("InTeam role {}: {error:#}", self.role_id),
             }
         }

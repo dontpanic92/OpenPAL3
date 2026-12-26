@@ -131,6 +131,29 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
+    pub(crate) fn render_party_notice_backdrop(
+        &self,
+        ui: &ComRc<IUiHost>,
+        rect: [f64; 4],
+        alpha: u8,
+    ) {
+        let c = Canvas::screen(ui, None);
+        let edge = [
+            ((rect[2] - rect[0]) * 0.5).floor().min(32.),
+            ((rect[3] - rect[1]) * 0.5).floor().min(32.),
+        ];
+        for (sprite, bounds) in self.notes.iter().zip(flex_frame_rects(rect, edge)) {
+            if let Some(sprite) = sprite {
+                c.sprite_uv_tinted(
+                    sprite,
+                    bounds,
+                    [sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1()].map(f64::from),
+                    [1., 1., 1., f64::from(alpha) / 255.],
+                );
+            }
+        }
+    }
+
     pub(crate) fn load_portrait_choice_sprite(&self, stem: &str) -> Option<ComRc<ISprite>> {
         self.sprites
             .load_sprite(&format!("/basedata/basedata/ui/scene/{stem}.tga"))
@@ -1370,21 +1393,24 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     }
 }
 
-fn paint_flex_frame(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], [x0, y0, x1, y1]: [f64; 4]) {
-    let edge = 32.;
-    for (sprite, rect) in notes.iter().zip([
-        [x0, y0, x0 + edge, y0 + edge],
-        [x0, y1 - edge, x0 + edge, y1],
-        [x1 - edge, y1 - edge, x1, y1],
-        [x1 - edge, y0, x1, y0 + edge],
-        [x0, y0 + edge, x0 + edge, y1 - edge],
-        [x0 + edge, y1 - edge, x1 - edge, y1],
-        [x1 - edge, y0 + edge, x1, y1 - edge],
-        [x0 + edge, y0, x1 - edge, y0 + edge],
-        [x0 + edge, y0 + edge, x1 - edge, y1 - edge],
-    ]) {
+fn paint_flex_frame(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], rect: [f64; 4]) {
+    for (sprite, rect) in notes.iter().zip(flex_frame_rects(rect, [32.; 2])) {
         c.sprite(sprite.as_ref(), rect);
     }
+}
+
+fn flex_frame_rects([x0, y0, x1, y1]: [f64; 4], [x, y]: [f64; 2]) -> [[f64; 4]; 9] {
+    [
+        [x0, y0, x0 + x, y0 + y],
+        [x0, y1 - y, x0 + x, y1],
+        [x1 - x, y1 - y, x1, y1],
+        [x1 - x, y0, x1, y0 + y],
+        [x0, y0 + y, x0 + x, y1 - y],
+        [x0 + x, y1 - y, x1 - x, y1],
+        [x1 - x, y0 + y, x1, y1 - y],
+        [x0 + x, y0, x1 - x, y0 + y],
+        [x0 + x, y0 + y, x1 - x, y1 - y],
+    ]
 }
 
 fn units(text: &str) -> usize {

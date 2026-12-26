@@ -12,7 +12,7 @@ use crate::scripting::sce::SceCommandDebug;
 use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
 use crosscom::ComRc;
 use log::{debug, error};
-use radiance::comdef::{IDirector, ISceneExt, ISceneManager};
+use radiance::comdef::{IDirector, ISceneManager};
 use radiance::radiance::UiManager;
 use radiance::{audio::AudioEngine, input::InputEngine, math::Vec3};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -154,7 +154,7 @@ impl SceVm {
                 .retain_mut(|cmd| !cmd.update(self.scene_manager.clone(), ui, state, delta_sec));
         }
         if !self.state.context().is_running() {
-            self.render_family_effects(delta_sec);
+            self.render_family_screen_effects();
             let inn_open = self.state.chat_rest_open();
             if self.active_commands.is_empty() {
                 if self.state.world_map_open() || inn_open {
@@ -228,7 +228,7 @@ impl SceVm {
             }
         }
 
-        self.render_family_effects(delta_sec);
+        self.render_family_screen_effects();
         if self.state.completion_pending() {
             self.state.global_state_mut().set_adv_input_enabled(false);
         } else if !self.state.context().is_running() && self.active_commands.is_empty() {
@@ -249,14 +249,11 @@ impl SceVm {
         None
     }
 
-    fn render_family_effects(&mut self, delta: f32) {
+    fn render_family_screen_effects(&mut self) {
         if !self.state.asset_mgr().game().is_pal3_family() {
             return;
         }
         self.state.render_screen_effects();
-        let scene = self.scene_manager.scene();
-        let camera = scene.as_ref().map(|scene| scene.camera());
-        self.state.render_weather(delta, camera.as_deref());
     }
 
     fn draw_curtain(&mut self) {

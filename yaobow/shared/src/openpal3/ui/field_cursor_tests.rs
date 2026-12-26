@@ -1,17 +1,13 @@
 use std::{cell::RefCell, rc::Rc};
 
 use imgui::{DrawCmd, DrawVert, MouseCursor, TextureId};
-use radiance::{
-    math::Vec3,
-    rendering::{
-        ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent,
-        Texture, TextureDef, VertexBuffer, VideoPlayer,
-    },
+use radiance::rendering::{
+    ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent, Texture,
+    TextureDef, VertexBuffer, VideoPlayer,
 };
 use radiance_scripting::services::{ImguiTextureCache, sprite::SpriteService};
 
 use super::*;
-use crate::openpal3::scene::WorldInteraction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Upload {
@@ -101,12 +97,12 @@ fn render(
     ctx: &mut imgui::Context,
     cursor: &FieldCursor,
     mouse: [f32; 2],
-    target: &FieldPointerTarget,
+    cursor_update: Option<FieldPointerCursor>,
     resolve: impl FnOnce(i64) -> Option<TextureId>,
 ) -> Frame {
     ctx.io_mut().mouse_pos = mouse;
     let ui = ctx.frame();
-    cursor.draw(ui, mouse, target, resolve);
+    cursor.draw(ui, mouse, cursor_update, resolve);
     let mut frame = Frame {
         os_request: ui.mouse_cursor(),
         quads: Vec::new(),
@@ -181,22 +177,12 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
         assert_ne!(expected[0], expected[2], "{install}: arrow and object art");
 
         for (target, [x, y], slot, badge) in [
-            (FieldPointerTarget::Ground(None), [37., 61.], 0, false),
-            (
-                FieldPointerTarget::Npc(WorldInteraction::Procedure(42)),
-                [421., 12.],
-                1,
-                false,
-            ),
-            (FieldPointerTarget::Object(17), [11., 219.], 2, false),
-            (
-                FieldPointerTarget::Jump(Vec3::new_zeros()),
-                [519., 309.],
-                0,
-                true,
-            ),
+            (FieldPointerCursor::Arrow, [37., 61.], 0, false),
+            (FieldPointerCursor::Npc, [421., 12.], 1, false),
+            (FieldPointerCursor::Object, [11., 219.], 2, false),
+            (FieldPointerCursor::Jump, [519., 309.], 0, true),
         ] {
-            let frame = render(&mut ctx, &cursor, [x, y], &target, |id| {
+            let frame = render(&mut ctx, &cursor, [x, y], Some(target), |id| {
                 cache.borrow_mut().resolve(id)
             });
             assert_eq!(frame.os_request, None, "{install}: slot {slot}");
@@ -232,12 +218,12 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
             }
         }
 
-        for sprite in cursor.0.iter().flatten() {
+        for sprite in cursor.sprites.iter().flatten() {
             cache.borrow_mut().forget(i64::from(sprite.com_id()));
         }
         let mouse = [250., 125.];
         for (target, native, badge) in fallback_cases() {
-            let frame = render(&mut ctx, &cursor, mouse, &target, |id| {
+            let frame = render(&mut ctx, &cursor, mouse, target, |id| {
                 cache.borrow_mut().resolve(id)
             });
             assert_eq!(
@@ -255,20 +241,14 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
     }
 }
 
-fn fallback_cases() -> [(FieldPointerTarget, MouseCursor, bool); 4] {
+fn fallback_cases() -> [(Option<FieldPointerCursor>, MouseCursor, bool); 6] {
     [
-        (FieldPointerTarget::Ground(None), MouseCursor::Arrow, false),
-        (
-            FieldPointerTarget::Npc(WorldInteraction::Procedure(42)),
-            MouseCursor::Hand,
-            false,
-        ),
-        (FieldPointerTarget::Object(17), MouseCursor::Hand, false),
-        (
-            FieldPointerTarget::Jump(Vec3::new_zeros()),
-            MouseCursor::Arrow,
-            true,
-        ),
+        (Some(FieldPointerCursor::Arrow), MouseCursor::Arrow, false),
+        (Some(FieldPointerCursor::Npc), MouseCursor::Hand, false),
+        (Some(FieldPointerCursor::Object), MouseCursor::Hand, false),
+        (None, MouseCursor::Hand, false),
+        (Some(FieldPointerCursor::Jump), MouseCursor::Arrow, true),
+        (None, MouseCursor::Arrow, false),
     ]
 }
 
@@ -282,7 +262,7 @@ fn field_cursor_keeps_a_native_cursor_when_art_is_missing() {
     let cursor = FieldCursor::load(&sprites);
     let mouse = [37., 61.];
     for (target, native, badge) in fallback_cases() {
-        let frame = render(&mut ctx, &cursor, mouse, &target, |_| {
+        let frame = render(&mut ctx, &cursor, mouse, target, |_| {
             panic!("missing art must not request a texture");
         });
         assert_eq!(frame.os_request, Some(native));

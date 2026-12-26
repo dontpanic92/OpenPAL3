@@ -264,12 +264,7 @@ impl SceneEmitters {
         }
         let result = (|| -> anyhow::Result<u32> {
             if self.playback.is_none() {
-                self.playback = Some(EffectRuntime::new(
-                    assets.combat_effect_catalog(),
-                    assets.vfs_rc(),
-                    assets.component_factory(),
-                    0.,
-                )?);
+                self.playback = Some(EffectRuntime::for_assets(assets, 0.)?);
             }
             self.playback
                 .as_mut()
@@ -340,12 +335,7 @@ impl SceneEmitters {
             {
                 return Ok(vec![]);
             }
-            self.playback = Some(EffectRuntime::new(
-                assets.combat_effect_catalog(),
-                assets.vfs_rc(),
-                assets.component_factory(),
-                0.,
-            )?);
+            self.playback = Some(EffectRuntime::for_assets(assets, 0.)?);
         }
         let playback = self.playback.as_mut().unwrap();
         for fog in &mut self.barrier_fog {

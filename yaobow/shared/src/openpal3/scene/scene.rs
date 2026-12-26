@@ -145,6 +145,20 @@ pub(crate) enum FieldPointerTarget {
     Object(u16),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldPointerCursor {
+    Arrow,
+    Npc,
+    Object,
+    Jump,
+}
+
+pub(crate) struct FieldPointer {
+    // An NPC without an icon request leaves the current cursor slot unchanged.
+    pub(crate) cursor: Option<FieldPointerCursor>,
+    pub(crate) target: FieldPointerTarget,
+}
+
 pub(crate) struct NpcInteraction {
     pub(crate) leader: ComRc<IEntity>,
     pub(crate) target: ComRc<IEntity>,
@@ -1652,7 +1666,7 @@ impl ScnScene {
         plate_uses_contact: bool,
     ) -> bool {
         let pal3_family = self.asset_mgr.game().is_pal3_family();
-        matches!(mechanism.kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
+        Self::is_field_mechanism_kind(mechanism.kind)
             && mechanism.layer as usize == layer
             && !(mechanism.kind == 29 && plate_uses_contact)
             && (!pal3_family
@@ -1663,6 +1677,10 @@ impl ScnScene {
                             mechanism.state.chest.as_ref().map(|chest| &chest.phase),
                             Some(ChestPhase::Closed)
                         ))))
+    }
+
+    fn is_field_mechanism_kind(kind: u16) -> bool {
+        matches!(kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
     }
 
     pub(crate) fn interact_field_object(
@@ -4180,11 +4198,11 @@ impl ScnScene {
         }
     }
 
-    pub(crate) fn field_pointer_target(
+    pub(crate) fn field_pointer(
         &self,
         player: &RoleController,
         pointer: ([f32; 2], [f32; 2]),
-    ) -> Option<FieldPointerTarget> {
+    ) -> Option<FieldPointer> {
         if !player.is_active() || self.treasure_mouse_active() || self.mechanism_input_locked() {
             return None;
         }
@@ -4219,12 +4237,7 @@ impl ScnScene {
                 )
             }
         };
-        let mut hit = None;
-        let mut offer = |distance, target| {
-            if hit.as_ref().is_none_or(|(nearest, _)| distance < *nearest) {
-                hit = Some((distance, target));
-            }
-        };
+        let mut npc_hit: Option<(f32, ComRc<IEntity>, ComRc<IRoleController>)> = None;
         for entity in self.scene.entities() {
             let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
                 continue;
@@ -4234,90 +4247,161 @@ impl ScnScene {
                 || !entity.visible()
                 || !npc.is_active()
                 || npc.nav_layer() != layer
-                || npc.is_field_monster()
+                || npc.allows_object_interaction_fallback()
                 || (npc.is_field_party_member() && entity.name() == "ROLE_5")
                 || Vec3::sub(&npc.physical_position(), &position).norm2() > 435_f32.powi(2)
             {
                 continue;
             }
-            let interaction =
-                self.field_npc_action(entity.clone(), npc, npc.proc_id().max(0) as u32);
-            if matches!(interaction, None | Some(WorldInteraction::ConsumedNpc)) {
-                continue;
-            }
-            if let Some(distance) = npc
+            if let Some(depth) = npc
                 .collision_bounds()
                 .and_then(|(min, max)| depth(&entity, min, max))
-                && let Some(interaction) = interaction
-            {
-                offer(distance, FieldPointerTarget::Npc(interaction));
-            }
-        }
-        let plate_uses_contact = self.asset_mgr.game() == crate::GameType::PAL3
-            && self.script_mutable_navigation().is_ok();
-        for mechanism in self.mechanisms.borrow().iter() {
-            if !self.field_mechanism_available(mechanism, layer, plate_uses_contact) {
-                continue;
-            }
-            let id = mechanism.id;
-            if let Some(entity) = self.get_root_object(i32::from(id)) {
-                let center = entity.transform().borrow().position();
-                let radius = Self::mechanism_interaction_radius(&entity).unwrap_or(0.);
-                let in_range = if mechanism.kind == 29 {
-                    (center.x - position.x).powi(2) + (center.z - position.z).powi(2)
-                        < 10000. + radius * radius
-                } else {
-                    Self::field_object_distance(position, center, None)
-                        .is_some_and(|distance| distance - radius * radius < 10000.)
-                };
-                if in_range && let Some(distance) = object_depth(&entity) {
-                    offer(distance, FieldPointerTarget::Object(id));
-                }
-            }
-        }
-        for (node, distance, radius, _) in self.field_node_candidates(layer, position, None) {
-            if node.node_type != ScnNodeTypes::COIN_THROW
-                && distance - radius * radius < 10000.
-                && let Some(distance) = self
-                    .get_root_object(i32::from(node.index))
+                && npc_hit
                     .as_ref()
-                    .and_then(object_depth)
+                    .is_none_or(|(nearest, ..)| depth < *nearest)
             {
-                offer(distance, FieldPointerTarget::Object(node.index));
+                npc_hit = Some((depth, entity, owner));
             }
         }
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
-            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
-                if node.node_type == ScnNodeTypes::COIN_THROW
-                    && self.coin_throw_available(slot, node)
-                    && let Some(depth) = coin_throw::ray_depth(
+        let game = self.asset_mgr.game();
+        let mut object_hit: Option<((f32, u8), u16, Vec3)> = None;
+        for node in &self.scn_file.nodes {
+            let mechanism = Self::is_field_mechanism_kind(node.node_type);
+            let coin_throw =
+                game == crate::GameType::PAL3 && node.node_type == ScnNodeTypes::COIN_THROW;
+            let (hit, center) = if coin_throw {
+                (
+                    coin_throw::ray_depth(
                         ray.point_at(0.),
                         ray.direction(),
                         node.aabb_trigger_coord1,
                         node.aabb_trigger_coord2,
-                    )
-                {
-                    offer(depth, FieldPointerTarget::Object(node.index));
-                }
+                    ),
+                    node.position,
+                )
+            } else if (mechanism || self.is_field_interaction_node(node))
+                && let Some(entity) = self.get_root_object(i32::from(node.index))
+            {
+                (
+                    object_depth(&entity),
+                    entity.transform().borrow().position(),
+                )
+            } else {
+                continue;
+            };
+            // Keep mechanism, special-node, then coin-throw order at equal ray depth.
+            let order = if mechanism {
+                0
+            } else if coin_throw {
+                2
+            } else {
+                1
+            };
+            if let Some(depth) = hit
+                && object_hit
+                    .as_ref()
+                    .is_none_or(|(nearest, ..)| (depth, order) < *nearest)
+            {
+                object_hit = Some(((depth, order), node.index, center));
             }
         }
-        if let Some((_, target)) = hit {
-            return Some(target);
+        // Bounds still choose a hit within each picker. Retail compares those
+        // two hits by actor-relative 3D distance, then checks interaction state.
+        if let Some((_, entity, owner)) = npc_hit {
+            let npc = owner.inner::<RoleController>();
+            if object_hit.is_none_or(|(_, _, center)| {
+                Vec3::sub(&npc.physical_position(), &position).norm2()
+                    < Vec3::sub(&center, &position).norm2()
+            }) {
+                let proc = npc.proc_id().max(0) as u32;
+                let show_cursor = !npc.is_field_monster()
+                    && (proc != 0
+                        || (game == crate::GameType::PAL3A
+                            && npc.uses_pal3a_companion_interaction()));
+                return Some(FieldPointer {
+                    cursor: show_cursor.then_some(FieldPointerCursor::Npc),
+                    target: FieldPointerTarget::Npc(
+                        self.field_npc_action(entity, npc, proc)
+                            .unwrap_or(WorldInteraction::ConsumedNpc),
+                    ),
+                });
+            }
+        }
+        if let Some((_, id, center)) = object_hit
+            && self.field_pointer_object_available(id, layer, position, center)
+        {
+            return Some(FieldPointer {
+                cursor: Some(FieldPointerCursor::Object),
+                target: FieldPointerTarget::Object(id),
+            });
         }
         let ground = pick_world(&ray, &self.nav.nav_file.unknown2, far, position.y);
         if let Some((_, point)) = ground
             && self.jump_target(player, position, ground, None).is_some()
         {
-            return Some(FieldPointerTarget::Jump(point));
+            return Some(FieldPointer {
+                cursor: Some(FieldPointerCursor::Jump),
+                target: FieldPointerTarget::Jump(point),
+            });
         }
-        Some(FieldPointerTarget::Ground(
-            ground
-                .filter(|(picked_layer, point)| {
-                    let depth = Vec3::dot(&Vec3::sub(point, &ray.point_at(0.)), &ray.direction());
-                    *picked_layer == layer && (0. ..=far).contains(&depth)
+        Some(FieldPointer {
+            cursor: Some(FieldPointerCursor::Arrow),
+            target: FieldPointerTarget::Ground(
+                ground
+                    .filter(|(picked_layer, point)| {
+                        let depth =
+                            Vec3::dot(&Vec3::sub(point, &ray.point_at(0.)), &ray.direction());
+                        *picked_layer == layer && (0. ..=far).contains(&depth)
+                    })
+                    .map(|(_, point)| point),
+            ),
+        })
+    }
+
+    fn field_pointer_object_available(
+        &self,
+        id: u16,
+        layer: usize,
+        position: Vec3,
+        center: Vec3,
+    ) -> bool {
+        let pal3 = self.asset_mgr.game() == crate::GameType::PAL3;
+        if pal3
+            && let Some((slot, node)) =
+                self.scn_file.nodes.iter().enumerate().find(|(_, node)| {
+                    node.index == id && node.node_type == ScnNodeTypes::COIN_THROW
                 })
-                .map(|(_, point)| point),
-        ))
+        {
+            return self.coin_throw_available(slot, node);
+        }
+        if let Some(mechanism) = self
+            .mechanisms
+            .borrow()
+            .iter()
+            .find(|mechanism| mechanism.id == id)
+        {
+            let plate_uses_contact = pal3 && self.script_mutable_navigation().is_ok();
+            if !mechanism.active
+                || !self.field_mechanism_available(mechanism, layer, plate_uses_contact)
+            {
+                return false;
+            }
+            let radius = self
+                .get_root_object(i32::from(id))
+                .as_ref()
+                .and_then(Self::mechanism_interaction_radius)
+                .unwrap_or(0.);
+            if mechanism.kind == 29 {
+                return (center.x - position.x).powi(2) + (center.z - position.z).powi(2)
+                    < 10000. + radius * radius;
+            }
+            return Self::field_object_distance(position, center, None)
+                .is_some_and(|distance| distance - radius * radius < 10000.);
+        }
+        self.field_node_candidates(layer, position, None)
+            .any(|(node, distance, radius, _)| {
+                node.index == id && distance - radius * radius < 10000.
+            })
     }
 
     fn field_npc_action(
@@ -4518,6 +4602,16 @@ impl ScnScene {
         }
     }
 
+    fn is_field_interaction_node(&self, node: &ScnNode) -> bool {
+        let game = self.asset_mgr.game();
+        match node.node_type {
+            ScnNodeTypes::LADDER => game.is_pal3_family(),
+            ScnNodeTypes::AABB_TRIGGER => game == crate::GameType::PAL3A,
+            ScnNodeTypes::FIELD_BARRIER => game == crate::GameType::PAL3,
+            _ => false,
+        }
+    }
+
     fn field_node_candidates(
         &self,
         layer: usize,
@@ -4533,12 +4627,8 @@ impl ScnScene {
             .iter()
             .enumerate()
             .filter_map(move |(slot, node)| {
-                let ladder = node.node_type == ScnNodeTypes::LADDER && has_player;
-                let script_trigger =
-                    game == crate::GameType::PAL3A && node.node_type == ScnNodeTypes::AABB_TRIGGER;
-                let barrier = game == crate::GameType::PAL3
-                    && node.node_type == ScnNodeTypes::FIELD_BARRIER
-                    && has_player;
+                let ladder = node.node_type == ScnNodeTypes::LADDER;
+                let barrier = node.node_type == ScnNodeTypes::FIELD_BARRIER;
                 let object = live.as_ref().and_then(|nav| nav.object(slot));
                 let node_layer = node.nav_layer as u8 as usize;
                 if game == crate::GameType::PAL3 && node.node_type == ScnNodeTypes::COIN_THROW {
@@ -4555,8 +4645,8 @@ impl ScnScene {
                 } else {
                     node_layer
                 };
-                if !game.is_pal3_family()
-                    || !(ladder || script_trigger || barrier)
+                if !self.is_field_interaction_node(node)
+                    || ((ladder || barrier) && !has_player)
                     || candidate_layer != layer
                     || node.remaining_triggers == 0
                     || (barrier

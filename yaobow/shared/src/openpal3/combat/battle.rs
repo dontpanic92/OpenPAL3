@@ -3322,6 +3322,44 @@ impl BattleState {
         source: usize,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<(u32, SpellTargets, Vec<usize>), SpellError> {
+        let def = self.validate_magic_sword_cast(source, None, data)?;
+        let range = match def.target_mode {
+            2 => 0..5,
+            4 => 5..ACTOR_SLOTS,
+            _ => return Err(SpellError::UnsupportedKind),
+        };
+        let mut mask = [false; ACTOR_SLOTS];
+        let mut selected = Vec::new();
+        for slot in range {
+            let Some(actor) = self.actor(slot) else {
+                continue;
+            };
+            if actor.vitals.removed
+                || (self.game != crate::GameType::PAL3
+                    && (!actor.vitals.enabled
+                        || actor.vitals.current.hp <= 0
+                        || actor.vitals.invulnerable))
+            {
+                continue;
+            }
+            if actor.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+            mask[slot] = true;
+            selected.push(slot);
+        }
+        if selected.is_empty() {
+            return Err(SpellError::InvalidTarget);
+        }
+        Ok((def.id, SpellTargets::Group(mask), selected))
+    }
+
+    fn validate_magic_sword_cast<'a>(
+        &self,
+        source: usize,
+        captured_spell: Option<u32>,
+        data: &'a crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<&'a fileformats::pal3::gdb::MagicDefinition, SpellError> {
         if source != 0 {
             return Err(SpellError::InvalidActor);
         }
@@ -3343,13 +3381,11 @@ impl BattleState {
             return Err(SpellError::InsufficientMp);
         }
         let def = data
-            .magic(charge.spell_id)
+            .magic(captured_spell.unwrap_or(charge.spell_id))
             .ok_or(SpellError::UnknownSpell)?;
-        let range = match def.target_mode {
-            2 => 0..5,
-            4 => 5..ACTOR_SLOTS,
-            _ => return Err(SpellError::UnsupportedKind),
-        };
+        if !matches!(def.target_mode, 2 | 4) {
+            return Err(SpellError::UnsupportedKind);
+        }
         if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
             return Err(SpellError::InsufficientMp);
         }
@@ -3365,31 +3401,7 @@ impl BattleState {
         if def.resource_amounts[3..].iter().any(|&v| v != 0) || (!has_resource && !has_condition) {
             return Err(SpellError::UnsupportedResources);
         }
-        let sword_2221 = self.is_pal3_sword_2221(charge.spell_id);
-        let mut mask = [false; ACTOR_SLOTS];
-        let mut selected = Vec::new();
-        for slot in range {
-            let Some(actor) = self.actor(slot) else {
-                continue;
-            };
-            if actor.vitals.removed
-                || (!sword_2221
-                    && (!actor.vitals.enabled
-                        || actor.vitals.current.hp <= 0
-                        || actor.vitals.invulnerable))
-            {
-                continue;
-            }
-            if actor.unsupported_equipment {
-                return Err(SpellError::UnsupportedEquipment);
-            }
-            mask[slot] = true;
-            selected.push(slot);
-        }
-        if selected.is_empty() {
-            return Err(SpellError::InvalidTarget);
-        }
-        Ok((charge.spell_id, SpellTargets::Group(mask), selected))
+        Ok(def)
     }
 
     fn is_pal3_sword_2221(&self, spell_id: u32) -> bool {
@@ -3401,23 +3413,37 @@ impl BattleState {
         source: usize,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<SkillReport, SpellError> {
-        self.resolve_magic_sword_with_notices(source, data, [false; ACTOR_SLOTS], |_, _| false)
+        self.resolve_magic_sword_with_notices(source, None, data, [false; ACTOR_SLOTS], |_, _| {
+            false
+        })
     }
 
     pub(super) fn resolve_magic_sword_with_notices(
         &mut self,
         source: usize,
+        captured: Option<(u32, [bool; ACTOR_SLOTS])>,
         data: &crate::openpal3::loaders::stats::StatsData,
         visible: [bool; ACTOR_SLOTS],
         publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<SkillReport, SpellError> {
-        let (spell_id, targets, selected) = self.validate_magic_sword(source, data)?;
-        let is_multi_target = matches!(targets, SpellTargets::Group(_));
+        let (spell_id, selected) = if let Some((spell_id, mask)) = captured {
+            self.validate_magic_sword_cast(source, Some(spell_id), data)?;
+            // Retail walks the saved slot mask. A vacated host slot has no actor to mutate.
+            let selected = mask
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, marked)| (marked && self.actor(slot).is_some()).then_some(slot))
+                .collect();
+            (spell_id, selected)
+        } else {
+            let (spell_id, _, selected) = self.validate_magic_sword(source, data)?;
+            (spell_id, selected)
+        };
         let report = self.apply_skill_effect_with_notices(
             source,
             spell_id,
             selected,
-            is_multi_target,
+            true,
             self.is_pal3_sword_2221(spell_id),
             data,
             visible,

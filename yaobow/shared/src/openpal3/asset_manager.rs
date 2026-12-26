@@ -15,9 +15,15 @@ use radiance::scene::{CoreScene, ISceneExt, SceneLight, SceneLighting};
 use radiance::utils::SeekRead;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::{cell::OnceCell, io, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    io,
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::GameType;
+use crate::scripting::sce::weather::WeatherGraphics;
 
 use super::comdef::IScnSceneComponent;
 use super::loaders::nav_loader::NavFile;
@@ -68,6 +74,7 @@ pub struct AssetManager {
     scene_names: OnceCell<Rc<SceneNames>>,
     combat_effect_links: OnceCell<Rc<EffectLinks>>,
     combat_effect_catalog: OnceCell<Rc<EffectCatalog>>,
+    weather_graphics: RefCell<WeatherGraphics>,
 }
 
 impl AssetManager {
@@ -99,11 +106,21 @@ impl AssetManager {
             scene_names: OnceCell::new(),
             combat_effect_links: OnceCell::new(),
             combat_effect_catalog: OnceCell::new(),
+            weather_graphics: RefCell::new(WeatherGraphics::new(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_else(|error| error.duration())
+                    .as_millis() as u32,
+            )),
         }
     }
 
     pub fn vfs(&self) -> &MiniFs {
         &self.vfs
+    }
+
+    pub(crate) fn weather_graphics(&self) -> &RefCell<WeatherGraphics> {
+        &self.weather_graphics
     }
 
     pub(super) fn texture_source(&self) -> TextureSource<'_> {

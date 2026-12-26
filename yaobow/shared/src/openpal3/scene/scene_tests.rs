@@ -111,18 +111,118 @@ fn field_pointer_selects_the_visible_npc_under_the_ray() {
             .set_position(&Vec3::new(20., 12., 100.))
             .look_at(&Vec3::new(20., 12., 0.));
         let preview = || {
-            scene.field_pointer_target(
-                leader.inner::<RoleController>(),
-                ([800., 600.], [400., 300.]),
-            )
+            scene
+                .field_pointer(
+                    leader.inner::<RoleController>(),
+                    ([800., 600.], [400., 300.]),
+                )
+                .map(|hit| hit.target)
         };
         assert!(matches!(
             preview(),
             Some(FieldPointerTarget::Npc(WorldInteraction::Npc(entity, Some(909))))
                 if entity.ptr_value() == npc.ptr_value()
         ));
+        controller.set_script_movement_source(5, 0);
+        controller.set_proc_id(0);
+        let hit = scene
+            .field_pointer(
+                leader.inner::<RoleController>(),
+                ([800., 600.], [400., 300.]),
+            )
+            .unwrap();
+        if game == crate::GameType::PAL3A {
+            assert_eq!(hit.cursor, Some(FieldPointerCursor::Npc));
+            assert!(matches!(
+                hit.target,
+                FieldPointerTarget::Npc(WorldInteraction::Npc(_, None))
+            ));
+        } else {
+            assert_eq!(hit.cursor, None);
+            assert!(matches!(
+                hit.target,
+                FieldPointerTarget::Npc(WorldInteraction::ConsumedNpc)
+            ));
+        }
         npc.set_visible(false);
         assert!(matches!(preview(), Some(FieldPointerTarget::Ground(_))));
+    }
+}
+
+#[test]
+fn field_pointer_arbitrates_raw_npc_and_object_hits_before_eligibility() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut node = super::super::mechanism_tests::node(9, 23, u16::MAX);
+        node.position = Vec3::new(0., 0., 95.);
+        node.ladder_nav_coord1.1 = 2;
+        node.sce_proc_id = 500;
+        let mechanism = Mechanism::from_node(&node, game).unwrap();
+        let scene = field_test_scene(game, "q05", "1", 0, vec![node]);
+        scene.mechanisms.borrow_mut().push(mechanism);
+        let object = CoreEntity::create("OBJECT_9".into(), true);
+        scene.scene.add_entity(object.clone());
+        let (_, leader) = add_field_test_role(&scene, 0, Vec3::new(0., 0., 100.));
+        let leader = leader.inner::<RoleController>();
+        let (npc, controller) = add_field_test_role(&scene, 6, Vec3::new(0., 0., 80.));
+        let controller = controller.inner::<RoleController>();
+        controller.set_proc_id(909);
+        controller
+            .active_animation()
+            .inner::<AnimatedMeshComponent>()
+            .set_model_bounds((Vec3::new(-8., -12., -8.), Vec3::new(8., 24., 8.)));
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0., 12., 0.))
+            .look_at(&Vec3::new(0., 12., 100.));
+        let pick = || {
+            scene
+                .field_pointer(leader, ([800., 600.], [400., 300.]))
+                .unwrap()
+        };
+        let move_object = |z| {
+            object
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(0., 0., z));
+        };
+        let move_npc = |y, z| {
+            npc.transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(0., y, z));
+        };
+
+        move_object(95.);
+        let hit = pick();
+        assert_eq!(hit.cursor, Some(FieldPointerCursor::Object));
+        assert!(matches!(hit.target, FieldPointerTarget::Object(9)));
+
+        move_object(85.);
+        move_npc(20., 95.);
+        assert!(matches!(pick().target, FieldPointerTarget::Object(9)));
+
+        move_npc(0., 80.);
+        move_object(120.);
+        assert!(matches!(pick().target, FieldPointerTarget::Object(9)));
+
+        scene.mechanisms.borrow_mut()[0].active = false;
+        let hit = pick();
+        assert_eq!(hit.cursor, Some(FieldPointerCursor::Arrow));
+        assert!(matches!(hit.target, FieldPointerTarget::Ground(_)));
+
+        scene.mechanisms.borrow_mut()[0].active = true;
+        move_object(130.);
+        controller.set_script_movement_source(2, 0);
+        let hit = pick();
+        assert_eq!(hit.cursor, None);
+        assert!(matches!(
+            hit.target,
+            FieldPointerTarget::Npc(WorldInteraction::ConsumedNpc)
+        ));
+
+        controller.set_native_control_mode(7);
+        assert!(matches!(pick().target, FieldPointerTarget::Object(9)));
     }
 }
 
@@ -191,10 +291,12 @@ fn shipped_pal3_coin_throw_uses_authored_ranking_and_runtime_bounds_separately()
         .set_position(&Vec3::add(&midpoint, &Vec3::new(0., 0., 100.)))
         .look_at(&midpoint);
     let pointer = || {
-        scene.field_pointer_target(
-            owner.inner::<RoleController>(),
-            ([800., 600.], [400., 300.]),
-        )
+        scene
+            .field_pointer(
+                owner.inner::<RoleController>(),
+                ([800., 600.], [400., 300.]),
+            )
+            .map(|hit| hit.target)
     };
     scene.restore_mechanisms_excluding(&state, &[]);
     assert!(scene.coin_throw_available(slot, node));

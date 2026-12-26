@@ -945,12 +945,28 @@ impl BattleCommands {
         if command.kind != CommandKind::MagicSword {
             return Err(CommandError::WrongCommand);
         }
+        let captured = if self.battle.game() == crate::GameType::PAL3 {
+            let Some(PendingSkill {
+                skill_id,
+                targets: SpellTargets::Group(mask),
+            }) = command.skill
+            else {
+                return Err(CommandError::WrongCommand);
+            };
+            Some((skill_id, mask))
+        } else {
+            None
+        };
         let queue = &mut self.queue;
         let report = self
             .battle
-            .resolve_magic_sword_with_notices(command.source, data, visible, |target, notice| {
-                publish(queue, target, notice)
-            })
+            .resolve_magic_sword_with_notices(
+                command.source,
+                captured,
+                data,
+                visible,
+                |target, notice| publish(queue, target, notice),
+            )
             .map_err(CommandError::Spell)?;
         self.battle.timeline_mut().reset_progress(command.source);
         self.battle.timeline_mut().hold_actor(command.source, false);

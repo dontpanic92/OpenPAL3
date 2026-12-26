@@ -150,6 +150,28 @@ pub(in crate::openpal3) struct EffectRuntime {
 }
 
 impl EffectRuntime {
+    pub(in crate::openpal3) fn for_assets(
+        assets: &crate::openpal3::asset_manager::AssetManager,
+        now: f32,
+    ) -> Result<Self> {
+        let runtime = Self::new(
+            assets.combat_effect_catalog(),
+            #[cfg(not(vita))]
+            assets.vfs_rc(),
+            assets.component_factory(),
+            now,
+        )?;
+        #[cfg(not(vita))]
+        let runtime = {
+            let mut runtime = runtime;
+            runtime
+                .world
+                .set_graphics_particle_rng(assets.weather_graphics().borrow().rng());
+            runtime
+        };
+        Ok(runtime)
+    }
+
     pub(in crate::openpal3) fn new(
         catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
         #[cfg(not(vita))] vfs: std::rc::Rc<mini_fs::MiniFs>,
@@ -597,6 +619,16 @@ enum LiveGroup {
     Guard { slot: usize, id: ActionId },
     Cast { slot: usize, id: ActionId },
     Feedback { slot: usize, kind: FeedbackKind },
+    WheelTransform(WheelTransformStage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelTransformStage {
+    Prelude,
+    Pulse,
+    Burst,
+    Swap,
+    End,
 }
 
 enum LineupTravel {
@@ -839,6 +871,8 @@ pub struct BattlePresentationHost {
     last_selected_source: Option<usize>,
     party_lineup_pulse: Option<FiveLineupPulse>,
     enemy_lineup_pulse: Option<FiveLineupPulse>,
+    wheel_transform_pending: bool,
+    wheel_transform_group: Option<GroupId>,
     lineup_window_open: bool,
 }
 
@@ -959,6 +993,8 @@ impl BattlePresentationHost {
                 .then(|| FiveLineupPulse::show(FiveLineupPulse::BATTLE_ENTRY_DURATION)),
             enemy_lineup_pulse: (opening != super::timeline::Opening::EnemiesReady)
                 .then(|| FiveLineupPulse::show(FiveLineupPulse::BATTLE_ENTRY_DURATION)),
+            wheel_transform_pending: false,
+            wheel_transform_group: None,
             lineup_window_open: false,
         })
     }
@@ -1352,13 +1388,7 @@ impl BattlePresentationHost {
         }
         self.flee_supported = true;
         self.load_flee_labels(assets);
-        self.effects = Some(EffectRuntime::new(
-            assets.combat_effect_catalog(),
-            #[cfg(not(vita))]
-            assets.vfs_rc(),
-            assets.component_factory(),
-            self.time,
-        )?);
+        self.effects = Some(EffectRuntime::for_assets(assets, self.time)?);
         self.trial_casting = Some((data, links));
         Ok(())
     }
@@ -1756,8 +1786,11 @@ impl BattlePresentationHost {
         self.ui.draw_imbibe_orbs(ui);
         self.sync_selection_hold();
         if source_cancelled {
-            self.commands
-                .set_paused(self.round_limit_reached || self.combined_layout.is_some());
+            self.commands.set_paused(
+                self.round_limit_reached
+                    || self.combined_layout.is_some()
+                    || self.wheel_transform_group.is_some(),
+            );
         }
         self.sync_selected_actor_highlights(self.ui.selected_scene_actors(&self.commands));
         for (slot, selected) in self
@@ -2012,6 +2045,7 @@ impl BattlePresentationHost {
 
     pub fn has_pending_presentations(&self) -> bool {
         self.combined_layout.is_some()
+            || self.wheel_transform_group.is_some()
             || self.queued.iter().any(Option::is_some)
             || self.melees.iter().any(Option::is_some)
             || self.guards.iter().any(Option::is_some)
@@ -2031,6 +2065,7 @@ impl BattlePresentationHost {
     fn trial_terminal_blocked(&self) -> bool {
         !self.entry_finished
             || self.combined_layout.is_some()
+            || self.wheel_transform_group.is_some()
             || self.queued.iter().flatten().any(|&id| {
                 !self
                     .commands
@@ -2342,6 +2377,7 @@ impl BattlePresentationHost {
 
     fn queue_ready_trial_enemies(&mut self) -> Result<()> {
         if !self.entry_finished
+            || self.wheel_transform_group.is_some()
             || !self.turns_allowed
             || self.round_limit_reached
             || self.ui.is_open()
@@ -2546,6 +2582,7 @@ impl BattlePresentationHost {
         if !self.entry_finished {
             return self.advance_entry_frame(now, report);
         }
+        self.poll_wheel_transform();
         let mut items = self
             .commands
             .advance_before_player_manager_items(now)
@@ -2553,7 +2590,7 @@ impl BattlePresentationHost {
         self.ui.begin_command_frame();
         if !self.turns_allowed || self.round_limit_reached {
             self.cancel_selection();
-        } else {
+        } else if !self.wheel_transform_pending && self.wheel_transform_group.is_none() {
             self.ui
                 .select_ready_source(&self.commands, self.actor_idle());
         }
@@ -2566,7 +2603,10 @@ impl BattlePresentationHost {
         self.dispatch_ready_ai_turns();
         self.sync_selection_hold();
         self.commands.set_paused(
-            self.ui.is_open() || self.round_limit_reached || self.combined_layout.is_some(),
+            self.ui.is_open()
+                || self.round_limit_reached
+                || self.combined_layout.is_some()
+                || self.wheel_transform_group.is_some(),
         );
         items.extend(
             self.commands
@@ -2775,6 +2815,12 @@ impl BattlePresentationHost {
     }
 
     fn dispatch_pending_ui_command(&mut self, report: &mut PresentationHostStep) -> Result<()> {
+        if self.wheel_transform_group.is_some() {
+            return Ok(());
+        }
+        if self.wheel_transform_pending {
+            return self.try_start_wheel_transform(report);
+        }
         if self.ui.take_cancel_all_ai_request() {
             self.commands.cancel_all_party_ai();
         }
@@ -2808,28 +2854,9 @@ impl BattlePresentationHost {
                 }
             }
             BattleUiCommand::FiveWheelTransform { source } => {
-                if self
-                    .commands
-                    .battle_mut()
-                    .activate_five_wheel_transform(source)
-                {
-                    report.wheel_title_event = Some(WheelTitleEvent::Transform);
-                    report.effect_audio.push(AudioCue {
-                        name: "wd033".into(),
-                    });
-                    // PAL3A 0x4f367e: party-only ground array, separate from effect 164.
-                    self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
-                    if let Some(effects) = &mut self.effects {
-                        // PAL3A 0x4f36ac/0x4f32cc: effect 164 at the transforming actor's position.
-                        let pos = self
-                            .arena
-                            .actor(source)
-                            .context("Missing Five-Spirit transform actor")?
-                            .transform()
-                            .borrow()
-                            .position();
-                        effects.spawn_effect_at(164, [-pos.x, pos.y, -pos.z])?;
-                    }
+                if self.commands.battle().can_use_five_wheel(source) {
+                    self.wheel_transform_pending = true;
+                    self.try_start_wheel_transform(report)?;
                 }
             }
             _ => {
@@ -2874,6 +2901,137 @@ impl BattlePresentationHost {
                 }
                 report.ui_command = Some(result);
             }
+        }
+        Ok(())
+    }
+
+    fn try_start_wheel_transform(&mut self, report: &mut PresentationHostStep) -> Result<()> {
+        let battle = self.commands.battle();
+        if !self.turns_allowed
+            || self.round_limit_reached
+            || !battle.can_use_five_wheel(0)
+            || battle.five_wheel_transform_level() == 0
+            || !self.wheel_actor_available()
+        {
+            self.wheel_transform_pending = false;
+            return Ok(());
+        }
+        if !self.actor_idle()[0] || self.actor_tasks[0].owner().is_some() {
+            return Ok(());
+        }
+
+        use WheelTransformStage::*;
+        let group = self
+            .groups
+            .allocate(0, None, false, &mut self.commands)
+            .context("Five-Spirit transform group pool exhausted")?;
+        for (stage, delay, duration) in [
+            (Prelude, -1., 0.),
+            (Pulse, 0., 2.),
+            (Burst, 0., 0.),
+            (Swap, 0., 0.),
+            (End, -1., 0.),
+        ] {
+            self.groups
+                .register(
+                    group,
+                    GroupCallback::Function(LiveGroup::WheelTransform(stage)),
+                    delay,
+                    duration,
+                    &mut self.commands,
+                )
+                .context("Cannot register Five-Spirit transform stage")?;
+        }
+        report.effect_audio.push(AudioCue {
+            name: "wd033".into(),
+        });
+        assert!(self.actor_tasks[0].acquire_group(u64::from(group.generation)));
+        assert!(self.groups.start(group, self.time));
+        self.wheel_transform_pending = false;
+        self.wheel_transform_group = Some(group);
+        Ok(())
+    }
+
+    fn wheel_actor_available(&self) -> bool {
+        self.commands.battle().actor(0).is_some_and(|actor| {
+            actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+        })
+    }
+
+    fn poll_wheel_transform(&mut self) {
+        let Some(group) = self.wheel_transform_group else {
+            return;
+        };
+        if self.groups.is_allocated(group) {
+            self.groups.retire_if_finished_at(group.slot);
+        }
+        if self.groups.result(group).is_some() {
+            self.groups.retire(group);
+            self.wheel_transform_group = None;
+        }
+    }
+
+    fn advance_wheel_transform(
+        &mut self,
+        group: GroupId,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        for index in 0..5 {
+            let Some(call) = self.groups.callback_at(group, index, self.time) else {
+                continue;
+            };
+            let LiveGroup::WheelTransform(stage) = call.kind.payload() else {
+                unreachable!();
+            };
+            let owner = u64::from(group.generation);
+            let owns_actor = self.actor_tasks[0]
+                .owner()
+                .is_some_and(|(id, _)| id == owner);
+            let authorized = owns_actor && self.wheel_actor_available();
+            match stage {
+                WheelTransformStage::Prelude => {}
+                WheelTransformStage::Pulse => {
+                    let elapsed = self.time - call.start;
+                    self.party_lineup_pulse = (!call.cancelled && elapsed < call.duration)
+                        .then_some(FiveLineupPulse::Show {
+                            elapsed,
+                            duration: call.duration,
+                        });
+                    self.sync_five_lineup_alphas();
+                    if self.party_lineup_pulse.is_some() {
+                        continue;
+                    }
+                }
+                WheelTransformStage::Burst | WheelTransformStage::Swap if authorized => {
+                    // Forced-end is not a veto on these callbacks: an authorized
+                    // actor must still be idle before either can start.
+                    if !self.actor_idle()[0] {
+                        continue;
+                    }
+                    if stage == WheelTransformStage::Swap {
+                        if self.commands.battle_mut().activate_five_wheel_transform(0) {
+                            report.wheel_title_event = Some(WheelTitleEvent::Transform);
+                        }
+                    } else if let Some(effects) = &mut self.effects {
+                        let pos = self
+                            .arena
+                            .actor(0)
+                            .context("Missing Five-Spirit transform actor")?
+                            .transform()
+                            .borrow()
+                            .position();
+                        effects.spawn_effect_at(164, [-pos.x, pos.y, -pos.z])?;
+                    }
+                    // The retail z20/work wait has no verified host equivalent.
+                }
+                WheelTransformStage::End if owns_actor => {
+                    self.actor_tasks[0].release(owner).map_err(|error| {
+                        anyhow::anyhow!("Cannot release transform actor: {error:?}")
+                    })?;
+                }
+                _ => {}
+            }
+            assert!(self.groups.finish(call, 0));
         }
         Ok(())
     }
@@ -3114,7 +3272,11 @@ impl BattlePresentationHost {
     }
 
     fn dispatch_ready_ai_turns(&mut self) {
-        if !self.turns_allowed || self.round_limit_reached || self.ui.is_open() {
+        if !self.turns_allowed
+            || self.round_limit_reached
+            || self.ui.is_open()
+            || self.wheel_transform_group.is_some()
+        {
             return;
         }
         let idle = self.actor_idle();
@@ -4316,6 +4478,7 @@ impl BattlePresentationHost {
                 LiveGroup::Feedback { slot, kind } => {
                     self.advance_feedback_group(group_id, group_slot, slot, kind);
                 }
+                LiveGroup::WheelTransform(_) => self.advance_wheel_transform(group_id, report)?,
             }
         }
         // Native 503cf0 decays stacking offsets after the group scan.

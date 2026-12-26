@@ -1,34 +1,43 @@
+use std::cell::Cell;
+
 use crosscom::ComRc;
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
-use crate::openpal3::scene::FieldPointerTarget;
+use crate::openpal3::scene::FieldPointerCursor;
 
-pub(crate) struct FieldCursor([Option<ComRc<ISprite>>; 3]);
+pub(crate) struct FieldCursor {
+    sprites: [Option<ComRc<ISprite>>; 3],
+    slot: Cell<usize>,
+}
 
 impl FieldCursor {
     pub(super) fn load(sprites: &ISpriteService) -> Self {
-        Self(
-            ["jt", "sb_s", "sb_n"].map(|stem| {
+        Self {
+            sprites: ["jt", "sb_s", "sb_n"].map(|stem| {
                 sprites.load_sprite(&format!("/basedata/basedata/ui/cursor/{stem}.tga"))
             }),
-        )
+            slot: Cell::new(0),
+        }
     }
 
     pub(crate) fn draw(
         &self,
         ui: &imgui::Ui,
         mouse: [f32; 2],
-        target: &FieldPointerTarget,
+        cursor: Option<FieldPointerCursor>,
         resolve: impl FnOnce(i64) -> Option<imgui::TextureId>,
     ) {
-        let (slot, jump) = match target {
-            FieldPointerTarget::Npc(_) => (1, false),
-            FieldPointerTarget::Object(_) => (2, false),
-            FieldPointerTarget::Jump(_) => (0, true),
-            FieldPointerTarget::Ground(_) => (0, false),
-        };
+        if let Some(cursor) = cursor {
+            self.slot.set(match cursor {
+                FieldPointerCursor::Npc => 1,
+                FieldPointerCursor::Object => 2,
+                FieldPointerCursor::Arrow | FieldPointerCursor::Jump => 0,
+            });
+        }
+        let slot = self.slot.get();
+        let jump = cursor == Some(FieldPointerCursor::Jump);
         let draw = ui.get_foreground_draw_list();
-        if let Some(sprite) = &self.0[slot]
+        if let Some(sprite) = &self.sprites[slot]
             && let Some(texture) = resolve(i64::from(sprite.com_id()))
         {
             ui.set_mouse_cursor(None);

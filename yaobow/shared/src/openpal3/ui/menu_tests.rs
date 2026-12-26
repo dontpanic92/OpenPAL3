@@ -6700,6 +6700,42 @@ fn main_menu_parity_sort_equip_delta_magic_grids_lineup_and_rwts() {
 }
 
 #[test]
+fn party_notice_backdrop_draws_one_tinted_note_panel() {
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+    for bounds in [[298., 5., 502., 78.], [308., 5., 492., 54.]] {
+        renderer
+            .inner::<Pal3StatusRenderer>()
+            .render_party_notice_backdrop(&ui, bounds, 127);
+        let calls = recorder.calls.take();
+        assert_eq!(calls.len(), 9);
+        for (index, call) in calls.iter().enumerate() {
+            let UiCall::TintedImageRect {
+                texture_com_id,
+                rect,
+                color,
+                ..
+            } = call
+            else {
+                panic!("unexpected backdrop draw: {call:?}");
+            };
+            assert_eq!(
+                *texture_com_id,
+                sprite_id(&format!("/basedata/basedata/ui/flex/Note{index}.tga"))
+            );
+            assert_eq!(*color, [1., 1., 1., 127. / 255.]);
+            let [left, top, right, bottom] = bounds.map(|v| v as f32);
+            assert!(left <= rect[0] && rect[0] <= rect[2] && rect[2] <= right);
+            assert!(top <= rect[1] && rect[1] <= rect[3] && rect[3] <= bottom);
+        }
+    }
+}
+
+#[test]
 fn native_mechanism_notice_uses_shipped_note_nine_slice() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);

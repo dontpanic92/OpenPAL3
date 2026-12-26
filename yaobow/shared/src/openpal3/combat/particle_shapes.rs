@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use fileformats::pal3::{csf::CsfFile, particle::ParticleEmitter};
 
@@ -8,6 +8,8 @@ use super::{CombatRng, effect_playback::PlaybackError, particle_runtime::X87};
 /// Preserve this stream across effect/emitter instances, rather than reseeding births.
 #[derive(Debug, Clone, Copy)]
 pub struct ParticleRng(CombatRng);
+
+pub(crate) type GraphicsParticleRng = Rc<RefCell<ParticleRng>>;
 
 impl ParticleRng {
     pub fn new(seed: u32) -> Self {
@@ -22,7 +24,7 @@ impl ParticleRng {
         self.0.draws()
     }
 
-    pub(super) fn next_u15(&mut self) -> u32 {
+    pub(crate) fn next_u15(&mut self) -> u32 {
         self.0.next_u15()
     }
 

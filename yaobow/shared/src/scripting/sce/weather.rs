@@ -15,21 +15,57 @@ use radiance_scripting::{
 };
 #[cfg(not(vita))]
 use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
-use crate::openpal3::{asset_manager::AssetManager, states::persistent_state::Weather};
+use crate::openpal3::{
+    asset_manager::AssetManager,
+    combat::particle_shapes::{GraphicsParticleRng, ParticleRng},
+    states::persistent_state::Weather,
+};
 
 const DROPS: usize = 500;
 
 #[derive(Default)]
 pub(super) struct WeatherOverlay {
-    time: f64,
-    rng: Option<u32>,
-    groups: [Option<DropGroup>; 2],
     uploader: Option<SpriteUploader>,
     snow_sprite: Option<ComRc<ISprite>>,
     snow_checked: bool,
     #[cfg(not(vita))]
     snow_texture: Option<Arc<TextureDef>>,
+}
+
+pub(crate) struct WeatherGraphics {
+    started: Instant,
+    rng: GraphicsParticleRng,
+    groups: [DropGroup; 2],
+}
+
+impl WeatherGraphics {
+    pub(crate) fn new(seed: u32) -> Self {
+        Self {
+            started: Instant::now(),
+            rng: Rc::new(RefCell::new(ParticleRng::new(seed))),
+            groups: [DropGroup::new(true), DropGroup::new(false)],
+        }
+    }
+
+    #[cfg(not(vita))]
+    pub(crate) fn rng(&self) -> GraphicsParticleRng {
+        self.rng.clone()
+    }
+
+    pub(super) fn elapsed_at(&self, frame_time: Instant) -> f64 {
+        frame_time.duration_since(self.started).as_secs_f64()
+    }
+
+    pub(super) fn advance(&mut self, now: f64, weather: Weather) {
+        let mut rng = self.rng.borrow_mut();
+        for (group, enabled) in self.groups.iter_mut().zip([weather.snow, weather.rain]) {
+            if enabled {
+                group.advance(now, &mut rng);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -68,7 +104,7 @@ impl DropGroup {
         }
     }
 
-    fn advance(&mut self, now: f64, rng: &mut Option<u32>) {
+    fn advance(&mut self, now: f64, rng: &mut ParticleRng) {
         let dt = (now - self.last_render).min(f64::from(0.2_f32)) as f32;
         self.last_render = now;
         let rate = if self.snow { 200. } else { 500. };
@@ -185,10 +221,8 @@ impl DropGroup {
     }
 }
 
-fn random_range(seed: &mut Option<u32>, min: f32, max: f32) -> f32 {
-    let state = seed.unwrap_or(1).wrapping_mul(214013).wrapping_add(2531011);
-    *seed = Some(state);
-    let value = ((state >> 16) & 0x7fff) as f32 / 32767.;
+fn random_range(rng: &mut ParticleRng, min: f32, max: f32) -> f32 {
+    let value = rng.next_u15() as f32 / 32767.;
     min + (max - min) * value
 }
 
@@ -207,23 +241,10 @@ impl WeatherOverlay {
         self.snow_sprite = None;
     }
 
-    pub(super) fn advance(&mut self, delta: f32, weather: Weather) {
-        if !delta.is_finite() || delta < 0. {
-            return;
-        }
-        self.time += f64::from(delta);
-        for (index, enabled) in [weather.snow, weather.rain].into_iter().enumerate() {
-            if enabled {
-                self.groups[index]
-                    .get_or_insert_with(|| DropGroup::new(index == 0))
-                    .advance(self.time, &mut self.rng);
-            }
-        }
-    }
-
     #[cfg(not(vita))]
     pub(super) fn gpu_draws(
         &mut self,
+        graphics: &WeatherGraphics,
         assets: &AssetManager,
         camera: &Camera,
         weather: Weather,
@@ -238,9 +259,7 @@ impl WeatherOverlay {
             if !enabled {
                 continue;
             }
-            let Some(group) = &self.groups[index] else {
-                continue;
-            };
+            let group = &graphics.groups[index];
             let texture = if index == 0 {
                 let key = format!("pal3::weather::snow::{}", assets.game().app_name());
                 self.snow_texture
@@ -264,10 +283,13 @@ impl WeatherOverlay {
         draws
     }
 
-    pub(super) fn render(&mut self, ui: &UiManager, assets: &AssetManager, weather: Weather) {
-        if !weather.snow && !weather.rain {
-            return;
-        }
+    pub(super) fn render(
+        &mut self,
+        ui: &UiManager,
+        assets: &AssetManager,
+        weather: Weather,
+        now: f64,
+    ) {
         if weather.snow
             && !self.snow_checked
             && let Some(uploader) = &self.uploader
@@ -275,7 +297,7 @@ impl WeatherOverlay {
             self.snow_checked = true;
             self.snow_sprite = load_snow_sprite(assets, uploader);
         }
-        let time = (self.time % 60_000.) as f32;
+        let time = (now % 60_000.) as f32;
         ui.with_ui_host(|host| {
             let width = host.display_size_x() as f32;
             let height = host.display_size_y() as f32;
@@ -430,12 +452,6 @@ mod tests {
             (snow.y - sample(0, true, 0.).y).rem_euclid(1.)
                 < (rain.y - sample(0, false, 0.).y).rem_euclid(1.)
         );
-        let mut overlay = WeatherOverlay::default();
-        overlay.advance(2., Weather::default());
-        overlay.advance(-1., Weather::default());
-        assert_eq!(overlay.time, 2.);
-        overlay.advance(60_000., Weather::default());
-        assert_eq!(overlay.time % 60_000., 2.);
     }
 
     #[test]
@@ -458,7 +474,7 @@ mod tests {
                 [1.461985, -49.874874, -5.756189, -71.820732],
             ),
         ] {
-            let mut rng = Some(1);
+            let mut rng = ParticleRng::new(1);
             let mut group = DropGroup::new(snow);
             // Both DLLs were run with these game-clock samples and RNG seed 1.
             for (now, count) in [0.016, 0.032, 2.].into_iter().zip(counts) {
@@ -499,31 +515,108 @@ mod tests {
             snow: false,
             rain: true,
         };
-        let mut overlay = WeatherOverlay::default();
-        overlay.advance(0.0005, rain);
-        assert!(
-            overlay.groups[1]
-                .as_ref()
-                .unwrap()
-                .units
-                .iter()
-                .all(|u| u.life == 0.)
-        );
-        overlay.advance(0.016, rain);
-        let initial = overlay.groups[1].as_ref().unwrap().units[0];
-        overlay.advance(5., Weather::default());
-        assert_eq!(
-            overlay.groups[1].as_ref().unwrap().units[0].life,
-            initial.life
-        );
-        overlay.advance(0.016, rain);
-        let resumed = overlay.groups[1].as_ref().unwrap().units[0];
+        let mut graphics = WeatherGraphics::new(1);
+        graphics.advance(0.0005, rain);
+        assert!(graphics.groups[1].units.iter().all(|u| u.life == 0.));
+        graphics.advance(0.016, rain);
+        let initial = graphics.groups[1].units[0];
+        graphics.advance(5., Weather::default());
+        assert_eq!(graphics.groups[1].units[0].life, initial.life);
+        assert_eq!(graphics.groups[1].last_render, 0.016);
+        graphics.advance(5.032, rain);
+        let resumed = graphics.groups[1].units[0];
         assert_eq!(
             [resumed.previous.x, resumed.previous.y, resumed.previous.z],
             [initial.position.x, initial.position.y, initial.position.z],
         );
         assert!((resumed.life - (initial.life - 0.2)).abs() < 0.00001);
-        assert!(overlay.groups[0].is_none());
+        assert_eq!(graphics.groups[0].last_render, 0.);
+        graphics.advance(5.048, rain);
+        assert!((graphics.groups[1].units[0].life - (resumed.life - 0.016)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn weather_draw_after_skipped_frames_uses_the_full_elapsed_time() {
+        use std::time::Duration;
+
+        let mut graphics = WeatherGraphics::new(1);
+        let rain = Weather {
+            snow: false,
+            rain: true,
+        };
+        let start = graphics.started;
+        let elapsed = |graphics: &WeatherGraphics, millis| {
+            graphics.elapsed_at(start + Duration::from_millis(millis))
+        };
+        graphics.advance(elapsed(&graphics, 16), rain);
+        let initial = graphics.groups[1].units[0];
+        let skipped = elapsed(&graphics, 196);
+        assert_eq!(skipped, 0.196);
+        assert_eq!(graphics.groups[1].last_render, 0.016);
+        graphics.advance(elapsed(&graphics, 201), rain);
+        assert!((graphics.groups[1].units[0].life - (initial.life - 0.185)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn weather_restore_resumes_warm_groups_but_a_fresh_owner_starts_empty() {
+        let flags = Weather {
+            snow: true,
+            rain: false,
+        };
+        let mut graphics = WeatherGraphics::new(1);
+        graphics.advance(0.016, flags);
+        let previous = graphics.groups[0].units[0];
+        let saved = serde_json::to_vec(&flags).unwrap();
+        graphics.advance(1., Weather::default());
+        let restored = serde_json::from_slice(&saved).unwrap();
+        graphics.advance(1.016, restored);
+        assert_eq!(graphics.groups[0].units[0].previous.x, previous.position.x);
+        assert!((graphics.groups[0].units[0].life - (previous.life - 0.2)).abs() < 0.00001);
+        assert_eq!(graphics.groups[1].last_render, 0.);
+
+        let mut fresh = WeatherGraphics::new(1);
+        assert_eq!(fresh.groups[0].units[0].life, 0.);
+        fresh.advance(1.016, restored);
+        assert_ne!(
+            fresh.groups[0].units[0].life,
+            graphics.groups[0].units[0].life
+        );
+    }
+
+    #[test]
+    fn weather_snow_precedes_rain_on_the_shared_graphics_stream() {
+        let mut both = WeatherGraphics::new(1);
+        both.advance(
+            0.016,
+            Weather {
+                snow: true,
+                rain: true,
+            },
+        );
+        let mut rain_only = WeatherGraphics::new(1);
+        rain_only.advance(
+            0.016,
+            Weather {
+                snow: false,
+                rain: true,
+            },
+        );
+        assert!((both.groups[1].units[0].position.x - -13.555).abs() < 0.001);
+        assert!((rain_only.groups[1].units[0].position.x - -49.875).abs() < 0.001);
+    }
+
+    #[test]
+    fn weather_zero_delta_draw_can_reroll_snow_without_integrating() {
+        let mut group = DropGroup::new(true);
+        group.units[0].life = 2.;
+        let mut rng = ParticleRng::new(1);
+        group.advance(0., &mut rng);
+        let first = group.units[0];
+        group.advance(0., &mut rng);
+        assert_eq!(group.units[0].life, first.life);
+        assert_eq!(group.units[0].position.x, first.position.x);
+        assert_ne!(group.units[0].velocity.x, first.velocity.x);
+        assert_eq!(rng.draws(), 4);
     }
 
     #[cfg(not(vita))]

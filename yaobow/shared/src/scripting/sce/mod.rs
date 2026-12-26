@@ -49,9 +49,10 @@ mod caption;
 pub mod commands;
 mod emote;
 pub mod fade;
+mod party_notices;
 mod screen_effect;
 pub mod vm;
-mod weather;
+pub(crate) mod weather;
 mod world_map;
 mod xj_pic;
 
@@ -117,10 +118,10 @@ mod native_feedback_tests {
     }
 
     #[test]
-    fn script_frames_age_party_notices_without_advancing_pal3a_pickup_notices() {
+    fn script_frames_age_script_notices_without_advancing_pal3a_pickup_notices() {
         let mut stack = Vec::new();
         append_reward_notices(&mut stack, ["Pickup".to_owned()], false);
-        append_reward_notices(&mut stack, ["Party change".to_owned()], true);
+        append_reward_notices(&mut stack, ["Script notice".to_owned()], true);
         advance_reward_notices(&mut stack, 2.75, true);
         assert_eq!(stack[0].elapsed, 0.);
         assert_eq!(stack[1].elapsed, 2.75);
@@ -351,6 +352,7 @@ pub struct SceState {
     ending_prompt: Option<crate::openpal3::completion::EndingPrompt>,
     mechanism_notice: Option<(String, f32)>,
     reward_notices: Vec<RewardNotice>,
+    party_notices: party_notices::PartyNotices,
     hazard_damage_feedback: Vec<HazardDamageFeedback>,
     emotion_marks: emote::EmotionMarks,
     pending_hide_and_seek_entry: bool,
@@ -540,6 +542,7 @@ impl SceState {
             ending_prompt: None,
             mechanism_notice: None,
             reward_notices: vec![],
+            party_notices: Default::default(),
             hazard_damage_feedback: vec![],
             emotion_marks: emote::EmotionMarks::default(),
             pal3_fog: None,
@@ -2425,9 +2428,18 @@ impl SceState {
             .render(&self.ui, &self.asset_mgr, effects.frame);
     }
 
-    pub(super) fn render_weather(&mut self, delta: f32, camera: Option<&radiance::scene::Camera>) {
+    pub(crate) fn render_weather(
+        &mut self,
+        frame_time: std::time::Instant,
+        camera: &radiance::scene::Camera,
+    ) {
         let flags = self.global_state.persistent_state().weather();
-        self.weather.advance(delta, flags);
+        if !flags.snow && !flags.rain {
+            return;
+        }
+        let mut graphics = self.asset_mgr.weather_graphics().borrow_mut();
+        let now = graphics.elapsed_at(frame_time);
+        graphics.advance(now, flags);
         #[cfg(not(vita))]
         let mut gpu = false;
         #[cfg(vita)]
@@ -2435,12 +2447,14 @@ impl SceState {
         #[cfg(vita)]
         let _ = camera;
         #[cfg(not(vita))]
-        if let (Some(camera), Some(engine)) = (camera, self.global_state.rendering_engine()) {
-            let draws = self.weather.gpu_draws(&self.asset_mgr, camera, flags);
+        if let Some(engine) = self.global_state.rendering_engine() {
+            let draws = self
+                .weather
+                .gpu_draws(&graphics, &self.asset_mgr, camera, flags);
             gpu = engine.borrow_mut().submit_quads(draws).is_ok();
         }
         if !gpu {
-            self.weather.render(&self.ui, &self.asset_mgr, flags);
+            self.weather.render(&self.ui, &self.asset_mgr, flags, now);
         }
     }
 
@@ -2860,6 +2874,7 @@ impl SceState {
             if let Some((text, _)) = &self.mechanism_notice {
                 renderer.render_notice(ui_host.clone(), text);
             }
+            Self::draw_party_notices(&mut self.party_notices, &renderer, ui_host);
             Self::draw_reward_notices(&self.reward_notices, &renderer, ui_host, false);
             if let (Some(position), Some(view_projection)) = (role_position, view_projection) {
                 let width = ui_host.display_size_x() as f32;
@@ -2948,6 +2963,7 @@ impl SceState {
         self.hazard_damage_feedback
             .retain(|feedback| feedback.elapsed < 2.5);
         advance_reward_notices(&mut self.reward_notices, elapsed, false);
+        self.party_notices.update(elapsed);
     }
 
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
@@ -2971,6 +2987,10 @@ impl SceState {
             });
             advance_reward_notices(&mut self.reward_notices, delta, true);
         }
+        self.ui.with_ui_host(|ui| {
+            Self::draw_party_notices(&mut self.party_notices, &self.status_renderer, ui);
+        });
+        self.party_notices.update(delta);
         if let Some(caption) = &self.caption {
             self.ui.with_ui_host(|ui| caption.render(ui));
         }
@@ -3098,6 +3118,25 @@ impl SceState {
             self.mechanism_notice = None;
             append_reward_notices(&mut self.reward_notices, [text], true);
         }
+    }
+
+    pub(crate) fn show_party_notice(&mut self, text: String) {
+        if !self.fades.borrow().has_pending_effects() {
+            self.mechanism_notice = None;
+            self.party_notices.enqueue(text, self.asset_mgr.game());
+        }
+    }
+
+    fn draw_party_notices(
+        notices: &mut party_notices::PartyNotices,
+        renderer: &ComRc<IPal3StatusRenderer>,
+        ui: &ComRc<IUiHost>,
+    ) {
+        notices.draw(ui, |rect, alpha| {
+            renderer
+                .inner::<crate::openpal3::ui::Pal3StatusRenderer>()
+                .render_party_notice_backdrop(ui, rect, alpha);
+        });
     }
 
     fn draw_reward_notices(

@@ -3716,6 +3716,132 @@ fn magic_sword_command_validates_resolves_resets_charge_and_cancels_when_uncharg
 }
 
 #[test]
+fn pal3_magic_sword_uses_the_captured_slots_but_live_resource_gates() {
+    use crate::openpal3::loaders::stats::test_data_with_magic;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut trick = MagicDefinition {
+        id: 2221,
+        kind: 4,
+        target_mode: 2,
+        ..Default::default()
+    };
+    trick.resource_amounts[0] = 100;
+    trick.resource_amounts[2] = 100;
+    let data = test_data_with_magic(&[trick]);
+    let mut battle = battle();
+    let source = battle.actor_mut_for_test(0).unwrap();
+    source.magic_sword = true;
+    source.magic_sword_charge = Some(super::super::sword::MagicSwordCharge {
+        charge: 200.,
+        ..super::super::sword::MagicSwordCharge::new(2221, 10)
+    });
+    let mut ally = source.clone();
+    ally.vitals.current.hp = 40;
+    ally.vitals.current.mp = 10;
+    battle.set_actor_for_test(1, Some(ally.clone()));
+    battle.set_actor_for_test(3, Some(ally.clone()));
+    let mut commands = BattleCommands::new(battle);
+    let id = commands.queue_magic_sword(0, &data).unwrap();
+    assert!(
+        commands
+            .advance_to(0.05)
+            .unwrap()
+            .contains(&CommandEvent::MagicSwordReady { id, source: 0 })
+    );
+
+    let battle = commands.battle_mut_for_test();
+    battle.actor_mut_for_test(1).unwrap().vitals.removed = true;
+    battle.set_actor_for_test(2, Some(ally));
+    battle.set_actor_for_test(3, None);
+    let report = commands.resolve_magic_sword_command(id, &data).unwrap();
+    assert_eq!(
+        report
+            .targets
+            .iter()
+            .map(|hit| hit.target)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    for (slot, hp, mp) in [(1, 40, 100), (2, 40, 10)] {
+        let vitals = &commands.battle().actor(slot).unwrap().vitals;
+        assert_eq!((vitals.current.hp, vitals.current.mp), (hp, mp));
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for the shipped Magic Sword tricks"]
+fn shipped_pal3_magic_sword_2207_and_2210_process_present_ko_allies() {
+    use crate::openpal3::loaders::stats::StatsData;
+    use common::store_ext::StoreExt2;
+
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let data = StatsData::load(
+        &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap(),
+        &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap(),
+    )
+    .unwrap();
+    for trick in [2207, 2210] {
+        let mut battle = battle();
+        let source = battle.actor_mut_for_test(0).unwrap();
+        source.magic_sword = true;
+        source.magic_sword_charge = Some(super::super::sword::MagicSwordCharge {
+            charge: 200.,
+            ..super::super::sword::MagicSwordCharge::new(trick, 10)
+        });
+        let mut ally = source.clone();
+        ally.vitals.current.hp = 0;
+        ally.vitals.enabled = false;
+        ally.seed_terminal_conditions(false, true);
+        ally.poison.active[0] = true;
+        let mut hermit = ally.clone();
+        hermit.vitals.current.hp = 40;
+        hermit.vitals.enabled = true;
+        hermit.seed_terminal_conditions(false, false);
+        hermit.vitals.invulnerable = true;
+        battle.set_actor_for_test(1, Some(ally));
+        battle.set_actor_for_test(2, Some(hermit));
+        let mut commands = BattleCommands::new(battle);
+        let id = commands.queue_magic_sword(0, &data).unwrap();
+        commands.advance_to(0.05).unwrap();
+        let report = commands.resolve_magic_sword_command(id, &data).unwrap();
+        assert_eq!(
+            report
+                .targets
+                .iter()
+                .map(|hit| hit.target)
+                .collect::<Vec<_>>(),
+            [0, 1, 2],
+            "trick {trick}"
+        );
+        let ko = commands.battle().actor(1).unwrap();
+        let hermit = commands.battle().actor(2).unwrap();
+        assert!(!ko.vitals.enabled && ko.vitals.current.hp == 0);
+        assert_eq!(ko.native_condition(25), Some(true));
+        assert_eq!(ko.poison.active[0], trick == 2210);
+        assert!(hermit.poison.active[0]);
+        for condition in [6, 8, 10, 12] {
+            assert_eq!(ko.native_condition(condition), Some(trick == 2210));
+            assert_eq!(hermit.native_condition(condition), Some(false));
+        }
+        let cues = commands.battle_mut_for_test().take_packet_audio();
+        let expected = if trick == 2207 {
+            let clear = ["wd006", "wd006", "wd006", "wd006", "wd006", "wd019"];
+            [clear.as_slice(), &clear, &["wd019"]].concat()
+        } else {
+            vec!["wd021"; 8]
+        };
+        assert_eq!(
+            cues.iter().map(|cue| cue.name.as_str()).collect::<Vec<_>>(),
+            expected,
+            "trick {trick}"
+        );
+    }
+}
+
+#[test]
 fn published_fatal_source_cancels_spell_and_flee_without_preparing_or_redirecting() {
     use fileformats::pal3::gdb::CombinedActionDefinition;
     let data_no_combo = party_spell_data();

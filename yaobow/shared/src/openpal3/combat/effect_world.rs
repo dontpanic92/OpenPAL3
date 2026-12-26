@@ -442,6 +442,8 @@ pub struct EffectWorld {
     #[cfg(not(vita))]
     particle_rng: ParticleRng,
     #[cfg(not(vita))]
+    graphics_particle_rng: Option<super::particle_shapes::GraphicsParticleRng>,
+    #[cfg(not(vita))]
     sparticle_rng: ParticleRng,
     pending_quake: Option<QuakeImpulse>,
     pending_camera_command: Option<EffectCameraCommand>,
@@ -463,6 +465,8 @@ impl EffectWorld {
             #[cfg(not(vita))]
             particle_rng: ParticleRng::new(1),
             #[cfg(not(vita))]
+            graphics_particle_rng: None,
+            #[cfg(not(vita))]
             sparticle_rng: ParticleRng::new(1),
             pending_quake: None,
             pending_camera_command: None,
@@ -472,6 +476,14 @@ impl EffectWorld {
             time: now,
             faulted: false,
         })
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn set_graphics_particle_rng(
+        &mut self,
+        rng: super::particle_shapes::GraphicsParticleRng,
+    ) {
+        self.graphics_particle_rng = Some(rng);
     }
 
     pub fn take_quake_impulse(&mut self) -> Option<QuakeImpulse> {
@@ -837,6 +849,8 @@ impl EffectWorld {
         #[cfg(not(vita))]
         let particle_rng = &mut self.particle_rng;
         #[cfg(not(vita))]
+        let graphics_particle_rng = self.graphics_particle_rng.as_ref();
+        #[cfg(not(vita))]
         let sparticle_rng = &mut self.sparticle_rng;
         let result: Result<(), EffectWorldError> = self.pool.advance_with(now, |pool, id, now| {
             let instance = pool.payload_mut(id)?;
@@ -931,15 +945,20 @@ impl EffectWorld {
                     playback.advance_to(now, time_scale)?;
                     Ok(playback.finished())
                 }
-                Playback::Particle(playback) => Ok(playback.advance_to(
-                    now,
+                Playback::Particle(playback) => {
                     #[cfg(not(vita))]
-                    if playback.is_simple() {
-                        sparticle_rng
-                    } else {
-                        particle_rng
-                    },
-                )?),
+                    {
+                        if playback.is_simple() {
+                            Ok(playback.advance_to(now, sparticle_rng)?)
+                        } else if let Some(rng) = graphics_particle_rng {
+                            Ok(playback.advance_to(now, &mut rng.borrow_mut())?)
+                        } else {
+                            Ok(playback.advance_to(now, particle_rng)?)
+                        }
+                    }
+                    #[cfg(vita)]
+                    Ok(playback.advance_to(now)?)
+                }
             }
         });
         if quake_impulse.is_some() {

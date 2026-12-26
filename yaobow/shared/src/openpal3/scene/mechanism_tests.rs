@@ -9197,7 +9197,9 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
         let size = [800., 600.];
         let mouse = [400., 300.];
         assert!(matches!(
-            scene.field_pointer_target(controller, (size, mouse)),
+            scene
+                .field_pointer(controller, (size, mouse))
+                .map(|hit| hit.target),
             Some(super::scene::FieldPointerTarget::Jump(_))
         ));
         assert!(
@@ -12918,7 +12920,9 @@ fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
         let pointer = ([800., 600.], [400., 300.]);
 
         assert!(matches!(
-            scene.field_pointer_target(controller, pointer),
+            scene
+                .field_pointer(controller, pointer)
+                .map(|hit| hit.target),
             Some(FieldPointerTarget::Object(9))
         ));
         let chest_is_closed = || {
@@ -12940,7 +12944,9 @@ fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
 
         scene.get_root_object(9).unwrap().set_visible(false);
         assert!(!matches!(
-            scene.field_pointer_target(controller, pointer),
+            scene
+                .field_pointer(controller, pointer)
+                .map(|hit| hit.target),
             Some(FieldPointerTarget::Object(_))
         ));
     }

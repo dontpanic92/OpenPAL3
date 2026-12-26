@@ -919,6 +919,7 @@ impl IDirectorImpl for AdventureDirector {
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        let frame_time = Instant::now();
         {
             let mut props = self.props_mut();
             let movement = MovementInput::sample(&*props.input_engine.borrow());
@@ -993,6 +994,7 @@ impl IDirectorImpl for AdventureDirector {
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]
             props.submit_scene_emitters();
+            props.draw_weather(frame_time);
             props.sce_vm.state().draw_inn_transition();
             props.sce_vm.state().finish_native_fades(None, true);
             return None;
@@ -1151,6 +1153,9 @@ impl IDirectorImpl for AdventureDirector {
             #[cfg(not(vita))]
             props.submit_scene_emitters();
         }
+        if !was_loading && next.is_none() {
+            props.draw_weather(frame_time);
+        }
         props.sce_vm.state().finish_native_fades(
             advance.then_some(effective_dt),
             !was_loading && !props.sce_vm.is_loading(),
@@ -1256,6 +1261,30 @@ enum SaveLoadPhase {
 }
 
 impl AdventureDirectorProps {
+    fn draw_weather(&mut self, frame_time: Instant) {
+        let state = self.sce_vm.state();
+        // Game Over still uses the field renderer (PAL3 mode 9, PAL3A mode 8).
+        if !state.asset_mgr().game().is_pal3_family()
+            || self.sce_vm.is_loading()
+            || state.switch_loading()
+            || state.completion_pending()
+            || state.world_map_open()
+            || state.kill_flyer().is_some()
+            || state.global_state().story_battle().suspended()
+            || self.skiing.is_some()
+            || self.encampment.is_some()
+            || self.row.is_some()
+            || self.ghost_hunt.is_some()
+        {
+            return;
+        }
+        if let Some(scene) = self.scene_manager.scene() {
+            self.sce_vm
+                .state_mut()
+                .render_weather(frame_time, &scene.camera());
+        }
+    }
+
     fn update_field_footsteps(&mut self, cue: Option<&'static str>) {
         self.footsteps.update(cue, self.sce_vm.global_state());
     }
@@ -3736,14 +3765,14 @@ impl AdventureDirectorProps {
             let scene = scene_rc.inner::<ScnScene>();
             let controller = owner.inner::<RoleController>();
             if let Some(pointer) = self.field_pointer_position(scene, game)
-                && let Some(target) = scene.field_pointer_target(controller, pointer)
+                && let Some(hit) = scene.field_pointer(controller, pointer)
             {
                 let ui = self.ui.ui();
                 let status = self.sce_vm.state().status_renderer();
                 status.inner::<Pal3StatusRenderer>().field_cursor.draw(
                     ui,
                     pointer.1,
-                    &target,
+                    hit.cursor,
                     |id| {
                         self.ui
                             .texture_resolver()
@@ -3751,7 +3780,7 @@ impl AdventureDirectorProps {
                     },
                 );
                 let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
-                match target {
+                match hit.target {
                     FieldPointerTarget::Npc(action) if clicked => {
                         self.dispatch_field_interaction(&scene_rc, player, action);
                         return None;

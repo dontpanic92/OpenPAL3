@@ -11449,6 +11449,39 @@ fn shipped_battle_presentation_host_mounts_live_effect_models_in_scene() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_pal3_generic_emitters_advance_the_shared_weather_rng() {
+    let assets = AssetManager::new(
+        crate::openpal3::scene::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    let rng = assets.weather_graphics().borrow().rng();
+    let seed = rng.borrow().state();
+    let gameplay = crate::openpal3::combat::CombatRng::new(seed);
+    let mut expected = crate::openpal3::combat::particle_shapes::ParticleRng::new(seed);
+    for _ in 0..2 {
+        let prior = rng.borrow().draws();
+        let mut runtime = EffectRuntime::for_assets(&assets, 0.).unwrap();
+        runtime
+            .spawn_particle("effect/gbparticle/boom000.par", [0.; 3])
+            .unwrap();
+        runtime.world.advance_to(0.5).unwrap();
+        let used = rng.borrow().draws() - prior;
+        assert!(used > 0);
+        for _ in 0..used {
+            expected.next_u15();
+        }
+        assert_eq!(rng.borrow().state(), expected.state());
+    }
+    assert_eq!(gameplay.draws(), 0);
+    assert_eq!(gameplay.state(), seed);
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_pol_battle_effects_mount_with_authored_alpha_tracks() {
     use radiance::{comdef::ISceneExt, scene::CoreScene};
@@ -13150,7 +13183,7 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     assert!(host.ui.choose_five_wheel_transform(&host.commands));
     let mut report = PresentationHostStep::default();
     host.dispatch_pending_ui_command(&mut report).unwrap();
-    assert_eq!(report.wheel_title_event, Some(WheelTitleEvent::Transform));
+    assert_eq!(report.wheel_title_event, None);
     assert_eq!(
         report
             .effect_audio
@@ -13161,7 +13194,30 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     );
     let before = host.arena.actor(0).unwrap();
     let pose = *before.transform().borrow().matrix();
-    let swap = host.advance(0.).unwrap().party_transforms;
+    let burst = host.effects.as_mut().unwrap().ids.resolve(0).unwrap() + 1;
+    let burst_active =
+        |host: &BattlePresentationHost| host.effect_world().unwrap().group_active(burst).unwrap();
+    let start = host.advance(0.).unwrap();
+    assert!(start.effect_audio.is_empty() && start.party_transforms.is_empty());
+    assert_eq!(host.party_lineup_pulse, None);
+    assert_eq!(host.commands.battle().five_wheel_charges(), [9; 5]);
+    assert!(host.commands.battle().timeline().paused());
+
+    assert!(host.advance(0.25).unwrap().party_transforms.is_empty());
+    assert_eq!(host.party_lineup_pulse, Some(FiveLineupPulse::show(2.0)));
+    assert_eq!(host.enemy_lineup_pulse, None);
+    assert!(host.advance(0.).unwrap().party_transforms.is_empty());
+    assert!(!burst_active(&host));
+    assert!(host.advance(0.25).unwrap().party_transforms.is_empty());
+    assert!(burst_active(&host));
+    assert_eq!(host.commands.battle().five_wheel_charges(), [9; 5]);
+    assert!(!host.commands.battle().actor(0).unwrap().transformed);
+    assert!(host.advance(0.).unwrap().party_transforms.is_empty());
+
+    let step = host.advance(0.25).unwrap();
+    assert_eq!(step.wheel_title_event, Some(WheelTitleEvent::Transform));
+    assert_eq!(host.commands.battle().five_wheel_charges(), [0; 5]);
+    let swap = step.party_transforms;
     assert_eq!(swap, [(0, "107")]);
     let wolf = assets
         .load_role(swap[0].1, "z1", "wolf".into(), true)
@@ -13178,7 +13234,6 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
             .active_animation_name(),
         "z03"
     );
-    assert_eq!(host.party_lineup_pulse, Some(FiveLineupPulse::show(2.0)));
     assert_eq!(host.enemy_lineup_pulse, None);
 
     let rendered_transform = (0..120).any(|_| {
@@ -13207,9 +13262,12 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         _ => panic!("transform must leave the party array pulsing"),
     };
     host.ui.cancel();
-    host.advance_five_lineup_pulses(remaining);
+    host.advance(f64::from(remaining) + 0.001).unwrap();
+    host.advance(0.).unwrap();
     assert_eq!(host.party_lineup_pulse, None);
     assert!(party_quads.iter().all(|quad| !quad.visible()));
+    assert!(host.wheel_transform_group.is_none());
+    assert!(host.actor_tasks[0].owner().is_none());
 
     host.commands.battle_mut().revert_wolf_transform(0);
     let revert = host.advance(0.).unwrap().party_transforms;
@@ -13222,6 +13280,81 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     assert!(human.visible());
     assert!(host.actor_playback(0).is_ok(), "human must be battle-owned");
     assert_eq!(human.transform().borrow().matrix().floats(), pose.floats());
+
+    // Interrupted ownership suppresses work; forcing task completion does not revoke it.
+    for (lose_before_burst, force_end) in [(true, false), (false, false), (false, true)] {
+        host.ui.cancel();
+        host.commands.battle_mut().set_five_wheel_charges([9; 5]);
+        assert!(host.ui.select_source(&host.commands, 0));
+        assert!(host.ui.choose_five_wheel_transform(&host.commands));
+        assert!(host.actor_tasks[0].acquire(9000, true));
+        let mut report = PresentationHostStep::default();
+        host.dispatch_pending_ui_command(&mut report).unwrap();
+        assert!(report.effect_audio.is_empty() && host.wheel_transform_group.is_none());
+        host.actor_tasks[0].release(9000).unwrap();
+        let report = host.advance(0.).unwrap();
+        assert_eq!(
+            report
+                .effect_audio
+                .iter()
+                .map(|cue| cue.name.as_str())
+                .collect::<Vec<_>>(),
+            ["wd033"]
+        );
+        let group = host.wheel_transform_group.unwrap();
+        let owner = u64::from(group.generation);
+        let burst = host.effects.as_mut().unwrap().ids.resolve(0).unwrap() + 1;
+        assert!(host.advance(0.25).unwrap().party_transforms.is_empty());
+        if lose_before_burst {
+            host.actor_tasks[0].release(owner).unwrap();
+        }
+        assert!(host.advance(0.25).unwrap().party_transforms.is_empty());
+        assert_eq!(
+            host.effect_world().unwrap().group_active(burst).unwrap(),
+            !lose_before_burst
+        );
+        if force_end {
+            host.actor_tasks[0]
+                .push(
+                    owner,
+                    ActorTaskMode::Append,
+                    Phase::Protect(ProtectStep::Pose(None)),
+                )
+                .unwrap();
+            assert!(host.groups.cancel(group));
+        } else if !lose_before_burst {
+            host.actor_tasks[0].release(owner).unwrap();
+        }
+        let step = host.advance(0.25).unwrap();
+        assert!(step.party_transforms.is_empty());
+        assert!(step.wheel_title_event.is_none());
+        assert_eq!(host.commands.battle().five_wheel_charges(), [9; 5]);
+        assert!(
+            !host
+                .effect_world()
+                .unwrap()
+                .group_active(burst + 1)
+                .unwrap()
+        );
+        if force_end {
+            assert_eq!(host.actor_tasks[0].owner(), Some((owner, true)));
+            assert!(host.party_lineup_pulse.is_none());
+            assert!(host.commands.battle().timeline().paused());
+            host.actor_tasks[0].clear(owner).unwrap();
+            let step = host.advance(0.25).unwrap();
+            assert_eq!(step.party_transforms, [(0, "107")]);
+            assert_eq!(step.wheel_title_event, Some(WheelTitleEvent::Transform));
+            assert_eq!(host.commands.battle().five_wheel_charges(), [0; 5]);
+            host.commands.battle_mut().revert_wolf_transform(0);
+            assert_eq!(host.advance(0.).unwrap().party_transforms, [(0, "101")]);
+        } else {
+            assert!(host.advance(2.).unwrap().party_transforms.is_empty());
+            assert_eq!(host.commands.battle().five_wheel_charges(), [9; 5]);
+        }
+        host.advance(0.).unwrap();
+        assert!(host.wheel_transform_group.is_none());
+        assert!(host.actor_tasks[0].owner().is_none());
+    }
 
     for (charge_at_dispatch, expected) in [(0, None), (9, Some(WheelTitleEvent::Petal))] {
         host.commands.battle_mut().set_five_wheel_charges([9; 5]);

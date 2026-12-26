@@ -71,6 +71,37 @@ struct Group<C> {
     callbacks: Vec<Callback<C>>,
 }
 
+impl<C: Copy> Group<C> {
+    fn callback_at(&mut self, index: usize, now: f32) -> Option<GroupInvocation<C>> {
+        if index > 0 {
+            let previous = self.callbacks.get(index - 1)?;
+            let current = self.callbacks.get(index)?;
+            if current.state == GroupState::Queued {
+                let ready = if current.delay < 0. {
+                    previous.state == GroupState::Finished
+                } else {
+                    previous.state != GroupState::Queued
+                        && f64::from(now) - f64::from(previous.start) > f64::from(current.delay)
+                };
+                if ready {
+                    self.callbacks[index].state = GroupState::Running;
+                    self.callbacks[index].start = now;
+                }
+            }
+        }
+        let callback = self.callbacks.get(index)?;
+        (callback.state == GroupState::Running).then_some(GroupInvocation {
+            group: self.id,
+            callback: index,
+            generation: callback.generation,
+            kind: callback.kind,
+            start: callback.start,
+            duration: callback.duration,
+            cancelled: callback.cancelled,
+        })
+    }
+}
+
 struct Slot<C> {
     packet: [u32; 11],
     group: Option<Group<C>>,
@@ -341,6 +372,19 @@ impl<C: Copy> GroupScheduler<C> {
         true
     }
 
+    pub(super) fn callback_at(
+        &mut self,
+        id: GroupId,
+        index: usize,
+        now: f32,
+    ) -> Option<GroupInvocation<C>> {
+        let group = self.group_mut(id)?;
+        if group.state != GroupState::Running {
+            return None;
+        }
+        group.callback_at(index, now)
+    }
+
     pub fn scan(&mut self, now: f32, mut dispatch: impl FnMut(&mut Self, GroupInvocation<C>)) {
         for slot in 0..self.slots.len() {
             if !self.slots[slot]
@@ -358,19 +402,6 @@ impl<C: Copy> GroupScheduler<C> {
                     || (index > 0 && group.callbacks[index - 1].state == GroupState::Queued)
                 {
                     break;
-                }
-                if group.callbacks[index].state == GroupState::Queued && index > 0 {
-                    let previous = &group.callbacks[index - 1];
-                    let current = &group.callbacks[index];
-                    let ready = if current.delay < 0. {
-                        previous.state == GroupState::Finished
-                    } else {
-                        f64::from(now) - f64::from(previous.start) > f64::from(current.delay)
-                    };
-                    if ready {
-                        group.callbacks[index].state = GroupState::Running;
-                        group.callbacks[index].start = now;
-                    }
                 }
                 if group.callbacks[index].state == GroupState::Finished
                     && group
@@ -391,17 +422,7 @@ impl<C: Copy> GroupScheduler<C> {
                         self.retire(id);
                         break;
                     }
-                } else if group.callbacks[index].state == GroupState::Running {
-                    let callback = &group.callbacks[index];
-                    let call = GroupInvocation {
-                        group: group.id,
-                        callback: index,
-                        generation: callback.generation,
-                        kind: callback.kind,
-                        start: callback.start,
-                        duration: callback.duration,
-                        cancelled: callback.cancelled,
-                    };
+                } else if let Some(call) = group.callback_at(index, now) {
                     dispatch(self, call);
                 }
             }
