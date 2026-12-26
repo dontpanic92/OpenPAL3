@@ -150,7 +150,7 @@ pub(super) fn player_unhold_act(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 pub(super) fn npc_unhold_act(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, file_str: i32);
     let name = get_str(vm, file_str as usize).unwrap_or_default();
-    vm.vm_context.npc_unhold_act(&name);
+    vm.vm_context.npc_unhold_script_action(&name);
     Pal4FunctionState::Completed
 }
 

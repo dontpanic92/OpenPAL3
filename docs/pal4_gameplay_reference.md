@@ -10342,11 +10342,25 @@ and wait semantics across all three PAL4 animation lifecycles:
   before the first marker also prevented the hold. `J02` stayed at its
   endpoint with rewind disabled until its finite DoAction task counted
   completion and selected `C01` on the next poll. The port now resumes
-  hold-mode player clips without forcing a one-shot tail; finite actions,
-  NPCs, and the legacy repeat hosts retain their previous paths.
+  hold-mode player clips without forcing a one-shot tail; finite actions
+  and the legacy repeat hosts retain their previous paths.
   The replay used the native model clock and marker dispatch with stock
   AMF/ANM timings and substituted interpolation and bone publication;
   it does not verify live visuals or scene timing.
+- **Standalone `giNpcUnHoldAct` (slot 118, `0x005d4730`):** Both
+  retail builds independently replayed the M07 `MN001`/`261` `C07`
+  shape without submitting `EndAction`. The wrapper resolves the
+  exact NPC name (`mn001` left the fixture untouched), clears hold
+  `+0x4c`, and removes the named listener while preserving an
+  unrelated listener, elapsed time, and rewind `+0x44`. Released
+  `C07` resumed from its stock 2.206897 s hold, rewound at 3 s, and
+  crossed the next hold without pausing or selecting idle. Releasing
+  before the first marker also bypassed the hold. The count-1 control
+  retained its no-rewind endpoint until its own DoAction task selected
+  idle. The port shares the standalone release rule with slot 117;
+  NPC `EndAction` and legacy repeat behavior are unchanged. Native
+  clock and marker dispatch were replayed with adapted interpolation
+  and bone publication, not live timing or visuals.
 - **NPC `giNpcDoAction` (slot 271, `0x005e2590`):** Starting from the
   two-build M07 `MN001`/`C07` scene replay, a narrower wrapper/scheduler
   replay in both builds verified exact, case-sensitive NPC registry

@@ -2170,6 +2170,14 @@ impl Pal4VmContext {
             != radiance::components::mesh::skinned_mesh::AnimationState::Playing
     }
 
+    pub(super) fn npc_unhold_script_action(&self, name: &str) {
+        if let Some(controller) = self.scene.borrow().get_npc_controller(name) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .unhold_standalone_script_action();
+        }
+    }
+
     pub fn npc_unhold_act(&mut self, name: &str) {
         if let Some(controller) = self.scene.borrow().get_npc_controller(name) {
             controller.unhold();
@@ -2209,7 +2217,7 @@ impl Pal4VmContext {
         };
         controller
             .inner::<Pal4ActorAnimationController>()
-            .release_player_action_hold();
+            .release_action_hold_with_rewind();
         true
     }
 
@@ -2233,7 +2241,7 @@ impl Pal4VmContext {
         if let Some(controller) = self.scene.borrow().get_player_controller(player) {
             controller
                 .inner::<Pal4ActorAnimationController>()
-                .unhold_player_script_action();
+                .unhold_standalone_script_action();
         }
     }
 
