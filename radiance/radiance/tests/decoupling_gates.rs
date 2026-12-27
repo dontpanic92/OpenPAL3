@@ -470,6 +470,7 @@ fn external_game_policies_customize_lighting_packing_and_pass_order_without_radi
         position: Vec3::new(1.0, 0.0, 0.0),
         diffuse: [0.1, 0.1, 0.1],
         ambient: [0.0; 3],
+        specular: None,
         attenuation: [1.0, 0.0, 0.0],
         affects_baked: false,
     };
@@ -477,6 +478,7 @@ fn external_game_policies_customize_lighting_packing_and_pass_order_without_radi
         position: Vec3::new(50.0, 0.0, 0.0),
         diffuse: [1.0, 1.0, 1.0],
         ambient: [0.0; 3],
+        specular: None,
         attenuation: [1.0, 0.0, 0.0],
         affects_baked: false,
     };

@@ -451,6 +451,7 @@ impl AssetManager {
                         position: Vec3::new(p[0], p[1], p[2]),
                         diffuse: l.diffuse_color(),
                         ambient: l.ambient_color(),
+                        specular: Some(l.specular_color()),
                         attenuation: l.attenuation(),
                         affects_baked: false,
                     });

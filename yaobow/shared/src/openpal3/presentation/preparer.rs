@@ -80,6 +80,14 @@ impl ScenePreparer for Pal3ScenePreparer {
         );
         if baked {
             selected[1] = None;
+        } else if program == PAL3_MV3_ACTOR_PROGRAM.key() || program == PAL3_MSH_ACTOR_PROGRAM.key()
+        {
+            // Both retail actor effects feed the computed specular slot into their ambient constant.
+            for light in selected.iter_mut().flatten() {
+                if let Some(specular) = light.specular {
+                    light.ambient = specular;
+                }
+            }
         }
         selected
     }
@@ -95,6 +103,7 @@ mod tests {
             position: Vec3::new(x, 0.0, 0.0),
             diffuse: [diffuse; 3],
             ambient: [0.0; 3],
+            specular: None,
             attenuation: [1.0, 0.0, 0.0],
             affects_baked,
         }

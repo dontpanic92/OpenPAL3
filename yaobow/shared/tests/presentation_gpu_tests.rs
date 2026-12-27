@@ -959,7 +959,9 @@ fn gpu_pal3_ordinary_actor_writes_straight_color_below_cutout_threshold() {
 #[test]
 #[ignore]
 fn gpu_pal3_lightmap_and_actor_lighting_rules() {
-    use shared::openpal3::presentation::programs::PAL3_MV3_ACTOR_PROGRAM;
+    use shared::openpal3::presentation::programs::{
+        PAL3_MSH_ACTOR_PROGRAM, PAL3_MV3_ACTOR_PROGRAM,
+    };
     use shared::openpal3::presentation::{
         PAL3_ACTOR_PROGRAM, PAL3_LIGHTMAP_PROGRAM, Pal3ScenePreparer,
     };
@@ -984,7 +986,8 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
             shading: Some(SceneLightShading {
                 position: Vec3::new(0.0, 0.0, 15.0),
                 diffuse: [0.0, 1.0, 0.0],
-                ambient: [0.0, 0.0, 0.0],
+                ambient: [0.0, 0.0, 0.35],
+                specular: Some([0.; 3]),
                 attenuation: [1.0, 0.0, 0.0],
                 affects_baked: true,
             }),
@@ -997,7 +1000,8 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
             shading: Some(SceneLightShading {
                 position: Vec3::new(0.0, 0.0, 15.0),
                 diffuse: [1.0, 0.0, 0.0],
-                ambient: [0.0, 0.0, 0.0],
+                ambient: [0.0, 0.0, 0.35],
+                specular: Some([0.0, 0.0, 0.1]),
                 attenuation: [1.0, 0.0, 0.0],
                 affects_baked: false,
             }),
@@ -1067,20 +1071,23 @@ fn gpu_pal3_lightmap_and_actor_lighting_rules() {
         (50..=100).contains(&px_mv3[0]) && (50..=100).contains(&px_mv3[1]),
         "The MV3 path should receive both lights without normalizing the blend; got {px_mv3:?}"
     );
+    let px_msh = render_pal3((&PAL3_MSH_ACTOR_PROGRAM).into(), BlendMode::Opaque, false);
+    assert!((50..=52).contains(&px_mv3[2]), "{px_mv3:?}");
+    assert!((50..=52).contains(&px_msh[2]), "{px_msh:?}");
 }
 
 #[cfg(feature = "pal3-runtime")]
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn gpu_pal3_actor_sampling_uses_the_base_level_under_minification() {
+fn gpu_pal3_actor_sampling_distinguishes_msh_clamp_and_mv3_base_level_wrap() {
     use std::io::Cursor;
 
     use radiance::rendering::SamplerDef;
     use shared::openpal3::presentation::Pal3ActorMaterialDef;
 
-    let stripes = image::RgbaImage::from_fn(256, 4, |x, _| {
+    let stripes = image::RgbaImage::from_fn(256, 4, |x, y| {
         let gray = if x % 4 < 2 { 255 } else { 0 };
-        image::Rgba([gray, gray, gray, 255])
+        image::Rgba([(y * 85) as u8, gray, gray, 255])
     });
     let mut png = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(stripes)
@@ -1100,7 +1107,11 @@ fn gpu_pal3_actor_sampling_uses_the_base_level_under_minification() {
     );
 
     let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("headless Vulkan");
-    for (material, base_level) in [(msh, true), (mv3, true), (mipped, false)] {
+    for (material, base_level, clamp) in [
+        (msh, true, true),
+        (mv3, true, false),
+        (mipped, false, false),
+    ] {
         let scene = CoreScene::create();
         setup_camera(&scene);
         scene.set_lighting(SceneLighting {
@@ -1110,7 +1121,7 @@ fn gpu_pal3_actor_sampling_uses_the_base_level_under_minification() {
         let (mut vb, idx) = make_quad_pos_norm_uv(0.0);
         for i in 0..vb.count() {
             vb.set_component(i, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
-                *uv = [0.1 + uv[0] * 16.0, 0.5];
+                *uv = [0.1 + uv[0] * 16.0, 1.375];
             });
         }
         let params = MaterialParams {
@@ -1123,7 +1134,10 @@ fn gpu_pal3_actor_sampling_uses_the_base_level_under_minification() {
         let samples = || (8..56).map(|x| rgba[(32 * 64 + x) * 4 + 1]);
         let min = samples().min().unwrap();
         let max = samples().max().unwrap();
-        if base_level {
+        if clamp {
+            assert_eq!(&center_pixel(&rgba, 64, 64)[..3], &[255, 0, 0]);
+        } else if base_level {
+            assert_eq!(center_pixel(&rgba, 64, 64)[0], 85);
             assert!(min < 20 && max > 235, "base level range: {min}..{max}");
         } else {
             assert!(

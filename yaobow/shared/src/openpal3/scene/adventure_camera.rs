@@ -94,6 +94,7 @@ impl AdventureCamera {
         mirrored: bool,
         previous_direction: Option<(f32, f32)>,
     ) {
+        camera.set_clip_planes(50., 6000.);
         if mirrored {
             self.pose = AdventureCameraPose::preset(self.anchor_position, 2).unwrap();
         }
@@ -493,6 +494,21 @@ mod tests {
         assert!(Vec3::sub(&restored.target, &normal.target).norm() < 0.001);
         assert!(camera.advance(player, None, 0.05, 0., |_| None));
         assert_eq!(camera.pose().yaw, normal.yaw + 0.08);
+    }
+
+    #[test]
+    fn field_scene_entry_uses_retail_depth_range_across_viewport_changes() {
+        let mut camera = Camera::new();
+        AdventureCamera::new(Vec3::new_zeros(), false).apply_scene_entry(&mut camera, false, None);
+        for aspect in [4. / 3., 16. / 9.] {
+            camera.set_aspect(aspect);
+            let projection = camera.projection_matrix();
+            let ndc_z = |z: f32| (projection[2][2] * z + projection[2][3]) / -z;
+            assert!((ndc_z(-50.) + 1.).abs() < 1e-6);
+            assert!((ndc_z(-6000.) - 1.).abs() < 1e-6);
+            assert!(ndc_z(-49.) < -1.);
+            assert!(ndc_z(-6001.) > 1.);
+        }
     }
 
     #[test]

@@ -241,6 +241,7 @@ impl CvdSceneLighting {
                         position: l.position,
                         diffuse: l.color,
                         ambient: l.color,
+                        specular: None,
                         attenuation: [1., 0., 0.],
                         affects_baked: false,
                     })
@@ -1348,6 +1349,7 @@ mod animation_tests {
             position: lamp.position,
             diffuse: lamp.color,
             ambient: [0.; 3],
+            specular: None,
             attenuation: [0.01, 1. / 100., 0.],
             affects_baked: false,
         });

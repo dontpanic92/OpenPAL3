@@ -77,6 +77,10 @@ impl Light {
         if self.flag != 0 { self.color } else { [0.; 3] }
     }
 
+    pub fn specular_color(&self) -> [f32; 3] {
+        std::array::from_fn(|i| f32::from_bits(self._pad_50[i + 1]))
+    }
+
     pub fn attenuation(&self) -> [f32; 3] {
         let length = self._tail[0];
         match self.cone.to_bits() {
@@ -179,11 +183,11 @@ mod tests {
         for c in [0.129f32, 0.134, 0.136] {
             buf.extend_from_slice(&c.to_le_bytes()); // color
         }
-        for _ in 0..5 {
-            buf.extend_from_slice(&0u32.to_le_bytes()); // _pad_50
+        for c in [0.8_f32, 0.1, 0.2, 0.3, 0.9] {
+            buf.extend_from_slice(&c.to_le_bytes()); // diffuse alpha, specular RGBA
         }
         buf.extend_from_slice(&1u32.to_le_bytes()); // light_type
-        buf.extend_from_slice(&1u32.to_le_bytes()); // flag
+        buf.extend_from_slice(&0u32.to_le_bytes()); // flag
         for _ in 0..2 {
             buf.extend_from_slice(&0u32.to_le_bytes()); // _pad_6c
         }
@@ -203,7 +207,8 @@ mod tests {
 
         let l = &lgt.lights[0];
         assert_eq!(l.light_type, 1);
-        assert_eq!(l.flag, 1);
+        assert_eq!(l.ambient_color(), [0.; 3]);
+        assert_eq!(l.specular_color(), [0.1, 0.2, 0.3]);
         assert_eq!(l.position(), [376.605, 977.196, -2223.708]);
         assert_eq!(l.color, [0.129, 0.134, 0.136]);
         assert!(l.range[0].is_infinite() || l.range[0] == f32::MAX);

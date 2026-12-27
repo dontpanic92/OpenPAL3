@@ -3,7 +3,8 @@
 use std::{io::Read, sync::Arc};
 
 use radiance::rendering::{
-    BlendMode, MaterialDef, MipmapMode, ProgramSpec, SamplerDef, TextureDef, TextureStore,
+    AddressMode, BlendMode, MaterialDef, MipmapMode, ProgramSpec, SamplerDef, TextureDef,
+    TextureStore,
 };
 
 use super::programs::{
@@ -42,7 +43,7 @@ pub struct Pal3ActorMaterialDef;
 impl Pal3ActorMaterialDef {
     pub(crate) const COVERAGE_ALPHA: u8 = 245;
 
-    // Retail uploads one level and inherits linear min/mag and wrap from default.gbf.
+    // Retail uploads one level and inherits linear min/mag from default.gbf.
     const ACTOR_SAMPLER: SamplerDef = SamplerDef {
         mipmap_mode: MipmapMode::Disabled,
         anisotropy: false,
@@ -53,7 +54,15 @@ impl Pal3ActorMaterialDef {
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
-        Self::create_with_sampler(texture_name, get_reader, Self::ACTOR_SAMPLER)
+        Self::create_with_sampler(
+            texture_name,
+            get_reader,
+            SamplerDef {
+                address_u: AddressMode::Clamp,
+                address_v: AddressMode::Clamp,
+                ..Self::ACTOR_SAMPLER
+            },
+        )
     }
 
     pub fn create_with_sampler<R: Read>(

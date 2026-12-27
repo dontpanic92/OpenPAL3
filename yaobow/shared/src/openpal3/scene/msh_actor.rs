@@ -408,9 +408,8 @@ pub(crate) fn create_animation_from_msh(
                     let vertex = face.indices[corner] as usize;
                     positions.push(scratch.positions[section_index][vertex]);
                     normals.push(scratch.normals[section_index][face_index * 3 + corner]);
-                    // Native actor images stay bottom-up; TextureStore normalizes
-                    // their rows, so use the same V conversion as MV3 actors.
-                    uv.push(TexCoord::new(face.uv[corner][0], -face.uv[corner][1]));
+                    // Decoding flips the native bottom-up rows; preserve both edges under clamp.
+                    uv.push(TexCoord::new(face.uv[corner][0], 1. - face.uv[corner][1]));
                 }
             }
             let indices = (0..positions.len() as u32).collect();

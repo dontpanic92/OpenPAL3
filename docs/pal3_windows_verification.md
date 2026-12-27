@@ -23,6 +23,23 @@ combat effects use the arena camera's projection. This does not change
 menu previews or minigame camera settings. Live visual comparison is still
 outstanding.
 
+Both retail field cameras use near/far distances of 50/6000. The PAL3
+1280×960 D3D9 projection at call `2041257` confirms the defaults written
+by the PAL3 and PAL3A camera constructors (`0x1002194c` and `0x100213de`).
+Yaobow applies these planes at field scene entry; the widescreen FOV policy
+above is unchanged.
+
+## Field portrait HUD
+
+The retail constructors place the PAL3 panel at `(width − 71, 5)` and the
+PAL3A panel at `(width − 74, 0)` in authored UI units (`0x451e50`, `0x458135`).
+The 64×64 portrait starts at parent-local `(15, 4)` in PAL3 and `(18, 8)`
+in PAL3A. Its right edge extends eight authored units past the viewport
+in both games. Yaobow scales this geometry from 800×600, anchors it to the
+actual top-right edge, and uses the same visible portrait bounds for pointer
+ownership. The traced PAL3 install used a scene UI scaling patch (1.2×
+in the captured 1280×960 frame); that preset is not a stock layout constant.
+
 ## MV3 actor lighting
 
 Both retail `gbengine.dll` builds decode the two stored normal bytes per keyframe
@@ -32,7 +49,14 @@ byte is the polar angle and the signed second byte is the azimuth. The shared
 Yaobow MV3 loader reflects X/Z with the positions and keeps the authored normal
 across UV seams. Its lit MV3 shader uses the blended vector as-is, matching
 `geom_1L.gbf` and `geom_2L.gbf`. MSH retains normalization, as in the retail
-`skin` effects. Matched live Windows captures remain outstanding.
+`skin` effects. Matched retail-to-Yaobow frames remain outstanding.
+
+The ordinary actor constants in both titles read the computed light's
+specular RGB slot as per-light ambient (PAL3 `0x10015934`–`0x10015a23`,
+PAL3A `0x100158ab`–`0x10015972`). The engine copies that RGB from the LGT
+record at `+0x54` regardless of the ambient enable word. Yaobow now feeds
+that slot to MV3 and MSH, preserving scene ambient, light selection, and
+the separate ambient channel used by non-actor consumers.
 
 ## Actor transparency
 
@@ -82,8 +106,11 @@ outstanding.
   (PAL3 `0x1001dbd2`, PAL3A `0x1001d732`). Isolated execution confirmed
   that the default `Apply` uses D3DX `Begin` flags 3 (no state save),
   while the normal draw wrapper uses flags 0 (save/restore). Lit actor
-  effects inherit that frame baseline. Yaobow's MV3/MSH materials now
-  use linear min/mag, wrap U/V, and level-zero sampling without anisotropy.
+  effects inherit the filtering baseline, but all surveyed `skin` variants
+  override addressing to clamp U/V; ordinary `geom` variants wrap. Yaobow
+  now makes that distinction while keeping linear min/mag and level-zero
+  sampling without anisotropy. MSH uses `1 - v` for the decoded row orientation
+  so the two edges stay distinct under clamping; MV3 keeps its wrapped `-v`.
   Shared texture uploads are unchanged; other materials can still use
   generated mip levels.
 - **Ordinary alpha:** That same frame default disables alpha testing and
@@ -153,12 +180,14 @@ outstanding.
 
 ### Matched frame procedure
 
-The local ARM macOS checkout can render Vulkan offscreen, but the available
-retail engines are 32-bit Windows Direct3D 9 DLLs. No local Windows execution
-runtime or retail frame trace was available. Static asset and executable
-inspection can establish inputs and rules, but cannot substitute for a retail
-frame. Both local retail configs specify 800 × 600; verify the actual viewport
-and backbuffer in the capture instead of assuming the configs took effect.
+A Windows PAL3 D3D9 trace from Q01/X isolated player draw `2041261` at
+Present `2043785` (1280 × 960). Both selected lights (night LGT entries
+16 and 12, zero-based) had bright diffuse RGB but zero specular RGB, and
+both uploaded ambient constants were `(0.2, 0.2, 0.2)`. Offline
+rasterization of the captured packet matched the player to a mean
+absolute RGB error of 0.31/255 over 7,154 covered changed pixels with
+per-vertex clamping. That verifies the ambient source and clamp placement
+for this draw, not a matched Vulkan frame or full PAL3/PAL3A actor parity.
 
 1. Start with each title's shipped `101/C01.MV3` as an opaque control; use
    PAL3 `104/j31` and PAL3A `369/z4` for transparency. In PAL3, capture

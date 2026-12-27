@@ -44,6 +44,8 @@ pub struct SceneLightShading {
     pub position: Vec3,
     pub diffuse: [f32; 3],
     pub ambient: [f32; 3],
+    /// Authored specular RGB, when supplied separately from ambient.
+    pub specular: Option<[f32; 3]>,
     /// Constant, linear and quadratic denominator coefficients.
     pub attenuation: [f32; 3],
     /// Whether this light is eligible to illuminate baked/lightmapped geometry.

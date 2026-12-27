@@ -130,40 +130,72 @@ pub struct Pal3StatusRenderer {
 
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
+struct FieldHudLayout {
+    origin: [f64; 2],
+    scale: f64,
+    panel: [f64; 4],
+    face: [f64; 4],
+    hp: [f64; 4],
+    mp: [f64; 4],
+}
+
+impl FieldHudLayout {
+    fn new(width: f64, height: f64, pal3a: bool) -> Self {
+        // PAL3 0x451e50 / PAL3A 0x458135: these are parent-local rectangles.
+        let (w, y, panel, face, hp, mp) = if pal3a {
+            (
+                74.,
+                0.,
+                [0., 0., 74., 117.],
+                [18., 8., 82., 72.],
+                [5., 2., 55., 45.],
+                [6., 50., 49., 84.],
+            )
+        } else {
+            (
+                71.,
+                5.,
+                [0., 0., 71., 90.],
+                [15., 4., 79., 68.],
+                [2., 1., 52., 44.],
+                [4., 48., 47., 82.],
+            )
+        };
+        let scale = (width / 800.).min(height / 600.);
+        Self {
+            origin: [width - w * scale, y * scale],
+            scale,
+            panel,
+            face,
+            hp,
+            mp,
+        }
+    }
+
+    fn rect(&self, rect: [f64; 4]) -> [f64; 4] {
+        let [x, y] = self.origin;
+        let [x0, y0, x1, y1] = rect.map(|v| v * self.scale);
+        [x + x0, y + y0, x + x1, y + y1]
+    }
+
+    fn face_contains(&self, width: f64, x: f64, y: f64) -> bool {
+        let [x0, y0, x1, y1] = self.rect(self.face);
+        x >= x0 && x <= x1 && x < width && y >= y0 && y <= y1
+    }
+}
+
 impl Pal3StatusRenderer {
-    fn hud_panel_rect(lw: f64, lh: f64) -> [f64; 4] {
-        let panel = lh * 0.22;
-        let s = panel / 128.;
-        let x1 = lw + 57. * s;
-        let y0 = (6. - 38.) * s;
-        [x1 - panel, y0, x1, y0 + panel]
-    }
-
-    fn hud_face_rect(lw: f64, lh: f64) -> [f64; 4] {
-        let [x0, y0, ..] = Self::hud_panel_rect(lw, lh);
-        let s = lh * 0.22 / 128.;
-        let x = x0 + 16. * s;
-        let y = y0 + 42. * s;
-        [x, y, x + 64. * s, y + 64. * s]
-    }
-
-    fn hud_face_contains(rect: [f64; 4], x: f64, y: f64) -> bool {
-        let [x0, y0, x1, y1] = rect;
-        x >= x0 && x <= x1 && y >= y0 && y <= y1
-    }
-
     pub(crate) fn hud_owns_left_pointer(
         &self,
+        pal3a: bool,
         size: [f32; 2],
         mouse: [f32; 2],
         pressed: bool,
     ) -> bool {
         if pressed {
-            Self::hud_face_contains(
-                Self::hud_face_rect(f64::from(size[0]), f64::from(size[1])),
-                f64::from(mouse[0]),
-                f64::from(mouse[1]),
-            )
+            let [width, height] = size.map(f64::from);
+            let [x, y] = mouse.map(f64::from);
+            FieldHudLayout::new(width, height, pal3a).face_contains(width, x, y)
         } else {
             self.hud_pressed.get()
         }
@@ -1161,16 +1193,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if !self.menu_open.get() {
             self.menu.borrow_mut().on_close(&game);
         }
-        let panel = lh * 0.22;
-        let s = panel / 128.;
-        let [x0, y0, x1, y1] = Self::hud_panel_rect(lw, lh);
-        let [ax0, ay0, ax1, ay1] = Self::hud_face_rect(lw, lh);
+        let hud = FieldHudLayout::new(lw, lh, game.is_pal3a());
+        let [ax0, ay0, ax1, ay1] = hud.rect(hud.face);
         let mx = f64::from(ui.mouse_pos_x());
         let my = f64::from(ui.mouse_pos_y());
         let down = ui.mouse_down(0);
         let press = down && !self.prev_down.get();
         let release = !down && self.prev_down.get();
-        let over = Self::hud_face_contains([ax0, ay0, ax1, ay1], mx, my);
+        let over = hud.face_contains(lw, mx, my);
         let was_open = self.menu_open.get();
         let paint_menu = was_open && !self.menu_needs_refresh.get();
         if press {
@@ -1185,10 +1215,15 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         if !paint_menu {
             let c = Canvas::screen(&ui, None);
-            c.sprite(
-                self.background.as_ref(),
-                [x0, y0, x0 + (x1 - x0), y0 + (y1 - y0)],
-            );
+            if let Some(sprite) = &self.background {
+                let [x0, y0, x1, y1] = hud.panel;
+                let ([u0, v0], [u1, v1]) = crate::openpal3::ui_art::sprite_cropped_uvs(
+                    sprite,
+                    (x1 - x0) as f32,
+                    (y1 - y0) as f32,
+                );
+                c.sprite_uv(sprite, hud.rect(hud.panel), [u0, v0, u1, v1].map(f64::from));
+            }
             let variant = if over { if down { 2 } else { 1 } } else { 0 };
             let face = self.faces[(role * 3 + variant) as usize].as_ref();
             if portrait_rgb == 0xffffff {
@@ -1215,24 +1250,8 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             if !ui.mouse_down(0) {
                 ui.set_press_latch(-1);
             }
-            let hx = x0 + 5. * s;
-            let hy = y0 + 17. * s;
-            paint_gauge(
-                &c,
-                self.hp.as_ref(),
-                [hx, hy, hx + 64. * s, hy + 64. * s],
-                hp,
-                37. / 64.,
-            );
-            let mx = x0 + 6. * s;
-            let my = y0 + 54. * s;
-            paint_gauge(
-                &c,
-                self.mp.as_ref(),
-                [mx, my, mx + 64. * s, my + 64. * s],
-                mp,
-                29. / 64.,
-            );
+            paint_gauge(&c, self.hp.as_ref(), &hud, hud.hp, hp);
+            paint_gauge(&c, self.mp.as_ref(), &hud, hud.mp, mp);
         }
         if was_open {
             let refreshed = self.menu_needs_refresh.replace(false);
@@ -1460,9 +1479,9 @@ fn units(text: &str) -> usize {
 fn paint_gauge(
     c: &Canvas,
     sprite: Option<&ComRc<ISprite>>,
-    [x0, y0, x1, y1]: [f64; 4],
+    hud: &FieldHudLayout,
+    rect: [f64; 4],
     fraction: f64,
-    visible: f64,
 ) {
     let Some(sp) = sprite else {
         return;
@@ -1470,11 +1489,13 @@ fn paint_gauge(
     if fraction <= 0. {
         return;
     }
-    let v1 = f64::from(sp.v1());
-    let v0 = v1 - (v1 - f64::from(sp.v0())) * visible * fraction;
+    let [x0, y0, x1, y1] = rect;
+    let ([u0, v0], [u1, v1]) =
+        crate::openpal3::ui_art::sprite_cropped_uvs(sp, (x1 - x0) as f32, (y1 - y0) as f32);
+    let [u0, v0, u1, v1] = [u0, v0, u1, v1].map(f64::from);
     c.sprite_uv(
         sp,
-        [x0, y1 - (y1 - y0) * visible * fraction, x1, y1],
-        [sp.u0().into(), v0, sp.u1().into(), v1],
+        hud.rect([x0, y1 - (y1 - y0) * fraction, x1, y1]),
+        [u0, v1 - (v1 - v0) * fraction, u1, v1],
     );
 }

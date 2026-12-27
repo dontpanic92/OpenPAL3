@@ -7340,6 +7340,64 @@ fn shipped_pal3a_status_sidebar_uses_retail_atlas_keys() {
 }
 
 #[test]
+fn native_status_hud_uses_each_titles_viewport_anchor_for_drawing_and_clicks() {
+    for (game, panel, face) in [
+        (
+            crate::GameType::PAL3,
+            [729., 5., 800., 95.],
+            [744., 9., 808., 73.],
+        ),
+        (
+            crate::GameType::PAL3A,
+            [726., 0., 800., 117.],
+            [744., 8., 808., 72.],
+        ),
+    ] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        for (width, height, scale) in [(800, 600, 1.), (1600, 900, 1.5)] {
+            native.recorder.set_display_size(width, height);
+            native.frame(0., 200., false, 0);
+            let width = width as f32;
+            let to_screen = |[x0, y0, x1, y1]: [f32; 4]| {
+                [
+                    width + (x0 - 800.) * scale,
+                    y0 * scale,
+                    width + (x1 - 800.) * scale,
+                    y1 * scale,
+                ]
+            };
+            for (sprite, expected) in [("bk.tga", panel), ("face0/face00.tga", face)] {
+                let id = sprite_id(&format!("/basedata/basedata/ui/scene/face/{sprite}"));
+                assert!(
+                    native.recorder.calls.borrow().iter().any(|call| matches!(
+                        call,
+                        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                            if *texture_com_id == id && [*x0, *y0, *x1, *y1] == to_screen(expected)
+                    )),
+                    "{game:?}: {sprite}"
+                );
+            }
+            let [left, top, _, _] = to_screen(face);
+            let owns = |x, y| {
+                native
+                    .renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .hud_owns_left_pointer(
+                        game == crate::GameType::PAL3A,
+                        [width, height as f32],
+                        [x, y],
+                        true,
+                    )
+            };
+            assert!(owns(left + 1., top + 1.));
+            assert!(!owns(left - 1., top + 1.));
+            assert!(!owns(left + 1., top - 1.));
+            assert!(!owns(width + 1., top + 1.));
+        }
+    }
+}
+
+#[test]
 fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
     let data = menu_data_with_magic();
     for (w, h) in [(800, 600), (1600, 600), (333, 777)] {
@@ -7361,7 +7419,7 @@ fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
             native
                 .renderer
                 .inner::<Pal3StatusRenderer>()
-                .hud_owns_left_pointer([w as f32, h as f32], [w as f32 - 20., 30.], true),
+                .hud_owns_left_pointer(false, [w as f32, h as f32], [w as f32 - 20., 30.], true),
             "a fresh portrait press belongs to the HUD before it renders"
         );
         frame(hx, hy, true);
@@ -7370,7 +7428,7 @@ fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
             native
                 .renderer
                 .inner::<Pal3StatusRenderer>()
-                .hud_owns_left_pointer([800., 600.], [20., 500.], false),
+                .hud_owns_left_pointer(false, [800., 600.], [20., 500.], false),
             "a portrait-origin press still belongs to the HUD after dragging off"
         );
         frame(0., 600., false);
@@ -7378,7 +7436,7 @@ fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
             !native
                 .renderer
                 .inner::<Pal3StatusRenderer>()
-                .hud_owns_left_pointer([800., 600.], [20., 500.], false)
+                .hud_owns_left_pointer(false, [800., 600.], [20., 500.], false)
         );
         assert!(
             !native.renderer.is_menu_open(),

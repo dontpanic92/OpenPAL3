@@ -3967,7 +3967,12 @@ impl AdventureDirectorProps {
             let status = self.sce_vm.state().status_renderer();
             let status = status.inner::<Pal3StatusRenderer>();
             let io = ui.io();
-            let hud_owned = status.hud_owns_left_pointer(io.display_size, io.mouse_pos, clicked);
+            let hud_owned = status.hud_owns_left_pointer(
+                game == crate::GameType::PAL3A,
+                io.display_size,
+                io.mouse_pos,
+                clicked,
+            );
             let pointer = self.field_pointer_position(scene, game);
             field_owned = controller.is_active() && !scene.treasure_mouse_active();
             if hud_owned || (clicked && pointer.is_none()) {
