@@ -25065,6 +25065,71 @@ OpenPAL4 cancels only that slot's scripted tween in both bindings. The
 wait sees an inactive move immediately, and the next motion tick settles
 the previous clip without publishing another pose.
 
+**Party roster syscall audit (slots 99 and 100).**
+`giPlayerInTeam` (`0x5d3aa0`) and `giPlayerOutTeam` (`0x5d3cb0`)
+operate on absolute party slots. The shipped loose CSBs contain 37 join
+calls (29 false, 8 true) and 34 leave calls (32 false, 2 true); all use
+literal slots 0–3. These operand pairs were decoded from stock bytecode
+and replayed at the native wrapper entry in both retail dumps:
+
+| CSB / function / bytecode offset | Call |
+| --- | --- |
+| `M01 / func2004 / 0x5652` | `giPlayerInTeam(1, false)` |
+| `M19 / func2001 / 0x2714` | `giPlayerInTeam(0, false)` |
+| `M19 / func2001 / 0x2434` | `giPlayerOutTeam(0, false)` |
+| `M20 / func2004 / 0x148e` | `giPlayerOutTeam(3, false)` |
+| `Q03 / func2005 / 0x910a` | `giPlayerInTeam(1, true)` |
+| `M03 / func2006 / 0x0e78` | `giPlayerOutTeam(2, true)` |
+
+The wrappers resolve the slot through `0x440690` → `0x441210`. A
+missing actor, duplicate join, or duplicate leave does not change
+the roster or request a notice. The resolver rejects signed indices
+of 4 or higher but lacks a lower-bound check; the audit found no
+stock negative sentinel or current-player alias. The membership setter
+(`0x43ec00`) writes actor `+0xb08`. Join sorts the old roster and
+appends the new member; leave clears membership before sorting the
+survivors. The comparator (`0x4411e0` → `0x43fcd0`) uses signed rank
+at stat `+0x29c`. The rank setter (`0x43fce0`) writes a dense zero-based
+rank to both stat `+0x14c` and `+0x29c`; the removed actor keeps its
+old rank. The join setter also checks the six equipment IDs at actor
+`+0x920` before setting membership. Lookup mode 7 scans the property
+manager's lists (`0x4c40c0` → `0x4c41e0`) by unique item instance ID
+(`item+0x190`), not by equipment definition ID. The setter clears a
+nonzero ID if lookup fails or if a current member already wears that
+instance (`0x4c3ab0` → `0x42e610`). Leave skips this pass. Replay
+retained valid unique equipment and ignored a matching ID on a
+nonmember.
+
+Only **after** publishing membership and ranks do the wrappers test
+the low byte of the flag (`0x5d3b97` / `0x5d3d8e`). A nonzero byte
+requests a UI notice surface (`0x4bf4a0`). If present, the wrapper
+substitutes the actor's display name (`+0x9fc`) into stock `GameString`
+253 for join or 254 for leave, calls `0x4ab5e0`, then requests
+`gamedata\PALSound\WA41.wav` or `gamedata\PALSound\WA42.wav`, respectively.
+A missing surface skips both notice and sound without rolling back
+the roster. Synthetic flag words `0`, `1`, `2`, `0x100`, and `0x101`
+confirmed the low-byte test in both builds. The replay ran the native
+resolver, setter, equipment conflict scan, sort, and rank writes
+against seeded state. It substituted heap allocation/free, item and
+string lookup, string formatting/copy/lifetime, and UI/audio endpoints.
+It verifies requests, not live notice drawing or audio playback.
+
+Neither wrapper calls the field attach/detach or activation path.
+The replay kept actor active flags (`+0x1f0`) and the party leader
+(`+0x2c50` on the manager) unchanged, including joining an inactive
+actor or removing an active one. OpenPAL4's wrappers now only change
+the persistent roster; they publish dense ranks and gate the existing
+one-second field notice and sound request separately. Legacy OpenPAL4
+saves without ranks fall back to absolute-slot ordering. The join check
+uses the equipped item definition and its instance handle, preserves
+distinct copies, and clears only the joining role's invalid references
+without returning items to the backpack. Equipment stats are refreshed
+if references were removed. This change does not assert rank consumption
+in other retail subsystems or live notice/audio parity.
+
+The audit does not identify the outgoing terrain unload or party hand
+teardown path: that unload still jumps to the unmapped `0xa300d0`.
+
 The projector allocates a 64-pixel source raster and, with
 the shipped settings, downsamples to 32 pixels and applies two blur
 iterations (`0x5fba90`, `0x5fccd0`, `0x5fcef0`). Its orthographic camera

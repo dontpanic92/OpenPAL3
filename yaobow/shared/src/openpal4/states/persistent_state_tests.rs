@@ -332,6 +332,74 @@ fn recent_equipment_distinguishes_equipped_new_copies_from_old_backpack_copies()
 }
 
 #[test]
+fn script_team_appends_and_compacts_by_existing_signed_rank_without_changing_leader() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.to_string());
+    state.set_leader(2);
+    for (slot, rank) in [(0, 12), (2, -1), (3, 4)] {
+        state.set_in_team(slot, true);
+        state.player_mut(slot).team_rank = Some(rank);
+    }
+    let change = |state: &mut Pal4PersistentState, slot, joining| {
+        state
+            .change_script_team_membership(slot, joining, &catalog)
+            .unwrap()
+    };
+    assert!(change(&mut state, 1, true));
+    let ranks = |state: &Pal4PersistentState| {
+        std::array::from_fn::<_, PLAYER_COUNT, _>(|role| state.player(role).unwrap().team_rank)
+    };
+    assert_eq!(ranks(&state), [Some(2), Some(3), Some(0), Some(1)]);
+    assert!(!change(&mut state, 1, true));
+    let mut state: Pal4PersistentState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert!(change(&mut state, 3, false));
+    assert_eq!(ranks(&state), [Some(1), Some(2), Some(0), Some(1)]);
+    assert!(!state.player(3).unwrap().in_team);
+    assert!(!change(&mut state, 3, false));
+    assert_eq!(state.leader(), 2);
+}
+
+#[test]
+fn script_team_join_clears_missing_and_owned_equipment_but_not_distinct_copies() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.to_string());
+    state.initialize_players(&catalog).unwrap();
+    state.add_player_equip(0, 3501, &catalog).unwrap();
+    state.add_player_equip(0, 3671, &catalog).unwrap();
+    state.add_player_equip(1, 3501, &catalog).unwrap();
+    let owned = state.player(0).unwrap().equipment_instances[4];
+    let distinct = state.player(1).unwrap().equipment_instances[0];
+    assert_ne!(state.player(0).unwrap().equipment_instances[0], distinct);
+    state.player_mut(1).equipment.accessories[0] = Some(3671);
+    state.player_mut(1).equipment_instances[4] = owned;
+    state.player_mut(1).equipment.head = Some(9999);
+    state.player_mut(1).equipment.accessories[1] = Some(3672);
+
+    assert!(
+        state
+            .change_script_team_membership(1, true, &catalog)
+            .unwrap()
+    );
+    let joined = state.player(1).unwrap();
+    assert_eq!(joined.equipment.weapon, Some(3501));
+    assert_eq!(joined.equipment_instances[0], distinct);
+    assert_eq!(joined.equipment.accessories, [None, Some(3672)]);
+    assert_eq!(joined.equipment_instances[4], None);
+    assert_eq!(joined.equipment.head, None);
+    assert_eq!(state.player(0).unwrap().equipment_instances[4], owned);
+    assert_eq!(state.equipment_count(3671), 0);
+
+    state.player_mut(1).equipment.head = Some(9999);
+    assert!(
+        state
+            .change_script_team_membership(1, false, &catalog)
+            .unwrap()
+    );
+    assert_eq!(state.player(1).unwrap().equipment.head, Some(9999));
+}
+
+#[test]
 fn percentages_target_all_characters_but_full_restoration_targets_only_party() {
     let catalog = catalog();
     let mut state = Pal4PersistentState::new(PAL4_APP_NAME.to_string());

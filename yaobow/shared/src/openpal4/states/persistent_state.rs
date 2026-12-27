@@ -38,6 +38,8 @@ pub struct PlayerState {
     pub rage: i32,
     #[serde(default)]
     pub in_team: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_rank: Option<i32>,
     #[serde(default)]
     pub skills: Vec<i32>,
     #[serde(default)]
@@ -68,6 +70,7 @@ impl Default for PlayerState {
             max_mp: 0,
             rage: 0,
             in_team: false,
+            team_rank: None,
             skills: Vec::new(),
             learned_magics: Default::default(),
             magic_investments: Default::default(),
@@ -941,6 +944,83 @@ impl Pal4PersistentState {
         if slot < PLAYER_COUNT {
             self.player_mut(slot).in_team = in_team;
         }
+    }
+
+    pub(in crate::openpal4) fn change_script_team_membership(
+        &mut self,
+        slot: usize,
+        joining: bool,
+        catalog: &GameplayCatalog,
+    ) -> anyhow::Result<bool> {
+        anyhow::ensure!(slot < PLAYER_COUNT, "invalid PAL4 player {slot}");
+        if self.player(slot).is_some_and(|player| player.in_team) == joining {
+            return Ok(false);
+        }
+
+        let mut members: Vec<_> = (0..PLAYER_COUNT)
+            .filter(|&role| role != slot && self.player(role).is_some_and(|p| p.in_team))
+            .collect();
+        // Saves without ranks retain their previous absolute-slot ordering.
+        members.sort_by_key(|&role| {
+            self.player(role)
+                .and_then(|p| p.team_rank)
+                .unwrap_or(role as i32)
+        });
+        if joining {
+            self.validate_joining_equipment(slot, &members, catalog)?;
+            members.push(slot);
+        }
+        self.set_in_team(slot, joining);
+        for (rank, role) in members.into_iter().enumerate() {
+            self.player_mut(role).team_rank = Some(rank as i32);
+        }
+        Ok(true)
+    }
+
+    fn validate_joining_equipment(
+        &mut self,
+        role: usize,
+        members: &[usize],
+        catalog: &GameplayCatalog,
+    ) -> anyhow::Result<()> {
+        const SLOTS: [EquipmentSlot; 6] = [
+            EquipmentSlot::Weapon,
+            EquipmentSlot::Head,
+            EquipmentSlot::Body,
+            EquipmentSlot::Feet,
+            EquipmentSlot::AccessoryOne,
+            EquipmentSlot::AccessoryTwo,
+        ];
+        let mut cleared = false;
+        for position in SLOTS {
+            let Some(id) = self.equipped_item_at(role, position as usize) else {
+                continue;
+            };
+            let instance = self
+                .player(role)
+                .and_then(|p| p.equipment_instances[position as usize]);
+            // Equipment definitions can repeat; retail compares instance IDs.
+            let invalid = !catalog.equipment.contains_key(&id)
+                || instance.is_some_and(|handle| {
+                    self.forged_instances
+                        .get(&handle)
+                        .is_some_and(|record| record.item_id != id)
+                        || members.iter().any(|&member| {
+                            self.player(member)
+                                .is_some_and(|p| p.equipment_instances.contains(&Some(handle)))
+                        })
+                });
+            if invalid {
+                let player = self.player_mut(role);
+                *player.equipment.at_mut(position) = None;
+                player.equipment_instances[position as usize] = None;
+                cleared = true;
+            }
+        }
+        if cleared {
+            self.recalculate_player(role, catalog)?;
+        }
+        Ok(())
     }
 
     pub fn add_skill(&mut self, slot: usize, skill_id: i32) {

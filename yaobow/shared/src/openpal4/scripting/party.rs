@@ -103,27 +103,74 @@ pub(super) fn del_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
 }
 
 pub(super) fn player_in_team(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player_id: i32, _is_in_team: i32);
-    let slot = map_player_slot(vm, player_id);
-    if slot >= states::persistent_state::PLAYER_COUNT {
-        return Pal4FunctionState::Completed;
-    }
-    vm.vm_context.persistent_state_mut().set_in_team(slot, true);
-    vm.vm_context.enable_player(slot, true);
+    as_params!(vm, player_id: i32, feedback: i32);
+    change_player_team(&mut vm.vm_context, player_id, true, feedback);
     Pal4FunctionState::Completed
 }
 
 pub(super) fn player_out_team(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player_id: i32, _is_in_team: i32);
-    let slot = map_player_slot(vm, player_id);
-    if slot >= states::persistent_state::PLAYER_COUNT {
-        return Pal4FunctionState::Completed;
-    }
-    vm.vm_context
-        .persistent_state_mut()
-        .set_in_team(slot, false);
-    vm.vm_context.enable_player(slot, false);
+    as_params!(vm, player_id: i32, feedback: i32);
+    change_player_team(&mut vm.vm_context, player_id, false, feedback);
     Pal4FunctionState::Completed
+}
+
+fn change_player_team(context: &mut Pal4VmContext, player_id: i32, joining: bool, feedback: i32) {
+    let host = if joining {
+        "giPlayerInTeam"
+    } else {
+        "giPlayerOutTeam"
+    };
+    let result = update_player_team(
+        &mut context.session_mut(),
+        player_id,
+        joining,
+        feedback,
+        || context.loader.dialog_artwork().is_some(),
+    );
+    match result {
+        Ok(Some(sound)) => {
+            if let Err(error) = context.play_sound(sound) {
+                log::warn!("{host} sound: {error:#}");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => log::warn!("{host}: {error:#}"),
+    }
+}
+
+fn update_player_team(
+    session: &mut Pal4Session,
+    player_id: i32,
+    joining: bool,
+    feedback: i32,
+    hint_ready: impl FnOnce() -> bool,
+) -> anyhow::Result<Option<&'static str>> {
+    let slot = usize::try_from(player_id)?;
+    let catalog = session.catalog();
+    if !session
+        .state_mut()
+        .change_script_team_membership(slot, joining, &catalog)?
+        || feedback & 0xff == 0
+        || !hint_ready()
+    {
+        return Ok(None);
+    }
+
+    let (message, sound) = if joining {
+        (253, "WA41")
+    } else {
+        (254, "WA42")
+    };
+    let name = catalog
+        .roles
+        .get(&slot)
+        .map_or("", |role| role.name.as_str());
+    if let Some(template) = catalog.game_strings.get(&message) {
+        session.show_reward_notice(template.replacen("%s", name, 1));
+    } else {
+        log::warn!("PAL4 party membership: missing GameString {message}");
+    }
+    Ok(Some(sound))
 }
 
 pub(super) fn player_set_attr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -299,6 +346,75 @@ mod player_stunt_tests {
         );
         catalog.game_strings.insert(280, "%s learned %s".into());
         catalog
+    }
+
+    #[test]
+    fn script_team_feedback_requires_a_transition_a_nonzero_low_byte_and_a_hint_surface() {
+        use crate::openpal4::gameplay::LevelDefinition;
+
+        let mut catalog = catalog();
+        for slot in 0..states::persistent_state::PLAYER_COUNT {
+            catalog.roles.insert(slot, catalog.roles[&0].clone());
+            catalog.levels.insert(
+                (slot, 1),
+                LevelDefinition {
+                    experience: 1,
+                    stats: CharacterStats::default(),
+                },
+            );
+        }
+        catalog.game_strings.insert(253, "%s joined".into());
+        catalog.game_strings.insert(254, "%s left".into());
+        let catalog = std::rc::Rc::new(catalog);
+
+        for (before, joining, flag, ui, expected) in [
+            (true, false, 0x100, None, None),
+            (false, true, 1, Some(false), None),
+            (true, false, 0x101, Some(true), Some(("Actor left", "WA42"))),
+            (false, true, 2, Some(true), Some(("Actor joined", "WA41"))),
+            (true, true, 1, None, None),
+        ] {
+            let mut session = Pal4Session::new();
+            session.install_catalog(catalog.clone()).unwrap();
+            session.state_mut().set_in_team(0, before);
+            let sound = update_player_team(&mut session, 0, joining, flag, || ui.unwrap()).unwrap();
+            assert_eq!(session.state().player(0).unwrap().in_team, joining);
+            assert_eq!(session.reward_notice(), expected.map(|(notice, _)| notice));
+            assert_eq!(sound, expected.map(|(_, sound)| sound));
+            for slot in [-1, 4] {
+                assert!(
+                    update_player_team(&mut session, slot, !joining, 1, || unreachable!()).is_err()
+                );
+            }
+            assert_eq!(session.state().player(0).unwrap().in_team, joining);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn script_team_uses_stock_join_and_leave_messages() {
+        let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let catalog = GameplayCatalog::load(&vfs).unwrap();
+        let join_name = catalog.roles[&1].name.clone();
+        let leave_name = catalog.roles[&2].name.clone();
+        let mut session = Pal4Session::new();
+        session.install_catalog(catalog.into()).unwrap();
+        session.state_mut().set_in_team(2, true);
+        for (slot, joining, name, phrase, sound) in [
+            (1, true, join_name, "加入队伍", "WA41"),
+            (2, false, leave_name, "离开队伍", "WA42"),
+        ] {
+            assert_eq!(
+                update_player_team(&mut session, slot, joining, 1, || true).unwrap(),
+                Some(sound)
+            );
+            let notice = session.reward_notice().unwrap();
+            assert!(
+                notice.contains(&name) && notice.contains(phrase),
+                "{notice}"
+            );
+        }
     }
 
     #[test]
