@@ -5,8 +5,8 @@ use super::super::{
 use super::*;
 use crate::math::Transform;
 use crate::rendering::{
-    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef,
-    TEXTURED_NO_LIGHT_PROGRAM, TextureStore, VertexBuffer, VertexComponents,
+    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef, TextureStore,
+    VertexBuffer, VertexComponents, TEXTURED_NO_LIGHT_PROGRAM,
 };
 use std::sync::Arc;
 
@@ -25,6 +25,233 @@ fn shadow_vertex_snapshot(frame: &mut DrawFrame, key: usize) -> Vec<u8> {
         .as_mut()
         .unwrap();
     buffer.read_into_vec(12)
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn first_joint_shadow_matches_cpu_depth_for_opaque_and_cutout_casters() {
+    use super::super::{
+        shadow_map::ShadowMap, swapchain::SwapChain, uniform_buffers::PerFrameUniformBuffer,
+    };
+    use crate::components::mesh::skinned_mesh::SkinMatrix;
+    use crate::rendering::BlendMode;
+
+    let instance = Rc::new(Instance::new(Rc::new(unsafe {
+        ash::Entry::load().unwrap()
+    })));
+    let physical =
+        super::super::creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+    let queue = unsafe {
+        instance
+            .vk_instance()
+            .get_physical_device_queue_family_properties(physical)
+    }
+    .iter()
+    .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+    .unwrap() as u32;
+    let device = Rc::new(Device::new(instance.clone(), physical, queue));
+    let allocator = Rc::new(unsafe {
+        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+            instance.vk_instance(),
+            device.vk_device(),
+            physical,
+        ))
+        .unwrap()
+    });
+    let pool = Rc::new(
+        super::super::adhoc_command_runner::OwnedCommandPool::new(device.clone(), queue).unwrap(),
+    );
+    let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
+        device.clone(),
+        pool,
+        device.get_device_queue(queue, 0),
+    ));
+    let descriptors = Rc::new(
+        DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner).unwrap(),
+    );
+    let alignment = instance
+        .get_physical_device_properties(physical)
+        .limits
+        .min_uniform_buffer_offset_alignment;
+    let manager = Arc::new(DynamicUniformBufferManager::new(alignment));
+    let shadow = ShadowMap::new(device.clone(), &instance, physical, &allocator).unwrap();
+    assert_eq!(shadow.depth_image().vk_format(), vk::Format::D32_SFLOAT);
+    let shaders = VulkanShaderCache::new(device.clone());
+    let mut textures = VulkanTextureStore::new();
+    let texture = TextureStore::get_or_update("test::first-joint-shadow", || {
+        image::RgbaImage::from_raw(2, 1, vec![255, 255, 255, 255, 255, 255, 255, 0])
+    });
+    let identity = Mat44::new_identity();
+    let mut per_frame = PerFrameUniformBuffer::new(&identity, &identity);
+    per_frame.set_shadow(Some(([identity; 3], [10., 20., 30.], [1., 0., 0., 1.])));
+    let uniforms =
+        [
+            Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Uniform, &[per_frame])
+                .unwrap(),
+        ];
+    let sets = descriptors
+        .allocate_per_frame_descriptor_sets(&uniforms)
+        .unwrap();
+    const TILE: u32 = 32;
+    let size = (TILE * TILE * 4) as usize;
+    let mut staging = Buffer::new_staging_dst(&allocator, size).unwrap();
+    let mut read_depth = |frame: &DrawFrame, object: &Rc<VulkanRenderObject>| {
+        runner
+            .run_commands_one_shot(|device, cb| {
+                SwapChain::record_directional_shadow(
+                    device,
+                    &shadow,
+                    &descriptors,
+                    *cb,
+                    sets[0],
+                    0,
+                    std::slice::from_ref(object),
+                    frame,
+                    TILE,
+                );
+                let layers = vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                    .layer_count(1);
+                let range = vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                    .level_count(1)
+                    .layer_count(1);
+                let transition = vk::ImageMemoryBarrier::default()
+                    .image(shadow.depth_image().vk_image())
+                    .subresource_range(range)
+                    .old_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                let copy = vk::BufferImageCopy::default()
+                    .image_subresource(layers)
+                    .image_extent(vk::Extent3D {
+                        width: TILE,
+                        height: TILE,
+                        depth: 1,
+                    });
+                unsafe {
+                    device.vk_device().cmd_pipeline_barrier(
+                        *cb,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[transition],
+                    );
+                    device.vk_device().cmd_copy_image_to_buffer(
+                        *cb,
+                        shadow.depth_image().vk_image(),
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        staging.vk_buffer(),
+                        &[copy],
+                    );
+                }
+            })
+            .unwrap();
+        staging.read_into_vec(size)
+    };
+    let mut covered = Vec::new();
+    for blend in [BlendMode::Opaque, BlendMode::AlphaTest] {
+        let def = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+            .blend(blend)
+            .params(crate::rendering::MaterialParams {
+                shadow_alpha_ref: 0.5,
+                ..Default::default()
+            })
+            .textures_with_samplers(vec![texture.clone()], vec![SamplerDef::default()])
+            .build();
+        let material = Rc::new(VulkanMaterial::new(
+            &def,
+            &device,
+            &allocator,
+            &runner,
+            &mut textures,
+            &shaders,
+            &descriptors,
+        ));
+        assert_eq!(
+            material.shadow_samples_alpha(),
+            blend == BlendMode::AlphaTest
+        );
+        let vertices = VertexBuffer::new_with_data_blob(
+            VertexComponents::POSITION | VertexComponents::TEXCOORD,
+            [
+                [-0.75f32, -0.5, 0.5, 0.25, 0.5],
+                [0.5, -0.5, 0.5, 0.75, 0.5],
+                [0., 0.75, 0.5, 0.75, 0.5],
+            ]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_ne_bytes)
+            .collect(),
+        );
+        let object = Rc::new(
+            VulkanRenderObject::new(
+                vertices.clone(),
+                vec![0, 1, 2, 0, 2, 1],
+                material,
+                true,
+                &allocator,
+                &runner,
+                &manager,
+                &descriptors,
+            )
+            .unwrap(),
+        );
+        let entity = crate::scene::CoreEntity::create("first-joint shadow".into(), true);
+        let mut rendering = RenderingComponent::new();
+        rendering.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        let mut first = identity;
+        first[0][3] = 0.25;
+        first[2][3] = -0.125;
+        let mut second = identity;
+        second[3][3] = 2.;
+        let palette = Rc::new(vec![SkinMatrix::new(first), SkinMatrix::new(second)]);
+        let ids = [[0, 1, 0, 0], [9, 0, 0, 0], [1, 0, 0, 0]];
+        let cpu_pose = |mut vb: std::cell::RefMut<'_, VertexBuffer>| {
+            for (index, id) in ids.iter().enumerate() {
+                let source = vertices.position(index).unwrap();
+                let p = palette
+                    .get(id[0])
+                    .map_or(*source, |joint| joint.position(source));
+                vb.set_component(index, VertexComponents::POSITION, |v: &mut Vec3| *v = p);
+            }
+        };
+        object.update_shadow_vertices(&cpu_pose);
+        let mut cpu = DrawFrame::new(&allocator, &descriptors, &manager);
+        cpu.prepare(std::slice::from_ref(&entity));
+        assert!(object.set_first_joint_shadow(&vertices, &ids, &palette, ([-1.; 3], [1.; 3])));
+        let mut gpu = DrawFrame::new(&allocator, &descriptors, &manager);
+        gpu.prepare(std::slice::from_ref(&entity));
+        assert!(gpu.first_joint_shadow(&object).is_some());
+        let expected = read_depth(&cpu, &object);
+        covered.push(
+            expected
+                .chunks_exact(4)
+                .filter(|z| *z != 1f32.to_ne_bytes())
+                .count(),
+        );
+        assert_eq!(read_depth(&gpu, &object), expected);
+
+        first[2][3] = 0.25;
+        let next_palette = Rc::new(vec![SkinMatrix::new(first), SkinMatrix::new(second)]);
+        assert!(object.set_first_joint_shadow(&vertices, &ids, &next_palette, ([-1.; 3], [1.; 3])));
+        cpu.prepare(std::slice::from_ref(&entity));
+        assert_ne!(read_depth(&cpu, &object), expected);
+        assert_eq!(read_depth(&gpu, &object), expected);
+
+        object.update_shadow_vertices(&cpu_pose);
+        cpu.prepare(&[entity]);
+        assert!(cpu.first_joint_shadow(&object).is_none());
+        assert_eq!(read_depth(&cpu, &object), expected);
+    }
+    assert!(covered[1] > 0 && covered[1] < covered[0], "{covered:?}");
 }
 
 #[test]

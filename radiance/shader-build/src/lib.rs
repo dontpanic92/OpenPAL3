@@ -25,6 +25,16 @@ pub fn compile_vulkan_shader(
     out_path: &Path,
     extra_include_dirs: &[&Path],
 ) -> Vec<PathBuf> {
+    compile_vulkan_shader_variant(shader_dir, shader_rel, out_path, extra_include_dirs, &[])
+}
+
+pub fn compile_vulkan_shader_variant(
+    shader_dir: &Path,
+    shader_rel: &str,
+    out_path: &Path,
+    extra_include_dirs: &[&Path],
+    defines: &[&str],
+) -> Vec<PathBuf> {
     let input_path = shader_dir.join(shader_rel);
     let entry_path = std::fs::canonicalize(&input_path).unwrap_or_else(|err| {
         panic!(
@@ -62,6 +72,9 @@ pub fn compile_vulkan_shader(
     cmd.arg(&input_path);
     for dir in &include_dirs {
         cmd.arg("-I").arg(dir);
+    }
+    for define in defines {
+        cmd.arg(format!("-D{define}"));
     }
     cmd.arg("-o").arg(out_path);
 

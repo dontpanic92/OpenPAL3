@@ -32,13 +32,24 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
 
 layout(push_constant) uniform PushConsts {
     uint cascade;
+#ifdef FIRST_JOINT_SHADOW
+    uint paletteBase;
+    uint jointCount;
+#endif
 } pc;
 
+#ifdef FIRST_JOINT_SHADOW
+#include "first_joint_shadow.glsl"
+#endif
 layout(location = 0) in vec3 position;
 
 void main() {
     // Row-vector convention (`v * M`), matching the scene vertex shaders.
-    vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    vec3 posed = position;
+#ifdef FIRST_JOINT_SHADOW
+    posed = firstJointShadowPosition(position);
+#endif
+    vec4 world = vec4(posed, 1.0) * perInstanceUbo.model;
     world.xyz += treeWindCorrection(world.xyz);
     gl_Position = world * perFrameUbo.lightViewProj[pc.cascade];
 }

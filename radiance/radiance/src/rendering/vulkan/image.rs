@@ -172,12 +172,15 @@ impl Image {
                 | vk::FormatFeatureFlags::SAMPLED_IMAGE,
         )?;
 
+        let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+        #[cfg(test)]
+        let usage = usage | vk::ImageUsageFlags::TRANSFER_SRC;
         Self::new_layered(
             allocator,
             tex_width,
             tex_height,
             format,
-            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+            usage,
             1,
             array_layers,
         )

@@ -75,6 +75,14 @@ static SHADOW_DEPTH_CUTOUT_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/shadow_depth_cutout.vert.spv"));
 static SHADOW_DEPTH_CUTOUT_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/shadow_depth_cutout.frag.spv"));
+static FIRST_JOINT_VERT: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/shadow_depth_first_joint.vert.spv"
+));
+static FIRST_JOINT_CUTOUT_VERT: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/shadow_depth_cutout_first_joint.vert.spv"
+));
 
 /// One depth-only pipeline, specialized to a caster vertex stride.
 pub struct ShadowPipeline {
@@ -106,14 +114,16 @@ pub struct ShadowMap {
     vert_module: vk::ShaderModule,
     cutout_vert_module: vk::ShaderModule,
     cutout_frag_module: vk::ShaderModule,
+    first_joint_vert_module: vk::ShaderModule,
+    first_joint_cutout_vert_module: vk::ShaderModule,
     /// Depth pipelines keyed by caster vertex stride (one per distinct
     /// program vertex layout; POSITION is always at offset 0).
-    pipelines: RefCell<HashMap<u32, Rc<ShadowPipeline>>>,
+    pipelines: RefCell<HashMap<(u32, bool), Rc<ShadowPipeline>>>,
     /// Cutout (alpha-tested) depth pipelines, keyed by shader program. These
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
     /// grass cards cast a textured silhouette instead of a solid rectangle.
     cutout_pipelines: RefCell<
-        HashMap<(crate::rendering::ProgramKey, vk::DescriptorSetLayout), Rc<ShadowPipeline>>,
+        HashMap<(crate::rendering::ProgramKey, vk::DescriptorSetLayout, bool), Rc<ShadowPipeline>>,
     >,
 }
 
@@ -170,6 +180,9 @@ impl ShadowMap {
         let vert_module = create_shader_module(&device, SHADOW_DEPTH_VERT)?;
         let cutout_vert_module = create_shader_module(&device, SHADOW_DEPTH_CUTOUT_VERT)?;
         let cutout_frag_module = create_shader_module(&device, SHADOW_DEPTH_CUTOUT_FRAG)?;
+        let first_joint_vert_module = create_shader_module(&device, FIRST_JOINT_VERT)?;
+        let first_joint_cutout_vert_module =
+            create_shader_module(&device, FIRST_JOINT_CUTOUT_VERT)?;
 
         Ok(Self {
             device,
@@ -182,6 +195,8 @@ impl ShadowMap {
             vert_module,
             cutout_vert_module,
             cutout_frag_module,
+            first_joint_vert_module,
+            first_joint_cutout_vert_module,
             pipelines: RefCell::new(HashMap::new()),
             cutout_pipelines: RefCell::new(HashMap::new()),
         })
@@ -190,6 +205,11 @@ impl ShadowMap {
     /// `2DArray` view sampled by the lit fragment shaders (binding 1, set 0).
     pub fn image_view(&self) -> vk::ImageView {
         self.array_view.vk_image_view()
+    }
+
+    #[cfg(test)]
+    pub(super) fn depth_image(&self) -> &Image {
+        &self._depth_image
     }
 
     pub fn sampler(&self) -> vk::Sampler {
@@ -221,27 +241,38 @@ impl ShadowMap {
         program: impl Into<crate::rendering::ProgramSpec>,
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
+        first_joint: bool,
     ) -> Rc<ShadowPipeline> {
         let program = program.into();
-        let stride =
-            VertexComponentsLayout::from_components(program_components(program)).size() as u32;
+        let stride = if first_joint {
+            size_of::<super::render_object::FirstJointVertex>() as u32
+        } else {
+            VertexComponentsLayout::from_components(program_components(program)).size() as u32
+        };
         if let Some(layout) = texture_layout {
-            let key = (program.key(), layout);
+            let key = (program.key(), layout, first_joint);
             if let Some(p) = self.cutout_pipelines.borrow().get(&key) {
                 return p.clone();
             }
-            let pipeline =
-                Rc::new(self.create_pipeline(program, stride, texture_layout, descriptor_manager));
+            let pipeline = Rc::new(self.create_pipeline(
+                program,
+                stride,
+                texture_layout,
+                descriptor_manager,
+                first_joint,
+            ));
             self.cutout_pipelines
                 .borrow_mut()
                 .insert(key, pipeline.clone());
             return pipeline;
         }
-        if let Some(p) = self.pipelines.borrow().get(&stride) {
+        let key = (stride, first_joint);
+        if let Some(p) = self.pipelines.borrow().get(&key) {
             return p.clone();
         }
-        let pipeline = Rc::new(self.create_pipeline(program, stride, None, descriptor_manager));
-        self.pipelines.borrow_mut().insert(stride, pipeline.clone());
+        let pipeline =
+            Rc::new(self.create_pipeline(program, stride, None, descriptor_manager, first_joint));
+        self.pipelines.borrow_mut().insert(key, pipeline.clone());
         pipeline
     }
 
@@ -251,29 +282,31 @@ impl ShadowMap {
         stride: u32,
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
+        first_joint: bool,
     ) -> ShadowPipeline {
         // Cutout casters also bind the per-material texture (set 2) and params
         // (set 3) so the fragment stage can sample alpha and read `alpha_ref`.
         let cutout = texture_layout.is_some();
+        let model_layout = if first_joint {
+            descriptor_manager.dub_descriptor_manager().shadow_layout()
+        } else {
+            descriptor_manager.dub_layout()
+        };
         let set_layouts = if let Some(texture_layout) = texture_layout {
             vec![
                 descriptor_manager.per_frame_layout(),
-                descriptor_manager.dub_layout(),
+                model_layout,
                 texture_layout,
                 descriptor_manager.material_params_layout(),
             ]
         } else {
-            vec![
-                descriptor_manager.per_frame_layout(),
-                descriptor_manager.dub_layout(),
-            ]
+            vec![descriptor_manager.per_frame_layout(), model_layout]
         };
-        // 4-byte vertex push constant: the cascade index, used to pick
-        // `lightViewProj[cascade]` in the depth vertex shader.
+        // First-joint draws also push the shared palette's base and length.
         let push_constant_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX)
             .offset(0)
-            .size(std::mem::size_of::<u32>() as u32)];
+            .size(if first_joint { 12 } else { 4 })];
         let layout_info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&push_constant_ranges);
@@ -302,7 +335,11 @@ impl ShadowMap {
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(self.cutout_vert_module)
+                    .module(if first_joint {
+                        self.first_joint_cutout_vert_module
+                    } else {
+                        self.cutout_vert_module
+                    })
                     .specialization_info(&cutout_specialization),
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
@@ -314,7 +351,11 @@ impl ShadowMap {
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(self.vert_module),
+                    .module(if first_joint {
+                        self.first_joint_vert_module
+                    } else {
+                        self.vert_module
+                    }),
             ]
         };
 
@@ -333,7 +374,11 @@ impl ShadowMap {
         ];
         if cutout {
             let layout = VertexComponentsLayout::from_components(program_components(program));
-            let tc_offset = layout.get_offset(VertexComponents::TEXCOORD).unwrap_or(12) as u32;
+            let tc_offset = if first_joint {
+                std::mem::offset_of!(super::render_object::FirstJointVertex, uv) as u32
+            } else {
+                layout.get_offset(VertexComponents::TEXCOORD).unwrap_or(12) as u32
+            };
             attribute_descriptions.push(
                 vk::VertexInputAttributeDescription::default()
                     .binding(0)
@@ -352,6 +397,17 @@ impl ShadowMap {
                     .location(2)
                     .offset(weight_offset)
                     .format(vk::Format::R32_SFLOAT),
+            );
+        }
+        if first_joint {
+            attribute_descriptions.push(
+                vk::VertexInputAttributeDescription::default()
+                    .binding(0)
+                    .location(3)
+                    .offset(
+                        std::mem::offset_of!(super::render_object::FirstJointVertex, joint) as u32,
+                    )
+                    .format(vk::Format::R32_UINT),
             );
         }
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -452,6 +508,10 @@ impl Drop for ShadowMap {
         self.device.destroy_shader_module(self.vert_module);
         self.device.destroy_shader_module(self.cutout_vert_module);
         self.device.destroy_shader_module(self.cutout_frag_module);
+        self.device
+            .destroy_shader_module(self.first_joint_vert_module);
+        self.device
+            .destroy_shader_module(self.first_joint_cutout_vert_module);
         for fb in self.framebuffers.drain(..) {
             self.device.destroy_framebuffer(fb);
         }

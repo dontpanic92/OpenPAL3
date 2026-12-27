@@ -38,8 +38,15 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 
 layout(push_constant) uniform PushConsts {
     uint cascade;
+#ifdef FIRST_JOINT_SHADOW
+    uint paletteBase;
+    uint jointCount;
+#endif
 } pc;
 
+#ifdef FIRST_JOINT_SHADOW
+#include "first_joint_shadow.glsl"
+#endif
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 texcoord;
 layout(location = 2) in float windWeight;
@@ -48,7 +55,11 @@ layout(location = 0) out vec2 fragTexCoord;
 
 void main() {
     fragTexCoord = TRANSFORM_UV ? texcoord * mat.uv_xform.xy + mat.uv_xform.zw : texcoord;
-    vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    vec3 posed = position;
+#ifdef FIRST_JOINT_SHADOW
+    posed = firstJointShadowPosition(position);
+#endif
+    vec4 world = vec4(posed, 1.0) * perInstanceUbo.model;
     world.xyz += treeWindCorrection(world.xyz);
     if (GRASS_WIND && texcoord.y < 0.2) {
         float phase = perFrameUbo.timeParams.x * mat.uv_xform.y;

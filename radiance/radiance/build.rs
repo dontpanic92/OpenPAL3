@@ -21,6 +21,16 @@ fn main() {
         build_vulkan_shader("actor_lit.frag");
         build_vulkan_shader("shadow_depth.vert");
         build_vulkan_shader("shadow_depth_cutout.vert");
+        build_vulkan_shader_variant(
+            "shadow_depth.vert",
+            "shadow_depth_first_joint.vert",
+            &["FIRST_JOINT_SHADOW"],
+        );
+        build_vulkan_shader_variant(
+            "shadow_depth_cutout.vert",
+            "shadow_depth_cutout_first_joint.vert",
+            &["FIRST_JOINT_SHADOW"],
+        );
         build_vulkan_shader("shadow_depth_cutout.frag");
         build_vulkan_shader("bloom.vert");
         build_vulkan_shader("light_scatter.frag");
@@ -53,14 +63,19 @@ fn generate_comdef(idl_file: &str, out_file: &str) {
 
 #[allow(dead_code)]
 fn build_vulkan_shader(shader_name: &str) {
+    build_vulkan_shader_variant(shader_name, shader_name, &[]);
+}
+
+fn build_vulkan_shader_variant(shader_name: &str, output_name: &str, defines: &[&str]) {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let shader_dir = manifest_dir.join("src/rendering/vulkan/shaders");
-    let shader_basename = std::path::Path::new(shader_name)
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let out_path = out_dir.join(format!("{shader_basename}.spv"));
-    radiance_shader_build::compile_vulkan_shader(&shader_dir, shader_name, &out_path, &[]);
+    let out_path = out_dir.join(format!("{output_name}.spv"));
+    radiance_shader_build::compile_vulkan_shader_variant(
+        &shader_dir,
+        shader_name,
+        &out_path,
+        &[],
+        defines,
+    );
 }

@@ -158,10 +158,49 @@ impl SkinnedMeshComponent {
         rendering: &crate::rendering::RenderingComponent,
         color: bool,
         shadow: bool,
+        gpu_shadow_bounds: Option<([f32; 3], [f32; 3])>,
     ) {
         let mut pending = self.pending_pose.borrow_mut();
         if let Some((revision, matrices)) = pending.as_ref() {
             let color = color || (shadow && !self.has_separate_shadow_pose());
+            if shadow
+                && !self.shadow_pose_current(*revision)
+                && let Some(bounds) = gpu_shadow_bounds
+            {
+                let mut cpu_rewrites = 0;
+                for (object, geometry) in rendering
+                    .vulkan_render_objects()
+                    .iter()
+                    .zip(&self.geometries)
+                {
+                    if geometry.material.program_spec().shadow_caster_policy()
+                        == crate::rendering::ShadowCasterPolicy::None
+                    {
+                        continue;
+                    }
+                    if !object.set_first_joint_shadow(
+                        &geometry.vertices,
+                        &self.v_bone_id,
+                        matrices,
+                        bounds,
+                    ) {
+                        let _total = crate::perf::timer("mesh.skin_deform_ns");
+                        let _shadow = crate::perf::timer("mesh.skin_shadow_deform_ns");
+                        use crate::rendering::RenderObject;
+                        object.update_shadow_vertices(&|mut vb| {
+                            update_first_joint_positions(
+                                &mut vb,
+                                &geometry.vertices,
+                                &self.v_bone_id,
+                                matrices,
+                            );
+                        });
+                        cpu_rewrites += 1;
+                    }
+                }
+                crate::perf::count("mesh.skin_shadow_rewrites", cpu_rewrites);
+                self.applied_shadow_revision.set(Some(*revision));
+            }
             self.write_pose(rendering, matrices, *revision, color, shadow);
             if self.color_pose_current(*revision) && self.shadow_pose_current(*revision) {
                 *pending = None;
@@ -427,13 +466,19 @@ impl SkinnedMeshComponent {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SkinMatrix {
+pub(crate) struct SkinMatrix {
     pub(super) matrix: Mat44,
     pub(super) position_divisor: f32,
 }
 
 impl SkinMatrix {
-    pub(super) fn new(matrix: Mat44) -> Self {
+    #[cfg(vulkan)]
+    pub(crate) fn shadow_gpu_rows(&self) -> [[f32; 4]; 4] {
+        let [x, y, z, _] = self.matrix.floats();
+        [*x, *y, *z, [self.position_divisor, 0., 0., 0.]]
+    }
+
+    pub(crate) fn new(matrix: Mat44) -> Self {
         let [a, b, c, d] = matrix.floats()[3];
         let w = a + b + c + d;
         Self {
@@ -442,7 +487,7 @@ impl SkinMatrix {
         }
     }
 
-    pub(super) fn position(&self, v: &Vec3) -> Vec3 {
+    pub(crate) fn position(&self, v: &Vec3) -> Vec3 {
         let [x, y, z, _] = self.matrix.floats();
         let w = self.position_divisor;
         Vec3::new(
@@ -639,6 +684,7 @@ impl SkinnedMeshComponent {
         let mut shadow_rewrites = 0;
         for (object, geometry) in objects.iter().zip(&self.geometries) {
             if color {
+                let _timer = crate::perf::timer("mesh.skin_color_deform_ns");
                 object.as_dyn().update_vertices(&|vb| {
                     self.update_vertex_buffer(vb, geometry, skin_mats);
                 });
@@ -647,6 +693,7 @@ impl SkinnedMeshComponent {
                 && geometry.material.program_spec().shadow_caster_policy()
                     != crate::rendering::ShadowCasterPolicy::None
             {
+                let _timer = crate::perf::timer("mesh.skin_shadow_deform_ns");
                 object.as_dyn().update_shadow_vertices(&|mut vb| {
                     update_first_joint_positions(
                         &mut vb,

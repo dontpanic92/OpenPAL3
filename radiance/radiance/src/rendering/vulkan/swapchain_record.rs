@@ -20,11 +20,30 @@ impl SwapChain {
         dub_manager: &DrawFrame,
         tile_size: u32,
     ) {
-        // Clone the shared handles so the immutable borrows don't collide with
-        // `&mut self` device calls below.
-        let shadow = self.shadow_map.clone();
-        let descriptor_manager = self.descriptor_manager.clone();
+        Self::record_directional_shadow(
+            &self.device,
+            &self.shadow_map,
+            &self.descriptor_manager,
+            command_buffer,
+            per_frame_descriptor_set,
+            cascade,
+            casters,
+            dub_manager,
+            tile_size,
+        );
+    }
 
+    pub(super) fn record_directional_shadow(
+        device: &super::device::Device,
+        shadow: &super::shadow_map::ShadowMap,
+        descriptor_manager: &super::descriptor_managers::DescriptorManager,
+        command_buffer: vk::CommandBuffer,
+        per_frame_descriptor_set: vk::DescriptorSet,
+        cascade: usize,
+        casters: &[Rc<VulkanRenderObject>],
+        dub_manager: &DrawFrame,
+        tile_size: u32,
+    ) {
         let clear_values = [vk::ClearValue {
             depth_stencil: vk::ClearDepthStencilValue {
                 depth: 1.0,
@@ -38,16 +57,16 @@ impl SwapChain {
             .framebuffer(shadow.framebuffer(cascade))
             .render_area(scissor)
             .clear_values(&clear_values);
-        self.device
-            .cmd_begin_render_pass(command_buffer, &begin_info, vk::SubpassContents::INLINE);
+        device.cmd_begin_render_pass(command_buffer, &begin_info, vk::SubpassContents::INLINE);
 
         unsafe {
-            let device = self.device.vk_device();
+            let device = device.vk_device();
             device.cmd_set_viewport(command_buffer, 0, &[viewport]);
             device.cmd_set_scissor(command_buffer, 0, &[scissor]);
         }
         let mut last_program: Option<crate::rendering::ProgramSpec> = None;
         let mut last_texture_count = None;
+        let mut last_first_joint = false;
         let mut last_layout = vk::PipelineLayout::null();
         let mut last_vertex_buffer = vk::Buffer::null();
         let mut last_index_buffer = vk::Buffer::null();
@@ -58,11 +77,17 @@ impl SwapChain {
             let program = material.program_spec();
             let cutout = material.shadow_samples_alpha();
             let texture_count = cutout.then(|| material.textures().len());
-            if last_program != Some(program) || last_texture_count != texture_count {
+            let gpu_skin = dub_manager.first_joint_shadow(object);
+            let first_joint = gpu_skin.is_some();
+            if last_program != Some(program)
+                || last_texture_count != texture_count
+                || last_first_joint != first_joint
+            {
                 let texture_layout = texture_count
                     .map(|_| descriptor_manager.get_vk_descriptor_set_layouts(material)[2]);
-                let pipeline = shadow.pipeline_for(program, texture_layout, &descriptor_manager);
-                self.device.cmd_bind_pipeline(
+                let pipeline =
+                    shadow.pipeline_for(program, texture_layout, descriptor_manager, first_joint);
+                device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline.vk_pipeline(),
@@ -70,11 +95,10 @@ impl SwapChain {
                 last_layout = pipeline.vk_layout();
                 last_program = Some(program);
                 last_texture_count = texture_count;
+                last_first_joint = first_joint;
 
-                // Set 0 + cascade push constant. Every shadow pipeline
-                // shares the same set-0 + push-constant layout, so binding
-                // under the current pipeline's layout stays valid.
-                self.device.cmd_bind_descriptor_sets(
+                // Bind set 0 and the cascade under the active pipeline layout.
+                device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     last_layout,
@@ -82,7 +106,7 @@ impl SwapChain {
                     &[per_frame_descriptor_set],
                     &[],
                 );
-                self.device.cmd_push_constants(
+                device.cmd_push_constants(
                     command_buffer,
                     last_layout,
                     vk::ShaderStageFlags::VERTEX,
@@ -92,31 +116,46 @@ impl SwapChain {
             }
 
             let index_buffer = object.index_buffer();
-            let vb = dub_manager.shadow_vertex_buffer(object);
+            let (vb, models) = if let Some((vertices, [base, count], set)) = gpu_skin {
+                let mut palette = [0; 8];
+                palette[..4].copy_from_slice(&base.to_ne_bytes());
+                palette[4..].copy_from_slice(&count.to_ne_bytes());
+                device.cmd_push_constants(
+                    command_buffer,
+                    last_layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    4,
+                    &palette,
+                );
+                (vertices, set)
+            } else {
+                (
+                    dub_manager.shadow_vertex_buffer(object),
+                    dub_manager.descriptor_set(),
+                )
+            };
             let ib = index_buffer.vk_buffer();
             if vb != last_vertex_buffer {
-                self.device
-                    .cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
+                device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
                 last_vertex_buffer = vb;
             }
             if ib != last_index_buffer {
-                self.device
-                    .cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
+                device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
                 last_index_buffer = ib;
             }
 
-            self.device.cmd_bind_descriptor_sets(
+            device.cmd_bind_descriptor_sets(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
                 last_layout,
                 1,
-                &[dub_manager.descriptor_set()],
+                &[models],
                 &[dub_manager.get_offset(object.shadow_dub_index()) as u32],
             );
             // Cutout casters sample alpha: bind texture (set 2) + material
             // params (set 3) so the depth frag can discard cutout texels.
             if cutout {
-                self.device.cmd_bind_descriptor_sets(
+                device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     last_layout,
@@ -128,11 +167,10 @@ impl SwapChain {
                     &[],
                 );
             }
-            self.device
-                .cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
         }
 
-        self.device.cmd_end_render_pass(command_buffer);
+        device.cmd_end_render_pass(command_buffer);
     }
 
     /// Bind the per-frame descriptor set (set = 0) exactly once for the

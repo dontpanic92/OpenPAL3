@@ -538,6 +538,7 @@ impl FrameScratch {
             {
                 let skin = component.inner::<SkinnedMeshComponent>();
                 let objects = rendering.vulkan_render_objects();
+                let mut gpu_shadow_bounds = None;
                 if let Some(volumes) = shadow_volumes
                     && !billboard_caster
                     && deferred.is_none()
@@ -554,6 +555,12 @@ impl FrameScratch {
                     })
                     && let Some((min, max)) = skin.pending_draw_bounds()
                 {
+                    static GPU_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    if *GPU_SHADOWS
+                        .get_or_init(|| std::env::var_os("RADIANCE_CPU_SHADOW_SKINNING").is_none())
+                    {
+                        gpu_shadow_bounds = Some((min, max));
+                    }
                     let bounds = crate::math::transform_aabb(min, max, &world);
                     (allow_color, allow_shadow) =
                         skin_passes(bounds, &frustum, volumes, |(min, max)| {
@@ -593,7 +600,7 @@ impl FrameScratch {
                 if !allow_color && skin.has_separate_shadow_pose() {
                     shadow_only_skins += 1;
                 }
-                skin.finish_pending_pose(rendering, allow_color, allow_shadow);
+                skin.finish_pending_pose(rendering, allow_color, allow_shadow, gpu_shadow_bounds);
             }
             let first_atomic_draw = self.deferred_atomic_draws.len();
             let atomic_visible = deferred.map(|d| d.visible);

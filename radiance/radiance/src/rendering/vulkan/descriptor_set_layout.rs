@@ -21,9 +21,14 @@ impl DescriptorSetLayout {
             .descriptor_type(descriptor_type)
             .stage_flags(stage_flags);
 
-        let bindings = [layout_binding];
-        let create_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        Self::new_with_bindings(device, &[layout_binding])
+    }
 
+    pub(super) fn new_with_bindings(
+        device: Rc<Device>,
+        bindings: &[vk::DescriptorSetLayoutBinding<'_>],
+    ) -> Self {
+        let create_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(bindings);
         let layout = device.create_descriptor_set_layout(&create_info).unwrap();
         Self { device, layout }
     }

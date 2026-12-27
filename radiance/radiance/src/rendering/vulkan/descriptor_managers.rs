@@ -673,16 +673,23 @@ pub struct DynamicUniformBufferDescriptorManager {
     device: Rc<Device>,
     pool: DescriptorPool,
     layout: DescriptorSetLayout,
+    shadow_layout: DescriptorSetLayout,
 }
 
 impl DynamicUniformBufferDescriptorManager {
     pub fn new(device: Rc<Device>) -> Self {
         let pool = DescriptorPool::new(
             device.clone(),
-            &[DescriptorPoolCreateInfo {
-                ty: vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
-                descriptor_count: MAX_DESCRIPTOR_SET_COUNT,
-            }],
+            &[
+                DescriptorPoolCreateInfo {
+                    ty: vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
+                    descriptor_count: MAX_DESCRIPTOR_SET_COUNT,
+                },
+                DescriptorPoolCreateInfo {
+                    ty: vk::DescriptorType::STORAGE_BUFFER,
+                    descriptor_count: MAX_DESCRIPTOR_SET_COUNT,
+                },
+            ],
         );
         let layout = DescriptorSetLayout::new(
             device.clone(),
@@ -690,11 +697,27 @@ impl DynamicUniformBufferDescriptorManager {
             vk::ShaderStageFlags::VERTEX,
             1,
         );
+        let shadow_layout = DescriptorSetLayout::new_with_bindings(
+            device.clone(),
+            &[
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::VERTEX),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(1)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::VERTEX),
+            ],
+        );
 
         Self {
             device,
             pool,
             layout,
+            shadow_layout,
         }
     }
 
@@ -715,7 +738,15 @@ impl DynamicUniformBufferDescriptorManager {
         &self,
         dynamic_uniform_buffer: &Buffer,
     ) -> VkResult<vk::DescriptorSet> {
-        let layouts = [self.layout.vk_layout()];
+        self.allocate_models(dynamic_uniform_buffer, self.layout.vk_layout())
+    }
+
+    fn allocate_models(
+        &self,
+        dynamic_uniform_buffer: &Buffer,
+        layout: vk::DescriptorSetLayout,
+    ) -> VkResult<vk::DescriptorSet> {
+        let layouts = [layout];
         let create_info = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(self.pool.vk_pool())
             .set_layouts(&layouts);
@@ -743,5 +774,27 @@ impl DynamicUniformBufferDescriptorManager {
     pub fn free_descriptor_set(&self, set: vk::DescriptorSet) {
         self.device
             .free_descriptor_sets(self.pool.vk_pool(), &[set]);
+    }
+
+    pub(super) fn shadow_layout(&self) -> vk::DescriptorSetLayout {
+        self.shadow_layout.vk_layout()
+    }
+
+    pub(super) fn allocate_shadow_palette(
+        &self,
+        models: &Buffer,
+        buffer: &Buffer,
+    ) -> VkResult<vk::DescriptorSet> {
+        let set = self.allocate_models(models, self.shadow_layout())?;
+        let info = [vk::DescriptorBufferInfo::default()
+            .buffer(buffer.vk_buffer())
+            .range(buffer.size())];
+        let writes = [vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&info)];
+        self.device.update_descriptor_sets(&writes, &[]);
+        Ok(set)
     }
 }

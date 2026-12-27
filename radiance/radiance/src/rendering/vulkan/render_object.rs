@@ -1,6 +1,7 @@
 use super::buffer::{Buffer, BufferType};
 use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
+use crate::components::mesh::skinned_mesh::SkinMatrix;
 use crate::math::{Mat44, Vec3};
 use crate::rendering::render_object::{CameraClipSample, camera_clip_sample};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
@@ -18,6 +19,7 @@ pub struct VulkanRenderObject {
     host_dynamic: bool,
     vertex_revision: Cell<u64>,
     shadow_pose: OnceCell<ShadowPose>,
+    first_joint_shadow: OnceCell<FirstJointShadow>,
 
     dub_manager: Arc<DynamicUniformBufferManager>,
     descriptor_manager: Rc<DescriptorManager>,
@@ -51,6 +53,20 @@ struct ShadowPose {
     vertices: RefCell<VertexBuffer>,
     revision: Cell<u64>,
     bounds: Cell<Option<([f32; 3], [f32; 3])>>,
+}
+
+#[repr(C)]
+pub(super) struct FirstJointVertex {
+    pub(super) position: [f32; 3],
+    pub(super) uv: [f32; 2],
+    pub(super) joint: u32,
+}
+
+struct FirstJointShadow {
+    vertices: Vec<FirstJointVertex>,
+    buffer: OnceCell<Buffer>,
+    palette: RefCell<Option<Rc<Vec<SkinMatrix>>>>,
+    bounds: Cell<([f32; 3], [f32; 3])>,
 }
 
 struct CameraClip {
@@ -210,6 +226,9 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn update_shadow_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
+        if let Some(shadow) = self.first_joint_shadow.get() {
+            shadow.palette.borrow_mut().take();
+        }
         let pose = self.shadow_pose.get_or_init(|| ShadowPose {
             vertices: RefCell::new(self.vertices.borrow().clone()),
             revision: Cell::new(0),
@@ -298,6 +317,7 @@ impl VulkanRenderObject {
             host_dynamic,
             vertex_revision: Cell::new(0),
             shadow_pose: OnceCell::new(),
+            first_joint_shadow: OnceCell::new(),
             dub_manager: dub_manager.clone(),
             vertex_buffer,
             index_buffer,
@@ -371,7 +391,64 @@ impl VulkanRenderObject {
             .map(|pose| (pose.vertices.borrow(), pose.revision.get()))
     }
 
+    pub(crate) fn set_first_joint_shadow(
+        &self,
+        source: &VertexBuffer,
+        indices: &[[usize; 4]],
+        palette: &Rc<Vec<SkinMatrix>>,
+        bounds: ([f32; 3], [f32; 3]),
+    ) -> bool {
+        if self.material.shadow_samples_alpha() && source.tex_coord(0).is_none() {
+            return false;
+        }
+        let shadow = self.first_joint_shadow.get_or_init(|| FirstJointShadow {
+            vertices: (0..source.count())
+                .map(|i| {
+                    let p = source.position(i).unwrap();
+                    FirstJointVertex {
+                        position: [p.x, p.y, p.z],
+                        uv: source.tex_coord(i).map_or([0.; 2], |uv| [uv.x, uv.y]),
+                        joint: u32::try_from(indices[i][0]).unwrap_or(u32::MAX),
+                    }
+                })
+                .collect(),
+            buffer: OnceCell::new(),
+            palette: RefCell::new(None),
+            bounds: Cell::new(bounds),
+        });
+        *shadow.palette.borrow_mut() = Some(palette.clone());
+        shadow.bounds.set(bounds);
+        true
+    }
+
+    pub(super) fn first_joint_palette(&self) -> Option<Rc<Vec<SkinMatrix>>> {
+        self.first_joint_shadow.get()?.palette.borrow().clone()
+    }
+
+    pub(super) fn first_joint_vertex_buffer(
+        &self,
+        allocator: &Rc<vk_mem::Allocator>,
+    ) -> vk::Buffer {
+        let shadow = self.first_joint_shadow.get().expect("first-joint caster");
+        shadow
+            .buffer
+            .get_or_init(|| {
+                Buffer::new_dynamic_buffer_with_data(
+                    allocator,
+                    BufferType::Vertex,
+                    &shadow.vertices,
+                )
+                .expect("allocate first-joint shadow vertices")
+            })
+            .vk_buffer()
+    }
+
     pub(super) fn shadow_local_aabb(&self) -> Option<Option<([f32; 3], [f32; 3])>> {
+        if let Some(shadow) = self.first_joint_shadow.get()
+            && shadow.palette.borrow().is_some()
+        {
+            return Some(Some(shadow.bounds.get()));
+        }
         self.shadow_pose.get().map(|pose| pose.bounds.get())
     }
 

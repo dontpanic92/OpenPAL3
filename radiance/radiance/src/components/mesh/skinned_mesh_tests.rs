@@ -182,7 +182,7 @@ fn pending_pose_survives_until_each_pass_consumes_its_revision() {
             )
         };
 
-        mesh.finish_pending_pose(&rendering, color_first, !color_first);
+        mesh.finish_pending_pose(&rendering, color_first, !color_first, None);
         assert_eq!(
             positions(),
             match (separate_shadow, color_first) {
@@ -191,7 +191,7 @@ fn pending_pose_survives_until_each_pass_consumes_its_revision() {
             }
         );
         assert_eq!(mesh.pending_pose.borrow().is_some(), separate_shadow);
-        mesh.finish_pending_pose(&rendering, !color_first, color_first);
+        mesh.finish_pending_pose(&rendering, !color_first, color_first, None);
         assert_eq!(positions(), (8., if separate_shadow { 3. } else { 0. }));
         assert!(mesh.pending_pose.borrow().is_none());
     }

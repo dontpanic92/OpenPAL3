@@ -11,6 +11,7 @@ pub enum BufferType {
     Index = 0,
     Vertex = 1,
     Uniform = 2,
+    Storage = 3,
 }
 
 impl BufferType {
@@ -19,6 +20,7 @@ impl BufferType {
             BufferType::Index => vk::BufferUsageFlags::INDEX_BUFFER,
             BufferType::Vertex => vk::BufferUsageFlags::VERTEX_BUFFER,
             BufferType::Uniform => vk::BufferUsageFlags::UNIFORM_BUFFER,
+            BufferType::Storage => vk::BufferUsageFlags::STORAGE_BUFFER,
         }
     }
 }
@@ -106,11 +108,7 @@ impl Buffer {
     ) -> Result<Self, Box<dyn Error>> {
         let staging_buffer = Buffer::new_staging_buffer_with_data(allocator, data)?;
 
-        let flags = match buffer_type {
-            BufferType::Index => vk::BufferUsageFlags::INDEX_BUFFER,
-            BufferType::Vertex => vk::BufferUsageFlags::VERTEX_BUFFER,
-            BufferType::Uniform => vk::BufferUsageFlags::UNIFORM_BUFFER,
-        };
+        let flags = buffer_type.to_buffer_usage();
 
         let buffer = Buffer::new_buffer(
             allocator,
