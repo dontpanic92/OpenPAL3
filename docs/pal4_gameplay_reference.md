@@ -9867,6 +9867,26 @@ cross-color controls, low-byte behavior, and the white draw request
 with allocation and the final rectangle endpoint adapted. The port
 reuses its shared actdrop; no live framebuffer was compared.
 
+### Scripted black screen fades
+
+M08 `func1001` calls slot 290 `giFlashOutBlack(0.5, true, true)` at
+`0x0028` and slot 291 `giFlashInBlack(0.5, true)` at `0x00a4`.
+The retail wrappers (`0x5e4760`, `0x5e4840`) submit black RGB to the
+shared fade controller (`0x41f300`). A busy fade rejects either call
+without registering a task, even if the active fade is black. The
+stock Out holds at full opacity after completion; the stock In is
+admitted despite the held overlay, fades to transparent, and never holds.
+
+The low byte of Out's keep operand controls hold, and the low byte of
+each sync operand controls whether the queued task suspends its caller.
+The task (`0x5e4820`) polls shared completion, not the sampled opacity;
+another color admitted before the poll can extend the wait. Admission
+retains the last alpha sample until the first tick, and non-held Out
+hides at completion. Both retail builds replayed these controls and the
+black RGBA draw request, with competing colors seeded directly in the
+controller. OpenPAL4 uses the existing scripted actdrop for both hosts.
+No live framebuffer was compared.
+
 ### Cutscene CG controller lifecycle
 
 `giCGEffPlay` increments the signed script ID with 32-bit wraparound

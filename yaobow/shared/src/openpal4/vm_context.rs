@@ -224,6 +224,7 @@ pub struct Pal4VmContext {
 
 #[derive(Clone, Copy)]
 pub(super) enum ScriptFlashColor {
+    Black,
     White,
     Red,
 }
@@ -231,6 +232,7 @@ pub(super) enum ScriptFlashColor {
 impl ScriptFlashColor {
     fn rgb(self) -> [f32; 3] {
         match self {
+            Self::Black => [0.; 3],
             Self::White => [1.; 3],
             Self::Red => [229. / 255., 10. / 255., 10. / 255.],
         }
@@ -1187,10 +1189,6 @@ impl Pal4VmContext {
     ) -> bool {
         self.script_flash
             .start(&mut self.actdrop, duration, out, keep, color)
-    }
-
-    pub(super) fn script_flash_active(&self) -> bool {
-        self.script_flash.active.is_some()
     }
 
     pub(super) fn script_flash_finished(&self) -> bool {
@@ -5441,6 +5439,49 @@ mod tests {
         flash.advance(&mut drop, 0., true);
         assert!(flash.finished(&drop));
         assert_eq!(drop.current(), 0.);
+    }
+
+    #[test]
+    fn black_flash_m08_holds_until_in_and_rejects_overlapping_black() {
+        use super::{ActDrop, ScriptFlashColor::Black, ScriptFlashLayer};
+        let mut flash = ScriptFlashLayer::default();
+        let mut overlay = ActDrop::new();
+        assert!(flash.start(&mut overlay, 0.5, true, 1, Black));
+        flash.advance(&mut overlay, 0.25, false);
+        assert_eq!((overlay.color(), overlay.current()), ([0.; 3], 127. / 255.));
+        assert!(!flash.finished(&overlay));
+        assert!(!flash.start(&mut overlay, 0.5, false, 0, Black));
+        flash.advance(&mut overlay, 0.25, false);
+        assert!(flash.finished(&overlay));
+        assert_eq!(overlay.current(), 1.);
+        assert!(flash.start(&mut overlay, 0.5, false, 0, Black));
+        flash.advance(&mut overlay, 0.125, false);
+        assert_eq!(overlay.current(), 191. / 255.);
+        assert!(!flash.finished(&overlay));
+        flash.advance(&mut overlay, 0.375, false);
+        assert!(flash.finished(&overlay));
+        assert_eq!(overlay.current(), 0.);
+    }
+
+    #[test]
+    fn black_flash_rejects_a_competing_color_and_does_not_hold_with_zero_keep_byte() {
+        use super::{
+            ActDrop,
+            ScriptFlashColor::{Black, White},
+            ScriptFlashLayer,
+        };
+        let mut flash = ScriptFlashLayer::default();
+        let mut overlay = ActDrop::new();
+        assert!(flash.start(&mut overlay, 0.5, true, 1, White));
+        assert!(!flash.start(&mut overlay, 0.5, true, 0x100, Black));
+        assert_eq!(overlay.color(), [1.; 3]);
+        flash.advance(&mut overlay, 0.5, false);
+        assert!(flash.start(&mut overlay, 0.5, true, 0x100, Black));
+        assert_eq!((overlay.color(), overlay.current()), ([0.; 3], 1.));
+        assert!(!flash.finished(&overlay));
+        flash.advance(&mut overlay, 0.5, false);
+        assert!(flash.finished(&overlay));
+        assert_eq!(overlay.current(), 0.);
     }
 
     #[cfg(target_os = "windows")]

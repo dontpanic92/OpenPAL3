@@ -1,4 +1,4 @@
-use radiance::{input::Key, utils::interp_value::InterpValue, video::VideoStreamState};
+use radiance::{input::Key, video::VideoStreamState};
 
 use crate::{
     as_params,
@@ -185,55 +185,13 @@ fn camera_playback_waiter(
 }
 
 pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, duration: f32, _keep: i32, sync: i32);
-    if vm.vm_context.script_flash_active() {
-        return Pal4FunctionState::Completed;
-    }
-
-    vm.vm_context
-        .set_actdrop(InterpValue::new(0., 1., duration));
-
-    if sync == 1 {
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context().fast_forward() {
-                vm.vm_context.set_actdrop(InterpValue::new(1., 1., 0.));
-                return ContinuationState::Completed;
-            }
-            if vm.vm_context.get_actdrop().current() == 1. {
-                ContinuationState::Completed
-            } else {
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+    as_params!(vm, duration: f32, keep: i32, sync: i32);
+    flash_screen(vm, duration, keep, sync, true, ScriptFlashColor::Black)
 }
 
 pub(super) fn flash_in_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, sync: i32);
-    if vm.vm_context.script_flash_active() {
-        return Pal4FunctionState::Completed;
-    }
-
-    vm.vm_context
-        .set_actdrop(InterpValue::new(1., 0., duration));
-
-    if sync == 1 {
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context().fast_forward() {
-                vm.vm_context.set_actdrop(InterpValue::new(0., 0., 0.));
-                return ContinuationState::Completed;
-            }
-            if vm.vm_context.get_actdrop().current() == 0. {
-                ContinuationState::Completed
-            } else {
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+    flash_screen(vm, duration, 0, sync, false, ScriptFlashColor::Black)
 }
 
 pub(super) fn flash_out_white(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
