@@ -56,6 +56,7 @@ struct ScriptCallFrame {
 enum QueuedScriptKind {
     GobTask,
     Periodic,
+    UiTimer,
     SceneEvent(String),
 }
 
@@ -246,6 +247,14 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.queue_script(QueuedScriptKind::Periodic, module, name);
     }
 
+    pub(crate) fn queue_ui_timer_script(
+        &mut self,
+        module: Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
+        self.queue_script(QueuedScriptKind::UiTimer, module, name)
+    }
+
     pub(crate) fn queue_scene_event(
         &mut self,
         scene: &str,
@@ -287,10 +296,12 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         };
         if self.task_scripts.iter().any(|task| {
             task.kind == kind
-                && if matches!(kind, QueuedScriptKind::SceneEvent(_)) {
-                    task.module.borrow().functions[task.function_index].name == name
-                } else {
-                    Rc::ptr_eq(&module, &task.module) && task.function_index == function_index
+                && match kind {
+                    QueuedScriptKind::UiTimer => true,
+                    QueuedScriptKind::SceneEvent(_) => {
+                        task.module.borrow().functions[task.function_index].name == name
+                    }
+                    _ => Rc::ptr_eq(&module, &task.module) && task.function_index == function_index,
                 }
         }) {
             return true;

@@ -399,6 +399,7 @@ pub(crate) enum EftCameraPlayback {
 
 pub(super) enum EftRootPlacement {
     Facing,
+    FacingUnclipped,
     Yaw(f32),
     CameraRelative,
     Orientation {
@@ -2226,6 +2227,26 @@ impl EftCombatPlayer {
         true
     }
 
+    pub(in crate::openpal4) fn play_script_weather(
+        &mut self,
+        tag: &str,
+        name: &str,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            Some(tag),
+            name,
+            GOB_EFFECT_LOCAL_OFFSET,
+            GOB_EFFECT_LOCAL_OFFSET,
+            true,
+            EftLifetime::Script(1),
+            EftRootPlacement::FacingUnclipped,
+            scene,
+            loader,
+        )
+    }
+
     pub(in crate::openpal4) fn play_gob_effect(
         &mut self,
         tag: &str,
@@ -2343,6 +2364,7 @@ impl EftCombatPlayer {
             return false;
         };
         let clip_override = match &placement {
+            EftRootPlacement::FacingUnclipped => Some(false),
             EftRootPlacement::GobFrame { distance_clip, .. }
             | EftRootPlacement::GobPosition { distance_clip, .. } => Some(*distance_clip),
             EftRootPlacement::ActorHook { bottom, .. } => Some(*bottom),

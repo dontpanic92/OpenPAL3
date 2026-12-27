@@ -110,10 +110,9 @@ impl Leap {
         self.preview_ground
     }
 
-    pub fn reset(&mut self) -> Option<Vec3> {
+    pub fn reset(&mut self) {
         self.cancel_preview();
         self.phase = Phase::Grounded;
-        self.origin
     }
 
     pub fn cancel_preview(&mut self) {
@@ -253,6 +252,7 @@ impl Leap {
             GroundLeap::Takeoff(charge) => {
                 self.cancel_preview();
                 self.origin = Some(from);
+                game.record_leap_launch(from);
                 let (range, height) = charge_tier(charge);
                 let platform = game.leap_start_support(leader);
                 let end = Vec3::add(&from, &Vec3::scalar_mul(range, &facing));
@@ -626,8 +626,58 @@ mod tests {
             LeapStep::Hold
         ));
         assert!(game.take_pending_events().is_empty());
-        assert_eq!(leap.reset().unwrap().y, origin.y);
+        leap.reset();
         assert!(leap.override_enabled);
         assert!(!leap.in_flight());
+    }
+
+    #[test]
+    fn leap_reset_uses_the_last_launch_across_field_rebinds() {
+        let context = Pal4GameContext::create(radiance::scene::CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        let launch = |slot: usize, origin: Vec3| {
+            assert!(matches!(
+                game.leaps[slot].borrow_mut().advance_frame(
+                    game,
+                    slot,
+                    origin,
+                    Vec3::EAST,
+                    None,
+                    0.05,
+                    LeapFrame::Grounded(GroundLeap::Takeoff(0.5)),
+                ),
+                LeapStep::Takeoff
+            ));
+        };
+        let reset = || {
+            game.reset_bound_leap()
+                .map(|(slot, origin)| (slot, origin.x, origin.y, origin.z))
+        };
+
+        assert_eq!(reset(), None);
+        launch(0, Vec3::new(10., 20., 30.));
+        game.set_current_leader(1);
+        assert_eq!(reset(), Some((1, 10., 20., 30.)));
+        assert_eq!(reset(), Some((1, 10., 20., 30.)));
+        assert!(game.leap_in_flight(0));
+
+        launch(1, Vec3::new(-40., 50., 60.));
+        let first_flight_origin = game.leaps[0].borrow().origin.unwrap();
+        assert_eq!(
+            (
+                first_flight_origin.x,
+                first_flight_origin.y,
+                first_flight_origin.z
+            ),
+            (10., 20., 30.)
+        );
+        game.set_current_leader(4);
+        assert_eq!(reset(), None);
+        assert!(game.leap_in_flight(0));
+        assert!(game.leap_in_flight(1));
+        game.set_current_leader(0);
+        assert_eq!(reset(), Some((0, -40., 50., 60.)));
+        assert!(!game.leap_in_flight(0));
+        assert!(game.leap_in_flight(1));
     }
 }

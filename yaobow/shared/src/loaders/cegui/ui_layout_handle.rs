@@ -116,6 +116,15 @@ impl UiLayoutHandle {
         vfs_path: &str,
         cache: Rc<RefCell<ImguiTextureCache>>,
     ) -> Option<ComRc<IUiLayoutHandle>> {
+        Self::try_create_with_imagesets(vfs, vfs_path, cache, &[])
+    }
+
+    pub(crate) fn try_create_with_imagesets(
+        vfs: &MiniFs,
+        vfs_path: &str,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        extra_sets: &[&str],
+    ) -> Option<ComRc<IUiLayoutHandle>> {
         let layout = match cegui_layout::load_layout(vfs, vfs_path) {
             Ok(l) => l,
             Err(e) => {
@@ -204,6 +213,11 @@ impl UiLayoutHandle {
                             }
                         }
                     }
+                }
+            }
+            for &set in extra_sets {
+                if seen.insert(set.to_lowercase()) {
+                    unique_sets.push(set.to_owned());
                 }
             }
         }

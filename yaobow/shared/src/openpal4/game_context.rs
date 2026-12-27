@@ -41,6 +41,7 @@ pub struct Pal4GameContext {
     leap_zone_contact: [Cell<bool>; 4],
     leap_preview_hidden: [Cell<bool>; 4],
     pub(super) leaps: [RefCell<super::leap::Leap>; 4],
+    leap_restore_origin: Cell<Option<Vec3>>,
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
@@ -91,6 +92,7 @@ impl Pal4GameContext {
             leap_zone_contact: Default::default(),
             leap_preview_hidden: Default::default(),
             leaps: Default::default(),
+            leap_restore_origin: Cell::new(None),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
             camera_tick_delta: Cell::new(None),
@@ -312,6 +314,18 @@ impl Pal4GameContext {
 
     pub(super) fn leap_in_flight(&self, leader: usize) -> bool {
         self.leaps[leader].borrow().in_flight()
+    }
+
+    pub(super) fn record_leap_launch(&self, origin: Vec3) {
+        self.leap_restore_origin.set(Some(origin));
+    }
+
+    pub(super) fn reset_bound_leap(&self) -> Option<(usize, Vec3)> {
+        let leader = self.current_leader.get();
+        self.leaps.get(leader)?.borrow_mut().reset();
+        self.leap_restore_origin
+            .get()
+            .map(|origin| (leader, origin))
     }
 
     pub(super) fn queue_movement_event(&self, function: &str) -> bool {

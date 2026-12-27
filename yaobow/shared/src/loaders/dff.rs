@@ -281,8 +281,14 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
     config: &DffLoaderConfig,
     chunks: &[Clump],
     field: bool,
-) -> (ComRc<IEntity>, Option<(String, DffMaterialDraw)>) {
+) -> (ComRc<IEntity>, Pal4ActorMaterialBindings) {
+    let face = if field {
+        pal4_face_atomic(chunks)
+    } else {
+        None
+    };
     let legs = pal4_marked_atomic(chunks, "LEG");
+    let face_draw = Cell::new(None);
     let legs_draw = Cell::new(None);
     let entity = create_dff_entity(
         component_factory,
@@ -297,13 +303,35 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
         } else {
             DffHooks::Pal4
         },
-        &[legs.as_ref().map(|(index, _)| (*index, &legs_draw))],
+        &[
+            face.as_ref().map(|(index, _)| (*index, &face_draw)),
+            legs.as_ref().map(|(index, _)| (*index, &legs_draw)),
+        ],
     );
-    let binding = legs.and_then(|(_, default)| legs_draw.into_inner().map(|draw| (default, draw)));
-    (entity, binding)
+    let bind = |marker: Option<(usize, String)>, draw: Cell<Option<DffMaterialDraw>>| {
+        marker.and_then(|(_, default)| draw.into_inner().map(|draw| (default, draw)))
+    };
+    (
+        entity,
+        Pal4ActorMaterialBindings {
+            face: bind(face, face_draw),
+            legs: bind(legs, legs_draw),
+        },
+    )
+}
+
+#[cfg(feature = "pal4")]
+pub(crate) struct Pal4ActorMaterialBindings {
+    pub(crate) face: Option<(String, DffMaterialDraw)>,
+    pub(crate) legs: Option<(String, DffMaterialDraw)>,
 }
 
 type AtomicMaterialCapture<'a> = Option<(usize, &'a Cell<Option<DffMaterialDraw>>)>;
+
+#[cfg(feature = "pal4")]
+fn pal4_face_atomic(chunks: &[Clump]) -> Option<(usize, String)> {
+    pal4_marked_atomic(chunks, "FACE")
+}
 
 #[cfg(feature = "pal4")]
 fn pal4_marked_atomic(chunks: &[Clump], marker: &str) -> Option<(usize, String)> {
@@ -327,6 +355,23 @@ fn pal4_marked_atomic(chunks: &[Clump], marker: &str) -> Option<(usize, String)>
         }
     }
     None
+}
+
+#[cfg(all(test, feature = "pal4"))]
+#[test]
+#[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+fn stock_actor_emotion_uses_first_marked_atomic_and_authored_default() {
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+    let mut clumps = read_dff_model(&vfs, Path::new("/gamedata/PALActor/101/101.dff")).unwrap();
+    assert_eq!(pal4_face_atomic(&clumps), Some((106, "101_1".to_owned())),);
+    let mut other = read_dff_model(&vfs, Path::new("/gamedata/PALActor/339/339.dff")).unwrap();
+    let mut atomic = other[0].atomics.remove(3);
+    let geometry = other[0].geometries.remove(atomic.geometry as usize);
+    let index = clumps[0].atomics.len();
+    atomic.geometry = clumps[0].geometries.len() as u32;
+    clumps[0].geometries.push(geometry);
+    clumps[0].atomics.push(atomic);
+    assert_eq!(pal4_face_atomic(&clumps), Some((index, "339".to_owned())));
 }
 
 #[derive(Clone)]

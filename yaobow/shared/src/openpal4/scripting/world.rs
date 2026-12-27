@@ -9,7 +9,11 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, create_context, get_str};
-use crate::openpal4::{scene::Pal4Scene, session::PendingSceneLoad, vm_context::Pal4VmContext};
+use crate::openpal4::{
+    scene::Pal4Scene,
+    session::{Pal4Session, PendingSceneLoad},
+    vm_context::Pal4VmContext,
+};
 
 pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(
@@ -165,17 +169,34 @@ pub(super) fn get_goods_open_condition(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_goods_id:i32);
-    vm.set_ret_value(1);
+    as_params!(vm, goods_id: i32);
+    let condition = vm.vm_context.session().goods_open_condition(goods_id);
+    vm.set_ret_value(condition);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_goods_open_condition(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, goods_id: i32, condition: i32);
+    vm.vm_context
+        .session_mut()
+        .set_goods_open_condition(goods_id, condition);
     Pal4FunctionState::Completed
 }
 
 pub(super) fn open_weather(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_weather_type:i32);
+    as_params!(vm, weather_id: i32);
+    vm.vm_context
+        .scene
+        .borrow()
+        .open_script_weather(&vm.vm_context.loader, weather_id);
     Pal4FunctionState::Completed
 }
 
-pub(super) fn close_weather(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn close_weather(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.scene.borrow().close_script_weather();
     Pal4FunctionState::Completed
 }
 
@@ -197,7 +218,8 @@ pub(super) fn set_temp_game_state(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> 
     Pal4FunctionState::Completed
 }
 
-pub(super) fn flush_tail_y_angle(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn flush_tail_y_angle(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.flush_tail_y_angle();
     Pal4FunctionState::Completed
 }
 
@@ -220,7 +242,10 @@ pub(super) fn gom_touch(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
 }
 
 pub(super) fn open_movie_flag(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _flag_id: i32);
+    as_params!(vm, flag_id: i32);
+    if let Err(error) = Pal4Session::unlock_movie(flag_id) {
+        log::warn!("giOpenMovieFlag({flag_id}): {error:#}");
+    }
     Pal4FunctionState::Completed
 }
 
@@ -723,7 +748,7 @@ fn mst_blend(vm: &mut ScriptVm<Pal4VmContext>, visible: bool) -> Pal4FunctionSta
     as_params!(vm, mst_file_str: i32, duration: f32, sync: i32);
     let completed = get_str(vm, mst_file_str as usize)
         .and_then(|name| vm.vm_context.blend_monster(&name, duration, visible));
-    super::actor::wait_actor_blend(completed, sync)
+    super::actor::wait_actor_task(completed, sync)
 }
 
 pub(super) fn gob_movment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -932,21 +957,9 @@ pub(super) fn show_world_map(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 }
 
 pub(super) fn gob_scale(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    // V1: snap (xy scale). Original script API exposes only two
-    // axes; Z is set to the same factor as X because PAL4 props
-    // are y-up so the depth dimension correlates with width far
-    // more than height. Rebuilds the matrix from identity so the
-    // scale is absolute rather than multiplied onto a prior call.
-    as_params!(vm, name_str: i32, x_scale: f32, y_scale: f32, _scale_gob: i32);
+    as_params!(vm, name_str: i32, scale: f32, duration: f32, sync: i32);
 
     let name = get_str(vm, name_str as usize).unwrap_or_default();
-    if !vm
-        .vm_context
-        .scene
-        .borrow_mut()
-        .set_object_scale_xy(&name, x_scale, y_scale)
-    {
-        log::warn!("giGOBScale: unknown object '{}'", name);
-    }
-    Pal4FunctionState::Completed
+    let completed = vm.vm_context.start_gob_scale(&name, scale, duration);
+    super::actor::wait_actor_task(completed, sync)
 }

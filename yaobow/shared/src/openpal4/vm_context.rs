@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::HashMap,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use crosscom::ComRc;
@@ -16,6 +16,7 @@ use radiance::{
     utils::{act_drop::ActDrop, interp_value::InterpValue},
 };
 
+use crate::compat::rw::deferred::RwDeferredEntityExt;
 use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 use crate::ui::dialog_box::{AvatarPosition, DialogBox};
 
@@ -53,6 +54,118 @@ pub(crate) fn normalize_track_name(name: &str) -> String {
         None => name,
     };
     stem.to_ascii_lowercase()
+}
+
+fn bgm_fade_enabled(seconds: f32) -> bool {
+    seconds.is_finite() && seconds > 0.1
+}
+
+#[derive(Default)]
+struct ScriptSounds {
+    current: Option<Box<dyn AudioMemorySource>>,
+    detached: Vec<Box<dyn AudioMemorySource>>,
+    tracked: HashMap<i32, Box<dyn AudioMemorySource>>,
+    next_id: i32,
+}
+
+impl ScriptSounds {
+    fn play(
+        &mut self,
+        source: anyhow::Result<Box<dyn AudioMemorySource>>,
+        times: i32,
+    ) -> anyhow::Result<i32> {
+        if times >= 0 {
+            // Even a failed ordinary Play overwrites the stop target without stopping it.
+            self.detached.extend(self.current.take());
+        }
+        let mut source = source?;
+        source.restart_with_count(times.max(0) as u32);
+        if times >= 0 {
+            self.current = Some(source);
+            Ok(-1)
+        } else {
+            let id = self.next_id;
+            self.next_id = id.wrapping_add(1);
+            self.tracked.insert(id, source);
+            Ok(id)
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut source) = self.current.take() {
+            source.stop();
+        }
+    }
+
+    fn stop_id(&mut self, id: i32) {
+        if id >= 0 {
+            if let Some(mut source) = self.tracked.remove(&id) {
+                source.stop();
+            }
+        }
+    }
+
+    fn update(&mut self) {
+        fn live(source: &mut Box<dyn AudioMemorySource>) -> bool {
+            source.update();
+            source.state() != AudioSourceState::Stopped
+        }
+        if self.current.as_mut().is_some_and(|source| !live(source)) {
+            self.current = None;
+        }
+        self.detached.retain_mut(live);
+        // An expired native ID is a no-op; reclaim its voice without recycling the ID.
+        self.tracked.retain(|_, source| live(source));
+    }
+}
+
+struct BgmVoice {
+    source: Box<dyn AudioMemorySource>,
+    gain: f32,
+    gain_per_second: f32,
+}
+
+impl BgmVoice {
+    fn new(mut source: Box<dyn AudioMemorySource>, looping: bool, fade_in: f32) -> Self {
+        let fading = bgm_fade_enabled(fade_in);
+        let gain = if fading { 0. } else { 1. };
+        source.set_gain(gain);
+        source.play(looping);
+        Self {
+            source,
+            gain,
+            gain_per_second: if fading { fade_in.recip() } else { 0. },
+        }
+    }
+
+    fn fade_out(&mut self, seconds: f32) -> bool {
+        if !bgm_fade_enabled(seconds) || self.gain == 0. {
+            self.source.stop();
+            return false;
+        }
+        self.gain_per_second = -self.gain / seconds;
+        true
+    }
+
+    fn update(&mut self, delta_sec: f32) -> bool {
+        self.source.update();
+        if self.source.state() == AudioSourceState::Stopped {
+            return false;
+        }
+        if self.gain_per_second == 0. || !delta_sec.is_finite() || delta_sec <= 0. {
+            return true;
+        }
+        self.gain = (self.gain + delta_sec * self.gain_per_second).clamp(0., 1.);
+        self.source.set_gain(self.gain);
+        if self.gain_per_second < 0. && self.gain == 0. {
+            self.source.stop();
+            return false;
+        }
+        if self.gain_per_second > 0. && self.gain == 1. {
+            self.gain_per_second = 0.;
+        }
+        true
+    }
 }
 
 /// Which side the dialog avatar portrait is currently anchored to.
@@ -110,6 +223,9 @@ pub struct Pal4VmContext {
     /// follow-up entity operations.
     pub(crate) scene: Rc<RefCell<Pal4Scene>>,
     pub(crate) dialog_box: DialogBox,
+    pub(super) trade: Option<super::trade::TradeWindow>,
+    pub(super) puzzle: Option<super::puzzle::PuzzleWindow>,
+    pub(super) puzzle_result: bool,
     field_pet_requested: bool,
     field_fast_effect_owner: Option<*const std::ffi::c_void>,
 
@@ -117,12 +233,9 @@ pub struct Pal4VmContext {
     pub(crate) audio_engine: Rc<dyn AudioEngine>,
     video_player: Box<VideoPlayer>,
     final_movie: Option<super::final_movie::FinalMovieWaiter>,
-    /// Currently playing background music. The engine auto-ticks the
-    /// underlying source via its weak-source list, so we only need to
-    /// keep the handle alive here. Dropping it (in `stop_bgm` / on
-    /// `play_bgm` re-issue) immediately tears down the OpenAL source —
-    /// this is what guarantees we can't stack overlapping BGMs.
-    bgm_source: Option<Box<dyn AudioMemorySource>>,
+    /// The BGM manager owns one current handle; retired streams can finish fading.
+    bgm_source: Option<BgmVoice>,
+    bgm_fading_out: Vec<BgmVoice>,
     /// Normalized name (see [`normalize_track_name`]) of the track the
     /// `bgm_source` is currently playing, or `None` when silent. Used to
     /// keep BGM seamless across block loads: if the scene's default
@@ -134,9 +247,10 @@ pub struct Pal4VmContext {
     /// owns the BGM channel (`pal4_dump.exe` `BGMManager+0x34 == 2`).
     script_music_active: bool,
     /// Deferred stop policy for script music (`pal4_dump.exe` `BGMManager+0x38`):
-    /// `0` persists across block loads, `1` fades/stops, `2` stops on the next
-    /// block load.
+    /// Policy zero persists across block loads; any nonzero policy retires there.
+    /// Only policy one also admits the native near-end callback.
     script_music_stop_policy: i32,
+    script_music_deferred_fade: f32,
     /// Most recent baseline track chosen by `giBGMConfigSetMusic` for
     /// the current block (normalized). Recorded even when a script
     /// track is overriding it so `giScriptMusicStop(0, _)` can resume it.
@@ -144,10 +258,8 @@ pub struct Pal4VmContext {
     /// Cached, lazily-loaded `gamedata/script/Music.csb` module (global,
     /// shared by every scene).
     music_module: Option<Rc<RefCell<ScriptModule>>>,
-    /// Live one-shot sound effects (`gi2DSoundPlay`). Each slot owns
-    /// its own source; the slot is reclaimed when the source reports
-    /// `Stopped` (auto-prune at the start of `play_sound`) or when the
-    /// script explicitly stops it via `gi2DSoundStop[ID]`.
+    script_sounds: ScriptSounds,
+    /// Non-script 2D effects, including ambient emitters.
     sound_sources: HashMap<i32, Box<dyn AudioMemorySource>>,
     sound_id: i32,
     actdrop: ActDrop,
@@ -184,10 +296,13 @@ pub struct Pal4VmContext {
     /// drains the map, advances each entity, and writes the
     /// continuing entries back.
     moving_entities: Rc<RefCell<HashMap<ActorId, MovingEntity>>>,
+    current_player_movements: Vec<CurrentPlayerMovement>,
+    npc_flights: HashMap<String, NpcFlight>,
+    end_move_waiters: Vec<EndMoveWaiter>,
     npc_floor_diameter: Option<f32>,
     /// Shared per-actor yaw-rotation targets. Same ownership model as
     /// [`moving_entities`].
-    rotating_entities: Rc<RefCell<HashMap<ActorId, RotatingEntity>>>,
+    rotating_entities: Rc<RefCell<HashMap<RotationKey, RotatingEntity>>>,
 
     /// Shared handle to the playthrough session — the single source of
     /// truth for **durable** game state (scene/block/leader/player_locked,
@@ -216,6 +331,7 @@ pub struct Pal4VmContext {
     /// every 3 seconds).
     time_script: Option<TimeScript>,
     actor_blends: Vec<ActorBlend>,
+    gob_scales: Vec<GobScaleTask>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
     pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
@@ -416,6 +532,61 @@ impl Drop for ActorBlend {
     }
 }
 
+struct GobScaleTask {
+    object: ComRc<IEntity>,
+    from: Vec3,
+    target: f32,
+    duration: f32,
+    elapsed: f64,
+    completed: Rc<Cell<bool>>,
+}
+
+fn gob_scale_model_loaded(object: &ComRc<IEntity>) -> bool {
+    object.get_rendering_component().is_some() || object.children().iter().any(gob_scale_model_loaded)
+}
+
+impl GobScaleTask {
+    fn basis_lengths(mat: &Mat44) -> Vec3 {
+        let length = |i: usize| Vec3::new(mat[0][i], mat[1][i], mat[2][i]).norm();
+        Vec3::new(length(0), length(1), length(2))
+    }
+
+    fn usable_basis(scale: &Vec3) -> bool {
+        [scale.x, scale.y, scale.z]
+            .into_iter()
+            .all(|s| s.is_finite() && s > 0.)
+    }
+
+    fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed = (self.elapsed + f64::from(dt)).min(f64::from(self.duration));
+        let progress = (self.elapsed / f64::from(self.duration)) as f32;
+        let scale = |start| start * (1. - progress) + self.target * progress;
+        let transform = self.object.transform();
+        let mut transform = transform.borrow_mut();
+        let current = Self::basis_lengths(transform.matrix());
+        if !Self::usable_basis(&current) {
+            log::warn!("giGOBScale: '{}' lost its scale basis", self.object.name());
+            return true;
+        }
+        transform.scale_local(&Vec3::new(
+            scale(self.from.x) / current.x,
+            scale(self.from.y) / current.y,
+            scale(self.from.z) / current.z,
+        ));
+        drop(transform);
+        self.object
+            .inner::<radiance::scene::CoreEntity>()
+            .mark_deferred_frame();
+        self.elapsed == f64::from(self.duration)
+    }
+}
+
+impl Drop for GobScaleTask {
+    fn drop(&mut self) {
+        self.completed.set(true);
+    }
+}
+
 /// Registration for a periodic block script (`giTimeScript`).
 struct TimeScript {
     function: String,
@@ -485,6 +656,7 @@ impl ScriptVm<Pal4VmContext> {
         let quake_sampled = app.sample_camera_quake(delta_sec);
         let world_dt = app.begin_world_update(delta_sec);
         if let Some(world_dt) = world_dt {
+            app.tick_gob_scales(task_dt);
             self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
             let app = self.vm_context_mut();
             app.scene
@@ -546,7 +718,7 @@ impl Pal4VmContext {
         session: Rc<RefCell<Pal4Session>>,
         scene: Rc<RefCell<Pal4Scene>>,
         moving_entities: Rc<RefCell<HashMap<ActorId, MovingEntity>>>,
-        rotating_entities: Rc<RefCell<HashMap<ActorId, RotatingEntity>>>,
+        rotating_entities: Rc<RefCell<HashMap<RotationKey, RotatingEntity>>>,
     ) -> Self {
         let catalog = loader
             .gameplay_catalog()
@@ -570,13 +742,16 @@ impl Pal4VmContext {
             video_player: component_factory.create_video_player(),
             final_movie: None,
             bgm_source: None,
+            bgm_fading_out: Vec::new(),
             bgm_current: None,
             field_pet_requested: false,
             field_fast_effect_owner: None,
             script_music_active: false,
             script_music_stop_policy: 0,
+            script_music_deferred_fade: 0.,
             bgm_baseline_track: None,
             music_module: None,
+            script_sounds: ScriptSounds::default(),
             sound_sources: HashMap::new(),
             sound_id: 0,
             actdrop: ActDrop::new(),
@@ -596,14 +771,21 @@ impl Pal4VmContext {
             pending_task_scripts: Vec::new(),
             scene,
             dialog_box: DialogBox::new(ui),
+            trade: None,
+            puzzle: None,
+            puzzle_result: true,
             fast_forward: Cell::new(false),
             moving_entities,
+            current_player_movements: Vec::new(),
+            npc_flights: HashMap::new(),
+            end_move_waiters: Vec::new(),
             npc_floor_diameter: None,
             rotating_entities,
             session,
             active_reward: None,
             time_script: None,
             actor_blends: Vec::new(),
+            gob_scales: Vec::new(),
             object_blends: vec![],
             obstacle_damage: super::obstacle::ObstacleDamageState::default(),
             obstacle_damage_labels: Vec::new(),
@@ -617,7 +799,7 @@ impl Pal4VmContext {
         } else {
             delta_sec
         };
-        self.session.borrow_mut().advance_reward_notice(notice_dt);
+        self.session.borrow_mut().advance_hint_notice(notice_dt);
         self.tick_object_reward();
         if self.session.borrow().menu_tab().is_some() {
             return None;
@@ -631,6 +813,50 @@ impl Pal4VmContext {
         self.scene.borrow().prepare_platform_rider(leader);
         self.tick_object_motions(notice_dt);
         Some(notice_dt)
+    }
+
+    pub(super) fn start_gob_scale(
+        &mut self,
+        name: &str,
+        target: f32,
+        duration: f32,
+    ) -> Option<Rc<Cell<bool>>> {
+        if !target.is_finite() || target <= 0. || !duration.is_finite() || duration <= 0. {
+            log::warn!("giGOBScale: unsupported scale or duration for '{name}'");
+            return None;
+        }
+        let scene = self.scene.borrow();
+        let Some(object) = scene.get_object(name).filter(gob_scale_model_loaded) else {
+            log::warn!("giGOBScale: missing or unloaded object '{name}'");
+            return None;
+        };
+        let from = GobScaleTask::basis_lengths(object.transform().borrow().matrix());
+        if !GobScaleTask::usable_basis(&from) {
+            log::warn!("giGOBScale: '{name}' has no usable scale basis");
+            return None;
+        }
+        let completed = Rc::new(Cell::new(false));
+        self.gob_scales.push(GobScaleTask {
+            object,
+            from,
+            target,
+            duration,
+            elapsed: 0.,
+            completed: completed.clone(),
+        });
+        Some(completed)
+    }
+
+    fn tick_gob_scales(&mut self, dt: f32) {
+        if dt.is_finite() && dt > 0. {
+            let scene = self.scene.borrow();
+            self.gob_scales.retain_mut(|task| {
+                scene
+                    .get_object(&task.object.name())
+                    .is_some_and(|object| object.ptr_value() == task.object.ptr_value())
+                    && !task.advance(dt)
+            });
+        }
     }
 
     pub(super) fn start_repeat_touch(&mut self, mode: super::repeat_touch::Mode) {
@@ -810,8 +1036,11 @@ impl Pal4VmContext {
             self.tick_repeat_touch(delta_sec);
         }
         if let Some(source) = self.bgm_source.as_mut() {
-            source.update();
+            source.update(delta_sec);
         }
+        self.bgm_fading_out
+            .retain_mut(|source| source.update(delta_sec));
+        self.script_sounds.update();
         for source in self.sound_sources.values_mut() {
             source.update();
         }
@@ -936,9 +1165,15 @@ impl Pal4VmContext {
             scene.clear_field_weapons(slot);
         }
         drop(scene);
-        self.rotating_entities
-            .borrow_mut()
-            .insert(ActorId::Player(slot), turn);
+        let previous = self.rotating_entities.borrow_mut().insert(
+            RotationKey::Player(slot),
+            turn,
+        );
+        if let Some(previous) = previous
+            && previous.facing.is_some()
+        {
+            previous.blend_turn_to_idle();
+        }
         Some(slot)
     }
 
@@ -963,9 +1198,15 @@ impl Pal4VmContext {
             scene.clear_field_weapons(player);
         }
         drop(scene);
-        self.rotating_entities
+        let previous = self
+            .rotating_entities
             .borrow_mut()
-            .insert(ActorId::Player(player), turn);
+            .insert(RotationKey::Player(player), turn);
+        if let Some(previous) = previous
+            && previous.facing.is_some()
+        {
+            previous.blend_turn_to_idle();
+        }
         Some(player)
     }
 
@@ -973,7 +1214,7 @@ impl Pal4VmContext {
         let mapped = self.map_player(player);
         self.rotating_entities
             .borrow()
-            .contains_key(&ActorId::Player(mapped))
+            .contains_key(&RotationKey::Player(mapped))
     }
 
     pub(super) fn npc_rotate_to(&mut self, name: &str, target_deg: f32) -> bool {
@@ -985,16 +1226,25 @@ impl Pal4VmContext {
         if !turn.aligned_npc_turn {
             self.npc_play_animation(name, Pal4ActorAnimation::Walk);
         }
-        self.rotating_entities
-            .borrow_mut()
-            .insert(ActorId::Npc(name.to_string()), turn);
+        if let Some(previous) = self.npc_flights.remove(name) {
+            previous.interrupt();
+        }
+        let previous = self.rotating_entities.borrow_mut().insert(
+            RotationKey::Npc(name.to_string()),
+            turn,
+        );
+        if let Some(previous) = previous
+            && previous.facing.is_some()
+        {
+            previous.blend_turn_to_idle();
+        }
         true
     }
 
     pub fn npc_rotating(&self, name: &str) -> bool {
         self.rotating_entities
             .borrow()
-            .contains_key(&ActorId::Npc(name.to_string()))
+            .contains_key(&RotationKey::Npc(name.to_string()))
     }
 
     pub(super) fn run_gob_to_party_field_claim(
@@ -1316,28 +1566,46 @@ impl Pal4VmContext {
             return;
         }
         self.seek_camera_to_leader();
+        let player = self.scene.borrow().get_player(leader as usize);
+        self.correct_main_camera_yaw(&player, self.leader_camera_target());
+    }
+
+    pub(super) fn flush_tail_y_angle(&self) {
+        // Retail corrects MainCamera even when a different wrapper is selected.
+        // The port has no separate MainCamera pose while a shot owns the view.
+        if self.camera_running() || self.object_camera_running() {
+            return;
+        }
+        let (leader, target) = {
+            let state = self.persistent_state();
+            (state.leader(), state.camera_target())
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let player = {
+            let scene = self.scene.borrow();
+            if scene.actor_controller().is_none() {
+                return;
+            }
+            scene.try_get_player(leader)
+        };
+        if let Some(player) = player {
+            self.correct_main_camera_yaw(&player, target);
+        }
+    }
+
+    fn correct_main_camera_yaw(&self, player: &ComRc<IEntity>, target: Vec3) {
         let Some(scene) = self.scene_manager.scene() else {
             return;
         };
-        let player = self.scene.borrow().get_player(leader as usize);
-        let target = self.leader_camera_target();
         let mut camera = scene.camera_mut();
-        let transform = camera.transform_mut();
-        let (yaw, _, _) = camera_ypr_deg(transform);
-        let correction =
-            camera_player_yaw_correction((yaw - 225.).to_radians(), &player.transform().borrow());
-        if correction == 0. {
-            return;
-        }
-        if let Some((offset, _)) =
-            turn_target_camera_yaw(transform, target, correction.to_degrees())
-        {
-            let mut state = self.persistent_state_mut();
-            let [_, height, distance] = state.camera_orbit();
-            // Turning a shortened live boom must not shorten the requested orbit.
-            let rotation = offset.x.atan2(offset.z) - std::f32::consts::FRAC_PI_4;
-            state.set_camera_orbit(rotation.rem_euclid(std::f32::consts::TAU), height, distance);
-        }
+        apply_main_camera_yaw_correction(
+            camera.transform_mut(),
+            target,
+            &player.transform().borrow(),
+            &mut self.persistent_state_mut(),
+        );
     }
 
     pub fn switch_leader_in_scene(&mut self, new_leader: usize) {
@@ -1471,17 +1739,18 @@ impl Pal4VmContext {
     }
 
     pub fn player_to(&mut self, player: i32, target: &Vec3, run: bool) {
+        self.start_player_tween(player, target, run, false);
+    }
+
+    pub(super) fn player_back_to(&mut self, player: i32, target: &Vec3) {
+        self.start_player_tween(player, target, false, true);
+    }
+
+    fn start_player_tween(&mut self, player: i32, target: &Vec3, run: bool, reverse_facing: bool) {
         let mapped_player = self.map_player(player);
         let entity = self.scene.borrow().get_player(mapped_player);
 
-        let moving_entity = MovingEntity {
-            entity,
-            target: target.clone(),
-            run,
-            npc_walk: None,
-            npc_ground: None,
-            cancelled: false,
-        };
+        let moving_entity = MovingEntity::player_tween(entity, *target, run, reverse_facing);
 
         let animation = if run {
             Pal4ActorAnimation::Run
@@ -1505,6 +1774,80 @@ impl Pal4VmContext {
             .is_some_and(|movement| !movement.cancelled)
     }
 
+    pub(super) fn start_current_player_movement(
+        &mut self,
+        duration: f32,
+        target: Vec3,
+    ) -> Option<Rc<Cell<bool>>> {
+        let player = self.map_player(-1);
+        let scene = self.scene.borrow();
+        let Some(controller) = scene.get_player_controller(player) else {
+            log::debug!("giPlayerCurrentMovement: party slot {player} has no actor controller");
+            return None;
+        };
+        if controller.current() != Pal4ActorAnimation::Idle {
+            controller.play_default();
+        }
+        if !duration.is_finite() || duration <= 0.0 {
+            log::warn!("giPlayerCurrentMovement: invalid duration {duration}");
+            return None;
+        }
+        if ![target.x, target.y, target.z].into_iter().all(f32::is_finite) {
+            log::warn!("giPlayerCurrentMovement: non-finite target {target:?}");
+            return None;
+        }
+        let position = TimedActorPosition::new(
+            scene.get_player(player).transform().borrow().position(),
+            target,
+            duration,
+        );
+        let done = position.done.clone();
+        self.current_player_movements.push(CurrentPlayerMovement {
+            player,
+            position,
+        });
+        Some(done)
+    }
+
+    pub(super) fn tick_timed_actor_positions(&mut self, delta_sec: f32) {
+        let scene = self.scene.borrow();
+        self.current_player_movements.retain_mut(|movement| {
+            let position = movement.position.advance(delta_sec);
+            scene
+                .get_player(movement.player)
+                .transform()
+                .borrow_mut()
+                .set_position(&position);
+            !movement.position.done.get()
+        });
+        self.npc_flights.retain(|_, flight| flight.tick(delta_sec));
+    }
+
+    pub(super) fn start_npc_flight(&mut self, name: &str, target: Vec3) -> Option<Rc<Cell<bool>>> {
+        let Some(entity) = self.scene.borrow().get_npc(name) else {
+            log::debug!("giNPCFlyTo: no NPC named {name:?}");
+            return None;
+        };
+        let flight = NpcFlight::start(entity, target)?;
+        let done = flight.position.done.clone();
+        // The incoming host selects C02 and facing before replacing the old task.
+        if let Some(previous) = self.npc_flights.insert(name.to_string(), flight) {
+            previous.interrupt();
+        }
+        if let Some(previous) = self
+            .rotating_entities
+            .borrow_mut()
+            .remove(&RotationKey::Npc(name.to_string()))
+            && let Some(controller) = actor_animation_controller(&previous.entity)
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .blend_script_turn_to_idle()
+        {
+            log::warn!("giNPCFlyTo: NPC {name:?} could not blend to idle: {error:#}");
+        }
+        Some(done)
+    }
+
     pub(super) fn set_script_player_visible(&self, slot: usize, visible: bool) {
         set_script_player_visibility(
             &self.scene.borrow(),
@@ -1514,10 +1857,59 @@ impl Pal4VmContext {
         );
     }
 
-    pub(super) fn end_player_move_effects(&self, player: i32) {
-        self.scene
-            .borrow()
-            .clear_field_weapons(self.map_player(player));
+    pub(super) fn start_player_end_move(&mut self, player: Option<i32>) -> Option<Rc<Cell<bool>>> {
+        let slot = player.map_or_else(|| self.map_player(-1), |id| id as usize);
+        let scene = self.scene.borrow();
+        if scene.try_get_player(slot).is_none() {
+            log::warn!("PAL4 EndMove: invalid party slot {slot}");
+            return None;
+        }
+        scene.clear_field_weapons(slot);
+        drop(scene);
+        Some(self.start_end_move(ActorId::Player(slot), player.is_none()))
+    }
+
+    pub(super) fn start_npc_end_move(&mut self, name: String) -> Option<Rc<Cell<bool>>> {
+        if self.scene.borrow().get_npc(&name).is_none() {
+            log::debug!("giNpcEndMove: no NPC named {name:?}");
+            return None;
+        }
+        Some(self.start_end_move(ActorId::Npc(name), false))
+    }
+
+    fn start_end_move(&mut self, actor: ActorId, current_player: bool) -> Rc<Cell<bool>> {
+        EndMoveWaiter::schedule(
+            &mut self.end_move_waiters,
+            &mut self.moving_entities.borrow_mut(),
+            actor,
+            current_player,
+        )
+    }
+
+    pub(super) fn has_end_move_waiter(&self, actor: &ActorId) -> bool {
+        self.end_move_waiters
+            .iter()
+            .any(|waiter| &waiter.actor == actor)
+    }
+
+    pub(super) fn tick_end_move_waiters(&mut self) {
+        let scene = self.scene.borrow();
+        let moving = self.moving_entities.borrow();
+        self.end_move_waiters.retain(|waiter| {
+            waiter.poll(&moving, |actor| {
+                let controller = match actor {
+                    ActorId::Player(slot) => scene.get_player_controller(*slot),
+                    ActorId::Npc(name) => scene.get_npc_controller(name),
+                };
+                if let Some(controller) = controller
+                    && let Err(error) = controller
+                        .inner::<Pal4ActorAnimationController>()
+                        .play_end_move_idle()
+                {
+                    log::warn!("PAL4 EndMove: {actor:?} could not select C01 or Z01: {error:#}");
+                }
+            })
+        });
     }
 
     pub(super) fn set_player_costume(&mut self, slot: i32, alternate: bool) {
@@ -1575,6 +1967,17 @@ impl Pal4VmContext {
         self.moving_entities
             .borrow_mut()
             .remove(&ActorId::Npc(name.to_string()));
+        if let Some(flight) = self.npc_flights.remove(name) {
+            flight.position.done.set(true);
+        }
+        self.end_move_waiters.retain(|waiter| {
+            if matches!(&waiter.actor, ActorId::Npc(npc) if npc == name) {
+                waiter.done.set(true);
+                false
+            } else {
+                true
+            }
+        });
         self.actor_blends
             .retain(|blend| blend.entity.ptr_value() != npc.ptr_value());
     }
@@ -1676,7 +2079,8 @@ impl Pal4VmContext {
         let moving_entity = MovingEntity {
             entity,
             target: target.clone(),
-            run: false,
+            tween_speed: 75.,
+            reverse_facing: false,
             npc_walk,
             npc_ground: None,
             cancelled: false,
@@ -1775,7 +2179,9 @@ impl Pal4VmContext {
         });
         drop(scene);
         for npc in finished {
-            self.npc_play_animation(&npc, Pal4ActorAnimation::Idle);
+            if !self.has_end_move_waiter(&ActorId::Npc(npc.clone())) {
+                self.npc_play_animation(&npc, Pal4ActorAnimation::Idle);
+            }
         }
     }
 
@@ -1796,10 +2202,123 @@ impl Pal4VmContext {
             .look_at(target);
     }
 
-    /// Yaw-only look-at for an actor: ignores the vertical component
-    /// so actors don't tilt up/down when "facing" another actor whose
-    /// pivot is at a different height. Used by the `giPlayerFaceTo*`
-    /// / `giNpcFaceTo*` script functions.
+    pub(super) fn start_player_facing_player(
+        &mut self,
+        source: i32,
+        target: i32,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (slot, actor, target) = indexed_facing_party(&self.scene.borrow(), source, target)?;
+        Some(self.start_facing_turn(RotationKey::Player(slot), actor, target, Some(slot)))
+    }
+
+    pub(super) fn start_player_facing_npc(
+        &mut self,
+        player: i32,
+        name: &str,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (slot, actor, target) = indexed_facing_actors(&self.scene.borrow(), player, name)?;
+        Some(self.start_facing_turn(RotationKey::Player(slot), actor, target, Some(slot)))
+    }
+
+    pub(super) fn start_npc_facing_player(
+        &mut self,
+        name: &str,
+        player: i32,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (_, target, actor) = indexed_facing_actors(&self.scene.borrow(), player, name)?;
+        Some(self.start_facing_turn(RotationKey::Npc(name.to_string()), actor, target, None))
+    }
+
+    pub(super) fn start_current_player_facing_npc(&mut self, name: &str) -> Option<Rc<Cell<bool>>> {
+        let player = self.map_player(-1);
+        let (actor, target) = {
+            let scene = self.scene.borrow();
+            (scene.try_get_player(player)?, scene.get_npc(name)?)
+        };
+        Some(self.start_facing_turn(
+            RotationKey::PlayerFacingNpc(name.to_string()),
+            actor,
+            target,
+            Some(player),
+        ))
+    }
+
+    pub(super) fn start_npc_facing_current_player(&mut self, name: &str) -> Option<Rc<Cell<bool>>> {
+        let player = self.map_player(-1);
+        let (actor, target) = {
+            let scene = self.scene.borrow();
+            (scene.get_npc(name)?, scene.try_get_player(player)?)
+        };
+        Some(self.start_facing_turn(RotationKey::Npc(name.to_string()), actor, target, None))
+    }
+
+    pub(super) fn start_npc_facing_npc(
+        &mut self,
+        source: &str,
+        target: &str,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (actor, target) = {
+            let scene = self.scene.borrow();
+            (scene.get_npc(source)?, scene.get_npc(target)?)
+        };
+        Some(self.start_facing_turn(RotationKey::Npc(source.to_string()), actor, target, None))
+    }
+
+    fn start_facing_turn(
+        &mut self,
+        key: RotationKey,
+        actor: ComRc<IEntity>,
+        target: ComRc<IEntity>,
+        player: Option<usize>,
+    ) -> Rc<Cell<bool>> {
+        let offset = Vec3::sub(
+            &target.transform().borrow().position(),
+            &actor.transform().borrow().position(),
+        );
+        let (turn, done) = RotatingEntity::facing(actor, gob_facing_yaw(offset));
+        self.submit_facing_turn(key, turn, player);
+        done
+    }
+
+    pub(super) fn npc_reset_dir(&mut self, name: &str) -> Option<Rc<Cell<bool>>> {
+        let Some((actor, yaw)) = self.scene.borrow().npc_reset_facing(name) else {
+            log::debug!("giNpcResetDir: no live NPC and authored facing pair for {name:?}");
+            return None;
+        };
+        let (turn, done) = RotatingEntity::reset_facing(actor, yaw);
+        self.submit_facing_turn(RotationKey::Npc(name.to_string()), turn, None);
+        Some(done)
+    }
+
+    fn submit_facing_turn(
+        &mut self,
+        key: RotationKey,
+        turn: RotatingEntity,
+        player: Option<usize>,
+    ) {
+        if turn.will_turn() {
+            if let Some(controller) = actor_animation_controller(&turn.entity)
+                && let Err(error) = controller
+                    .inner::<Pal4ActorAnimationController>()
+                    .play_script_facing_turn()
+            {
+                log::warn!("PAL4 facing turn: cannot select a turn clip: {error:#}");
+            }
+            if let Some(slot) = player {
+                self.scene.borrow().clear_field_weapons(slot);
+            }
+        }
+        if let RotationKey::Npc(name) = &key
+            && let Some(previous) = self.npc_flights.remove(name)
+        {
+            previous.interrupt();
+        }
+        if let Some(previous) = self.rotating_entities.borrow_mut().insert(key, turn) {
+            previous.blend_turn_to_idle();
+        }
+    }
+
+    /// Immediate yaw-only look-at used by the unaudited facing hosts.
     pub fn face_player_to_pos(&mut self, player: i32, target: &Vec3) {
         let player = self.map_player(player);
         let scene = self.scene.borrow();
@@ -1808,14 +2327,6 @@ impl Pal4VmContext {
         let look_at = Vec3::new(target.x, pos.y, target.z);
         entity.transform().borrow_mut().look_at(&look_at);
         scene.clear_field_weapons(player);
-    }
-
-    pub fn face_npc_to_pos(&mut self, name: &str, target: &Vec3) {
-        if let Some(entity) = self.scene.borrow().get_npc(name) {
-            let pos = entity.transform().borrow().position();
-            let look_at = Vec3::new(target.x, pos.y, target.z);
-            entity.transform().borrow_mut().look_at(&look_at);
-        }
     }
 
     pub fn npc_pos(&self, name: &str) -> Option<Vec3> {
@@ -1854,32 +2365,17 @@ impl Pal4VmContext {
             log::warn!("giNpcSetAng: nonfinite yaw for NPC {name:?}");
             return;
         }
-        publish_script_npc_yaw(&mut entity.transform().borrow_mut(), yaw);
+        publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+        if let Some(flight) = self.npc_flights.remove(name) {
+            flight.interrupt();
+        }
         let previous = self
             .rotating_entities
             .borrow_mut()
-            .remove(&ActorId::Npc(name.to_string()));
+            .remove(&RotationKey::Npc(name.to_string()));
         if let Some(previous) = previous {
             previous.play_yaw_arc_animation(false);
         }
-    }
-
-    pub(super) fn npc_reset_dir(&mut self, name: &str) -> Option<Weak<()>> {
-        let Some((actor, yaw)) = self.scene.borrow().npc_reset_facing(name) else {
-            log::debug!("giNpcResetDir: no live NPC and authored facing pair for {name:?}");
-            return None;
-        };
-        let (turn, pending) = RotatingEntity::reset_facing(actor, yaw);
-        let previous = self
-            .rotating_entities
-            .borrow_mut()
-            .insert(ActorId::Npc(name.to_string()), turn);
-        if let Some(previous) = previous
-            && previous.reset_lifetime.is_some()
-        {
-            previous.play_yaw_arc_animation(false);
-        }
-        Some(pending)
     }
 
     /// Resolve the position of either a player slot (0-3, or -1 for the
@@ -2109,11 +2605,17 @@ impl Pal4VmContext {
     /// resumes with the same controllability.
     pub fn is_player_locked(&self) -> bool {
         self.session.borrow().state().player_locked()
+            || self.trade.as_ref().is_some_and(|window| !window.closed())
+            || self.puzzle_open()
+    }
+
+    pub(super) fn puzzle_open(&self) -> bool {
+        self.puzzle.as_ref().is_some_and(|window| !window.closed())
     }
 
     pub(crate) fn player_controller_inactive(&self) -> bool {
         let session = self.session.borrow();
-        session.state().player_locked() || session.camera_input_blocked()
+        self.is_player_locked() || session.camera_input_blocked()
     }
 
     pub(super) fn set_leap_override(&self, enabled: bool) {
@@ -2193,16 +2695,18 @@ impl Pal4VmContext {
     }
 
     pub(super) fn reset_leap(&mut self) {
-        let leader = self.map_player(-1);
-        let origin = self.scene.borrow().game_context.as_ref().and_then(|game| {
-            game.inner::<super::game_context::Pal4GameContext>().leaps[leader]
-                .borrow_mut()
-                .reset()
+        let reset = self.scene.borrow().game_context.as_ref().and_then(|game| {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .reset_bound_leap()
         });
-        if let Some(origin) = origin {
+        if let Some((leader, origin)) = reset {
             self.set_player_pos(leader as i32, &origin);
             self.player_play_animation(leader as i32, Pal4ActorAnimation::Idle);
         }
+    }
+
+    pub(super) fn set_indexed_player_ang(&mut self, player: i32, yaw: f32) {
+        set_script_indexed_player_angle(&self.scene.borrow(), &self.rotating_entities, player, yaw);
     }
 
     pub fn set_player_ang(&mut self, player: i32, ang: f32) {
@@ -2688,12 +3192,12 @@ impl Pal4VmContext {
     }
 
     pub fn play_bgm(&mut self, name: &str) -> anyhow::Result<()> {
-        // Drop the previous source before allocating the new one, so
-        // even if the load below fails we still have stopped the old
-        // track and we never hold two BGM sources simultaneously.
-        let normalized = normalize_track_name(name);
         self.stop_bgm();
+        self.start_bgm(name, true, 0.)
+    }
 
+    fn start_bgm(&mut self, name: &str, looping: bool, fade_in: f32) -> anyhow::Result<()> {
+        let normalized = normalize_track_name(name);
         let data = self.loader.load_music(&normalized)?;
         let mut source = radiance::audio::create_mixed_source(
             self.audio_engine.as_ref(),
@@ -2701,64 +3205,74 @@ impl Pal4VmContext {
             radiance::audio::AudioChannel::Music,
         );
         source.set_data(data, radiance::audio::Codec::Mp3);
-        source.play(true);
-
-        self.bgm_source = Some(source);
+        self.bgm_source = Some(BgmVoice::new(source, looping, fade_in));
         self.bgm_current = Some(normalized);
-
         Ok(())
     }
 
-    pub fn stop_bgm(&mut self) {
-        if let Some(mut source) = self.bgm_source.take() {
-            source.stop();
+    fn fade_out_bgm(&mut self, seconds: f32) {
+        if let Some(mut voice) = self.bgm_source.take()
+            && voice.fade_out(seconds)
+        {
+            self.bgm_fading_out.push(voice);
         }
         self.bgm_current = None;
     }
 
-    /// Play an explicit, script-driven background track
-    /// (`giScriptMusicPlay`, `pal4_dump.exe` `0x513da0`). Marks the BGM
-    /// channel as script-owned (`mode == 2`, `stop_policy == 0`) so it
-    /// overrides the scene baseline and persists across block loads until
-    /// stopped.
-    pub fn play_script_bgm(&mut self, name: &str) -> anyhow::Result<()> {
-        self.play_bgm(name)?;
-        self.script_music_active = true;
-        self.script_music_stop_policy = 0;
-        Ok(())
+    pub fn stop_bgm(&mut self) {
+        self.fade_out_bgm(0.);
+        self.stop_bgm_fade_tails();
     }
 
-    /// Stop script-driven BGM (`giScriptMusicStop(flag, fade_in)`,
-    /// `pal4_dump.exe` `0x513f10`):
-    /// - `flag == 0`: stop script track immediately and resume the current
-    ///   block's `bgm_baseline_track` if set.
-    /// - `flag == 1`: stop script track without resuming baseline (`stop_policy = 1`).
-    /// - `flag == 2`: keep playing until the next block load (`stop_policy = 2`).
-    pub fn stop_script_bgm(&mut self, flag: i32, _fade_in: f32) {
+    fn stop_bgm_fade_tails(&mut self) {
+        for mut voice in self.bgm_fading_out.drain(..) {
+            voice.source.stop();
+        }
+    }
+
+    pub fn play_script_bgm(
+        &mut self,
+        name: &str,
+        mode: i32,
+        fade_in: f32,
+        deferred_fade: f32,
+    ) -> anyhow::Result<()> {
+        self.script_music_deferred_fade = deferred_fade;
+        if name.is_empty() {
+            return Ok(());
+        }
+        self.script_music_active = true;
+        self.script_music_stop_policy = mode;
+        self.fade_out_bgm(1.);
+        self.start_bgm(name, mode != 1, fade_in)
+    }
+
+    pub fn stop_script_bgm(&mut self, flag: i32, fade: f32) {
         match flag {
             0 => {
                 if self.script_music_active {
-                    self.stop_bgm();
+                    self.fade_out_bgm(fade);
                 }
-                self.script_music_active = false;
-                self.script_music_stop_policy = 0;
                 if let Some(baseline) = self.bgm_baseline_track.clone() {
-                    if let Err(e) = self.play_bgm(&baseline) {
-                        log::error!("Failed to resume baseline bgm '{}': {:#}", baseline, e);
+                    self.script_music_active = false;
+                    if self.bgm_current.as_deref() != Some(baseline.as_str()) {
+                        self.start_baseline_bgm(&baseline);
                     }
                 }
             }
-            1 => {
-                if self.script_music_active {
-                    self.stop_bgm();
-                }
-                self.script_music_active = false;
-                self.script_music_stop_policy = 1;
-            }
-            2 => {
-                self.script_music_stop_policy = 2;
+            1 | 2 => {
+                // Policy 1 also sets a Miles remaining-time trigger. The port
+                // cannot schedule that callback without a stream cursor.
+                self.script_music_stop_policy = flag;
+                self.script_music_deferred_fade = fade;
             }
             _ => {}
+        }
+    }
+
+    fn start_baseline_bgm(&mut self, baseline: &str) {
+        if let Err(error) = self.start_bgm(baseline, true, 3.) {
+            log::error!("Failed to resume baseline bgm '{baseline}': {error:#}");
         }
     }
 
@@ -2768,15 +3282,17 @@ impl Pal4VmContext {
         if self.script_music_active {
             return;
         }
-        self.stop_bgm();
+        self.fade_out_bgm(0.);
     }
 
     /// Reset script-music ownership when starting a new game or loading a
     /// save so a previous session's script track never suppresses the new
     /// block's baseline BGM.
     pub fn reset_script_music_state(&mut self) {
+        self.stop_bgm_fade_tails();
         self.script_music_active = false;
         self.script_music_stop_policy = 0;
+        self.script_music_deferred_fade = 0.;
         self.bgm_baseline_track = None;
     }
 
@@ -2873,6 +3389,17 @@ impl Pal4VmContext {
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
         discard_block_npc_motion(&mut self.moving_entities.borrow_mut());
+        self.end_move_waiters.retain(|waiter| {
+            if matches!(&waiter.actor, ActorId::Npc(_)) {
+                waiter.done.set(true);
+                false
+            } else {
+                true
+            }
+        });
+        for (_, flight) in self.npc_flights.drain() {
+            flight.position.done.set(true);
+        }
         self.main_camera_clip.project(&self.scene.borrow());
         self.field_fast_effect_owner = None;
         if let Some(mut effects) = self.field_effects.take() {
@@ -2913,6 +3440,7 @@ impl Pal4VmContext {
             self.persistent_state_mut().set_camera_target(None);
         }
         self.actor_blends.clear();
+        self.gob_scales.clear();
         self.object_blends.clear();
         self.clear_obstacle_status();
         if self.actdrop.color() == [1.; 3] {
@@ -2935,12 +3463,28 @@ impl Pal4VmContext {
         // `bgm_baseline_track` is populated even while an opening cutscene
         // script is running, and preserves active script music when
         // `stop_policy == 0`.
-        if self.script_music_active && self.script_music_stop_policy != 0 {
+        let retiring_script_music = self.script_music_active && self.script_music_stop_policy != 0;
+        if retiring_script_music {
             self.script_music_active = false;
             self.script_music_stop_policy = 0;
         }
         self.bgm_baseline_track = None;
-        if let Some(track) = self.evaluate_scene_music(scene_name) {
+        let baseline = self.evaluate_scene_music(scene_name);
+        if retiring_script_music {
+            // With a fade already scheduled, native block selection retimes
+            // that same current stream to one second before starting baseline.
+            let fade = if bgm_fade_enabled(self.script_music_deferred_fade) {
+                1.
+            } else {
+                self.script_music_deferred_fade
+            };
+            self.fade_out_bgm(fade);
+            if let Some(track) = baseline {
+                let track = normalize_track_name(&track);
+                self.start_baseline_bgm(&track);
+                self.bgm_baseline_track = Some(track);
+            }
+        } else if let Some(track) = baseline {
             self.set_default_bgm(&track);
         }
     }
@@ -2972,15 +3516,28 @@ impl Pal4VmContext {
     }
 
     pub fn pause_bgm(&mut self) {
-        if let Some(source) = self.bgm_source.as_mut() {
-            source.pause();
+        if let Some(voice) = self.bgm_source.as_mut() {
+            voice.source.pause();
         }
     }
 
     pub fn resume_bgm(&mut self) {
-        if let Some(source) = self.bgm_source.as_mut() {
-            source.resume();
+        if let Some(voice) = self.bgm_source.as_mut() {
+            voice.source.resume();
         }
+    }
+
+    pub(super) fn play_script_sound(&mut self, name: &str, times: i32) -> anyhow::Result<i32> {
+        let source = self.load_sound_source(name, radiance::audio::Codec::Wav);
+        self.script_sounds.play(source, times)
+    }
+
+    pub(super) fn stop_script_sound(&mut self) {
+        self.script_sounds.stop();
+    }
+
+    pub(super) fn stop_script_sound_id(&mut self, id: i32) {
+        self.script_sounds.stop_id(id);
     }
 
     pub fn play_sound(&mut self, name: &str) -> anyhow::Result<i32> {
@@ -3843,6 +4400,16 @@ impl Pal4VmContext {
         codec: radiance::audio::Codec,
         looping: bool,
     ) -> anyhow::Result<Box<dyn AudioMemorySource>> {
+        let mut source = self.load_sound_source(name, codec)?;
+        source.play(looping);
+        Ok(source)
+    }
+
+    fn load_sound_source(
+        &self,
+        name: &str,
+        codec: radiance::audio::Codec,
+    ) -> anyhow::Result<Box<dyn AudioMemorySource>> {
         let ext = if codec == radiance::audio::Codec::Mp3 {
             "mp3"
         } else {
@@ -3856,7 +4423,6 @@ impl Pal4VmContext {
             radiance::audio::AudioChannel::Sound,
         );
         source.set_data(data, codec);
-        source.play(looping);
 
         Ok(source)
     }
@@ -3877,6 +4443,53 @@ pub enum ActorId {
     Npc(String),
 }
 
+struct EndMoveWaiter {
+    actor: ActorId,
+    current_player: bool,
+    done: Rc<Cell<bool>>,
+}
+
+impl EndMoveWaiter {
+    fn schedule(
+        waiters: &mut Vec<Self>,
+        moving: &mut HashMap<ActorId, MovingEntity>,
+        actor: ActorId,
+        current_player: bool,
+    ) -> Rc<Cell<bool>> {
+        if let Some(index) = waiters
+            .iter()
+            .position(|waiter| waiter.actor == actor && waiter.current_player == current_player)
+        {
+            // Only replacement of the same native key resets the ground controller.
+            waiters.remove(index).done.set(true);
+            moving.remove(&actor);
+        }
+        let done = Rc::new(Cell::new(false));
+        waiters.push(Self {
+            actor,
+            current_player,
+            done: done.clone(),
+        });
+        done
+    }
+
+    fn poll(
+        &self,
+        moving: &HashMap<ActorId, MovingEntity>,
+        select_idle: impl FnOnce(&ActorId),
+    ) -> bool {
+        if moving
+            .get(&self.actor)
+            .is_some_and(|movement| !movement.cancelled)
+        {
+            return true;
+        }
+        select_idle(&self.actor);
+        self.done.set(true);
+        false
+    }
+}
+
 fn discard_block_npc_motion(moving: &mut HashMap<ActorId, MovingEntity>) {
     moving.retain(|actor, _| matches!(actor, ActorId::Player(_)));
 }
@@ -3892,6 +4505,30 @@ fn set_script_player_visibility(
         motion.cancelled = true;
     }
     scene.set_script_player_visible(slot, visible);
+}
+
+fn set_script_indexed_player_angle(
+    scene: &Pal4Scene,
+    rotating: &RefCell<HashMap<RotationKey, RotatingEntity>>,
+    player: i32,
+    yaw: f32,
+) {
+    let Some((slot, entity)) = indexed_facing_player(scene, player) else {
+        return;
+    };
+    if !yaw.is_finite() {
+        log::warn!("giPlayerSetAng: nonfinite yaw for party slot {slot}");
+        return;
+    }
+    if actor_animation_controller(&entity).is_some() {
+        publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+    }
+
+    // The already-completed native task replaces this key even without a model.
+    let previous = rotating.borrow_mut().remove(&RotationKey::Player(slot));
+    if let Some(previous) = previous {
+        previous.blend_turn_to_idle();
+    }
 }
 
 fn set_script_npc_position(
@@ -3962,7 +4599,12 @@ fn schedule_npc_ground_move(
         MovingEntity {
             entity,
             target,
-            run: matches!(motion, ScriptNpcGroundMotion::Run),
+            tween_speed: if matches!(motion, ScriptNpcGroundMotion::Run) {
+                150.
+            } else {
+                75.
+            },
+            reverse_facing: false,
             npc_walk: Some(phase),
             npc_ground: Some(NpcGroundTask {
                 motion,
@@ -4006,16 +4648,122 @@ enum NpcWalkPhase {
     Routed(Rc<NpcFloor>, NpcRoute),
 }
 
+struct CurrentPlayerMovement {
+    player: usize,
+    position: TimedActorPosition,
+}
+
+struct TimedActorPosition {
+    start: Vec3,
+    target: Vec3,
+    duration: f32,
+    elapsed: f32,
+    done: Rc<Cell<bool>>,
+}
+
+impl TimedActorPosition {
+    fn new(start: Vec3, target: Vec3, duration: f32) -> Self {
+        Self {
+            start,
+            target,
+            duration,
+            elapsed: 0.0,
+            done: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn advance(&mut self, delta_sec: f32) -> Vec3 {
+        let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
+        if elapsed >= f64::from(self.duration) {
+            self.elapsed = self.duration;
+            self.done.set(true);
+            return self.target;
+        }
+        self.elapsed = elapsed as f32;
+        let t = self.elapsed / self.duration;
+        Vec3::add(
+            &Vec3::scalar_mul(1.0 - t, &self.start),
+            &Vec3::scalar_mul(t, &self.target),
+        )
+    }
+}
+
+struct NpcFlight {
+    entity: ComRc<IEntity>,
+    position: TimedActorPosition,
+}
+
+impl NpcFlight {
+    fn start(entity: ComRc<IEntity>, target: Vec3) -> Option<Self> {
+        let transform = entity.transform();
+        let start = transform.borrow().position();
+        let offset = Vec3::sub(&target, &start);
+        let length = super::native_math::vector_length(offset);
+        if !length.is_finite() {
+            log::warn!("giNPCFlyTo: NPC {:?} has a non-finite flight path", entity.name());
+            return None;
+        }
+        Self::select_clip(&entity, true);
+        transform
+            .borrow_mut()
+            .clear_rotation()
+            .rotate_axis_angle_local(&Vec3::UP, direction_yaw(offset, length).to_radians());
+        Some(Self {
+            entity,
+            position: TimedActorPosition::new(start, target, length / 69.0),
+        })
+    }
+
+    fn tick(&mut self, delta_sec: f32) -> bool {
+        // Zero-distance flight still submits a task, but its first tick writes no XYZ.
+        if self.position.duration == 0.0 {
+            self.position.done.set(true);
+            return false;
+        }
+        let position = self.position.advance(delta_sec);
+        self.entity.transform().borrow_mut().set_position(&position);
+        !self.position.done.get()
+    }
+
+    fn interrupt(self) {
+        self.position.done.set(true);
+        Self::select_clip(&self.entity, false);
+    }
+
+    fn select_clip(entity: &ComRc<IEntity>, flying: bool) {
+        if let Some(controller) = actor_animation_controller(entity)
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_npc_flight_clip(flying)
+        {
+            log::warn!("giNPCFlyTo: NPC {:?} could not select flight clip: {error:#}", entity.name());
+        }
+    }
+}
+
 pub struct MovingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) target: Vec3,
-    pub(crate) run: bool,
+    tween_speed: f32,
+    reverse_facing: bool,
     npc_walk: Option<NpcWalkPhase>,
     npc_ground: Option<NpcGroundTask>,
     cancelled: bool,
 }
 
 impl MovingEntity {
+    fn player_tween(entity: ComRc<IEntity>, target: Vec3, run: bool, reverse_facing: bool) -> Self {
+        Self {
+            entity,
+            target,
+            tween_speed: if run { 140. } else { 75. },
+            reverse_facing,
+            npc_walk: None,
+            npc_ground: None,
+            cancelled: false,
+        }
+    }
+
     fn publish_route_step(&self, position: Vec3, heading: Vec3) {
         let heading = if self
             .npc_ground
@@ -4034,7 +4782,7 @@ impl MovingEntity {
     }
 
     pub(super) fn tween_speed(&self) -> f32 {
-        if self.run { 150. } else { 75. }
+        self.tween_speed
     }
 
     pub(super) fn step(&self, moving_distance: f32) -> bool {
@@ -4055,10 +4803,49 @@ impl MovingEntity {
         }
         let direction = Vec3::normalized(&diff);
         let new_pos = Vec3::add(&pos, &Vec3::scalar_mul(moving_distance, &direction));
-        let look_at = Vec3::new(pos.x, new_pos.y, pos.z);
+        let look_at = if self.reverse_facing {
+            // Reflect the ordinary look-at point, not the movement step.
+            Vec3::new(
+                new_pos.x + (new_pos.x - pos.x),
+                new_pos.y,
+                new_pos.z + (new_pos.z - pos.z),
+            )
+        } else {
+            Vec3::new(pos.x, new_pos.y, pos.z)
+        };
         transform.set_position(&new_pos).look_at(&look_at);
         Some(new_pos)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RotationKey {
+    Player(usize),
+    Npc(String),
+    PlayerFacingNpc(String),
+}
+
+fn indexed_facing_actors(
+    scene: &Pal4Scene,
+    player: i32,
+    name: &str,
+) -> Option<(usize, ComRc<IEntity>, ComRc<IEntity>)> {
+    let (slot, actor) = indexed_facing_player(scene, player)?;
+    let Some(npc) = scene.get_npc(name) else {
+        log::debug!("PAL4 indexed facing: no NPC named {name:?}");
+        return None;
+    };
+    Some((slot, actor, npc))
+}
+
+fn indexed_facing_party(
+    scene: &Pal4Scene,
+    source: i32,
+    target: i32,
+) -> Option<(usize, ComRc<IEntity>, ComRc<IEntity>)> {
+    let (slot, actor) = indexed_facing_player(scene, source)?;
+    let (_, target) = indexed_facing_player(scene, target)?;
+    Some((slot, actor, target))
 }
 
 fn indexed_facing_player(scene: &Pal4Scene, player: i32) -> Option<(usize, ComRc<IEntity>)> {
@@ -4070,6 +4857,11 @@ fn indexed_facing_player(scene: &Pal4Scene, player: i32) -> Option<(usize, ComRc
         return None;
     };
     Some((slot, actor))
+}
+
+struct FacingTurn {
+    arc: FacingArc,
+    done: Rc<Cell<bool>>,
 }
 
 struct FacingArc {
@@ -4108,6 +4900,15 @@ impl FacingArc {
         }
     }
 
+    fn from_explicit_yaw(start_deg: f32, target_deg: f32) -> (Self, bool) {
+        let raw_delta = f64::from(target_deg) - f64::from(start_deg);
+        let aligned = raw_delta.abs() < f64::from(0.005_f32);
+        (
+            Self::with_alignment(start_deg, raw_delta, aligned),
+            !aligned,
+        )
+    }
+
     fn step(&mut self, delta_sec: f32) -> Option<(f32, bool)> {
         if self.span == 0. {
             return None;
@@ -4122,6 +4923,12 @@ impl FacingArc {
     }
 }
 
+impl Drop for FacingTurn {
+    fn drop(&mut self) {
+        self.done.set(true);
+    }
+}
+
 pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
@@ -4129,16 +4936,14 @@ pub struct RotatingEntity {
     yaw_arc: Option<FacingArc>,
     speed_deg_per_sec: f32,
     pub(super) aligned_npc_turn: bool,
-    reset_lifetime: Option<Rc<()>>,
+    facing: Option<FacingTurn>,
 }
 
 impl RotatingEntity {
     fn indexed_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> (Self, bool) {
         let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
-        let raw_delta = f64::from(target_deg) - f64::from(current_deg);
-        let aligned = raw_delta.abs() < f64::from(0.005_f32);
-        let arc = FacingArc::with_alignment(current_deg, raw_delta, aligned);
-        (Self::with_yaw_arc(entity, target_deg, arc), !aligned)
+        let (arc, active) = FacingArc::from_explicit_yaw(current_deg, target_deg);
+        (Self::with_yaw_arc(entity, target_deg, arc), active)
     }
 
     fn npc_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> Self {
@@ -4153,20 +4958,8 @@ impl RotatingEntity {
             aligned_npc_turn: (f64::from(target_deg) - f64::from(current_deg.rem_euclid(360.)))
                 .abs()
                 < f64::from(0.005_f32),
-            reset_lifetime: None,
+            facing: None,
         }
-    }
-
-    fn reset_facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Weak<()>) {
-        let (mut turn, active) = Self::indexed_set_dir(entity, target_deg);
-        if active {
-            turn.play_yaw_arc_animation(true);
-        }
-        // The waiter follows this task, not a later task under the same NPC key.
-        let lifetime = Rc::new(());
-        let pending = Rc::downgrade(&lifetime);
-        turn.reset_lifetime = Some(lifetime);
-        (turn, pending)
     }
 
     fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
@@ -4183,7 +4976,7 @@ impl RotatingEntity {
             yaw_arc: Some(arc),
             speed_deg_per_sec: 0.,
             aligned_npc_turn: false,
-            reset_lifetime: None,
+            facing: None,
         }
     }
 
@@ -4212,6 +5005,81 @@ impl RotatingEntity {
         Some(finished)
     }
 
+    fn facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Rc<Cell<bool>>) {
+        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
+        Self::with_facing(entity, target_deg, FacingArc::new(current_deg, target_deg))
+    }
+
+    fn reset_facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Rc<Cell<bool>>) {
+        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
+        let (arc, _) = FacingArc::from_explicit_yaw(current_deg, target_deg);
+        Self::with_facing(entity, target_deg, arc)
+    }
+
+    fn with_facing(
+        entity: ComRc<IEntity>,
+        target_deg: f32,
+        arc: FacingArc,
+    ) -> (Self, Rc<Cell<bool>>) {
+        let done = Rc::new(Cell::new(false));
+        let turn = Self {
+            entity,
+            current_deg: arc.start_deg,
+            target_deg,
+            yaw_arc: None,
+            speed_deg_per_sec: 441.,
+            aligned_npc_turn: false,
+            facing: Some(FacingTurn {
+                arc,
+                done: done.clone(),
+            }),
+        };
+        (turn, done)
+    }
+
+    fn will_turn(&self) -> bool {
+        self.facing.as_ref().is_some_and(|turn| turn.arc.span != 0.)
+    }
+
+    fn blend_turn_to_idle(&self) {
+        if let Some(controller) = actor_animation_controller(&self.entity)
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .blend_script_turn_to_idle()
+        {
+            log::warn!("PAL4 facing turn: cannot blend to idle: {error:#}");
+        }
+    }
+
+    pub(super) fn tick_facing(&mut self, delta_sec: f32) -> Option<bool> {
+        let turn = self.facing.as_mut()?;
+        let Some((yaw, finished)) = turn.arc.step(delta_sec) else {
+            return Some(true);
+        };
+        self.current_deg = yaw;
+        if finished {
+            self.blend_turn_to_idle();
+        }
+        self.entity
+            .transform()
+            .borrow_mut()
+            .clear_rotation()
+            .rotate_axis_angle_local(&Vec3::UP, self.current_deg.to_radians());
+        Some(finished)
+    }
+
+    pub(super) fn publish_yaw(&self) {
+        let pos = self.entity.transform().borrow().position();
+        let yaw = self.current_deg.to_radians();
+        // Transform::look_at points the forward column away from its target.
+        let target = Vec3::new(pos.x - yaw.sin(), pos.y, pos.z - yaw.cos());
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_position(&pos)
+            .look_at(&target);
+    }
+
     pub(super) fn advance(&mut self, delta_sec: f32) -> bool {
         let step = delta_sec * self.speed_deg_per_sec;
         let delta = wrap_deg(self.target_deg - self.current_deg);
@@ -4226,8 +5094,12 @@ impl RotatingEntity {
 }
 
 fn gob_facing_yaw(offset: Vec3) -> f32 {
+    direction_yaw(offset, eft_length_from_squared(offset.norm2()))
+}
+
+fn direction_yaw(offset: Vec3, length: f32) -> f32 {
     // The native turn uses the full 3D direction and RenderWare's acos polynomial.
-    let inv_length = 1.0 / (eft_length_from_squared(offset.norm2()) + f32::EPSILON);
+    let inv_length = 1.0 / (length + f32::EPSILON);
     let z = (offset.z * inv_length).clamp(-1.0, 1.0);
     let a = z.abs();
     let theta =
@@ -4632,6 +5504,25 @@ fn camera_player_yaw_correction(orbit_rotation: f32, player_frame: &Transform) -
     }
 }
 
+fn apply_main_camera_yaw_correction(
+    transform: &mut Transform,
+    target: Vec3,
+    player_frame: &Transform,
+    state: &mut Pal4PersistentState,
+) {
+    let (yaw, _, _) = camera_ypr_deg(transform);
+    let correction = camera_player_yaw_correction((yaw - 225.).to_radians(), player_frame);
+    if correction != 0.
+        && let Some((offset, _)) =
+            turn_target_camera_yaw(transform, target, correction.to_degrees())
+    {
+        let [_, height, distance] = state.camera_orbit();
+        // Turning a shortened live boom must not shorten the requested orbit.
+        let rotation = offset.x.atan2(offset.z) - std::f32::consts::FRAC_PI_4;
+        state.set_camera_orbit(rotation.rem_euclid(std::f32::consts::TAU), height, distance);
+    }
+}
+
 /// Decompose a Radiance camera transform into native PAL4 `(yaw, pitch, roll)` in `[0, 360)` degrees.
 /// Native `0x5e93b0` builds the RenderWare camera basis via `RwMatrixRotate(X, pitch)` followed by
 /// post-concatenated `(Y, yaw)` and `(Z, roll)`, which transposes to `R(Z, roll) * R(Y, yaw) * R(X, pitch)`
@@ -4896,7 +5787,7 @@ pub(crate) fn wrap_deg(mut d: f32) -> f32 {
     d
 }
 
-fn publish_script_npc_yaw(transform: &mut Transform, yaw: f32) {
+fn publish_script_absolute_yaw(transform: &mut Transform, yaw: f32) {
     let mat = transform.matrix();
     let right = Vec3::new(mat[0][0], mat[1][0], mat[2][0]);
     let up = Vec3::new(mat[0][1], mat[1][1], mat[2][1]);
@@ -5030,6 +5921,83 @@ mod tests {
     use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
 
     #[test]
+    fn npc_ground_waiter_tracks_its_task_across_run_and_back_replacement() {
+        use super::{
+            ActorId, NpcFloor, NpcWalkPhase, Rc, ScriptNpcGroundMotion, schedule_npc_ground_move,
+        };
+        use radiance::scene::CoreEntity;
+        use std::collections::HashMap;
+
+        let start = Vec3::new(1., 0., 1.);
+        let goal = Vec3::new(2., 0., 2.);
+        let floor = Rc::new(
+            NpcFloor::from_triangles(vec![[
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 0., 10.),
+                Vec3::new(10., 0., 0.),
+            ]])
+            .unwrap(),
+        );
+        let key = ActorId::Npc("MN004".into());
+        let first_actor = CoreEntity::create("MN004".into(), true);
+        let replacement = CoreEntity::create("MN004".into(), true);
+        let mut moving = HashMap::new();
+        let mut submit = |actor, motion| {
+            let route = floor.route(start, goal, 0.).unwrap();
+            let task = schedule_npc_ground_move(
+                &mut moving,
+                key.clone(),
+                actor,
+                goal,
+                floor.clone(),
+                route,
+                motion,
+            );
+            let stopped = matches!(moving[&key].npc_walk, Some(NpcWalkPhase::Arrived));
+            (task, stopped)
+        };
+        let (first, stopped) = submit(first_actor.clone(), ScriptNpcGroundMotion::Run);
+        assert!(!stopped && !first.get());
+        let (second, stopped) = submit(first_actor, ScriptNpcGroundMotion::Back);
+        assert!(stopped && first.get() && !second.get());
+        let (third, stopped) = submit(replacement, ScriptNpcGroundMotion::Back);
+        assert!(!stopped && second.get() && !third.get());
+        moving.remove(&key);
+        assert!(third.get());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 M18/1 floor; set PAL4_ASSET_ROOT"]
+    fn npc_run_stock_m18_route_projects_the_script_destination() {
+        use super::NpcFloor;
+        use crate::openpal4::npc_navigation::RouteUpdate;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let bytes =
+            std::fs::read(root.join("gamedata/scenedata/scenedata/M18/1/1_floor.dff")).unwrap();
+        let floor = NpcFloor::from_clumps(&fileformats::rwbs::read_dff(&bytes).unwrap()).unwrap();
+        let start = Vec3::new(1323.4556, 24.663849, -568.1366);
+        let goal = Vec3::new(1392.5776, 23.7657, -592.1538);
+        let mut route = floor.route(start, goal, 25.).unwrap();
+        let mut position = start;
+        for _ in 0..120 {
+            match route.update(&floor, 140. / 60., |_, _| true) {
+                RouteUpdate::Moved { position: next, .. } => position = next,
+                RouteUpdate::Active => {}
+                RouteUpdate::Finished => {
+                    let expected = Vec3::new(goal.x, 23.752264, goal.z);
+                    assert!(
+                        Vec3::sub(&position, &expected).norm() < 0.001,
+                        "{position:?}"
+                    );
+                    return;
+                }
+            }
+        }
+        panic!("M18 run did not finish");
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 M06/4 and M13/1 floors; set PAL4_ASSET_ROOT"]
     fn npc_back_to_stock_routes_project_xyz_and_reverse_only_facing() {
         use super::{
@@ -5149,7 +6117,8 @@ mod tests {
         let motion = |entity| MovingEntity {
             entity,
             target: Vec3::new(100., 0., 0.),
-            run: false,
+            tween_speed: 75.,
+            reverse_facing: false,
             npc_walk: None,
             npc_ground: None,
             cancelled: false,
@@ -5178,7 +6147,7 @@ mod tests {
 
     #[test]
     fn npc_set_ang_preserves_tilt_scale_and_position_when_replacing_yaw() {
-        use super::{Transform, publish_script_npc_yaw};
+        use super::{Transform, publish_script_absolute_yaw};
 
         let pose = |yaw: f32| {
             let mut transform = Transform::new();
@@ -5192,7 +6161,7 @@ mod tests {
         };
         for (input, expected) in [(268., 268.), (96., 96.), (-30., 330.), (720., 0.)] {
             let mut actor = pose(250.);
-            publish_script_npc_yaw(&mut actor, input);
+            publish_script_absolute_yaw(&mut actor, input);
             for (actual, expected) in actor
                 .matrix()
                 .floats()
@@ -5206,33 +6175,77 @@ mod tests {
     }
 
     #[test]
-    fn npc_reset_dir_queues_authored_yaw_and_preserves_aligned_pose() {
-        let actor = radiance::scene::CoreEntity::create("4001".into(), true);
-        actor
-            .transform()
-            .borrow_mut()
-            .rotate_axis_angle_local(&Vec3::UP, 180_f32.to_radians());
-        let (mut turn, pending) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
-        let yaw = || super::yaw_from_transform(&actor).rem_euclid(360.);
-        assert!((yaw() - 180.).abs() < 0.001);
-        for (finished, expected) in [(false, 224.1), (false, 268.2), (true, 269.)] {
-            assert_eq!(turn.tick_yaw_arc(0.1), Some(finished));
-            assert!((yaw() - expected).abs() < 0.001);
-            assert!(pending.upgrade().is_some());
-        }
-        drop(turn);
-        assert!(pending.upgrade().is_none());
+    fn indexed_set_ang_gates_pose_but_retires_only_the_matching_turn() {
+        use super::*;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::{
+            comdef::{IArmatureComponent, IComponent},
+            components::mesh::armature::ArmatureComponent,
+        };
 
-        let before = *actor.transform().borrow().matrix();
-        let (mut aligned, pending) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
-        assert!(pending.upgrade().is_some());
-        assert_eq!(aligned.tick_yaw_arc(0.1), Some(true));
+        let scene = Pal4Scene::new_empty();
+        let actor = scene.get_player(1);
+        actor.set_enabled(false);
+        actor.set_visible(false);
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .set_position(&Vec3::new(23., 4., -12.))
+                .rotate_axis_angle_local(&Vec3::BACK, 21_f32.to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 13_f32.to_radians());
+            transform
+        };
+        *actor.transform().borrow_mut() = pose(7.);
+        let (matching, done) = RotatingEntity::facing(actor.clone(), 180.);
+        let (unrelated, other_done) = RotatingEntity::facing(actor.clone(), 270.);
+        let (other_slot, slot_done) = RotatingEntity::facing(scene.get_player(0), 90.);
+        let rotations = RefCell::new(HashMap::from([
+            (RotationKey::Player(1), matching),
+            (RotationKey::Player(0), other_slot),
+            (RotationKey::PlayerFacingNpc("other".into()), unrelated),
+        ]));
+        for invalid in [-1, 4] {
+            set_script_indexed_player_angle(&scene, &rotations, invalid, 24.);
+        }
+        assert_eq!(rotations.borrow().len(), 3);
+        assert!(!done.get());
+
+        set_script_indexed_player_angle(&scene, &rotations, 1, 24.);
         assert_eq!(
             actor.transform().borrow().matrix().floats(),
-            before.floats()
+            pose(7.).matrix().floats()
         );
-        drop(aligned);
-        assert!(pending.upgrade().is_none());
+        assert!(done.get());
+        assert!(!other_done.get());
+        assert_eq!(rotations.borrow().len(), 2);
+
+        let armature = ComRc::<IArmatureComponent>::from_object(
+            ArmatureComponent::new_frame_driven(actor.clone(), Vec::new()),
+        );
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let controller = Pal4ActorAnimationController::create("test".into(), loader, armature);
+        actor.add_component(
+            IPal4ActorAnimationController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+        set_script_indexed_player_angle(&scene, &rotations, 1, 24.);
+        let expected = pose(24.);
+        let transform = actor.transform();
+        for (actual, expected) in transform
+            .borrow()
+            .matrix()
+            .floats()
+            .iter()
+            .flatten()
+            .zip(expected.matrix().floats().iter().flatten())
+        {
+            assert!((actual - expected).abs() < 0.00001);
+        }
+        assert!(!actor.enabled());
+        assert!(!actor.visible());
+        assert!(!other_done.get());
+        assert!(!slot_done.get());
     }
 
     #[test]
@@ -5281,6 +6294,360 @@ mod tests {
         assert!(!RotatingEntity::npc_set_dir(npc, 267.006).aligned_npc_turn);
     }
 
+    fn script_sound_source(
+        audio: &radiance::audio::SoftwareAudioEngine,
+    ) -> Box<dyn radiance::audio::AudioMemorySource> {
+        use radiance::audio::{AudioEngine, Codec};
+
+        let mut source = audio.create_source();
+        let mut wav = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0".to_vec();
+        wav.extend([0, 16, 0, 16]);
+        source.set_data(wav, Codec::Wav);
+        source
+    }
+
+    #[test]
+    fn script_sound_passes_finite_counts_and_loops_zero_or_negative_counts() {
+        use super::ScriptSounds;
+        use radiance::audio::SoftwareAudioEngine;
+
+        for (times, audible_samples, id) in [
+            (1, 4, -1),
+            (2, 8, -1),
+            (3, 12, -1),
+            (0, 24, -1),
+            (-7, 24, 0),
+        ] {
+            let audio = SoftwareAudioEngine::new_headless(8000);
+            let mut sounds = ScriptSounds::default();
+            assert_eq!(
+                sounds.play(Ok(script_sound_source(&audio)), times).unwrap(),
+                id
+            );
+            let mut samples = [0.; 24];
+            audio.mixer().render_stereo_f32(&mut samples);
+            assert!(samples[..audible_samples].iter().all(|&s| s == 0.125));
+            assert!(samples[audible_samples..].iter().all(|&s| s == 0.));
+            sounds.update();
+            assert_eq!(sounds.current.is_some(), times == 0);
+        }
+    }
+
+    #[test]
+    fn script_sound_stops_only_the_addressed_voice_and_does_not_recycle_ids() {
+        use super::ScriptSounds;
+        use radiance::audio::{AudioEngine, SoftwareAudioEngine};
+
+        let audio = SoftwareAudioEngine::new_headless(8000);
+        let source = || Ok(script_sound_source(&audio));
+        let mut unrelated = script_sound_source(&audio);
+        unrelated.play(true);
+        let sample = || {
+            audio.update(0.);
+            let mut stereo = [0.; 2];
+            audio.mixer().render_stereo_f32(&mut stereo);
+            stereo[0]
+        };
+
+        let mut sounds = ScriptSounds::default();
+        assert_eq!(sounds.play(source(), 0).unwrap(), -1);
+        assert_eq!(sounds.play(source(), 0).unwrap(), -1);
+        assert_eq!(sounds.play(source(), -1).unwrap(), 0);
+        assert_eq!(sample(), 0.5);
+        sounds.stop_id(-1);
+        sounds.stop_id(99);
+        sounds.stop();
+        assert_eq!(sample(), 0.375);
+
+        assert!(
+            sounds
+                .play(Err(anyhow::anyhow!("missing WAV")), -1)
+                .is_err()
+        );
+        assert_eq!(sounds.play(source(), -1).unwrap(), 1);
+        sounds.stop_id(0);
+        sounds.stop_id(0);
+        assert_eq!(sample(), 0.375);
+
+        sounds.tracked.get_mut(&1).unwrap().stop();
+        sounds.update();
+        sounds.stop_id(1);
+        assert_eq!(sample(), 0.25);
+        assert_eq!(sounds.play(source(), -1).unwrap(), 2);
+        sounds.stop_id(2);
+
+        assert_eq!(sounds.play(source(), 0).unwrap(), -1);
+        assert!(sounds.play(Err(anyhow::anyhow!("missing WAV")), 1).is_err());
+        sounds.stop();
+        assert_eq!(sample(), 0.375);
+    }
+
+    #[test]
+    fn script_music_fades_current_and_retiring_voices_independently() {
+        use super::BgmVoice;
+        use radiance::audio::{AudioEngine, Codec, SoftwareAudioEngine};
+
+        let audio = SoftwareAudioEngine::new_headless(8000);
+        let start = |looping, fade_in| {
+            let mut source = audio.create_source();
+            let mut wav = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x10\0\0\0".to_vec();
+            wav.extend([0, 32].repeat(8));
+            source.set_data(wav, Codec::Wav);
+            BgmVoice::new(source, looping, fade_in)
+        };
+        let sample = || {
+            let mut stereo = [0.; 2];
+            audio.mixer().render_stereo_f32(&mut stereo);
+            stereo[0]
+        };
+        let mut outgoing = start(true, 0.1);
+        assert_eq!(sample(), 0.25, "fade is disabled at the cutoff");
+        assert!(outgoing.fade_out(1.));
+        let mut incoming = start(true, 2.5);
+        assert_eq!(sample(), 0.25);
+        assert!(incoming.update(0.5));
+        assert!(outgoing.update(0.5));
+        assert!((sample() - 0.175).abs() < 0.0001);
+        assert!(incoming.update(0.5));
+        assert!(!outgoing.update(0.5));
+        assert!((sample() - 0.1).abs() < 0.0001);
+        assert!(!incoming.fade_out(0.1));
+        assert_eq!(sample(), 0.);
+    }
+
+    #[test]
+    fn script_music_voice_plays_a_one_shot_without_restarting() {
+        use super::BgmVoice;
+        use radiance::audio::{AudioEngine, Codec, SoftwareAudioEngine};
+
+        let audio = SoftwareAudioEngine::new_headless(8000);
+        let mut source = audio.create_source();
+        let mut wav = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0".to_vec();
+        wav.extend([0, 32, 0, 32]);
+        source.set_data(wav, Codec::Wav);
+        let mut voice = BgmVoice::new(source, false, 0.);
+        let mut samples = [0.; 16];
+        audio.mixer().render_stereo_f32(&mut samples);
+        assert_eq!(&samples[..4], &[0.25; 4]);
+        assert_eq!(&samples[4..], &[0.; 12]);
+        assert!(!voice.update(0.1));
+    }
+
+    #[test]
+    fn current_player_movement_writes_linear_xyz_and_clamps_an_overrun() {
+        use super::TimedActorPosition;
+
+        let mut movement = TimedActorPosition::new(
+            Vec3::new(10.0, 20.0, 30.0),
+            Vec3::new(40.0, 50.0, 60.0),
+            3.0,
+        );
+        let done = movement.done.clone();
+
+        let half = movement.advance(1.5);
+        assert_eq!([half.x, half.y, half.z], [25.0, 35.0, 45.0]);
+        assert!(!done.get());
+
+        let end = movement.advance(2.0);
+        assert_eq!([end.x, end.y, end.z], [40.0, 50.0, 60.0]);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn current_player_movement_compares_before_rounding_elapsed() {
+        use super::TimedActorPosition;
+
+        let mut movement =
+            TimedActorPosition::new(Vec3::new_zeros(), Vec3::new(1.0, 2.0, 3.0), 1.0);
+        movement.elapsed = 1.0_f32.next_down();
+
+        movement.advance(f32::EPSILON * 0.375);
+        assert_eq!(movement.elapsed, 1.0);
+        assert!(!movement.done.get());
+        movement.advance(f32::EPSILON);
+        assert!(movement.done.get());
+    }
+
+    #[test]
+    fn npc_flight_uses_native_speed_and_full_vector_facing() {
+        use super::{NpcFlight, yaw_from_transform};
+        use radiance::scene::CoreEntity;
+
+        let npc = CoreEntity::create("test NPC".into(), true);
+        let target = Vec3::new(-30.0, 60.0, 20.0);
+        let mut flight = NpcFlight::start(npc.clone(), target).unwrap();
+        assert_eq!(flight.position.duration, 1.0144928);
+        assert!((yaw_from_transform(&npc).rem_euclid(360.0) - 286.60168).abs() < 0.0001);
+        assert!(flight.tick(flight.position.duration * 0.5));
+        let halfway = npc.transform().borrow().position();
+        assert_eq!([halfway.x, halfway.y, halfway.z], [-15.0, 30.0, 10.0]);
+        assert!(!flight.tick(flight.position.duration));
+        let end = npc.transform().borrow().position();
+        assert_eq!([end.x, end.y, end.z], [-30.0, 60.0, 20.0]);
+    }
+
+    #[test]
+    fn npc_flight_zero_distance_finishes_without_publishing_position() {
+        use super::NpcFlight;
+        use radiance::scene::CoreEntity;
+
+        let npc = CoreEntity::create("test NPC".into(), true);
+        let mut flight = NpcFlight::start(npc.clone(), Vec3::new_zeros()).unwrap();
+        assert!(!flight.position.done.get());
+        npc.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(1.0, 2.0, 3.0));
+        assert!(!flight.tick(0.25));
+        let position = npc.transform().borrow().position();
+        assert_eq!([position.x, position.y, position.z], [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor animations; set PAL4_ASSET_ROOT"]
+    fn stock_npc_flight_keeps_c02_on_arrival_and_selects_c01_on_interruption() {
+        use super::{
+            IPal4ActorAnimationControllerExt, NpcFlight, Pal4ActorAnimation,
+            actor_animation_controller,
+        };
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+        );
+        let npc = loader.load_actor("test NPC", "101", None).unwrap();
+        let controller = actor_animation_controller(&npc).unwrap();
+        let mut arrival = NpcFlight::start(npc.clone(), Vec3::new(0.0, 0.0, 69.0)).unwrap();
+        assert_eq!(controller.current(), Pal4ActorAnimation::Walk);
+        assert!(!arrival.tick(2.0));
+        assert_eq!(controller.current(), Pal4ActorAnimation::Walk);
+
+        let old = NpcFlight::start(npc.clone(), Vec3::new(0.0, 0.0, 0.0)).unwrap();
+        let old_done = old.position.done.clone();
+        let replacement = NpcFlight::start(npc, Vec3::new(0.0, 0.0, 138.0)).unwrap();
+        old.interrupt();
+        assert!(old_done.get());
+        assert!(!replacement.position.done.get());
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+    }
+
+    #[test]
+    fn end_move_waits_for_ground_controller_and_only_same_key_replaces_it() {
+        use super::{ActorId, EndMoveWaiter, HashMap, MovingEntity};
+        use radiance::scene::CoreEntity;
+
+        let player = ActorId::Player(1);
+        let other = ActorId::Player(2);
+        let motion = || MovingEntity {
+            entity: CoreEntity::create("player".into(), true),
+            target: Vec3::new(100.0, 0.0, 0.0),
+            tween_speed: 75.,
+            reverse_facing: false,
+            npc_walk: None,
+            npc_ground: None,
+            cancelled: false,
+        };
+        let mut moving = HashMap::from([(player.clone(), motion()), (other.clone(), motion())]);
+        let mut waiters = Vec::new();
+        let current = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), true);
+        let indexed = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), false);
+        assert!(waiters[0].poll(&moving, |_| panic!("must not select idle while moving")));
+        assert!(!current.get() && !indexed.get());
+
+        let replacement = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), true);
+        assert!(current.get());
+        assert!(!indexed.get() && !replacement.get());
+        assert!(!moving.contains_key(&player) && moving.contains_key(&other));
+        let mut idle = Vec::new();
+        waiters.retain(|task| task.poll(&moving, |actor| idle.push(actor.clone())));
+        assert_eq!(idle, [player.clone(), player]);
+        assert!(waiters.is_empty() && indexed.get() && replacement.get());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor animations; set PAL4_ASSET_ROOT"]
+    fn stock_end_move_selects_c01_or_z01_when_idle() {
+        use super::{Pal4ActorAnimation, Pal4ActorAnimationController, actor_animation_controller};
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+        );
+        assert!(loader.load_animation("401", "C01").is_err());
+        for (model, action) in [("101", "C02"), ("401", "Z02")] {
+            let actor = loader.load_actor("test actor", model, None).unwrap();
+            let controller = actor_animation_controller(&actor).unwrap();
+            let inner = controller.inner::<Pal4ActorAnimationController>();
+            inner.play_script_action(action, 0).unwrap();
+            assert_ne!(inner.current(), Pal4ActorAnimation::Idle);
+            inner.play_end_move_idle().unwrap();
+            assert_eq!(inner.current(), Pal4ActorAnimation::Idle);
+        }
+    }
+
+    #[test]
+    fn indexed_run_to_advances_at_140_and_snaps_to_its_target() {
+        use super::MovingEntity;
+        use radiance::scene::CoreEntity;
+
+        let target = Vec3::new(160., 0., 0.);
+        let run = MovingEntity::player_tween(
+            CoreEntity::create("player".into(), true),
+            target,
+            true,
+            false,
+        );
+        assert!(!run.step(run.tween_speed() * 0.5));
+        assert!((run.entity.transform().borrow().position().x - 70.).abs() < 1e-5);
+        assert!(run.step(run.tween_speed()));
+        assert_eq!(run.entity.transform().borrow().position().x, target.x);
+    }
+
+    #[test]
+    fn backward_party_walk_reverses_facing_without_changing_travel_or_completion() {
+        use super::MovingEntity;
+        use radiance::scene::CoreEntity;
+
+        let target = Vec3::new(65.9409, 0.6808, 11.7467);
+        let motion = |name: &str, reverse_facing| {
+            MovingEntity::player_tween(
+                CoreEntity::create(name.into(), true),
+                target,
+                false,
+                reverse_facing,
+            )
+        };
+        let walk = motion("walk", false);
+        let back = motion("back", true);
+
+        for frame in 0..120 {
+            let walk_done = walk.step(walk.tween_speed() / 60.);
+            let back_done = back.step(back.tween_speed() / 60.);
+            assert_eq!(walk_done, back_done);
+
+            let walk_transform = walk.entity.transform();
+            let back_transform = back.entity.transform();
+            let walk_pose = walk_transform.borrow();
+            let back_pose = back_transform.borrow();
+            let position = walk_pose.position();
+            assert_eq!(Vec3::sub(&position, &back_pose.position()).norm2(), 0.);
+            for axis in [0, 2] {
+                let combined = walk_pose.matrix()[axis][2] + back_pose.matrix()[axis][2];
+                assert!(combined.abs() < 1e-5);
+            }
+            if walk_done {
+                assert!(frame > 0);
+                assert_eq!(Vec3::sub(&position, &target).norm2(), 0.);
+                return;
+            }
+            assert!(walk_pose.matrix()[0][2] > 0.);
+        }
+        panic!("party walks did not complete");
+    }
+
     #[test]
     fn block_reentry_discards_outgoing_npc_motion() {
         use super::{ActorId, MovingEntity, NpcWalkPhase, discard_block_npc_motion};
@@ -5290,7 +6657,8 @@ mod tests {
         let motion = |name: &str, npc_walk, run| MovingEntity {
             entity: CoreEntity::create(name.into(), true),
             target: Vec3::new(100., 0., 0.),
-            run,
+            tween_speed: if run { 150. } else { 75. },
+            reverse_facing: false,
             npc_walk,
             npc_ground: None,
             cancelled: false,
@@ -5330,7 +6698,8 @@ mod tests {
                         MovingEntity {
                             entity: scene.get_player(slot),
                             target: Vec3::new(100., 10., 20.),
-                            run: false,
+                            tween_speed: 75.,
+                            reverse_facing: false,
                             npc_walk: None,
                             npc_ground: None,
                             cancelled: false,
@@ -5515,6 +6884,114 @@ mod tests {
             Rc::default(),
             Rc::default(),
         ))
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn trade_host_waits_through_child_close_and_submits_the_authored_callback() {
+        use super::*;
+        use crate::{
+            openpal4::{object_blend::tests::Factory, scripting},
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        let mut vm = headless_npc_vm();
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            Factory::default(),
+        ))));
+        vm.vm_context.session().set_texture_cache(cache);
+        let scene = vm.vm_context.loader.load_script_module("Q09").unwrap();
+        vm.vm_context.scene.borrow_mut().module = Some(scene);
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giStartTradeSystem")
+            .unwrap();
+        let task = vm.push_object("Buiness_Q09_5003".into());
+        let shop = vm.push_object("shop005".into());
+        vm.stack_push(task as u32);
+        vm.stack_push(shop as u32);
+        let GlobalFunctionState::WaitNextSlice(mut resume) = bindings.call_function(&mut vm, slot)
+        else {
+            panic!("giStartTradeSystem did not suspend");
+        };
+        let trade = vm.vm_context.trade.as_mut().unwrap();
+        trade.selector_click("BtnBuyProp");
+        trade.close_child();
+        assert!(matches!(resume(&mut vm, 0.01), ContinuationState::Loop));
+        let (module, name) = vm
+            .vm_context
+            .trade
+            .as_mut()
+            .unwrap()
+            .selector_click("BtnTask")
+            .unwrap();
+        assert!(vm.start_task_script(module, &name));
+        assert!(vm.has_task_scripts());
+        assert!(matches!(
+            resume(&mut vm, 0.01),
+            ContinuationState::Completed
+        ));
+        assert!(vm.vm_context.trade.is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn random_talk_hosts_preserve_the_open_dialog_and_wait_for_acknowledgement() {
+        use super::*;
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let vm = RefCell::new(headless_npc_vm());
+        let ui = vm.borrow().vm_context.ui.clone();
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let bindings = scripting::create_context();
+        ui.update(0.01, |_| {
+            let mut vm = vm.borrow_mut();
+            let rng = vm.vm_context.loader.crt_random();
+            rng.set_seed_override(Some(1));
+            for text in ["first", "selected"] {
+                let handle = vm.push_object(text.into());
+                vm.stack_push(handle as u32);
+                bindings.call_function(&mut vm, 240);
+                vm.set_object(handle, "changed source".into());
+            }
+            let GlobalFunctionState::WaitNextSlice(mut first) =
+                bindings.call_function(&mut vm, 241)
+            else {
+                panic!("random talk must wait for the scenario dialog");
+            };
+            assert_eq!(vm.vm_context.dialog_snapshot().text, "selected");
+            bindings.call_function(&mut vm, 242);
+            let handle = vm.push_object("not shown".into());
+            vm.stack_push(handle as u32);
+            bindings.call_function(&mut vm, 240);
+            let GlobalFunctionState::WaitNextSlice(mut busy) = bindings.call_function(&mut vm, 241)
+            else {
+                panic!("random talk must also wait on an existing scenario dialog");
+            };
+            assert_eq!((*rng.state() >> 16) & 0x7fff, 18467);
+            bindings.call_function(&mut vm, 242);
+            assert_eq!(vm.vm_context.dialog_snapshot().text, "selected");
+            assert!(matches!(first(&mut vm, 0.01), ContinuationState::Loop));
+            assert!(matches!(busy(&mut vm, 0.01), ContinuationState::Loop));
+            vm.vm_context.set_fast_forward(true);
+            assert!(matches!(first(&mut vm, 0.01), ContinuationState::Completed));
+            assert!(matches!(busy(&mut vm, 0.01), ContinuationState::Completed));
+            assert!(!vm.vm_context.dialog_snapshot().open);
+        });
     }
 
     #[test]
@@ -5789,6 +7266,97 @@ mod tests {
         }
         let mut arc = super::FacingArc::new(269.99613, 89.99613);
         assert!((arc.step(0.1).unwrap().0 - 225.89612).abs() < 0.0001);
+    }
+
+    #[test]
+    fn actor_facing_turn_publishes_native_steps_before_release() {
+        let entity = radiance::scene::CoreEntity::create("player".into(), true);
+        let target = gob_facing_yaw(Vec3::new(30., 40., 0.));
+        let (mut turn, done) = super::RotatingEntity::facing(entity.clone(), target);
+        for (finished, expected) in [(false, 44.1), (false, 88.2), (true, 89.99613)] {
+            assert_eq!(turn.tick_facing(0.1), Some(finished));
+            assert!((super::yaw_from_transform(&entity) - expected).abs() < 0.0001);
+            assert!(!done.get());
+        }
+        drop(turn);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn actor_facing_no_turn_completes_when_ticked_without_writing_yaw() {
+        let entity = radiance::scene::CoreEntity::create("npc".into(), true);
+        let (mut turn, done) = super::RotatingEntity::facing(entity.clone(), 0.004);
+        assert!(!done.get());
+        assert_eq!(turn.tick_facing(0.1), Some(true));
+        assert_eq!(super::yaw_from_transform(&entity), 0.);
+        drop(turn);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn npc_reset_dir_queues_authored_yaw_and_preserves_aligned_pose() {
+        let actor = radiance::scene::CoreEntity::create("4001".into(), true);
+        actor
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 180_f32.to_radians());
+        let (mut turn, done) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
+        let yaw = || super::yaw_from_transform(&actor).rem_euclid(360.);
+        assert!((yaw() - 180.).abs() < 0.001);
+        for (finished, expected) in [(false, 224.1), (false, 268.2), (true, 269.)] {
+            assert_eq!(turn.tick_facing(0.1), Some(finished));
+            assert!((yaw() - expected).abs() < 0.001);
+            assert!(!done.get());
+        }
+        drop(turn);
+        assert!(done.get());
+
+        let before = *actor.transform().borrow().matrix();
+        let (mut aligned, done) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
+        assert!(!done.get());
+        assert_eq!(aligned.tick_facing(0.1), Some(true));
+        assert_eq!(
+            actor.transform().borrow().matrix().floats(),
+            before.floats()
+        );
+        drop(aligned);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn actor_facing_indexed_lookup_selects_the_authored_slot_and_requires_both_actors() {
+        use super::{Pal4Scene, indexed_facing_actors};
+
+        let scene = Pal4Scene::new_empty();
+        let npc = radiance::scene::CoreEntity::create("4001".into(), true);
+        npc.add_tag(crate::openpal4::scene::TAG_NPC);
+        scene.scene.add_entity(npc.clone());
+
+        for slot in [0, 2] {
+            let (selected, player, target) = indexed_facing_actors(&scene, slot, "4001").unwrap();
+            assert_eq!(selected, slot as usize);
+            assert_eq!(player.ptr_value(), scene.get_player(selected).ptr_value());
+            assert_eq!(target.ptr_value(), npc.ptr_value());
+        }
+        assert!(indexed_facing_actors(&scene, 0, "unloaded").is_none());
+        for slot in [-1, 4] {
+            assert!(indexed_facing_actors(&scene, slot, "4001").is_none());
+        }
+    }
+
+    #[test]
+    fn actor_facing_indexed_party_requires_both_authored_slots() {
+        use super::{Pal4Scene, indexed_facing_party};
+
+        let scene = Pal4Scene::new_empty();
+        let (slot, source, target) = indexed_facing_party(&scene, 0, 2).unwrap();
+        assert_eq!(slot, 0);
+        assert_eq!(source.ptr_value(), scene.get_player(0).ptr_value());
+        assert_eq!(target.ptr_value(), scene.get_player(2).ptr_value());
+        for invalid in [-1, 4] {
+            assert!(indexed_facing_party(&scene, invalid, 2).is_none());
+            assert!(indexed_facing_party(&scene, 0, invalid).is_none());
+        }
     }
 
     #[test]
@@ -6131,83 +7699,6 @@ mod tests {
         recorder.calls.borrow_mut().clear();
         vm.vm_context().draw_obstacle_damage_labels(&ui);
         assert!(recorder.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn npc_ground_waiter_tracks_its_task_across_run_and_back_replacement() {
-        use super::{
-            ActorId, NpcFloor, NpcWalkPhase, Rc, ScriptNpcGroundMotion, schedule_npc_ground_move,
-        };
-        use radiance::scene::CoreEntity;
-        use std::collections::HashMap;
-
-        let start = Vec3::new(1., 0., 1.);
-        let goal = Vec3::new(2., 0., 2.);
-        let floor = Rc::new(
-            NpcFloor::from_triangles(vec![[
-                Vec3::new(0., 0., 0.),
-                Vec3::new(0., 0., 10.),
-                Vec3::new(10., 0., 0.),
-            ]])
-            .unwrap(),
-        );
-        let key = ActorId::Npc("MN004".into());
-        let first_actor = CoreEntity::create("MN004".into(), true);
-        let replacement = CoreEntity::create("MN004".into(), true);
-        let mut moving = HashMap::new();
-        let mut submit = |actor, motion| {
-            let route = floor.route(start, goal, 0.).unwrap();
-            let task = schedule_npc_ground_move(
-                &mut moving,
-                key.clone(),
-                actor,
-                goal,
-                floor.clone(),
-                route,
-                motion,
-            );
-            let stopped = matches!(moving[&key].npc_walk, Some(NpcWalkPhase::Arrived));
-            (task, stopped)
-        };
-        let (first, stopped) = submit(first_actor.clone(), ScriptNpcGroundMotion::Run);
-        assert!(!stopped && !first.get());
-        let (second, stopped) = submit(first_actor, ScriptNpcGroundMotion::Back);
-        assert!(stopped && first.get() && !second.get());
-        let (third, stopped) = submit(replacement, ScriptNpcGroundMotion::Back);
-        assert!(!stopped && second.get() && !third.get());
-        moving.remove(&key);
-        assert!(third.get());
-    }
-
-    #[test]
-    #[ignore = "requires original PAL4 M18/1 floor; set PAL4_ASSET_ROOT"]
-    fn npc_run_stock_m18_route_projects_the_script_destination() {
-        use super::NpcFloor;
-        use crate::openpal4::npc_navigation::RouteUpdate;
-
-        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
-        let bytes =
-            std::fs::read(root.join("gamedata/scenedata/scenedata/M18/1/1_floor.dff")).unwrap();
-        let floor = NpcFloor::from_clumps(&fileformats::rwbs::read_dff(&bytes).unwrap()).unwrap();
-        let start = Vec3::new(1323.4556, 24.663849, -568.1366);
-        let goal = Vec3::new(1392.5776, 23.7657, -592.1538);
-        let mut route = floor.route(start, goal, 25.).unwrap();
-        let mut position = start;
-        for _ in 0..120 {
-            match route.update(&floor, 140. / 60., |_, _| true) {
-                RouteUpdate::Moved { position: next, .. } => position = next,
-                RouteUpdate::Active => {}
-                RouteUpdate::Finished => {
-                    let expected = Vec3::new(goal.x, 23.752264, goal.z);
-                    assert!(
-                        Vec3::sub(&position, &expected).norm() < 0.001,
-                        "{position:?}"
-                    );
-                    return;
-                }
-            }
-        }
-        panic!("M18 run did not finish");
     }
 
     #[test]
@@ -7244,6 +8735,63 @@ mod tests {
     }
 
     #[test]
+    fn camera_tail_yaw_preserves_main_camera_framing() {
+        use super::*;
+
+        let target = Vec3::new(17., -23., 91.);
+        let radius = 132.;
+        for (yaw, facing, actor_pitch, expected_yaw) in [
+            (0., 0., 0., 0.),
+            (70., 145., 0., 145.0007),
+            (210., 137., 0., 136.9997),
+            (122.0665, 137., 60., 183.7282),
+        ] {
+            let mut player = Transform::new();
+            player
+                .rotate_axis_angle_local(&Vec3::UP, f32::to_radians(facing))
+                .rotate_axis_angle_local(&Vec3::EAST, f32::to_radians(actor_pitch))
+                .set_position(&Vec3::new(70., 300., -9.));
+            let (_, at) = camera_matrix_from_ypr(yaw, 25., 14., target);
+            let eye = Vec3::sub(&target, &Vec3::scalar_mul(radius, &at));
+            let (matrix, _) = camera_matrix_from_ypr(yaw, 25., 14., eye);
+            let mut camera = Transform::new();
+            camera.set_matrix(matrix);
+
+            let mut state = Pal4PersistentState::new("OpenPAL4".into());
+            let rotation = (yaw - 225.).to_radians();
+            state.set_camera_orbit(rotation, 100., 250.);
+            state.set_camera_target(Some(target));
+            state.set_camera_auto_seek(false);
+            apply_main_camera_yaw_correction(&mut camera, target, &player, &mut state);
+
+            let (actual_yaw, pitch, roll) = camera_ypr_deg(&camera);
+            let yaw_error = (actual_yaw - expected_yaw + 180.).rem_euclid(360.) - 180.;
+            assert!(yaw_error.abs() < 0.01, "initial yaw {yaw}: {actual_yaw}");
+            assert!((pitch - 25.).abs() < 0.01 && (roll - 14.).abs() < 0.01);
+            let offset = Vec3::sub(&camera.position(), &target);
+            assert!((offset.norm() - radius).abs() < 0.01);
+            assert!(camera_forward_faces_target(&camera, target));
+            assert_eq!(state.camera_orbit()[1..], [100., 250.]);
+            assert_eq!(
+                Vec3::sub(&state.camera_target().unwrap(), &target).norm2(),
+                0.
+            );
+            assert!(!state.camera_follows_player(state.leader()));
+            if yaw == 0. {
+                assert_eq!(
+                    [0, 1, 2, 3].map(|row| camera.matrix()[row]),
+                    [0, 1, 2, 3].map(|row| matrix[row])
+                );
+                assert_eq!(state.camera_orbit()[0], rotation);
+            } else {
+                let (sin, cos) = (state.camera_orbit()[0] + std::f32::consts::FRAC_PI_4).sin_cos();
+                assert!((sin - offset.x / offset.x.hypot(offset.z)).abs() < 0.001);
+                assert!((cos - offset.z / offset.x.hypot(offset.z)).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 scene script and audio; set PAL4_ASSET_ROOT"]
     fn original_q03_inn_choice_and_paid_rest() {
@@ -8032,6 +9580,81 @@ mod tests {
         }
     }
     #[test]
+    fn gob_scale_interpolates_absolute_axes_without_resetting_pose() {
+        use super::{Cell, GobScaleTask, Rc};
+
+        let object = radiance::scene::CoreEntity::create("surface".into(), true);
+        let transform = object.transform();
+        let position = Vec3::new(15., 23., 37.);
+        let from = Vec3::new(0.5, 1., 1.5);
+        transform
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2)
+            .scale_local(&from)
+            .set_position(&position);
+        let completed = Rc::new(Cell::new(false));
+        let mut task = GobScaleTask {
+            object,
+            from: GobScaleTask::basis_lengths(transform.borrow().matrix()),
+            target: 2.,
+            duration: 1.5,
+            elapsed: 0.,
+            completed: completed.clone(),
+        };
+
+        assert!(!task.advance(0.75));
+        assert!(!completed.get());
+        let mid = transform.borrow();
+        let axes = GobScaleTask::basis_lengths(mid.matrix());
+        assert!((axes.x - 1.25).abs() < 0.00001);
+        assert!((axes.y - 1.5).abs() < 0.00001);
+        assert!((axes.z - 1.75).abs() < 0.00001);
+        assert!(mid.matrix()[0][2].abs() > 1.7);
+        assert_eq!(Vec3::sub(&mid.position(), &position).norm(), 0.);
+        drop(mid);
+
+        assert!(task.advance(1.));
+        drop(task);
+        assert!(completed.get());
+        let end = transform.borrow();
+        let axes = GobScaleTask::basis_lengths(end.matrix());
+        assert!((axes.x - 2.).abs() < 0.00001);
+        assert!((axes.y - 2.).abs() < 0.00001);
+        assert!((axes.z - 2.).abs() < 0.00001);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn gob_scale_stock_surface_has_a_loaded_model() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        use super::gob_scale_model_loaded;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = vfs
+            .read_to_end("/gamedata/scenedata/M10/1/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(gob)).unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().ok().as_deref() == Some("surface01"))
+            .unwrap();
+        let (model, _) = eft_fixture_loader(vfs)
+            .load_object_model(
+                "surface01",
+                &entry.folder.to_string().unwrap(),
+                &entry.file_name.to_string().unwrap(),
+                false,
+            )
+            .expect("stock scripted object model");
+        model.load();
+        assert!(gob_scale_model_loaded(&model));
+    }
+
+    #[test]
     fn actor_blend_out_hides_at_completion_but_blend_in_does_not_reinsert() {
         use super::{ActorBlend, Pal4Scene};
         use radiance::scene::CoreEntity;
@@ -8310,8 +9933,10 @@ mod tests {
         let expected_baseline = normalize_track_name(day_track.as_deref().unwrap());
         assert_eq!(ctx.bgm_current.as_deref(), Some(expected_baseline.as_str()));
 
-        ctx.play_script_bgm("p01-1").unwrap();
+        ctx.play_script_bgm("p01-1", 1, 2.5, 4.).unwrap();
         assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
+        assert_eq!(ctx.script_music_stop_policy, 1);
+        assert_eq!(ctx.script_music_deferred_fade, 4.);
 
         // `giArenaMusicStop` must not interrupt active script music.
         ctx.stop_arena_bgm();
@@ -8323,11 +9948,23 @@ mod tests {
         assert_eq!(ctx.bgm_current.as_deref(), Some(expected_baseline.as_str()));
 
         // `giScriptMusicStop(2, _)` keeps script music playing until next block load.
-        ctx.play_script_bgm("p01-1").unwrap();
+        ctx.play_script_bgm("p01-1", 3, 0., 0.).unwrap();
+        ctx.stop_script_bgm(1, 2.5);
+        assert!(ctx.script_music_active);
+        assert_eq!(ctx.script_music_stop_policy, 1);
+        assert_eq!(ctx.script_music_deferred_fade, 2.5);
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
         ctx.stop_script_bgm(2, 0.0);
         assert!(ctx.script_music_active);
         assert_eq!(ctx.script_music_stop_policy, 2);
         assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
+
+        let baseline = ctx.bgm_baseline_track.take().unwrap();
+        ctx.stop_script_bgm(0, 2.5);
+        assert!(ctx.script_music_active, "no baseline takes ownership");
+        assert!(ctx.bgm_current.is_none());
+        assert!(!ctx.bgm_fading_out.is_empty());
+        ctx.bgm_baseline_track = Some(baseline);
 
         // `giArenaMusicStop` stops arena BGM once script music is inactive.
         ctx.stop_script_bgm(0, 0.0);

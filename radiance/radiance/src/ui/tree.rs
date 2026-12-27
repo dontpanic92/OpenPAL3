@@ -158,6 +158,8 @@ pub enum ControlKind {
     },
     ListBox {
         items: Vec<String>,
+        /// Optional exclusive logical row ends, one per label, for repeated rows.
+        row_ends: Vec<usize>,
         selected: Option<usize>,
         row_height: f32,
         visible_rows: Option<usize>,
@@ -328,6 +330,7 @@ impl UiNode {
     pub fn set_list_items(&mut self, items: Vec<String>, selected: Option<usize>) {
         if let ControlKind::ListBox {
             items: dst,
+            row_ends,
             selected: sel,
             scroll,
             visible_rows,
@@ -335,6 +338,7 @@ impl UiNode {
         } = &mut self.kind
         {
             *dst = items;
+            row_ends.clear();
             *sel = selected.filter(|&row| row < dst.len());
             let visible = visible_rows.unwrap_or(1).max(1);
             *scroll = (*scroll).min(dst.len().saturating_sub(visible));
@@ -350,12 +354,14 @@ impl UiNode {
     pub fn ensure_list_row_visible(&mut self, row: usize) {
         if let ControlKind::ListBox {
             items,
+            row_ends,
             scroll,
             visible_rows,
             ..
         } = &mut self.kind
         {
-            if row >= items.len() {
+            let len = row_ends.last().copied().unwrap_or(items.len());
+            if row >= len {
                 return;
             }
             let visible = visible_rows.unwrap_or(1).max(1);
@@ -364,7 +370,7 @@ impl UiNode {
             } else if row >= *scroll + visible {
                 *scroll = row + 1 - visible;
             }
-            *scroll = (*scroll).min(items.len().saturating_sub(visible));
+            *scroll = (*scroll).min(len.saturating_sub(visible));
         }
     }
 
@@ -803,12 +809,14 @@ impl UiTree {
         if let Some(node) = self.node_mut(id) {
             if let ControlKind::ListBox {
                 items: dst,
+                row_ends,
                 selected,
                 scroll,
                 ..
             } = &mut node.kind
             {
                 *dst = items;
+                row_ends.clear();
                 if let Some(sel) = *selected {
                     if sel >= dst.len() {
                         *selected = None;
@@ -982,17 +990,18 @@ impl UiTree {
                         }
                         ControlKind::ListBox {
                             items,
+                            row_ends,
                             scroll,
                             row_height,
                             ..
                         } => {
                             let visible_rows =
                                 (node.rect.height / row_height.max(1.0)).floor().max(1.0) as usize;
-                            let max_scroll = items.len().saturating_sub(visible_rows);
-                            let next = (*scroll as isize + delta.signum() as isize)
-                                .clamp(0, max_scroll as isize)
-                                as usize;
-                            *scroll = next;
+                            let len = row_ends.last().copied().unwrap_or(items.len());
+                            let max_scroll = len.saturating_sub(visible_rows);
+                            *scroll = scroll
+                                .saturating_add_signed(delta.signum() as isize)
+                                .min(max_scroll);
                         }
                         _ => {}
                     }
@@ -1473,6 +1482,7 @@ fn render_node(
         }
         ControlKind::ListBox {
             items,
+            row_ends,
             selected,
             row_height,
             visible_rows,
@@ -1488,7 +1498,8 @@ fn render_node(
                     .floor()
                     .max(1.0) as usize
             });
-            *scroll = (*scroll).min(items.len().saturating_sub(max_visible.max(1)));
+            let len = row_ends.last().copied().unwrap_or(items.len());
+            *scroll = (*scroll).min(len.saturating_sub(max_visible.max(1)));
             let rh = row_pitch.map(|pitch| pitch * scale).unwrap_or_else(|| {
                 if let Some(v) = visible_rows {
                     rect.height / (*v).max(1) as f32
@@ -1497,13 +1508,12 @@ fn render_node(
                 }
             });
             let mut list_rows = Vec::new();
-            for (offset, label) in items
-                .iter()
-                .skip(*scroll)
-                .take(max_visible.max(1))
-                .enumerate()
-            {
-                let index = *scroll + offset;
+            for (offset, index) in (*scroll..len).take(max_visible.max(1)).enumerate() {
+                let label = if row_ends.is_empty() {
+                    &items[index]
+                } else {
+                    &items[row_ends.partition_point(|&end| end <= index)]
+                };
                 let row_y = rect.y + offset as f32 * rh;
                 if row_y + rh > rect.y + rect.height + 0.5 && row_pitch.is_none() {
                     break;
@@ -1946,6 +1956,54 @@ mod tests {
     use super::super::surface::mock::{DrawOp, MockUiSurface};
     use super::super::{SpriteFrame, SpriteSequence, UiSprite};
     use super::*;
+
+    #[test]
+    fn repeated_list_rows_scroll_and_select_by_logical_index() {
+        let boundary = i32::MAX as usize;
+        let node = UiNode::new(
+            1,
+            "items",
+            UiRect::new(0., 0., 100., 20.),
+            ControlKind::ListBox {
+                items: vec!["first".into(), "last".into()],
+                row_ends: vec![boundary, boundary + 1],
+                selected: None,
+                row_height: 20.,
+                visible_rows: None,
+                row_pitch: None,
+                scroll: boundary - 1,
+                click_sound: None,
+                activate_on_click: false,
+                style: ListBoxStyle::default(),
+            },
+        );
+        let mut tree = UiTree::from_roots(vec![node]);
+        let surface = MockUiSurface::new();
+        let events = tree.render(
+            &surface,
+            [0., 0.],
+            1.,
+            UiPointer {
+                x: 5.,
+                y: 5.,
+                clicked: true,
+                wheel: -1.,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            events,
+            [UiEvent::ListSelectionChanged {
+                id: 1,
+                name: "items".into(),
+                row: boundary,
+            }]
+        );
+        assert!(surface.ops().iter().any(|op| matches!(
+            op,
+            DrawOp::Text { text, .. } if text == "last"
+        )));
+    }
 
     #[test]
     fn button_hover_press_click_emits_events_and_picks_state_visual() {

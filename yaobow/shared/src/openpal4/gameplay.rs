@@ -279,6 +279,101 @@ pub struct PrescriptionDefinition {
 }
 
 #[derive(Debug, Default)]
+pub struct ShopCatalog {
+    shop_types: HashMap<String, i32>,
+    goods: HashMap<String, Vec<ShopGood>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopGoodsKind {
+    Equipment,
+    Property,
+    Recipe,
+}
+
+#[derive(Debug)]
+struct ShopGood {
+    id: i32,
+    kind: ShopGoodsKind,
+    plot_slot: i32,
+    minimum_plot: i32,
+}
+
+impl ShopCatalog {
+    pub fn load(vfs: &MiniFs) -> Result<Self> {
+        let bytes = vfs
+            .read_to_end("/gamedata/database/shopdb.db")
+            .context("reading PAL4 shop database")?;
+        let database = Database::read(&bytes)?;
+        let table = required_table(&database, "Good")?;
+        let mut catalog = Self::default();
+        let shops = required_table(&database, "ShopProperty")?;
+        for values in &shops.rows {
+            let row = Row {
+                table: shops,
+                values,
+            };
+            catalog
+                .shop_types
+                .insert(row.text("ID")?, row.integer("TYPE")?);
+        }
+        for values in &table.rows {
+            let row = Row { table, values };
+            let shop = row.text("SHOP_ID")?;
+            let id = row.integer("GOODS_ID")?;
+            let kind = match row.integer("GOODS_TYPE")? {
+                0 => ShopGoodsKind::Equipment,
+                1 => ShopGoodsKind::Property,
+                2 => ShopGoodsKind::Recipe,
+                kind => bail!("invalid PAL4 goods type {kind} for {shop}/{id}"),
+            };
+            catalog.goods.entry(shop).or_default().push(ShopGood {
+                id,
+                kind,
+                plot_slot: row.integer("OPEN_CONDITION")?,
+                minimum_plot: row.integer("OPEN_NUM")?,
+            });
+        }
+        Ok(catalog)
+    }
+
+    fn goods_of_kind<'a>(
+        &'a self,
+        shop: &str,
+        kind: ShopGoodsKind,
+    ) -> impl Iterator<Item = &'a ShopGood> + use<'a> {
+        self.goods
+            .get(shop)
+            .into_iter()
+            .flatten()
+            .filter(move |good| good.kind == kind)
+    }
+
+    /// The trade selector probes authored rows, not the currently unlocked stock.
+    pub fn has_category(&self, shop: &str, kind: ShopGoodsKind) -> bool {
+        self.goods_of_kind(shop, kind).next().is_some()
+    }
+
+    pub(super) fn supports_smith(&self, shop: &str) -> bool {
+        self.shop_types.get(shop) == Some(&0)
+    }
+
+    pub fn unlocked_stock<'a>(
+        &'a self,
+        shop: &str,
+        kind: ShopGoodsKind,
+        script_globals: &'a [u32],
+    ) -> impl Iterator<Item = i32> + 'a {
+        self.goods_of_kind(shop, kind).filter_map(move |good| {
+            let plot = script_globals
+                .get(good.plot_slot as usize)
+                .map_or(-1, |&value| value as i32);
+            (plot >= good.minimum_plot).then_some(good.id)
+        })
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct GameplayCatalog {
     pub roles: BTreeMap<usize, RoleDefinition>,
     pub levels: HashMap<(usize, i32), LevelDefinition>,

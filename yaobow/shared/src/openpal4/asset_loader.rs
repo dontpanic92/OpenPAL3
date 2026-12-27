@@ -610,7 +610,7 @@ impl AssetLoader {
         if let Some(pick_mesh) = pick_mesh {
             Self::add_actor_pick_meshes(pick_mesh, &chunks);
         }
-        let (entity, legs) = create_pal4_actor_entity_from_dff_chunks(
+        let (entity, materials) = create_pal4_actor_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
             std::path::Path::new(&model_path),
@@ -633,7 +633,10 @@ impl AssetLoader {
             Pal4ActorAnimationController::create(actor_name.to_string(), self.clone(), armature);
         controller
             .inner::<Pal4ActorAnimationController>()
-            .bind_leg_material(legs);
+            .bind_emotion(materials.face);
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .bind_leg_material(materials.legs);
         entity.add_component(
             IPal4ActorAnimationController::uuid(),
             controller.query_interface::<IComponent>().unwrap(),
@@ -823,8 +826,20 @@ impl AssetLoader {
     }
 
     pub fn load_run_animation(&self, actor_name: &str) -> anyhow::Result<Animation> {
+        self.load_run_animation_with_clip(actor_name)
+            .map(|(_, animation)| animation)
+    }
+
+    pub(super) fn load_run_animation_with_clip(
+        &self,
+        actor_name: &str,
+    ) -> anyhow::Result<(&'static str, Animation)> {
         self.load_animation(actor_name, "C03")
-            .or_else(|_| self.load_animation(actor_name, "C02"))
+            .map(|clip| ("C03", clip))
+            .or_else(|_| {
+                self.load_animation(actor_name, "C02")
+                    .map(|clip| ("C02", clip))
+            })
     }
 
     pub fn load_animation(&self, actor_name: &str, act_name: &str) -> anyhow::Result<Animation> {

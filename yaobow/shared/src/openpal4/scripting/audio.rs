@@ -29,10 +29,13 @@ pub(super) fn script_music_mute(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 }
 
 pub(super) fn script_music_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, str: i32, _mode: i32, _fade_in: f32, _fade_out: f32);
+    as_params!(vm, str: i32, mode: i32, fade_in: f32, deferred_fade: f32);
 
     let name = get_str(vm, str as usize).unwrap();
-    if let Err(e) = vm.vm_context.play_script_bgm(&name) {
+    if let Err(e) = vm
+        .vm_context
+        .play_script_bgm(&name, mode, fade_in, deferred_fade)
+    {
         log::error!("Failed to play bgm: {}", e);
     }
 
@@ -40,8 +43,8 @@ pub(super) fn script_music_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 }
 
 pub(super) fn script_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, flag: i32, fade_in: f32);
-    vm.vm_context.stop_script_bgm(flag, fade_in);
+    as_params!(vm, flag: i32, fade: f32);
+    vm.vm_context.stop_script_bgm(flag, fade);
     Pal4FunctionState::Completed
 }
 
@@ -55,25 +58,31 @@ pub(super) fn arena_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 }
 
 pub(super) fn sound_2d_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, name_str: i32, _times: i32);
+    as_params!(vm, name_str: i32, times: i32);
 
-    let name = get_str(vm, name_str as usize).unwrap();
-    match vm.vm_context.play_sound(&name) {
-        Ok(id) => vm.set_ret_value(id),
-        Err(e) => log::error!("Failed to play sound: {}", e),
-    }
+    let result = get_str(vm, name_str as usize)
+        .ok_or_else(|| anyhow::anyhow!("invalid sound name reference"))
+        .and_then(|name| vm.vm_context.play_script_sound(&name, times));
+    let id = match result {
+        Ok(id) => id,
+        Err(e) => {
+            log::error!("gi2DSoundPlay failed: {e}");
+            -1
+        }
+    };
+    vm.set_ret_value(id);
 
     Pal4FunctionState::Completed
 }
 
 pub(super) fn sound_2d_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    vm.vm_context.stop_all_sounds();
+    vm.vm_context.stop_script_sound();
     Pal4FunctionState::Completed
 }
 
 pub(super) fn sound_2d_stop_id(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, sound_id: i32);
-    vm.vm_context.stop_sound(sound_id);
+    vm.vm_context.stop_script_sound_id(sound_id);
 
     Pal4FunctionState::Completed
 }

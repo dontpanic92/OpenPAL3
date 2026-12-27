@@ -1,6 +1,6 @@
 use std::{cell::Cell, fmt::Display, rc::Rc};
 
-use radiance::math::Vec3;
+use radiance::{comdef::IEntityExt, math::Vec3};
 
 use crate::{
     as_params,
@@ -199,13 +199,33 @@ pub(super) fn player_garb1(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
     Pal4FunctionState::Completed
 }
 
+fn player_emotion(context: &Pal4VmContext, slot: usize, expression: Option<&str>) {
+    let player = context.scene.borrow().try_get_player(slot);
+    if let Some(controller) = player.as_ref().and_then(actor_animation_controller) {
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        if let Some(expression) = expression {
+            actor.set_emotion(expression);
+        } else {
+            actor.reset_emotion();
+        }
+    } else {
+        log::debug!("PAL4 emotion: party slot {slot} has no actor");
+    }
+}
+
 pub(super) fn player_set_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _player_id: i32, _emotion_file_str: i32);
+    as_params!(vm, player_id: i32, expression: i32);
+    if let Some(expression) = get_str(vm, expression as usize) {
+        player_emotion(vm.vm_context(), player_id as usize, Some(&expression));
+    } else {
+        log::warn!("giPlayerSetEmotion: invalid expression string");
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn player_reset_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _player_id: i32);
+    as_params!(vm, player_id: i32);
+    player_emotion(vm.vm_context(), player_id as usize, None);
     Pal4FunctionState::Completed
 }
 
@@ -213,14 +233,22 @@ pub(super) fn player_current_set_emotion(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, _emotion_file_str: i32);
+    as_params!(vm, expression: i32);
+    if let Some(expression) = get_str(vm, expression as usize) {
+        let context = vm.vm_context();
+        player_emotion(context, context.leader(), Some(&expression));
+    } else {
+        log::warn!("giPlayerCurrentSetEmotion: invalid expression string");
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn player_current_reset_emotion(
     _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
+    vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
+    let context = vm.vm_context();
+    player_emotion(context, context.leader(), None);
     Pal4FunctionState::Completed
 }
 
@@ -231,7 +259,10 @@ pub(super) fn lingsha_legs_injured(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
     Pal4FunctionState::Completed
 }
 
-pub(super) fn lingsha_legs_healing(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn lingsha_legs_healing(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
     lingsha_leg_texture(vm.vm_context(), None);
     Pal4FunctionState::Completed
 }
@@ -246,12 +277,37 @@ fn lingsha_leg_texture(context: &Pal4VmContext, replacement: Option<&str>) {
 }
 
 pub(super) fn npc_set_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _npc_file_str:i32,_emotion_file_str:i32);
+    as_params!(vm, name: i32, expression: i32);
+    if let (Some(name), Some(expression)) = (
+        get_str(vm, name as usize),
+        get_str(vm, expression as usize),
+    ) {
+        if let Some(controller) = vm.vm_context().scene.borrow().get_npc_controller(&name) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .set_emotion(&expression);
+        } else {
+            log::debug!("giNpcSetEmotion: no actor named {name:?}");
+        }
+    } else {
+        log::warn!("giNpcSetEmotion: invalid NPC name or expression string");
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn npc_reset_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_npc_file_str:i32);
+    as_params!(vm, name: i32);
+    if let Some(name) = get_str(vm, name as usize) {
+        if let Some(controller) = vm.vm_context().scene.borrow().get_npc_controller(&name) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .reset_emotion();
+        } else {
+            log::debug!("giNpcResetEmotion: no actor named {name:?}");
+        }
+    } else {
+        log::warn!("giNpcResetEmotion: invalid NPC name string");
+    }
     Pal4FunctionState::Completed
 }
 
@@ -284,9 +340,53 @@ pub(super) fn player_current_get_pos_z(
 
 pub(super) fn player_set_pos_rot(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, x: f32, y: f32, z: f32, rot: f32);
-    vm.vm_context.set_player_pos(player_id, &Vec3::new(x, y, z));
-    vm.vm_context.set_player_ang(player_id, rot);
+    set_indexed_player_pose(
+        &vm.vm_context.scene.borrow(),
+        player_id,
+        Vec3::new(x, y, z),
+        rot,
+    );
     Pal4FunctionState::Completed
+}
+
+fn set_indexed_player_pose(scene: &Pal4Scene, player: i32, position: Vec3, yaw: f32) {
+    let Some(actor) = usize::try_from(player)
+        .ok()
+        .and_then(|slot| scene.try_get_player(slot))
+    else {
+        log::debug!("giPlayerSetPosRot1: invalid party slot {player}");
+        return;
+    };
+    actor
+        .transform()
+        .borrow_mut()
+        .set_position(&position)
+        .clear_rotation()
+        .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+}
+
+#[test]
+fn indexed_player_pose_does_not_treat_invalid_slots_as_the_leader() {
+    let scene = Pal4Scene::new_empty();
+    let other = scene.get_player(0);
+    let actor = scene.get_player(1);
+    actor.set_visible(false);
+    let position = Vec3::new(126.8965, 235.3716, -448.4559);
+    for invalid in [-1, 4] {
+        set_indexed_player_pose(&scene, invalid, position, 274.);
+    }
+    assert_eq!(other.transform().borrow().position().norm(), 0.);
+    assert_eq!(actor.transform().borrow().position().norm(), 0.);
+
+    set_indexed_player_pose(&scene, 1, position, 274.);
+    assert_eq!(
+        Vec3::sub(&actor.transform().borrow().position(), &position).norm(),
+        0.
+    );
+    assert_eq!(other.transform().borrow().position().norm(), 0.);
+    let transform = actor.transform();
+    assert!((transform.borrow().matrix()[0][2] - 274_f32.to_radians().sin()).abs() < 0.0001);
+    assert!(!actor.visible());
 }
 
 pub(super) fn player_set_pos_rot_npc(
@@ -503,7 +603,7 @@ pub(super) fn player_set_rot(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 
 pub(super) fn player_set_ang(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, ang: f32);
-    vm.vm_context.set_player_ang(player_id, ang);
+    vm.vm_context.set_indexed_player_ang(player_id, ang);
     Pal4FunctionState::Completed
 }
 
@@ -522,10 +622,9 @@ pub(super) fn player_face_to_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, player1_id: i32, player2_id: i32, _sync: i32);
-    let target = vm.vm_context.get_player_pos(player2_id);
-    vm.vm_context.face_player_to_pos(player1_id, &target);
-    Pal4FunctionState::Completed
+    as_params!(vm, source: i32, target: i32, sync: i32);
+    let turn = vm.vm_context.start_player_facing_player(source, target);
+    wait_actor_task(turn, sync)
 }
 
 pub(super) fn player_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -559,20 +658,18 @@ fn wait_player_turn(
 }
 
 pub(super) fn player_face_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player_id: i32, npc_str: i32, _sync: i32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    if let Some(target) = vm.vm_context.npc_pos(&name) {
-        vm.vm_context.face_player_to_pos(player_id, &target);
-    }
-    Pal4FunctionState::Completed
+    as_params!(vm, player_id: i32, npc_str: i32, sync: i32);
+    let turn = get_str(vm, npc_str as usize)
+        .and_then(|name| vm.vm_context.start_player_facing_npc(player_id, &name));
+    wait_actor_task(turn, sync)
 }
 
 fn wait_player_move(
     vm: &mut ScriptVm<Pal4VmContext>,
     player_id: i32,
-    sync: i32,
+    wait: bool,
 ) -> Pal4FunctionState {
-    if sync == 1 && vm.vm_context.player_moving(player_id) {
+    if wait && vm.vm_context.player_moving(player_id) {
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
             if vm.vm_context.player_moving(player_id) {
                 ContinuationState::Loop
@@ -608,7 +705,11 @@ pub(super) fn player_walk_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 
     vm.vm_context
         .player_to(player_id, &Vec3::new(x, y, z), false);
-    wait_player_move(vm, player_id, sync)
+    wait_player_move(vm, player_id, sync == 1)
+}
+
+fn run_to_wait_requested(sync: i32) -> bool {
+    sync & 0xff != 0
 }
 
 pub(super) fn player_run_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -616,7 +717,20 @@ pub(super) fn player_run_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 
     vm.vm_context
         .player_to(player_id, &Vec3::new(x, y, z), true);
-    wait_player_move(vm, player_id, sync)
+    wait_player_move(vm, player_id, run_to_wait_requested(sync))
+}
+
+#[test]
+fn indexed_run_to_uses_only_the_low_byte_for_waiting() {
+    for (sync, waits) in [
+        (0, false),
+        (1, true),
+        (2, true),
+        (0x100, false),
+        (0x101, true),
+    ] {
+        assert_eq!(run_to_wait_requested(sync), waits, "sync = {sync:#x}");
+    }
 }
 
 pub(super) fn player_current_walk_to(
@@ -625,15 +739,14 @@ pub(super) fn player_current_walk_to(
 ) -> Pal4FunctionState {
     as_params!(vm, x: f32, y: f32, z: f32, sync: i32);
     vm.vm_context.player_to(-1, &Vec3::new(x, y, z), false);
-    wait_player_move(vm, -1, sync)
+    wait_player_move(vm, -1, sync == 1)
 }
 
 pub(super) fn player_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id:i32, x:f32, y:f32, z:f32, sync:i32);
 
-    vm.vm_context
-        .player_to(player_id, &Vec3::new(x, y, z), false);
-    wait_player_move(vm, player_id, sync)
+    vm.vm_context.player_back_to(player_id, &Vec3::new(x, y, z));
+    wait_player_move(vm, player_id, sync == 1)
 }
 
 pub(super) fn player_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -654,10 +767,10 @@ fn player_blend(
     visible: bool,
 ) -> Pal4FunctionState {
     let completed = vm.vm_context.blend_player(player, duration, visible);
-    wait_actor_blend(Some(completed), sync)
+    wait_actor_task(Some(completed), sync)
 }
 
-pub(super) fn wait_actor_blend(completed: Option<Rc<Cell<bool>>>, sync: i32) -> Pal4FunctionState {
+pub(super) fn wait_actor_task(completed: Option<Rc<Cell<bool>>>, sync: i32) -> Pal4FunctionState {
     if sync as u8 != 0
         && let Some(completed) = completed
         && !completed.get()
@@ -688,12 +801,10 @@ pub(super) fn current_player_face_to_npc(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, npc_str: i32, _sync: i32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    if let Some(target) = vm.vm_context.npc_pos(&name) {
-        vm.vm_context.face_player_to_pos(-1, &target);
-    }
-    Pal4FunctionState::Completed
+    as_params!(vm, npc_str: i32, sync: i32);
+    let turn = get_str(vm, npc_str as usize)
+        .and_then(|name| vm.vm_context.start_current_player_facing_npc(&name));
+    wait_actor_task(turn, sync)
 }
 
 pub(super) fn player_do_action_repeat(
@@ -716,30 +827,15 @@ pub(super) fn player_end_action_repeat(
 }
 
 pub(super) fn player_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player_id:i32);
-
-    vm.vm_context.end_player_move_effects(player_id);
-    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
-        if vm.vm_context.player_moving(player_id) {
-            ContinuationState::Loop
-        } else {
-            ContinuationState::Completed
-        }
-    }))
+    as_params!(vm, player_id: i32);
+    wait_actor_task(vm.vm_context.start_player_end_move(Some(player_id)), 1)
 }
 
 pub(super) fn current_player_end_move(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    vm.vm_context.end_player_move_effects(-1);
-    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
-        if vm.vm_context.player_moving(-1) {
-            ContinuationState::Loop
-        } else {
-            ContinuationState::Completed
-        }
-    }))
+    wait_actor_task(vm.vm_context.start_player_end_move(None), 1)
 }
 
 pub(super) fn npc_walk_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -757,7 +853,7 @@ pub(super) fn npc_run_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
         vm.vm_context
             .start_npc_ground_move(&name, Vec3::new(x, y, z), ScriptNpcGroundMotion::Run)
     });
-    wait_actor_blend(task, sync)
+    wait_actor_task(task, sync)
 }
 
 pub(super) fn npc_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -767,7 +863,7 @@ pub(super) fn npc_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
         vm.vm_context
             .start_npc_ground_move(&name, Vec3::new(x, y, z), ScriptNpcGroundMotion::Back)
     });
-    wait_actor_blend(task, sync)
+    wait_actor_task(task, sync)
 }
 
 pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -934,21 +1030,18 @@ fn npc_set_dir_waits_only_for_admitted_tasks_with_a_nonzero_sync_byte() {
 }
 
 pub(super) fn npc_face_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc1_str: i32, npc2_str: i32, _sync: i32);
-    let name1 = get_str(vm, npc1_str as usize).unwrap_or_default();
-    let name2 = get_str(vm, npc2_str as usize).unwrap_or_default();
-    if let Some(target) = vm.vm_context.npc_pos(&name2) {
-        vm.vm_context.face_npc_to_pos(&name1, &target);
-    }
-    Pal4FunctionState::Completed
+    as_params!(vm, npc1_str: i32, npc2_str: i32, sync: i32);
+    let turn = get_str(vm, npc1_str as usize)
+        .zip(get_str(vm, npc2_str as usize))
+        .and_then(|(source, target)| vm.vm_context.start_npc_facing_npc(&source, &target));
+    wait_actor_task(turn, sync)
 }
 
 pub(super) fn npc_face_to_player(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc_str: i32, player_id: i32, _sync: i32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    let target = vm.vm_context.get_player_pos(player_id);
-    vm.vm_context.face_npc_to_pos(&name, &target);
-    Pal4FunctionState::Completed
+    as_params!(vm, npc_str: i32, player_id: i32, sync: i32);
+    let turn = get_str(vm, npc_str as usize)
+        .and_then(|name| vm.vm_context.start_npc_facing_player(&name, player_id));
+    wait_actor_task(turn, sync)
 }
 
 pub(super) fn npc_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -963,34 +1056,42 @@ fn npc_blend(vm: &mut ScriptVm<Pal4VmContext>, visible: bool) -> Pal4FunctionSta
     as_params!(vm, npc_file_str: i32, duration: f32, sync: i32);
     let completed = get_str(vm, npc_file_str as usize)
         .and_then(|name| vm.vm_context.blend_npc(&name, duration, visible));
-    wait_actor_blend(completed, sync)
+    wait_actor_task(completed, sync)
 }
 
 pub(super) fn npc_face_to_current_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, npc_str: i32, _sync: i32);
-    let name = get_str(vm, npc_str as usize).unwrap_or_default();
-    let target = vm.vm_context.get_player_pos(-1);
-    vm.vm_context.face_npc_to_pos(&name, &target);
-    Pal4FunctionState::Completed
+    as_params!(vm, npc_str: i32, sync: i32);
+    let turn = get_str(vm, npc_str as usize)
+        .and_then(|name| vm.vm_context.start_npc_facing_current_player(&name));
+    wait_actor_task(turn, sync)
+}
+
+#[cfg(test)]
+#[test]
+fn actor_facing_wait_respects_the_low_byte_and_task_admission() {
+    for (sync, waiting) in [(0, false), (1, true), (2, true), (256, false)] {
+        assert_eq!(
+            matches!(
+                wait_actor_task(Some(Rc::new(Cell::new(false))), sync),
+                Pal4FunctionState::Yield(_)
+            ),
+            waiting
+        );
+    }
+    assert!(matches!(
+        wait_actor_task(None, 1),
+        Pal4FunctionState::Completed
+    ));
 }
 
 pub(super) fn npc_reset_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_file_str: i32);
     let task =
         get_str(vm, npc_file_str as usize).and_then(|name| vm.vm_context.npc_reset_dir(&name));
-    let Some(pending) = task else {
-        return Pal4FunctionState::Completed;
-    };
-    Pal4FunctionState::Yield(Box::new(move |_, _| {
-        if pending.upgrade().is_some() {
-            ContinuationState::Loop
-        } else {
-            ContinuationState::Completed
-        }
-    }))
+    wait_actor_task(task, 1)
 }
 
 pub(super) fn npc_do_action_repeat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -1012,17 +1113,12 @@ pub(super) fn npc_end_action_repeat(
 }
 
 pub(super) fn npc_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc_file_str:i32);
-
-    let npc_name = get_str(vm, npc_file_str as usize).unwrap();
-
-    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
-        if vm.vm_context.npc_moving(&npc_name) {
-            ContinuationState::Loop
-        } else {
-            ContinuationState::Completed
-        }
-    }))
+    as_params!(vm, npc_str: i32);
+    let Some(name) = get_str(vm, npc_str as usize) else {
+        log::warn!("giNpcEndMove: invalid NPC name argument");
+        return Pal4FunctionState::Completed;
+    };
+    wait_actor_task(vm.vm_context.start_npc_end_move(name), 1)
 }
 
 pub(super) fn npc_set_ang(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -1052,11 +1148,19 @@ pub(super) fn player_current_movement(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_x:f32,_y:f32,_z:f32,_rot:f32,_movment :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, duration: f32, x: f32, y: f32, z: f32, sync: i32);
+    let task = vm
+        .vm_context
+        .start_current_player_movement(duration, Vec3::new(x, y, z));
+    wait_actor_task(task, sync)
 }
 
 pub(super) fn npc_fly_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_npc_file_str:i32,_x:f32,_y:f32,_z:f32,_fly_to :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, npc_str: i32, x: f32, y: f32, z: f32, sync: i32);
+    let Some(name) = get_str(vm, npc_str as usize) else {
+        log::warn!("giNPCFlyTo: invalid NPC name argument");
+        return Pal4FunctionState::Completed;
+    };
+    let task = vm.vm_context.start_npc_flight(&name, Vec3::new(x, y, z));
+    wait_actor_task(task, sync)
 }

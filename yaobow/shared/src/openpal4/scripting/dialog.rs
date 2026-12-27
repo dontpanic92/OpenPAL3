@@ -1,12 +1,13 @@
 use crate::{
     as_params,
-    scripting::angelscript::{ContinuationState, ScriptVm},
+    scripting::angelscript::{ContinuationState, GlobalFunctionContinuation, ScriptVm},
 };
 
 use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
     native_dialog::{DialogKind, NativeDialogPresenter},
     poetry::PoetryWindow,
+    puzzle::{Kind, PuzzleWindow},
     vm_context::Pal4VmContext,
 };
 
@@ -22,12 +23,22 @@ pub(super) fn get_puzzle_game_result(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    vm.set_ret_value(1);
+    let context = &vm.vm_context;
+    let won = context
+        .puzzle
+        .as_ref()
+        .map_or(context.puzzle_result, PuzzleWindow::result);
+    vm.set_ret_value(u32::from(won));
     Pal4FunctionState::Completed
 }
 
 pub(super) fn show_hint(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_hint_file_str:i32,_x:f32,_y:f32);
+    as_params!(vm, text: i32, x: f32, y: f32);
+    let message = get_str(vm, text as usize).unwrap_or_else(|| {
+        log::debug!("PAL4 giShowHint: missing string at {text:#x}; showing an empty hint");
+        String::new()
+    });
+    vm.vm_context.session_mut().show_script_hint(message, [x, y]);
     Pal4FunctionState::Completed
 }
 
@@ -74,8 +85,31 @@ pub(super) fn get_inn_dialog_result(
 }
 
 pub(super) fn start_ui_timer(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _timer_id: i32, _timer_file_str: i32);
+    as_params!(vm, seconds: i32, function: i32);
+    let Some(function) = get_str(vm, function as usize) else {
+        log::warn!("giStartUiTimer: invalid callback string handle {function}");
+        return Pal4FunctionState::Completed;
+    };
+    let expired = vm
+        .vm_context
+        .session()
+        .ui_timer()
+        .start(seconds, function)
+        .map(str::to_owned);
+    if let Some(function) = expired {
+        queue_ui_timer_callback(vm, &function);
+    }
     Pal4FunctionState::Completed
+}
+
+pub(in crate::openpal4) fn queue_ui_timer_callback(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    function: &str,
+) {
+    let module = vm.vm_context.scene.borrow().module.clone();
+    if !module.is_some_and(|module| vm.queue_ui_timer_script(module, function)) {
+        log::warn!("PAL4 UI timer: current scene has no callback '{function}'");
+    }
 }
 
 pub(super) fn select_dialog_set_default_select(
@@ -127,15 +161,18 @@ pub(super) fn common_dialog_get_last_select(
     Pal4FunctionState::Completed
 }
 
-pub(super) fn clear_ui_timer(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn clear_ui_timer(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.session().ui_timer().clear();
     Pal4FunctionState::Completed
 }
 
-pub(super) fn pause_ui_timer(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn pause_ui_timer(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.session().ui_timer().pause();
     Pal4FunctionState::Completed
 }
 
-pub(super) fn resume_ui_timer(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn resume_ui_timer(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.session().ui_timer().resume();
     Pal4FunctionState::Completed
 }
 
@@ -143,7 +180,8 @@ pub(super) fn ui_timer_get_save_data(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    vm.set_ret_value(1);
+    let saved = vm.vm_context.session().state().ui_timer_save_data;
+    vm.set_ret_value(saved);
     Pal4FunctionState::Completed
 }
 
@@ -180,6 +218,15 @@ fn begin_dialog(
     kind: DialogKind,
     position: [f32; 2],
 ) -> Pal4FunctionState {
+    Pal4FunctionState::Yield(open_dialog(vm, text, kind, position))
+}
+
+fn open_dialog(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    text: &str,
+    kind: DialogKind,
+    position: [f32; 2],
+) -> GlobalFunctionContinuation<Pal4VmContext> {
     let session = vm.vm_context.session_handle();
     let choices = match kind {
         DialogKind::Selection => {
@@ -221,7 +268,7 @@ fn begin_dialog(
         kind == DialogKind::Talk,
     );
     presenter.prime_input(vm.vm_context.ui.ui(), &*vm.vm_context.input.borrow());
-    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+    Box::new(move |vm, delta_sec| {
         let choice = if presenter.choice_count() > 0 {
             session
                 .borrow()
@@ -274,19 +321,40 @@ fn begin_dialog(
         } else {
             ContinuationState::Loop
         }
-    }))
+    })
 }
 
 pub(super) fn rand_talk_push(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _talk_file_str: i32);
+    as_params!(vm, text: u32);
+    if let Some(text) = get_str(vm, text as usize) {
+        vm.vm_context.session_mut().push_random_talk(text);
+    } else {
+        log::warn!("giRandTalkPush: invalid dialog string {text:#x}");
+    }
     Pal4FunctionState::Completed
 }
 
-pub(super) fn rand_talk(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    Pal4FunctionState::Completed
+pub(super) fn rand_talk(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let random = vm.vm_context.loader.crt_random();
+    let text = vm.vm_context.session().select_random_talk(&random);
+    let Some(text) = text else {
+        log::warn!("giRandTalk: no dialog candidates");
+        return Pal4FunctionState::Completed;
+    };
+    if vm.vm_context.dialog_box.is_active() {
+        return Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
+            if vm.vm_context.dialog_box.is_active() {
+                ContinuationState::Loop
+            } else {
+                ContinuationState::Completed
+            }
+        }));
+    }
+    Pal4FunctionState::WaitNextSlice(open_dialog(vm, &text, DialogKind::Talk, [0.5, 0.5]))
 }
 
-pub(super) fn rand_talk_release(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn rand_talk_release(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.session_mut().release_random_talk();
     Pal4FunctionState::Completed
 }
 
@@ -295,18 +363,65 @@ pub(super) fn talk_wait(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 }
 
 pub(super) fn start_trade_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_trade_file_str1:i32,_trade_file_str2:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, shop_ref:i32, task_ref:i32);
+    let (Some(shop), Some(task)) = (
+        get_str(vm, shop_ref as usize),
+        get_str(vm, task_ref as usize),
+    ) else {
+        log::warn!("PAL4 giStartTradeSystem received an invalid string handle");
+        return Pal4FunctionState::Completed;
+    };
+    let callback = if task.is_empty() {
+        None
+    } else if let Some(module) = vm.vm_context.scene.borrow().module.clone() {
+        Some((module, task))
+    } else {
+        log::warn!("PAL4 shop task {task} has no active scene module");
+        None
+    };
+    match crate::openpal4::trade::TradeWindow::open(&vm.vm_context, shop, callback) {
+        Ok(window) => vm.vm_context.trade = Some(window),
+        Err(err) => {
+            log::warn!("could not open PAL4 trade selector: {err:#}");
+            return Pal4FunctionState::Completed;
+        }
+    }
+    Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
+        crate::openpal4::trade::TradeWindow::poll(&mut vm.vm_context.trade)
+    }))
 }
 
 pub(super) fn start_puzzle_game(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_puzzle_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, id: i32);
+    start_board(vm, Kind::Puzzle, id)
 }
 
 pub(super) fn start_jigsaw_game(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_jigsaw_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, id: i32);
+    start_board(vm, Kind::Jigsaw, id)
+}
+
+fn start_board(vm: &mut ScriptVm<Pal4VmContext>, kind: Kind, id: i32) -> Pal4FunctionState {
+    if vm.vm_context.puzzle_open() {
+        log::warn!("cannot start PAL4 board {id} while another board is active");
+        return Pal4FunctionState::Completed;
+    }
+    match PuzzleWindow::open(&vm.vm_context, kind, id) {
+        Ok(window) => {
+            vm.vm_context.puzzle = Some(window);
+            vm.vm_context.puzzle_result = false;
+        }
+        Err(error) => {
+            log::warn!("PAL4 board {id} unavailable; keeping the script fallback: {error:#}");
+            vm.vm_context.puzzle = None;
+            vm.vm_context.puzzle_result = true;
+            return Pal4FunctionState::Completed;
+        }
+    }
+    Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
+        let context = &mut vm.vm_context;
+        PuzzleWindow::poll(&mut context.puzzle, &mut context.puzzle_result)
+    }))
 }
 
 pub(super) fn show_common_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

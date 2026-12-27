@@ -331,6 +331,127 @@ fn recent_equipment_distinguishes_equipped_new_copies_from_old_backpack_copies()
     assert_eq!(state.recent_inventory_ids(true), [3502]);
 }
 
+fn backpack_handles(state: &mut Pal4PersistentState, catalog: &GameplayCatalog) -> Vec<(u64, i32)> {
+    state
+        .backpack_equipment_ranges(catalog)
+        .into_iter()
+        .flat_map(|(range, id)| range.map(move |handle| (handle, id)))
+        .collect()
+}
+
+#[test]
+fn equipment_sale_removes_the_selected_copy_and_rejects_reusing_its_handle() {
+    let mut catalog = catalog();
+    catalog.equipment.get_mut(&3501).unwrap().price = 19;
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.add_equipment(3501, 2);
+    let handles = backpack_handles(&mut state, &catalog);
+    let [(first, 3501), (second, 3501)] = handles.as_slice() else {
+        panic!("expected two distinct backpack rows for the same equipment");
+    };
+    assert_ne!(first, second);
+    state.sell_equipment_instance(*second, &catalog).unwrap();
+    assert_eq!(backpack_handles(&mut state, &catalog), [(*first, 3501)]);
+    assert_eq!(state.equipment_count(3501), 1);
+    assert_eq!(state.money(), catalog.equipment[&3501].price / 4);
+    let before = serde_json::to_value(&state).unwrap();
+    assert!(state.sell_equipment_instance(*second, &catalog).is_err());
+    assert_eq!(serde_json::to_value(&state).unwrap(), before);
+}
+
+#[test]
+fn sale_keeps_a_forged_copy_when_its_plain_twin_is_selected_and_refuses_equipped_handles() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.initialize_players(&catalog).unwrap();
+    state.add_equipment(3671, 2);
+    state.equip_from_inventory(0, 3671, &catalog).unwrap();
+    let forged = state.player(0).unwrap().equipment_instances[4].unwrap();
+    state.forged_instances.insert(
+        forged,
+        ForgedEquipmentInstance {
+            id: forged,
+            item_id: 3671,
+            ..Default::default()
+        },
+    );
+    let [(plain, 3671)] = backpack_handles(&mut state, &catalog)[..] else {
+        panic!("equipped instance must not be listed");
+    };
+    assert!(state.sell_equipment_instance(forged, &catalog).is_err());
+    state.unequip_to_inventory(0, 4, &catalog).unwrap();
+    state.sell_equipment_instance(plain, &catalog).unwrap();
+    assert_eq!(
+        state.backpack_forged_instance(3671).map(|item| item.id),
+        Some(forged)
+    );
+    state.sell_equipment_instance(forged, &catalog).unwrap();
+    assert!(state.backpack_forged_instance(3671).is_none());
+    assert_eq!(state.equipment_count(3671), 0);
+}
+
+#[test]
+fn legacy_backpack_migration_preserves_retained_handles_and_persists_the_new_ones() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.initialize_players(&catalog).unwrap();
+    state.add_player_equip(0, 3671, &catalog).unwrap();
+    let forged = state.player(0).unwrap().equipment_instances[4].unwrap();
+    state.forged_instances.insert(
+        forged,
+        ForgedEquipmentInstance {
+            id: forged,
+            item_id: 3671,
+            ..Default::default()
+        },
+    );
+    state.unequip_to_inventory(0, 4, &catalog).unwrap();
+    state.add_equipment(3501, 9);
+    state.equip_from_inventory(0, 3501, &catalog).unwrap();
+    let equipped = state.player(0).unwrap().equipment_instances[0].unwrap();
+    let retained: Vec<_> = state
+        .recent_equipment
+        .iter()
+        .map(|item| item.instance)
+        .filter(|&handle| handle != equipped)
+        .collect();
+    let mut legacy = serde_json::to_value(&state).unwrap();
+    legacy.as_object_mut().unwrap().remove("backpack_equipment");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("next_equipment_instance");
+    let mut state: Pal4PersistentState = serde_json::from_value(legacy.clone()).unwrap();
+    let mut second_load: Pal4PersistentState = serde_json::from_value(legacy).unwrap();
+    state.restore_equipment_handle_cursor().unwrap();
+    second_load.restore_equipment_handle_cursor().unwrap();
+    let handles = backpack_handles(&mut state, &catalog);
+    assert_eq!(handles.len(), 9);
+    assert!(handles.contains(&(forged, 3671)));
+    assert_eq!(handles, backpack_handles(&mut second_load, &catalog));
+    assert!(
+        retained
+            .iter()
+            .all(|&handle| handles.contains(&(handle, 3501)))
+    );
+    assert!(!handles.contains(&(equipped, 3501)));
+    let synthetic = handles
+        .iter()
+        .find(|(handle, id)| *id == 3501 && !retained.contains(handle))
+        .unwrap()
+        .0;
+    state.sell_equipment_instance(synthetic, &catalog).unwrap();
+    let mut restored: Pal4PersistentState =
+        serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert_eq!(
+        backpack_handles(&mut restored, &catalog),
+        handles
+            .into_iter()
+            .filter(|(handle, _)| *handle != synthetic)
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn script_team_appends_and_compacts_by_existing_signed_rank_without_changing_leader() {
     let catalog = catalog();
@@ -440,6 +561,8 @@ fn inventory_arithmetic_cannot_overflow_or_create_negative_stacks() {
     state.add_equipment(3501, i32::MAX);
     state.add_equipment(3501, 1);
     assert_eq!(state.equipment_count(3501), i32::MAX);
+    let ranges = state.backpack_equipment_ranges(&catalog());
+    assert_eq!(ranges, [(0..=i32::MAX as u64 - 1, 3501)]);
     state.remove_equipment(3501, i32::MAX);
     assert!(!state.has_equipment(3501));
     assert!(state.inventory_iter().next().is_none());

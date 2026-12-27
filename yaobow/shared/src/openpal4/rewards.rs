@@ -1245,11 +1245,11 @@ mod tests {
     fn reward_notices_replace_reset_lifetime_and_do_not_restore_with_progress() {
         let mut session = Pal4Session::new();
         session.show_reward_notice("first".into());
-        session.advance_reward_notice(0.75);
+        session.advance_hint_notice(0.75);
         session.show_reward_notice("second".into());
-        session.advance_reward_notice(0.75);
+        session.advance_hint_notice(0.75);
         assert_eq!(session.reward_notice(), Some("second"));
-        session.advance_reward_notice(0.25);
+        session.advance_hint_notice(0.25);
         assert!(session.reward_notice().is_none());
         session.show_reward_notice("old".into());
         session.set_reward_busy(true);
@@ -1553,7 +1553,7 @@ mod tests {
         assert_ne!(session.borrow().reward_notice().unwrap(), "unrelated");
         ctx.tick_object_reward();
         assert_eq!(counts(&ctx), (first_before + 1, second_before));
-        session.borrow_mut().advance_reward_notice(1.);
+        session.borrow_mut().advance_hint_notice(1.);
         ctx.tick_object_reward();
         assert_eq!(counts(&ctx), (first_before + 1, second_before + 1));
     }

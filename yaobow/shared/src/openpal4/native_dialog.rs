@@ -505,7 +505,11 @@ impl Canvas {
     }
 }
 
-pub(super) fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool) -> [[f32; 2]; 2] {
+pub(super) fn image_uvs(
+    rect: [u32; 4],
+    [width, height]: [u32; 2],
+    mirror: bool,
+) -> [[f32; 2]; 2] {
     let (u0, v0, u1, v1) = uv_for(rect, width, height);
     let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
     [[u0, v0], [u1, v1]]
@@ -585,7 +589,7 @@ fn draw_text(ui: &Ui, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], ca
     ForegroundSurface::new(ui, &[], 0.0).draw_text(x, y, size * canvas.scale, 0.0, color, text);
 }
 
-pub(crate) fn draw_reward_notice(ui: &Ui, loader: &AssetLoader, text: &str) {
+pub(crate) fn draw_hint_notice(ui: &Ui, loader: &AssetLoader, text: &str, center: [f32; 2]) {
     let Some(art) = loader.dialog_artwork() else {
         return;
     };
@@ -621,8 +625,8 @@ pub(crate) fn draw_reward_notice(ui: &Ui, loader: &AssetLoader, text: &str) {
         .map(|glyph| glyph.y + size)
         .fold(size, f32::max);
     let rect = [
-        400. - (width + 39.) / 2.,
-        90. - (height + 29.) / 2.,
+        center[0] * 800. - (width + 39.) / 2.,
+        center[1] * 600. - (height + 29.) / 2.,
         width + 39.,
         height + 29.,
     ];

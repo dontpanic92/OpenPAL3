@@ -138,6 +138,12 @@ impl FieldLocomotion {
     }
 }
 
+struct FieldHint {
+    text: String,
+    center: [f32; 2],
+    remaining: f32,
+}
+
 /// Cross-frame coordination channels for an active playthrough.
 ///
 /// These are *transient* (never persisted to disk) per-playthrough
@@ -162,7 +168,7 @@ pub struct Pal4SessionTransient {
     poetry: Option<super::poetry::PoetryWindow>,
     reward_busy: Cell<bool>,
     camera_input: RefCell<std::rc::Weak<Cell<bool>>>,
-    reward_notice: Option<(String, f32)>,
+    hint_notice: Option<FieldHint>,
     system_action: Cell<Option<SystemAction>>,
     system_busy: Cell<bool>,
     system_message: String,
@@ -252,6 +258,7 @@ pub struct Pal4SessionTransient {
     camera_dist_opt_disabled: Cell<bool>,
     minimap_exploration_disabled: Cell<bool>,
     pending_minimap_updates: RefCell<Vec<MinimapUpdate>>,
+    ui_timer: RefCell<super::ui_timer::UiTimer>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -265,6 +272,8 @@ pub(super) enum MinimapUpdate {
 pub struct Pal4Session {
     state: Pal4PersistentState,
     portrait_field_actions: Weak<Cell<bool>>,
+    random_talk_candidates: Vec<String>,
+    goods_open_conditions: [i32; 20],
     pub(super) save_browser: Rc<BrowserMemory>,
     pub(super) completed_rounds: Option<i32>,
     transient: Pal4SessionTransient,
@@ -274,6 +283,32 @@ pub struct Pal4Session {
 }
 
 impl Pal4Session {
+    pub(super) fn ui_timer(&self) -> std::cell::RefMut<'_, super::ui_timer::UiTimer> {
+        self.transient.ui_timer.borrow_mut()
+    }
+
+    pub(super) fn ui_timer_displayed(&self) -> Option<i32> {
+        self.transient.ui_timer.borrow().displayed()
+    }
+
+    pub(super) fn goods_open_condition(&self, id: i32) -> i32 {
+        match self.goods_open_conditions.get(id as usize) {
+            Some(&condition) => condition,
+            None => {
+                log::warn!("giGetGoodsOpenCondition: invalid goods condition index {id}");
+                0
+            }
+        }
+    }
+
+    pub(super) fn set_goods_open_condition(&mut self, id: i32, condition: i32) {
+        if let Some(slot) = self.goods_open_conditions.get_mut(id as usize) {
+            *slot = condition;
+        } else {
+            log::warn!("giSetGoodsOpenCondition: invalid goods condition index {id}");
+        }
+    }
+
     pub(super) fn minimap_exploring(&self) -> bool {
         !self.transient.minimap_exploration_disabled.get()
     }
@@ -435,12 +470,7 @@ impl Pal4Session {
     }
 
     pub(super) fn advance_poetry(&mut self, delta: f32) {
-        if self
-            .transient
-            .poetry
-            .as_mut()
-            .is_some_and(|window| !window.advance(delta))
-        {
+        if self.transient.poetry.as_mut().is_some_and(|window| !window.advance(delta)) {
             self.transient.poetry = None;
         }
     }
@@ -454,30 +484,45 @@ impl Pal4Session {
     }
 
     pub(super) fn show_timed_field_notice(&mut self, text: String, duration: f32) {
-        self.transient.reward_notice = Some((text, duration));
+        self.show_hint_notice(text, [0.5, 0.15], duration);
+    }
+
+    pub(crate) fn show_script_hint(&mut self, text: String, center: [f32; 2]) {
+        self.show_hint_notice(text, center, 2.5);
+    }
+
+    fn show_hint_notice(&mut self, text: String, center: [f32; 2], remaining: f32) {
+        self.transient.hint_notice = Some(FieldHint {
+            text,
+            center,
+            remaining,
+        });
     }
 
     pub(crate) fn reward_notice(&self) -> Option<&str> {
-        self.transient
-            .reward_notice
-            .as_ref()
-            .map(|(text, _)| text.as_str())
+        self.hint_notice().map(|(text, _)| text)
     }
 
-    pub(crate) fn advance_reward_notice(&mut self, seconds: f32) {
-        if seconds.is_finite() && seconds > 0. {
-            if let Some((_, remaining)) = self.transient.reward_notice.as_mut() {
-                *remaining -= seconds;
-                if *remaining <= 0. {
-                    self.transient.reward_notice = None;
-                }
+    pub(crate) fn hint_notice(&self) -> Option<(&str, [f32; 2])> {
+        let hint = self.transient.hint_notice.as_ref()?;
+        Some((&hint.text, hint.center))
+    }
+
+    pub(crate) fn advance_hint_notice(&mut self, seconds: f32) {
+        if seconds.is_finite()
+            && seconds > 0.
+            && let Some(hint) = self.transient.hint_notice.as_mut()
+        {
+            hint.remaining -= seconds;
+            if hint.remaining <= 0. {
+                self.transient.hint_notice = None;
             }
         }
     }
 
     pub(crate) fn clear_reward_feedback(&mut self) {
         self.transient.reward_busy.set(false);
-        self.transient.reward_notice = None;
+        self.transient.hint_notice = None;
     }
 
     pub fn set_dialog_open(&self, open: bool) {
@@ -486,6 +531,26 @@ impl Pal4Session {
             self.transient.active_dialog_choices.borrow_mut().take();
             self.transient.menu_input_cooldown.set(2);
         }
+    }
+
+    pub(super) fn push_random_talk(&mut self, text: String) {
+        self.random_talk_candidates.push(text);
+    }
+
+    pub(super) fn select_random_talk(
+        &self,
+        random: &super::random::Pal4CrtRandom,
+    ) -> Option<String> {
+        let count = self.random_talk_candidates.len();
+        if count == 0 {
+            return None;
+        }
+        let draw = super::random::next_effect_rand(&mut random.state()) as usize;
+        Some(self.random_talk_candidates[draw % count].clone())
+    }
+
+    pub(super) fn release_random_talk(&mut self) {
+        self.random_talk_candidates.clear();
     }
 
     pub fn advance_play_time(&mut self, seconds: f32) {
@@ -748,23 +813,18 @@ impl Pal4Session {
 
     /// Fresh playthrough seeded with the PAL4 save namespace.
     pub fn new() -> Self {
-        Self {
-            state: Pal4PersistentState::new(PAL4_APP_NAME.to_string()),
-            portrait_field_actions: Weak::new(),
-            save_browser: Rc::default(),
-            completed_rounds: None,
-            transient: Pal4SessionTransient::default(),
-            catalog: None,
-            session_play_seconds: 0.0,
-            minimap_playthrough: 0,
-        }
+        Self::from_state(Pal4PersistentState::new(PAL4_APP_NAME.to_string()))
     }
 
     /// Wrap an already-loaded persistent state (e.g. from a save slot).
     pub fn from_state(state: Pal4PersistentState) -> Self {
+        let mut goods_open_conditions = [0; 20];
+        goods_open_conditions[0] = 1;
         Self {
             state,
             portrait_field_actions: Weak::new(),
+            random_talk_candidates: Vec::new(),
+            goods_open_conditions,
             save_browser: Rc::default(),
             completed_rounds: None,
             transient: Pal4SessionTransient::default(),
@@ -864,6 +924,31 @@ impl Pal4Session {
         let count = self.completed_rounds_at(path)?.wrapping_add(1);
         self.completed_rounds = Some(count);
         Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&count)?)
+    }
+
+    pub(super) fn unlock_movie(flag_id: i32) -> anyhow::Result<()> {
+        let path = crate::ydirs::save_dir()
+            .join(PAL4_APP_NAME)
+            .join("movie_unlocks.json");
+        Self::unlock_movie_at(&path, flag_id)
+    }
+
+    fn unlock_movie_at(path: &std::path::Path, flag_id: i32) -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let Some(bit) = 1u32.checked_shl(flag_id as u32) else {
+            return Ok(());
+        };
+        let mask: u32 = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("could not decode {}", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&(mask | bit))?)
+            .with_context(|| format!("could not update {}", path.display()))
     }
 
     fn title_quiz_results_path() -> std::path::PathBuf {
@@ -1286,6 +1371,7 @@ impl Pal4Session {
         self.state.set_direction(direction);
         self.state.set_camera(camera);
         self.state.set_script_globals(script_globals);
+        self.state.ui_timer_save_data = self.transient.ui_timer.borrow().remaining();
         self.state.save(slot);
     }
 
@@ -1301,6 +1387,7 @@ impl Pal4Session {
         self.state.set_direction(direction);
         self.state.set_camera(camera);
         self.state.set_script_globals(script_globals);
+        self.state.ui_timer_save_data = self.transient.ui_timer.borrow().remaining();
         self.state.try_save(slot)
     }
 
@@ -1358,75 +1445,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_quiz_updates_only_the_passing_profile_category() {
-        let path = std::env::temp_dir().join(format!(
-            "pal4-title-quiz-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        assert_eq!(Pal4Session::title_quiz_result_at(&path, 1).unwrap(), 0);
-        assert!(!path.exists());
-        std::fs::write(&path, b"[7,0,-9]").unwrap();
-        Pal4Session::record_title_quiz_pass_at(&path, 1).unwrap();
-        assert_eq!(
-            Pal4Session::read_title_quiz_results(&path).unwrap(),
-            [7, 1, -9]
-        );
-        assert_eq!(Pal4Session::title_quiz_result_at(&path, 2).unwrap(), -9);
-        assert!(Pal4Session::record_title_quiz_pass_at(&path, 3).is_err());
-
-        std::fs::write(&path, b"invalid").unwrap();
-        assert!(Pal4Session::title_quiz_result_at(&path, 0).is_err());
-        assert_eq!(Pal4Session::title_quiz_result_at(&path, -1).unwrap(), 0);
-        assert_eq!(Pal4Session::title_quiz_result_at(&path, 3).unwrap(), 0);
-        assert!(Pal4Session::record_title_quiz_pass_at(&path, 0).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn completed_rounds_persist_across_slot_restore_and_restart() {
-        let path = std::env::temp_dir().join(format!(
-            "pal4-completed-rounds-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut session = Pal4Session::new();
-        let old_slot = session.state().clone();
-        session.increment_completed_rounds_at(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
-        session.restore_saved_state(old_slot);
-        session.increment_completed_rounds_at(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
-
-        let mut restarted = Pal4Session::new();
-        restarted.increment_completed_rounds_at(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "3");
-        std::fs::write(&path, i32::MAX.to_string()).unwrap();
-        Pal4Session::new()
-            .increment_completed_rounds_at(&path)
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            i32::MIN.to_string()
-        );
-        std::fs::write(&path, "invalid").unwrap();
-        assert!(
-            Pal4Session::new()
-                .increment_completed_rounds_at(&path)
-                .is_err()
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid");
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
     fn arena_skill_ignores_absent_portrait_and_round_trips_through_story_state() {
         let mut session = Pal4Session::new();
         session.set_arena_skill_enabled(false);
@@ -1480,6 +1498,175 @@ mod tests {
             assert!(!actions.get());
         }
         assert!(session.state().arena_skill_enabled());
+    }
+
+    #[test]
+    fn title_quiz_updates_only_the_passing_profile_category() {
+        let path = std::env::temp_dir().join(format!(
+            "pal4-title-quiz-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 1).unwrap(), 0);
+        assert!(!path.exists());
+        std::fs::write(&path, b"[7,0,-9]").unwrap();
+        Pal4Session::record_title_quiz_pass_at(&path, 1).unwrap();
+        assert_eq!(
+            Pal4Session::read_title_quiz_results(&path).unwrap(),
+            [7, 1, -9]
+        );
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 2).unwrap(), -9);
+        assert!(Pal4Session::record_title_quiz_pass_at(&path, 3).is_err());
+
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(Pal4Session::title_quiz_result_at(&path, 0).is_err());
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, -1).unwrap(), 0);
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 3).unwrap(), 0);
+        assert!(Pal4Session::record_title_quiz_pass_at(&path, 0).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn movie_unlocks_persist_and_duplicates_rewrite_the_profile() {
+        let path = std::env::temp_dir().join(format!(
+            "pal4-movie-unlocks-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for id in [-1, 32, i32::MIN] {
+            Pal4Session::unlock_movie_at(&path, id).unwrap();
+        }
+        assert!(!path.exists());
+
+        for id in [0, 1, 5, 31] {
+            Pal4Session::unlock_movie_at(&path, id).unwrap();
+        }
+        let mask = (1u32 << 31) | (1 << 5) | (1 << 1) | 1;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mask.to_string());
+        let padded = format!(" {mask}\n");
+        std::fs::write(&path, &padded).unwrap();
+        Pal4Session::unlock_movie_at(&path, 32).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), padded);
+        Pal4Session::unlock_movie_at(&path, 5).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mask.to_string());
+
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(Pal4Session::unlock_movie_at(&path, 2).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn completed_rounds_persist_across_slot_restore_and_restart() {
+        let path = std::env::temp_dir().join(format!(
+            "pal4-completed-rounds-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut session = Pal4Session::new();
+        let old_slot = session.state().clone();
+        session.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+        session.restore_saved_state(old_slot);
+        session.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+
+        let mut restarted = Pal4Session::new();
+        restarted.increment_completed_rounds_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "3");
+        std::fs::write(&path, i32::MAX.to_string()).unwrap();
+        Pal4Session::new()
+            .increment_completed_rounds_at(&path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            i32::MIN.to_string()
+        );
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(
+            Pal4Session::new()
+                .increment_completed_rounds_at(&path)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn scripted_hint_replaces_reward_at_authored_position_and_renews_expiry() {
+        let mut session = Pal4Session::new();
+        session.show_reward_notice("reward".into());
+        session.advance_hint_notice(0.75);
+
+        session.show_script_hint("first".into(), [0.25, 0.75]);
+        session.advance_hint_notice(2.);
+        assert_eq!(session.hint_notice(), Some(("first", [0.25, 0.75])));
+
+        session.show_script_hint("second".into(), [0.75, 0.25]);
+        session.advance_hint_notice(2.25);
+        assert_eq!(session.hint_notice(), Some(("second", [0.75, 0.25])));
+        session.advance_hint_notice(0.25);
+        assert!(session.hint_notice().is_none());
+    }
+
+    #[test]
+    fn reward_replaces_scripted_hint_and_restores_reward_position_and_duration() {
+        let mut session = Pal4Session::new();
+        session.show_script_hint("hint".into(), [0.25, 0.75]);
+        session.show_reward_notice("reward".into());
+        assert_eq!(session.hint_notice(), Some(("reward", [0.5, 0.15])));
+        session.advance_hint_notice(1.);
+        assert!(session.hint_notice().is_none());
+    }
+
+    #[test]
+    fn random_talk_draws_with_replacement_and_preserves_duplicate_candidates() {
+        let mut session = Pal4Session::new();
+        let random = super::super::random::Pal4CrtRandom::new();
+        session.push_random_talk("first".into());
+        session.push_random_talk("first".into());
+        session.push_random_talk("third".into());
+        // Seed 1 produces 41, 18467 and 6334: indices 2, 2 and 1.
+        for expected in ["third", "third", "first"] {
+            assert_eq!(
+                session.select_random_talk(&random).as_deref(),
+                Some(expected)
+            );
+        }
+        session.release_random_talk();
+        let before = *random.state();
+        assert_eq!(session.select_random_talk(&random), None);
+        assert_eq!(*random.state(), before);
+        session.push_random_talk("replacement".into());
+        assert_eq!(
+            session.select_random_talk(&random).as_deref(),
+            Some("replacement")
+        );
+        assert_ne!(*random.state(), before, "even a singleton consumes a draw");
+    }
+
+    #[test]
+    fn goods_open_conditions_are_independent_of_save_snapshots() {
+        let mut session = Pal4Session::new();
+        let snapshot = session.state().clone();
+        assert_eq!(session.goods_open_condition(0), 1);
+        assert_eq!(session.goods_open_condition(19), 0);
+        session.set_goods_open_condition(19, 7);
+        session.set_goods_open_condition(-1, 9);
+        session.restore_saved_state(snapshot);
+        assert_eq!(session.goods_open_condition(19), 7);
+        assert_eq!(session.goods_open_condition(0), 1);
+        assert_eq!(session.goods_open_condition(20), 0);
     }
 
     #[test]
@@ -1733,6 +1920,26 @@ mod tests {
         assert_eq!(state.direction(), Some(90.0));
         assert!(state.player_locked());
         assert_eq!(state.script_globals(), &[7, 8, 9]);
+    }
+
+    #[test]
+    fn ui_timer_save_data_round_trips_without_restoring_the_live_timer() {
+        let mut session = Pal4Session::new();
+        session.ui_timer().start(30, "expiry".into());
+        assert_eq!(session.state().ui_timer_save_data, 0);
+        session.save_runtime(-1, None, None, None, Vec::new());
+        assert_eq!(session.ui_timer_displayed(), Some(30));
+        assert_eq!(session.state().ui_timer_save_data, 29);
+
+        let saved = serde_json::to_string(session.state()).unwrap();
+        session.ui_timer().clear();
+        session.restore_saved_state(serde_json::from_str(&saved).unwrap());
+        assert_eq!(session.ui_timer_displayed(), None);
+        assert_eq!(session.state().ui_timer_save_data, 29);
+        let saved_seconds = session.state().ui_timer_save_data;
+        session.ui_timer().start(saved_seconds, "expiry".into());
+        assert_eq!(session.ui_timer_displayed(), Some(29));
+        assert_eq!(session.ui_timer().remaining(), 28);
     }
 
     #[test]

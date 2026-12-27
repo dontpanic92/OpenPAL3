@@ -2,6 +2,7 @@ mod actor;
 mod audio;
 mod camera;
 mod dialog;
+pub(super) use dialog::queue_ui_timer_callback;
 mod party;
 mod world;
 
@@ -65,6 +66,7 @@ pub fn create_context() -> ScriptGlobalContext<Pal4VmContext> {
         ("giMonsterStopPursuit", world::monster_stop_pursuit),
         ("giCameraSetMode", camera::camera_set_mode),
         ("giGetGoodsOpenCondition", world::get_goods_open_condition),
+        ("giSetGoodsOpenCondition", world::set_goods_open_condition),
         ("giNpcPauseBeh", actor::npc_pause_beh),
         ("giNpcResumeBeh", actor::npc_resume_beh),
         ("giOpenWeather", world::open_weather),
@@ -73,7 +75,6 @@ pub fn create_context() -> ScriptGlobalContext<Pal4VmContext> {
         ("giGetRandnum", world::get_randnum),
         ("giSetTempGameState", world::set_temp_game_state),
         ("giFlushTailYAngle", world::flush_tail_y_angle),
-        ("giUnknown", unknown),
         ("giAddCombatMonster", party::add_combat_monster),
         ("giConfigCombatParam", party::config_combat_param),
         ("giConfigCombatBgm", party::config_combat_bgm),
@@ -446,10 +447,6 @@ fn goto_logo_wait(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSta
     Pal4FunctionState::Completed
 }
 
-fn unknown(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    Pal4FunctionState::Completed
-}
-
 /// Resolves a script string argument.
 ///
 /// PAL4 passes strings either as a bare heap index or as the address
@@ -460,4 +457,34 @@ fn unknown(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
 pub(super) fn get_str(vm: &mut ScriptVm<Pal4VmContext>, index: usize) -> Option<String> {
     let index = vm.resolve_object_index(index as u32)?;
     vm.get_object(index).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retail_goods_to_combat_callsys_slots() {
+        let context = create_context();
+        let names: Vec<_> = context.functions()[81..=91]
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "giGetGoodsOpenCondition",
+                "giSetGoodsOpenCondition",
+                "giNpcPauseBeh",
+                "giNpcResumeBeh",
+                "giOpenWeather",
+                "giCloseWeather",
+                "giSetMinimapExpmode",
+                "giGetRandnum",
+                "giSetTempGameState",
+                "giFlushTailYAngle",
+                "giAddCombatMonster",
+            ]
+        );
+    }
 }

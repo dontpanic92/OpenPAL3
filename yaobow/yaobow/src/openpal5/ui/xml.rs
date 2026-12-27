@@ -241,6 +241,7 @@ fn parse_node(node: roxmltree::Node, next_id: &mut u32) -> anyhow::Result<UiNode
         let style = parse_list_box_style(&node)?;
         ControlKind::ListBox {
             items: Vec::new(),
+            row_ends: Vec::new(),
             selected: None,
             row_height: 0.0,
             visible_rows: Some(style.visible_rows),

@@ -184,6 +184,47 @@ fn string_members_consume_both_operands_and_preserve_self_assignment() {
 }
 
 #[test]
+fn q06_sqrt_callsys_returns_through_rret4_without_leaking_stack() {
+    let mut vm = build_vm(assemble(&[&op(108)]));
+    let sp = vm.sp;
+    for (input, expected) in [(6.25_f32, 2.5_f32), (0.0, 0.0)] {
+        vm.stack_push(input);
+        assert!(vm.callsys(-48).is_none());
+        assert_eq!(vm.sp, sp);
+        vm.rret4();
+        assert_eq!(vm.stack_pop::<f32>(), expected);
+        assert_eq!(vm.sp, sp);
+    }
+}
+
+#[test]
+fn m10_concat_callsys_keeps_result_when_operand_temporaries_are_freed() {
+    let mut vm = build_vm(assemble(&[&op(108)]));
+    vm.push(3);
+    let sp = vm.sp;
+    let lhs = vm.push_object("left".into()) as u32;
+    let rhs = vm.push_object("right".into()) as u32;
+    assert!(vm.set_stack_word_at((vm.fp - 4) as u32, lhs));
+    assert!(vm.set_stack_word_at((vm.fp - 8) as u32, rhs));
+    vm.stack_push(2u32);
+    vm.stack_push(1u32);
+    vm.getobjref(0);
+    vm.getobjref(1);
+    assert!(vm.callsys(-26).is_none());
+    assert_eq!(vm.sp, sp);
+    vm.storeobj(3);
+    vm.psf(2);
+    vm.free(0);
+    vm.psf(1);
+    vm.free(0);
+    let result = vm.stack_word_at((vm.fp - 12) as u32).unwrap();
+    assert!(vm.get_object(lhs as usize).is_none());
+    assert!(vm.get_object(rhs as usize).is_none());
+    assert_eq!(vm.get_object(result as usize).unwrap(), "leftright");
+    assert_eq!(vm.sp, sp);
+}
+
+#[test]
 fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations() {
     check_immediate_waiter(false);
 }
@@ -785,7 +826,7 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
 }
 
 #[test]
-fn periodic_and_gob_callbacks_with_the_same_function_have_separate_identities() {
+fn periodic_gob_and_ui_timer_callbacks_have_separate_identities() {
     use super::super::{GlobalFunctionState, ScriptGlobalFunction};
 
     let mut globals = ScriptGlobalContext::<u32>::new();
@@ -813,11 +854,13 @@ fn periodic_and_gob_callbacks_with_the_same_function_have_separate_identities() 
     vm.queue_time_script(module.clone(), "callback");
     assert!(!vm.task_script_running(&module, "callback"));
     vm.start_task_script(module.clone(), "callback");
-    for _ in 0..4 {
+    assert!(vm.queue_ui_timer_script(module.clone(), "callback"));
+    assert!(vm.queue_ui_timer_script(module.clone(), "callback"));
+    for _ in 0..6 {
         assert!(vm.execute_script_tick(0.1));
     }
     assert!(!vm.execute_script_tick(0.1));
-    assert_eq!(*vm.vm_context(), 2);
+    assert_eq!(*vm.vm_context(), 3);
 
     vm.set_function(module, 0);
     assert!(vm.execute_script_tick(0.1));

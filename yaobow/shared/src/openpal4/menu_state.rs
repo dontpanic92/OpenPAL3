@@ -31,6 +31,7 @@ pub struct Pal4MenuState {
     catalog: Rc<GameplayCatalog>,
     random: Rc<Pal4CrtRandom>,
     available: Cell<bool>,
+    shop_smith: bool,
     descriptions: HashMap<i32, String>,
     effects: HashMap<i32, String>,
     preview: RefCell<Option<super::menu_preview::Pal4MenuPreview>>,
@@ -256,6 +257,7 @@ impl Pal4MenuState {
             Rc::new(Pal4CrtRandom::new()),
             std::sync::Arc::new(radiance::audio::AudioMix::default()),
             false,
+            false,
         )
     }
 
@@ -264,6 +266,7 @@ impl Pal4MenuState {
         random: Rc<Pal4CrtRandom>,
         audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
         persist_audio: bool,
+        shop_smith: bool,
     ) -> ComRc<IPal4MenuState> {
         let catalog = session.borrow().catalog();
         let descriptions = catalog
@@ -296,6 +299,7 @@ impl Pal4MenuState {
             effects,
             preview: RefCell::new(None),
             available: Cell::new(false),
+            shop_smith,
             slots: RefCell::new(super::save_slots::Pal4SaveSlots::empty()),
             thumbnail_uploader: RefCell::new(None),
             loader: RefCell::new(None),
@@ -318,11 +322,23 @@ impl Pal4MenuState {
         random: Rc<Pal4CrtRandom>,
         audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
     ) -> ComRc<IPal4MenuState> {
-        Self::create_internal(session, random, audio_mix, true)
+        Self::create_internal(session, random, audio_mix, true, false)
+    }
+
+    pub(super) fn create_for_shop_smith(
+        session: Rc<RefCell<Pal4Session>>,
+        random: Rc<Pal4CrtRandom>,
+        audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
+    ) -> ComRc<IPal4MenuState> {
+        Self::create_internal(session, random, audio_mix, false, true)
     }
 
     pub fn set_available(&self, available: bool) {
         self.available.set(available);
+    }
+
+    pub(super) fn ui_timer_displayed(&self) -> Option<i32> {
+        self.session.borrow().ui_timer_displayed()
     }
 
     pub fn set_leader_world_pos(&self, x: f32, z: f32) {
@@ -591,6 +607,10 @@ impl Pal4MenuState {
         session.menu_tab() == Some(tab)
             && (session.state().menu_enabled(tab) || (tab == 6 && session.field_save_active()))
             && (self.available.get() || session.menu_forced())
+    }
+
+    fn smith_action_allowed(&self) -> bool {
+        self.shop_smith || self.action_allowed(4)
     }
 
     fn inventory_ids(&self, tab: i32, category: i32) -> Vec<i32> {
@@ -1084,7 +1104,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn can_forge(&self, id: i32) -> bool {
-        if !self.action_allowed(4) {
+        if !self.smith_action_allowed() {
             return false;
         }
         self.session
@@ -1094,7 +1114,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn forge(&self, id: i32) -> bool {
-        if !self.action_allowed(4) {
+        if !self.smith_action_allowed() {
             return false;
         }
         self.session
@@ -1127,7 +1147,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         let (Ok(role), Ok(slot)) = (usize::try_from(role), usize::try_from(slot)) else {
             return false;
         };
-        if !self.action_allowed(4) {
+        if !self.smith_action_allowed() {
             return false;
         }
         self.session.borrow().state().can_apply_smith_to_equipped(
@@ -1142,7 +1162,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         let (Ok(role), Ok(slot)) = (usize::try_from(role), usize::try_from(slot)) else {
             return false;
         };
-        if !self.action_allowed(4) {
+        if !self.smith_action_allowed() {
             return false;
         }
         self.session

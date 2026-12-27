@@ -427,6 +427,19 @@ impl FieldMonster {
 /// cylinders (distinct from `mstInfo.mst` `+0x3c` chain-battle radius).
 const FIELD_MONSTER_CONTACT_RADIUS: f32 = 30.0;
 const FAST_MODE_EFFECT_TAG: &str = "field-locomotion:flash";
+const SCRIPT_WEATHER_TAG: &str = "field-weather";
+const SCRIPT_WEATHER_EFFECTS: [&str; 10] = [
+    "w_rain_S",
+    "w_rain_L",
+    "w_snow_S",
+    "w_fog_S",
+    "w_fog_M",
+    "w_fog_L",
+    "w_sandStorm",
+    "w_snowStorm",
+    "w_flower_rain",
+    "w_fog_L3",
+];
 
 /// Vertical height tolerance (`2 * actor_half_height` in `pal4_dump.exe`
 /// `0x434101..0x43414f`, `0x443790`).
@@ -2826,7 +2839,16 @@ impl Pal4Scene {
     pub(super) fn start_script_player_motion(&self, slot: usize, animation: Pal4ActorAnimation) {
         self.clear_field_weapons(slot);
         if let Some(controller) = self.get_player_controller(slot) {
-            controller.play(animation, Pal4ActorAnimationConfig::Looping);
+            if matches!(animation, Pal4ActorAnimation::Run) {
+                let actor = controller.inner::<Pal4ActorAnimationController>();
+                if let Err(error) = actor.play_script_ground_move("C03", animation) {
+                    log::warn!(
+                        "giPlayerRunTo: party slot {slot} has no usable C03 or Z02: {error:#}"
+                    );
+                }
+            } else {
+                controller.play(animation, Pal4ActorAnimationConfig::Looping);
+            }
         }
     }
 
@@ -2871,6 +2893,27 @@ impl Pal4Scene {
             loader,
         ) {
             log::warn!("Could not play PAL4 repeat-touch penalty EFT {name}");
+        }
+    }
+
+    pub(super) fn open_script_weather(&self, loader: &Rc<AssetLoader>, id: i32) {
+        let Some(&name) = SCRIPT_WEATHER_EFFECTS.get(id as usize) else {
+            log::debug!("PAL4 giOpenWeather: ignoring unsupported weather ID {id}");
+            return;
+        };
+        let mut effects = self.field_effects.borrow_mut();
+        let group = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        let mut player = group.player.borrow_mut();
+        player.drain_tag(SCRIPT_WEATHER_TAG);
+        if !player.play_script_weather(SCRIPT_WEATHER_TAG, name, &self.scene, loader) {
+            log::warn!("Could not play PAL4 weather EFT {name} (ID {id})");
+        }
+    }
+
+    pub(super) fn close_script_weather(&self) {
+        if let Some(group) = self.field_effects.borrow().as_ref() {
+            group.player.borrow_mut().drain_tag(SCRIPT_WEATHER_TAG);
         }
     }
 
@@ -3095,6 +3138,15 @@ impl Pal4Scene {
             &self.effect_playback_seq,
             |advance_objects| self.tick_field_effects(dt, advance_objects),
         );
+        // The arena writes the camera target after the EFT manager update.
+        if let Some(target) = session.state().camera_target()
+            && let Some(group) = self.field_effects.borrow().as_ref()
+        {
+            group
+                .player
+                .borrow_mut()
+                .update_tag_anchor(SCRIPT_WEATHER_TAG, target);
+        }
     }
 
     pub(super) fn prepare_frozen_field_effect_draws(&self) {
@@ -4704,27 +4756,6 @@ impl Pal4Scene {
         true
     }
 
-    /// Set an object's local scale to `(x_scale, y_scale, x_scale)`
-    /// (Z reuses `x_scale` because the script API exposes only two
-    /// axes and PAL4 props are y-up). Rotation is preserved as
-    /// identity afterwards because we rebuild the matrix from
-    /// scratch — the only correct way to make this an *absolute*
-    /// scale rather than multiplying onto an already-scaled state.
-    /// Position is preserved.
-    pub fn set_object_scale_xy(&mut self, name: &str, x_scale: f32, y_scale: f32) -> bool {
-        let Some(entity) = self.get_object(name) else {
-            return false;
-        };
-        let xform = entity.transform();
-        let mut t = xform.borrow_mut();
-        let pos = t.position();
-        t.set_matrix(Mat44::new_identity());
-        t.scale_local(&Vec3::new(x_scale, y_scale, x_scale));
-        t.set_position(&pos);
-        drop(t);
-        true
-    }
-
     /// Restore an object's transform to its load-time snapshot held on
     /// its [`Pal4ObjectComponent`]. The interactable's proximity
     /// trigger volume tracks the entity translation automatically, so
@@ -5036,6 +5067,46 @@ mod tests {
     use super::*;
     use radiance::components::collision::TriggerShape;
     use radiance::math::Transform;
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn indexed_run_to_uses_c03_or_z02_and_keeps_the_active_clip() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::armature::ArmatureComponent;
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+        );
+        assert!(loader.load_animation("401", "C03").is_err());
+        for (slot, (model, clip)) in [("101", "C03"), ("401", "Z02")].into_iter().enumerate() {
+            let scene = Pal4Scene::new_empty();
+            let entity = loader.load_actor("test runner", model, None).unwrap();
+            scene.players.borrow_mut()[slot] = entity.clone();
+            scene.scene.add_entity(entity.clone());
+            scene.scene.load();
+            let armature = object_armature(&entity).unwrap();
+            let armature = armature.inner::<ArmatureComponent>();
+            let controller = scene.get_player_controller(slot).unwrap();
+            let actor = controller.inner::<Pal4ActorAnimationController>();
+            actor.play_script_action(clip, 0).unwrap();
+            let duration = armature.animation_length();
+            controller.play_default();
+            scene.start_script_player_motion(slot, Pal4ActorAnimation::Run);
+            assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+            assert_eq!(armature.animation_length(), duration);
+            if clip == "C03" {
+                // The generic run path must report the actual clip it loaded, too.
+                controller.play(Pal4ActorAnimation::Run, Pal4ActorAnimationConfig::Looping);
+            }
+            scene.scene.update(duration * 0.25);
+            let tick = armature.animation_tick();
+            assert!(tick > 0.);
+            scene.start_script_player_motion(slot, Pal4ActorAnimation::Run);
+            assert_eq!(armature.animation_tick(), tick);
+        }
+    }
 
     #[test]
     #[cfg(target_os = "windows")]
@@ -9448,6 +9519,78 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn script_weather_replaces_only_valid_ids_and_drains_at_the_last_camera_target() {
+        let (_, loader) = super::super::world_effect::tests::original_field_fixture();
+        let mut scene = Pal4Scene::new_empty();
+        scene.waiting_for_arena_ready = false;
+        let mut session = Pal4Session::new();
+
+        scene.open_script_weather(&loader, 0);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let frame = |name: &str| {
+            group
+                .player
+                .borrow()
+                .effect_root_frame(&name.to_ascii_uppercase())
+                .unwrap()
+        };
+        let origin = |matrix| {
+            let p = Transform::from_matrix(matrix).position();
+            (p.x, p.y, p.z)
+        };
+        assert_eq!(origin(frame("w_rain_S")), (0., 1., 1.));
+        let target = Vec3::new(30., 40., 50.);
+        session.state_mut().set_camera_target(Some(target));
+        scene.advance_field_effects(1. / 60., &session);
+        assert_eq!(origin(frame("w_rain_S")), (30., 40., 50.));
+        session.state_mut().set_camera_target(None);
+        scene.advance_field_effects(1. / 60., &session);
+        assert_eq!(origin(frame("w_rain_S")), (30., 40., 50.));
+
+        for id in [-1, 10] {
+            scene.open_script_weather(&loader, id);
+            assert!(group.player.borrow().has_tag(SCRIPT_WEATHER_TAG));
+            assert_eq!(origin(frame("w_rain_S")), (30., 40., 50.));
+        }
+        scene.open_script_weather(&loader, 2);
+        assert_eq!(
+            group.player.borrow().tag_root_frames(SCRIPT_WEATHER_TAG).len(),
+            1
+        );
+        let next = Vec3::new(60., 70., 80.);
+        session.state_mut().set_camera_target(Some(next));
+        scene.advance_field_effects(1. / 60., &session);
+        assert_eq!(origin(frame("w_rain_S")), (30., 40., 50.));
+        assert_eq!(origin(frame("w_snow_S")), (60., 70., 80.));
+
+        scene.close_script_weather();
+        session.state_mut().set_camera_target(Some(target));
+        scene.advance_field_effects(1. / 60., &session);
+        assert!(!group.player.borrow().has_tag(SCRIPT_WEATHER_TAG));
+        assert_eq!(origin(frame("w_snow_S")), (60., 70., 80.));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn script_weather_dispatch_resolves_each_retail_asset() {
+        let (_, loader) = super::super::world_effect::tests::original_field_fixture();
+        let scene = Pal4Scene::new_empty();
+        for (id, name) in SCRIPT_WEATHER_EFFECTS.into_iter().enumerate() {
+            scene.open_script_weather(&loader, id as i32);
+            let effects = scene.field_effects.borrow();
+            let player = effects.as_ref().unwrap().player.borrow();
+            assert!(player.has_tag(SCRIPT_WEATHER_TAG), "weather {id} ({name})");
+            assert!(
+                player
+                    .effect_root_frame(&name.to_ascii_uppercase())
+                    .is_some(),
+                "weather {id} ({name})"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires extracted original H_188 and H_189 EFTs; set PAL4_ASSET_ROOT"]
     fn repeat_touch_damage_effect_replaces_the_slow_effect_and_finishes_on_its_own() {
         use super::super::repeat_touch::EFFECT_TAG;
@@ -12027,7 +12170,6 @@ mod tests {
         let mut s = Pal4Scene::new_empty();
         assert!(!s.set_object_position("nope", 0.0, 0.0, 0.0));
         assert!(!s.set_object_position_and_yaw("nope", 0.0, 0.0, 0.0, 0.0));
-        assert!(!s.set_object_scale_xy("nope", 1.0, 1.0));
         assert!(!s.reset_object("nope"));
     }
 

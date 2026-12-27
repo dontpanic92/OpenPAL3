@@ -4,11 +4,142 @@ use std::{cell::RefCell, rc::Rc};
 
 use packfs::init_virtual_fs;
 use shared::openpal4::{
-    gameplay::GameplayCatalog,
+    gameplay::{GameplayCatalog, ShopCatalog, ShopGoodsKind},
     menu_state::Pal4MenuState,
     session::Pal4Session,
     states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState},
+    trade::{PropertyTrade, buy_single, trade_properties},
 };
+
+#[test]
+#[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+fn original_shop_stock_uses_signed_story_slot_thresholds() {
+    let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+    let shops = ShopCatalog::load(&init_virtual_fs(&root, None)).unwrap();
+    let kind = ShopGoodsKind::Property;
+    let stock = |globals: &[u32]| {
+        shops
+            .unlocked_stock("shop004", kind, globals)
+            .collect::<Vec<_>>()
+    };
+    assert!(shops.has_category("shop004", kind));
+    assert!(!shops.has_category("SHOP004", kind));
+    assert!(stock(&[]).is_empty());
+
+    let mut globals = [0; 34];
+    globals[0] = 30_201;
+    globals[26] = 1;
+    let locked = stock(&globals);
+    assert!(!locked.is_empty());
+    assert!(!locked.contains(&3003));
+    globals[26] = 2;
+    let unlocked = stock(&globals);
+    let additions: Vec<_> = unlocked
+        .into_iter()
+        .filter(|id| !locked.contains(id))
+        .collect();
+    assert_eq!(additions, [3003, 3005, 3009, 3028, 3031]);
+    globals[26] = u32::MAX;
+    assert_eq!(stock(&globals), locked);
+}
+
+#[test]
+#[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+fn original_shop_transactions_check_stock_money_and_ownership_before_mutating() {
+    let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+    let vfs = init_virtual_fs(&root, None);
+    let shops = ShopCatalog::load(&vfs).unwrap();
+    let catalog = GameplayCatalog::load(&vfs).unwrap();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.to_string());
+    state.add_money(-state.money());
+    let mut globals = [0; 34];
+    let items = [(3003, 2), (3005, 1)];
+    let first = catalog.properties[&3003].price;
+    let second = catalog.properties[&3005].price;
+    let cost = first * 2 + second;
+    let buy = |state: &mut Pal4PersistentState, globals: &[u32]| {
+        trade_properties(
+            &catalog,
+            state,
+            PropertyTrade::Buy {
+                shops: &shops,
+                shop: "shop004",
+                globals,
+            },
+            &items,
+        )
+    };
+    state.add_money(cost - 1);
+    globals[26] = 2;
+    assert!(buy(&mut state, &globals).is_err());
+    assert_eq!(state.money(), cost - 1);
+    assert_eq!(state.equipment_count(3003), 0);
+    state.add_money(1);
+    globals[26] = 1;
+    assert!(buy(&mut state, &globals).is_err());
+    assert_eq!(state.money(), cost);
+    globals[26] = 2;
+    buy(&mut state, &globals).unwrap();
+    assert_eq!(state.money(), 0);
+
+    assert!(
+        trade_properties(
+            &catalog,
+            &mut state,
+            PropertyTrade::Sell,
+            &[(3003, 2), (3005, 2)]
+        )
+        .is_err()
+    );
+    assert_eq!(state.equipment_count(3003), 2);
+    assert_eq!(state.money(), 0);
+    trade_properties(&catalog, &mut state, PropertyTrade::Sell, &items).unwrap();
+    assert_eq!(state.equipment_count(3003), 0);
+    assert_eq!(state.equipment_count(3005), 0);
+    assert_eq!(state.money(), (first / 4) * 2 + second / 4);
+
+    let kind = ShopGoodsKind::Recipe;
+    let (shop, recipe) = ["shop035", "shop026", "shop005", "shop015"]
+        .into_iter()
+        .find_map(|shop| {
+            shops
+                .unlocked_stock(shop, kind, &globals)
+                .find(|id| {
+                    catalog
+                        .prescriptions
+                        .get(id)
+                        .is_some_and(|row| row.price > 0)
+                })
+                .map(|id| (shop, id))
+        })
+        .expect("a priced recipe in the authored Q09 shops");
+    let price = catalog.prescriptions[&recipe].price;
+    state.add_money(price * 2);
+    let before = state.money();
+    buy_single(&shops, &catalog, &mut state, shop, kind, recipe, &globals).unwrap();
+    assert_eq!(state.money(), before - price);
+    assert!(buy_single(&shops, &catalog, &mut state, shop, kind, recipe, &globals).is_err());
+    assert_eq!(state.money(), before - price);
+
+    let kind = ShopGoodsKind::Equipment;
+    let (shop, equipment) = ["shop026", "shop015", "shop035", "shop005"]
+        .into_iter()
+        .find_map(|shop| {
+            shops
+                .unlocked_stock(shop, kind, &globals)
+                .find(|id| catalog.equipment.get(id).is_some_and(|row| row.price > 0))
+                .map(|id| (shop, id))
+        })
+        .expect("priced equipment in the authored Q09 shops");
+    let price = catalog.equipment[&equipment].price;
+    state.add_money(price - state.money());
+    buy_single(
+        &shops, &catalog, &mut state, shop, kind, equipment, &globals,
+    )
+    .unwrap();
+    assert_eq!(state.money(), 0);
+    assert_eq!(state.equipment_count(equipment), 1);
+}
 
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]

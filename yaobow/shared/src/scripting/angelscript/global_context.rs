@@ -119,7 +119,7 @@ impl<TAppContext: 'static> ScriptGlobalContext<TAppContext> {
             ScriptGlobalFunction::new("string::operator>=", Box::new(not_implemented)),
             ScriptGlobalFunction::new("string::operator <", Box::new(not_implemented)),
             ScriptGlobalFunction::new("string::operator >", Box::new(not_implemented)),
-            ScriptGlobalFunction::new("string::operator +", Box::new(not_implemented)),
+            ScriptGlobalFunction::new("string::operator +", Box::new(string_concat)),
             ScriptGlobalFunction::new("string.charat", Box::new(not_implemented)),
             ScriptGlobalFunction::new("string.chatat_const", Box::new(not_implemented)),
             ScriptGlobalFunction::new("string.length", Box::new(not_implemented)),
@@ -144,7 +144,7 @@ impl<TAppContext: 'static> ScriptGlobalContext<TAppContext> {
             ScriptGlobalFunction::new("string::AddBitsString", Box::new(not_implemented)),
             ScriptGlobalFunction::new("abs", Box::new(abs)),
             ScriptGlobalFunction::new("fabs", Box::new(not_implemented)),
-            ScriptGlobalFunction::new("sqrtf", Box::new(not_implemented)),
+            ScriptGlobalFunction::new("sqrtf", Box::new(sqrtf)),
             ScriptGlobalFunction::new("sinf", Box::new(not_implemented)),
             ScriptGlobalFunction::new("cosf", Box::new(not_implemented)),
             ScriptGlobalFunction::new("acosf", Box::new(not_implemented)),
@@ -161,6 +161,34 @@ fn abs<TAppContext>(_: &str, vm: &mut ScriptVm<TAppContext>) -> GlobalFunctionSt
     let ret = number.abs();
     vm.stack_push::<i32>(ret);
 
+    GlobalFunctionState::Completed
+}
+
+fn sqrtf<TAppContext>(_: &str, vm: &mut ScriptVm<TAppContext>) -> GlobalFunctionState<TAppContext> {
+    as_params!(vm, number: f32);
+    vm.set_ret_value(number.sqrt());
+    GlobalFunctionState::Completed
+}
+
+fn string_concat<TAppContext>(
+    _: &str,
+    vm: &mut ScriptVm<TAppContext>,
+) -> GlobalFunctionState<TAppContext> {
+    as_params!(vm, lhs_word: u32, rhs_word: u32);
+    let lhs = vm
+        .resolve_object_index(lhs_word)
+        .and_then(|i| vm.get_object(i));
+    let rhs = vm
+        .resolve_object_index(rhs_word)
+        .and_then(|i| vm.get_object(i));
+    if let (Some(lhs), Some(rhs)) = (lhs, rhs) {
+        // M10 stores the returned object, then frees both operands.
+        let result = [lhs.as_str(), rhs.as_str()].concat();
+        vm.robj = vm.push_object(result);
+    } else {
+        log::warn!("string::operator +: invalid operands {lhs_word:#x}, {rhs_word:#x}");
+        vm.abort_script();
+    }
     GlobalFunctionState::Completed
 }
 

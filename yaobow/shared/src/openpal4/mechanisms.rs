@@ -1870,7 +1870,7 @@ impl ObjectTimer {
                                             | "giSetMinimapExpmode"
                                             | "giCameraSetMode"
                                             | "giCameraAutoSeek"
-                                            | "giUnknown"
+                                            | "giFlushTailYAngle"
                                     )
                                 })
                         }

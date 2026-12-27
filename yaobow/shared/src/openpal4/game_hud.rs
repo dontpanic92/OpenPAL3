@@ -87,6 +87,7 @@ pub(crate) struct Pal4GameHud {
     field_action_nodes: RefCell<Vec<u32>>,
     field_actions_visible: Rc<Cell<bool>>,
     frames: RefCell<Vec<Sprite>>,
+    timer_digits: RefCell<Vec<(Sprite, f32, f32)>>,
     state: RefCell<State>,
 }
 
@@ -103,6 +104,7 @@ impl Pal4GameHud {
             field_action_nodes: RefCell::new(Vec::new()),
             field_actions_visible: Rc::new(Cell::new(true)),
             frames: RefCell::new(Vec::new()),
+            timer_digits: RefCell::new(Vec::new()),
             state: RefCell::new(State::default()),
         })
     }
@@ -123,6 +125,52 @@ impl Pal4GameHud {
         self.game
             .inner::<super::menu_state::Pal4MenuState>()
             .attach_portrait_field_actions(visibility);
+    }
+
+    fn draw_timer(&self, ui: &ComRc<IUiHost>, portrait: &NativeLayout, fitted: Rect, scale: f32) {
+        let Some(value) = self
+            .game
+            .inner::<super::menu_state::Pal4MenuState>()
+            .ui_timer_displayed()
+        else {
+            return;
+        };
+        let rect = portrait.rect("StaticTimer");
+        if rect.w <= 0. || rect.h <= 0. {
+            return;
+        }
+        let caption = value.to_string();
+        let digits = self.timer_digits.borrow();
+        if digits.len() != 10 || value < 0 {
+            ui.text_at_size(
+                fitted.x + rect.x * scale,
+                fitted.y + rect.y * scale,
+                20. * scale,
+                1.,
+                1.,
+                1.,
+                1.,
+                &caption,
+            );
+            return;
+        }
+        let mut x = rect.x;
+        for byte in caption.bytes() {
+            let (sprite, w, h) = &digits[(byte - b'0') as usize];
+            sprite.draw(
+                ui,
+                Rect {
+                    x,
+                    y: rect.y,
+                    w: *w,
+                    h: *h,
+                },
+                fitted.x,
+                fitted.y,
+                scale,
+            );
+            x += w;
+        }
     }
 
     fn prepare_portrait(&self, state: &mut State) {
@@ -464,6 +512,13 @@ impl Pal4GameHud {
 impl IPal4GameHudImpl for Pal4GameHud {
     fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
         *self.portrait_tree.borrow_mut() = portrait.as_ref().map(build_ui_tree);
+        let art = NativeLayout(portrait.clone());
+        let font = art.property("StaticTimer", "Font");
+        let digits = art.bitmap_font(&font);
+        if !font.is_empty() && digits.is_empty() {
+            log::warn!("PAL4 UI timer: cannot load portrait bitmap font '{font}'");
+        }
+        *self.timer_digits.borrow_mut() = digits;
         *self.portrait.borrow_mut() = portrait;
         self.bind_field_actions();
         self.state.borrow_mut().locomotion = -1;
@@ -544,6 +599,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 }
             }
         }
+        self.draw_timer(&ui, &portrait, fitted, scale);
         if Self::hit(
             &mut state,
             2003,

@@ -64,6 +64,7 @@ pub struct Pal4ActorAnimationController {
     weapon_visibility_revision: Rc<Cell<u64>>,
     combat_events: RefCell<Option<Rc<RefCell<Vec<String>>>>>,
     field_footsteps: RefCell<Option<super::floor_audio::FieldFootsteps>>,
+    emotion: RefCell<Option<(String, DffMaterialDraw)>>,
     leg_material: RefCell<Option<(String, DffMaterialDraw)>>,
 }
 
@@ -90,6 +91,7 @@ impl Pal4ActorAnimationController {
             weapon_visibility_revision: Rc::new(Cell::new(0)),
             combat_events: RefCell::new(None),
             field_footsteps: RefCell::new(None),
+            emotion: RefCell::new(None),
             leg_material: RefCell::new(None),
         });
 
@@ -103,23 +105,50 @@ impl Pal4ActorAnimationController {
         controller
     }
 
+    pub(super) fn bind_emotion(&self, binding: Option<(String, DffMaterialDraw)>) {
+        self.emotion.replace(binding);
+    }
+
     pub(super) fn bind_leg_material(&self, binding: Option<(String, DffMaterialDraw)>) {
         self.leg_material.replace(binding);
     }
 
     pub(super) fn set_leg_texture(&self, replacement: Option<&str>) -> bool {
-        let leg_material = self.leg_material.borrow();
-        let Some((default, draw)) = leg_material.as_ref() else {
-            return false;
-        };
+        self.leg_material
+            .borrow()
+            .as_ref()
+            .is_some_and(|(default, draw)| {
+                self.apply_actor_texture(draw, replacement.unwrap_or(default))
+            })
+    }
+
+    fn apply_actor_texture(&self, draw: &DffMaterialDraw, name: &str) -> bool {
         let Some(texture) = self.asset_loader.resolve_actor_replacement_texture(
             &self.actor_name,
-            replacement.unwrap_or(default),
+            name,
             draw.uses_straight_alpha(),
         ) else {
             return false;
         };
         draw.set_base_texture(texture);
+        true
+    }
+
+    pub(super) fn set_emotion(&self, name: &str) -> bool {
+        self.emotion
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, draw)| self.apply_actor_texture(draw, name))
+    }
+
+    pub(super) fn reset_emotion(&self) -> bool {
+        let emotion = self.emotion.borrow();
+        let Some((default, draw)) = emotion.as_ref() else {
+            return false;
+        };
+        if !default.is_empty() {
+            self.apply_actor_texture(draw, default);
+        }
         true
     }
 }
@@ -265,27 +294,6 @@ impl Pal4ActorAnimationController {
         request("C01").or_else(|_| request("Z01"))
     }
 
-    pub(super) fn play_script_ground_idle(&self) -> anyhow::Result<()> {
-        self.play_script_action("C01", 0)
-            .or_else(|_| self.play_script_action("Z01", 0))?;
-        self.current.replace(Pal4ActorAnimation::Idle);
-        Ok(())
-    }
-
-    pub(super) fn play_script_ground_move(
-        &self,
-        primary: &str,
-        animation: Pal4ActorAnimation,
-    ) -> anyhow::Result<()> {
-        let current = self.field_monster_clip.get();
-        if current != Some(primary) && current != Some("Z02") {
-            self.play_script_action(primary, 0)
-                .or_else(|_| self.play_script_action("Z02", 0))?;
-        }
-        self.current.replace(animation);
-        Ok(())
-    }
-
     pub(super) fn release_script_action_hold(&self) {
         if matches!(
             self.armature.animation_state(),
@@ -335,6 +343,63 @@ impl Pal4ActorAnimationController {
             self.finish_script_action();
         }
         ended
+    }
+
+    pub(super) fn play_end_move_idle(&self) -> anyhow::Result<()> {
+        self.play_script_ground_idle()
+    }
+
+    pub(super) fn play_script_ground_idle(&self) -> anyhow::Result<()> {
+        self.play_script_action("C01", 0)
+            .or_else(|_| self.play_script_action("Z01", 0))?;
+        self.current.replace(Pal4ActorAnimation::Idle);
+        Ok(())
+    }
+
+    pub(super) fn play_script_ground_move(
+        &self,
+        primary: &str,
+        animation: Pal4ActorAnimation,
+    ) -> anyhow::Result<()> {
+        let current = self.field_monster_clip.get();
+        if current != Some(primary) && current != Some("Z02") {
+            self.play_script_action(primary, 0)
+                .or_else(|_| self.play_script_action("Z02", 0))?;
+        }
+        self.current.replace(animation);
+        Ok(())
+    }
+
+    pub(super) fn play_npc_flight_clip(&self, flying: bool) -> anyhow::Result<()> {
+        self.play_script_action(if flying { "C02" } else { "C01" }, 0)?;
+        self.current.replace(if flying {
+            Pal4ActorAnimation::Walk
+        } else {
+            Pal4ActorAnimation::Idle
+        });
+        Ok(())
+    }
+
+    pub(super) fn play_script_facing_turn(&self) -> anyhow::Result<()> {
+        self.play_script_action("C02", 0)
+            .or_else(|_| self.play_script_action("Z02", 0))?;
+        self.current.replace(Pal4ActorAnimation::Walk);
+        Ok(())
+    }
+
+    pub(super) fn blend_script_turn_to_idle(&self) -> anyhow::Result<()> {
+        let animation = self
+            .asset_loader
+            .load_animation(&self.actor_name, "C01")
+            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, "Z01"))?;
+        self.play_animation_with_blend(
+            animation.keyframes,
+            animation.events,
+            Pal4ActorAnimationConfig::Looping,
+            Some(0.2),
+        );
+        self.current.replace(Pal4ActorAnimation::Idle);
+        Ok(())
     }
 
     pub(super) fn play_combat_animation(
@@ -421,19 +486,22 @@ impl Pal4ActorAnimationController {
     /// Inherent counterpart to the formerly-IDL `play`.
     pub fn play(&self, animation: Pal4ActorAnimation, config: Pal4ActorAnimationConfig) {
         let anim = match animation {
-            Pal4ActorAnimation::Walk => self.asset_loader.load_animation(&self.actor_name, "C02"),
-            Pal4ActorAnimation::Run => self.asset_loader.load_run_animation(&self.actor_name),
+            Pal4ActorAnimation::Walk => self
+                .asset_loader
+                .load_animation(&self.actor_name, "C02")
+                .map(|clip| ("C02", clip)),
+            Pal4ActorAnimation::Run => self
+                .asset_loader
+                .load_run_animation_with_clip(&self.actor_name),
             _ => {
                 self.play_default();
                 return;
             }
         };
 
-        if let Ok(anim) = anim {
+        if let Ok((clip, anim)) = anim {
             self.play_animation(anim.keyframes, anim.events, config);
-            if matches!(animation, Pal4ActorAnimation::Walk) {
-                self.field_monster_clip.set(Some("C02"));
-            }
+            self.field_monster_clip.set(Some(clip));
             self.current.replace(animation);
         } else {
             log::error!(
@@ -740,6 +808,8 @@ impl IComponentImpl for Pal4ActorAnimationController {
     }
 
     fn on_unloading(&self) {
+        self.reset_emotion();
+        self.emotion.borrow_mut().take();
         self.leg_material.borrow_mut().take();
         self.finite_script_action.set(None);
     }
@@ -1120,6 +1190,90 @@ mod tests {
                 .enumerate()
                 .all(|(i, (a, b))| i == *index || a == b)
         );
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_actor_emotion_changes_only_the_bound_face_draw() {
+        use super::super::object_blend::tests::eft_fixture_loader_with_factory;
+        use radiance::{
+            comdef::{IEntityExt, ISkinnedMeshComponent},
+            rendering::HeadlessSceneRenderer,
+        };
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let renderer = HeadlessSceneRenderer::try_new(32, 32).unwrap();
+        let loader = eft_fixture_loader_with_factory(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+            renderer.factory(),
+        );
+        let actor = loader.load_actor("test NPC", "339", None).unwrap();
+        let controller = super::super::scene::actor_animation_controller(&actor).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        actor.load();
+        actor.update(0.0);
+
+        let draws = |entity: &ComRc<IEntity>| {
+            let mut pending = vec![entity.clone()];
+            let mut result = Vec::new();
+            while let Some(entity) = pending.pop() {
+                pending.extend(entity.children());
+                if let Some(rendering) = entity.get_rendering_component() {
+                    result.extend(rendering.render_objects().iter().map(|draw| {
+                        (
+                            entity.clone(),
+                            draw.as_dyn().material_texture_name().map(str::to_owned),
+                            draw.as_vulkan().unwrap().clone(),
+                        )
+                    }));
+                }
+            }
+            result
+        };
+        let before = draws(&actor);
+        assert!(controller.set_emotion("339_fn"));
+        let changed = draws(&actor);
+        assert_eq!(before.len(), changed.len());
+        let mut face = None;
+        for ((_, old_name, old), (entity, new_name, new)) in before.iter().zip(&changed) {
+            if old_name == new_name {
+                assert!(Rc::ptr_eq(old, new));
+                continue;
+            }
+            assert!(
+                face.replace(entity.clone()).is_none(),
+                "more than one draw changed"
+            );
+            assert!(old_name.as_deref().unwrap().ends_with(":339|"));
+            assert!(new_name.as_deref().unwrap().ends_with(":339_fn"));
+            assert_eq!(old.material().key(), new.material().key());
+            assert_eq!(old.material().params().tint, new.material().params().tint);
+            assert_eq!(old.vertices().data(), new.vertices().data());
+        }
+        let face = face.expect("no face draw changed");
+
+        assert!(!controller.set_emotion("missing_stock_expression"));
+        assert!(draws(&face)[0].1.as_deref().unwrap().ends_with(":339_fn"));
+        assert!(controller.reset_emotion());
+        assert!(draws(&face)[0].1.as_deref().unwrap().ends_with(":339"));
+
+        assert!(controller.set_emotion("339_fn"));
+        let mesh_id = ISkinnedMeshComponent::uuid();
+        let face_mesh = face.get_component(mesh_id).unwrap();
+        actor.unload();
+        assert!(!controller.set_emotion("339_fn"));
+        assert!(!controller.reset_emotion());
+        face.add_component(mesh_id, face_mesh);
+        face.load();
+        assert!(draws(&face)[0].1.as_deref().unwrap().ends_with(":339"));
+
+        let unbound = loader.load_actor("unmarked actor", "311", None).unwrap();
+        let unbound = super::super::scene::actor_animation_controller(&unbound).unwrap();
+        let unbound = unbound.inner::<Pal4ActorAnimationController>();
+        assert!(!unbound.set_emotion("311_1"));
+        assert!(!unbound.reset_emotion());
     }
 
     #[test]

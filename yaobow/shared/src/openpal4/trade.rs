@@ -1,0 +1,1987 @@
+use std::{cell::RefCell, rc::Rc};
+
+use anyhow::{Context, Result, bail, ensure};
+use crosscom::ComRc;
+use mini_fs::MiniFs;
+use radiance::{
+    comdef::IUiHost,
+    input::Key,
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, widgets::ListBoxStyle},
+};
+use radiance_scripting::{
+    comdef::services::{IInputService, IUiLayoutHandle},
+    services::{input::InputService, texture_cache::ImguiTextureCache},
+};
+
+use crate::{
+    loaders::cegui::{
+        ui_layout_handle::UiLayoutHandle,
+        ui_tree::{build_pal4_dialog_tree, build_ui_tree},
+    },
+    scripting::angelscript::{ContinuationState, ScriptModule},
+};
+
+use super::{
+    comdef::{IPal4ForgingMenu, IPal4MenuShell, IPal4MenuState},
+    gameplay::{GameplayCatalog, ShopCatalog, ShopGoodsKind},
+    menu_state::Pal4MenuState,
+    native_ui::{NativeLayout, Rect},
+    session::Pal4Session,
+    states::persistent_state::{PLAYER_COUNT, Pal4PersistentState},
+    vm_context::Pal4VmContext,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TradeList {
+    Buy(ShopGoodsKind),
+    SellEquipment,
+    SellProperties,
+    Smith,
+}
+
+impl TradeList {
+    fn has_quantities(self) -> bool {
+        matches!(
+            self,
+            Self::Buy(ShopGoodsKind::Property) | Self::SellProperties
+        )
+    }
+
+    fn filter_kind(self, catalog: &GameplayCatalog, id: i32) -> Option<i32> {
+        match self {
+            Self::Buy(ShopGoodsKind::Equipment) | Self::SellEquipment => {
+                catalog.equipment.get(&id).map(|item| item.kind as i32)
+            }
+            Self::Buy(ShopGoodsKind::Recipe) => {
+                catalog.prescriptions.get(&id).map(|item| item.kind)
+            }
+            _ => catalog.properties.get(&id).map(|item| item.category),
+        }
+    }
+
+    fn shows_item(self, catalog: &GameplayCatalog, id: i32) -> bool {
+        match self {
+            Self::Buy(ShopGoodsKind::Recipe) => {
+                catalog.prescriptions.get(&id).is_some_and(|item| {
+                    item.kind != 0 || catalog.equipment.contains_key(&item.product_id)
+                })
+            }
+            _ => true,
+        }
+    }
+}
+
+enum Order {
+    Properties(TradeList),
+    EquipmentSale(u64),
+    Buy(ShopGoodsKind, i32),
+}
+
+enum TradeDialog {
+    Confirm(Order),
+    Notice(i32),
+}
+
+const ROW_HEIGHT: f32 = 22.;
+
+fn dialog_origin(screen: Rect, scale: f32, confirm: bool) -> [f32; 2] {
+    let position = if confirm { 0.3 } else { 0.5 };
+    [
+        screen.x + (800. * position - 273. / 2.) * scale,
+        screen.y + (600. * position - 107. / 2.) * scale,
+    ]
+}
+
+fn quantity_limit(mode: TradeList, state: &Pal4PersistentState, id: i32) -> i32 {
+    let owned = state.equipment_count(id);
+    if mode == TradeList::SellProperties {
+        owned
+    } else {
+        99 - owned
+    }
+    .max(0)
+}
+
+fn trade_row(
+    entries: &[(i32, Option<u64>, usize)],
+    row_ends: &[usize],
+    row: usize,
+) -> Option<(i32, Option<u64>)> {
+    if row_ends.is_empty() {
+        return entries.get(row).map(|&(id, handle, _)| (id, handle));
+    }
+    let index = row_ends.partition_point(|&end| end <= row);
+    let &(id, first, _) = entries.get(index)?;
+    let start = index.checked_sub(1).map_or(0, |i| row_ends[i]);
+    Some((id, first.map(|handle| handle + (row - start) as u64)))
+}
+
+enum TradeAction {
+    Open(TradeList),
+    Back,
+    Close,
+    Task,
+}
+
+#[derive(Default)]
+struct TradeFlow {
+    list: Option<TradeList>,
+    closed: bool,
+}
+
+impl TradeFlow {
+    fn apply(&mut self, action: TradeAction) -> bool {
+        match action {
+            TradeAction::Open(list) => self.list = Some(list),
+            TradeAction::Back => self.list = None,
+            TradeAction::Close => self.closed = true,
+            TradeAction::Task => {
+                self.closed = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct ShopSmith {
+    menu: ComRc<IPal4ForgingMenu>,
+    shell: ComRc<IPal4MenuShell>,
+    input: ComRc<IInputService>,
+    _frame_layout: ComRc<IUiLayoutHandle>,
+    frame: UiTree,
+    role: i32,
+}
+
+impl ShopSmith {
+    fn enter(&mut self) {
+        self.menu.reset();
+        self.frame.reset_pointer();
+    }
+
+    fn draw(&mut self, ui: &ComRc<IUiHost>, screen: Rect, scale: f32, pointer: UiPointer) -> bool {
+        if self.input.key_pressed(Key::Escape as i32) && !self.menu.cancel() {
+            return true;
+        }
+        let captured = self.menu.captures_input();
+        self.menu.tick(self.role);
+        let direction = self.menu.paint(
+            ui.clone(),
+            screen.x,
+            screen.y,
+            scale,
+            (pointer.x - screen.x) / scale,
+            (pointer.y - screen.y) / scale,
+            pointer.down,
+            pointer.clicked,
+            pointer.released,
+            self.role,
+        );
+        if direction != 0 {
+            self.role = self.shell.next_role(self.role, direction);
+        }
+        let frame_pointer = if captured || self.menu.captures_input() {
+            UiPointer::default()
+        } else {
+            pointer
+        };
+        self.frame
+            .render(ui, [screen.x, screen.y], scale, frame_pointer)
+            .into_iter()
+            .any(|event| matches!(event, UiEvent::Clicked { name, .. } if name == "btnClose"))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SpinTarget {
+    row: usize,
+    id: i32,
+    delta: i32,
+}
+
+struct HeldSpin {
+    target: SpinTarget,
+    delay: Option<f32>,
+    remaining: f32,
+}
+
+impl HeldSpin {
+    fn new(target: SpinTarget) -> Self {
+        Self {
+            target,
+            delay: Some(0.2),
+            remaining: 0.1,
+        }
+    }
+
+    fn tick(&mut self, delta: f32) -> bool {
+        if let Some(delay) = self.delay.as_mut() {
+            if *delay >= delta {
+                *delay -= delta;
+                return false;
+            }
+            // The native scheduler scans newly armed repeats with the full frame delta.
+            self.delay = None;
+        }
+        if self.remaining >= delta {
+            self.remaining -= delta;
+            return false;
+        }
+        self.remaining = (0.1 - (delta - self.remaining)).max(0.);
+        true
+    }
+}
+
+pub(super) struct TradeWindow {
+    shops: ShopCatalog,
+    shop: String,
+    callback: Option<(Rc<RefCell<ScriptModule>>, String)>,
+    flow: TradeFlow,
+    _layouts: [ComRc<IUiLayoutHandle>; 3],
+    selector: UiTree,
+    child: UiTree,
+    dialog_tree: UiTree,
+    dialog: Option<TradeDialog>,
+    smith: Option<ShopSmith>,
+    selected_equipment: Option<u64>,
+    cart: Vec<(i32, i32)>,
+    category: Option<i32>,
+    arrow_focus: Option<Key>,
+    held_spin: Option<HeldSpin>,
+}
+
+impl TradeWindow {
+    pub(super) fn open(
+        context: &Pal4VmContext,
+        shop: String,
+        callback: Option<(Rc<RefCell<ScriptModule>>, String)>,
+    ) -> Result<Self> {
+        let vfs = context.loader.vfs();
+        let cache = context
+            .session()
+            .texture_cache()
+            .context("no trade UI texture cache")?;
+        let mut window = Self::from_assets(vfs, cache.clone(), shop, callback)?;
+        if window.smith_admitted(context.session().state()) {
+            let game = Pal4MenuState::create_for_shop_smith(
+                context.session_handle(),
+                context.loader.crt_random(),
+                context.loader.audio_mix(),
+            );
+            let input = InputService::create(context.input.clone());
+            if let Err(err) = window.install_smith(vfs, cache, game, input) {
+                log::warn!(
+                    "could not install PAL4 shop Smith for {}: {err:#}",
+                    window.shop
+                );
+            } else if let Some(smith) = window.smith.as_mut() {
+                smith.role = context.leader() as i32;
+            }
+        }
+        Ok(window)
+    }
+
+    fn smith_admitted(&self, state: &Pal4PersistentState) -> bool {
+        state.smith_mode_granted(0) && self.shops.supports_smith(&self.shop)
+    }
+
+    fn install_smith(
+        &mut self,
+        vfs: &MiniFs,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        game: ComRc<IPal4MenuState>,
+        input: ComRc<IInputService>,
+    ) -> Result<()> {
+        let load = |path: &str| {
+            UiLayoutHandle::try_create(vfs, path, cache.clone())
+                .with_context(|| format!("loading PAL4 shop Smith layout {path}"))
+        };
+        let layout = load("/gamedata/ui/layouts/SmithWindow.xml")?;
+        let dialog = load("/gamedata/ui/layouts/CommonDialog.xml")?;
+        let frame_layout = load("/gamedata/ui/layouts/frameToolbar.xml")?;
+        let frame = build_ui_tree(&frame_layout);
+        ensure!(
+            frame.node_by_name("btnClose").is_some(),
+            "missing PAL4 Smith close control"
+        );
+        let menu = game.create_forging_menu(input.clone());
+        menu.install(Some(layout), Some(dialog));
+        self.smith = Some(ShopSmith {
+            menu,
+            shell: game.create_menu_shell(),
+            input,
+            _frame_layout: frame_layout,
+            frame,
+            role: 0,
+        });
+        self.selector
+            .node_by_name_mut("BtnSmith")
+            .context("missing PAL4 Smith button")?
+            .visible = true;
+        Ok(())
+    }
+
+    fn from_assets(
+        vfs: &MiniFs,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        shop: String,
+        callback: Option<(Rc<RefCell<ScriptModule>>, String)>,
+    ) -> Result<Self> {
+        let shops = ShopCatalog::load(vfs)?;
+        let load_layout = |path: &str| {
+            UiLayoutHandle::try_create(vfs, path, cache.clone())
+                .with_context(|| format!("loading PAL4 trade layout {path}"))
+        };
+        let selector_layout = load_layout("/gamedata/ui/layouts/TradeSelectWindow.xml")?;
+        let child_layout = load_layout("/gamedata/ui/layouts/TradeWindow.xml")?;
+        let dialog_layout = load_layout("/gamedata/ui/layouts/CommonDialog.xml")?;
+        let mut dialog_tree = build_pal4_dialog_tree(&dialog_layout, 273., 73., 34.);
+        for (name, caption) in [("BtYes", "是"), ("BtNo", "否"), ("BtOk", "确定")] {
+            let node = dialog_tree
+                .node_by_name_mut(name)
+                .with_context(|| format!("missing PAL4 trade dialog control {name}"))?;
+            node.set_caption(Some(caption.into()));
+        }
+        let mut selector = build_ui_tree(&selector_layout);
+        for (button, caption, visible) in [
+            (
+                "BtnBuyEquip",
+                "购买装备",
+                shops.has_category(&shop, ShopGoodsKind::Equipment),
+            ),
+            (
+                "BtnSellEquip",
+                "出售装备",
+                shops.has_category(&shop, ShopGoodsKind::Equipment),
+            ),
+            (
+                "BtnBuyProp",
+                "购买物品",
+                shops.has_category(&shop, ShopGoodsKind::Property),
+            ),
+            (
+                "BtnSellProp",
+                "出售物品",
+                shops.has_category(&shop, ShopGoodsKind::Property),
+            ),
+            (
+                "BtnBuyDescription",
+                "购买图谱",
+                shops.has_category(&shop, ShopGoodsKind::Recipe),
+            ),
+            ("BtnSmith", "锻冶", false),
+            ("BtnTask", "任务", callback.is_some()),
+            ("BtnExit", "离开", true),
+        ] {
+            let node = selector
+                .node_by_name_mut(button)
+                .with_context(|| format!("missing PAL4 trade control {button}"))?;
+            node.visible = visible;
+            node.set_caption(Some(caption.into()));
+        }
+
+        let mut child = build_ui_tree(&child_layout);
+        let art = NativeLayout(Some(child_layout.clone()));
+        let list = authored_control(&mut child, &art, "List")?;
+        list.kind = ControlKind::ListBox {
+            items: Vec::new(),
+            row_ends: Vec::new(),
+            selected: None,
+            row_height: ROW_HEIGHT,
+            visible_rows: None,
+            row_pitch: None,
+            scroll: 0,
+            click_sound: None,
+            activate_on_click: false,
+            style: ListBoxStyle {
+                hover_bg: art.sprite("gy0", "xuanzhekuang").to_ui_visual(),
+                ..Default::default()
+            },
+        };
+        authored_control(&mut child, &art, "StaticMoney")?;
+        authored_control(&mut child, &art, "StaticNeedMoney")?;
+        Ok(Self {
+            shops,
+            shop,
+            callback,
+            flow: TradeFlow::default(),
+            _layouts: [selector_layout, child_layout, dialog_layout],
+            selector,
+            child,
+            dialog_tree,
+            dialog: None,
+            smith: None,
+            selected_equipment: None,
+            cart: Vec::new(),
+            category: None,
+            arrow_focus: None,
+            held_spin: None,
+        })
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.flow.closed
+    }
+
+    pub(super) fn poll(window: &mut Option<Self>) -> ContinuationState {
+        if window.as_ref().is_some_and(|window| !window.closed()) {
+            ContinuationState::Loop
+        } else {
+            *window = None;
+            ContinuationState::Completed
+        }
+    }
+
+    pub(super) fn selector_click(
+        &mut self,
+        name: &str,
+    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+        if self.closed()
+            || self.flow.list.is_some()
+            || !self
+                .selector
+                .node_by_name(name)
+                .is_some_and(|node| node.visible)
+        {
+            return None;
+        }
+        let action = match name {
+            "BtnBuyEquip" => TradeAction::Open(TradeList::Buy(ShopGoodsKind::Equipment)),
+            "BtnSellEquip" => TradeAction::Open(TradeList::SellEquipment),
+            "BtnBuyProp" => TradeAction::Open(TradeList::Buy(ShopGoodsKind::Property)),
+            "BtnSellProp" => TradeAction::Open(TradeList::SellProperties),
+            "BtnBuyDescription" => TradeAction::Open(TradeList::Buy(ShopGoodsKind::Recipe)),
+            "BtnSmith" => {
+                let smith = self.smith.as_mut()?;
+                smith.enter();
+                TradeAction::Open(TradeList::Smith)
+            }
+            "BtnTask" if self.callback.is_some() => TradeAction::Task,
+            "BtnExit" => TradeAction::Close,
+            _ => return None,
+        };
+        if self.flow.apply(action) {
+            return self.callback.take();
+        }
+        self.child.reset_pointer();
+        self.reset_selection();
+        None
+    }
+
+    fn reset_selection(&mut self) {
+        self.held_spin = None;
+        self.selected_equipment = None;
+        if let Some(node) = self.child.node_by_name_mut("List")
+            && let ControlKind::ListBox {
+                selected, scroll, ..
+            } = &mut node.kind
+        {
+            *selected = None;
+            *scroll = 0;
+        }
+    }
+
+    pub(super) fn close_child(&mut self) {
+        self.flow.apply(TradeAction::Back);
+        self.reset_selection();
+        self.cart.clear();
+        self.dialog = None;
+        self.category = None;
+        self.arrow_focus = None;
+        self.selector.reset_pointer();
+    }
+
+    fn quantity(&self, id: i32) -> i32 {
+        self.cart
+            .iter()
+            .find(|line| line.0 == id)
+            .map_or(0, |line| line.1)
+    }
+
+    fn step_quantity(&mut self, id: i32, delta: i32, limit: i32) {
+        if let Some(index) = self.cart.iter().position(|line| line.0 == id) {
+            let next = self.cart[index].1.saturating_add(delta).clamp(0, limit);
+            if next == 0 {
+                self.cart.remove(index);
+            } else {
+                self.cart[index].1 = next;
+            }
+        } else if delta > 0 && limit > 0 {
+            self.cart.push((id, delta.min(limit)));
+        }
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        let node = self.child.node_by_name("List")?;
+        match &node.kind {
+            ControlKind::ListBox { selected, .. } => *selected,
+            _ => None,
+        }
+    }
+
+    fn select_row(&mut self, row: usize) {
+        if let Some(node) = self.child.node_by_name_mut("List")
+            && let ControlKind::ListBox {
+                selected, scroll, ..
+            } = &mut node.kind
+        {
+            let visible = (node.rect.height / ROW_HEIGHT).floor().max(1.) as usize;
+            *selected = Some(row);
+            *scroll = (*scroll).clamp((row + 1).saturating_sub(visible), row);
+        }
+    }
+
+    fn open_dialog(&mut self, dialog: TradeDialog) {
+        self.held_spin = None;
+        self.dialog_tree.reset_pointer();
+        self.child.reset_pointer();
+        self.dialog = Some(dialog);
+    }
+
+    fn request_confirmation(
+        &mut self,
+        mode: TradeList,
+        has_rows: bool,
+        selected: Option<(i32, Option<u64>)>,
+        state: &Pal4PersistentState,
+    ) {
+        if self.dialog.is_some() || !has_rows {
+            return;
+        }
+        let dialog = match (mode, selected) {
+            (TradeList::SellProperties | TradeList::Buy(ShopGoodsKind::Property), _) => {
+                if self.cart.is_empty() {
+                    TradeDialog::Notice(if mode == TradeList::SellProperties {
+                        0x77
+                    } else {
+                        0x76
+                    })
+                } else {
+                    TradeDialog::Confirm(Order::Properties(mode))
+                }
+            }
+            (TradeList::SellEquipment, Some((_, Some(handle))))
+                if state.trade_equipment_is_worn(handle) =>
+            {
+                TradeDialog::Notice(0x104)
+            }
+            (TradeList::SellEquipment, Some((_, Some(handle)))) => {
+                TradeDialog::Confirm(Order::EquipmentSale(handle))
+            }
+            (TradeList::Buy(ShopGoodsKind::Recipe), Some((id, _)))
+                if state.has_prescription(id) =>
+            {
+                TradeDialog::Notice(0xcb)
+            }
+            (TradeList::Buy(kind), Some((id, _))) => TradeDialog::Confirm(Order::Buy(kind, id)),
+            _ => return,
+        };
+        self.open_dialog(dialog);
+    }
+
+    fn answer_dialog(
+        &mut self,
+        yes: bool,
+        catalog: &GameplayCatalog,
+        state: &mut Pal4PersistentState,
+        globals: &[u32],
+    ) {
+        let Some(TradeDialog::Confirm(order)) = self.dialog.take() else {
+            return;
+        };
+        if !yes {
+            return;
+        }
+        let result = match order {
+            Order::Properties(mode) => {
+                let trade = if mode == TradeList::SellProperties {
+                    PropertyTrade::Sell
+                } else {
+                    PropertyTrade::Buy {
+                        shops: &self.shops,
+                        shop: &self.shop,
+                        globals,
+                    }
+                };
+                trade_properties(catalog, state, trade, &self.cart)
+            }
+            Order::EquipmentSale(handle) => state.sell_equipment_instance(handle, catalog),
+            Order::Buy(kind, id) => {
+                buy_single(&self.shops, catalog, state, &self.shop, kind, id, globals)
+            }
+        };
+        let message = match result {
+            Ok(()) => {
+                self.cart.clear();
+                if matches!(
+                    order,
+                    Order::EquipmentSale(_) | Order::Properties(TradeList::SellProperties)
+                ) {
+                    self.reset_selection();
+                }
+                0x108
+            }
+            Err(err) => {
+                log::warn!("PAL4 shop transaction refused: {err:#}");
+                0x2d
+            }
+        };
+        self.open_dialog(TradeDialog::Notice(message));
+    }
+
+    fn draw_dialog(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        screen: Rect,
+        scale: f32,
+        pointer: UiPointer,
+        key: Option<Key>,
+        catalog: &GameplayCatalog,
+    ) -> Option<bool> {
+        let (string, confirm) = match self.dialog.as_ref()? {
+            TradeDialog::Confirm(_) => (0x2c, true),
+            TradeDialog::Notice(id) => (*id, false),
+        };
+        let yes = if confirm { "BtYes" } else { "BtOk" };
+        for node in self.dialog_tree.roots_mut() {
+            node.visible = node.name.starts_with("__panel_")
+                || node.name == yes
+                || (confirm && node.name == "BtNo");
+        }
+        let [x, y] = dialog_origin(screen, scale, confirm);
+        let events = self.dialog_tree.render(ui, [x, y], scale, pointer);
+        let fallback = match string {
+            0x2c => "确定交易？",
+            0x76 | 0x77 => "未选择交易数量。",
+            0xcb => "已习得此图谱。",
+            0x108 => "交易成功。",
+            _ => "交易失败。",
+        };
+        let text = catalog
+            .game_strings
+            .get(&string)
+            .map_or(fallback, String::as_str);
+        ui.text_at_native(
+            0,
+            x + 22. * scale,
+            y + 18. * scale,
+            13. * scale,
+            232. * scale,
+            0.,
+            1.,
+            1.,
+            1.,
+            1.,
+            text,
+        );
+        if key == Some(Key::Escape) {
+            return Some(false);
+        }
+        if !confirm && key == Some(Key::Enter) {
+            return Some(false);
+        }
+        events.into_iter().find_map(|event| match event {
+            UiEvent::Clicked { name, .. } if name == yes => Some(confirm),
+            UiEvent::Clicked { name, .. } if confirm && name == "BtNo" => Some(false),
+            _ => None,
+        })
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        imgui: &imgui::Ui,
+        session: &Rc<RefCell<Pal4Session>>,
+        globals: &[u32],
+    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+        use imgui::MouseButton::Left;
+        let [x, y] = imgui.io().mouse_pos;
+        let pointer = UiPointer {
+            x,
+            y,
+            clicked: imgui.is_mouse_clicked(Left),
+            down: imgui.is_mouse_down(Left),
+            released: imgui.is_mouse_released(Left),
+            double_clicked: imgui.is_mouse_double_clicked(Left),
+            wheel: imgui.io().mouse_wheel,
+        };
+        let key = [
+            (Key::Escape, imgui::Key::Escape),
+            (Key::Enter, imgui::Key::Enter),
+            (Key::Enter, imgui::Key::KeypadEnter),
+            (Key::Up, imgui::Key::UpArrow),
+            (Key::Down, imgui::Key::DownArrow),
+            (Key::Left, imgui::Key::LeftArrow),
+            (Key::Right, imgui::Key::RightArrow),
+        ]
+        .into_iter()
+        .find_map(|(key, raw)| imgui.is_key_pressed_no_repeat(raw).then_some(key));
+        self.draw_input(ui, session, globals, pointer, key, imgui.io().delta_time)
+    }
+
+    fn draw_input(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        session: &Rc<RefCell<Pal4Session>>,
+        globals: &[u32],
+        pointer: UiPointer,
+        key: Option<Key>,
+        delta: f32,
+    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+        if self.closed() {
+            return None;
+        }
+        let (screen, scale) = Rect::viewport(ui).fit(800., 600.);
+        let Some(mode) = self.flow.list else {
+            let events = self
+                .selector
+                .render(ui, [screen.x, screen.y], scale, pointer);
+            for event in events {
+                let UiEvent::Clicked { name, .. } = event else {
+                    continue;
+                };
+                return self.selector_click(&name);
+            }
+            return None;
+        };
+        if mode == TradeList::Smith {
+            if let Some(smith) = &mut self.smith
+                && smith.draw(ui, screen, scale, pointer)
+            {
+                self.close_child();
+            }
+            return None;
+        }
+
+        let mut session = session.borrow_mut();
+        let catalog = session.catalog();
+        let mut entries: Vec<_> = match mode {
+            TradeList::Buy(kind) => self
+                .shops
+                .unlocked_stock(&self.shop, kind, globals)
+                .map(|id| (id, None, 1))
+                .collect(),
+            TradeList::SellEquipment => session
+                .state_mut()
+                .trade_equipment_ranges(&catalog)
+                .into_iter()
+                .map(|(range, id)| {
+                    (
+                        id,
+                        Some(*range.start()),
+                        (range.end() - range.start() + 1) as usize,
+                    )
+                })
+                .collect(),
+            TradeList::SellProperties => session
+                .state()
+                .property_inventory_ids()
+                .map(|id| (id, None, 1))
+                .collect(),
+            TradeList::Smith => unreachable!("Smith does not use the trade list"),
+        };
+        let property_mode = mode.has_quantities();
+        let mut groups: Vec<_> = entries
+            .iter()
+            .filter(|(id, _, _)| mode.shows_item(&catalog, *id))
+            .filter_map(|(id, _, _)| mode.filter_kind(&catalog, *id))
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        // Retail enables the arrows from raw category counts, before building visible rows.
+        let mut arrow_groups = groups.clone();
+        if mode == TradeList::SellEquipment {
+            for role in 0..PLAYER_COUNT {
+                for slot in 0..6 {
+                    if let Some(kind) = session
+                        .state()
+                        .equipped_item_at(role, slot)
+                        .and_then(|id| mode.filter_kind(&catalog, id))
+                        && !arrow_groups.contains(&kind)
+                    {
+                        arrow_groups.push(kind);
+                    }
+                }
+            }
+        } else if mode == TradeList::Buy(ShopGoodsKind::Recipe) {
+            for (id, _, _) in &entries {
+                if let Some(kind) = mode.filter_kind(&catalog, *id)
+                    && !arrow_groups.contains(&kind)
+                {
+                    arrow_groups.push(kind);
+                }
+            }
+        }
+        let arrows_enabled = arrow_groups.len() > 1;
+        if !self.category.is_some_and(|group| groups.contains(&group)) {
+            let next = groups.first().copied();
+            if self.category != next {
+                self.category = next;
+                self.cart.clear();
+                self.reset_selection();
+            }
+        }
+        entries.retain(|(id, _, _)| {
+            mode.shows_item(&catalog, *id) && mode.filter_kind(&catalog, *id) == self.category
+        });
+        let names = entries.iter().map(|(id, _, _)| {
+            if property_mode {
+                let item = catalog.properties.get(id)?;
+                let price = if mode == TradeList::SellProperties {
+                    item.price / 4
+                } else {
+                    item.price
+                };
+                return Some(format!("{}    {}", item.name, price));
+            }
+            match mode {
+                TradeList::SellEquipment => catalog
+                    .equipment
+                    .get(id)
+                    .map(|item| format!("{}    {}", item.name, item.price / 4)),
+                TradeList::Buy(ShopGoodsKind::Equipment) => catalog
+                    .equipment
+                    .get(id)
+                    .map(|item| format!("{}    {}", item.name, item.price)),
+                TradeList::Buy(ShopGoodsKind::Recipe) => catalog
+                    .prescriptions
+                    .get(id)
+                    .map(|item| format!("{}    {}", item.name, item.price)),
+                _ => None,
+            }
+        });
+        // Missing definitions are not actionable rows. Keep selection indices aligned.
+        let (entries, names): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .copied()
+            .zip(names)
+            .filter_map(|(id, name)| Some((id, name?)))
+            .unzip();
+        let row_ends: Vec<_> = if mode == TradeList::SellEquipment {
+            entries
+                .iter()
+                .scan(0, |end, &(_, _, count)| {
+                    *end += count;
+                    Some(*end)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let row_count = row_ends.last().copied().unwrap_or(entries.len());
+        if let Some(node) = self.child.node_by_name_mut("List")
+            && let ControlKind::ListBox {
+                items,
+                row_ends: list_row_ends,
+                selected,
+                ..
+            } = &mut node.kind
+        {
+            *items = names;
+            list_row_ends.clone_from(&row_ends);
+            if mode == TradeList::SellEquipment
+                && selected
+                    .and_then(|row| trade_row(&entries, &row_ends, row))
+                    .and_then(|(_, handle)| handle)
+                    != self.selected_equipment
+            {
+                *selected = None;
+                self.selected_equipment = None;
+            }
+        }
+        if mode != TradeList::SellEquipment
+            && row_count > 0
+            && self.selected_row().is_none_or(|row| row >= row_count)
+        {
+            self.select_row(0);
+        }
+        if !arrows_enabled {
+            self.arrow_focus = None;
+        }
+        for (name, direction) in [("BtnLeftArrow", Key::Left), ("BtnRightArrow", Key::Right)] {
+            if let Some(node) = self.child.node_by_name_mut(name) {
+                node.enabled = arrows_enabled;
+                if let ControlKind::Button { selected, .. } = &mut node.kind {
+                    *selected = self.arrow_focus == Some(direction);
+                }
+            }
+        }
+        if let Some(node) = self.child.node_by_name_mut("StaticMoney") {
+            node.set_caption(Some(session.state().money().to_string()));
+        }
+        let total: i64 = self
+            .cart
+            .iter()
+            .filter_map(|&(id, quantity)| {
+                let price = catalog.properties.get(&id)?.price;
+                let unit = if mode == TradeList::SellProperties {
+                    price / 4
+                } else {
+                    price
+                };
+                Some(i64::from(unit) * i64::from(quantity))
+            })
+            .sum();
+        if let Some(node) = self.child.node_by_name_mut("StaticNeedMoney") {
+            node.set_caption(property_mode.then(|| total.to_string()));
+        }
+        let dialog_was_open = self.dialog.is_some();
+        let child_pointer = if dialog_was_open {
+            UiPointer::default()
+        } else {
+            pointer
+        };
+        let origin = [screen.x, screen.y];
+        let events = self.child.render(ui, origin, scale, child_pointer);
+        if child_pointer.clicked
+            && self.child.node_by_name("List").is_some_and(|node| {
+                self.child
+                    .screen_rect(node.id, origin, scale)
+                    .is_some_and(|rect| rect.contains(child_pointer.x, child_pointer.y))
+            })
+        {
+            self.arrow_focus = None;
+        }
+        let spin_hover = property_mode
+            .then(|| {
+                self.draw_spins(
+                    ui,
+                    origin,
+                    scale,
+                    child_pointer,
+                    mode,
+                    &entries,
+                    session.state(),
+                )
+            })
+            .flatten();
+        if dialog_was_open {
+            if let Some(yes) = self.draw_dialog(ui, screen, scale, pointer, key, &catalog) {
+                self.answer_dialog(yes, &catalog, session.state_mut(), globals);
+            }
+            return None;
+        }
+        if child_pointer.clicked {
+            self.held_spin = spin_hover.map(HeldSpin::new);
+        }
+        if (child_pointer.released || !child_pointer.down)
+            && let Some(held) = self.held_spin.take()
+            && child_pointer.released
+            && spin_hover == Some(held.target)
+        {
+            let SpinTarget { id, delta, .. } = held.target;
+            self.arrow_focus = None;
+            self.step_quantity(id, delta, quantity_limit(mode, session.state(), id));
+        }
+        let mut request = false;
+        let mut filter_step = None;
+        for event in events {
+            match event {
+                UiEvent::Clicked { name, .. } if name == "BtnClose" || name == "BtnCancel" => {
+                    self.close_child();
+                    return None;
+                }
+                UiEvent::Clicked { name, .. } if name == "BtnOk" => request = true,
+                UiEvent::Clicked { name, .. } if name == "BtnLeftArrow" => {
+                    filter_step = Some(-1);
+                }
+                UiEvent::Clicked { name, .. } if name == "BtnRightArrow" => {
+                    filter_step = Some(1);
+                }
+                UiEvent::ListSelectionChanged { name, .. } if name == "List" => {
+                    self.arrow_focus = None;
+                }
+                UiEvent::ListActivated { name, .. } if name == "List" && !property_mode => {
+                    request = true;
+                }
+                _ => {}
+            }
+        }
+        match key {
+            Some(Key::Escape) => {
+                self.close_child();
+                return None;
+            }
+            Some(Key::Enter) => request = true,
+            Some(Key::Up) if self.arrow_focus.is_none() => match self.selected_row() {
+                Some(0) if arrows_enabled => self.arrow_focus = Some(Key::Right),
+                Some(row) if row > 0 => self.select_row(row - 1),
+                _ => {}
+            },
+            Some(Key::Down) if self.arrow_focus.take().is_some() => self.select_row(0),
+            Some(Key::Down) => {
+                if let Some(row) = self.selected_row().filter(|row| row + 1 < row_count) {
+                    self.select_row(row + 1);
+                }
+            }
+            Some(direction @ (Key::Left | Key::Right)) if self.arrow_focus.is_some() => {
+                self.arrow_focus = Some(direction);
+            }
+            Some(direction @ (Key::Left | Key::Right)) if property_mode => {
+                if let Some((id, _, _)) = self.selected_row().and_then(|row| entries.get(row)) {
+                    let delta = if direction == Key::Right { 1 } else { -1 };
+                    self.step_quantity(*id, delta, quantity_limit(mode, session.state(), *id));
+                }
+            }
+            _ => {}
+        }
+        if let Some(step) = filter_step
+            && arrows_enabled
+            && let Some(index) = groups
+                .iter()
+                .position(|group| Some(*group) == self.category)
+        {
+            let next = (index as isize + step).rem_euclid(groups.len() as isize) as usize;
+            self.category = Some(groups[next]);
+            self.cart.clear();
+            self.reset_selection();
+            return None;
+        }
+        let selected = self
+            .selected_row()
+            .and_then(|row| trade_row(&entries, &row_ends, row));
+        self.selected_equipment = selected.and_then(|(_, handle)| handle);
+        if request {
+            self.request_confirmation(mode, row_count > 0, selected, session.state());
+        }
+        if let Some(held) = self.held_spin.as_mut() {
+            let SpinTarget {
+                row,
+                id,
+                delta: step,
+            } = held.target;
+            if !property_mode || entries.get(row).is_none_or(|entry| entry.0 != id) {
+                self.held_spin = None;
+            } else if held.tick(delta) {
+                self.arrow_focus = None;
+                self.step_quantity(id, step, quantity_limit(mode, session.state(), id));
+                self.select_row(row);
+            }
+        }
+        None
+    }
+
+    fn draw_spins(
+        &self,
+        ui: &ComRc<IUiHost>,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        mode: TradeList,
+        entries: &[(i32, Option<u64>, usize)],
+        state: &Pal4PersistentState,
+    ) -> Option<SpinTarget> {
+        let list = self.child.node_by_name("List")?;
+        let ControlKind::ListBox { scroll, .. } = &list.kind else {
+            return None;
+        };
+        let rect = self.child.screen_rect(list.id, origin, scale)?;
+        let pitch = ROW_HEIGHT * scale;
+        let width = rect.width * 0.08;
+        let left = rect.x + rect.width * 0.73;
+        let mut hovered = None;
+        for (index, &(id, _, _)) in entries
+            .iter()
+            .skip(*scroll)
+            .take((rect.height / pitch).floor() as usize)
+            .enumerate()
+        {
+            let quantity = self.quantity(id);
+            let limit = quantity_limit(mode, state, id);
+            let y = rect.y + index as f32 * pitch;
+            for (column, label, enabled, delta) in [
+                (0., "-", quantity > 0, -1),
+                (1., &quantity.to_string(), true, 0),
+                (2., "+", quantity < limit, 1),
+            ] {
+                let cell = UiRect::new(left + column * width, y, width, pitch);
+                if enabled && delta != 0 && cell.contains(pointer.x, pointer.y) {
+                    ui.fill_rect(
+                        cell.x,
+                        cell.y,
+                        cell.x + width,
+                        cell.y + pitch,
+                        1.,
+                        1.,
+                        1.,
+                        0.2,
+                    );
+                    hovered = Some(SpinTarget {
+                        row: *scroll + index,
+                        id,
+                        delta,
+                    });
+                }
+                let shade = if enabled { 1. } else { 0.5 };
+                ui.text_at_native(
+                    0,
+                    cell.x + 5. * scale,
+                    cell.y + 3. * scale,
+                    13. * scale,
+                    width,
+                    0.,
+                    shade,
+                    shade,
+                    shade,
+                    1.,
+                    label,
+                );
+            }
+        }
+        hovered
+    }
+}
+
+fn authored_control<'a>(
+    tree: &'a mut UiTree,
+    art: &NativeLayout,
+    name: &str,
+) -> Result<&'a mut UiNode> {
+    if tree.node_by_name(name).is_none() {
+        let id = art
+            .find(name)
+            .with_context(|| format!("missing PAL4 trade control {name}"))?;
+        let rect = art.rect(name);
+        tree.push_root(UiNode::new(
+            id as u32,
+            name,
+            UiRect::new(rect.x, rect.y, rect.w, rect.h),
+            ControlKind::Static,
+        ));
+    }
+    tree.node_by_name_mut(name)
+        .context("missing PAL4 trade node")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::store_ext::StoreExt2;
+    use radiance::input::{Axis, AxisState, InputEngine, KeyState};
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+    struct NoInput;
+
+    impl InputEngine for NoInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    #[test]
+    fn equipment_rows_resolve_exact_handles_across_compact_ranges() {
+        let count = i32::MAX as usize;
+        let entries = [(3501, Some(0), count), (3501, Some(count as u64 + 9), 2)];
+        let ends = [count, count + 2];
+        assert_eq!(
+            trade_row(&entries, &ends, count - 1),
+            Some((3501, Some(count as u64 - 1)))
+        );
+        assert_eq!(
+            trade_row(&entries, &ends, count + 1),
+            Some((3501, Some(count as u64 + 10)))
+        );
+        assert_eq!(trade_row(&entries, &ends, count + 2), None);
+    }
+
+    struct TradeFixture {
+        window: TradeWindow,
+        catalog: Rc<GameplayCatalog>,
+        session: Rc<RefCell<Pal4Session>>,
+        ui: ComRc<IUiHost>,
+        globals: [u32; 34],
+    }
+
+    impl TradeFixture {
+        fn new(shop: &str) -> Self {
+            let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+            let vfs = packfs::init_virtual_fs(&root, None);
+            let factory = Rc::new(crate::openpal4::object_blend::tests::Factory::default());
+            let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
+            let window = TradeWindow::from_assets(&vfs, cache, shop.into(), None).unwrap();
+            let catalog = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+            let mut session = Pal4Session::new();
+            session.install_catalog(catalog.clone()).unwrap();
+            let (recording, ui) = RecordingUiHost::create();
+            recording.set_display_size(800, 600);
+            Self {
+                window,
+                catalog,
+                session: Rc::new(RefCell::new(session)),
+                ui,
+                globals: [0; 34],
+            }
+        }
+
+        fn frame(&mut self, pointer: UiPointer, key: Option<Key>) {
+            self.timed_frame(pointer, key, 0.);
+        }
+
+        fn timed_frame(&mut self, pointer: UiPointer, key: Option<Key>, delta: f32) {
+            assert!(
+                self.window
+                    .draw_input(&self.ui, &self.session, &self.globals, pointer, key, delta)
+                    .is_none()
+            );
+        }
+
+        fn key(&mut self, key: Key) {
+            self.frame(UiPointer::default(), Some(key));
+        }
+
+        fn click(&mut self, name: &str) {
+            let (screen, scale) = Rect::viewport(&self.ui).fit(800., 600.);
+            let origin = [screen.x, screen.y];
+            let (tree, origin) = match self.window.dialog.as_ref() {
+                Some(dialog) => (
+                    &self.window.dialog_tree,
+                    dialog_origin(screen, scale, matches!(dialog, TradeDialog::Confirm(_))),
+                ),
+                None if self.window.flow.list.is_none() => (&self.window.selector, origin),
+                None => (&self.window.child, origin),
+            };
+            let rect = tree
+                .screen_rect(tree.node_by_name(name).unwrap().id, origin, scale)
+                .unwrap();
+            self.click_at(rect.x + rect.width / 2., rect.y + rect.height / 2.);
+        }
+
+        fn click_at(&mut self, x: f32, y: f32) {
+            self.frame(
+                UiPointer {
+                    x,
+                    y,
+                    clicked: true,
+                    down: true,
+                    ..Default::default()
+                },
+                None,
+            );
+            self.frame(
+                UiPointer {
+                    x,
+                    y,
+                    released: true,
+                    ..Default::default()
+                },
+                None,
+            );
+        }
+
+        fn add(&self, id: i32, quantity: i32) {
+            self.session
+                .borrow_mut()
+                .state_mut()
+                .add_property(id, quantity, &self.catalog)
+                .unwrap();
+        }
+
+        fn visible_rows(&self) -> &[String] {
+            let ControlKind::ListBox { items, .. } =
+                &self.window.child.node_by_name("List").unwrap().kind
+            else {
+                panic!("missing trade list");
+            };
+            items
+        }
+
+        fn owned(&self, id: i32) -> i32 {
+            self.session.borrow().state().equipment_count(id)
+        }
+
+        fn money(&self) -> i32 {
+            self.session.borrow().state().money()
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_equipment_and_recipe_arrows_wrap_through_available_categories() {
+        for (kind, button) in [
+            (ShopGoodsKind::Equipment, "BtnBuyEquip"),
+            (ShopGoodsKind::Recipe, "BtnBuyDescription"),
+        ] {
+            let mode = TradeList::Buy(kind);
+            let (mut fixture, expected) = ["shop035", "shop026", "shop015", "shop005"]
+                .into_iter()
+                .find_map(|shop| {
+                    let mut fixture = TradeFixture::new(shop);
+                    fixture.globals.fill(i32::MAX as u32);
+                    let mut expected = std::collections::BTreeMap::<_, Vec<_>>::new();
+                    for id in fixture
+                        .window
+                        .shops
+                        .unlocked_stock(shop, kind, &fixture.globals)
+                    {
+                        let (category, name, price) = match kind {
+                            ShopGoodsKind::Equipment => {
+                                let item = fixture.catalog.equipment.get(&id)?;
+                                (item.kind as i32, &item.name, item.price)
+                            }
+                            ShopGoodsKind::Recipe => {
+                                let item = fixture.catalog.prescriptions.get(&id)?;
+                                if item.kind == 0
+                                    && !fixture.catalog.equipment.contains_key(&item.product_id)
+                                {
+                                    continue;
+                                }
+                                (item.kind, &item.name, item.price)
+                            }
+                            _ => unreachable!(),
+                        };
+                        expected
+                            .entry(category)
+                            .or_default()
+                            .push(format!("{name}    {price}"));
+                    }
+                    (expected.len() > 1).then_some((fixture, expected))
+                })
+                .expect("retail shop with stock in multiple categories");
+
+            fixture.click(button);
+            assert_eq!(fixture.window.flow.list, Some(mode));
+            fixture.frame(UiPointer::default(), None);
+            let mut forward = expected.iter().cycle();
+            let (category, rows) = forward.next().unwrap();
+            assert_eq!(fixture.window.category, Some(*category));
+            assert_eq!(fixture.visible_rows(), rows);
+            fixture.key(Key::Up);
+            assert_eq!(fixture.window.arrow_focus, Some(Key::Right));
+            fixture.key(Key::Left);
+            assert_eq!(fixture.window.arrow_focus, Some(Key::Left));
+            assert_eq!(fixture.window.category, Some(*category));
+            for (category, rows) in forward.take(expected.len()) {
+                fixture.click("BtnRightArrow");
+                fixture.frame(UiPointer::default(), None);
+                assert_eq!(fixture.window.category, Some(*category));
+                assert_eq!(fixture.visible_rows(), rows);
+            }
+            fixture.click("BtnLeftArrow");
+            fixture.frame(UiPointer::default(), None);
+            let (category, rows) = expected.last_key_value().unwrap();
+            assert_eq!(fixture.window.category, Some(*category));
+            assert_eq!(fixture.visible_rows(), rows);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_equipment_sale_rejects_only_the_active_worn_handle() {
+        let mut fixture = TradeFixture::new("shop026");
+        let id = fixture
+            .catalog
+            .equipment
+            .values()
+            .find(|item| item.price >= 4)
+            .unwrap()
+            .id;
+        {
+            let mut session = fixture.session.borrow_mut();
+            let state = session.state_mut();
+            state.set_in_team(0, true);
+            state.add_player_equip(0, id, &fixture.catalog).unwrap();
+            state.add_player_equip(1, id, &fixture.catalog).unwrap();
+            state.add_equipment(id, 1);
+        }
+        let balance = fixture.money();
+        fixture.click("BtnSellEquip");
+        fixture.frame(UiPointer::default(), None);
+        assert_eq!(fixture.visible_rows().len(), 2);
+        let list = fixture.window.child.node_by_name("List").unwrap();
+        let rect = fixture
+            .window
+            .child
+            .screen_rect(list.id, [0., 0.], 1.)
+            .unwrap();
+        let x = rect.x + rect.width / 2.;
+        let y = rect.y + ROW_HEIGHT / 2.;
+        fixture.click_at(x, y);
+        fixture.click("BtnOk");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x104))
+        ));
+        assert_eq!((fixture.owned(id), fixture.money()), (1, balance));
+        fixture.click("BtOk");
+        fixture.click_at(x, y + ROW_HEIGHT);
+        fixture.click("BtnOk");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Confirm(Order::EquipmentSale(_)))
+        ));
+        fixture.click("BtYes");
+        assert_eq!(fixture.owned(id), 0);
+        assert_eq!(
+            fixture.money(),
+            balance + fixture.catalog.equipment[&id].price / 4
+        );
+        fixture.click("BtOk");
+        fixture.frame(UiPointer::default(), None);
+        assert_eq!(fixture.visible_rows().len(), 1);
+
+        let kind = fixture.catalog.equipment[&id].kind;
+        let other = fixture
+            .catalog
+            .equipment
+            .values()
+            .find(|item| item.kind != kind)
+            .unwrap();
+        fixture
+            .session
+            .borrow_mut()
+            .state_mut()
+            .add_equipment(other.id, 1);
+        let other_category = other.kind as i32;
+        fixture.frame(UiPointer::default(), None);
+        fixture.click("BtnRightArrow");
+        fixture.frame(UiPointer::default(), None);
+        assert_eq!(fixture.window.category, Some(other_category));
+        assert_eq!(fixture.visible_rows().len(), 1);
+        fixture.click("BtnLeftArrow");
+        fixture.frame(UiPointer::default(), None);
+        assert_eq!(fixture.window.category, Some(kind as i32));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_property_buy_requires_yes_and_preserves_the_cart_on_refusal() {
+        let mut fixture = TradeFixture::new("shop004");
+        fixture.globals[26] = 2;
+        let id = fixture
+            .window
+            .shops
+            .unlocked_stock("shop004", ShopGoodsKind::Property, &fixture.globals)
+            .filter(|id| fixture.catalog.properties[id].price > 0)
+            .min_by_key(|id| fixture.catalog.properties[id].category)
+            .unwrap();
+        fixture.add(id, 98);
+        let original_money = fixture.money();
+        fixture
+            .session
+            .borrow_mut()
+            .state_mut()
+            .add_money(-original_money);
+        let price = fixture.catalog.properties[&id].price;
+
+        fixture.click("BtnBuyProp");
+        fixture.click("BtnOk");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x76))
+        ));
+        fixture.click("BtOk");
+        assert!(fixture.window.cart.is_empty());
+        fixture.key(Key::Right);
+        fixture.key(Key::Right);
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        fixture.click("BtnOk");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Confirm(_))
+        ));
+        assert_eq!(fixture.owned(id), 98);
+        assert_eq!(fixture.money(), 0);
+        fixture.click("BtNo");
+        assert!(fixture.window.dialog.is_none());
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        assert_eq!(fixture.owned(id), 98);
+
+        fixture.key(Key::Enter);
+        fixture.click("BtYes");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x2d))
+        ));
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        assert_eq!(fixture.owned(id), 98);
+        fixture.click("BtOk");
+        fixture.session.borrow_mut().state_mut().add_money(price);
+        fixture.click("BtnOk");
+        fixture.add(id, 1);
+        fixture.click("BtYes");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x2d))
+        ));
+        assert_eq!(fixture.money(), price);
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        fixture.add(id, -1);
+        fixture.click("BtOk");
+        fixture.click("BtnOk");
+        assert_eq!(fixture.money(), price);
+        fixture.click("BtYes");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x108))
+        ));
+        assert_eq!(fixture.owned(id), 99);
+        assert_eq!(fixture.money(), 0);
+        assert!(fixture.window.cart.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_property_sell_edits_the_focused_row_and_cancel_keeps_the_waiter() {
+        let mut fixture = TradeFixture::new("shop004");
+        fixture.click("BtnSellProp");
+        fixture.click("BtnOk");
+        assert!(fixture.window.dialog.is_none());
+        fixture.key(Key::Escape);
+
+        let mut items = fixture
+            .catalog
+            .properties
+            .values()
+            .filter(|item| item.category == 0 && item.price >= 4);
+        let first = items.next().unwrap().id;
+        let second = items.next().unwrap().id;
+        let other = fixture
+            .catalog
+            .properties
+            .values()
+            .find(|item| item.category == 1 && item.price >= 4)
+            .unwrap()
+            .id;
+        fixture.add(second, 4);
+        fixture.add(first, 1);
+        fixture.add(other, 2);
+        let balance = fixture.money();
+
+        fixture.click("BtnSellProp");
+        fixture.click("BtnOk");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Notice(0x77))
+        ));
+        fixture.click("BtOk");
+        let list = fixture.window.child.node_by_name("List").unwrap();
+        fixture.click_at(
+            list.rect.x + list.rect.width * 0.93,
+            list.rect.y + ROW_HEIGHT / 2.,
+        );
+        fixture.key(Key::Right);
+        assert_eq!(fixture.window.cart, [(first, 1)]);
+        fixture.key(Key::Up);
+        assert_eq!(fixture.window.arrow_focus, Some(Key::Right));
+        fixture.key(Key::Left);
+        assert_eq!(fixture.window.arrow_focus, Some(Key::Left));
+        assert_eq!(fixture.window.cart, [(first, 1)]);
+        fixture.key(Key::Down);
+        fixture.key(Key::Left);
+        fixture.key(Key::Left);
+        assert!(fixture.window.cart.is_empty());
+        fixture.key(Key::Down);
+        fixture.key(Key::Right);
+        fixture.key(Key::Right);
+        assert_eq!(fixture.window.cart, [(second, 2)]);
+        fixture.click("BtnOk");
+        fixture.click("BtYes");
+        assert_eq!(fixture.owned(first), 1);
+        assert_eq!(fixture.owned(second), 2);
+        assert_eq!(fixture.owned(other), 2);
+        assert_eq!(
+            fixture.money(),
+            balance + 2 * (fixture.catalog.properties[&second].price / 4)
+        );
+        fixture.click("BtOk");
+
+        for close in [Some("BtnCancel"), Some("BtnClose"), None] {
+            fixture.key(Key::Right);
+            assert!(!fixture.window.cart.is_empty());
+            if let Some(close) = close {
+                fixture.click(close);
+            } else {
+                fixture.key(Key::Escape);
+            }
+            assert_eq!(fixture.window.flow.list, None);
+            assert!(fixture.window.cart.is_empty());
+            assert_eq!(fixture.owned(first), 1);
+            fixture.click("BtnSellProp");
+        }
+        fixture.click("BtnCancel");
+        let mut window = Some(fixture.window);
+        assert!(matches!(
+            TradeWindow::poll(&mut window),
+            ContinuationState::Loop
+        ));
+        assert!(window.is_some());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_property_spin_repeats_on_the_pressed_row_and_clicks_on_release() {
+        let mut fixture = TradeFixture::new("shop004");
+        let mut ids = fixture
+            .catalog
+            .properties
+            .values()
+            .filter(|item| item.category == 0 && item.price >= 4)
+            .map(|item| item.id);
+        let (first, second) = (ids.next().unwrap(), ids.next().unwrap());
+        fixture.add(second, 4);
+        fixture.add(first, 3);
+        fixture.click("BtnSellProp");
+
+        let list = fixture.window.child.node_by_name("List").unwrap();
+        let (screen, scale) = Rect::viewport(&fixture.ui).fit(800., 600.);
+        let rect = fixture
+            .window
+            .child
+            .screen_rect(list.id, [screen.x, screen.y], scale)
+            .unwrap();
+        let x = rect.x + rect.width * 0.93;
+        let minus_x = rect.x + rect.width * 0.77;
+        let pitch = ROW_HEIGHT * scale;
+        let y = rect.y + pitch / 2.;
+        let held = UiPointer {
+            x,
+            y,
+            down: true,
+            ..Default::default()
+        };
+        let press = UiPointer {
+            clicked: true,
+            ..held
+        };
+        let release = UiPointer {
+            x,
+            y,
+            released: true,
+            ..Default::default()
+        };
+
+        fixture.timed_frame(press, None, 0.125);
+        assert_eq!(fixture.window.quantity(first), 0);
+        fixture.timed_frame(release, None, 0.25);
+        assert_eq!(fixture.window.quantity(first), 1);
+
+        fixture.timed_frame(press, None, 0.2);
+        let over_second = UiPointer {
+            y: y + pitch,
+            ..held
+        };
+        fixture.timed_frame(over_second, Some(Key::Down), 0.05);
+        assert_eq!(fixture.window.selected_row(), Some(1));
+        fixture.timed_frame(over_second, None, 0.05);
+        assert_eq!(fixture.window.quantity(first), 1);
+        fixture.timed_frame(over_second, None, 0.125);
+        assert_eq!(fixture.window.selected_row(), Some(0));
+        assert_eq!(fixture.window.cart, [(first, 2)]);
+        fixture.timed_frame(release, None, 0.25);
+        assert_eq!(fixture.window.cart, [(first, 3)]);
+        fixture.timed_frame(UiPointer::default(), None, 1.);
+        assert!(fixture.window.held_spin.is_none());
+        fixture.timed_frame(press, None, 1.);
+        fixture.timed_frame(release, None, 1.);
+        assert_eq!(fixture.window.cart, [(first, 3)]);
+
+        let minus = UiPointer { x: minus_x, ..held };
+        fixture.timed_frame(
+            UiPointer {
+                clicked: true,
+                ..minus
+            },
+            None,
+            0.25,
+        );
+        assert_eq!(fixture.window.quantity(first), 2);
+        fixture.timed_frame(
+            UiPointer {
+                y: y + pitch,
+                ..release
+            },
+            None,
+            1.,
+        );
+        assert_eq!(fixture.window.cart, [(first, 2)]);
+
+        fixture.timed_frame(press, None, 0.01);
+        fixture.timed_frame(held, Some(Key::Enter), 1.);
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Confirm(_))
+        ));
+        assert!(fixture.window.held_spin.is_none());
+        fixture.click("BtNo");
+        assert_eq!(fixture.window.cart, [(first, 2)]);
+        fixture.timed_frame(press, None, 0.05);
+        fixture.timed_frame(held, Some(Key::Escape), 1.);
+        assert!(fixture.window.held_spin.is_none());
+        assert!(fixture.window.flow.list.is_none());
+        assert!(fixture.window.cart.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_shop_smith_uses_the_first_grant_and_returns_without_resuming_trade() {
+        let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let factory = Rc::new(crate::openpal4::object_blend::tests::Factory::default());
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
+        let shops = ShopCatalog::load(&vfs).unwrap();
+        let smith_shop = ["shop035", "shop026", "shop015"]
+            .into_iter()
+            .find(|shop| shops.supports_smith(shop))
+            .expect("Q09 weapon shop");
+        let mut session = Pal4Session::new();
+        let mut trade =
+            TradeWindow::from_assets(&vfs, cache.clone(), smith_shop.into(), None).unwrap();
+        session
+            .state_mut()
+            .grant_smith_system(false, true, true, true);
+        assert!(!trade.smith_admitted(session.state()));
+        assert!(trade.selector_click("BtnSmith").is_none());
+        assert!(trade.flow.list.is_none());
+        session
+            .state_mut()
+            .grant_smith_system(true, false, false, false);
+        assert!(trade.smith_admitted(session.state()));
+        for shop in ["shop005", "not-a-shop"] {
+            let other = TradeWindow::from_assets(&vfs, cache.clone(), shop.into(), None).unwrap();
+            assert!(!other.smith_admitted(session.state()));
+        }
+
+        let catalog = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        session.install_catalog(catalog.clone()).unwrap();
+        let recipe = &catalog.prescriptions[&8101];
+        let state = session.state_mut();
+        state.add_prescription(recipe.id);
+        state.add_money(recipe.price);
+        for &(material, quantity) in &recipe.materials {
+            if material > 0 && quantity > 0 {
+                state.add_property(material, quantity, &catalog).unwrap();
+            }
+        }
+        let session = Rc::new(RefCell::new(session));
+        let game = Pal4MenuState::create_for_shop_smith(
+            session.clone(),
+            Rc::new(super::super::random::Pal4CrtRandom::new()),
+            Default::default(),
+        );
+        let input = InputService::create(Rc::new(RefCell::new(NoInput)));
+        trade
+            .install_smith(&vfs, cache, game.clone(), input)
+            .unwrap();
+        assert!(trade.selector_click("BtnSmith").is_none());
+        assert_eq!(trade.flow.list, Some(TradeList::Smith));
+        assert!(session.borrow().menu_tab().is_none());
+        assert!(!Pal4MenuState::create(session.clone()).can_forge(recipe.id));
+        assert!(game.can_forge(recipe.id));
+        assert!(game.forge(recipe.id));
+        assert_eq!(
+            session.borrow().state().equipment_count(recipe.product_id),
+            1
+        );
+
+        let mut trade = Some(trade);
+        assert!(matches!(
+            TradeWindow::poll(&mut trade),
+            ContinuationState::Loop
+        ));
+        trade.as_mut().unwrap().close_child();
+        assert!(trade.as_ref().unwrap().flow.list.is_none());
+        assert!(matches!(
+            TradeWindow::poll(&mut trade),
+            ContinuationState::Loop
+        ));
+        trade.as_mut().unwrap().selector_click("BtnExit");
+        assert!(matches!(
+            TradeWindow::poll(&mut trade),
+            ContinuationState::Completed
+        ));
+        assert!(trade.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_trade_child_returns_to_selector_and_only_task_button_dispatches() {
+        let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let factory = Rc::new(crate::openpal4::object_blend::tests::Factory::default());
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
+        let module = Rc::new(RefCell::new(
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/Q09.csb").unwrap())
+                .unwrap(),
+        ));
+        let task = "Buiness_Q09_5003";
+        assert!(
+            module
+                .borrow()
+                .functions
+                .iter()
+                .any(|function| function.name == task)
+        );
+
+        let mut trade = TradeWindow::from_assets(
+            &vfs,
+            cache.clone(),
+            "shop005".into(),
+            Some((module.clone(), task.into())),
+        )
+        .unwrap();
+        assert!(trade.selector_click("BtnSellEquip").is_none());
+        assert_eq!(trade.flow.list, None);
+        assert!(trade.selector_click("BtnBuyProp").is_none());
+        assert_eq!(
+            trade.flow.list,
+            Some(TradeList::Buy(ShopGoodsKind::Property))
+        );
+        trade.cart.push((3000, 1));
+        assert!(trade.selector_click("BtnTask").is_none());
+        trade.close_child();
+        assert!(trade.cart.is_empty());
+        assert!(!trade.closed());
+        let (queued_module, queued_task) = trade.selector_click("BtnTask").unwrap();
+        assert!(Rc::ptr_eq(&queued_module, &module));
+        assert_eq!(queued_task, task);
+        assert!(trade.closed());
+        assert!(trade.selector_click("BtnTask").is_none());
+
+        let shops = ShopCatalog::load(&vfs).unwrap();
+        let equipment_shop = ["shop026", "shop015", "shop035"]
+            .into_iter()
+            .find(|shop| shops.has_category(shop, ShopGoodsKind::Equipment))
+            .unwrap();
+        let mut trade =
+            TradeWindow::from_assets(&vfs, cache.clone(), equipment_shop.into(), None).unwrap();
+        assert!(trade.selector_click("BtnSellEquip").is_none());
+        assert_eq!(trade.flow.list, Some(TradeList::SellEquipment));
+        trade.close_child();
+        assert_eq!(trade.flow.list, None);
+        assert!(!trade.closed());
+
+        let mut trade =
+            TradeWindow::from_assets(&vfs, cache, "shop005".into(), Some((module, task.into())))
+                .unwrap();
+        assert!(trade.selector_click("BtnExit").is_none());
+        assert!(trade.closed());
+        assert!(trade.selector_click("BtnTask").is_none());
+    }
+}
+
+pub fn buy_single(
+    shops: &ShopCatalog,
+    catalog: &GameplayCatalog,
+    state: &mut Pal4PersistentState,
+    shop: &str,
+    kind: ShopGoodsKind,
+    id: i32,
+    globals: &[u32],
+) -> Result<()> {
+    ensure!(
+        shops
+            .unlocked_stock(shop, kind, globals)
+            .any(|good| good == id),
+        "PAL4 shop {shop} does not offer {kind:?} {id}"
+    );
+    let price = match kind {
+        ShopGoodsKind::Equipment => {
+            catalog
+                .equipment
+                .get(&id)
+                .context("unknown equipment")?
+                .price
+        }
+        ShopGoodsKind::Recipe => {
+            ensure!(
+                !state.has_prescription(id),
+                "PAL4 recipe {id} is already known"
+            );
+            catalog
+                .prescriptions
+                .get(&id)
+                .context("unknown recipe")?
+                .price
+        }
+        ShopGoodsKind::Property => bail!("PAL4 property purchases require a batch"),
+    };
+    ensure!(state.money() >= price, "not enough money for PAL4 purchase");
+    state.add_money(-price);
+    match kind {
+        ShopGoodsKind::Equipment => state.add_equipment(id, 1),
+        ShopGoodsKind::Recipe => state.add_prescription(id),
+        ShopGoodsKind::Property => unreachable!(),
+    }
+    Ok(())
+}
+
+pub enum PropertyTrade<'a> {
+    Buy {
+        shops: &'a ShopCatalog,
+        shop: &'a str,
+        globals: &'a [u32],
+    },
+    Sell,
+}
+
+pub fn trade_properties(
+    catalog: &GameplayCatalog,
+    state: &mut Pal4PersistentState,
+    trade: PropertyTrade<'_>,
+    items: &[(i32, i32)],
+) -> Result<()> {
+    let mut total = 0_i32;
+    let mut seen = std::collections::HashSet::new();
+    for &(id, count) in items {
+        ensure!(
+            count > 0 && seen.insert(id),
+            "invalid PAL4 trade line for {id}"
+        );
+        let price = catalog
+            .properties
+            .get(&id)
+            .context("unknown property")?
+            .price;
+        let unit = match trade {
+            PropertyTrade::Buy {
+                shops,
+                shop,
+                globals,
+            } => {
+                ensure!(
+                    shops
+                        .unlocked_stock(shop, ShopGoodsKind::Property, globals)
+                        .any(|good| good == id),
+                    "PAL4 shop {shop} does not offer property {id}"
+                );
+                ensure!(
+                    count <= quantity_limit(TradeList::Buy(ShopGoodsKind::Property), state, id),
+                    "PAL4 property {id} would exceed its inventory limit"
+                );
+                price
+            }
+            PropertyTrade::Sell => {
+                ensure!(
+                    state.equipment_count(id) >= count,
+                    "not enough PAL4 property {id}"
+                );
+                price / 4
+            }
+        };
+        total = unit
+            .checked_mul(count)
+            .and_then(|line| total.checked_add(line))
+            .context("PAL4 trade total overflow")?;
+    }
+
+    match trade {
+        PropertyTrade::Buy { .. } => {
+            ensure!(state.money() >= total, "not enough money for PAL4 purchase");
+            state.add_money(-total);
+            for &(id, count) in items {
+                state.add_property(id, count, catalog)?;
+            }
+        }
+        PropertyTrade::Sell => {
+            for &(id, count) in items {
+                state.add_property(id, -count, catalog)?;
+            }
+            state.add_money(total);
+        }
+    }
+    Ok(())
+}

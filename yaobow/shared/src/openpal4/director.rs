@@ -7,7 +7,6 @@ use std::{
 use agent_server::protocol::{AgentError, AgentResponse};
 use crosscom::ComRc;
 use radiance::comdef::{IEntityExt, ISceneExt, IUiHost, IUiLayerImpl};
-use radiance::math::Vec3;
 use radiance::{
     audio::AudioEngine,
     comdef::{IDirectorImpl, ISceneManager},
@@ -30,7 +29,10 @@ use super::{
     scene::Pal4Scene,
     scripting::create_script_vm,
     session::{Pal4Session, RuntimeSnapshot},
-    vm_context::{ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity},
+    vm_context::{
+        ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity,
+        RotationKey,
+    },
 };
 use std::collections::HashMap;
 
@@ -132,7 +134,7 @@ pub struct OpenPAL4Director {
     moving_entities: Rc<RefCell<HashMap<ActorId, MovingEntity>>>,
     /// Authoritative owner of per-actor yaw-rotation targets. Same
     /// ownership model as [`moving_entities`].
-    rotating_entities: Rc<RefCell<HashMap<ActorId, RotatingEntity>>>,
+    rotating_entities: Rc<RefCell<HashMap<RotationKey, RotatingEntity>>>,
 }
 
 /// How often the debug overlay republishes the FPS / frame-time
@@ -295,6 +297,9 @@ impl OpenPAL4Director {
         *self.moving_entities.borrow_mut() = entities;
 
         for id in to_remove {
+            if self.vm.borrow().vm_context().has_end_move_waiter(&id) {
+                continue;
+            }
             match id {
                 ActorId::Player(player) => {
                     self.vm
@@ -329,27 +334,17 @@ impl OpenPAL4Director {
             if rot.aligned_npc_turn {
                 continue;
             }
-            if let Some(finished) = rot.tick_yaw_arc(delta_sec) {
+            if let Some(finished) = rot
+                .tick_yaw_arc(delta_sec)
+                .or_else(|| rot.tick_facing(delta_sec))
+            {
                 if !finished {
                     kept.insert(id, rot);
                 }
                 continue;
             }
             let snap = rot.advance(delta_sec);
-
-            // `look_at` orients the entity so its forward (matrix column 2)
-            // equals `pos - target`. To face direction `(sin yaw, 0, cos yaw)`
-            // — matching what `set_player_ang(yaw)` produces via
-            // `rotate_axis_angle_local(UP, yaw)` — the look_at target must
-            // be `pos - (sin yaw, 0, cos yaw)`.
-            let pos = rot.entity.transform().borrow().position();
-            let yaw_rad = rot.current_deg.to_radians();
-            let target = Vec3::new(pos.x - yaw_rad.sin(), pos.y, pos.z - yaw_rad.cos());
-            rot.entity
-                .transform()
-                .borrow_mut()
-                .set_position(&pos)
-                .look_at(&target);
+            rot.publish_yaw();
 
             if snap {
                 to_finish.push(id);
@@ -362,18 +357,19 @@ impl OpenPAL4Director {
 
         for id in to_finish {
             match id {
-                ActorId::Player(player) => {
+                RotationKey::Player(player) => {
                     self.vm
                         .borrow_mut()
                         .vm_context_mut()
                         .player_play_animation(player as i32, Pal4ActorAnimation::Idle);
                 }
-                ActorId::Npc(name) => {
+                RotationKey::Npc(name) => {
                     self.vm
                         .borrow_mut()
                         .vm_context_mut()
                         .npc_play_animation(&name, Pal4ActorAnimation::Idle);
                 }
+                RotationKey::PlayerFacingNpc(_) => unreachable!("facing turn handled above"),
             }
         }
     }
@@ -862,8 +858,9 @@ impl IDirectorImpl for OpenPAL4Director {
             let context = vm.vm_context();
             if let Some(game) = context.scene.borrow().game_context.as_ref() {
                 let game = game.inner::<super::game_context::Pal4GameContext>();
-                let dt = if advance { effective_dt } else { 0. };
-                game.set_field_tick_delta(advance, effective_dt);
+                let field_advance = advance && !context.puzzle_open();
+                let dt = if field_advance { effective_dt } else { 0. };
+                game.set_field_tick_delta(field_advance, effective_dt);
                 game.set_camera_tick_delta(if context.camera_running() { 0. } else { dt });
             }
         }
@@ -876,6 +873,34 @@ impl IDirectorImpl for OpenPAL4Director {
             }
         }
         self.vm.borrow().vm_context.sync_camera_render_settings();
+        let puzzle_owned_frame = {
+            let mut vm = self.vm.borrow_mut();
+            if let Some(board) = vm.vm_context.puzzle.as_mut().filter(|board| !board.closed()) {
+                if advance {
+                    board.tick(effective_dt);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if puzzle_owned_frame {
+            #[cfg(feature = "agent")]
+            self.end_agent_frame();
+            return None;
+        }
+        if self
+            .vm
+            .borrow()
+            .vm_context
+            .trade
+            .as_ref()
+            .is_some_and(|window| !window.closed())
+        {
+            #[cfg(feature = "agent")]
+            self.end_agent_frame();
+            return None;
+        }
         let menu = self.game_menu.borrow().clone();
         if let Some((state, menu)) = menu {
             let (session, available) = {
@@ -1003,6 +1028,10 @@ impl IDirectorImpl for OpenPAL4Director {
         };
         self.tick_moving_entities(motion_dt);
         self.tick_rotating_entities(motion_dt);
+        self.vm
+            .borrow_mut()
+            .vm_context_mut()
+            .tick_timed_actor_positions(motion_dt);
 
         self.poll_save_load_hotkeys();
 
@@ -1011,6 +1040,7 @@ impl IDirectorImpl for OpenPAL4Director {
         let (can_start_scene_script, script_present) = {
             let mut vm = self.vm.borrow_mut();
             vm.vm_context_mut().poll_npc_ground_moves();
+            vm.vm_context_mut().tick_end_move_waiters();
             vm.queue_pending_scene_events();
             let was_idle = vm.is_idle();
             let selected = !was_idle
@@ -1023,10 +1053,30 @@ impl IDirectorImpl for OpenPAL4Director {
                 self.end_agent_frame();
                 return None;
             }
+            if vm.vm_context.puzzle_open() {
+                if let Some(game) = vm.vm_context.scene.borrow().game_context.as_ref() {
+                    let context = game.inner::<super::game_context::Pal4GameContext>();
+                    context.set_field_tick_delta(false, 0.);
+                    context.set_camera_tick_delta(0.);
+                }
+                drop(vm);
+                #[cfg(feature = "agent")]
+                self.end_agent_frame();
+                return None;
+            }
 
+            let script_present = selected || !vm.is_idle();
+            let expired = vm
+                .vm_context
+                .session()
+                .ui_timer()
+                .tick(effective_dt)
+                .map(str::to_owned);
+            if let Some(function) = expired {
+                super::scripting::queue_ui_timer_callback(&mut vm, &function);
+            }
             // TimeScript runs after the VM tick and queues its function for
             // the next tick, rather than executing it in this frame.
-            let script_present = selected || !vm.is_idle();
             if let Some(function) = vm
                 .vm_context_mut()
                 .poll_time_script(effective_dt, script_present)
@@ -1320,6 +1370,7 @@ mod tests {
         application::Platform,
         audio::SoftwareAudioEngine,
         input::CoreInputEngine,
+        math::Vec3,
         scene::{CoreEntity, DefaultSceneManager},
     };
 
@@ -1489,6 +1540,7 @@ mod tests {
             director.tick_moving_entities(dt);
             director.tick_rotating_entities(dt);
             let mut vm = director.vm.borrow_mut();
+            vm.vm_context_mut().tick_end_move_waiters();
             vm.queue_pending_scene_events();
             assert!(
                 vm.execute_script_tick(dt),
@@ -1802,7 +1854,7 @@ impl IUiLayerImpl for OpenPAL4Director {
                 && !vm.vm_context.is_player_locked()
                 && !vm.vm_context.movie_playing()
                 && vm.vm_context.session().menu_tab().is_none()
-                && vm.vm_context.session().reward_notice().is_none()
+                && vm.vm_context.session().hint_notice().is_none()
                 && !vm.vm_context.session().reward_busy()
                 && vm.vm_context.session().poetry().is_none()
                 && vm.vm_context.get_actdrop().current() == 0.
@@ -1826,11 +1878,12 @@ impl IUiLayerImpl for OpenPAL4Director {
                     &session,
                 );
             }
-            if let Some(text) = session.reward_notice() {
-                super::native_dialog::draw_reward_notice(
+            if let Some((text, center)) = session.hint_notice() {
+                super::native_dialog::draw_hint_notice(
                     vm.vm_context.ui.ui(),
                     &vm.vm_context.loader,
                     text,
+                    center,
                 );
             }
         }
@@ -1854,6 +1907,36 @@ impl IUiLayerImpl for OpenPAL4Director {
             if touch.mode().is_some() {
                 self.rendered_clean_frame.set(false);
                 touch.draw(&ui);
+            }
+        }
+        {
+            let mut vm = self.vm.borrow_mut();
+            if vm
+                .vm_context
+                .trade
+                .as_ref()
+                .is_some_and(|window| !window.closed())
+            {
+                self.rendered_clean_frame.set(false);
+                let globals = vm.g.borrow().globals_snapshot();
+                let session = vm.vm_context.session_handle();
+                let ui_manager = vm.vm_context.ui.clone();
+                if let Some(window) = vm.vm_context.trade.as_mut() {
+                    let callback = window.draw(&ui, ui_manager.ui(), &session, &globals);
+                    if let Some((module, name)) = callback
+                        && !vm.start_task_script(module, &name)
+                    {
+                        log::warn!("PAL4 shop task {name} could not be queued");
+                    }
+                }
+            }
+        }
+        {
+            let mut vm = self.vm.borrow_mut();
+            let ui_manager = vm.vm_context.ui.clone();
+            if let Some(board) = vm.vm_context.puzzle.as_mut().filter(|board| !board.closed()) {
+                self.rendered_clean_frame.set(false);
+                board.draw(&ui, ui_manager.ui());
             }
         }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {
