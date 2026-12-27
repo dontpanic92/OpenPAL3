@@ -45,7 +45,7 @@ layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
 layout(set = 2, binding = 0) uniform sampler2D texSampler[5];
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
-    vec4 misc;               // x = active layer count (1..4), w = fog_exempt
+    vec4 misc;               // x = sampled layer count (1..4), w = fog_exempt
     vec4 uv_xform;           // xy = world->tile scale, zw = unused
 } mat;
 
@@ -136,9 +136,11 @@ void main() {
     // `blended.rgb` is albedo and `blended.a` is the per-texel specular gloss
     // mask from PAL5's DXT5 terrain textures.
     vec4 t0 = texture(texSampler[0], tileUV);
-    vec4 t1 = texture(texSampler[1], tileUV);
-    vec4 t2 = texture(texSampler[2], tileUV);
-    vec4 t3 = texture(texSampler[3], tileUV);
+    // Padded slots share slot zero's sampler and texture. Keep their weights:
+    // filtering the shared atlas can mix in weights from adjacent patches.
+    vec4 t1 = mat.misc.x >= 2.0 ? texture(texSampler[1], tileUV) : t0;
+    vec4 t2 = mat.misc.x >= 3.0 ? texture(texSampler[2], tileUV) : t0;
+    vec4 t3 = mat.misc.x >= 4.0 ? texture(texSampler[3], tileUV) : t0;
     vec4 blended = t0 * w.r + t1 * w.g + t2 * w.b + t3 * w.a;
     vec3 lit = fragDiffuseSpec.rgb;
     vec3 specular = perFrameUbo.sunColor.rgb * (0.5 * fragDiffuseSpec.w);

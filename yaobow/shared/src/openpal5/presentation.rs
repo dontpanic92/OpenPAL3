@@ -91,6 +91,8 @@ pub struct Pal5ScenePreparer {
     inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
 }
 
+pub(super) const STATIC_MAP_PROP_TAG: &str = "pal5.static_map_prop";
+
 impl Pal5ScenePreparer {
     /// Wrap the scene's current preparer with PAL5 reflection policy.
     pub fn install(scene: &crosscom::ComRc<radiance::comdef::IScene>) {
@@ -102,6 +104,10 @@ impl Pal5ScenePreparer {
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
+    fn static_world_tag(&self) -> Option<&'static str> {
+        Some(STATIC_MAP_PROP_TAG)
+    }
+
     fn prepare_view(
         &self,
         ctx: &radiance::rendering::ScenePrepareContext<'_>,
@@ -184,6 +190,24 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         }
     }
 
+    fn reflection_clips_program(&self, program: radiance::rendering::ProgramKey) -> bool {
+        use crate::programs::{
+            PAL5_NORMAL_LIT_PROGRAM, PAL5_PRELIT_GLOSS_PROGRAM, PAL5_RIGID_NORMAL_LIT_PROGRAM,
+            PAL5_SKIN_LIT_PROGRAM, STATIC_VERTEX_GLOSS_PROGRAM, TERRAIN_SPLAT_PROGRAM,
+            is_pal5_skin_normal_lit,
+        };
+
+        program == radiance::rendering::TEXTURED_DYNAMIC_LIT_PROGRAM.key()
+            || program == TERRAIN_SPLAT_PROGRAM.key()
+            || program == PAL5_PRELIT_GLOSS_PROGRAM.key()
+            || program == STATIC_VERTEX_GLOSS_PROGRAM.key()
+            || program == PAL5_NORMAL_LIT_PROGRAM.key()
+            || program == PAL5_RIGID_NORMAL_LIT_PROGRAM.key()
+            || program == PAL5_SKIN_LIT_PROGRAM.key()
+            || is_pal5_skin_normal_lit(program)
+            || self.inner.reflection_clips_program(program)
+    }
+
     fn water_reflection_camera_policy(
         &self,
         water_y: f32,
@@ -224,6 +248,15 @@ mod tests {
         Pal5ScenePreparer {
             inner: Rc::new(DefaultScenePreparer),
         }
+    }
+
+    #[test]
+    fn pal5_reflection_clip_policy_matches_static_prop_shaders() {
+        use crate::programs::{PAL5_PRELIT_LIT_PROGRAM, STATIC_VERTEX_GLOSS_PROGRAM};
+
+        let p = preparer();
+        assert!(p.reflection_clips_program(STATIC_VERTEX_GLOSS_PROGRAM.key()));
+        assert!(!p.reflection_clips_program(PAL5_PRELIT_LIT_PROGRAM.key()));
     }
 
     #[test]

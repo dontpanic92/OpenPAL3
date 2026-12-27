@@ -1,7 +1,7 @@
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
@@ -12,6 +12,7 @@ use crate::{
         IHAnimBoneComponent,
     },
     math::{Mat44, Transform},
+    scene::CoreEntity,
 };
 
 use super::{
@@ -19,7 +20,7 @@ use super::{
     hanim_bone::{
         BoneInterpolator, HAnimBoneComponent, IHAnimBoneComponentExt, sample_frames, sample_pose,
     },
-    skinned_mesh::{AnimKeyFrame, AnimationState},
+    skinned_mesh::{AnimKeyFrame, AnimationState, SkinPalette},
 };
 
 /// Action returned by [`PlaybackPolicy::step`] to direct how [`ArmatureComponent`]
@@ -91,6 +92,7 @@ pub struct ArmatureComponent {
     entity: ComRc<IEntity>,
     root_bone: ComRc<IEntity>,
     bones: Vec<ComRc<IEntity>>,
+    skin_palettes: RefCell<Vec<Weak<RefCell<SkinPalette>>>>,
     animation_state: RefCell<AnimationState>,
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
@@ -137,6 +139,7 @@ impl ArmatureComponent {
             entity,
             root_bone,
             bones,
+            skin_palettes: RefCell::new(Vec::new()),
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
@@ -164,6 +167,7 @@ impl ArmatureComponent {
             entity: entity.clone(),
             root_bone: entity,
             bones,
+            skin_palettes: RefCell::new(Vec::new()),
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
@@ -337,7 +341,7 @@ impl ArmatureComponent {
     pub fn publish_start_pose(&self) {
         if !self.frame_driven && self.animation_tick() == 0. {
             self.event_manager.borrow_mut().reset();
-            self.root_bone.update(0.);
+            self.tick_detached_bones(0.);
             self.publish_detached_pose();
         }
     }
@@ -389,6 +393,20 @@ impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `bones`.
     pub fn bones(&self) -> Vec<ComRc<IEntity>> {
         self.bones.clone()
+    }
+
+    pub(super) fn skin_palette(&self, mut bind: Vec<Mat44>) -> Rc<RefCell<SkinPalette>> {
+        bind.truncate(self.bones.len());
+        let mut palettes = self.skin_palettes.borrow_mut();
+        palettes.retain(|palette| palette.strong_count() != 0);
+        for palette in palettes.iter().filter_map(Weak::upgrade) {
+            if palette.borrow().matches_bind(&bind) {
+                return palette;
+            }
+        }
+        let palette = Rc::new(RefCell::new(SkinPalette::new(bind)));
+        palettes.push(Rc::downgrade(&palette));
+        palette
     }
 
     /// Install a pluggable [`PlaybackPolicy`] governing clip clock and cycle budgets.
@@ -536,11 +554,19 @@ impl ArmatureComponent {
     }
 
     fn publish_detached_pose(&self) {
+        let _timer = crate::perf::timer("mesh.armature_publish_ns");
         self.root_bone.update_world_transform(&Transform::new());
         for (bone, frame) in self.frame_mirrors.borrow().iter() {
             let mat = bone.transform().borrow().matrix().clone();
             frame.transform().borrow_mut().set_matrix(mat);
         }
+    }
+
+    fn tick_detached_bones(&self, delta_sec: f32) {
+        let _timer = crate::perf::timer("mesh.armature_bone_tick_ns");
+        self.root_bone
+            .inner::<CoreEntity>()
+            .update_detached_bones(delta_sec);
     }
 
     fn advance_start_pose_blend(&self, delta_sec: f32) -> bool {
@@ -552,7 +578,7 @@ impl ArmatureComponent {
         blend.remaining -= delta_sec;
         if blend.remaining <= 0. {
             *active = None;
-            self.root_bone.update(0.);
+            self.tick_detached_bones(0.);
         } else {
             for (bone, from, to) in &blend.poses {
                 bone.inner::<HAnimBoneComponent>()
@@ -584,6 +610,7 @@ impl ArmatureComponent {
 
     pub(crate) fn advance_pose(&self, delta_sec: f32) -> Option<AnimationEventAdvance> {
         if self.animation_state() == AnimationState::Playing {
+            let _timer = crate::perf::timer("mesh.armature_advance_ns");
             let delta_sec = delta_sec
                 * self
                     .playback_rate
@@ -630,7 +657,7 @@ impl ArmatureComponent {
                             self.pause();
                         }
                         self.animation_tick.replace(end);
-                        self.root_bone.update(delta);
+                        self.tick_detached_bones(delta);
                         self.publish_detached_pose();
                         return Some(AnimationEventAdvance::End(end));
                     }
@@ -639,7 +666,7 @@ impl ArmatureComponent {
                             self.pause();
                         }
                         self.rewind_pose();
-                        self.root_bone.update(0.);
+                        self.tick_detached_bones(0.);
                         self.publish_detached_pose();
                         return Some(AnimationEventAdvance::LoopEnd(end));
                     }
@@ -696,7 +723,7 @@ impl ArmatureComponent {
             // double-advance the clock and reset world placement to the
             // origin.
             if !self.frame_driven {
-                self.root_bone.update(delta_sec);
+                self.tick_detached_bones(delta_sec);
                 self.publish_detached_pose();
                 return Some(AnimationEventAdvance::Delta(delta_sec));
             }

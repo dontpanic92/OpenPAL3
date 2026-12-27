@@ -92,6 +92,7 @@ pub struct VulkanRenderingEngine {
     descriptor_manager: Option<Rc<DescriptorManager>>,
     dub_manager: Option<Arc<DynamicUniformBufferManager>>,
     draw_frames: Vec<super::draw_frame::DrawFrame>,
+    frame_timestamps: Vec<Option<super::frame_timestamps::FrameTimestamps>>,
     pending_quads: Vec<crate::rendering::ClipSpaceQuadDraw>,
     pending_color_visibility: Option<super::color_visibility::ColorVisibilityRequest>,
     custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
@@ -679,12 +680,11 @@ impl VulkanRenderingEngine {
             )
             .unwrap(),
         );
-        let min_uniform_buffer_alignment = instance
+        let limits = instance
             .get_physical_device_properties(physical_device)
-            .limits
-            .min_uniform_buffer_offset_alignment;
+            .limits;
         let dub_manager = Arc::new(DynamicUniformBufferManager::new(
-            min_uniform_buffer_alignment,
+            limits.min_uniform_buffer_offset_alignment,
         ));
 
         let shadow_map = Rc::new(
@@ -806,6 +806,32 @@ impl VulkanRenderingEngine {
                 super::draw_frame::DrawFrame::new(&allocator, &descriptor_manager, &dub_manager)
             })
             .collect();
+        let timestamp_bits = if crate::perf::enabled() {
+            let families = unsafe {
+                instance
+                    .vk_instance()
+                    .get_physical_device_queue_family_properties(physical_device)
+            };
+            let bits = families[graphics_queue_family_index as usize].timestamp_valid_bits;
+            if bits == 0 {
+                log::info!("GPU timestamps are unavailable on the graphics queue");
+            }
+            bits
+        } else {
+            0
+        };
+        let frame_timestamps = (0..MAX_FRAMES_IN_FLIGHT)
+            .map(|_| {
+                super::frame_timestamps::FrameTimestamps::new(
+                    device.clone(),
+                    timestamp_bits,
+                    limits.timestamp_period,
+                )
+                .map_err(|error| log::warn!("Could not allocate GPU timestamp queries: {error}"))
+                .ok()
+                .flatten()
+            })
+            .collect();
         let vulkan = Self {
             entry,
             instance,
@@ -822,6 +848,7 @@ impl VulkanRenderingEngine {
             descriptor_manager: Some(descriptor_manager),
             dub_manager: Some(dub_manager),
             draw_frames,
+            frame_timestamps,
             pending_quads: Vec::new(),
             pending_color_visibility: None,
             custom_fullscreen_effect: None,
@@ -1002,9 +1029,14 @@ impl VulkanRenderingEngine {
         // Block until this frame's slot is free on the GPU. The fence
         // is created signaled, so frame 0 returns immediately.
         let frame = self.current_frame;
-        self.device
-            .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)?;
+        crate::perf::time("vulkan.render.frame_fence_wait_ns", || {
+            self.device
+                .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)
+        })?;
         self.draw_frames[frame].resolve_visibility_query();
+        if let Some(timestamps) = &mut self.frame_timestamps[frame] {
+            timestamps.resolve();
+        }
         self.draw_frames[frame].resolve_color_visibility();
         let color_visibility = self.pending_color_visibility.take();
 
@@ -1020,37 +1052,9 @@ impl VulkanRenderingEngine {
                     .unwrap_or(Vec3::new(dir[0], dir[1], dir[2]))
             });
 
-        // Cull and bucketize visible render objects BEFORE preparing per-frame
-        // UBOs so off-screen geometry skips matrix uploads and material/object
-        // bookkeeping entirely.
-        let water_reflection_far_scale = scene
-            .map(|s| s.lighting().water_reflection_far_scale)
-            .unwrap_or(1.0);
-        let water_reflection_scope = scene
-            .map(|s| s.lighting().water_reflection_scope)
-            .unwrap_or_default();
-        if let Some(cam) = camera {
-            let preparer = scene.map(CoreScene::scene_preparer);
-            self.scratch.bucketize_visible(
-                &entities,
-                cam,
-                camera_distance_opt_enabled,
-                shadow_sun,
-                preparer.as_deref(),
-                water_reflection_far_scale,
-                water_reflection_scope,
-            );
-        } else {
-            self.scratch.clear_scene();
-        }
-
-        // Directional CSM: fit one light frustum per camera-view cascade and
-        // cull the shadow casters against each cascade's light-space volume
-        // BEFORE preparing `DrawFrame` so surviving casters get their shadow
-        // matrices uploaded too.
         let max_tile_size = self.shadow_map.extent().width;
         let tile_size = projected.map_or(max_tile_size, |p| p.tile_size.clamp(1, max_tile_size));
-        let shadow_data = camera.zip(shadow_sun).and_then(|(cam, sun_dir)| {
+        let shadow_fit = camera.zip(shadow_sun).and_then(|(cam, sun_dir)| {
             if let Some(profile) = projected {
                 let count = profile.fit_depths.iter().take_while(|&&d| d > 0.0).count();
                 if count == 0 {
@@ -1063,18 +1067,54 @@ impl VulkanRenderingEngine {
                     &profile.fit_depths[..count],
                     extent.width as f32 / extent.height.max(1) as f32,
                 );
-                self.scratch.cull_shadow_casters(&volumes[..count]);
                 let max_depth = profile.fit_depths[count - 1];
-                Some((matrices, [0.9 * max_depth, max_depth, count as f32]))
+                Some((
+                    matrices,
+                    [0.9 * max_depth, max_depth, count as f32],
+                    volumes,
+                    count,
+                ))
             } else {
                 let (matrices, splits, volumes) = super::culling::compute_cascades(cam, sun_dir)?;
-                self.scratch.cull_shadow_casters(&volumes);
-                Some((matrices, splits))
+                let count = volumes.len();
+                Some((matrices, splits, volumes, count))
             }
         });
-        if shadow_data.is_none() {
+        let shadow_volumes = shadow_fit
+            .as_ref()
+            .map_or(&[][..], |(_, _, volumes, count)| &volumes[..*count]);
+
+        // Resolve skinning and exact draw bounds before preparing frame UBOs.
+        let water_reflection_far_scale = scene
+            .map(|s| s.lighting().water_reflection_far_scale)
+            .unwrap_or(1.0);
+        let water_reflection_scope = scene
+            .map(|s| s.lighting().water_reflection_scope)
+            .unwrap_or_default();
+        if let Some(cam) = camera {
+            let _timer = crate::perf::timer("vulkan.render.bucketize_ns");
+            let preparer = scene.map(CoreScene::scene_preparer);
+            self.scratch.bucketize_with_skin_culling(
+                &entities,
+                cam,
+                camera_distance_opt_enabled,
+                shadow_sun,
+                preparer.as_deref(),
+                water_reflection_far_scale,
+                water_reflection_scope,
+                Some(shadow_volumes),
+            );
+        } else {
+            self.scratch.clear_scene();
+        }
+
+        if shadow_fit.is_some() {
+            let _timer = crate::perf::timer("vulkan.render.shadow_cull_ns");
+            self.scratch.cull_shadow_casters(shadow_volumes);
+        } else {
             self.scratch.clear_shadow_casters();
         }
+        let shadow_data = shadow_fit.map(|(matrices, splits, _, _)| (matrices, splits));
 
         let quads = std::mem::take(&mut self.pending_quads)
             .into_iter()
@@ -1102,11 +1142,14 @@ impl VulkanRenderingEngine {
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
         self.draw_frames[frame].prepare_visibility_query(&self.device);
 
-        let (image_index, _) = match swapchain!().acquire_next_image(
-            u64::max_value(),
-            self.image_available_semaphores[frame],
-            vk::Fence::default(),
-        ) {
+        let acquired = crate::perf::time("vulkan.render.acquire_ns", || {
+            swapchain!().acquire_next_image(
+                u64::max_value(),
+                self.image_available_semaphores[frame],
+                vk::Fence::default(),
+            )
+        });
+        let (image_index, _) = match acquired {
             Ok(res) => res,
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 self.drop_surface();
@@ -1123,6 +1166,7 @@ impl VulkanRenderingEngine {
         // count.
         let prev_fence = self.images_in_flight[image_index as usize];
         if prev_fence != vk::Fence::null() {
+            let _timer = crate::perf::timer("vulkan.render.image_fence_wait_ns");
             self.device.wait_for_fences(&[prev_fence], true, u64::MAX)?;
         }
         self.images_in_flight[image_index as usize] = self.in_flight_fences[frame];
@@ -1133,6 +1177,7 @@ impl VulkanRenderingEngine {
         // sample them anyway, but the UBO slot still needs valid data so
         // descriptor binding doesn't trip validation.
         let scene_extent = swapchain!().scene_extent();
+        let plan_timer = crate::perf::timer("vulkan.render.view_plan_ns");
         let execution = self.prepare_view_plan(
             scene,
             crate::rendering::ViewPurpose::Main,
@@ -1148,8 +1193,23 @@ impl VulkanRenderingEngine {
             self.custom_fullscreen_effect.clone(),
             color_visibility.as_ref().map(|probe| probe.center),
         );
+        drop(plan_timer);
 
         let shadows_active = shadow_data.is_some() && execution.compiled.has_shadows();
+        if crate::perf::enabled() {
+            crate::perf::count(
+                "vulkan.render.shadow_draws",
+                if shadows_active {
+                    self.scratch
+                        .shadow_casters
+                        .iter()
+                        .map(Vec::len)
+                        .sum::<usize>() as u64
+                } else {
+                    0
+                },
+            );
+        }
         let (ubo, water_reflection_ubo) = match camera {
             Some(cam) => {
                 let view = Mat44::inversed(cam.transform().matrix());
@@ -1284,6 +1344,7 @@ impl VulkanRenderingEngine {
                     &Mat44::inversed(camera.transform().matrix()),
                 )
             });
+        let record_timer = crate::perf::timer("vulkan.render.record_ns");
         let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -1307,13 +1368,16 @@ impl VulkanRenderingEngine {
                     .as_deref()
                     .map(Vec::as_slice)
                     .zip(pal4_world_to_clip.as_ref()),
+                self.frame_timestamps[frame].as_mut(),
             )
             .unwrap();
+        drop(record_timer);
 
         swapchain!().update_ubo(image_index as usize, &[ubo]);
 
         // Submit commands
         {
+            let _timer = crate::perf::timer("vulkan.render.submit_ns");
             let commands = [command_buffer];
 
             // Wait on swapchain image acquisition + any offscreen-target
@@ -1345,6 +1409,9 @@ impl VulkanRenderingEngine {
             self.device
                 .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
             self.draw_frames[frame].mark_visibility_submitted();
+            if let Some(timestamps) = &mut self.frame_timestamps[frame] {
+                timestamps.mark_submitted();
+            }
             if color_visibility_recorded && let Some(probe) = color_visibility {
                 self.draw_frames[frame].mark_color_visibility_submitted(probe.result);
             }
@@ -1352,6 +1419,7 @@ impl VulkanRenderingEngine {
 
         // Present
         {
+            let _timer = crate::perf::timer("vulkan.render.present_ns");
             let wait_semaphores = [self.render_finished_semaphores[frame]];
             let ret = swapchain!().present(image_index, self.queue, &wait_semaphores);
 

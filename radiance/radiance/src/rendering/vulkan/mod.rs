@@ -13,6 +13,7 @@ mod error;
 mod factory;
 mod frame_history;
 mod frame_plan_compiler;
+mod frame_timestamps;
 mod headless;
 mod helpers;
 mod image;
@@ -22,6 +23,7 @@ mod instance;
 mod light_scatter;
 mod logical_target;
 mod material;
+mod static_prop_index;
 // The actor projector will wire this offscreen pass into the frame recorder.
 #[cfg_attr(not(test), allow(dead_code))]
 mod pal4_shadow_filter;

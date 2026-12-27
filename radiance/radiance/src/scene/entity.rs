@@ -273,6 +273,10 @@ impl CoreEntity {
         self.props().world_transform.clone()
     }
 
+    pub(crate) fn world_transform_ref(&self) -> Ref<'_, Transform> {
+        Ref::map(self.props(), |props| &props.world_transform)
+    }
+
     /// Attach or remove typed game/extension data owned alongside this entity.
     pub fn set_user_data<T: 'static>(&self, data: Option<Rc<T>>) {
         let mut props = self.props_mut();
@@ -335,6 +339,14 @@ impl CoreEntity {
     }
 
     pub(crate) fn update_fast(&self, delta_sec: f32) {
+        self.update_tree::<false>(delta_sec);
+    }
+
+    pub(crate) fn update_detached_bones(&self, delta_sec: f32) {
+        self.update_tree::<true>(delta_sec);
+    }
+
+    fn update_tree<const DETACHED: bool>(&self, delta_sec: f32) {
         let has_updatable = self.components.has_updatable();
         let children_len = {
             let props = self.props();
@@ -348,7 +360,12 @@ impl CoreEntity {
         }
 
         let guard = self.mutations.iter_guard();
-        let armature = if has_updatable {
+        let bone = if DETACHED && has_updatable {
+            self.components.single_hanim_bone()
+        } else {
+            None
+        };
+        let armature = if has_updatable && bone.is_none() {
             self.components
                 .get(IArmatureComponent::uuid())
                 .and_then(|component| component.query_interface::<IArmatureComponent>())
@@ -365,9 +382,18 @@ impl CoreEntity {
         });
         for i in 0..children_len {
             let child = { self.props().children[i].clone() };
-            child.inner::<CoreEntity>().update_fast(delta_sec);
+            child
+                .inner::<CoreEntity>()
+                .update_tree::<DETACHED>(delta_sec);
         }
-        if has_updatable {
+        if let Some(bone) = bone {
+            // Descendant callbacks can mark this component for removal.
+            if !self.mutations.has_pending() {
+                bone.on_updating(delta_sec);
+            } else if let Some(bone) = self.components.single_hanim_bone() {
+                bone.on_updating(delta_sec);
+            }
+        } else if has_updatable {
             self.components.dispatch_each(|id, component| {
                 if id == IArmatureComponent::uuid()
                     && let Some(armature) = &armature
@@ -383,7 +409,7 @@ impl CoreEntity {
             });
         }
         drop(guard);
-        if !self.mutations.is_iterating() {
+        if !self.mutations.is_iterating() && (!DETACHED || self.mutations.has_pending()) {
             self.drain_pending();
         }
     }
@@ -412,7 +438,18 @@ impl CoreEntity {
                 world[1][3] += offset.y;
                 world[2][3] += offset.z;
             }
-            props.world_transform.set_matrix(world);
+            // Forced publication can recompute the same pose (e.g. detached bones).
+            if props
+                .world_transform
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(world.floats().iter().flatten())
+                .any(|(old, new)| old.to_bits() != new.to_bits())
+            {
+                props.world_transform.set_matrix(world);
+            }
             props.last_local_version = local_version;
         }
         drop(local);
@@ -425,6 +462,19 @@ impl CoreEntity {
 
     pub fn children(&self) -> Vec<ComRc<IEntity>> {
         self.props().children.clone()
+    }
+
+    pub(super) fn collect_visible_subtree(
+        entity: &ComRc<IEntity>,
+        entities: &mut Vec<ComRc<IEntity>>,
+    ) {
+        let props = entity.inner::<Self>().props();
+        if props.visible {
+            entities.push(entity.clone());
+            for child in &props.children {
+                Self::collect_visible_subtree(child, entities);
+            }
+        }
     }
 
     pub fn get_rendering_component(&self) -> Option<Rc<RenderingComponent>> {

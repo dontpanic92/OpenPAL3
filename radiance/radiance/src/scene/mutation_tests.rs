@@ -230,6 +230,43 @@ fn deferred_child_replacement_keeps_order_and_swaps_lifecycle_once() {
 }
 
 #[test]
+fn detached_bone_dispatch_keeps_child_order_and_honors_removal() {
+    use crate::{comdef::IHAnimBoneComponent, scene::CoreEntity};
+
+    for remove_bone in [false, true] {
+        let parent = CoreEntity::create("bone".into(), false);
+        let child = CoreEntity::create("child".into(), false);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let bone_id = IHAnimBoneComponent::uuid();
+        parent.add_component(bone_id, make_recording_component("bone", events.clone()));
+        let parent_copy = parent.clone();
+        child.add_component(
+            test_uuid(1),
+            make_recording_component_with_hooks(
+                "child",
+                events.clone(),
+                ComponentHooks {
+                    on_updating: Some(Box::new(move |_| {
+                        if remove_bone {
+                            parent_copy.remove_component(bone_id);
+                        }
+                    })),
+                    ..Default::default()
+                },
+            ),
+        );
+        parent.attach(child.clone());
+        parent.inner::<CoreEntity>().update_detached_bones(0.1);
+        let mut expected = vec![Event::Updating("child")];
+        if !remove_bone {
+            expected.push(Event::Updating("bone"));
+        }
+        assert_eq!(snapshot(&events), expected);
+        child.remove_component(test_uuid(1));
+    }
+}
+
+#[test]
 fn iter_guard_increments_and_decrements_depth_atomically() {
     let queue = MutationQueue::<()>::new();
     assert_eq!(queue.depth.get(), 0);

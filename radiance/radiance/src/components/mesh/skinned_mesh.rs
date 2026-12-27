@@ -9,8 +9,9 @@ use serde::Serialize;
 
 use crate::{
     comdef::{IArmatureComponent, IComponentImpl, IEntity, IEntityExt, ISkinnedMeshComponentImpl},
-    math::{BoundingSphere, Mat44, Quaternion, Vec3},
+    math::{BoundingSphere, Mat44, Quaternion, Transform, Vec3},
     rendering::{ComponentFactory, MaterialDef, VertexBuffer, VertexComponents},
+    scene::CoreEntity,
 };
 
 use super::Geometry;
@@ -26,10 +27,14 @@ pub struct SkinnedMeshComponent {
     bones: Vec<ComRc<IEntity>>,
     v_bone_id: Vec<[usize; 4]>,
     v_weights: Vec<[f32; 4]>,
-    bond_poses: Vec<Mat44>,
     first_joint_shadows: bool,
-    skin_mats_cache: RefCell<Vec<SkinMatrix>>,
-    last_skin_mats: RefCell<Vec<SkinMatrix>>,
+    skin_palette: Rc<RefCell<SkinPalette>>,
+    applied_palette_revision: Cell<u64>,
+    applied_shadow_revision: Cell<Option<u64>>,
+    #[cfg(vulkan)]
+    draw_bounds: Option<super::skin_bounds::SkinBounds>,
+    #[cfg(vulkan)]
+    pending_pose: RefCell<Option<(u64, Rc<Vec<SkinMatrix>>)>>,
     skinned_once: Cell<bool>,
     model_sphere: Cell<Option<BoundingSphere>>,
     camera_clip_distance: Cell<Option<f32>>,
@@ -82,7 +87,9 @@ impl SkinnedMeshComponent {
         bond_poses: Vec<Mat44>,
     ) -> Self {
         let bones = armature.bones();
-        let bone_count = bond_poses.len().min(bones.len());
+        let skin_palette = armature
+            .inner::<ArmatureComponent>()
+            .skin_palette(bond_poses);
         Self {
             entity,
             component_factory,
@@ -90,12 +97,16 @@ impl SkinnedMeshComponent {
             material_overrides: RefCell::new(BTreeMap::new()),
             armature,
             bones,
-            bond_poses,
             v_bone_id,
             v_weights,
             first_joint_shadows: false,
-            skin_mats_cache: RefCell::new(Vec::with_capacity(bone_count)),
-            last_skin_mats: RefCell::new(Vec::with_capacity(bone_count)),
+            skin_palette,
+            applied_palette_revision: Cell::new(0),
+            applied_shadow_revision: Cell::new(None),
+            #[cfg(vulkan)]
+            draw_bounds: None,
+            #[cfg(vulkan)]
+            pending_pose: RefCell::new(None),
             skinned_once: Cell::new(false),
             model_sphere: Cell::new(None),
             camera_clip_distance: Cell::new(None),
@@ -104,8 +115,58 @@ impl SkinnedMeshComponent {
     }
 
     pub fn with_first_joint_shadows(mut self, enabled: bool) -> Self {
-        self.first_joint_shadows = enabled;
+        self.first_joint_shadows = enabled
+            && self.geometries.iter().any(|geometry| {
+                geometry.material.program_spec().shadow_caster_policy()
+                    != crate::rendering::ShadowCasterPolicy::None
+            });
         self
+    }
+
+    pub fn with_draw_gated_skinning(self, enabled: bool) -> Self {
+        #[cfg(vulkan)]
+        if enabled {
+            let mut mesh = self;
+            mesh.draw_bounds = super::skin_bounds::SkinBounds::new(
+                &mesh.geometries,
+                &mesh.v_bone_id,
+                &mesh.v_weights,
+                mesh.skin_palette.borrow().bind.len(),
+            );
+            return mesh;
+        }
+        let _ = enabled;
+        self
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn pending_draw_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let pending = self.pending_pose.borrow();
+        let (_, matrices) = pending.as_ref()?;
+        let _timer = crate::perf::timer("mesh.skin_posed_bounds_ns");
+        self.draw_bounds.as_ref()?.posed(matrices)
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn has_separate_shadow_pose(&self) -> bool {
+        self.first_joint_shadows
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn finish_pending_pose(
+        &self,
+        rendering: &crate::rendering::RenderingComponent,
+        color: bool,
+        shadow: bool,
+    ) {
+        let mut pending = self.pending_pose.borrow_mut();
+        if let Some((revision, matrices)) = pending.as_ref() {
+            let color = color || (shadow && !self.has_separate_shadow_pose());
+            self.write_pose(rendering, matrices, *revision, color, shadow);
+            if self.color_pose_current(*revision) && self.shadow_pose_current(*revision) {
+                *pending = None;
+            }
+        }
     }
 
     pub fn get_geometries(&self) -> &[Geometry] {
@@ -211,6 +272,9 @@ impl SkinnedMeshComponent {
     fn load_geometries(&self) {
         self.skinned_once.set(false);
         let material_overrides = self.material_overrides.borrow();
+        self.applied_shadow_revision.set(None);
+        #[cfg(vulkan)]
+        self.pending_pose.take();
         let objects = self
             .geometries
             .iter()
@@ -235,19 +299,14 @@ impl SkinnedMeshComponent {
             .collect();
 
         let component = self.component_factory.create_rendering_component(objects);
+        #[cfg(vulkan)]
+        let component = {
+            let mut component = component;
+            component.draw_gated_skinning = self.draw_bounds.is_some();
+            component
+        };
         self.entity
             .set_rendering_component(Some(Rc::new(component)));
-    }
-
-    fn compute_skin_mats(&self, out: &mut Vec<SkinMatrix>) {
-        out.clear();
-        for (bond_pose, bone) in self.bond_poses.iter().zip(self.bones.iter()) {
-            let world = bone.world_transform();
-            out.push(SkinMatrix::new(Mat44::multiplied(
-                world.matrix(),
-                bond_pose,
-            )));
-        }
     }
 
     fn update_vertex_buffer(
@@ -368,13 +427,13 @@ impl SkinnedMeshComponent {
 }
 
 #[derive(Clone, Copy)]
-struct SkinMatrix {
-    matrix: Mat44,
-    position_divisor: f32,
+pub(super) struct SkinMatrix {
+    pub(super) matrix: Mat44,
+    pub(super) position_divisor: f32,
 }
 
 impl SkinMatrix {
-    fn new(matrix: Mat44) -> Self {
+    pub(super) fn new(matrix: Mat44) -> Self {
         let [a, b, c, d] = matrix.floats()[3];
         let w = a + b + c + d;
         Self {
@@ -383,7 +442,7 @@ impl SkinMatrix {
         }
     }
 
-    fn position(&self, v: &Vec3) -> Vec3 {
+    pub(super) fn position(&self, v: &Vec3) -> Vec3 {
         let [x, y, z, _] = self.matrix.floats();
         let w = self.position_divisor;
         Vec3::new(
@@ -433,6 +492,55 @@ fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
+pub(super) struct SkinPalette {
+    bind: Vec<Mat44>,
+    matrices: Rc<Vec<SkinMatrix>>,
+    revisions: Vec<u64>,
+    revision: u64,
+}
+
+impl SkinPalette {
+    pub(super) fn new(bind: Vec<Mat44>) -> Self {
+        let bone_count = bind.len();
+        Self {
+            bind,
+            matrices: Rc::new(Vec::with_capacity(bone_count)),
+            revisions: Vec::with_capacity(bone_count),
+            revision: 0,
+        }
+    }
+
+    pub(super) fn matches_bind(&self, bind: &[Mat44]) -> bool {
+        self.bind.len() == bind.len()
+            && self.bind.iter().zip(bind).all(|(a, b)| {
+                a.floats()
+                    .iter()
+                    .flatten()
+                    .zip(b.floats().iter().flatten())
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            })
+    }
+
+    fn refresh_joint(&mut self, index: usize, world: &Transform) -> Option<bool> {
+        let revision = world.version();
+        if self.revisions.get(index) == Some(&revision) {
+            return None;
+        }
+        let matrix = Mat44::multiplied(world.matrix(), &self.bind[index]);
+        let matrices = Rc::make_mut(&mut self.matrices);
+        if let Some(previous) = matrices.get_mut(index) {
+            self.revisions[index] = revision;
+            let changed = previous.matrix.floats() != matrix.floats();
+            *previous = SkinMatrix::new(matrix);
+            Some(changed)
+        } else {
+            self.revisions.push(revision);
+            matrices.push(SkinMatrix::new(matrix));
+            Some(true)
+        }
+    }
+}
+
 ComObject_SkinnedMeshComponent!(super::SkinnedMeshComponent);
 
 impl ISkinnedMeshComponentImpl for SkinnedMeshComponent {}
@@ -468,29 +576,74 @@ impl IComponentImpl for SkinnedMeshComponent {
                 });
             }
             self.skinned_once.set(true);
+            crate::perf::count("mesh.skin_vertex_rewrites", objects.len() as u64);
             return;
         }
 
-        let mut skin_mats = self.skin_mats_cache.borrow_mut();
-        self.compute_skin_mats(&mut skin_mats);
-        {
-            let last = self.last_skin_mats.borrow();
-            if self.skinned_once.get()
-                && skin_mats.len() == last.len()
-                && skin_mats
-                    .iter()
-                    .zip(last.iter())
-                    .all(|(a, b)| a.matrix.floats() == b.matrix.floats())
-            {
-                return;
+        let mut palette = self.skin_palette.borrow_mut();
+        let mut matrices_built = 0;
+        let mut changed = false;
+        for (index, bone) in self.bones.iter().take(palette.bind.len()).enumerate() {
+            let world = bone.inner::<CoreEntity>().world_transform_ref();
+            if let Some(joint_changed) = palette.refresh_joint(index, &world) {
+                matrices_built += 1;
+                changed |= joint_changed;
             }
         }
+        if matrices_built == 0 && self.skinned_once.get() {
+            crate::perf::count("mesh.skin_revision_hits", 1);
+        } else if matrices_built != 0 {
+            crate::perf::count("mesh.skin_matrices_built", matrices_built);
+        }
+        if changed {
+            palette.revision = palette.revision.wrapping_add(1);
+        }
+        if self.color_pose_current(palette.revision) && self.shadow_pose_current(palette.revision) {
+            return;
+        }
 
+        #[cfg(vulkan)]
+        if self.draw_bounds.is_some() && rc.vulkan_render_objects().len() == objects.len() {
+            self.pending_pose
+                .replace(Some((palette.revision, palette.matrices.clone())));
+            return;
+        }
+        self.write_pose(&rc, &palette.matrices, palette.revision, true, true);
+    }
+}
+
+impl SkinnedMeshComponent {
+    fn color_pose_current(&self, revision: u64) -> bool {
+        self.skinned_once.get() && self.applied_palette_revision.get() == revision
+    }
+
+    fn shadow_pose_current(&self, revision: u64) -> bool {
+        !self.first_joint_shadows || self.applied_shadow_revision.get() == Some(revision)
+    }
+
+    fn write_pose(
+        &self,
+        rendering: &crate::rendering::RenderingComponent,
+        skin_mats: &[SkinMatrix],
+        revision: u64,
+        color: bool,
+        shadow: bool,
+    ) {
+        let color = color && !self.color_pose_current(revision);
+        let shadow = shadow && !self.shadow_pose_current(revision);
+        if !color && !shadow {
+            return;
+        }
+        let _timer = crate::perf::timer("mesh.skin_deform_ns");
+        let objects = rendering.render_objects();
+        let mut shadow_rewrites = 0;
         for (object, geometry) in objects.iter().zip(&self.geometries) {
-            object.as_dyn().update_vertices(&|vb| {
-                self.update_vertex_buffer(vb, geometry, &skin_mats);
-            });
-            if self.first_joint_shadows
+            if color {
+                object.as_dyn().update_vertices(&|vb| {
+                    self.update_vertex_buffer(vb, geometry, skin_mats);
+                });
+            }
+            if shadow
                 && geometry.material.program_spec().shadow_caster_policy()
                     != crate::rendering::ShadowCasterPolicy::None
             {
@@ -499,15 +652,21 @@ impl IComponentImpl for SkinnedMeshComponent {
                         &mut vb,
                         &geometry.vertices,
                         &self.v_bone_id,
-                        &skin_mats,
+                        skin_mats,
                     );
                 });
+                shadow_rewrites += 1;
             }
         }
-        let mut last = self.last_skin_mats.borrow_mut();
-        last.clear();
-        last.extend_from_slice(&skin_mats);
-        self.skinned_once.set(true);
+        if color {
+            crate::perf::count("mesh.skin_vertex_rewrites", objects.len() as u64);
+            self.applied_palette_revision.set(revision);
+            self.skinned_once.set(true);
+        }
+        if shadow {
+            crate::perf::count("mesh.skin_shadow_rewrites", shadow_rewrites);
+            self.applied_shadow_revision.set(Some(revision));
+        }
     }
 }
 

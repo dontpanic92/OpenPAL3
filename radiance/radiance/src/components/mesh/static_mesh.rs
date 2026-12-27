@@ -329,7 +329,7 @@ impl IComponentImpl for StaticMeshComponent {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::rendering::{
         BlendMode, RenderObject, RenderObjectHandle, RenderTarget, RenderingComponent,
@@ -340,7 +340,7 @@ mod tests {
     type BlendCalls = Rc<RefCell<Vec<(BlendMode, f32)>>>;
 
     #[derive(Default)]
-    struct ClipFactory {
+    pub(in crate::components::mesh) struct ClipFactory {
         calls: Rc<RefCell<Vec<Option<([f32; 3], f32)>>>>,
         blend_calls: Option<BlendCalls>,
         uploads: RefCell<Vec<&'static str>>,

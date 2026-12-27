@@ -32,7 +32,7 @@ use std::sync::Arc;
 use crate::programs::TerrainSplatMaterialDef;
 use crosscom::ComRc;
 use fileformats::pal5::alp::WEIGHT_EDGE;
-use fileformats::pal5::mp::{CELL_WORLD_SIZE, PATCH_EDGE, PATCH_WORLD_SIZE};
+use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpPatch, PATCH_EDGE, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
@@ -43,6 +43,7 @@ use radiance::scene::CoreEntity;
 use super::asset_loader::{AssetLoader, MapBlock};
 
 const PATCHES_PER_BLOCK: usize = 16; // patches per block edge
+const PATCHES_PER_QUADRANT_EDGE: usize = PATCHES_PER_BLOCK / 2;
 /// World size of one terrain block edge (`16 patches × 320`).
 pub(super) const BLOCK_WORLD_SIZE: f32 = PATCH_WORLD_SIZE * PATCHES_PER_BLOCK as f32;
 /// Weight-atlas edge in texels (`16 patches × 64`).
@@ -132,9 +133,8 @@ fn patch_layer_ids(patch: &fileformats::pal5::mp::MpPatch, fallback: [i32; 4]) -
     }
 }
 
-/// Build every geometry for one block: one per distinct material group
-/// (overlay palette / default ground). Each patch is drawn exactly once as a
-/// weighted-sum splat — no base-grid vs. road split.
+/// Build every geometry for one block, splitting dense material groups into
+/// spatial quadrants. Each patch keeps its palette and shared atlas tile.
 fn build_block_geometries(
     asset_loader: &AssetLoader,
     map_name: &str,
@@ -144,10 +144,12 @@ fn build_block_geometries(
     if mp.patches.is_empty() {
         return vec![];
     }
-    let (block_min_x, block_min_z) = block_origin(block);
-    // Group patches by palette so each distinct material is one draw.
+    let origin = block_origin(block);
     let mut groups: Vec<([i32; 4], Vec<usize>)> = Vec::new();
     for (pi, patch) in mp.patches.iter().enumerate() {
+        if patch_atlas_cell(patch, origin).is_none() {
+            continue;
+        }
         let key = patch_layer_ids(patch, mp.texture_ids);
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, idxs)) => idxs.push(pi),
@@ -167,14 +169,9 @@ fn build_block_geometries(
         for (layer_ids, patch_idxs) in &groups {
             for &pi in patch_idxs {
                 let patch = &mp.patches[pi];
-                let lx = ((patch.min_x - block_min_x) / PATCH_WORLD_SIZE).round() as i64;
-                let lz = ((patch.min_z - block_min_z) / PATCH_WORLD_SIZE).round() as i64;
-                if !(0..PATCHES_PER_BLOCK as i64).contains(&lx)
-                    || !(0..PATCHES_PER_BLOCK as i64).contains(&lz)
-                {
+                let Some((lx, lz)) = patch_atlas_cell(patch, origin) else {
                     continue;
-                }
-                let (lx, lz) = (lx as usize, lz as usize);
+                };
                 match block.alp.as_ref().and_then(|alp| alp.patch(lx, lz)) {
                     Some(ap) if ap.planes.len() >= 4 => {
                         write_overlay_weights(&mut atlas, ap, *layer_ids, lx, lz);
@@ -187,40 +184,61 @@ fn build_block_geometries(
     });
 
     let mut geometries = Vec::new();
-    for (gi, (layer_ids, patch_idxs)) in groups.iter().enumerate() {
-        if let Some(g) = build_group_geometry(
+    for (gi, (layer_ids, patch_idxs)) in groups.into_iter().enumerate() {
+        let material = group_material(
             asset_loader,
             map_name,
             block,
-            block_min_x,
-            block_min_z,
-            *layer_ids,
-            patch_idxs,
+            layer_ids,
             gi,
-            &shared_atlas,
-        ) {
-            geometries.push(g);
+            shared_atlas.clone(),
+        );
+        for batch in partition_patch_group(&mp.patches, origin, patch_idxs) {
+            if let Some(geometry) = build_group_geometry(&mp.patches, origin, &batch, &material) {
+                geometries.push(geometry);
+            }
         }
     }
     geometries
 }
 
-/// Build one material group's geometry: every patch's 17×17 grid referencing
-/// its disjoint `64×64` tile inside the block's shared `1024×1024` weight atlas.
-#[allow(clippy::too_many_arguments)]
-fn build_group_geometry(
-    asset_loader: &AssetLoader,
-    map_name: &str,
-    block: &MapBlock,
-    block_min_x: f32,
-    block_min_z: f32,
-    layer_ids: [i32; 4],
-    patch_idxs: &[usize],
-    group_idx: usize,
-    shared_atlas: &Arc<TextureDef>,
-) -> Option<Geometry> {
-    let mp = &block.mp;
+fn patch_atlas_cell(patch: &MpPatch, (origin_x, origin_z): (f32, f32)) -> Option<(usize, usize)> {
+    let x = ((patch.min_x - origin_x) / PATCH_WORLD_SIZE).round() as i64;
+    let z = ((patch.min_z - origin_z) / PATCH_WORLD_SIZE).round() as i64;
+    let valid = 0..PATCHES_PER_BLOCK as i64;
+    (valid.contains(&x) && valid.contains(&z)).then_some((x as usize, z as usize))
+}
 
+fn partition_patch_group(
+    patches: &[MpPatch],
+    origin: (f32, f32),
+    patch_idxs: Vec<usize>,
+) -> Vec<Vec<usize>> {
+    // Don't multiply draws for sparse overlay palettes. A dense group is at
+    // most four draws, with bounds no wider than half a block per axis.
+    if patch_idxs.len() <= PATCHES_PER_QUADRANT_EDGE.pow(2) {
+        return vec![patch_idxs];
+    }
+    let mut quadrants: [Vec<usize>; 4] = Default::default();
+    for index in patch_idxs {
+        if let Some((x, z)) = patch_atlas_cell(&patches[index], origin) {
+            let quadrant = x / PATCHES_PER_QUADRANT_EDGE + 2 * (z / PATCHES_PER_QUADRANT_EDGE);
+            quadrants[quadrant].push(index);
+        }
+    }
+    quadrants
+        .into_iter()
+        .filter(|batch| !batch.is_empty())
+        .collect()
+}
+
+/// Every patch's 17×17 grid references its original tile in the shared atlas.
+fn build_group_geometry(
+    patches: &[MpPatch],
+    origin: (f32, f32),
+    patch_idxs: &[usize],
+    material: &MaterialDef,
+) -> Option<Geometry> {
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
     let mut colors = Vec::new();
@@ -228,15 +246,10 @@ fn build_group_geometry(
     let mut indices: Vec<u32> = Vec::new();
 
     for &pi in patch_idxs {
-        let patch = &mp.patches[pi];
-        let lx = ((patch.min_x - block_min_x) / PATCH_WORLD_SIZE).round() as i64;
-        let lz = ((patch.min_z - block_min_z) / PATCH_WORLD_SIZE).round() as i64;
-        if !(0..PATCHES_PER_BLOCK as i64).contains(&lx)
-            || !(0..PATCHES_PER_BLOCK as i64).contains(&lz)
-        {
+        let patch = &patches[pi];
+        let Some((lx, lz)) = patch_atlas_cell(patch, origin) else {
             continue;
-        }
-        let (lx, lz) = (lx as usize, lz as usize);
+        };
 
         // Emit this patch's 17×17 vertex grid. Inset the weight-atlas UVs by
         // half a texel so bilinear filtering stays strictly inside this patch's
@@ -278,21 +291,13 @@ fn build_group_geometry(
         return None;
     }
 
-    let material = group_material(
-        asset_loader,
-        map_name,
-        block,
-        layer_ids,
-        group_idx,
-        shared_atlas.clone(),
-    );
     Some(Geometry::new_with_colors(
         &vertices,
         Some(&normals),
         &colors,
         &[texcoords],
         indices,
-        material,
+        material.clone(),
     ))
 }
 
@@ -466,6 +471,38 @@ mod tests {
         assert_eq!(
             patch_layer_ids(&fallback, [-1, 10, -1, 20]),
             [10, 20, -1, -1]
+        );
+    }
+
+    #[test]
+    fn pal5_dense_terrain_palette_partitions_without_losing_patches() {
+        let patches: Vec<_> = (0..PATCHES_PER_BLOCK.pow(2))
+            .map(|index| {
+                let mut patch = dummy_patch([12, -1, -1, -1]);
+                patch.min_x = (index % PATCHES_PER_BLOCK) as f32 * PATCH_WORLD_SIZE;
+                patch.min_z = (index / PATCHES_PER_BLOCK) as f32 * PATCH_WORLD_SIZE;
+                patch
+            })
+            .collect();
+        let all: Vec<_> = (0..patches.len()).collect();
+        let batches = partition_patch_group(&patches, (0.0, 0.0), all.clone());
+        assert_eq!(batches.len(), 4);
+        for (quadrant, batch) in batches.iter().enumerate() {
+            assert_eq!(batch.len(), PATCHES_PER_QUADRANT_EDGE.pow(2));
+            assert!(batch.iter().all(|&index| {
+                let (x, z) = patch_atlas_cell(&patches[index], (0.0, 0.0)).unwrap();
+                x / PATCHES_PER_QUADRANT_EDGE == quadrant % 2
+                    && z / PATCHES_PER_QUADRANT_EDGE == quadrant / 2
+            }));
+        }
+        let mut submitted: Vec<_> = batches.into_iter().flatten().collect();
+        submitted.sort_unstable();
+        assert_eq!(submitted, all);
+
+        let sparse = vec![0, PATCHES_PER_BLOCK.pow(2) - 1];
+        assert_eq!(
+            partition_patch_group(&patches, (0.0, 0.0), sparse.clone()),
+            [sparse]
         );
     }
 

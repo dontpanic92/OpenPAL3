@@ -3,6 +3,7 @@ use ash::prelude::VkResult;
 use ash::vk;
 use std::error::Error;
 use std::mem::size_of;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use vk_mem::Alloc;
 
@@ -26,6 +27,7 @@ pub struct Buffer {
     allocator: Rc<vk_mem::Allocator>,
     buffer: vk::Buffer,
     allocation: vk_mem::Allocation,
+    mapped: Option<(NonNull<u8>, bool)>,
     buffer_size: u64,
     element_size: usize,
     element_count: u32,
@@ -183,10 +185,28 @@ impl Buffer {
             unsafe { allocator.create_buffer(&buffer_create_info, &allcation_create_info) }?
         };
 
+        // VMA keeps MAPPED allocations mapped for their lifetime. This
+        // allocator never defragments live buffers.
+        let mapped = if matches!(
+            memory_usage,
+            vk_mem::MemoryUsage::Auto | vk_mem::MemoryUsage::AutoPreferHost
+        ) {
+            let info = allocator.get_allocation_info(&allocation);
+            NonNull::new(info.mapped_data.cast::<u8>()).map(|ptr| {
+                let flags = unsafe { allocator.get_memory_properties() }.memory_types
+                    [info.memory_type as usize]
+                    .property_flags;
+                (ptr, flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT))
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             allocator: allocator.clone(),
             buffer,
             allocation,
+            mapped,
             buffer_size,
             element_size,
             element_count: element_count as u32,
@@ -232,6 +252,15 @@ impl Buffer {
         &mut self,
         mut action: F,
     ) -> Result<(), Box<dyn Error>> {
+        if let Some((ptr, coherent)) = self.mapped {
+            action(ptr.as_ptr());
+            if !coherent {
+                self.allocator
+                    .flush_allocation(&self.allocation, 0, self.buffer_size)?;
+            }
+            return Ok(());
+        }
+
         let dst = unsafe { self.allocator.map_memory(&mut self.allocation) }?;
 
         if dst.is_null() {

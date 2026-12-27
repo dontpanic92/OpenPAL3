@@ -2782,7 +2782,8 @@ pub(crate) fn create_geometry_internal(
                     weights,
                     skin_info.bond_poses.clone(),
                 )
-                .with_first_joint_shadows(skin_info.pal5_lighting);
+                .with_first_joint_shadows(skin_info.pal5_lighting)
+                .with_draw_gated_skinning(skin_info.pal5_lighting);
 
                 let component = ComRc::<IComponent>::from_object(mesh_component);
                 if let Some(index) = face_slot {

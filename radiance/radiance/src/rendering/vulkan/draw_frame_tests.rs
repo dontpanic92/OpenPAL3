@@ -86,6 +86,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
         });
         let def = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+            .blend(crate::rendering::BlendMode::Opaque)
             .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
             .build();
         let shaders = VulkanShaderCache::new(device.clone());
@@ -121,15 +122,35 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             frames[0].shadow_vertex_buffer(&object),
             frames[0].vertex_buffer(&object),
         );
+        let shadow = [(
+            object.clone(),
+            PerInstanceUniformBuffer::_new(&Mat44::new_identity()),
+        )];
+        let preparer = crate::rendering::DefaultScenePreparer;
+        frames[1].prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer);
+        assert_eq!(
+            frames[1].shadow_vertex_buffer(&object),
+            frames[1].vertex_buffer(&object),
+        );
+        assert!(frames[1].materials.is_empty());
+        frames[1].prepare_visible_with_quads(&[], &[], &[], &[], &preparer);
         object.update_shadow_vertices(&|mut vertices| {
             vertices.set_component(0, VertexComponents::POSITION, |v: &mut Vec3| v.x = 3.);
         });
+        frames[1].prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer);
+        let object_key = Rc::as_ptr(&object) as usize;
+        assert!(frames[1].objects[&object_key].vertices.is_none());
+        assert_eq!(
+            &shadow_vertex_snapshot(&mut frames[1], object_key)[..4],
+            &3f32.to_ne_bytes()
+        );
+        assert!(frames[1].materials.is_empty());
+        drop(shadow);
         frames[0].prepare(&[entity.clone()]);
         assert_ne!(
             frames[0].shadow_vertex_buffer(&object),
             frames[0].vertex_buffer(&object),
         );
-        let object_key = Rc::as_ptr(&object) as usize;
         let material_key = Rc::as_ptr(&material) as usize;
         let old_vertices = frames[0]
             .objects
@@ -309,13 +330,13 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             &shaders,
             &descriptors,
         ));
-        let make_object = || {
+        let make_object = |dynamic| {
             Rc::new(
                 VulkanRenderObject::new(
                     VertexBuffer::new(VertexComponents::POSITION, 1),
                     vec![0],
                     clip_material.clone(),
-                    true,
+                    dynamic,
                     &allocator,
                     &runner,
                     &manager,
@@ -324,8 +345,8 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 .unwrap(),
             )
         };
-        let clipped = make_object();
-        let sibling = make_object();
+        let clipped = make_object(true);
+        let sibling = make_object(true);
         assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1200.))));
         let base_params = clip_material.params();
         let mut world = Transform::new();
@@ -428,6 +449,56 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(clipped.set_camera_clip(None));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));
+
+        use crate::rendering::{
+            DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
+        };
+        struct StaticPropPreparer;
+        impl ScenePreparer for StaticPropPreparer {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                DefaultScenePreparer.prepare_view(ctx)
+            }
+
+            fn static_world_tag(&self) -> Option<&'static str> {
+                Some("test.static_prop")
+            }
+        }
+
+        let rigid = make_object(false);
+        let prop = crate::scene::CoreEntity::create("rigid index test".into(), true);
+        prop.add_tag("test.static_prop");
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(rigid.clone()));
+        prop.set_rendering_component(Some(Rc::new(component)));
+        let mut camera = crate::scene::Camera::new();
+        camera.set_orthographic(2.);
+        camera.set_clip_planes(0.1, 10.);
+        let volume = super::super::shadow_map::CascadeVolume {
+            view: crate::math::Mat44::new_identity(),
+            radius: 10.,
+            near: 0.1,
+            far: 10.,
+        };
+        for (x, visible) in [(5., false), (0., true)] {
+            prop.transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(x, 0., -2.));
+            prop.update_world_transform(&Transform::new());
+            scratch.bucketize_visible(
+                std::slice::from_ref(&prop),
+                &camera,
+                false,
+                Some(crate::math::Vec3::new(0., -1., -1.)),
+                Some(&StaticPropPreparer),
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
+            );
+            assert_eq!(scratch.cutout.len(), usize::from(visible));
+            scratch.cull_shadow_casters(&[volume]);
+            assert_eq!(scratch.shadow_casters[0].len(), 1);
+            assert!(Rc::ptr_eq(&scratch.shadow_casters[0][0], &rigid));
+        }
+
         for blend in [
             crate::rendering::BlendMode::Opaque,
             crate::rendering::BlendMode::AlphaBlend,

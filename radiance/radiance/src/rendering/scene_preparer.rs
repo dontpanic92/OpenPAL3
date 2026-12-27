@@ -197,6 +197,11 @@ pub struct WaterReflectionCameraPolicy {
 pub trait ScenePreparer {
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView;
 
+    /// Entity tag for rigid world geometry eligible for a shared spatial broad phase.
+    fn static_world_tag(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Called once at the start of view culling/bucketing, before any entities
     /// are evaluated.
     fn begin_view_culling(&self, _camera: &Camera, _frustum: &Frustum) {}
@@ -248,6 +253,11 @@ pub trait ScenePreparer {
             BlendMode::Opaque | BlendMode::AlphaTest => ReflectionRole::World,
             _ => ReflectionRole::Exclude,
         }
+    }
+
+    /// Whether this program discards fragments below the reflection clip plane.
+    fn reflection_clips_program(&self, _program: ProgramKey) -> bool {
+        false
     }
 
     /// Policy hook: configure the planar water reflection camera and target

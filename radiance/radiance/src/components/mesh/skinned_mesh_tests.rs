@@ -36,6 +36,43 @@ fn skin_matrix_rotates_normals_without_translation() {
 }
 
 #[test]
+fn skin_palette_reuses_republished_pose_and_refreshes_parent_motion() {
+    let root = CoreEntity::create("root".into(), true);
+    let bone = CoreEntity::create("bone".into(), true);
+    root.attach(bone.clone());
+    let identity = Transform::new();
+    let bind = Mat44::new_identity();
+    let mut palette = SkinPalette::new(vec![bind]);
+    let mut refresh = || palette.refresh_joint(0, &bone.world_transform());
+
+    root.update_world_transform(&identity);
+    assert_eq!(refresh(), Some(true));
+    root.update_world_transform(&identity);
+    assert_eq!(refresh(), None);
+    root.transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(2., 0., 0.));
+    root.update_world_transform(&identity);
+    assert_eq!(refresh(), Some(true));
+    assert_eq!(refresh(), None);
+    assert_eq!(palette.matrices[0].matrix[0][3], 2.);
+}
+
+#[test]
+fn skin_palettes_share_only_matching_bind_data_on_one_armature() {
+    let root = CoreEntity::create("root".into(), true);
+    let armature = ArmatureComponent::new(root.clone(), root.clone(), vec![root.clone()]);
+    let other = ArmatureComponent::new(root.clone(), root.clone(), vec![root]);
+    let bind = Mat44::new_identity();
+    let shared = armature.skin_palette(vec![bind]);
+    assert!(Rc::ptr_eq(&shared, &armature.skin_palette(vec![bind])));
+    assert!(!Rc::ptr_eq(&shared, &other.skin_palette(vec![bind])));
+    let mut offset = bind;
+    offset[0][3] = 2.;
+    assert!(!Rc::ptr_eq(&shared, &armature.skin_palette(vec![offset])));
+}
+
+#[test]
 fn cached_skin_position_preserves_matrix_divisor_and_zero_fallback() {
     let mut matrix = Mat44::new_identity();
     matrix[0] = [2.0, -1.0, 0.5, 10.0];
@@ -77,6 +114,87 @@ fn caster_pose_follows_the_first_joint_and_keeps_diffuse_uvs() {
     assert_eq!(shadow.position(1).unwrap().x, 2.);
     assert_eq!(source.position(0).unwrap().x, 2.);
     assert_eq!(&shadow.data()[12..20], &source.data()[12..20]);
+}
+
+#[cfg(vulkan)]
+#[test]
+fn pending_pose_survives_until_each_pass_consumes_its_revision() {
+    use crate::components::mesh::static_mesh::tests::ClipFactory;
+    use crate::rendering::{
+        MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent,
+        TEXTURED_NO_LIGHT_PROGRAM,
+    };
+
+    struct PoseBuffers {
+        color: RefCell<VertexBuffer>,
+        shadow: RefCell<VertexBuffer>,
+    }
+
+    impl RenderObject for PoseBuffers {
+        fn update_vertices(&self, update: &dyn Fn(RefMut<VertexBuffer>)) {
+            update(self.color.borrow_mut());
+        }
+
+        fn update_shadow_vertices(&self, update: &dyn Fn(RefMut<VertexBuffer>)) {
+            update(self.shadow.borrow_mut());
+        }
+    }
+
+    for (separate_shadow, color_first) in [(true, true), (true, false), (false, false)] {
+        let entity = CoreEntity::create("actor".into(), true);
+        let armature = ComRc::from_object(ArmatureComponent::new(
+            entity.clone(),
+            entity.clone(),
+            vec![entity.clone(), entity.clone()],
+        ));
+        let vertices = VertexBuffer::new(VertexComponents::POSITION, 1);
+        let mesh = SkinnedMeshComponent::new(
+            entity,
+            Rc::new(ClipFactory::default()),
+            Geometry {
+                vertices: vertices.clone(),
+                indices: vec![0],
+                material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
+            },
+            armature,
+            vec![[0, 1, 0, 0]],
+            vec![[0., 1., 0., 0.]],
+            vec![Mat44::new_identity(); 2],
+        )
+        .with_first_joint_shadows(separate_shadow);
+        let buffers = Rc::new(PoseBuffers {
+            color: RefCell::new(vertices.clone()),
+            shadow: RefCell::new(vertices),
+        });
+        let mut rendering = RenderingComponent::new();
+        rendering.push_render_object(RenderObjectHandle::from_dyn(buffers.clone()));
+        let shifted = |x| {
+            let mut matrix = Mat44::new_identity();
+            matrix[0][3] = x;
+            SkinMatrix::new(matrix)
+        };
+        mesh.pending_pose
+            .replace(Some((4, Rc::new(vec![shifted(3.), shifted(8.)]))));
+        let positions = || {
+            (
+                buffers.color.borrow().position(0).unwrap().x,
+                buffers.shadow.borrow().position(0).unwrap().x,
+            )
+        };
+
+        mesh.finish_pending_pose(&rendering, color_first, !color_first);
+        assert_eq!(
+            positions(),
+            match (separate_shadow, color_first) {
+                (true, true) | (false, _) => (8., 0.),
+                (true, false) => (0., 3.),
+            }
+        );
+        assert_eq!(mesh.pending_pose.borrow().is_some(), separate_shadow);
+        mesh.finish_pending_pose(&rendering, !color_first, color_first);
+        assert_eq!(positions(), (8., if separate_shadow { 3. } else { 0. }));
+        assert!(mesh.pending_pose.borrow().is_none());
+    }
 }
 
 #[test]

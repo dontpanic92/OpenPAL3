@@ -508,6 +508,7 @@ impl SwapChain {
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
         scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
         pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
+        mut timestamps: Option<&mut super::frame_timestamps::FrameTimestamps>,
     ) -> Result<(vk::CommandBuffer, bool), vk::Result> {
         let has_shadow = compiled
             .pre_scene_ops
@@ -683,6 +684,9 @@ impl SwapChain {
         self.device
             .begin_command_buffer(command_buffer, &begin_info)?;
         dub_manager.reset_visibility_query(command_buffer);
+        if let Some(timestamps) = timestamps.as_deref_mut() {
+            timestamps.begin(command_buffer, compiled.pre_scene_ops.len());
+        }
 
         let clear_values = [
             vk::ClearValue {
@@ -714,6 +718,9 @@ impl SwapChain {
                                 dub_manager,
                                 tile_size,
                             );
+                            if let Some(timestamps) = timestamps.as_deref_mut() {
+                                timestamps.end_interval(command_buffer, "vulkan.gpu.shadow_ns");
+                            }
                         }
                     }
                 }
@@ -915,6 +922,9 @@ impl SwapChain {
                                 }
                             }
                             self.device.cmd_end_render_pass(command_buffer);
+                            if let Some(timestamps) = timestamps.as_deref_mut() {
+                                timestamps.end_interval(command_buffer, "vulkan.gpu.reflection_ns");
+                            }
                         }
                     }
                 }
@@ -1214,6 +1224,9 @@ impl SwapChain {
             self.device.cmd_end_render_pass(command_buffer);
         }
 
+        if let Some(timestamps) = timestamps {
+            timestamps.end_interval(command_buffer, "vulkan.gpu.scene_and_composite_ns");
+        }
         self.device.end_command_buffer(command_buffer)?;
 
         Ok((command_buffer, color_visibility_recorded))

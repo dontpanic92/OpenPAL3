@@ -669,6 +669,18 @@ pub struct TerrainLayer {
 pub struct TerrainSplatMaterialDef;
 #[cfg(feature = "pal5-runtime")]
 impl TerrainSplatMaterialDef {
+    fn sampled_layers(
+        textures: &[std::sync::Arc<radiance::rendering::TextureDef>],
+        active_layers: u8,
+    ) -> f32 {
+        // Only reuse layer zero for a trailing slot bound to the same texture.
+        let active_layers = usize::from(active_layers.clamp(1, 4));
+        (active_layers..4)
+            .rev()
+            .find(|&i| !std::sync::Arc::ptr_eq(&textures[0], &textures[i]))
+            .map_or(active_layers, |i| i + 1) as f32
+    }
+
     pub fn create(
         debug_name: &str,
         layers: [TerrainLayer; 4],
@@ -693,7 +705,7 @@ impl TerrainSplatMaterialDef {
         let samplers = vec![radiance::rendering::SamplerDef::default(); textures.len()];
 
         let mut params = radiance::rendering::MaterialParams::default();
-        params.alpha_ref = active_layers as f32;
+        params.alpha_ref = Self::sampled_layers(&textures, active_layers);
         let inv_tile = if tile_world != 0.0 {
             1.0 / tile_world
         } else {
@@ -731,7 +743,7 @@ impl TerrainSplatMaterialDef {
         let samplers = vec![radiance::rendering::SamplerDef::default(); textures.len()];
 
         let mut params = radiance::rendering::MaterialParams::default();
-        params.alpha_ref = active_layers as f32;
+        params.alpha_ref = Self::sampled_layers(&textures, active_layers);
         let inv_tile = if tile_world != 0.0 {
             1.0 / tile_world
         } else {
@@ -753,6 +765,22 @@ impl TerrainSplatMaterialDef {
 mod tests {
     use super::*;
     use radiance_shader_build::spirv_reflect::inspect_uniform_blocks;
+
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
+    fn pal5_terrain_samples_distinct_trailing_textures() {
+        use radiance::rendering::TextureStore;
+
+        let texture =
+            |name| TextureStore::get_or_update_raw(name, || Some(image::RgbaImage::new(1, 1)));
+        let base = texture("test/pal5/splat_base");
+        let distinct = texture("test/pal5/splat_distinct");
+        let mut layers = [base.clone(), base.clone(), base.clone(), base];
+        assert_eq!(TerrainSplatMaterialDef::sampled_layers(&layers, 1), 1.0);
+        layers[2] = distinct;
+        assert_eq!(TerrainSplatMaterialDef::sampled_layers(&layers, 1), 3.0);
+        assert_eq!(TerrainSplatMaterialDef::sampled_layers(&layers, 4), 4.0);
+    }
 
     #[test]
     fn pal4_effect_spirv_ubo_layouts_match_radiance_abi() {

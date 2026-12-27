@@ -161,15 +161,6 @@ impl CoreScene {
         }
     }
 
-    fn collect_visible_entities(entity: &ComRc<IEntity>, entities: &mut Vec<ComRc<IEntity>>) {
-        entities.push(entity.clone());
-        for e in entity.children() {
-            if e.visible() {
-                Self::collect_visible_entities(&e, entities);
-            }
-        }
-    }
-
     fn remove_entities_immediate(
         &self,
         matches: impl Fn(&ComRc<IEntity>) -> bool,
@@ -332,9 +323,7 @@ impl CoreScene {
         let roots = self.entities.borrow();
         let mut entities = Vec::with_capacity(roots.len());
         for e in roots.iter() {
-            if e.visible() {
-                Self::collect_visible_entities(e, &mut entities);
-            }
+            super::CoreEntity::collect_visible_subtree(e, &mut entities);
         }
         entities
     }

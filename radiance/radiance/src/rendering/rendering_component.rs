@@ -21,6 +21,8 @@ pub struct RenderingComponent {
     transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
+    #[cfg(vulkan)]
+    pub(crate) draw_gated_skinning: bool,
     #[cfg(vitagl)]
     vitagl_objects: Vec<std::rc::Rc<super::vitagl::VitaGLRenderObject>>,
 }
@@ -32,6 +34,8 @@ impl RenderingComponent {
             transparent_order: RefCell::new(vec![]),
             #[cfg(vulkan)]
             vulkan_objects: vec![],
+            #[cfg(vulkan)]
+            draw_gated_skinning: false,
             #[cfg(vitagl)]
             vitagl_objects: vec![],
         }

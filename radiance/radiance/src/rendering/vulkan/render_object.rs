@@ -352,6 +352,15 @@ impl VulkanRenderObject {
         self.host_dynamic || self.vertex_revision.get() != 0
     }
 
+    pub(super) fn has_static_culling_bounds(&self) -> bool {
+        let program = self.material.program_spec();
+        !self.has_dynamic_vertices()
+            && self.shadow_pose.get().is_none()
+            && self.grass_material.get().is_none()
+            && program.billboard_mode() != crate::rendering::BillboardMode::ViewAligned
+            && program.surface_role() != crate::rendering::SurfaceRole::GrassWind
+    }
+
     pub fn vertex_revision(&self) -> u64 {
         self.vertex_revision.get()
     }
@@ -458,6 +467,12 @@ impl VulkanRenderObject {
 
     pub(super) fn camera_clipped(&self) -> bool {
         self.camera_clip.get().is_some_and(|clip| clip.culled.get())
+    }
+
+    pub(super) fn has_camera_clip(&self) -> bool {
+        self.camera_clip
+            .get()
+            .is_some_and(|clip| clip.enabled.get())
     }
 
     pub(super) fn prelit_opacity_culled(&self) -> bool {

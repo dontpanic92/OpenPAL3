@@ -56,8 +56,7 @@ impl SwapChain {
         for object in casters {
             let material = object.material();
             let program = material.program_spec();
-            let cutout = material.key().blend == crate::rendering::material::BlendMode::AlphaTest
-                || material.params().casts_shadow;
+            let cutout = material.shadow_samples_alpha();
             let texture_count = cutout.then(|| material.textures().len());
             if last_program != Some(program) || last_texture_count != texture_count {
                 let texture_layout = texture_count

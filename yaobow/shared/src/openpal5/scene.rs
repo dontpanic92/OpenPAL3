@@ -606,6 +606,11 @@ impl Pal5Scene {
                     node.asset_id
                 );
             }
+            if asset.attachments.is_empty()
+                && asset_loader.animation_path(asset.id as i32, 0).is_none()
+            {
+                tag_static_map_prop(&model);
+            }
             scene.add_entity(model.clone());
             if particle_templates.load_embedded(&model, &clumps) || !asset.attachments.is_empty() {
                 model.update_world_transform(&radiance::math::Transform::new());
@@ -1176,6 +1181,16 @@ fn find_tagged_entity(entity: &ComRc<IEntity>, prefix: &str) -> Option<ComRc<IEn
         .children()
         .into_iter()
         .find_map(|child| find_tagged_entity(&child, prefix))
+}
+
+fn tag_static_map_prop(entity: &ComRc<IEntity>) {
+    if entity.get_component(IArmatureComponent::uuid()).is_some() {
+        return;
+    }
+    entity.add_tag(super::presentation::STATIC_MAP_PROP_TAG);
+    for child in entity.children() {
+        tag_static_map_prop(&child);
+    }
 }
 
 fn remove_rendering_geometry(entity: &ComRc<IEntity>) {

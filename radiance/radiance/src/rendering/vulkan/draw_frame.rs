@@ -176,6 +176,7 @@ impl DrawFrame {
         self.used_materials.clear();
         self.instances.clear();
         let mut count = 0u64;
+        let visible_timer = crate::perf::timer("vulkan.prepare.color_ns");
         for (object, instance) in visible {
             self.prepare_object(object);
             let mut instance = *instance;
@@ -204,7 +205,6 @@ impl DrawFrame {
                         + world[2][2] * center[2]
                         + world[2][3],
                 );
-                let params = object.material().params();
                 let custom_flags = [
                     if params.uses_vertex_color { 1.0 } else { 0.0 },
                     params.custom_opacity.unwrap_or(1.0),
@@ -223,15 +223,18 @@ impl DrawFrame {
             self.instances.push((object.dub_index(), instance));
             count += 1;
         }
+        drop(visible_timer);
+        let shadow_timer = crate::perf::timer("vulkan.prepare.shadow_ns");
         for (object, shadow) in shadow_casters {
             let key = Rc::as_ptr(object) as usize;
-            if !self.used_objects.contains(&key) {
-                self.prepare_object(object);
+            let shadow_only = !self.used_objects.contains(&key);
+            self.prepare_shadow_object(object, shadow_only);
+            if shadow_only {
                 count += 1;
             }
-            self.prepare_shadow_vertices(object);
             self.instances.push((object.shadow_dub_index(), *shadow));
         }
+        drop(shadow_timer);
         self.finalize_prepare(count, quads)
     }
 
@@ -261,7 +264,7 @@ impl DrawFrame {
                 };
                 for object in component.vulkan_render_objects() {
                     self.prepare_object(object);
-                    self.prepare_shadow_vertices(object);
+                    self.prepare_shadow_object(object, false);
                     self.instances.push((
                         object.dub_index(),
                         PerInstanceUniformBuffer::_new(world.matrix()),
@@ -282,6 +285,7 @@ impl DrawFrame {
         count: u64,
         quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
     ) -> u64 {
+        let _timer = crate::perf::timer("vulkan.prepare.finalize_ns");
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
         let required = self
@@ -600,6 +604,17 @@ impl DrawFrame {
     }
 
     fn prepare_object(&mut self, object: &Rc<VulkanRenderObject>) {
+        self.prepare_object_vertices(object, true);
+        let material = object.material_rc();
+        self.try_prepare_material(material)
+            .expect("prepare frame material");
+        if let Some((material, _)) = object.follow_up() {
+            self.try_prepare_material(material)
+                .expect("prepare ordered material pass");
+        }
+    }
+
+    fn prepare_object_vertices(&mut self, object: &Rc<VulkanRenderObject>, color: bool) {
         let key = Rc::as_ptr(object) as usize;
         self.used_objects.insert(key);
         let revision = object.vertex_revision();
@@ -609,7 +624,7 @@ impl DrawFrame {
             revision: 0,
             shadow_vertices: None,
         });
-        if object.has_dynamic_vertices() {
+        if color && object.has_dynamic_vertices() {
             if let Some(buffer) = &mut entry.vertices {
                 if entry.revision != revision {
                     buffer.copy_memory_from(object.vertices().data());
@@ -626,22 +641,24 @@ impl DrawFrame {
             }
             entry.revision = revision;
         }
-        let material = object.material_rc();
-        self.try_prepare_material(material)
-            .expect("prepare frame material");
-        if let Some((material, _)) = object.follow_up() {
-            self.try_prepare_material(material)
-                .expect("prepare ordered material pass");
-        }
     }
 
-    fn prepare_shadow_vertices(&mut self, object: &VulkanRenderObject) {
-        let Some((vertices, revision)) = object.shadow_vertices() else {
+    fn prepare_shadow_object(&mut self, object: &Rc<VulkanRenderObject>, shadow_only: bool) {
+        let shadow = object.shadow_vertices();
+        if shadow_only {
+            self.prepare_object_vertices(object, shadow.is_none());
+            let material = object.material_rc();
+            if material.shadow_samples_alpha() {
+                self.try_prepare_material(material)
+                    .expect("prepare cutout shadow material");
+            }
+        }
+        let Some((vertices, revision)) = shadow else {
             return;
         };
         let entry = self
             .objects
-            .get_mut(&(object as *const _ as usize))
+            .get_mut(&(Rc::as_ptr(object) as usize))
             .unwrap();
         if let Some((buffer, uploaded_revision)) = &mut entry.shadow_vertices {
             if *uploaded_revision != revision {
@@ -664,7 +681,9 @@ impl DrawFrame {
         material: &Rc<VulkanMaterial>,
     ) -> Result<(), Box<dyn Error>> {
         let key = Rc::as_ptr(material) as usize;
-        self.used_materials.insert(key);
+        if self.used_materials.contains(&key) {
+            return Ok(());
+        }
         let revision = material.revision();
         let entry = match self.materials.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -693,6 +712,7 @@ impl DrawFrame {
                 .try_copy_memory_from(&[MaterialParamsGpu::from_params(&material.params())])?;
             entry.revision = revision;
         }
+        self.used_materials.insert(key);
         Ok(())
     }
 

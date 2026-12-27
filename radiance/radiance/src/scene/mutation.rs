@@ -13,7 +13,7 @@ use crosscom::ComRc;
 use indexmap::IndexMap;
 use uuid::Uuid;
 
-use crate::comdef::IComponent;
+use crate::comdef::{IComponent, IHAnimBoneComponent};
 
 pub(crate) struct ComponentEntry {
     pub(crate) component: ComRc<IComponent>,
@@ -56,6 +56,16 @@ impl ComponentBag {
                 Some(entry.component.clone())
             }
         })
+    }
+
+    pub(crate) fn single_hanim_bone(&self) -> Option<ComRc<IComponent>> {
+        let components = self.components.borrow();
+        if components.len() != 1 {
+            return None;
+        }
+        let (id, entry) = components.get_index(0)?;
+        (*id == IHAnimBoneComponent::uuid() && !entry.pending_removal)
+            .then(|| entry.component.clone())
     }
 
     pub(crate) fn insert(&self, uuid: Uuid, component: ComRc<IComponent>, loaded: bool) {
@@ -200,6 +210,10 @@ impl<T> MutationQueue<T> {
 
     pub(crate) fn enqueue(&self, change: T) {
         self.pending.borrow_mut().push(change);
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.borrow().is_empty()
     }
 
     pub(crate) fn drain<F: FnMut(T)>(&self, mut apply: F) {

@@ -384,6 +384,10 @@ impl VulkanMaterial {
         &self.debug_name
     }
 
+    pub(super) fn shadow_samples_alpha(&self) -> bool {
+        self.key().blend == crate::rendering::BlendMode::AlphaTest || self.params().casts_shadow
+    }
+
     pub fn key(&self) -> &MaterialKey {
         &self.key
     }
