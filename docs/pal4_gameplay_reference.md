@@ -12850,6 +12850,28 @@ function dispatch table, and AngelScript syscall signatures:
 - `void giStartCombat(string &in combat_scene)`
 - `void giMonsterStopPursuit()`, `void giMonsterSetHide(string &in, bool)`, `void giMonsterSetVisible(string &in, bool)`
 
+**Combat VIP (slot 229).** The sole stock caller, `M19::func2002`,
+adds monsters 2599 and 2597, names 2597 as the VIP (`0xcfaa` →
+`CALLSYS -230` at `0xcfb2`), and starts arena `M19C` at `0xd13c`. In both
+retail builds, `giConfigCombatVipMonster` (`0x005d7d00`) replaces the
+combat manager's `+0x1bc` word through `0x005786d0`. The initial word
+is zero. There is no positivity, roster, or database check: zero
+clears it and any nonzero signed word is retained. `giConfigCombatParam`
+preserves it, including the `end_result = 0` used by this caller.
+
+The native `giStartCombat` (`0x005d35f0`) requests the director and
+consumes the separate scripted monster list without clearing the VIP
+word. The enemy-death callback (`0x0057a490`) reads that word, skips
+zero, and compares a nonzero value with the dead enemy's exact ID.
+A match dispatches victory before the normal reserve path. Offline
+replay in both builds verified the setter, unrelated combat flags,
+launch boundary, and death branch with descriptor/director and actor
+endpoints substituted. The port passes the same signed value (zero as
+`None`) into the pending battle without adding it to story saves.
+This replay did not establish whether retail clears the word at battle
+teardown; parts of that path jump outside the executable dumps. It
+does not establish cross-battle or live actor/presentation parity.
+
 ### Compound quake machines (`[20]`, `[21]`, `[20, 21]`, `[20, 1]`, `[20, 1, 21]`)
 
 `camera_quake.rs`, `mechanisms.rs`, `persistent_state.rs`, `scene.rs`, and

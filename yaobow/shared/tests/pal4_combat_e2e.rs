@@ -35,6 +35,29 @@ fn pal4_asset_root() -> Option<PathBuf> {
 }
 
 #[test]
+fn pal4_scripted_vip_replaces_and_clears_by_exact_signed_id() {
+    let session = Pal4Session::new();
+    for (updates, expected) in [
+        ([2597, 2599], Some(2599)),
+        ([2597, i32::MIN], Some(i32::MIN)),
+        ([2597, 0], None),
+    ] {
+        session.add_staged_combat_monster(2599, 0);
+        session.add_staged_combat_monster(2597, 1);
+        for id in updates {
+            session.config_staged_combat_vip_monster(id);
+        }
+        session.config_staged_combat_param(true, 3, 2599, 0);
+        session.start_staged_combat("m19".into());
+
+        let request = session.take_pending_battle().unwrap();
+        assert_eq!(request.config.vip_monster_id, expected);
+        assert_eq!(request.config.round_limit_monster_id, 2599);
+        assert_eq!(request.monsters.len(), 2);
+    }
+}
+
+#[test]
 fn pal4_session_combat_staging_and_generation_lifecycle() {
     let session = Pal4Session::new();
     assert_eq!(session.combat_generation(), 0);

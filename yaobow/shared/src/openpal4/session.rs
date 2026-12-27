@@ -1143,9 +1143,8 @@ impl Pal4Session {
     }
 
     pub fn config_staged_combat_vip_monster(&self, monster_id: i32) {
-        if monster_id > 0 {
-            self.transient.staged_combat.borrow_mut().vip_monster_id = Some(monster_id);
-        }
+        self.transient.staged_combat.borrow_mut().vip_monster_id =
+            (monster_id != 0).then_some(monster_id);
     }
 
     /// Consume the staged combat setup and arm a pending battle transition.
