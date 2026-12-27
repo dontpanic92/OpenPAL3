@@ -5,7 +5,14 @@ use crate::{
 
 use super::{Pal4FunctionState, get_str, map_player_slot};
 use crate::openpal4::{
-    gameplay::GameplayCatalog, rewards, session::Pal4Session, states, vm_context::Pal4VmContext,
+    gameplay::GameplayCatalog,
+    rewards,
+    session::Pal4Session,
+    states::{
+        self,
+        persistent_state::{PLAYER_COUNT, Pal4PersistentState},
+    },
+    vm_context::Pal4VmContext,
 };
 
 pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -318,6 +325,41 @@ mod player_stunt_tests {
     use super::*;
     use crate::openpal4::gameplay::{CharacterStats, RoleDefinition, StuntDefinition};
 
+    #[test]
+    fn scripted_skill_restrictions_use_absolute_slots_and_low_byte_for_signed_ids() {
+        let mut state = Pal4PersistentState::new("PAL4".into());
+        state.set_in_team(0, false);
+        state.set_in_team(2, true);
+        state.set_leader(2);
+
+        for skill in [5501, 0, -7] {
+            set_scripted_forbidden_skill(&mut state, 0, skill, 0x101);
+            set_scripted_forbidden_skill(&mut state, 0, skill, 2);
+            assert!(state.is_skill_forbidden(0, skill));
+            assert_eq!(state.forbidden_skills().len(), 1);
+            assert!(!state.is_skill_forbidden(2, skill));
+            set_scripted_forbidden_skill(&mut state, 0, skill, 0x100);
+            assert!(!state.is_skill_forbidden(0, skill));
+        }
+        assert!(!state.player(0).unwrap().in_team);
+        assert!(state.player(2).unwrap().in_team);
+        assert_eq!(state.leader(), 2);
+    }
+
+    #[test]
+    fn scripted_skill_restrictions_reject_invalid_slots_without_retargeting() {
+        let mut state = Pal4PersistentState::new("PAL4".into());
+        state.set_leader(2);
+        set_scripted_forbidden_skill(&mut state, 2, 5501, 1);
+        set_scripted_forbidden_skill(&mut state, 3, 5502, 1);
+
+        for invalid in [-1, i32::MIN, 4, i32::MAX] {
+            set_scripted_forbidden_skill(&mut state, invalid, 5501, 0);
+            set_scripted_forbidden_skill(&mut state, invalid, 5506, 1);
+        }
+        assert_eq!(state.forbidden_skills(), &[(2, 5501), (3, 5502)].into());
+    }
+
     fn catalog() -> GameplayCatalog {
         let mut catalog = GameplayCatalog::default();
         catalog.roles.insert(
@@ -565,12 +607,27 @@ pub(super) fn player_forbiden_skill(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, player_id: i32, skill_id: i32, forbiden_skill: i32);
-    let slot = map_player_slot(vm, player_id);
-    vm.vm_context
-        .persistent_state_mut()
-        .set_player_forbidden_skill(slot, skill_id, forbiden_skill != 0);
+    as_params!(vm, player_id: i32, skill_id: i32, forbidden: i32);
+    set_scripted_forbidden_skill(
+        &mut vm.vm_context.persistent_state_mut(),
+        player_id,
+        skill_id,
+        forbidden,
+    );
     Pal4FunctionState::Completed
+}
+
+fn set_scripted_forbidden_skill(
+    state: &mut Pal4PersistentState,
+    player_id: i32,
+    skill_id: i32,
+    flag: i32,
+) {
+    if !(0..PLAYER_COUNT as i32).contains(&player_id) {
+        log::warn!("giPlayerForbidenSkill: invalid party slot {player_id}");
+        return;
+    }
+    state.set_player_forbidden_skill(player_id as usize, skill_id, flag as u8 != 0);
 }
 
 pub(super) fn get_money(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

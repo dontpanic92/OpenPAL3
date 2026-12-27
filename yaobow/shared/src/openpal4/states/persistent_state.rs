@@ -782,7 +782,7 @@ impl Pal4PersistentState {
     }
 
     pub fn set_player_forbidden_skill(&mut self, slot: usize, skill_id: i32, forbidden: bool) {
-        if slot >= PLAYER_COUNT || skill_id <= 0 {
+        if slot >= PLAYER_COUNT {
             return;
         }
         if forbidden {

@@ -327,6 +327,12 @@ effective contributions separate, represents six equipped positions, and
 keeps backpack counts separate from script-equipped grants. Save JSON includes
 these fields; this schema change intentionally has no legacy-save migration.
 
+OpenPAL4's slot 203 uses absolute party slots `0..=3`, regardless of
+team membership, and rejects other slots without redirecting to the
+leader. It stores signed skill IDs without catalog validation and
+uses only the flag's low byte for add/remove. An existing battle
+retains its own snapshot of the field restrictions.
+
 #### Active-status resource rebuild
 
 The persistent role (`0x0043ecc0`), battle monster (`0x00531130`), and

@@ -8844,6 +8844,7 @@ mod tests {
         state.player_mut(0).in_team = true;
         state.player_mut(0).level = 10;
         state.set_player_forbidden_skill(0, 901, true);
+        state.set_player_forbidden_skill(0, -7, true);
 
         // Pass BattleConfig::default() (empty forbidden_skills, like world encounters).
         let sim = BattleSimulation::from_party_and_monsters(
@@ -8859,6 +8860,9 @@ mod tests {
             sim.is_skill_forbidden(0, 901),
             "persistent giPlayerForbidenSkill must apply even when BattleConfig::forbidden_skills is empty"
         );
+        state.set_player_forbidden_skill(0, -7, false);
+        assert!(!state.is_skill_forbidden(0, -7));
+        assert!(sim.is_skill_forbidden(0, -7));
     }
 
     #[test]
