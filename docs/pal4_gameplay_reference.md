@@ -389,6 +389,38 @@ The port does not reproduce native category ordering, collection or
 instance storage, or the raw invalid-category and allocation failure
 paths. Hint and sound delivery in a live quest were not verified.
 
+#### Scripted equipment-in-inventory query (slot 210)
+
+The three stock callers of `bool giCheckEquipInInventory(int)` query
+`3577` (head equipment) in `Q04::func5003`, `3509` (sword) in
+`Q06::func5005`, and `3501` (sword) in `Q13::func5003`. In each
+function the call is at `0x0238`; the script stores the result as a
+one-byte local and branches on it at `0x027e`. The neighboring slot
+211 call at `0x02f8` passes the same ID with notice flag `1`. It is a
+separate mutation, not part of the query.
+
+Both retail builds bind slot 210 to `0x005d74e0`. The callback first
+requires a definition in the equipment catalog (`0x004d4a90`,
+`0x004d4a20`). It uses that definition's category (`+0x94`) to choose
+the inventory bucket (`0x004c4120`, `0x004c4150`) and looks for a
+record with the same definition ID (`+0x90`). It returns true on the
+first matching instance not equipped by a qualifying role.
+`0x004c3ab0` scans slots 0–3, skips roles whose `+0xb08` flag is zero,
+and checks all six equipment positions (`0x0042e610`) against the
+record's **instance ID** (`+0x190`), not its definition ID.
+
+Both native replays used the exact three script IDs in synthetic
+catalog and inventory records. Loose and mixed equipped/loose copies
+returned true; equipped-only, absent, and invalid/unknown IDs returned
+false. An equipment reference on a role with a zero `+0xb08` flag did
+not exclude the instance. The callback wrote no inventory or party
+state. The stock catalog and OpenPAL4 bag checks were also verified:
+the current positive-backpack-count query agrees for ordinary
+loose, equipped-only, mixed, and absent states. Unlike retail, it
+does not perform a separate definition lookup or role-flag scan.
+This audit did not port either rule, replay slot 211, or exercise
+live quest continuation.
+
 OpenPAL4's slot 203 uses absolute party slots `0..=3`, regardless of
 team membership, and rejects other slots without redirecting to the
 leader. It stores signed skill IDs without catalog validation and
@@ -23674,6 +23706,643 @@ bit and their final CRT states. The Rust regression checks reversed
 and equal bounds and the following script draw. Validation passed
 193 targeted unit/corpus tests and five combat E2E tests.
 
+#### Current-player random placement (slot 147)
+
+The sole loose stock call is `M11::func7001@0x0150` in the M11/1
+`auto_weather` path. It pushes `500.0` (`0x43fa0000`) then `200.0`
+(`0x43480000`) for `CALLSYS -148`, yielding
+`giPlayerCurrentRandomPosition(200.0, 500.0)` in argument order.
+Both retail executables register that name at `0x004661ec` with
+callback `0x005d5550`.
+
+The wrapper reads the current index at `partyManager+0x2c50`, then
+addresses its inline `0xb14`-byte actor record. It does not use the
+indexed resolver or test the actor's `+0xb08` flag. The computed
+pointer is tested for null before consuming RNG; that branch is not
+a range or loaded-model check. All four normal indices were replayed,
+including synthetic records with that flag clear. A synthetic null
+computed pointer made no query and consumed no draws.
+
+Each of at most 100 attempts uses four successive CRT draws without
+reseeding. The wrapper first traverses scene records via `0x005215b0`,
+passing a vertical segment from candidate Y + 100 to Y - 100 at the
+candidate X/Z. Callback `0x005d52a0` tests records of type `1` with
+`0x00660d00`; the first positive result marks a blocker and ends
+that traversal. Next, even on a blocked candidate, the wrapper calls
+the placement dispatcher `0x00428a90` with the original candidate as
+both input and output, and `0.35 * diameter` and `2.53 * diameter`
+as separate scalars (`diameter = 2 * actor[+0xdc]`). A missing
+dispatcher target returns false. Acceptance requires both a nonzero
+dispatcher result and a clear blocker flag. A false result that writes
+its output still retries. The 100th attempt can succeed; exhaustion
+consumes 400 draws and never invokes the position setter.
+
+On acceptance the wrapper passes all three returned coordinates to
+the actor's virtual setter (`0x00665800`, absolute mode `0`), then
+calls `0x0040de60` with the actor position (`+0xac`) and rotation
+(`+0xa0`) field addresses. Both builds wrote the returned XYZ to
+the selected modeled actor and left the other three unchanged. With
+the model pointer (`+0x14`) cleared, the native setter left XYZ
+unchanged, but the wrapper still issued the follow-up and stopped
+retrying. The replay ran the wrapper, CRT, traversal filter, placement
+dispatcher and setter with controlled intersection and placement
+results and substituted frame/matrix endpoints. It did not establish
+the exact collision geometry, the follow-up service's runtime effects,
+or live M11 behavior.
+
+OpenPAL4 selects the leader and shares the four-draw candidate and
+100-attempt limit, but `random_player_pos` uses one downward ray with
+depth at most 200 and writes the snapped transform directly. It lacks
+the independent blocker scan, size-scaled placement query, and native
+setter/follow-up boundary. This audit makes no runtime change.
+
+##### M11/1 blocker records and placement backends
+
+The blocker tests the authored EVF **class**, not its shape. The scene
+loader (`0x00518ff0`) invokes the `.evf` registry loader (`0x0064e1f0`).
+The record loader reads the shape into `+0` (`0x0064d840`), the class into
+`+4` (`0x0064afb0`), and publishes the embedded clump at `+0x44`
+(`0x0064dad7`). Successful records are appended (`0x0064e423` →
+`0x004dae50`). The slot-147 traversal callback (`0x005d52a0`) admits
+only `+4 == 1` and passes `+0x44` to `0x00660d00`; the first hit sets
+the blocker and stops traversal. A callback binding or a movement EVF
+filter is not the admission rule.
+
+Both retail PEs loaded all seven authored records from `M11/1/1.evf`
+through that constructor, header and append path. Isolated vertical
+witnesses blocked for `ev_M11_1_0` and `ev_M11_1_1` (shape 0, class 1)
+and `invalidArea1` through `invalidArea4` (shape 1, class 1). The
+segment intersecting `ev_M11_1_3` (shape 0, class 0) did not block and
+its clump was not queried. The replay substituted file, shape-setup
+and clump endpoints; vertical intersections used decoded, transformed
+stock triangles at the RenderWare enumeration boundary.
+
+`0x00428860` constructs the static and floating backends at dispatcher
+`+0` and `+4` and initializes active `+8` to static. `0x00428a90` calls
+only the active backend's virtual `+0x0c` with flags `(0, 0)`, returning
+false for a null owner and never falling through to the other backend.
+The scene's separate floor and wall loader calls (`0x00518cc7` and
+`0x00518d47`) publish the clumps at static backend `+0x34` and `+0x54`,
+respectively. The static placement path (`0x00428bf0` → `0x005ff200`)
+uses only `+0x34`; neither the wall clump nor the EVF registry is a
+support source on this path. The floating path (`0x00428ea0`) queries
+its registered deck vector (`+0x70/+0x74`) and selects the strictly
+highest admitted hit. Both use the finite segment from candidate
+Y + rise to Y - drop, preserving X/Z and writing the support Y on a hit.
+
+Both builds replayed these paths with the stock floor and wall meshes
+(1,226 and 1,496 triangles). Native loader entry points published
+fixture clump handles; placement enumerated only the floor. At a
+single-level floor witness near `(-1712.353, 1.044, 217.262)`, with a
+controlled diameter of 40 (rise 14, drop 101.2), samples 0.1 units
+inside either limit snapped to floor Y; samples 0.1 units outside
+failed and left the aliased candidate unchanged. With that floor still
+available, a null owner and an explicitly selected empty floating
+backend both missed. A synthetic deck registered above the floor was
+the only mesh queried when floating owned placement. The separate
+selector (`0x00428980`) probes static then floating, only replacing
+the winner on a strictly higher hit, and validates a handoff before
+writing active `+8`. The synthetic deck control exercised both a
+refused and an accepted handoff; slot 147 does not call this selector.
+The stock M17/2 dock replay above is a separate asset-backed example
+of how movement uses the selector.
+
+The loose M11/1 `GameObjs.gob` has 25 records, including kind-5
+`auto_weather` and no kind-2/FLOAT record. This census and the native
+default establish a static baseline, not a measurement of the active
+owner or full registration at the live timer callback. The replay
+does not establish arbitrary RenderWare intersection behavior or
+exact endpoint ties. In OpenPAL4, `scene.rs` movement EVF admission
+cannot substitute for the class-1 registry; `field_picker.rs` supplies
+triangle math, not admission. The support helper in `platforms.rs`
+and its floor-refresh caller in `game_context.rs` do not by themselves
+establish the active-owner-only contract. The post-setter call
+`0x0040de60` is minimap publication, not that floor refresh.
+
+#### Current-player XYZ getters (slots 190–192)
+
+Both retail PEs register `giPlayerCurrentGetPosX/Y/Z()` at descriptor
+immediates `0x00469d10`, `0x00469e70`, and `0x00469fd0`, with callbacks
+`0x005d6c20`, `0x005d6c50`, and `0x005d6c80`. The seven loose caller
+modules (M08, M09, M13, M15, Q01, Q06 and Q14) contain 5 X, 10 Y,
+and 6 Z calls. All 21 invoke the no-argument `CALLSYS -191/-192/-193`
+and read a four-byte float via `RRET4`. For example:
+
+- `M13::func7001@0x0022/0x003e/0x005a` converts XYZ to integers and
+  stores script globals; the conversion is not part of the getters.
+- `Q06::func7001` through `func7004` read X/Z at `0x0022/0x0038` as
+  floats for a planar distance calculation. `M08_2_init@0x01ee`
+  compares Y against `130.0`; `M15_2_init@0x0254/0x026a` branches on
+  Y and Z thresholds.
+
+Each callback calls the party-manager accessor `0x00440690`, reads
+the current index from `manager+0x2c50`, and computes the inline actor
+address as `manager + index * 0xb14`. It does not call the indexed
+resolver, clamp the index, or check either actor `+0xb08` or the model
+pointer at `+0x14`. The only normal data read after selection is
+`FLD m32real` from actor `+0xac/+0xb0/+0xb4`, returning in x87
+`ST(0)`. These are the cached actor-position fields, not a read from
+the model frame, camera, support plane, or terrain. The absolute setter
+`0x00665800` copies XYZ to those fields and then rebuilds and
+translates the model-root local matrix. No parent/world conversion
+occurs in the getters.
+
+Both builds replayed all three axes for all four slots with model
+present/absent and `+0xb08` set/clear. The captured f32 bits preserved
+negative zero and fractional values. In a separate modeled control,
+the native setter published identical vector bits to actor fields and
+the root's local translation. Replacing only the frame translation
+then left all three getter results unchanged. The setter replay
+isolated scale, rotation and bounds endpoints; the differing frame
+was injected, not observed in a stock scene.
+
+The callback returns positive zero only if the **computed actor
+pointer** is null. A synthetic manager/index combination hit that
+branch in both builds. A separately mapped out-of-range index still
+read the computed address; a synthetic null manager faulted on
+`[manager+0x2c50]` before the null-actor check. These controls describe
+the native boundary, not states shown reachable by the 21 stock calls.
+
+OpenPAL4's wrappers use `get_player_pos(-1)` to read the current
+session leader's local entity translation, regardless of visibility
+or a loaded model (`scripting/actor.rs:314–339`,
+`vm_context.rs:1730–1738,4431–4437`). The regular position sources
+agree when actor pose and model translation agree. The port always
+has four entities, including bare placeholders in an empty scene;
+it does not reproduce native pointer arithmetic or the synthetic
+null branch. No stock case was shown where the stored native actor
+position and corresponding OpenPAL4 entity translation diverge.
+This is an offline audit, not a port or a live behavior claim.
+
+#### Script-created field NPCs: `giNpcCreate` (slot 76)
+
+Both retail PEs register `void giNpcCreate(string &in, string &in,
+float, float, float)` with declaration at `0x008a8180` and callback
+`0x005d2d70` (callback store `0x0045c3fc`). The loose-script census
+finds exactly five `CALLSYS -77` sites, all in `Q06::func2027`.
+The script pushes Z/Y/X words, constructs the model string before the
+name string, then resolves the two object references. Each call frees
+both temporaries before the following `Suspend`.
+
+| Call offset | NPC | Model | X bits | Y bits | Z bits |
+| --- | --- | --- | --- | --- | --- |
+| `042e` | `MN012` | `231` | `45da985a` | `c4ad8c48` | `c5bf0001` |
+| `05c2` | `MN013` | `233` | `45db2892` | `c4ad8c48` | `c5c07ea2` |
+| `0756` | `MN014` | `234` | `45d7f731` | `c4ad8c48` | `c5c03462` |
+| `21de` | `MN015` | `232` | `45d75885` | `c4ad8c48` | `c5bbfe56` |
+| `230c` | `MN016` | `487` | `45d80d87` | `c4ad8c48` | `c5bb940c` |
+
+Retail first searches the live NPC tree (`manager+0x28`,
+`0x0043c340`) by exact name. A hit returns before reading the model
+operand. On a miss, `0x00523580` looks up the same name in a separate
+descriptor tree (`manager+0x14`). It creates a descriptor from the
+name, model, XYZ and a separate zero rotation triplet, or reuses the
+existing descriptor without replacing its model or pose. The wrapper
+sets descriptor `+0x48=1` before actor creation. The factory
+(`0x0043c130`) checks the live tree again, sets up the model, issues
+absolute position and rotation calls, and writes the descriptor's
+initial visibility byte (`+0x3c`) to actor `+0x1f0`. Static tracing
+shows that if the descriptor's optional lookup succeeds via
+`+0x50`, the factory looks up `C01` through that result and requests
+the resolved animation. This branch was not exercised.
+
+The factory publishes the actor in the live tree before attaching
+the registry pointer (`actor+0x204`) and binding the descriptor
+(`0x00438c70`, writes `actor+0x654`). The bind can issue position and
+rotation again: the second argument is initially `1` here, and the
+path with a descriptor `+0x4c` subobject reissues both absolute calls.
+Finally, the wrapper writes the actor's visibility byte to `1`
+before the field-insertion call `0x0051c5a0`.
+
+Offline replay in both PEs exercised the native wrapper, descriptor
+and live trees, actor factory and binding order with all five stock
+operand sets. The fresh descriptors produced two identical XYZ/zero
+rotation publications. Controls confirmed case-distinct admission,
+a duplicate with an unreadable model operand, null string data
+converted to empty C strings at the native wrapper, and reuse of a
+seeded descriptor without a live actor. In the reuse control, the
+factory took the descriptor's model and XYZ rather than the incoming
+ones, and the wrapper replaced initial flag `0` with `1` before
+insertion. Allocation, model and pose endpoints were adapted, and
+field insertion was observed at entry only. The replay does not
+establish stock in-scene descriptor occupancy, loaded clip choice,
+allocation failure behavior, or rendered membership.
+
+OpenPAL4 also uses exact NPC names (tag plus case-sensitive string)
+and sets the supplied XYZ when creating a new entity. It resolves
+both VM strings before checking duplicates, rejects empty strings
+and non-finite coordinates, and has no separate descriptor reuse
+step in `create_script_npc` (`scripting/actor.rs:71–89`,
+`scene.rs:3389,3448–3479`). It starts the first authored animation
+table entry when available (`actor.rs:628`, `asset_loader.rs:851`)
+and places and tags the entity before scene insertion and bottom
+effect startup. This differs from the native descriptor-owned
+initialization and publication sequence; no stock visual mismatch
+was established. Audit only; no runtime change.
+
+#### Script NPC deletion: `giNpcDelete` (slot 77)
+
+Both retail PEs declare `void giNpcDelete(string &in)` at
+`0x008a82a4` with callback `0x005d2e70`. All five `CALLSYS -78`
+instructions are in `Q06::func2027`. Each constructs the name
+temporary, resolves its reference, and frees it before `Suspend`.
+The first target is `MN014`, not the first actor in creation order:
+
+| Call offset | String index | Target |
+| --- | ---: | --- |
+| `1214` | 1360 | `MN014` |
+| `3fc6` | 1356 | `MN012` |
+| `4024` | 1358 | `MN013` |
+| `4082` | 1385 | `MN015` |
+| `40e0` | 1387 | `MN016` |
+
+Retail converts null string data to the empty C string and searches
+the exact live NPC tree (`0x0043c340`). A miss returns without
+searching or erasing the separate descriptor tree. On a hit it
+calls field removal (`0x0051c670`) while both registrations still
+exist. With a field present this writes actor `+0x1f0=0` before
+calling the field effect cleanup entry `0x004430b0`. The wrapper
+then gets the key from the actor's bound descriptor (`+0x654`),
+not from the incoming temporary. Actor removal (`0x0043c470`)
+calls virtual cleanup and destruction before erasing the live
+tree node (`0x0043cb30`). Only after the live node is gone does
+descriptor removal (`0x005238e0`) tear down the descriptor and
+erase its tree node (`0x005253c0`). The wrapper continues with
+both erasures even if field removal returns early with no field.
+
+Offline replay in both PEs used the five stock names and their
+slot-76 creation inputs. The field coordinator and two real trees
+ran with model, effect and world endpoints and the actor's virtual
+cleanup/destructor adapted. Both registry counts fell once per
+hit and surviving names resolved to their original actors. Controls
+covered case mismatch, repeated deletion, null string data, a
+descriptor-only name that remained registered, and a no-field hit
+that erased both entries without the field flag write. This does not
+establish live world or effect state, allocator behavior, or full
+Q06 playback.
+
+OpenPAL4 also uses exact, case-sensitive live NPC admission via
+the `TAG_NPC` lookup and stops on a miss. It rejects invalid VM
+string handles. On a hit it detaches hand effects, hides and disables
+the entity, stops its bottom effect, removes talk/pedestrian state
+and the NPC tag, then removes the scene entity (`scripting/actor.rs:92`,
+`scene.rs:3056,3484`). Afterward `vm_context.rs:1963` clears movement
+and blends and completes affected flight and movement waiters. The
+port has no separate descriptor-tree erase; its tracked state is
+owned by the scene and VM context. No stock behavior mismatch was
+established at this boundary; audit only, no runtime change.
+
+#### Field-monster visibility query (slot 154)
+
+Both retail PEs register `bool giGetVisibleMonster(string &in)` at
+`0x00466b8c` with callback `0x005d6010`. All 12 loose calls are in
+`M13.csb`. Each resolves a string literal, invokes `CALLSYS -155`,
+and extracts a byte with `RRET4`/`Ub` before storing a boolean local:
+
+| Function | Query offsets (in name order) | Names | `M13/1/mstInfo.mst` |
+| --- | --- | --- | --- |
+| `func7003` | `005a`, `00d0`, `0146`, `01bc` | `key01`–`key04` | Model `522`, authored hidden, each binds `func7003` |
+| `func7004` | `004e`, `00c4`, `013a`, `01b0` | `m13-09-01`–`m13-09-04` | Model `519`, authored visible |
+| `func7005` | `004e`, `00c4`, `013a`, `01b0` | `key01`–`key04` | Same four model `522` records |
+
+None of the eight names occur among the 14 rows of `M13/1/npcInfo.npc`.
+`func7003` requires `key01` visible, `key02`–`key04` hidden, and
+`giGetVisibleObject("flag")` true before entering its success branch.
+`func7004` calls `giMSTBlendIn` for each hidden `m13-09-*` row.
+`func7005` uses the four saved results to gate `giMSTBlendOut`: the
+first branch skips a hidden `key01`, while the next three skip
+visible `key02`–`key04`. After its wait/random selection it also has
+blend-in callsites for the key monsters.
+
+The callback reads the string object's data pointer at `+4`, using an
+empty C string if that pointer is null. It acquires the field-monster
+singleton (`0x00436fb0`) and looks up the key in the name tree at
+manager `+0x28` (`0x004379d0` → `0x00438270`). The tree comparators
+compare bytes then length (`0x00406260`, `0x00409450`), with no case
+folding or NPC fallback. A hit returns the truth of the actor's
+32-bit `+0x1f0` flag, with no check of model `+0x14`, render-world
+membership, frustum, or alpha. The callback normalizes only `AL` to
+0/1, not the full `EAX`. The monster creation path at `0x0043790a`
+passes the placement record's `+0x30` value to the flag writer
+`0x00442130`. The hide path clears the flag separately from render
+removal (`0x0051c736`); the blend-in path sets it before reinsertion
+(`0x005e6bd1` → `0x0051c5a0`). These paths distinguish the flag from
+the rendered result.
+
+Both executables replayed the callback, native string comparison, and
+flag writer against a reconstructed tree seeded from all 81 M13/1
+monster names and their authored defaults. The 12 callsites returned
+the seeded defaults. All 14 NPC-only names (including authored-visible
+`MN006`), case changes, prefixes, suffixes, empty text, and null string
+data missed. A registered actor returned the same value with or without
+a model; `0x100` and `0xffffffff` proved the full flag word is tested.
+Removing tree membership made a flagged actor miss. The fixture seeds
+the initialized singleton and actor/tree records and substitutes
+temporary string allocation/free. It does not load the full arena or
+replay render insertion or the live puzzle timeline.
+
+OpenPAL4's slot 154 uses `get_monster` (ASCII-insensitive for loaded
+field rows), falls back to `get_npc`, and reads `entity.visible()`
+(`scripting/world.rs:420–432`, `scene.rs:3389,3495`). The NPC fallback
+and case handling differ from retail; the stock script names require
+neither. The authored defaults agree for loaded actors, but an entity
+visibility read is not evidence that the native admission flag is
+tracked across all fades and world transitions. No live M13 divergence
+was established, and this audit does not change the host.
+
+#### Field-monster visibility setter in M13 (slot 145)
+
+Both retail PEs register `void giMonsterSetVisible(string &in,bool)`
+with callback `0x005d51b0` (descriptor store `0x00465f2c`).
+All eight stock `CALLSYS -146` sites are in `M13.csb`:
+
+| Authored M13/1 monster | String index | `func7001`, true | `func7002`, false |
+| --- | ---: | ---: | ---: |
+| `key01` | 450 | `04b0` | `04f0` |
+| `key02` | 451 | `0522` | `0552` |
+| `key03` | 452 | `0594` | `05b4` |
+| `key04` | 453 | `0606` | `0616` |
+
+All four are authored hidden in `mstInfo.mst` (model `522`, bound to
+`func7003`). The bool is the `Set4 1` or `PushZero` **before** the
+string construction; the later `Set4` loads the string reference
+slot, not the bool. The host tests only the bool's low byte.
+
+The actor must first resolve in the exact field-monster name tree
+at manager `+0x28` (`0x004379d0`); a miss skips both the secondary
+lookup and visibility mutation. After an actor hit, `0x005243b0`
+looks up the same name in a separate tree at manager `+0x14`.
+The secondary hit is not required for visibility to change. On
+show, a nonnull secondary result is passed to `0x00431220` after
+the flag is set to `1` and before insertion. The fixture tested
+that binding with a seeded descriptor; it does not establish
+which secondary descriptors are populated during stock M13 play.
+
+- **Hide:** call field removal (`0x0051c710`). With a live field
+  (`world+0x30` nonnull), it writes `0` to the actor DWORD `+0x1f0`
+  via `0x00442130` before the removal endpoint. Without that field,
+  the remove helper returns without touching the flag.
+- **Show:** call the same removal helper first, even for a hidden
+  actor or a repeated show. Keep an existing `C01` or `Z01` idle;
+  otherwise request `C01`, then `Z01` if the first request fails.
+  Write `1` to `+0x1f0`, optionally bind the secondary descriptor,
+  then call field insertion (`0x0051c5a0`). Without a live field,
+  the wrapper still writes `1` but insertion returns early.
+
+OpenPAL4 also tests the low byte, uses monster-only lookup, and
+keeps an already selected idle from that pair. Its loaded-monster
+lookup folds ASCII case, and the setter writes final entity
+visibility/enabled state directly rather than making a separate
+native flag clear followed by removal and reinsertion
+(`scripting/world.rs:388`, `scene.rs:3056,3495–3526`,
+`actor.rs:521,556`). Stock `key01`–`key04` need no case folding, and
+the requested final visibility agrees for a resolved monster in
+the loaded field. This does not establish parity of the
+intermediate state or membership operations.
+
+Both PEs replayed the eight exact operands against the reconstructed
+81-name M13/1 tree. The native wrapper, both lookups, flag writes,
+and removal/insertion routines ran with seeded actor state and
+adapted animation, cleanup, and RenderWare endpoints. The fixture
+checked flag values at those endpoints, not actual world membership.
+NPC-only names, exact-match negatives, high-byte-only booleans,
+preselected idles, a synthetic secondary hit, and the no-field
+branches were separate controls. This is not a live puzzle or
+effect-lifecycle replay. No runtime change was made.
+
+#### BGM area query: Q04 music configuration (slot 124)
+
+Both retail PEs register `bool giBGMConfigIsInArea(string &in)` at
+`0x0046424c` with callback `0x005d4910`. This slice covers the three
+`CALLSYS -125` sites in loose `Music.csb::Q04_MUSIC`. They use
+`RRET4`/`Ub` and branch on the resulting byte:
+
+| Query offset | Operand | Stock entry in `Q04.csb` |
+| --- | --- | --- |
+| `0x0098` | `CN05Ya` | `func1091@0x00de` |
+| `0x0112` | `CN05Yb` | `func1093@0x00de` |
+| `0x018c` | `CN05Yc` | `func1095@0x00de` |
+
+Each stock entry calls `giArenaLoad("Q04", "CN05Y", variant, true)`.
+The three variant folders exist under `scenedata/Q04`, with their
+own EVF and GOB files. In the music bytecode, a true night result
+bypasses all three area queries. Otherwise any true area result
+skips `giBGMConfigSetMusic("P10.mp3")` at `0x0206`; only a false
+night result followed by three misses reaches that call.
+
+The callback reads the field-manager string buffer at `+0xe0`.
+The gameplay block installer `0x00518eb0` copies the nonempty
+gameplay-block argument into this string with `0x00401c20`, including
+a new length at `+0xe4` and a terminating zero. An empty argument
+selects the manager's base-block string at `+0x0c`; the writer does
+not strip a variant suffix or change case. Normal transition
+installation passes the separate gameplay-block argument
+(`0x0058e93e`); arena restore obtains it from serialized `diff`
+(`0x0051ad2e`), separate from `world` and `area`. The same effective
+block name is used by the native night query (`0x005d7040`), which
+compares its last character with `y`.
+
+Slot 124 dereferences the string reference, substitutes the empty
+C string at `0x00842964` if the string object's data pointer (`+4`)
+is null, and compares against the manager's initialized buffer
+via `0x00814620`. Its default CRT path folds ASCII `A`–`Z`, stops
+at the first NUL, and requires the entire strings to match; it
+does not trim or accept prefixes. The alternate locale-dependent
+path is present but was not exercised. Equality writes 0/1 to
+`AL` only: a negative compare result produced `EAX=0xffffff00`
+on a false result.
+
+Both binaries replayed the publication prefix, the equality
+callback and the night guard. The native writer picked each stock
+variant over base `CN05Y`; each variant returned false for night
+and true only for its matching area operand. Publishing the base
+via empty-variant fallback returned true for night and false for
+all three area operands. Controlled case, prefix/suffix, spaces,
+embedded NUL, and empty/null-data checks distinguished complete
+string equality from normalization or matching by prefix. Null
+data matched an initialized empty block but not a nonempty one;
+this is not a null string-reference check. The fixture seeds the
+field singleton and allocator and stops publication before
+arena loading. It does not run live transitions, UI, or audio.
+
+OpenPAL4 compares ASCII-insensitively in both the host
+(`scripting/audio.rs:14` → `vm_context.rs:3329`) and the field
+`Music.csb` evaluator (`vm_context.rs:3509,5883`), but both read the
+base block. The transition stores the variant separately
+(`transition.rs:371,775`). For these three stock loads, the
+port's base `CN05Y` takes the night branch; retail reaches and
+matches a variant query instead. Neither branch sets `P10.mp3`.
+This establishes a source and control-flow mismatch, not a
+different audible result. A future fix should use the effective
+gameplay-block input consistently for these music predicates,
+not special-case Q04 or conflate it with per-file asset fallback.
+No runtime behavior changed in this audit.
+
+#### Scripted money read and funds gates (slot 204)
+
+Both retail PEs register `int giGetMoney()` at `0x0046b04c` with
+callback `0x005d7320`. The callback calls the inventory singleton
+accessor (`0x004c56e0`) and returns the DWORD at inventory `+0x134`
+in `EAX`, unchanged. It has no script arguments and performs no
+clamp, sign conversion, mutation, or funds check. All nine loose
+callers use `CALLSYS -205`, `RRET4`, and `Movsf4`, then test the
+stored balance with a signed immediate comparison:
+
+| Caller | Getter offset(s) | Branch offset(s) | Funds required |
+| --- | --- | --- | ---: |
+| `Q09::func5005` | `0x0166` | `0x0242` | `>= 100` |
+| `Q05::func4057` | `0x015c` | `0x0180` | `> 200` |
+| `Q05::func5005` | `0x0186`, `0x04d0`, `0x06cc` | `0x0262`, `0x05ac`, `0x07a8` | `>= 150` |
+| `Q04::func5005` | `0x0182`, `0x05ec` | `0x025e`, `0x06c8` | `>= 300` |
+| `Q13::func5006` | `0x0166` | `0x0242` | `>= 150` |
+| `Q03::func5008` | `0x0166` | `0x0242` | `>= 150` |
+
+The eight inn sites snapshot the balance after
+`giGetInnDialogResult()` and before the confirmation sequence.
+Their `Cmpii`/`Jns` gates accept exact funds. `Q05::func4057` instead
+uses `Cmpii 200`/`Jnp` to skip its payment path for balances at or
+below 200. The exact-200 rejection is a shipped script rule, not a
+property of the slot-204 getter or the slot-178 debit.
+
+Both PEs replayed the actual initialized-inventory accessor and
+getter with two seeded inventory addresses, using balances around
+the four stock thresholds, zero, the normal cap, and synthetic
+negative and out-of-range words. The result preserved all 32 bits
+with no inventory change; the synthetic words test return width, not
+retail reachability. The replay does not initialize the real
+inventory, run the caller UI, write saves, or re-audit debits.
+
+OpenPAL4 reads `persistent_state().money()` as `i32` and publishes it
+through the four-byte VM return register (`scripting/party.rs:629`,
+`states/persistent_state.rs:574`). The shipped scripts retain the
+signed comparisons, including the strict Q05 threshold. No getter
+parity gap was found and no runtime change was made.
+
+#### Common-dialog confirmation and its immediate result (slot 316)
+
+Both retail builds register
+`void giShowCommonDialogInSelectMode(string &in,float,float)` with
+callback `0x005e7f60` (descriptor store `0x005debfc`). The eight
+shipped calls all pass X `0x3f000000` (0.5) and Y `0x3ecccccd` (0.4).
+The text constant varies by caller; equal hashes below mean equal
+decoded UTF-8 bytes, not equal string-table indices.
+
+| Caller | Slot 316 offsets | Text index / SHA-256 prefix | Slot 228 offsets |
+| --- | --- | --- | --- |
+| `Q09::func5005` | `01ea` | `513` / `5370af7b97123dc1` | `0204` |
+| `Q05::func5005` | `020a`, `0554`, `0750` | `523` / `8acbd98f3318ef1d` | `0224`, `056e`, `076a` |
+| `Q04::func5005` | `0206`, `0670` | `1121` / `978045cbaeb6f042` | `0220`, `068a` |
+| `Q13::func5006` | `01ea` | `303` / `8acbd98f3318ef1d` | `0204` |
+| `Q03::func5008` | `01ea` | `966` / `8acbd98f3318ef1d` | `0204` |
+
+The wrapper reads the string buffer at `+0x04` (null buffer becomes
+empty), copies X/Y into a local pair, and passes text, pair pointer,
+button mask `3`, and a null optional callback to `0x004aa2b0`. The
+shared dialog accessor `0x004beee0` constructs `CommonDialog`, not
+`SelectDialog`. Its constructor (`0x004a9b50`) resolves the authored
+`Message`, `FrameMessage`, and `BtOk`/`BtYes`/`BtNo` widgets in
+`CommonDialog.xml`. The text preparation routine forwards the pair
+pointer to `0x004aa510`, but that setup does not read the pair. It
+passes literal `(0.5, 0.5)` to the root-position setter, then runs
+the text-dependent geometry helper `0x004aa750`. The literal anchor
+is not a claim that the final frame's visual center stays at that
+coordinate after sizing. The mask enables `BtYes` and `BtNo`, hides
+`BtOk`, and setup initializes the stored button code to `2`.
+
+Setup attaches and shows the root before the wrapper allocates its
+`0x20`-byte waiter. The waiter uses vtable `0x0084a640`, parent
+`owner+0x50`, and is inserted by `0x007dd110`. Its initialization
+sets the script slot's pause byte at `+0x108` when the parent has a
+current context with nonzero `+0x104`. The subscribed click handler
+`0x004aa6e0` writes the clicked widget's ID (`1` for Yes, `2` for
+No) to dialog `+0x58` before hiding and detaching the root. The
+waiter polls the root's `+0x44` parent pointer (`0x005e6d50` ->
+`0x004bae00`); it marks itself done only when that pointer is null.
+The scheduler (`0x007dcae0`) deletes the completed waiter, clears
+the pause byte when the sole waiter retires, then enters its VM
+update routine. The shipped bytecode also frees the temporary
+string and executes an explicit `Suspend` before slot 228.
+
+The immediate consumer `giCommonDialogGetLastSelect` (`0x005d7ce0`)
+returns `1` exactly for stored code `1`, otherwise `0`, and does not
+consume the stored code. All eight scripts store the result, then
+use `Cmpii 1`/`Jnz` to skip the affirmative path. OpenPAL4 also uses
+the common Yes/No layout and completes its continuation after
+closing the dialog (`scripting/dialog.rs:215,313,479`). It differs
+in two ways: its `panel_offset` uses the supplied `(0.5, 0.4)`
+instead of retail's literal root anchor (`native_dialog.rs:944`),
+and its consuming one-based result yields `1`/`2` for Yes/No and
+defaults to `1` on an empty read (`session.rs:1129`). The numeric
+result difference does not change the eight stock `== 1` decisions.
+
+Offline replay ran both PEs with all eight stock operand sets and
+both injected button events. It ran native setup, task registration,
+the click handler, scheduler polling and retirement, and repeated
+getter reads. The replay bypassed text conversion and final sizing;
+it seeded the existing widget and VM objects, adapted the UI and
+allocation endpoints, and stopped at the VM-update boundary. This
+does not verify live geometry, input routing, or frame-by-frame
+script timing. The allocation-failure path was not replayed. No
+runtime change was made.
+
+#### Common-dialog OK message and script wait (slot 305)
+
+Both retail PEs register `void giShowCommonDialog(string &in,float,float)`
+with callback `0x005e6c90` (descriptor store `0x005ddcdc`). All five
+shipped calls (`CALLSYS -306`) pass the same raw XY pair:
+`0x3f000000`, `0x3f000000` (0.5, 0.5). Their text differs:
+
+| Caller | Call offset | String index | Decoded UTF-8 SHA-256 prefix | Resume-side `Suspend` |
+| --- | ---: | ---: | --- | ---: |
+| `M13::func7001` | `09ac` | `459` | `cc5617ea069d3488` | `09c2` |
+| `M10::func7020` | `024a` | `300` | `a681c6dea05d8e5f` | `0260` |
+| `M10::func7020` | `0668` | `304` | `9265c6684667af3a` | `067e` |
+| `M10::func7020` | `075e` | `306` | `85d3db42f21d31fd` | `0774` |
+| `M10::func7020` | `0808` | `307` | `4b0f40cadb117a4a` | `081e` |
+
+The wrapper reads the string buffer at `+0x04` (null buffer becomes
+empty) and forwards the text, stack XY pair, mask `4`, and null
+optional callback through the `CommonDialog` accessor (`0x004beee0`)
+to `0x004aa2b0`. The shared setup (`0x004aa510`) enables the authored
+`BtOk`, hides `BtYes`/`BtNo`, and takes the `wa04.wav` setup branch.
+It forwards the prepared text to `Message` but does not read the
+incoming XY pair: the root setter receives literal `(0.5, 0.5)`
+before the geometry helper (`0x004aa750`) adjusts the frame from text
+and widget measurements. This is a fixed setup anchor, not a claim
+about final screen placement.
+
+The native wrapper attaches and shows the root before allocating
+and registering the `0x20`-byte waiter (`0x0084a640`, parent
+`owner+0x50`). The waiter keeps the current script context paused
+while the root has a parent (`0x005e6d50` -> `0x004bae00`). The
+`CommonDialog.xml` constructor path binds `BtOk` to `0x004aa6e0`
+and sets its ID to `4` (`0x004a9cdc`). On that event the handler
+writes `4` to dialog `+0x58` before hiding and detaching the root.
+The next poll retires the sole waiter and clears the pause byte
+before the VM execute call (`0x007dcae0` -> `0x007dcb70`).
+The five callers free the temporary string and explicitly `Suspend`;
+none read a choice in this sequence. M13 next calls `giPlayerUnLock`;
+the four M10 sites each next call `giWait`.
+
+OpenPAL4 yields a `DialogKind::Message` continuation and uses the
+same authored OK widget (`scripting/dialog.rs:215,427`,
+`native_dialog.rs:1011`). It closes the dialog before marking the
+continuation complete (`scripting/dialog.rs:318`). Unlike retail,
+its fixed-size panel offset uses the script-supplied XY
+(`native_dialog.rs:944`), but all five shipped pairs equal retail's
+nominal anchor. That does not prove final geometry or exact tick
+parity, and no stock anchor discrepancy was established.
+
+Offline replay ran both PEs with all five stock inputs and a
+synthetic off-center/null-string control. It exercised the native
+OK mask, anchor and geometry helper, click-handler order, waiter
+registration, two attached polls, detachment and waiter retirement
+through the native VM update dispatch. Text conversion, UI measures
+and methods, audio, allocation, and the VM method endpoints were
+adapted; the button event and VM context were injected. The replay
+did not execute the stock scripts or validate live placement, input,
+or frame timing. No runtime change was made.
+
 ### World Task 19 timers reseed the combat effect CRT stream
 
 The original Task 19 constructor (`0x005a09d8..0x005a0a1a`) passes
@@ -26176,3 +26845,269 @@ horizontal chase or return steps. The existing sight, contact and
 leash gates, pack-alert radius logic, and combat shadows remain
 unchanged. Live moving-leader cadence and visual parity are not
 established by these offline controls.
+
+#### Indexed player emotion set: `giPlayerSetEmotion` (slot 181)
+
+Both retail PEs bind `void giPlayerSetEmotion(int, string &in)` to
+`0x005d6a80`. The nine M19/Q06 sites (of 42 in the loose-script
+census) pass the following literal operands to `CALLSYS -182`.
+Each releases its expression temporary before `Suspend`.
+
+| Script | Function | Call offset | Slot | Expression |
+| --- | --- | --- | ---: | --- |
+| M19 | `func2002` | `913c` | 0 | `101_wj` |
+| Q06 | `func2011` | `0524` | 0 | `102_by` |
+| Q06 | `func2023` | `0566` | 0 | `101_by` |
+| Q06 | `func2023` | `08e2` | 2 | `106_yy` |
+| Q06 | `func2023` | `2d3c` | 2 | `106_bk` |
+| Q06 | `func2023` | `3bb6` | 2 | `106_yy` |
+| Q06 | `func2023` | `6478` | 2 | `106_zc` |
+| Q06 | `func2025` | `0c24` | 2 | `106_yy` |
+| Q06 | `func2025` | `1b80` | 2 | `106_zc` |
+
+Retail resolves the explicit player slot (`0x00440690` →
+`0x00441210`) before dereferencing the expression. A null actor
+returns immediately; null data in a valid string object is treated
+as an empty C string. The setter (`0x00443510`) copies the resolved
+actor's model-directory prefix (`actor+8`) and appends the exact
+expression bytes, with no inserted separator or extension. It
+performs a dictionary lookup only when `actor+0x550` points to a
+face material. A hit retains the replacement, releases the prior
+texture, and changes that material's base-texture field. A miss
+leaves it unchanged.
+
+Both PEs replayed the nine operands with the real slot resolver,
+string copy/append and material assignment; actor/material records
+were seeded and allocation, texture I/O and release were adapted.
+The six distinct expressions have loose PNGs in the matching `101`,
+`102` and `106` directories. Seeding those prefixes produced the
+matching extensionless lookup keys and isolated material writes.
+A mismatched prefix proved the key comes from the actor, not the
+expression's digits; a case control proved the wrapper forwards the
+spelling unchanged (not that the real texture dictionary is
+case-sensitive). Other controls covered an unbound face, empty
+and null string data, texture misses, an upper-bound/null actor
+that never read the string operand, and a mapped negative index.
+The replay did not establish the live costume, texture cache state,
+or selected material at any stock call.
+
+OpenPAL4 implements the setter (`scripting/actor.rs:202,216`):
+it resolves the VM string first, checks the explicit player slot
+and controller (`scene.rs:3256`), then loads the expression relative
+to the controller's current model and replaces the bound base
+texture only on success (`actor.rs:125,137`,
+`asset_loader.rs:655`). It rejects negative indices and its loader
+rejects an empty texture name. These differences do not affect the
+nine verified operands. No stock mismatch was established in this
+slice; the other 33 callers were not audited and no runtime code
+changed.
+
+##### Q09/Q12 caller continuation
+
+The five additional `CALLSYS -182` sites below use the same
+literal expression reference and free it before `Suspend`.
+Together with M19/Q06 this covers 14 of the 42 census sites.
+
+| Script | Function | Call offset | Slot | Expression |
+| --- | --- | --- | ---: | --- |
+| Q09 | `func2005` | `294e` | 3 | `105_wx` |
+| Q09 | `func2005` | `37aa` | 3 | `105_zc` |
+| Q12 | `func2001` | `26f8` | 1 | `103_jy1` |
+| Q12 | `func2001` | `3716` | 1 | `103_bs` |
+| Q12 | `func2001` | `4636` | 1 | `103_zc` |
+
+All five matching loose PNGs exist under `PALActor/105` or
+`PALActor/103`. Both PEs replayed the five pairs through the native
+indexed selector, string copy/append and material assignment with
+seeded actor prefixes and adapted allocation, texture I/O and
+release. A successful lookup updated only the selected slot's face
+material. The mismatched-prefix, unbound-face and texture-miss
+controls left the material unchanged; an out-of-range slot or a
+null resolved actor returned without reading the expression.
+This does not establish which model or texture was live at each call.
+
+OpenPAL4 resolves the expression first, then checks the explicit
+slot/controller and loads the expression relative to its current
+model. None of these five literal inputs expose a difference in
+validation order. No stock mismatch was established; the other
+28 sites were not audited and no runtime code changed.
+
+##### Final 28 stock callers
+
+The remaining `CALLSYS -182` sites construct a literal expression
+reference, pass a literal player slot, and free the reference before
+`Suspend`. Offsets and expressions are paired in bytecode order below.
+With the two earlier slices, this accounts for all 42 stock calls.
+
+| Script | Function | Slot | Call offset → expression |
+| --- | --- | ---: | --- |
+| Q14 | `func2007` | 2 | `0478→106_yy`, `624c→106_zc`, `a5f6→106_yy`, `b554→106_kq`, `c568→106_bk`, `cd00→106_zc` |
+| Q01 | `func2011` | 1 | `088e→103_bs`, `1d6e→103_zc`, `269a→103_zc`, `4750→103_bs`, `589c→103_zc`, `667a→103_zc` |
+| M03 | `M03_1Y_init` | 1 | `0310→103_hm` |
+| M03 | `func2002` | 0 | `6918→101_by`, `6a94→101_zc` |
+| M03 | `func2002` | 1 | `697e→103_hm` |
+| M03 | `func2003` | 1 | `035e→103_zc` |
+| M17 | `func2002` | 0 | `0b2a→101_jy`, `0d9a→101_zc`, `1dbc→101_bs`, `33dc→101_zc`, `8956→101_zc` |
+| M17 | `func2002` | 1 | `24b6→103_bs`, `29b0→103_zc`, `89bc→101_wj`, `9822→103_zc` |
+| M05 | `func2002` | 2 | `58dc→106_wx`, `5edc→106_zc` |
+
+All 13 distinct expression basenames have loose PNGs under their
+numbered directories. That does not determine the lookup directory:
+`M17::func2002@89bc` passes **slot 1** and the literal `101_wj`.
+`101/101_wj.png` exists both loose and in the examined `PALActor.cpk`;
+neither contains `101_wj.dds` or `101_wj.png` under slot 1's stock
+costume directories `103` and `104`.
+
+Both retail PEs replayed all 28 operands through the native selector,
+key construction and material assignment, seeding actor prefixes by
+slot rather than deriving them from the expression. The replay adapted
+allocation, texture dictionary lookup and release. With prefixes `103\`
+and `104\`, the outlier requested `103\101_wj` and `104\101_wj`
+respectively; seeded misses left both materials unchanged. A seeded
+`101\101_wj` hit with slot 1 still selected changed only slot 1's bound
+material. The unbound-face and absent-actor controls did not look up a
+texture, and the invalid-slot and absent-actor controls returned
+without reading the expression.
+
+OpenPAL4 reads the expression before resolving the slot, then loads
+relative to the selected controller's current model directory. Its
+filesystem resolver tries DDS then PNG in that directory, not the
+directory implied by the expression digits. The outlier does not
+justify redirecting the call to slot 0 or adding a global fallback.
+The replay did not establish the live costume, face binding or retail
+texture dictionary contents at that call. No retail/port mismatch was
+established and no runtime code changed.
+
+#### Indexed player emotion reset: `giPlayerResetEmotion` (slot 182)
+
+Both retail PEs bind `void giPlayerResetEmotion(int)` to
+`0x005d6ab0`. All four stock `CALLSYS -183` instructions pass literal
+player slot `0` (`PushZero`) and are immediately followed by `Suspend`:
+
+| Script | Function | Call offset |
+| --- | --- | --- |
+| M19 | `func2002` | `9372` |
+| M19 | `func2002` | `f062` |
+| Q06 | `func2011` | `095c` |
+| Q06 | `func2023` | `0640` |
+
+The wrapper reads the player manager (`0x00440690`) and resolves the
+explicit index (`0x00441210`), not the current leader. The resolver
+rejects signed indices `>=4`; otherwise it computes
+`manager + index * 0xb14` with no lower-bound check. The wrapper
+dispatches to `0x004436d0` only if that computed pointer is nonnull.
+The reset leaves an unbound face, an empty original key or a failed
+texture lookup unchanged. A successful lookup uses the actor's
+stored original key (`+0x544`) to replace the bound material's base
+texture (`+0x550` points to the material).
+
+Offline replay in both PEs used the native singleton getter, index
+resolver, reset and material assignment with seeded actor/material
+records and adapted texture I/O and release. Each stock operand
+restored only slot 0's bound material, retaining the replacement and
+calling release for the previous texture. Controls covered slots
+1–3, the upper bound, a null computed pointer, unbound and empty-key
+records, and a failed lookup. A deliberately mapped `-1` control
+dispatched to the record one stride before the manager; no stock
+caller supplies a negative index. The replay does not establish
+the material or texture state reached in live M19/Q06 playback.
+
+OpenPAL4 is not a stub: `scripting/actor.rs:202,226` resolves the
+explicit index through `try_get_player` (`scene.rs:3256`), then
+`actor.rs:144` reapplies the controller's original face key if it
+has a binding and the key is nonempty. Missing actors or controllers
+and failed loads leave the material unchanged. The port rejects
+negative indices rather than using native pointer arithmetic; this
+does not affect the four stock operands. No stock mismatch was
+established at this boundary; audit only, no runtime change.
+
+#### NPC emotion set: `giNpcSetEmotion` (slot 187)
+
+Both retail PEs bind `void giNpcSetEmotion(string &in, string &in)`
+to `0x005d6b90`. This slice covers the seven `CALLSYS -188` sites
+in the functions audited for slot 188, not the other 80 census
+entries. Each constructs the expression temporary before the name
+temporary, resolves both references, and frees both before `Suspend`.
+
+| Script | Function | Call offset | NPC | Expression |
+| --- | --- | --- | --- | --- |
+| Q08 | `func2003` | `03e2` | `MN001` | `217_3` |
+| Q06 | `func2004` | `0496` | `MN001` | `101_by` |
+| Q06 | `func2004` | `1d10` | `MN002` | `102_by` |
+| Q03 | `func2005` | `6dce` | `MN001` | `101_by` |
+| Q03 | `func2006` | `0508` | `MN001` | `101_by` |
+| Q03 | `func2013` | `0264` | `MN001` | `101_wx2` |
+| Q03 | `func2013` | `0640` | `MN001` | `101_by` |
+
+Retail converts null name data to an empty C string and searches
+the exact live NPC tree (`0x0043baa0` → `0x0043c340`). A miss
+returns before dereferencing the expression, even if a descriptor
+with that name exists. On a hit, null expression data is also
+treated as an empty string. The shared setter (`0x00443510`) copies
+the actor's model-directory prefix and appends the exact expression
+bytes, without adding a separator or extension. It looks up the key
+only if a face material is bound and changes only that material's
+base texture on a hit.
+
+Both PEs replayed the seven operand pairs with the real NPC tree,
+string copy/append and material assignment. Actor/model records
+were seeded; allocation, texture I/O and release were adapted.
+The four expression assets exist as loose files in the matching
+model directories (`217_3.dds` and three PNGs). A mismatched prefix
+showed the key comes from the actor, not the expression's digits.
+Case-distinct names selected different actors. Absent, case/prefix/
+suffix, empty, null-data and descriptor-only names did not read
+the expression. Unbound faces and seeded texture misses left all
+materials unchanged. With a bound face, an empty or null expression
+still queried the prefix alone. Case was preserved in the lookup
+request; the replay did not test the real dictionary's case policy
+or establish which model or material was live at each call.
+
+OpenPAL4 implements the setter (`scripting/actor.rs:279`,
+`scene.rs:3389,4004`, `actor.rs:125,137`). It resolves both VM
+strings before the exact tagged NPC lookup, requires an animation
+controller, and loads the expression relative to that controller's
+current model. Unlike retail, it rejects empty texture names rather
+than querying the prefix. No stock mismatch was established in this
+slice; no runtime change.
+
+#### NPC emotion reset: `giNpcResetEmotion` (slot 188)
+
+Both retail PEs bind `void giNpcResetEmotion(string &in)` to
+`0x005d6bd0`. Each stock `CALLSYS -189` takes a literal string
+temporary, which is freed before the following `Suspend`:
+
+| Script | Function | Call offset | NPC |
+| --- | --- | --- | --- |
+| Q08 | `func2003` | `81d6` | `MN001` |
+| Q06 | `func2004` | `06de` | `MN001` |
+| Q06 | `func2004` | `1da0` | `MN002` |
+| Q03 | `func2005` | `758a` | `MN001` |
+| Q03 | `func2006` | `0682` | `MN001` |
+| Q03 | `func2013` | `09a2` | `MN001` |
+
+The wrapper normalizes null string data to the empty C string and
+searches the live NPC registry (`0x0043baa0` → `0x0043c340`) by exact
+name. A miss returns without consulting the descriptor registry or
+calling the reset backend. A hit tail-dispatches to `0x004436d0`,
+which uses that actor's original texture key and bound material.
+
+Offline replay in both PEs exercised all six stock operands against
+the native live tree and reset backend. Seeded actors used separate
+materials and original keys; successful reset changed only the
+selected material's base texture. Controls confirmed case, prefix and
+suffix misses, empty and null-data misses with no empty name
+registered, and a descriptor-only miss. Registering a case-distinct
+name let each spelling select its own material. Unbound faces, empty
+keys and failed texture lookups left the materials unchanged. The
+actor/model setup and texture I/O endpoints were adapted; this does
+not establish which actor instances or face textures were present
+when the stock scripts ran.
+
+OpenPAL4 implements the host (`scripting/actor.rs:298`): it
+validates the VM string, resolves an exact case-sensitive `TAG_NPC`
+name, requires that entity's animation controller
+(`scene.rs:3389,4004`), and reapplies the controller's original face
+key (`actor.rs:144`). The Rust host rejects an invalid string handle
+rather than performing native null-data normalization. No stock
+mismatch was established; audit only, no runtime change.
