@@ -314,7 +314,15 @@ pub struct GameplayCatalog {
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
     pub(super) picture_previews: Vec<PicturePreview>,
+    pub(super) quiz_questions: [Vec<QuizQuestion>; 3],
     pub monster_species_count: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct QuizQuestion {
+    pub text: String,
+    pub answers: [String; 3],
+    pub correct: usize,
 }
 
 #[derive(Debug)]
@@ -1059,6 +1067,29 @@ impl GameplayCatalog {
                         file: row.text("FILE")?,
                     });
                 }
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "GameQuestion") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                let window = row.integer("WINDOW")?;
+                if !(1..=3).contains(&window) {
+                    continue;
+                }
+                let correct = row.integer("RIGHT_ANSWER")?;
+                ensure!(
+                    (1..=3).contains(&correct),
+                    "invalid GameQuestion.RIGHT_ANSWER {correct}"
+                );
+                self.quiz_questions[(window - 1) as usize].push(QuizQuestion {
+                    text: row.text("QUESTION")?,
+                    answers: [
+                        row.text("ANSWER_1")?,
+                        row.text("ANSWER_2")?,
+                        row.text("ANSWER_3")?,
+                    ],
+                    correct: (correct - 1) as usize,
+                });
             }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Monster") {

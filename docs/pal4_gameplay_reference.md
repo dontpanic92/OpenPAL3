@@ -4046,10 +4046,28 @@ the three stock IDs and confirmed the getter, invalid IDs, the native
 answer/completion path, and the settings prefix. The replay supplied
 question/selection data and substituted presentation and file-stream
 endpoints; it did not drive the title UI or the Q01 reward scene.
-OpenPAL4 has no title quiz producer or equivalent persisted results.
-Slot 219 remains an unresolved parity gap: its existing constant
-return is not retail behavior, and a getter-only port would not
-restore the quiz reward path.
+
+The title binds `BtnHistory`, `BtnStory`, and `BtnWorld` to result
+IDs 0–2 (`0x0044d83a`–`0x0044da4e`). The category callback
+(`0x0044db20` → `0x0044dbc0`) replaces the active list by scanning
+`GameQuestion` in database order and appending rows whose `WINDOW`
+equals the button ID plus one. Retail does not shuffle or sample the
+matching rows; the shipped table has ten per category. Every displayed
+question selects answer one first (`0x0044e097` → `0x0044e280`).
+Switching categories resets the cursor and pass byte without publishing
+the abandoned run. The last OK advances past the end, where the question
+refresh immediately calls finish (`0x0044e261`); there is no extra OK
+needed to record the result. Finish restores category choice and opens
+the OK-only `CommonDialog` with GameString 215 on pass or 216 on failure.
+Both retail builds replayed these transitions with all 30 authored
+category and answer-key records, adapting widget and file endpoints.
+
+OpenPAL4 uses the shipped title/quiz layouts and the `GameQuestion`
+rows, writes only the successful category to `title_quiz_results.json`
+in its per-game save directory, and reads that profile through slot 219.
+Story slots do not import or overwrite these results, and the port does
+not write retail `pal4.set`. Live title input, relaunch, and Q01 reward
+delivery were not exercised.
 
 **Title picture gallery.** `BtnPicture` closes the title and emits
 `show_picture_preview` (`0x00448110`). The registered

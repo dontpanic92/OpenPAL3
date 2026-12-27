@@ -220,6 +220,18 @@ impl Pal4Service {
         ))
     }
 
+    pub(super) fn title_gameplay_catalog(
+        &self,
+    ) -> anyhow::Result<Rc<super::gameplay::GameplayCatalog>> {
+        use anyhow::Context;
+
+        self.launch_loader
+            .borrow()
+            .as_ref()
+            .context("no PAL4 title asset loader")?
+            .gameplay_catalog()
+    }
+
     /// Start a fresh playthrough — replace the shared session in place
     /// so every existing handle observes the reset. Called when a new
     /// playthrough begins (New Game) or the player returns to title.

@@ -4,12 +4,15 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::InputEngine,
-    ui::{UiEvent, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree},
     utils::free_view::FreeViewController,
 };
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::build_ui_tree;
+use crate::loaders::cegui::{
+    layout::parse_image_ref,
+    ui_tree::{build_ui_tree, layout_visual},
+};
 
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
@@ -20,7 +23,9 @@ use super::{
 };
 
 mod picture_gallery;
+mod title_quiz;
 use picture_gallery::PictureGallery;
+use title_quiz::TitleQuiz;
 
 const MAIN_LAYOUT: &str = "/gamedata/ui/layouts/MainWindow.xml";
 const LOAD_LAYOUT: &str = "/gamedata/ui/layouts/loadWindow.xml";
@@ -117,6 +122,7 @@ pub(crate) struct Pal4StartMenuDirector {
     main_tree: Rc<RefCell<Option<UiTree>>>,
     load_tree: Rc<RefCell<Option<UiTree>>>,
     gallery: Rc<RefCell<Option<PictureGallery>>>,
+    quiz: Rc<RefCell<Option<TitleQuiz>>>,
     bgm: Option<ComRc<IAudioSource>>,
     rows: SaveRows,
     state: Rc<RefCell<State>>,
@@ -168,6 +174,19 @@ impl Pal4StartMenuDirector {
         } else {
             None
         };
+        let quiz = match TitleQuiz::load(&service) {
+            Ok(quiz) => Some(quiz),
+            Err(error) => {
+                log::warn!("PAL4 title quiz: {error:#}");
+                if let Some(node) = main_tree
+                    .as_mut()
+                    .and_then(|tree| tree.find_mut("BtnQuest"))
+                {
+                    node.enabled = false;
+                }
+                None
+            }
+        };
         let mut load_tree = load_layout.as_ref().map(build_ui_tree);
         if let Some(tree) = &mut load_tree {
             for hidden in ["ImgSelectMask", "StaticSelectMask"] {
@@ -190,6 +209,7 @@ impl Pal4StartMenuDirector {
             main_tree: Rc::new(RefCell::new(main_tree)),
             load_tree: Rc::new(RefCell::new(load_tree)),
             gallery: Rc::new(RefCell::new(gallery)),
+            quiz: Rc::new(RefCell::new(quiz)),
             bgm,
             rows,
             state: Rc::new(RefCell::new(State {
@@ -264,6 +284,7 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         let main_tree = self.main_tree.clone();
         let load_tree = self.load_tree.clone();
         let gallery = self.gallery.clone();
+        let quiz = self.quiz.clone();
         let gallery_input = self.gallery_input.clone();
         let load_available = load_layout.is_some();
         let rows = self.rows.clone();
@@ -274,9 +295,12 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
             128,
             ui_action(move || {
                 let mut gallery = gallery.borrow_mut();
+                let mut quiz = quiz.borrow_mut();
                 let load = state.borrow().load;
                 if let Some(gallery) = gallery.as_mut().filter(|gallery| gallery.is_open()) {
                     gallery.paint(&paint_ui, &service, &*gallery_input.borrow());
+                } else if let Some(quiz) = quiz.as_mut().filter(|quiz| quiz.is_open()) {
+                    quiz.paint(&paint_ui, &service);
                 } else if load {
                     if let (Some(layout), Some(tree)) =
                         (&load_layout, load_tree.borrow_mut().as_mut())
@@ -291,10 +315,18 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                 } else if let (Some(layout), Some(tree)) =
                     (&layout, main_tree.borrow_mut().as_mut())
                 {
-                    if paint_main(&paint_ui, layout, tree, &state, &service, load_available) {
-                        if let Some(gallery) = gallery.as_mut() {
-                            gallery.open();
+                    match paint_main(&paint_ui, layout, tree, &state, &service, load_available) {
+                        Some(TitlePanel::Gallery) => {
+                            if let Some(gallery) = gallery.as_mut() {
+                                gallery.open();
+                            }
                         }
+                        Some(TitlePanel::Quiz) => {
+                            if let Some(quiz) = quiz.as_mut() {
+                                quiz.open();
+                            }
+                        }
+                        None => {}
                     }
                 } else {
                     missing(
@@ -317,10 +349,77 @@ fn fit(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>) -> (Rect, f32) {
     Rect::viewport(ui).fit(layout.native_width() as f32, layout.native_height() as f32)
 }
 
+fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
+    let tree = build_ui_tree(layout);
+    let mut nodes = tree.roots().to_vec();
+    for id in 0..layout.window_count() {
+        let name = layout.window_name(id);
+        if tree.node(id as u32).is_some() {
+            continue;
+        }
+        let background = ["olBackgroundImage", "BackgroundImage"]
+            .iter()
+            .find_map(|prop| parse_image_ref(layout.window_property(id, prop)));
+        if name != dynamic && background.is_none() {
+            continue;
+        }
+        let mut parent = id;
+        let mut hidden = false;
+        while parent >= 0 {
+            hidden |= layout
+                .window_property(parent, "Visible")
+                .eq_ignore_ascii_case("false");
+            parent = layout.window_parent(parent);
+        }
+        if hidden && name != dynamic {
+            continue;
+        }
+        let mut node = UiNode::new(
+            id as u32,
+            name,
+            UiRect::new(
+                layout.window_rect(id, 0),
+                layout.window_rect(id, 1),
+                layout.window_rect(id, 2),
+                layout.window_rect(id, 3),
+            ),
+            ControlKind::Static,
+        );
+        node.visible = !hidden;
+        if let Some(reference) = background {
+            node.visual = layout_visual(layout, &reference.set, &reference.image);
+        }
+        node.caption_style.color = std::array::from_fn(|i| layout.window_text_color(id, i as i32));
+        nodes.push(node);
+    }
+    // The draw list omits empty placeholders; place them back at their XML depth and z-order.
+    nodes.sort_by_cached_key(|node| {
+        let mut order = Vec::new();
+        let mut id = node.id as i32;
+        while id >= 0 {
+            order.push((
+                layout
+                    .window_property(id, "AlwaysOnTop")
+                    .eq_ignore_ascii_case("true"),
+                id,
+            ));
+            id = layout.window_parent(id);
+        }
+        order.reverse();
+        order
+    });
+    UiTree::from_roots(nodes)
+}
+
 fn play_button_click(layout: &ComRc<IUiLayoutHandle>, id: u32, service: &ComRc<IPal4Service>) {
     if layout.window_type(id as i32) == "OiramLook/Button" {
         service.inner::<Pal4Service>().play_title_cue("WA01");
     }
+}
+
+enum TitlePanel {
+    Gallery,
+    Quiz,
 }
 
 fn paint_main(
@@ -330,10 +429,10 @@ fn paint_main(
     state: &RefCell<State>,
     service: &ComRc<IPal4Service>,
     load_available: bool,
-) -> bool {
+) -> Option<TitlePanel> {
     let (fitted, scale) = fit(ui, layout);
     if scale <= 0. {
-        return false;
+        return None;
     }
     let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
     for event in events {
@@ -341,9 +440,14 @@ fn paint_main(
             if name == "BtnLoadGame" && !load_available {
                 continue;
             }
-            if name == "BtnPicture" {
+            let panel = match name.as_str() {
+                "BtnPicture" => Some(TitlePanel::Gallery),
+                "BtnQuest" => Some(TitlePanel::Quiz),
+                _ => None,
+            };
+            if panel.is_some() {
                 play_button_click(layout, id, service);
-                return true;
+                return panel;
             }
             let mut state = state.borrow_mut();
             if state.main_click(&name, load_available) {
@@ -352,7 +456,7 @@ fn paint_main(
             play_button_click(layout, id, service);
         }
     }
-    false
+    None
 }
 
 fn paint_load(

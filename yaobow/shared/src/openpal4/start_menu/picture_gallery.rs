@@ -6,7 +6,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
     input::{InputEngine, Key},
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
+    ui::{UiEvent, UiPointer, UiTree, UiVisual},
 };
 use radiance_scripting::{
     comdef::services::{ISprite, IUiLayoutHandle},
@@ -14,14 +14,11 @@ use radiance_scripting::{
 };
 
 use crate::{
-    loaders::cegui::{
-        layout::parse_image_ref,
-        ui_tree::{build_ui_tree, layout_visual, set_node_sprite},
-    },
+    loaders::cegui::ui_tree::set_node_sprite,
     openpal4::{asset_loader::AssetLoader, gameplay::GameplayCatalog, native_ui::Sprite},
 };
 
-use super::{IPal4Service, Pal4Service, fit, play_button_click};
+use super::{IPal4Service, Pal4Service, build_title_tree, fit, play_button_click};
 
 const PREVIEW_LAYOUT: &str = "/gamedata/ui/layouts/picturePreviewWindow.xml";
 const VIEWER_LAYOUT: &str = "/gamedata/ui/layouts/PictureViewWindow.xml";
@@ -66,7 +63,7 @@ impl PictureGallery {
             .context(PREVIEW_LAYOUT)?;
         let viewer_layout = service.open_layout(VIEWER_LAYOUT).context(VIEWER_LAYOUT)?;
         let (preview, slots, mask) = build_preview(&preview_layout, &catalog)?;
-        let viewer = build_gallery_tree(&viewer_layout, "Image");
+        let viewer = build_title_tree(&viewer_layout, "Image");
         ensure!(
             viewer.find("Image").is_some(),
             "missing viewer Image widget"
@@ -308,7 +305,7 @@ fn build_preview(
     layout: &ComRc<IUiLayoutHandle>,
     catalog: &GameplayCatalog,
 ) -> Result<(UiTree, ThumbnailSlots, UiVisual)> {
-    let mut tree = build_gallery_tree(layout, "StaticInfo");
+    let mut tree = build_title_tree(layout, "StaticInfo");
     let mask = tree
         .find_mut("ImgSelectMask")
         .context("missing ImgSelectMask")?;
@@ -337,68 +334,6 @@ fn build_preview(
         }
     }
     Ok((tree, slots, mask))
-}
-
-fn build_gallery_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
-    let tree = build_ui_tree(layout);
-    let mut nodes = tree.roots().to_vec();
-    for id in 0..layout.window_count() {
-        let name = layout.window_name(id);
-        if tree.node(id as u32).is_some() {
-            continue;
-        }
-        let background = ["olBackgroundImage", "BackgroundImage"]
-            .iter()
-            .find_map(|prop| parse_image_ref(layout.window_property(id, prop)));
-        if name != dynamic && background.is_none() {
-            continue;
-        }
-        let mut parent = id;
-        let mut hidden = false;
-        while parent >= 0 {
-            hidden |= layout
-                .window_property(parent, "Visible")
-                .eq_ignore_ascii_case("false");
-            parent = layout.window_parent(parent);
-        }
-        if hidden && name != dynamic {
-            continue;
-        }
-        let mut node = UiNode::new(
-            id as u32,
-            name,
-            UiRect::new(
-                layout.window_rect(id, 0),
-                layout.window_rect(id, 1),
-                layout.window_rect(id, 2),
-                layout.window_rect(id, 3),
-            ),
-            ControlKind::Static,
-        );
-        node.visible = !hidden;
-        if let Some(reference) = background {
-            node.visual = layout_visual(layout, &reference.set, &reference.image);
-        }
-        node.caption_style.color = std::array::from_fn(|i| layout.window_text_color(id, i as i32));
-        nodes.push(node);
-    }
-    // The draw list omits empty placeholders; place them back at their XML depth and z-order.
-    nodes.sort_by_cached_key(|node| {
-        let mut order = Vec::new();
-        let mut id = node.id as i32;
-        while id >= 0 {
-            order.push((
-                layout
-                    .window_property(id, "AlwaysOnTop")
-                    .eq_ignore_ascii_case("true"),
-                id,
-            ));
-            id = layout.window_parent(id);
-        }
-        order.reverse();
-        order
-    });
-    UiTree::from_roots(nodes)
 }
 
 #[cfg(test)]
@@ -479,7 +414,7 @@ mod tests {
             let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
             assert_eq!(image.dimensions(), (594, 446));
         }
-        let viewer = build_gallery_tree(&viewer, "Image");
+        let viewer = build_title_tree(&viewer, "Image");
         let image = viewer.find("Image").unwrap();
         assert_eq!(
             [

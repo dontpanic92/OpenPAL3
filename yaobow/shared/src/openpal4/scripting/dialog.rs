@@ -106,8 +106,15 @@ pub(super) fn get_quest_dialog_result(
 }
 
 pub(super) fn get_pal_test_result(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_test_id:i32);
-    vm.set_ret_value(1);
+    as_params!(vm, test_id: i32);
+    let result = match crate::openpal4::session::Pal4Session::title_quiz_result(test_id) {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!("giGetPalTestResult({test_id}): {error:#}");
+            0
+        }
+    };
+    vm.set_ret_value(result);
     Pal4FunctionState::Completed
 }
 

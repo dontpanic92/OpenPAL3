@@ -840,6 +840,48 @@ impl Pal4Session {
         Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&count)?)
     }
 
+    fn title_quiz_results_path() -> std::path::PathBuf {
+        crate::ydirs::save_dir()
+            .join(PAL4_APP_NAME)
+            .join("title_quiz_results.json")
+    }
+
+    pub(super) fn title_quiz_result(test_id: i32) -> anyhow::Result<i32> {
+        Self::title_quiz_result_at(&Self::title_quiz_results_path(), test_id)
+    }
+
+    pub(super) fn record_title_quiz_pass(category: usize) -> anyhow::Result<()> {
+        Self::record_title_quiz_pass_at(&Self::title_quiz_results_path(), category)
+    }
+
+    fn title_quiz_result_at(path: &std::path::Path, test_id: i32) -> anyhow::Result<i32> {
+        if !(0..3).contains(&test_id) {
+            return Ok(0);
+        }
+        Ok(Self::read_title_quiz_results(path)?[test_id as usize])
+    }
+
+    fn read_title_quiz_results(path: &std::path::Path) -> anyhow::Result<[i32; 3]> {
+        use anyhow::Context;
+
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("could not decode {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok([0; 3]),
+            Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+        }
+    }
+
+    fn record_title_quiz_pass_at(path: &std::path::Path, category: usize) -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        anyhow::ensure!(category < 3, "invalid PAL4 title quiz category {category}");
+        let mut results = Self::read_title_quiz_results(path)?;
+        results[category] = 1;
+        Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&results)?)
+            .with_context(|| format!("could not update {}", path.display()))
+    }
+
     // === Cross-frame coordination channels (transient) ===============
     //
     // All `&self` — interior mutability on Cell/RefCell. The agent
@@ -1289,6 +1331,36 @@ pub type Pal4SessionHandle = Rc<RefCell<Pal4Session>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_quiz_updates_only_the_passing_profile_category() {
+        let path = std::env::temp_dir().join(format!(
+            "pal4-title-quiz-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 1).unwrap(), 0);
+        assert!(!path.exists());
+        std::fs::write(&path, b"[7,0,-9]").unwrap();
+        Pal4Session::record_title_quiz_pass_at(&path, 1).unwrap();
+        assert_eq!(
+            Pal4Session::read_title_quiz_results(&path).unwrap(),
+            [7, 1, -9]
+        );
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 2).unwrap(), -9);
+        assert!(Pal4Session::record_title_quiz_pass_at(&path, 3).is_err());
+
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(Pal4Session::title_quiz_result_at(&path, 0).is_err());
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, -1).unwrap(), 0);
+        assert_eq!(Pal4Session::title_quiz_result_at(&path, 3).unwrap(), 0);
+        assert!(Pal4Session::record_title_quiz_pass_at(&path, 0).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn completed_rounds_persist_across_slot_restore_and_restart() {
