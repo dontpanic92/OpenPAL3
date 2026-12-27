@@ -46,6 +46,141 @@ fn field_test_scene(
 }
 
 #[test]
+fn field_ambience_waits_for_activity_radius_and_the_full_interval() {
+    use radiance::audio::{AudioMemorySource, AudioSource, AudioSourceState, Codec};
+
+    struct Voice {
+        playing: Option<bool>,
+    }
+
+    impl AudioSource for Voice {
+        fn update(&mut self) {}
+        fn play(&mut self, looping: bool) {
+            self.playing = Some(looping);
+        }
+        fn restart(&mut self) {}
+        fn pause(&mut self) {}
+        fn resume(&mut self) {}
+        fn stop(&mut self) {
+            self.playing = None;
+        }
+        fn state(&self) -> AudioSourceState {
+            if self.playing.is_some() {
+                AudioSourceState::Playing
+            } else {
+                AudioSourceState::Stopped
+            }
+        }
+    }
+
+    impl AudioMemorySource for Voice {
+        fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
+    }
+
+    let mut sound = AmbientSound {
+        slot: 0,
+        position: Vec3::new_zeros(),
+        interval: 1.3,
+        elapsed: 0.,
+        started_loop: false,
+        source: Box::new(Voice { playing: None }),
+    };
+    let edge = Vec3::new(0., 1500., 0.);
+    sound.advance(2., edge, false);
+    assert_eq!(sound.elapsed, 0.);
+    sound.advance(1.3, edge, true);
+    assert_eq!(sound.source.state(), AudioSourceState::Stopped);
+    sound.advance(0.1, Vec3::new(0., 1501., 0.), true);
+    assert_eq!(sound.source.state(), AudioSourceState::Stopped);
+    sound.advance(0., edge, true);
+    assert_eq!(sound.source.state(), AudioSourceState::Playing);
+    assert_eq!(sound.elapsed, 0.);
+    sound.advance(10., edge, true);
+    assert_eq!(sound.elapsed, 0.);
+    assert!(!sound.started_loop);
+
+    sound.source.stop();
+    sound.advance(1.3, edge, true);
+    assert_eq!(sound.source.state(), AudioSourceState::Stopped);
+    sound.advance(0.1, edge, true);
+    assert_eq!(sound.source.state(), AudioSourceState::Playing);
+
+    sound.source.stop();
+    sound.interval = 0.;
+    sound.advance(0., edge, true);
+    assert_eq!(sound.source.state(), AudioSourceState::Playing);
+    assert!(sound.started_loop);
+}
+
+#[test]
+fn field_ambience_uses_the_camera_eye_in_pal3_and_orbit_target_in_pal3a() {
+    use crate::GameType::{PAL3, PAL3A};
+
+    let target = Vec3::new(10., 20., 30.);
+    for (game, expected_override) in [(PAL3, None), (PAL3A, Some([10., 20., 30.]))] {
+        let scene = camera_entry_scene(game, "q01", "1", 0);
+        scene.initialize_player_camera(target);
+        let camera = scene.scene.camera();
+        assert!(Vec3::sub(&camera.transform().position(), &target).norm() > 100.);
+        assert_eq!(
+            camera
+                .audio_listener_position()
+                .map(|pos| [pos.x, pos.y, pos.z]),
+            expected_override
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_field_ambience_uses_authored_cues_and_title_specific_intervals() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    for (game, env, map, block, cues) in [
+        (
+            GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "q01",
+            "xa",
+            &[(9, "wc002", 0.), (17, "wa047", 1.3)][..],
+        ),
+        (
+            GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m04",
+            "1",
+            &[(103, "wc006", 0.)][..],
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        let component = component.query_interface::<IScnSceneComponent>().unwrap();
+        let scene = component.inner::<ScnScene>();
+        for &(id, name, interval) in cues {
+            let node = scene
+                .scn_file
+                .nodes
+                .iter()
+                .find(|node| node.index == id)
+                .unwrap();
+            assert_ne!(node.active, 0);
+            assert_eq!(node.name, name);
+            assert!((node.ambient_sound_interval(game).unwrap() - interval).abs() < 1e-6);
+            assert!(assets.load_snd_data(name).unwrap().starts_with(b"RIFF"));
+        }
+    }
+
+    let mut node = super::super::mechanism_tests::node(0, 43, 0);
+    node.ladder_nav_coord1.0 = 1250_f32.to_bits() as i32;
+    assert_eq!(node.ambient_sound_interval(GameType::PAL3A), Some(1.25));
+}
+
+#[test]
 fn pal3_family_npc_dispatch_precedes_objects_and_only_falls_through_when_allowed() {
     use crate::GameType::{PAL3, PAL3A};
 

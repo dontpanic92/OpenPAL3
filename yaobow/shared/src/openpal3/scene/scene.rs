@@ -76,6 +76,7 @@ pub struct ScnScene {
     party_count: Cell<usize>,
     mechanism_notices: RefCell<Vec<String>>,
     mechanism_sounds: RefCell<Vec<String>>,
+    ambient_sounds: RefCell<Option<Vec<AmbientSound>>>,
     hazard_bounds: RefCell<BTreeMap<u16, (Vec3, Vec3)>>,
     loading_cursor: Cell<Option<usize>>,
     script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
@@ -98,6 +99,49 @@ struct PaperSpirit {
     entity: ComRc<IEntity>,
     animation: ComRc<IAnimatedMeshComponent>,
     high: bool,
+}
+
+struct AmbientSound {
+    slot: usize,
+    position: Vec3,
+    interval: f32,
+    elapsed: f32,
+    started_loop: bool,
+    source: Box<dyn radiance::audio::AudioMemorySource>,
+}
+
+impl AmbientSound {
+    const NEAR: f32 = 70.;
+    const FAR: f32 = 1500.;
+
+    fn advance(&mut self, delta: f32, listener: Vec3, active: bool) {
+        use radiance::audio::AudioSourceState;
+        if self.source.state() == AudioSourceState::Playing {
+            self.source.update();
+            return;
+        }
+        if !active {
+            return;
+        }
+        let looping = self.interval <= 0.;
+        if looping && self.started_loop {
+            return;
+        }
+        if !looping {
+            self.elapsed += delta;
+            if self.elapsed <= self.interval {
+                return;
+            }
+        }
+        let offset = Vec3::sub(&self.position, &listener);
+        if Vec3::dot(&offset, &offset) <= Self::FAR * Self::FAR {
+            self.source.restart_with_looping(looping);
+            if self.source.state() == AudioSourceState::Playing {
+                self.started_loop = looping;
+                self.elapsed = 0.;
+            }
+        }
+    }
 }
 
 impl PaperSpirit {
@@ -214,6 +258,11 @@ impl IComponentImpl for ScnScene {
     }
 
     fn on_unloading(&self) {
+        if let Some(sounds) = self.ambient_sounds.take() {
+            for mut sound in sounds {
+                sound.source.stop();
+            }
+        }
         #[cfg(not(vita))]
         {
             self.emitters.take();
@@ -236,7 +285,23 @@ impl IComponentImpl for ScnScene {
         *self.script_mutable_navigation.borrow_mut() = None;
     }
 
-    fn on_updating(&self, _delta_sec: f32) {
+    fn on_updating(&self, delta_sec: f32) {
+        if let Some(sounds) = self.ambient_sounds.borrow_mut().as_mut() {
+            let camera = self.scene.camera();
+            let listener = camera
+                .audio_listener_position()
+                .unwrap_or_else(|| camera.transform().position());
+            let navigation = self.script_mutable_navigation.borrow();
+            for sound in sounds {
+                let active = navigation
+                    .as_ref()
+                    .and_then(|nav| nav.object(sound.slot))
+                    .map_or(self.scn_file.nodes[sound.slot].active != 0, |object| {
+                        object.predicate.active
+                    });
+                sound.advance(delta_sec, listener, active);
+            }
+        }
         if self.asset_mgr.game().is_pal3_family() {
             self.step_role_overlap();
             if self.adventure_camera.borrow().is_some() {
@@ -349,6 +414,7 @@ impl ScnScene {
             party_count: Cell::new(1),
             mechanism_notices: RefCell::new(vec![]),
             mechanism_sounds: RefCell::new(vec![]),
+            ambient_sounds: RefCell::new(None),
             hazard_bounds: RefCell::new(BTreeMap::new()),
             loading_cursor: Cell::new(None),
             script_object_positions: RefCell::new(BTreeMap::new()),
@@ -3519,8 +3585,11 @@ impl ScnScene {
             let scene_type = self.scene_type();
             let mut camera =
                 super::adventure_camera::AdventureCamera::new(position, scene_type == 1);
+            let pal3a = self.asset_mgr.game() == crate::GameType::PAL3A;
+            // PAL3A 528c4f publishes the orbit target; PAL3 53e4ab uses the eye.
+            camera.set_listener_at_target(pal3a);
             // PAL3A's 24-entry table at 0x581074 is only used for type-2 scenes.
-            let mirrored = self.asset_mgr.game() == crate::GameType::PAL3A
+            let mirrored = pal3a
                 && scene_type == 2
                 && self.name().eq_ignore_ascii_case("m19")
                 && matches!(
@@ -3538,6 +3607,48 @@ impl ScnScene {
             .borrow()
             .as_ref()
             .and_then(super::adventure_camera::AdventureCamera::horizontal_direction)
+    }
+
+    pub(crate) fn bind_ambient_sounds(
+        &self,
+        state: &crate::openpal3::states::global_state::GlobalState,
+    ) {
+        let mut sounds = self.ambient_sounds.borrow_mut();
+        if sounds.is_some() {
+            return;
+        }
+        let game = self.asset_mgr.game();
+        *sounds = Some(
+            self.scn_file
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, node)| {
+                    let interval = node.ambient_sound_interval(game)?;
+                    let data = match self.asset_mgr.load_snd_data(&node.name) {
+                        Ok(data) => data,
+                        Err(error) => {
+                            log::warn!("Cannot load field ambience {}: {error}", node.name);
+                            return None;
+                        }
+                    };
+                    let mut source = state.create_sound_source();
+                    source.set_data(data, radiance::audio::Codec::Wav);
+                    source.set_relative(false);
+                    source.set_position([node.position.x, node.position.y, node.position.z]);
+                    source.set_reference_distance(AmbientSound::NEAR);
+                    source.set_max_distance(AmbientSound::FAR);
+                    Some(AmbientSound {
+                        slot,
+                        position: node.position,
+                        interval,
+                        elapsed: 0.,
+                        started_loop: false,
+                        source,
+                    })
+                })
+                .collect(),
+        );
     }
 
     pub(crate) fn update_locked_camera(&self, position: Vec3, delta_sec: f32) {
@@ -3567,6 +3678,15 @@ impl ScnScene {
             return true;
         }
         false
+    }
+
+    pub(crate) fn turn_player_camera_with_wheel(&self, position: Vec3, notches: f32) {
+        if notches != 0. {
+            self.initialize_player_camera(position);
+            if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+                camera.set_wheel_turn(notches);
+            }
+        }
     }
 
     pub(crate) fn update_player_camera(&self, position: Vec3, delta_sec: f32, yaw_input: f32) {

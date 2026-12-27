@@ -44,6 +44,19 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
+    pub(crate) fn ambient_sound_interval(&self, game: GameType) -> Option<f32> {
+        if self.node_type != 43 {
+            return None;
+        }
+        // SCN +0x4c is a signed millisecond count in PAL3 and a float in PAL3A.
+        let millis = match game {
+            GameType::PAL3 => self.ladder_nav_coord1.0 as f32,
+            GameType::PAL3A => f32::from_bits(self.ladder_nav_coord1.0 as u32),
+            _ => return None,
+        };
+        Some(millis.max(0.) * 0.001)
+    }
+
     pub(crate) fn open_door_sound(&self, game: GameType) -> Option<String> {
         let bytes: Vec<_> = self
             .dw184

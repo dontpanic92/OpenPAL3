@@ -24,6 +24,7 @@ pub(super) struct AdventureCamera {
     yaw_remaining: f32,
     town: bool,
     following: bool,
+    listener_at_target: bool,
     world_rotation: Vec3,
 }
 
@@ -80,12 +81,17 @@ impl AdventureCamera {
             yaw_remaining: 0.,
             town,
             following: true,
+            listener_at_target: false,
             world_rotation: Vec3::new_zeros(),
         }
     }
 
     pub(super) fn set_following(&mut self, following: bool) {
         self.following = following;
+    }
+
+    pub(super) fn set_listener_at_target(&mut self, enabled: bool) {
+        self.listener_at_target = enabled;
     }
 
     pub(super) fn apply_scene_entry(
@@ -309,6 +315,18 @@ impl AdventureCamera {
         self.anchor_position = Self::raise_anchor(position, self.town);
     }
 
+    pub(super) fn set_wheel_turn(&mut self, notches: f32) {
+        if self.following
+            && !self.town
+            && self.pose.horizontal_direction.is_none()
+            && notches.is_finite()
+            && notches != 0.
+        {
+            // Both retail input paths replace the pending turn with the polled DirectInput delta.
+            self.yaw_remaining = (notches * 8_f32.to_radians()).clamp(-1.57, 1.57);
+        }
+    }
+
     pub(super) fn advance(
         &mut self,
         position: Vec3,
@@ -361,6 +379,7 @@ impl AdventureCamera {
 
     pub(super) fn apply(&self, camera: &mut Camera) {
         self.pose.apply(camera);
+        camera.set_audio_listener_position(self.listener_at_target.then_some(self.pose.target));
         // The native scene-graph stack left-multiplies X, Y, Z rotations
         // around the world origin. Moving the camera by their inverse keeps
         // gameplay positions and the authored camera pose unmodified.
@@ -877,6 +896,27 @@ mod tests {
         follow.advance(arrival, None, 1., 0., |_| None);
         assert_eq!(follow.pose.target.x, arrival.x);
         assert_eq!(follow.yaw_remaining, 0.);
+    }
+
+    #[test]
+    fn wheel_replaces_pending_turn_and_uses_retail_detent_scale_and_clamp() {
+        let position = Vec3::new_zeros();
+        let mut follow = AdventureCamera::new(position, false);
+        let yaw = follow.pose.yaw;
+        follow.set_wheel_turn(1.);
+        follow.advance(position, None, 1. / 64., 0., |_| None);
+        assert!((follow.pose.yaw - yaw - 4_f32.to_radians()).abs() < 1e-6);
+
+        follow.set_wheel_turn(-2.);
+        follow.advance(position, None, 1. / 32., 0., |_| None);
+        assert!((follow.pose.yaw - yaw + 12_f32.to_radians()).abs() < 1e-6);
+        assert_eq!(follow.yaw_remaining, 0.);
+        follow.set_wheel_turn(30.);
+        assert_eq!(follow.yaw_remaining, 1.57);
+
+        let mut town = AdventureCamera::new(position, true);
+        town.set_wheel_turn(1.);
+        assert_eq!(town.yaw_remaining, 0.);
     }
 
     #[test]

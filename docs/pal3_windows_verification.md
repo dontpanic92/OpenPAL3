@@ -29,6 +29,41 @@ by the PAL3 and PAL3A camera constructors (`0x1002194c` and `0x100213de`).
 Yaobow applies these planes at field scene entry; the widescreen FOV policy
 above is unchanged.
 
+## Field ambience, standing idle, and wheel
+
+Both games use SCN kind 43 for positional ambience. The object name is a
+`snd\<name>.wav` stem and its XYZ is the emitter position. The retail load
+branches (`0x423cbe`–`0x423d96`, `0x423ef6`–`0x423fc9`) set near/far
+distances of 70/1500. The update branches (`0x426eec`–`0x426f85`,
+`0x42acf3`–`0x42ad9a`) read SCN `+0x4c` as milliseconds: a signed integer
+in PAL3, a float in PAL3A. Nonpositive values start an infinite loop when
+in range; positive values wait strictly longer than the authored interval
+while not playing, then attempt one play. The timer resets only when
+playback starts. Day/night ambience comes from the emitters authored into
+each block, not a global night mix. PAL3 Q01/XA contains looping `wc002`
+and both looped and intermittent `wa047`; PAL3A M04/1 has seven looping
+`wc006` emitters. PAL3 listens from the camera eye (`0x53e4ab`), while
+PAL3A listens from the orbit target (`0x528c4f`). Yaobow feeds those
+positions to its spatial mixer; exact Miles attenuation and a
+side-by-side audio comparison remain unverified.
+
+The regular field-input routines first try a standing action after more
+than 30 seconds without movement, then choose another 30–59 second delay
+(`0x41e6b1`–`0x41e707`, `0x41c234`–`0x41c27a`). Movement clears elapsed
+time, not the chosen delay. Dispatchers `0x41bbe0` and `0x418d96` use the
+same native action state and code 44. PAL3 directly names `c08`; PAL3A's
+action-name buffer is not present in the available dump, but its party
+models ship `c08`, which Yaobow uses for both. A missing clip leaves the
+ordinary stance in place. The hosted action is interruptible by movement
+and returns to the normal stance on completion.
+
+In normal non-town field control, a wheel poll replaces pending camera yaw
+with the signed DirectInput wheel delta times `0.0013962634` rad/unit,
+clamped to `[-1.57, 1.57]` radians (`0x41d9ee`–`0x41da73`,
+`0x41b755`–`0x41b7c5`). This is eight degrees per 120-unit detent.
+The field camera eases the remaining turn at 32 per second. The wheel does
+not replace Yaobow's existing continuous keyboard or gamepad turn input.
+
 ## Field portrait HUD
 
 The retail constructors place the PAL3 panel at `(width − 71, 5)` and the

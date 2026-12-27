@@ -204,6 +204,39 @@ struct FieldFootsteps {
     source: Option<Box<dyn AudioMemorySource>>,
 }
 
+struct FieldStandingIdle {
+    elapsed: f32,
+    delay: f32,
+    playback: Option<(i32, u64)>,
+}
+
+impl Default for FieldStandingIdle {
+    fn default() -> Self {
+        Self {
+            elapsed: 0.,
+            delay: 30.,
+            playback: None,
+        }
+    }
+}
+
+impl FieldStandingIdle {
+    fn clear_elapsed(&mut self) {
+        self.elapsed = 0.;
+        self.playback = None;
+    }
+
+    fn advance(&mut self, delta: f32, random: impl FnOnce() -> u32) -> bool {
+        self.elapsed += delta;
+        if self.elapsed <= self.delay {
+            return false;
+        }
+        self.elapsed = 0.;
+        self.delay = (30 + random() % 30) as f32;
+        true
+    }
+}
+
 impl FieldFootsteps {
     fn update(&mut self, cue: Option<&'static str>, state: &GlobalState) {
         if self.cue != cue {
@@ -414,6 +447,18 @@ mod tests {
             assert!(!field_interact_pressed(game, |key| key == FIELD_JUMP_KEY));
         }
         assert!(!field_interact_pressed(crate::GameType::PAL4, |key| key == Key::Space));
+    }
+
+    #[test]
+    fn standing_idle_waits_past_the_threshold_and_keeps_the_new_delay_after_movement() {
+        let mut idle = FieldStandingIdle::default();
+        assert!(!idle.advance(30., || panic!("threshold is strict")));
+        assert!(idle.advance(0.01, || 59));
+        assert!(!idle.advance(50., || panic!("new delay is 59 seconds")));
+        idle.clear_elapsed();
+        assert!(!idle.advance(59., || panic!("movement resets elapsed only")));
+        assert!(idle.advance(0.01, || 30));
+        assert_eq!(idle.delay, 30.);
     }
 
     #[test]
@@ -742,6 +787,7 @@ impl AdventureDirector {
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
                 footsteps: FieldFootsteps::default(),
+                standing_idle: FieldStandingIdle::default(),
                 scene_movement_gate: SceneMovementGate::default(),
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
@@ -882,6 +928,7 @@ impl AdventureDirector {
                 camera_rotation: 0.,
                 hazard_cooldown: 0.,
                 footsteps: FieldFootsteps::default(),
+                standing_idle: FieldStandingIdle::default(),
                 scene_movement_gate: SceneMovementGate::default(),
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
@@ -1171,6 +1218,13 @@ impl IDirectorImpl for AdventureDirector {
         let mut footstep_cue = None;
         let next = props.do_update(effective_dt, &mut footstep_cue);
         props.update_field_footsteps(footstep_cue);
+        if props.sce_vm.state().asset_mgr().game().is_pal3_family()
+            && let Some(scene) = props.scene_manager.scn_scene()
+        {
+            scene
+                .inner::<ScnScene>()
+                .bind_ambient_sounds(props.sce_vm.global_state());
+        }
         if props.sce_vm.state().switch_loading() {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
@@ -1350,6 +1404,7 @@ struct AdventureDirectorProps {
     camera_rotation: f32,
     hazard_cooldown: f32,
     footsteps: FieldFootsteps,
+    standing_idle: FieldStandingIdle,
     scene_movement_gate: SceneMovementGate,
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
@@ -2959,6 +3014,7 @@ impl AdventureDirectorProps {
 
     fn latch_scene_movement(&mut self) {
         if self.sce_vm.state().asset_mgr().game().is_pal3_family() {
+            self.standing_idle.clear_elapsed();
             self.field_mouse = FieldMouseMovement::default();
             self.scene_movement_gate
                 .latch(MovementInput::sample(&*self.input_engine.borrow()));
@@ -3118,6 +3174,14 @@ impl AdventureDirectorProps {
         );
 
         let has_movement_input = moving_direction.norm() > 0.5;
+        let can_wait = game.is_pal3_family()
+            && !has_movement_input
+            && controller.is_active()
+            && !scn.treasure_mouse_active()
+            && !self.sce_vm.is_busy();
+        if !can_wait {
+            self.standing_idle.clear_elapsed();
+        }
         if has_movement_input && let Some(target_position) = target_position {
             if walking {
                 controller.walk();
@@ -3147,7 +3211,19 @@ impl AdventureDirectorProps {
                     }
                 }
             }
-            controller.idle();
+            let standing = can_wait
+                && self.standing_idle.playback == Some((role_id, controller.playback_id()))
+                && controller.state() == RoleState::PlayingAnimation;
+            if !standing {
+                controller.idle();
+            }
+            if can_wait
+                && self.standing_idle.advance(delta_sec, rand::random::<u32>)
+                && !standing
+                && controller.try_play_anim("c08", RoleAnimationRepeatMode::Repeat(1))
+            {
+                self.standing_idle.playback = Some((role_id, controller.playback_id()));
+            }
         }
         has_movement_input
     }
@@ -3910,6 +3986,7 @@ impl AdventureDirectorProps {
                 );
             }
             if interaction_locked {
+                self.standing_idle.clear_elapsed();
                 if let Some((entity, _)) = &player
                     && self.sce_vm.has_active_script()
                 {
@@ -3918,6 +3995,7 @@ impl AdventureDirectorProps {
                 return None;
             }
             if !adv_enabled || mechanism_locked {
+                self.standing_idle.clear_elapsed();
                 scene.clear_ground_control();
                 if let Some((entity, _)) = player {
                     let position = entity.transform().borrow().position();
@@ -4217,6 +4295,9 @@ impl AdventureDirectorProps {
                 // per-press steps as part of modernizing the controls.
                 let keyboard = i8::from(input.get_key_state(Key::A).is_down())
                     - i8::from(input.get_key_state(Key::D).is_down());
+                if !self.ui.ui().io().want_capture_mouse {
+                    scn.turn_player_camera_with_wheel(position, input.get_mouse_wheel());
+                }
                 scn.update_player_camera(position, delta_sec, stick + f32::from(keyboard));
             }
         }
