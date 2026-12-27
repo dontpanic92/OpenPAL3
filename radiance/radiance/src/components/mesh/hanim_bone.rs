@@ -19,6 +19,10 @@ use super::skinned_mesh::AnimKeyFrame;
 /// acos/sin and unnormalized quaternion matrices) plug in from game crates.
 pub trait BoneInterpolator {
     fn sample_matrix(&self, frames: &[AnimKeyFrame], time: f32) -> Option<Mat44>;
+
+    fn sample_matrix_on_track(&self, track: &BoneKeyframeTrack, time: f32) -> Option<Mat44> {
+        self.sample_matrix(&track.frames, time)
+    }
 }
 
 /// Standard quaternion slerp + position lerp bone interpolator.
@@ -28,6 +32,11 @@ pub struct DefaultBoneInterpolator;
 impl BoneInterpolator for DefaultBoneInterpolator {
     fn sample_matrix(&self, frames: &[AnimKeyFrame], time: f32) -> Option<Mat44> {
         let pose = sample_pose(frames, time)?;
+        Some(pose_to_matrix(&pose))
+    }
+
+    fn sample_matrix_on_track(&self, track: &BoneKeyframeTrack, time: f32) -> Option<Mat44> {
+        let pose = track.sample_pose(time)?;
         Some(pose_to_matrix(&pose))
     }
 }
@@ -44,10 +53,59 @@ ComObject_HAnimBoneComponent!(super::HAnimBoneComponent);
 struct HAnimBoneProps {
     bond_pose: Mat44,
     local_rotation_offset: Option<Mat44>,
-    frames: Vec<AnimKeyFrame>,
+    track: BoneKeyframeTrack,
     last_time: f32,
     max_time: f32,
     interpolator: Rc<dyn BoneInterpolator>,
+}
+
+/// An installed bone track with a reusable interval for ordered playback.
+#[derive(Default)]
+pub struct BoneKeyframeTrack {
+    frames: Vec<AnimKeyFrame>,
+    sorted_cursor: Cell<Option<usize>>,
+}
+
+impl BoneKeyframeTrack {
+    fn new(frames: Vec<AnimKeyFrame>) -> Self {
+        let sorted = frames
+            .first()
+            .is_some_and(|frame| frame.timestamp.is_finite())
+            && frames.windows(2).all(|pair| {
+                pair[1].timestamp.is_finite() && pair[0].timestamp <= pair[1].timestamp
+            });
+        Self {
+            frames,
+            sorted_cursor: Cell::new(sorted.then_some(0)),
+        }
+    }
+
+    fn sample_segment(&self, time: f32) -> (usize, usize, f32) {
+        let Some(cursor) = self.sorted_cursor.get() else {
+            return sample_frames(&self.frames, time);
+        };
+
+        let frames = &self.frames;
+        let last = frames.len() - 1;
+        let contains = |index: usize| {
+            frames[index].timestamp <= time && (index == last || time < frames[index + 1].timestamp)
+        };
+        let from = if contains(cursor) {
+            cursor
+        } else if cursor < last && contains(cursor + 1) {
+            cursor + 1
+        } else {
+            frames
+                .partition_point(|frame| frame.timestamp <= time)
+                .saturating_sub(1)
+        };
+        self.sorted_cursor.set(Some(from));
+        frame_segment(frames, time, from)
+    }
+
+    fn sample_pose(&self, time: f32) -> Option<AnimKeyFrame> {
+        pose_from_segment(&self.frames, self.sample_segment(time))
+    }
 }
 
 /// Select the keyframe segment containing `time` and the interpolation factor
@@ -58,9 +116,8 @@ struct HAnimBoneProps {
 /// `from_index` itself at the end of the list), and `pct` is the clamped
 /// `[0, 1]` blend factor across the segment's *duration*.
 ///
-/// Extracted as a pure function so the off-by-one / denominator behaviour can
-/// be unit-tested without an entity. `frames` is assumed non-empty and sorted
-/// by ascending `timestamp` (the loaders guarantee both).
+/// Also accepts unvalidated tracks, preserving the last matching key even
+/// when timestamps are unordered.
 pub fn sample_frames(frames: &[AnimKeyFrame], time: f32) -> (usize, usize, f32) {
     if frames.is_empty() {
         return (0, 0, 0.);
@@ -71,6 +128,10 @@ pub fn sample_frames(frames: &[AnimKeyFrame], time: f32) -> (usize, usize, f32) 
         .rposition(|t| t.timestamp <= time)
         .unwrap_or(0);
 
+    frame_segment(frames, time, from_index)
+}
+
+fn frame_segment(frames: &[AnimKeyFrame], time: f32, from_index: usize) -> (usize, usize, f32) {
     let next_index = (from_index + 1).min(frames.len() - 1);
 
     let from_ts = frames[from_index].timestamp;
@@ -86,7 +147,13 @@ pub fn sample_frames(frames: &[AnimKeyFrame], time: f32) -> (usize, usize, f32) 
 }
 
 pub(super) fn sample_pose(frames: &[AnimKeyFrame], time: f32) -> Option<AnimKeyFrame> {
-    let (from, to, weight) = sample_frames(frames, time);
+    pose_from_segment(frames, sample_frames(frames, time))
+}
+
+fn pose_from_segment(
+    frames: &[AnimKeyFrame],
+    (from, to, weight): (usize, usize, f32),
+) -> Option<AnimKeyFrame> {
     frames
         .get(from)
         .map(|from| blend_pose(from, &frames[to], weight))
@@ -121,7 +188,7 @@ impl HAnimBoneProps {
         // `clear_animation` installs an empty track, and some shipped
         // animations carry fewer tracks than the armature has bones.
         // A bone with no keys simply keeps whatever pose it has.
-        if self.frames.is_empty() {
+        if self.track.frames.is_empty() {
             return;
         }
 
@@ -140,7 +207,7 @@ impl HAnimBoneProps {
 
         if let Some(mut matrix) = self
             .interpolator
-            .sample_matrix(&self.frames, self.last_time)
+            .sample_matrix_on_track(&self.track, self.last_time)
         {
             if let Some(offset) = &self.local_rotation_offset {
                 matrix.multiply(offset);
@@ -166,7 +233,7 @@ impl HAnimBoneComponent {
     }
 
     pub(super) fn start_pose(&self) -> Option<AnimKeyFrame> {
-        sample_pose(&self.props.borrow().frames, 0.)
+        self.props.borrow().track.sample_pose(0.)
     }
 
     pub(super) fn publish_blended_pose(&self, from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) {
@@ -185,7 +252,7 @@ impl HAnimBoneComponent {
             props: RefCell::new(HAnimBoneProps {
                 bond_pose: Mat44::new_identity(),
                 local_rotation_offset: None,
-                frames: vec![],
+                track: BoneKeyframeTrack::default(),
                 last_time: 0.,
                 max_time: 0.,
                 interpolator: Rc::new(DefaultBoneInterpolator),
@@ -215,7 +282,7 @@ impl HAnimBoneComponent {
         let max_time = keyframes.last().map(|f| f.timestamp).unwrap_or(0.);
         let mut props = self.props.borrow_mut();
         props.max_time = max_time;
-        props.frames = keyframes;
+        props.track = BoneKeyframeTrack::new(keyframes);
     }
 
     /// Snap the bone back to its first keyframe (`t = 0.0`) and clear
@@ -223,10 +290,10 @@ impl HAnimBoneComponent {
     /// instead of replaying on the next frame.
     pub fn reset_to_start_and_clear(&self) {
         let mut props = self.props.borrow_mut();
-        if !props.frames.is_empty() {
+        if !props.track.frames.is_empty() {
             props.last_time = 0.;
             props.update(self.entity.clone(), 0.);
-            props.frames.clear();
+            props.track = BoneKeyframeTrack::default();
             props.max_time = 0.;
         }
     }
@@ -277,12 +344,67 @@ impl IComponentImpl for HAnimBoneComponent {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, delta_sec: f32) {
-        if self.armature_clock.get() || self.props.borrow().frames.is_empty() {
+        if self.armature_clock.get() || self.props.borrow().track.frames.is_empty() {
             return;
         }
 
         self.props
             .borrow_mut()
             .update(self.entity.clone(), delta_sec);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_cursor_preserves_legacy_segments() {
+        for timestamps in [
+            &[][..],
+            &[0.25],
+            &[0.0, 0.25, 0.5, 0.5, 0.75, 1.0],
+            &[0.25, 0.0, 0.5, 1.0, 0.75],
+            &[0.0, f32::NAN, 1.0],
+            &[f32::NEG_INFINITY, 0.0, f32::INFINITY],
+        ] {
+            let track = BoneKeyframeTrack::new(
+                timestamps
+                    .iter()
+                    .map(|&timestamp| AnimKeyFrame {
+                        rotation: Quaternion::new(0., 0., 0., 1.),
+                        position: Vec3::new(0., 0., 0.),
+                        timestamp,
+                    })
+                    .collect(),
+            );
+            for time in [
+                -1.0,
+                0.0,
+                0.1,
+                0.25,
+                0.3,
+                0.5,
+                0.6,
+                1.0,
+                1.0,
+                0.0,
+                0.75,
+                0.25,
+                f32::NAN,
+                0.5,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let (from, to, weight) = track.sample_segment(time);
+                let expected = sample_frames(&track.frames, time);
+                assert_eq!((from, to), (expected.0, expected.1));
+                if expected.2.is_nan() {
+                    assert!(weight.is_nan());
+                } else {
+                    assert_eq!(weight.to_bits(), expected.2.to_bits());
+                }
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 use super::buffer::{Buffer, BufferType};
 use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
-use crate::components::mesh::skinned_mesh::SkinMatrix;
+use crate::components::mesh::skinned_mesh::{SkinMatrix, accumulate};
 use crate::math::{Mat44, Vec3};
 use crate::rendering::render_object::{CameraClipSample, camera_clip_sample};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
@@ -20,6 +20,9 @@ pub struct VulkanRenderObject {
     vertex_revision: Cell<u64>,
     shadow_pose: OnceCell<ShadowPose>,
     first_joint_shadow: OnceCell<FirstJointShadow>,
+    weighted_skin: OnceCell<Vec<WeightedSkinVertex>>,
+    weighted_skin_buffer: OnceCell<Buffer>,
+    weighted_pose: RefCell<Option<(Rc<Vec<SkinMatrix>>, u32)>>,
 
     dub_manager: Arc<DynamicUniformBufferManager>,
     descriptor_manager: Rc<DescriptorManager>,
@@ -60,6 +63,100 @@ pub(super) struct FirstJointVertex {
     pub(super) position: [f32; 3],
     pub(super) uv: [f32; 2],
     pub(super) joint: u32,
+}
+
+#[repr(C)]
+pub(super) struct WeightedSkinVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    pub(super) joints: [u32; 4],
+    pub(super) weights: [f32; 4],
+}
+
+fn exact_weighted_bounds(
+    vertices: &[WeightedSkinVertex],
+    palette: &[SkinMatrix],
+) -> ([f32; 3], [f32; 3]) {
+    let posed = |vertex: &WeightedSkinVertex| {
+        let [x, y, z] = vertex.position;
+        let bind = Vec3::new(x, y, z);
+        let mut position = Vec3::new(0., 0., 0.);
+        // Admission guarantees affine matrices and weights that are not
+        // rescaled on the CPU. Preserve slot order, including sparse slots.
+        for (joint, weight) in vertex.joints.into_iter().zip(vertex.weights) {
+            if weight != 0.0 {
+                accumulate(
+                    &mut position,
+                    weight,
+                    palette[joint as usize].affine_position(&bind),
+                );
+            }
+        }
+        [position.x, position.y, position.z]
+    };
+    let (first, rest) = vertices.split_first().expect("validated weighted vertices");
+    let mut min = posed(first);
+    let mut max = min;
+    for vertex in rest {
+        let point = posed(vertex);
+        for axis in 0..3 {
+            if point[axis] < min[axis] {
+                min[axis] = point[axis];
+            } else if point[axis] > max[axis] {
+                max[axis] = point[axis];
+            }
+        }
+    }
+    (min, max)
+}
+
+#[cfg(test)]
+#[test]
+fn weighted_alpha_sort_bounds_preserve_sparse_and_near_unit_blends() {
+    let vertex = |position, joints, weights| WeightedSkinVertex {
+        position,
+        joints,
+        weights,
+        normal: [0.; 3],
+        uv: [0.; 2],
+    };
+    let a = Vec3::new(-2., 3., 6.);
+    let b = Vec3::new(7., -1., 2.);
+    let vertices = [
+        vertex(
+            [a.x, a.y, a.z],
+            [1, u32::MAX, 0, 1],
+            [0.5, 0., 0.375, 0.12495],
+        ),
+        vertex(
+            [b.x, b.y, b.z],
+            [1, u32::MAX, u32::MAX, u32::MAX],
+            [0.99995, -0., 0., 0.],
+        ),
+    ];
+    let mut second = Mat44::new_identity();
+    second[0][2] = 0.31;
+    second[1][3] = -7.2;
+    second[2][3] = 2.4;
+    let palette = [
+        SkinMatrix::new(Mat44::new_identity()),
+        SkinMatrix::new(second),
+    ];
+    let (min, max) = exact_weighted_bounds(&vertices, &palette);
+    let mut blended = Vec3::new(0., 0., 0.);
+    accumulate(&mut blended, 0.5, palette[1].position(&a));
+    accumulate(&mut blended, 0.375, palette[0].position(&a));
+    accumulate(&mut blended, 0.12495, palette[1].position(&a));
+    let near_unit = Vec3::scalar_mul(0.99995, &palette[1].position(&b));
+    assert_eq!(
+        min.map(f32::to_bits),
+        [blended.x, near_unit.y, near_unit.z].map(f32::to_bits)
+    );
+    assert_eq!(
+        max.map(f32::to_bits),
+        [near_unit.x, blended.y, blended.z].map(f32::to_bits)
+    );
 }
 
 struct FirstJointShadow {
@@ -217,6 +314,7 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
+        self.weighted_pose.borrow_mut().take();
         updater(self.vertices.borrow_mut());
         self.vertex_revision
             .set(self.vertex_revision.get().wrapping_add(1));
@@ -318,6 +416,9 @@ impl VulkanRenderObject {
             vertex_revision: Cell::new(0),
             shadow_pose: OnceCell::new(),
             first_joint_shadow: OnceCell::new(),
+            weighted_skin: OnceCell::new(),
+            weighted_skin_buffer: OnceCell::new(),
+            weighted_pose: RefCell::new(None),
             dub_manager: dub_manager.clone(),
             vertex_buffer,
             index_buffer,
@@ -423,6 +524,82 @@ impl VulkanRenderObject {
 
     pub(super) fn first_joint_palette(&self) -> Option<Rc<Vec<SkinMatrix>>> {
         self.first_joint_shadow.get()?.palette.borrow().clone()
+    }
+
+    pub(crate) fn supports_weighted_skin(&self) -> bool {
+        let material = self.material();
+        material.program_spec().desc().vulkan.has_weighted_skin()
+            && (matches!(
+                material.key().blend,
+                BlendMode::Opaque | BlendMode::AlphaTest
+            ) || self.weighted_skin_needs_exact_bounds())
+            && self.follow_up.is_none()
+            && !self.has_camera_clip()
+    }
+
+    pub(crate) fn weighted_skin_needs_exact_bounds(&self) -> bool {
+        self.material().key().blend == BlendMode::AlphaBlend
+            && self.material().params().two_pass_alpha_split.is_some()
+    }
+
+    pub(crate) fn set_weighted_skin(
+        &self,
+        bind: &VertexBuffer,
+        indices: &[[usize; 4]],
+        weights: &[[f32; 4]],
+        palette: &Rc<Vec<SkinMatrix>>,
+        influence_count: u32,
+        bounds: ([f32; 3], [f32; 3]),
+    ) {
+        let vertices = self.weighted_skin.get_or_init(|| {
+            (0..bind.count())
+                .map(|i| {
+                    let p = bind.position(i).expect("weighted bind position");
+                    let n = bind.normal(i).expect("weighted bind normal");
+                    let uv = bind.tex_coord(i).expect("weighted bind UV");
+                    WeightedSkinVertex {
+                        position: [p.x, p.y, p.z],
+                        normal: [n.x, n.y, n.z],
+                        uv: [uv.x, uv.y],
+                        joints: indices[i].map(|id| u32::try_from(id).unwrap_or(u32::MAX)),
+                        weights: weights[i],
+                    }
+                })
+                .collect()
+        });
+        *self.weighted_pose.borrow_mut() = Some((palette.clone(), influence_count));
+        let exact = self.weighted_skin_needs_exact_bounds();
+        let (min, max) = if exact {
+            let _timer = crate::perf::timer("mesh.skin_alpha_sort_bounds_ns");
+            exact_weighted_bounds(vertices, palette)
+        } else {
+            bounds
+        };
+        self.local_aabb.set(Some((min, max)));
+        self.local_centroid.set(std::array::from_fn(|i| {
+            if exact {
+                0.5 * (min[i] + max[i])
+            } else {
+                min[i] * 0.5 + max[i] * 0.5
+            }
+        }));
+    }
+
+    pub(super) fn weighted_skin_palette(&self) -> Option<(Rc<Vec<SkinMatrix>>, u32)> {
+        self.weighted_pose.borrow().clone()
+    }
+
+    pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<vk_mem::Allocator>) -> vk::Buffer {
+        self.weighted_skin_buffer
+            .get_or_init(|| {
+                Buffer::new_dynamic_buffer_with_data(
+                    allocator,
+                    BufferType::Vertex,
+                    self.weighted_skin.get().expect("weighted bind vertices"),
+                )
+                .expect("allocate weighted bind vertex buffer")
+            })
+            .vk_buffer()
     }
 
     pub(super) fn first_joint_vertex_buffer(

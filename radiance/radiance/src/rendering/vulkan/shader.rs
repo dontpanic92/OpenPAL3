@@ -2,6 +2,7 @@ use super::device::Device;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
 use crate::rendering::{ProgramDesc, ProgramSpec, Shader, VulkanProgramArtifacts};
 use ash::vk;
+use std::cell::OnceCell;
 use std::error::Error;
 use std::rc::Rc;
 
@@ -9,6 +10,8 @@ pub struct VulkanShader {
     device: Rc<Device>,
     vertex_component_layout: VertexComponentsLayout,
     vert_shader: vk::ShaderModule,
+    weighted_vert: Option<&'static [u8]>,
+    weighted_module: OnceCell<vk::ShaderModule>,
     frag_shader: vk::ShaderModule,
     name: String,
 }
@@ -21,10 +24,20 @@ impl Shader for VulkanShader {
 
 impl VulkanShader {
     pub fn from_desc(desc: &ProgramDesc, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
-        let VulkanProgramArtifacts::Spirv { vert, frag } = desc.vulkan else {
-            return Err(format!("program '{}' has no Vulkan SPIR-V artifacts", desc.id).into());
+        let (vert, frag, weighted) = match desc.vulkan {
+            VulkanProgramArtifacts::Spirv { vert, frag } => (vert, frag, None),
+            VulkanProgramArtifacts::SpirvWithWeightedSkin {
+                vert,
+                frag,
+                weighted_vert,
+            } => (vert, frag, Some(weighted_vert)),
+            VulkanProgramArtifacts::Unsupported => {
+                return Err(format!("program '{}' has no Vulkan SPIR-V artifacts", desc.id).into());
+            }
         };
-        Self::from_parts(desc.id, vert, frag, desc.vertex_components, device)
+        let mut shader = Self::from_parts(desc.id, vert, frag, desc.vertex_components, device)?;
+        shader.weighted_vert = weighted;
+        Ok(shader)
     }
 
     pub fn from_spec(spec: ProgramSpec, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
@@ -45,6 +58,8 @@ impl VulkanShader {
             device,
             vertex_component_layout: VertexComponentsLayout::from_components(components),
             vert_shader,
+            weighted_vert: None,
+            weighted_module: OnceCell::new(),
             frag_shader,
             name: name.to_owned(),
         })
@@ -146,6 +161,16 @@ impl VulkanShader {
         self.vert_shader
     }
 
+    pub(super) fn weighted_vertex_module(&self) -> vk::ShaderModule {
+        *self.weighted_module.get_or_init(|| {
+            Self::create_shader_module_from_memory(
+                &self.device,
+                self.weighted_vert.expect("weighted skin shader artifact"),
+            )
+            .expect("create weighted skin vertex shader module")
+        })
+    }
+
     pub fn vk_frag_shader_module(&self) -> vk::ShaderModule {
         self.frag_shader
     }
@@ -184,6 +209,9 @@ impl VulkanShader {
 
 impl Drop for VulkanShader {
     fn drop(&mut self) {
+        if let Some(module) = self.weighted_module.take() {
+            self.device.destroy_shader_module(module);
+        }
         self.device.destroy_shader_module(self.vert_shader);
         self.device.destroy_shader_module(self.frag_shader);
     }

@@ -53,6 +53,16 @@ fn main() {
             build_vulkan_shader(shader);
         }
     }
+    if cfg!(feature = "pal5-runtime") && radiance_shader_build::target_supports_vulkan() {
+        let shader_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        radiance_shader_build::compile_vulkan_shader_variant(
+            &shader_dir,
+            "openpal5/pal5_actor_lit.vert",
+            &out_path("pal5_actor_lit_weighted.vert.spv"),
+            &[],
+            &["PAL5_WEIGHTED_SKIN=1"],
+        );
+    }
     if cfg!(feature = "pal4") && radiance_shader_build::target_supports_vulkan() {
         build_vulkan_shader("openpal4/pal4_environment.vert");
         build_vulkan_shader("openpal4/pal4_environment.frag");

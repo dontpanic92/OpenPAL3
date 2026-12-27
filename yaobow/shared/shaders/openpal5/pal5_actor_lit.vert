@@ -3,6 +3,9 @@
 #extension GL_GOOGLE_include_directive : require
 #include "tree_wind.glsl"
 #include "pal5_point_light.glsl"
+#ifdef PAL5_WEIGHTED_SKIN
+#include "pal5_weighted_skin.glsl"
+#endif
 
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
@@ -62,15 +65,21 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, 0.0, 0, 1.0));
 
 void main() {
+    vec3 posedPosition = position;
+    vec3 posedNormal = normal;
+#ifdef PAL5_WEIGHTED_SKIN
+    pal5WeightedSkin(perInstanceUbo.skinPaletteRange.x, perInstanceUbo.skinPaletteRange.y,
+                    position, normal, posedPosition, posedNormal);
+#endif
     // Radiance uses the row-vector convention (`v * M`), so the world
     // position is `position * model` and direction vectors transform by the
     // upper-left 3x3 as `n * mat3(model)`.
-    vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    vec4 world = vec4(posedPosition, 1.0) * perInstanceUbo.model;
     world.xyz += treeWindCorrection(world.xyz);
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
 
     fragWorldPos = world.xyz;
-    fragNormal = normalize(normal * mat3(perInstanceUbo.model));
+    fragNormal = normalize(posedNormal * mat3(perInstanceUbo.model));
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 
     if (VERTEX_GLOSS || PAL5_SKIN) {

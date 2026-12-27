@@ -47,6 +47,16 @@ impl PerInstanceUniformBuffer {
         self
     }
 
+    pub(super) fn with_weighted_palette(mut self, base: u32, influence_count: u32) -> Self {
+        self.quad_eye_depth = [
+            f32::from_bits(base),
+            f32::from_bits(influence_count),
+            0.,
+            0.,
+        ];
+        self
+    }
+
     pub(crate) fn with_tree_wind(mut self, wind: Option<TreeWind>) -> Self {
         if let Some(TreeWind {
             root,

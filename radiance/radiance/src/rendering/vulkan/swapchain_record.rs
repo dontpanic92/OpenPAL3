@@ -314,8 +314,9 @@ impl SwapChain {
                     .program(object_material.program_spec().desc().key())
                     .map(|program| (binding, program))
             });
+            let (vb, models, weighted) = dub_manager.color_draw_buffers(object);
             let key = (
-                pipelines.pipeline_key(object_material, split_tail),
+                pipelines.pipeline_key(object_material, split_tail, weighted),
                 replacement.map(|(_, program)| program.key()),
             );
             if Some(key) != last_key {
@@ -323,11 +324,12 @@ impl SwapChain {
                     pipelines.pipeline_for_projected_draw(
                         object_material,
                         split_tail,
+                        weighted,
                         program,
                         binding.layout,
                     )
                 } else {
-                    pipelines.pipeline_for_draw(object_material, split_tail)
+                    pipelines.pipeline_for_draw(object_material, split_tail, weighted)
                 };
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
                 device.cmd_bind_pipeline(
@@ -340,7 +342,6 @@ impl SwapChain {
             }
 
             let index_buffer = object.index_buffer();
-            let vb = dub_manager.vertex_buffer(object);
             let ib = index_buffer.vk_buffer();
             if vb != last_vertex_buffer {
                 device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
@@ -369,7 +370,7 @@ impl SwapChain {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline_layout,
                 1,
-                &[dub_manager.descriptor_set(), texture_set],
+                &[models, texture_set],
                 &[dub_manager.get_offset(object.dub_index()) as u32],
             );
             if let Some((binding, _)) = replacement {

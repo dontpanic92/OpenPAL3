@@ -17,8 +17,8 @@ pub struct PipelineManager {
     _depth_format: vk::Format,
     extent: vk::Extent2D,
     render_pass: RenderPass,
-    pipelines: HashMap<(MaterialKey, bool, bool, SkinAlphaPass), Pipeline>,
-    projected_pipelines: HashMap<(MaterialKey, ProgramKey, SkinAlphaPass), Pipeline>,
+    pipelines: HashMap<(MaterialKey, bool, bool, SkinAlphaPass, bool), Pipeline>,
+    projected_pipelines: HashMap<(MaterialKey, ProgramKey, SkinAlphaPass, bool), Pipeline>,
     scatter_source: bool,
     water_mask: bool,
 }
@@ -92,7 +92,8 @@ impl PipelineManager {
         &self,
         material: &VulkanMaterial,
         split_tail: bool,
-    ) -> (MaterialKey, bool, bool, SkinAlphaPass) {
+        weighted: bool,
+    ) -> (MaterialKey, bool, bool, SkinAlphaPass, bool) {
         let alpha = match (
             self.strict_alpha_coverage(material),
             self.skin_alpha_split(material),
@@ -108,6 +109,7 @@ impl PipelineManager {
             self.scatter_source,
             is_harbor_water(material),
             alpha,
+            weighted,
         )
     }
 
@@ -116,16 +118,17 @@ impl PipelineManager {
     }
 
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
-        self.pipeline_for_draw(material, false)
+        self.pipeline_for_draw(material, false, false)
     }
 
     pub(super) fn pipeline_for_draw(
         &mut self,
         material: &VulkanMaterial,
         split_tail: bool,
+        weighted: bool,
     ) -> &Pipeline {
-        let key = self.pipeline_key(material, split_tail);
-        let (_, scatter_source, _, skin_alpha_pass) = key;
+        let key = self.pipeline_key(material, split_tail, weighted);
+        let (_, scatter_source, _, skin_alpha_pass, _) = key;
         if !self.pipelines.contains_key(&key) {
             self.pipelines.insert(
                 key,
@@ -138,6 +141,7 @@ impl PipelineManager {
                     scatter_source,
                     self.water_mask,
                     skin_alpha_pass,
+                    weighted,
                     None,
                 ),
             );
@@ -150,12 +154,13 @@ impl PipelineManager {
         &mut self,
         material: &VulkanMaterial,
         split_tail: bool,
+        weighted: bool,
         program: &'static ProgramDesc,
         layout: vk::DescriptorSetLayout,
     ) -> &Pipeline {
-        let alpha = self.pipeline_key(material, split_tail).3;
+        let alpha = self.pipeline_key(material, split_tail, weighted).3;
         self.projected_pipelines
-            .entry((*material.key(), program.key(), alpha))
+            .entry((*material.key(), program.key(), alpha, weighted))
             .or_insert_with(|| {
                 Pipeline::new(
                     self.device.clone(),
@@ -166,6 +171,7 @@ impl PipelineManager {
                     self.scatter_source,
                     self.water_mask,
                     alpha,
+                    weighted,
                     Some((program, layout)),
                 )
             })

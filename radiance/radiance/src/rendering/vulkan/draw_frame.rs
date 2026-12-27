@@ -33,6 +33,7 @@ struct FrameObject {
     revision: u64,
     shadow_vertices: Option<(Buffer, u64)>,
     first_joint_shadow: Option<(vk::Buffer, [u32; 2])>,
+    weighted_skin: Option<vk::Buffer>,
 }
 
 type ShadowJoint = [[f32; 4]; 4];
@@ -191,8 +192,10 @@ impl DrawFrame {
         let mut count = 0u64;
         let visible_timer = crate::perf::timer("vulkan.prepare.color_ns");
         for (object, instance) in visible {
-            self.prepare_object(object);
             let mut instance = *instance;
+            if let Some((base, influences)) = self.prepare_object(object) {
+                instance = instance.with_weighted_palette(base, influences);
+            }
             let key = object.material().key();
             let params = object.material().params();
             let program_spec = object.material().program_spec();
@@ -278,12 +281,12 @@ impl DrawFrame {
                     *world.matrix()
                 };
                 for object in component.vulkan_render_objects() {
-                    self.prepare_object(object);
+                    let mut instance = PerInstanceUniformBuffer::_new(world.matrix());
+                    if let Some((base, influences)) = self.prepare_object(object) {
+                        instance = instance.with_weighted_palette(base, influences);
+                    }
                     self.prepare_shadow_object(object, false);
-                    self.instances.push((
-                        object.dub_index(),
-                        PerInstanceUniformBuffer::_new(world.matrix()),
-                    ));
+                    self.instances.push((object.dub_index(), instance));
                     self.instances.push((
                         object.shadow_dub_index(),
                         PerInstanceUniformBuffer::_new(&shadow),
@@ -622,8 +625,13 @@ impl DrawFrame {
         Ok(())
     }
 
-    fn prepare_object(&mut self, object: &Rc<VulkanRenderObject>) {
-        self.prepare_object_vertices(object, true);
+    fn prepare_object(&mut self, object: &Rc<VulkanRenderObject>) -> Option<(u32, u32)> {
+        let weighted = object.weighted_skin_palette();
+        let bind_buffer = weighted
+            .as_ref()
+            .map(|_| object.weighted_skin_buffer(&self.allocator));
+        self.prepare_object_vertices(object, weighted.is_none())
+            .weighted_skin = bind_buffer;
         let material = object.material_rc();
         self.try_prepare_material(material)
             .expect("prepare frame material");
@@ -631,9 +639,17 @@ impl DrawFrame {
             self.try_prepare_material(material)
                 .expect("prepare ordered material pass");
         }
+        weighted.map(|(palette, influences)| {
+            crate::perf::count("vulkan.gpu_weighted_skin_draw_objects", 1);
+            (self.palette_offset(&palette), influences)
+        })
     }
 
-    fn prepare_object_vertices(&mut self, object: &Rc<VulkanRenderObject>, color: bool) {
+    fn prepare_object_vertices(
+        &mut self,
+        object: &Rc<VulkanRenderObject>,
+        color: bool,
+    ) -> &mut FrameObject {
         let key = Rc::as_ptr(object) as usize;
         self.used_objects.insert(key);
         let revision = object.vertex_revision();
@@ -643,6 +659,7 @@ impl DrawFrame {
             revision: 0,
             shadow_vertices: None,
             first_joint_shadow: None,
+            weighted_skin: None,
         });
         if color && object.has_dynamic_vertices() {
             if let Some(buffer) = &mut entry.vertices {
@@ -661,6 +678,7 @@ impl DrawFrame {
             }
             entry.revision = revision;
         }
+        entry
     }
 
     fn prepare_shadow_object(&mut self, object: &Rc<VulkanRenderObject>, shadow_only: bool) {
@@ -674,30 +692,27 @@ impl DrawFrame {
                     .expect("prepare cutout shadow material");
             }
         }
-        let entry = self
-            .objects
-            .get_mut(&(Rc::as_ptr(object) as usize))
-            .unwrap();
-        entry.first_joint_shadow = palette.map(|palette| {
-            let offset = *self
-                .shadow_palette_offsets
-                .entry(Rc::as_ptr(&palette) as usize)
-                .or_insert_with(|| {
-                    let offset = self.shadow_palette_rows.len() as u32;
-                    self.shadow_palette_rows
-                        .extend(palette.iter().map(|joint| joint.shadow_gpu_rows()));
-                    offset
-                });
+        let palette = palette.map(|palette| {
+            let offset = self.palette_offset(&palette);
             (
                 object.first_joint_vertex_buffer(&self.allocator),
                 [offset, palette.len() as u32],
             )
         });
+        let entry = self
+            .objects
+            .get_mut(&(Rc::as_ptr(object) as usize))
+            .unwrap();
+        if shadow_only {
+            entry.weighted_skin = None;
+        }
+        entry.first_joint_shadow = palette;
         if entry.first_joint_shadow.is_some() {
             entry.shadow_vertices = None;
             crate::perf::count("vulkan.gpu_shadow_casters", 1);
             return;
         }
+
         let Some((vertices, revision)) = shadow else {
             return;
         };
@@ -715,6 +730,21 @@ impl DrawFrame {
             .expect("allocate frame shadow vertex buffer");
             entry.shadow_vertices = Some((buffer, revision));
         }
+    }
+
+    fn palette_offset(
+        &mut self,
+        palette: &Rc<Vec<crate::components::mesh::skinned_mesh::SkinMatrix>>,
+    ) -> u32 {
+        *self
+            .shadow_palette_offsets
+            .entry(Rc::as_ptr(palette) as usize)
+            .or_insert_with(|| {
+                let offset = self.shadow_palette_rows.len() as u32;
+                self.shadow_palette_rows
+                    .extend(palette.iter().map(|joint| joint.shadow_gpu_rows()));
+                offset
+            })
     }
 
     fn upload_shadow_palettes(&mut self) {
@@ -799,7 +829,10 @@ impl DrawFrame {
     }
 
     pub fn vertex_buffer(&self, object: &VulkanRenderObject) -> vk::Buffer {
-        let entry = &self.objects[&(object as *const _ as usize)];
+        Self::cpu_vertex_buffer(&self.objects[&(object as *const _ as usize)])
+    }
+
+    fn cpu_vertex_buffer(entry: &FrameObject) -> vk::Buffer {
         entry
             .vertices
             .as_ref()
@@ -828,6 +861,22 @@ impl DrawFrame {
             palette,
             self.shadow_palette_set.expect("prepared shadow palette"),
         ))
+    }
+
+    pub(super) fn color_draw_buffers(
+        &self,
+        object: &VulkanRenderObject,
+    ) -> (vk::Buffer, vk::DescriptorSet, bool) {
+        let entry = &self.objects[&(object as *const _ as usize)];
+        if let Some(buffer) = entry.weighted_skin {
+            (
+                buffer,
+                self.shadow_palette_set.expect("prepared weighted palette"),
+                true,
+            )
+        } else {
+            (Self::cpu_vertex_buffer(entry), self.descriptor_set, false)
+        }
     }
 
     pub fn material_descriptor_set(&self, material: &VulkanMaterial) -> vk::DescriptorSet {

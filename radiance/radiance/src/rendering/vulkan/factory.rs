@@ -193,6 +193,7 @@ impl ComponentFactory for VulkanComponentFactory {
         matches!(
             desc.vulkan,
             crate::rendering::VulkanProgramArtifacts::Spirv { .. }
+                | crate::rendering::VulkanProgramArtifacts::SpirvWithWeightedSkin { .. }
         )
     }
 

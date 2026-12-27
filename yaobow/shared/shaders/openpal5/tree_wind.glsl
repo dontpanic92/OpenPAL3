@@ -4,6 +4,10 @@ layout(set = 1, binding = 0) uniform PerInstanceUbo {
     vec4 crownDirection;
     vec4 treeRootExtent;
     vec4 treeWind;
+#ifdef PAL5_WEIGHTED_SKIN
+    // This slot is quad eye/depth data for quad programs, never for skins.
+    uvec4 skinPaletteRange;
+#endif
 } perInstanceUbo;
 
 vec3 treeWindCorrection(vec3 world) {

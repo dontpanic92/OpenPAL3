@@ -182,7 +182,7 @@ fn pending_pose_survives_until_each_pass_consumes_its_revision() {
             )
         };
 
-        mesh.finish_pending_pose(&rendering, color_first, !color_first, None);
+        mesh.finish_pending_pose(&rendering, color_first, !color_first, true, None);
         assert_eq!(
             positions(),
             match (separate_shadow, color_first) {
@@ -191,7 +191,7 @@ fn pending_pose_survives_until_each_pass_consumes_its_revision() {
             }
         );
         assert_eq!(mesh.pending_pose.borrow().is_some(), separate_shadow);
-        mesh.finish_pending_pose(&rendering, !color_first, color_first, None);
+        mesh.finish_pending_pose(&rendering, !color_first, color_first, true, None);
         assert_eq!(positions(), (8., if separate_shadow { 3. } else { 0. }));
         assert!(mesh.pending_pose.borrow().is_none());
     }
@@ -202,6 +202,30 @@ fn normalize_or_uses_bind_normal_for_degenerate_blend() {
     let fallback = Vec3::new(0.0, 1.0, 0.0);
     let normal = normalize_or(Vec3::new(0.0, 0.0, 0.0), fallback);
     assert!((normal.y - 1.0).abs() < 1e-6);
+}
+
+#[cfg(vulkan)]
+#[test]
+fn gpu_weighted_vertex_mode_preserves_sparse_and_near_unit_weights() {
+    let ids = [0, usize::MAX, 1, usize::MAX];
+    assert_eq!(weighted_vertex_mode(&ids, &[1., 0., 0., 0.], 2), Some(1));
+    assert_eq!(
+        weighted_vertex_mode(&ids, &[0.99995, 0., 0., 0.], 2),
+        Some(2)
+    );
+    assert_eq!(
+        weighted_vertex_mode(&ids, &[0.25, 0., 0.75, 0.], 2),
+        Some(3)
+    );
+    for weights in [
+        [0.5, 0.5, 0., 0.],
+        [1.25, 0., -0.25, 0.],
+        [1., 0., f32::NAN, 0.],
+        [0.5, 0., 0., 0.],
+        [0.; 4],
+    ] {
+        assert_eq!(weighted_vertex_mode(&ids, &weights, 2), None);
+    }
 }
 
 #[test]

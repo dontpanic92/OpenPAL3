@@ -34,9 +34,13 @@ impl Pipeline {
         scatter_source: bool,
         water_mask: bool,
         skin_alpha_pass: SkinAlphaPass,
+        weighted: bool,
         projected: Option<(&'static ProgramDesc, vk::DescriptorSetLayout)>,
     ) -> Self {
-        let base_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
+        let mut base_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
+        if weighted {
+            base_layouts[1] = descriptor_manager.dub_descriptor_manager().shadow_layout();
+        }
         let mut projected_layouts = [vk::DescriptorSetLayout::null(); 5];
         let projected_shader = projected.map(|(program, layout)| {
             assert_eq!(
@@ -83,6 +87,7 @@ impl Pipeline {
             water_mask,
             super::water_reflection::is_harbor_water(material),
             skin_alpha_pass,
+            weighted,
         )
         .unwrap()[0];
 
@@ -113,12 +118,17 @@ impl Pipeline {
         water_mask: bool,
         harbor_water: bool,
         skin_alpha_pass: SkinAlphaPass,
+        weighted: bool,
     ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
         let entry_point = CString::new("main").unwrap();
         let vert_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
             .name(&entry_point)
             .stage(vk::ShaderStageFlags::VERTEX)
-            .module(shader.vk_vert_shader_module());
+            .module(if weighted {
+                shader.weighted_vertex_module()
+            } else {
+                shader.vk_vert_shader_module()
+            });
 
         // Engine-owned specialization IDs:
         //   0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 7 -> SKYBOX,
@@ -157,8 +167,32 @@ impl Pipeline {
             .module(shader.vk_frag_shader_module())
             .specialization_info(&spec_info);
 
-        let binding_descriptions = [shader.get_binding_description()];
-        let attribute_descriptions = shader.get_attribute_descriptions();
+        let mut binding = shader.get_binding_description();
+        let mut attribute_descriptions = shader.get_attribute_descriptions();
+        if weighted {
+            use super::render_object::WeightedSkinVertex;
+            binding.stride = size_of::<WeightedSkinVertex>() as u32;
+            for (location, offset, format) in [
+                (
+                    3,
+                    std::mem::offset_of!(WeightedSkinVertex, joints),
+                    vk::Format::R32G32B32A32_UINT,
+                ),
+                (
+                    4,
+                    std::mem::offset_of!(WeightedSkinVertex, weights),
+                    vk::Format::R32G32B32A32_SFLOAT,
+                ),
+            ] {
+                attribute_descriptions.push(
+                    vk::VertexInputAttributeDescription::default()
+                        .location(location)
+                        .offset(offset as u32)
+                        .format(format),
+                );
+            }
+        }
+        let binding_descriptions = [binding];
         let pipeline_vertex_input_create_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_attribute_descriptions(&attribute_descriptions)
             .vertex_binding_descriptions(&binding_descriptions);

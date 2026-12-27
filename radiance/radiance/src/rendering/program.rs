@@ -111,7 +111,18 @@ pub enum VulkanProgramArtifacts {
         vert: &'static [u8],
         frag: &'static [u8],
     },
+    SpirvWithWeightedSkin {
+        vert: &'static [u8],
+        frag: &'static [u8],
+        weighted_vert: &'static [u8],
+    },
     Unsupported,
+}
+
+impl VulkanProgramArtifacts {
+    pub(crate) fn has_weighted_skin(self) -> bool {
+        matches!(self, Self::SpirvWithWeightedSkin { .. })
+    }
 }
 
 /// VitaGL-backend shader source for a [`ProgramDesc`].

@@ -134,6 +134,22 @@ fn pal5_tree_gpu_interpolates_vertex_lighting_without_sampling_shadows() {
 }
 
 fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<&'static ProgramDesc>) {
+    check_quad_gpu_with_weighted(authored, opacity, None);
+}
+
+#[test]
+#[ignore = "requires Vulkan and PAL5_WEIGHTED_TEST_SPIRV pointing to the shared build output"]
+fn pal5_weighted_color_matches_cpu_in_main_and_mirror_views() {
+    let dir = std::env::var_os("PAL5_WEIGHTED_TEST_SPIRV")
+        .expect("set PAL5_WEIGHTED_TEST_SPIRV to the PAL5-enabled shared crate OUT_DIR");
+    check_quad_gpu_with_weighted(None, None, Some(std::path::Path::new(&dir)));
+}
+
+fn check_quad_gpu_with_weighted(
+    authored: Option<AuthoredQuadFrames>,
+    opacity: Option<&'static ProgramDesc>,
+    weighted_shaders: Option<&std::path::Path>,
+) {
     let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
     let instance = Rc::new(Instance::new(entry));
     let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
@@ -259,12 +275,218 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<&'static
             frame_sets: [frame_sets[0], frame_sets[1]],
             fog: false,
         };
+        if let Some(dir) = weighted_shaders {
+            use super::super::swapchain::SwapChain;
+            use crate::components::mesh::skinned_mesh::SkinMatrix;
+            use crate::math::{Mat44, Vec3};
+            use crate::rendering::{
+                FilterMode, MaterialParams, SamplerDef, VulkanProgramArtifacts,
+            };
+            let load = |file| -> &'static [u8] { std::fs::read(dir.join(file)).unwrap().leak() };
+            let program: &'static ProgramDesc = Box::leak(Box::new(ProgramDesc {
+                id: "test.pal5_skin",
+                vertex_components: VertexComponents::POSITION
+                    | VertexComponents::NORMAL
+                    | VertexComponents::TEXCOORD,
+                custom_spec_constants: &[(6, 1)],
+                vulkan: VulkanProgramArtifacts::SpirvWithWeightedSkin {
+                    vert: load("pal5_actor_lit.vert.spv"),
+                    frag: load("pal5_actor_lit.frag.spv"),
+                    weighted_vert: load("pal5_actor_lit_weighted.vert.spv"),
+                },
+                ..TEXTURED_DYNAMIC_LIT_PROGRAM
+            }));
+            let texture = TextureStore::get_or_update("test::weighted-skin", || {
+                image::RgbaImage::from_raw(2, 1, vec![255, 255, 255, 255, 255, 255, 255, 0])
+            });
+            let alpha_pair_texture =
+                TextureStore::get_or_update("test::weighted-alpha-pair", || {
+                    image::RgbaImage::from_raw(2, 1, vec![255, 255, 255, 250, 255, 255, 255, 128])
+                });
+            let mut lit = PerFrameUniformBuffer::new(&identity, &identity);
+            lit.set_sun(Some(([0.3, 0.5, 1.], [1., 1., 1.])));
+            let mut mirror = Mat44::new_identity();
+            mirror[1][1] = -1.;
+            mirror[1][3] = -0.35;
+            let mut reflected = PerFrameUniformBuffer::new(&mirror, &identity);
+            reflected.set_sun(Some(([0.3, 0.5, 1.], [1., 1., 1.])));
+            reflected.set_harbor_reflection_world_clip(-0.4);
+            let uniforms = [lit, reflected].map(|u| {
+                Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Uniform, &[u]).unwrap()
+            });
+            let sets = descriptors
+                .allocate_per_frame_descriptor_sets(&uniforms)
+                .unwrap();
+            let mut first = identity;
+            first[0][3] = -0.1;
+            let mut second = identity;
+            second[0][3] = 0.2;
+            second[0][2] = 0.4;
+            let palette = Rc::new(vec![SkinMatrix::new(first), SkinMatrix::new(second)]);
+            let mut coverage = Vec::new();
+            for blend in [
+                BlendMode::Opaque,
+                BlendMode::AlphaTest,
+                BlendMode::AlphaBlend,
+            ] {
+                let split = blend == BlendMode::AlphaBlend;
+                let mut sampler = SamplerDef::default();
+                sampler.mag_filter = FilterMode::Nearest;
+                sampler.min_filter = FilterMode::Nearest;
+                let def = MaterialDef::builder(program)
+                    .blend(blend)
+                    .depth(if split {
+                        DepthMode::TestOnlyLessEqual
+                    } else {
+                        DepthMode::TestWriteLessEqual
+                    })
+                    .cull(CullMode::None)
+                    .params(MaterialParams {
+                        alpha_ref: if blend == BlendMode::AlphaTest {
+                            0.5
+                        } else {
+                            0.0
+                        },
+                        two_pass_alpha_split: split.then_some(250),
+                        ..Default::default()
+                    })
+                    .textures_with_samplers(
+                        vec![if split {
+                            alpha_pair_texture.clone()
+                        } else {
+                            texture.clone()
+                        }],
+                        vec![sampler],
+                    )
+                    .build();
+                let material = Rc::new(VulkanMaterial::new(
+                    &def,
+                    &device,
+                    &allocator,
+                    &runner,
+                    &mut textures,
+                    &shaders,
+                    &descriptors,
+                ));
+                let vertices = VertexBuffer::new_with_data_blob(
+                    program.vertex_components,
+                    [
+                        [-0.9f32, -0.8, 0.2, 0., 0., 1., 0.02, 0.5],
+                        [0.8, -0.8, 0.2, 0., 0.6, 0.8, 0.98, 0.5],
+                        [0.8, 0.9, 0.2, 0., 0., 1., 0.98, 0.5],
+                        [-0.9, 0.9, 0.2, 0., 0.6, 0.8, 0.02, 0.5],
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(f32::to_ne_bytes)
+                    .collect(),
+                );
+                let object = Rc::new(
+                    VulkanRenderObject::new(
+                        vertices.clone(),
+                        vec![0, 1, 2, 0, 2, 3],
+                        material,
+                        true,
+                        &allocator,
+                        &runner,
+                        &manager,
+                        &descriptors,
+                    )
+                    .unwrap(),
+                );
+                assert!(object.supports_weighted_skin());
+                assert_eq!(object.weighted_skin_needs_exact_bounds(), split);
+                let ids = [[0, usize::MAX, 1, usize::MAX]; 4];
+                let weights = [[0.25, 0., 0.75, 0.]; 4];
+                let pose = |mut vb: std::cell::RefMut<'_, VertexBuffer>| {
+                    for i in 0..vb.count() {
+                        let p = vertices.position(i).unwrap();
+                        let n = vertices.normal(i).unwrap();
+                        let (a, b) = (palette[0].position(p), palette[1].position(p));
+                        let p = Vec3::new(
+                            a.x * 0.25 + b.x * 0.75,
+                            a.y * 0.25 + b.y * 0.75,
+                            a.z * 0.25 + b.z * 0.75,
+                        );
+                        let n = Vec3::new(n.x + 0.3 * n.z, n.y, n.z);
+                        vb.set_component(i, VertexComponents::POSITION, |v: &mut Vec3| *v = p);
+                        vb.set_component(i, VertexComponents::NORMAL, |v: &mut Vec3| *v = n);
+                    }
+                };
+                let visible = [(object.clone(), PerInstanceUniformBuffer::_new(&identity))];
+                let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
+                let prep = |frame: &mut DrawFrame| {
+                    frame.prepare_visible_with_quads(
+                        &visible,
+                        &[],
+                        &[],
+                        &[],
+                        &crate::rendering::DefaultScenePreparer,
+                    )
+                };
+                let draw = |target: &mut QuadReadback, frame: &DrawFrame, set| {
+                    target.render_with(1., |dev, cb, pipelines| {
+                        SwapChain::bind_scene_set(
+                            dev,
+                            pipelines,
+                            cb,
+                            set,
+                            [std::slice::from_ref(&object), &[], &[]],
+                        );
+                        SwapChain::draw_bucket(dev, pipelines, cb, [&object].into_iter(), frame);
+                    })
+                };
+                object.update_vertices(&pose);
+                let cpu_bounds = object.local_aabb();
+                let cpu_centroid = object.local_centroid();
+                prep(&mut frame);
+                let cpu = [
+                    draw(&mut target, &frame, sets[0]),
+                    draw(&mut target, &frame, sets[1]),
+                ];
+                assert_ne!(cpu[0], cpu[1], "mirrored view must affect the draw");
+                object.set_weighted_skin(
+                    &vertices,
+                    &ids,
+                    &weights,
+                    &palette,
+                    3,
+                    ([-1.; 3], [1.; 3]),
+                );
+                if split {
+                    assert_eq!(object.local_aabb(), cpu_bounds);
+                    assert_eq!(object.local_centroid(), cpu_centroid);
+                }
+                prep(&mut frame);
+                assert!(frame.color_draw_buffers(&object).2);
+                for (pixels, set) in cpu.iter().zip(&sets) {
+                    let actual = draw(&mut target, &frame, *set);
+                    assert!(
+                        actual.iter().zip(pixels).all(|(a, b)| a.abs_diff(*b) <= 1),
+                        "{blend:?}: {actual:?} != {pixels:?}"
+                    );
+                }
+                object.update_vertices(&pose);
+                prep(&mut frame);
+                assert!(!frame.color_draw_buffers(&object).2);
+                assert_eq!(draw(&mut target, &frame, sets[0]), cpu[0]);
+                coverage.push(
+                    cpu[0]
+                        .chunks_exact(4)
+                        .filter(|p| *p != [20, 40, 60, 80])
+                        .count(),
+                );
+            }
+            assert!(coverage[1] > 0 && coverage[1] < coverage[0], "{coverage:?}");
+            assert_eq!(coverage[2], coverage[0], "both alpha ranges must draw");
+            descriptors.free_per_frame_descriptor_sets(&sets);
+        }
         let mut bounded =
             Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Vertex, &[7u8; 16])
                 .unwrap();
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
-        if opacity.is_none() && authored.is_none() {
+        if opacity.is_none() && authored.is_none() && weighted_shaders.is_none() {
             let shadow = super::super::shadow_map::ShadowMap::new(
                 device.clone(),
                 &instance,

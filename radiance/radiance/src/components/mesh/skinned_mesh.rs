@@ -34,6 +34,8 @@ pub struct SkinnedMeshComponent {
     #[cfg(vulkan)]
     draw_bounds: Option<super::skin_bounds::SkinBounds>,
     #[cfg(vulkan)]
+    weighted_skin_influences: std::cell::OnceCell<Option<u32>>,
+    #[cfg(vulkan)]
     pending_pose: RefCell<Option<(u64, Rc<Vec<SkinMatrix>>)>>,
     skinned_once: Cell<bool>,
     model_sphere: Cell<Option<BoundingSphere>>,
@@ -106,6 +108,8 @@ impl SkinnedMeshComponent {
             #[cfg(vulkan)]
             draw_bounds: None,
             #[cfg(vulkan)]
+            weighted_skin_influences: std::cell::OnceCell::new(),
+            #[cfg(vulkan)]
             pending_pose: RefCell::new(None),
             skinned_once: Cell::new(false),
             model_sphere: Cell::new(None),
@@ -153,19 +157,62 @@ impl SkinnedMeshComponent {
     }
 
     #[cfg(vulkan)]
+    pub(crate) fn weighted_skinning_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var_os("RADIANCE_GPU_WEIGHTED_SKINNING").is_none_or(|v| v != "0")
+        })
+    }
+
+    #[cfg(vulkan)]
     pub(crate) fn finish_pending_pose(
         &self,
         rendering: &crate::rendering::RenderingComponent,
         color: bool,
         shadow: bool,
-        gpu_shadow_bounds: Option<([f32; 3], [f32; 3])>,
+        has_shadow_pass: bool,
+        gpu_bounds: Option<([f32; 3], [f32; 3])>,
     ) {
         let mut pending = self.pending_pose.borrow_mut();
         if let Some((revision, matrices)) = pending.as_ref() {
             let color = color || (shadow && !self.has_separate_shadow_pose());
+            if color
+                && !self.color_pose_current(*revision)
+                && self.has_separate_shadow_pose()
+                && let Some(bounds) = gpu_bounds
+                && Self::weighted_skinning_enabled()
+                && rendering
+                    .vulkan_render_objects()
+                    .iter()
+                    .all(|o| o.supports_weighted_skin())
+                && let Some(influences) = *self
+                    .weighted_skin_influences
+                    .get_or_init(|| self.weighted_skin_influence_count(matrices.len()))
+            {
+                for (object, geometry) in rendering
+                    .vulkan_render_objects()
+                    .iter()
+                    .zip(&self.geometries)
+                {
+                    object.set_weighted_skin(
+                        &geometry.vertices,
+                        &self.v_bone_id,
+                        &self.v_weights,
+                        matrices,
+                        influences,
+                        bounds,
+                    );
+                }
+                self.applied_palette_revision.set(*revision);
+                self.skinned_once.set(true);
+            }
+            static GPU_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if shadow
+                && has_shadow_pass
                 && !self.shadow_pose_current(*revision)
-                && let Some(bounds) = gpu_shadow_bounds
+                && let Some(bounds) = gpu_bounds
+                && *GPU_SHADOWS
+                    .get_or_init(|| std::env::var_os("RADIANCE_CPU_SHADOW_SKINNING").is_none())
             {
                 let mut cpu_rewrites = 0;
                 for (object, geometry) in rendering
@@ -198,6 +245,7 @@ impl SkinnedMeshComponent {
                         cpu_rewrites += 1;
                     }
                 }
+
                 crate::perf::count("mesh.skin_shadow_rewrites", cpu_rewrites);
                 self.applied_shadow_revision.set(Some(*revision));
             }
@@ -206,6 +254,25 @@ impl SkinnedMeshComponent {
                 *pending = None;
             }
         }
+    }
+
+    #[cfg(vulkan)]
+    fn weighted_skin_influence_count(&self, joint_count: usize) -> Option<u32> {
+        let mut max_slot = 0;
+        for geometry in &self.geometries {
+            let vertices = &geometry.vertices;
+            if vertices.count() == 0 {
+                return None;
+            }
+            for i in 0..vertices.count() {
+                vertices.normal(i)?;
+                vertices.tex_coord(i)?;
+                let ids = self.v_bone_id.get(i)?;
+                let weights = self.v_weights.get(i)?;
+                max_slot = max_slot.max(weighted_vertex_mode(ids, weights, joint_count)?);
+            }
+        }
+        (max_slot > 0).then_some(max_slot)
     }
 
     pub fn get_geometries(&self) -> &[Geometry] {
@@ -387,14 +454,7 @@ impl SkinnedMeshComponent {
             let mut blended_normal = Vec3::new(0., 0., 0.);
             let mut blended_tangent = Vec3::new(0., 0., 0.);
             let mut total_weight = 0.0f32;
-            for k in 0..4 {
-                let w = weights[k];
-                if w == 0.0 {
-                    continue;
-                }
-                let Some(matrix) = skin_mats.get(ids[k]) else {
-                    continue;
-                };
+            for (matrix, w) in active_skin_influences(ids, weights, skin_mats) {
                 accumulate(&mut blended, w, matrix.position(v));
                 if let Some(normal) = source_normal {
                     accumulate(&mut blended_normal, w, matrix.direction(normal));
@@ -488,12 +548,17 @@ impl SkinMatrix {
     }
 
     pub(crate) fn position(&self, v: &Vec3) -> Vec3 {
-        let [x, y, z, _] = self.matrix.floats();
+        let p = self.affine_position(v);
         let w = self.position_divisor;
+        Vec3::new(p.x / w, p.y / w, p.z / w)
+    }
+
+    pub(crate) fn affine_position(&self, v: &Vec3) -> Vec3 {
+        let [x, y, z, _] = self.matrix.floats();
         Vec3::new(
-            (v.x * x[0] + v.y * x[1] + v.z * x[2] + x[3]) / w,
-            (v.x * y[0] + v.y * y[1] + v.z * y[2] + y[3]) / w,
-            (v.x * z[0] + v.y * z[1] + v.z * z[2] + z[3]) / w,
+            v.x * x[0] + v.y * x[1] + v.z * x[2] + x[3],
+            v.x * y[0] + v.y * y[1] + v.z * y[2] + y[3],
+            v.x * z[0] + v.y * z[1] + v.z * z[2] + z[3],
         )
     }
 
@@ -522,10 +587,48 @@ fn update_first_joint_positions(
     }
 }
 
-fn accumulate(target: &mut Vec3, weight: f32, value: Vec3) {
+fn active_skin_influences<'a>(
+    ids: &'a [usize; 4],
+    weights: &'a [f32; 4],
+    matrices: &'a [SkinMatrix],
+) -> impl Iterator<Item = (&'a SkinMatrix, f32)> {
+    ids.iter().zip(weights).filter_map(|(&id, &weight)| {
+        if weight == 0.0 {
+            return None;
+        }
+        Some((matrices.get(id)?, weight))
+    })
+}
+
+pub(crate) fn accumulate(target: &mut Vec3, weight: f32, value: Vec3) {
     target.x += weight * value.x;
     target.y += weight * value.y;
     target.z += weight * value.z;
+}
+
+#[cfg(vulkan)]
+fn weighted_vertex_mode(ids: &[usize; 4], weights: &[f32; 4], joint_count: usize) -> Option<u32> {
+    if (weights.iter().sum::<f32>() - 1.0).abs() > 1e-4 {
+        return None;
+    }
+    let mut mode = 0;
+    for (slot, &weight) in weights.iter().enumerate() {
+        if !weight.is_finite() || weight < 0.0 {
+            return None;
+        }
+        if weight != 0.0 {
+            if ids[slot] >= joint_count || u32::try_from(ids[slot]).is_err() {
+                return None;
+            }
+            mode = slot as u32 + 1;
+        }
+    }
+    // The direct first-joint path would drop a near-unit weight that CPU skinning retains.
+    Some(if mode == 1 && weights[0] != 1.0 {
+        2
+    } else {
+        mode
+    })
 }
 
 fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {

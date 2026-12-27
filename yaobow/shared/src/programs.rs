@@ -248,7 +248,16 @@ pub static PAL5_SKIN_LIT_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::DeferredSkin,
     custom_spec_constants: &[(6, 1)],
-    #[cfg(vulkan)]
+    #[cfg(all(vulkan, feature = "pal5-runtime"))]
+    vulkan: VulkanProgramArtifacts::SpirvWithWeightedSkin {
+        vert: PAL5_ACTOR_LIT_VERT,
+        frag: PAL5_ACTOR_LIT_FRAG,
+        weighted_vert: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/pal5_actor_lit_weighted.vert.spv"
+        )),
+    },
+    #[cfg(all(vulkan, not(feature = "pal5-runtime")))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL5_ACTOR_LIT_VERT,
         frag: PAL5_ACTOR_LIT_FRAG,
@@ -912,5 +921,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
+    fn pal5_weighted_skin_keeps_plain_draw_uniform_offsets() {
+        let weighted = include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/pal5_actor_lit_weighted.vert.spv"
+        ));
+        let plain = inspect_uniform_blocks(PAL5_ACTOR_LIT_VERT).unwrap();
+        let weighted = inspect_uniform_blocks(weighted).unwrap();
+        for block in plain {
+            let variant = weighted
+                .iter()
+                .find(|b| (b.set, b.binding) == (block.set, block.binding))
+                .unwrap();
+            for name in [
+                "model",
+                "treeWind",
+                "shadowParams",
+                "uv_xform",
+                "skinAmbient",
+            ] {
+                if let Some(member) = block.member(name) {
+                    assert_eq!(
+                        variant.member(name).unwrap().offset,
+                        member.offset,
+                        "{name}"
+                    );
+                }
+            }
+        }
+        let models = weighted
+            .iter()
+            .find(|b| (b.set, b.binding) == (1, 0))
+            .unwrap();
+        assert_eq!(models.member("skinPaletteRange").unwrap().offset, 240);
     }
 }
