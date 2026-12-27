@@ -22827,6 +22827,31 @@ The cold name lookup passes that key to the loader (`0x0062c133`,
 `0x0062c246`) and returns on a miss, so `H_066` is not a justified
 substitution.
 
+#### NPC hand EFT: `H_111` offline preparation boundary
+
+The `giGOBAttachToNpc` / `giGOBDetachFromNPC` pair (slots 173/174)
+in `M19::func2002` (`0xac1c` / `0xcef6`) mounts `MO002` (`OJ22`)
+with `H_111`. A bounded offline replay fed the 14,929-byte stock
+effect to both retail builds and resumed group preparation at
+`0x629430`. The cold control stopped at `0x693301` on the dumped
+engine's unmapped frame-pool address `0x04acdf74`. Reopening only
+the native frame pool (`0x692f90`) reached the original frame
+constructor but stopped at `0x6a9852` on a stale plugin descriptor.
+
+The replay then rebuilt the two frame plugin entries (`0x11f` and
+`0x11e`) through native registration (`0x693e70`) in the dumped
+offset order, and ran the native vector and matrix module opens
+(`0x694710`, `0x69a900`). With backing heap allocation adapted,
+both builds ran both frame plugin constructors and filled the
+group's root frame slot. Object construction (`0x628e00`)
+then requested `EffectObject`, but the class-factory tree lookup
+(`0x63dd60`) read unmapped `0x5e4ea794` in both dumps.
+
+Neither run entered field registration (`0x62f610`). The stock
+class update and detach path were not reached. This probe neither
+substitutes a class instance nor starts a GOB host port, and it does
+not resolve the separate party-unload gap at `0xa300d0`.
+
 ### Field save-point interaction
 
 The EFFECT8 examine callback (vtable `+0x50`, `0x0059b930`) reads `effect-saver`
