@@ -4345,8 +4345,26 @@ impl ScnScene {
         let far = camera.far_clip();
         let position = player.physical_position();
         let layer = player.nav_layer();
-        let steering =
-            || pick_steering_layer(&ray, self.nav.nav_file.unknown2.get(layer), far, position.y);
+        let steering = || {
+            let point =
+                pick_steering_layer(&ray, self.nav.nav_file.unknown2.get(layer), far, position.y)?;
+            let Ok(nav) = self.script_mutable_navigation() else {
+                return Some(point);
+            };
+            let walkable = |cell| {
+                nav.actor_path_cell(layer, cell, player.separation_min_clearance(), position.y)
+                    .is_some_and(|cell| cell.walkable)
+            };
+            if self.nav.role_cell(layer, &point).is_some_and(walkable)
+                && point.y >= self.nav.role_ground_height(layer, &point) - 45.
+            {
+                return Some(point);
+            }
+            let height = player.script_logical_height().unwrap_or(position.y);
+            self.nav
+                .pick_walkable_floor(layer, &ray, height, point, walkable)
+                .or(Some(point))
+        };
         let held_steering = || held_drag.then(steering).flatten();
         let depth = |entity: &ComRc<IEntity>, min: Vec3, max: Vec3| {
             let (min, max) = radiance::math::transform_aabb(
@@ -8249,6 +8267,76 @@ impl MechanismFloor {
 }
 
 impl Nav {
+    fn pick_walkable_floor(
+        &self,
+        layer: usize,
+        ray: &PickRay,
+        actor_height: f32,
+        terrain_hit: Vec3,
+        walkable: impl Fn((i32, i32)) -> bool,
+    ) -> Option<Vec3> {
+        let map = self.nav_file.maps.get(layer)?;
+        let origin = ray.point_at(0.);
+        let direction = ray.direction();
+        if direction.y >= -f32::EPSILON {
+            return None;
+        }
+        let depth_at = |height| (height - origin.y) / direction.y;
+        // Only recover foreground ground near the actor's height. Keep the
+        // original hit for cliffs and for ordinary blocked-goal routing.
+        let min_y = actor_height - 45.;
+        let max_y = actor_height + 45.;
+        let end = depth_at(min_y).min(depth_at(terrain_hit.y));
+        let grid_min = [map.min_coord.x, map.min_coord.z];
+        let size = [map.width as i32, map.height as i32];
+        if size.into_iter().any(|dimension| dimension <= 0) {
+            return None;
+        }
+        let grid_max =
+            std::array::from_fn::<_, 2, _>(|axis| grid_min[axis] + size[axis] as f32 * 12.);
+        let mut entry = ray.bounds_depth(
+            [grid_min[0], min_y, grid_min[1]],
+            [grid_max[0], max_y, grid_max[1]],
+            end,
+        )?;
+        let start = ray.point_at(entry);
+        let mut cell = std::array::from_fn::<_, 2, _>(|axis| {
+            let coordinate = [start.x, start.z][axis];
+            (((coordinate - grid_min[axis]) / 12.).floor() as i32).clamp(0, size[axis] - 1)
+        });
+        let delta = [direction.x, direction.z];
+        let step = delta.map(|value| if value < 0. { -1 } else { 1 });
+        let ray_origin = [origin.x, origin.z];
+        while entry < end && (0..2).all(|axis| (0..size[axis]).contains(&cell[axis])) {
+            let boundary = std::array::from_fn::<_, 2, _>(|axis| {
+                if delta[axis].abs() <= f32::EPSILON {
+                    return f32::INFINITY;
+                }
+                let edge = cell[axis] + i32::from(step[axis] > 0);
+                (grid_min[axis] + edge as f32 * 12. - ray_origin[axis]) / delta[axis]
+            });
+            let next = boundary[0].min(boundary[1]);
+            let coord = (cell[0], cell[1]);
+            if entry < next && walkable(coord) {
+                let center = self.role_grid_position(layer, coord)?;
+                let depth = depth_at(self.role_ground_height(layer, &center));
+                if depth >= entry && depth < next.min(end) {
+                    let point = ray.point_at(depth);
+                    if self.role_cell(layer, &point) == Some(coord) {
+                        return Some(point);
+                    }
+                }
+            }
+            for axis in 0..2 {
+                if boundary[axis] == next {
+                    cell[axis] += step[axis];
+                }
+            }
+            entry = entry.max(next);
+        }
+        None
+    }
+
     fn role_cell(&self, layer: usize, position: &Vec3) -> Option<(i32, i32)> {
         let map = self.nav_file.maps.get(layer)?;
         let x = (f64::from(position.x) - f64::from(map.min_coord.x)) / 12.;

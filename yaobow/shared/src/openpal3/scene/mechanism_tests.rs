@@ -6724,6 +6724,28 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
     );
     let start = scene.nav().role_grid_position(0, (187, 49)).unwrap();
     let mut position = Vec3::new(start.x, start.y + 1., start.z);
+    controller.sync_external_position(position);
+    let west_bank = scene.nav().role_grid_position(0, (173, 49)).unwrap();
+    root.camera_mut()
+        .transform_mut()
+        .set_position(&Vec3::new(
+            west_bank.x,
+            west_bank.y + 250.,
+            west_bank.z - 1.,
+        ))
+        .look_at(&west_bank);
+    let pick = scene
+        .field_pointer(controller, ([800., 600.], [400., 300.]))
+        .unwrap();
+    let super::scene::FieldPointerTarget::Ground(Some(goal)) = pick.target else {
+        panic!("the deployed bridge's west bank should be a ground target");
+    };
+    let route = scene.field_mouse_route(controller, goal).unwrap();
+    let end = route.first().unwrap();
+    assert!(
+        (end.x - west_bank.x).hypot(end.z - west_bank.z) < 1.,
+        "mouse path should reach the far bank rather than stop at the bridge"
+    );
     for frame in 1..=50 {
         position = scene
             .player_movement_target(
@@ -6740,7 +6762,6 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
             assert!((position.y - 131.).abs() < 0.01);
         }
     }
-    let west_bank = scene.nav().role_grid_position(0, (173, 49)).unwrap();
     assert!((position.x - west_bank.x).abs() < 2.);
     assert!((position.y - west_bank.y - 1.).abs() < 0.01);
 
@@ -9196,12 +9217,20 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             .look_at(&target);
         let size = [800., 600.];
         let mouse = [400., 300.];
+        let pick = scene.field_pointer(controller, (size, mouse)).unwrap();
         assert!(matches!(
-            scene
-                .field_pointer(controller, (size, mouse))
-                .map(|hit| hit.target),
-            Some(super::scene::FieldPointerTarget::Jump)
+            pick.target,
+            super::scene::FieldPointerTarget::Jump
         ));
+        let goal = pick.hover_steering.expect("the click should pick ground");
+        let near_landing = |point: &Vec3| (point.x - target.x).hypot(point.z - target.z) < 1.;
+        assert!(near_landing(&goal));
+        assert!(
+            !scene
+                .field_mouse_route(controller, goal)
+                .is_some_and(|route| route.first().is_some_and(near_landing)),
+            "{map}/{block}: left-click movement must not cross the authored gap"
+        );
         assert!(
             !scene.traversal_in_progress(),
             "preview must not start a jump"
@@ -9232,6 +9261,51 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             (end.x - target.x).hypot(end.z - target.z) < 1. && (end.y - target.y - 1.).abs() < 0.1,
             "{map}/{block}: {end:?}, wanted {target:?}"
         );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_bishan_mouse_picks_walkable_lotus_pads() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let owner = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = owner.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let start = Vec3::new(1033.2666, 121.000175, 777.8845);
+    player.transform().borrow_mut().set_position(&start);
+    controller.sync_external_position(start);
+    scene.initialize_player_camera(start);
+
+    for cell in [(238, 213), (238, 215), (235, 218)] {
+        let pad = scene.nav().role_grid_position(0, cell).unwrap();
+        root.camera_mut().transform_mut().look_at(&pad);
+        let hit = scene
+            .field_pointer(controller, ([800., 600.], [400., 300.]))
+            .unwrap();
+        let super::scene::FieldPointerTarget::Ground(Some(goal)) = hit.target else {
+            panic!("the pad should be a ground target: {cell:?}");
+        };
+        assert!(
+            (goal.x - pad.x).hypot(goal.z - pad.z) < 1. && (goal.y - pad.y).abs() < 0.1,
+            "click aimed at {pad:?} picked {goal:?}"
+        );
+        let route = scene.field_mouse_route(controller, goal).unwrap();
+        let end = route.first().unwrap();
+        assert!((end.x - pad.x).hypot(end.z - pad.z) < 1.);
     }
 }
 

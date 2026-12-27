@@ -2083,6 +2083,32 @@ agent saves return 409 during traversal.
   178 units away, outside the native interaction range for its model. Neither
   F nor Space selects it or starts walking. Use J or right-click to jump
   when the character is in the zone.
+- **Walk versus jump at gaps:** Retail PAL3 sends left clicks to the pathfinder
+  (`0x413010` → `0x412d90` → `0x408460` on the same layer). Keyboard input
+  sets directional velocity (`0x414980`); the wall handler (`0x414350`)
+  filters candidate steps through the live walk predicate (`0x421020`).
+  Isolated execution on the shipped Bishan (`M01/1`) terrain admits the
+  approach `(241,160)` and landing `(239,170)`, but rejects the intervening
+  band: at `(240,164)`, walk clearance is zero even though the second NAV
+  byte is 1. An active kind-44 jump zone with its pass bit set still cannot
+  make that cell walkable. Yaobow picks the landing but cannot route a mouse
+  run across the gap; right-click lands there. PAL3A `M16/3`
+  has the same distinction from `(12,174)` to `(13,181)`. The separate
+  Bishan pressure-plate bridge at `(183,49)` does admit a mouse route
+  across it once deployed. That does not guarantee a click on the deck
+  itself: in Yaobow, aiming from an oblique east-bank view at the live floor
+  of `(183,49)` (`Y=130`) selects the static ground mesh below it (`Y≈0`),
+  and the route ends off the deck. Retail's ordinary picker calls its NAV
+  mesh ray routine (`0x41ea96` → `0x4031d0`) before the actor-height fallback;
+  a matched retail deck click has not been verified.
+- **Bishan lotus pads:** The reproduced approach is layer 0 cell `(239,211)`,
+  not the jump gap or pressure-plate bridge above. A mouse ray aimed at the
+  walkable pad cell `(238,215)` at `Y≈116` instead hits the static NAV mesh
+  at `Y≈0`, past the pad. Directional movement and route admission already
+  allow the pad. Yaobow now checks for a closer live walkable floor near
+  the actor's height when the ordinary mouse pick lands outside walkable
+  NAV or far below its live floor. Valid mesh picks, NPC/object clicks, and
+  the jump ray are unchanged.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
   Picking uphill or downhill therefore shortens horizontal reach even when
