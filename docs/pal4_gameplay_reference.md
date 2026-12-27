@@ -327,6 +327,68 @@ effective contributions separate, represents six equipped positions, and
 keeps backpack counts separate from script-equipped grants. Save JSON includes
 these fields; this schema change intentionally has no legacy-save migration.
 
+#### Scripted equipment grant (slot 111)
+
+Both retail builds bind `void giAddEquipment(int, bool)` at `0x0046306c`
+to `0x005d4440`. The eleven decoded stock calls all pass notice word `1`.
+Offsets are bytecode offsets of `CALLSYS`.
+
+| CSB function | Offset → equipment definition ID |
+| --- | --- |
+| `Q09::func5002` | `0x029e` → `3514` |
+| `Q05::func5005` | `0x0472` → `3613` |
+| `Q11::func5001` | `0x039a` → `3686` |
+| `Q10::func5002` | `0x0402` → `3688` |
+| `Q04::func5003` | `0x032c` → `3563` |
+| `Q13::func5003` | `0x032c` → `3521` |
+| `Q03::func5007` | `0x06b6` → `3670`, `0x06ea` → `3682`, `0x071e` → `3685` |
+| `Q02::func5001` | `0x02fc` → `3671`, `0x0330` → `3687` |
+
+The callback requires the hint window (`0x004bf4a0`) before looking up
+the equipment definition (`0x004d4a90`, `0x004d4a20`). A missing window
+blocks even silent grants; a missing definition blocks mutation and
+feedback. The grant helper (`0x004c3d20`) selects the bucket from the
+definition's category (`+0x94`), accepting 0–6 (`0x004c4190`). For a
+successful allocation it copies the definition into a fresh record
+(`0x00490c70`), writes the previous inventory cursor to the record's
+instance ID (`+0x190`), and appends it to that category. Repeating the
+same definition appends a new record and advances the cursor again;
+it does not reuse the previous instance. The helper then calls the
+collection update (`0x004c4940`) with the definition ID and appends the
+instance ID to the six-entry recent-ID list, evicting the oldest when
+full. That list is not an inventory-wide instance index.
+
+After the helper returns, the callback tests only the low byte of the
+notice word. Zero suppresses feedback but does not suppress an admitted
+grant. A nonzero byte formats GameString `251` with the catalog name
+(`+0x9c`) and literal count `1`, submits the one-second hint at
+`(0.5, 0.15)` (`0x004ab5e0`), then requests
+`gamedata\PALSound\WA06.wav` (`0x00658160`). The callback does not check
+the helper's result: a present synthetic definition with category `7`
+was rejected before allocation but still produced feedback when the low
+byte was nonzero. A forced null record allocation left the cursor
+unchanged, inserted a null category entry, and reached the pending
+null-record dereference at `0x004c3e55`; the replay stopped before that
+instruction. This is not evidence of graceful allocation failure.
+
+Both binaries replayed all eleven stock operand pairs with synthetic
+catalog records, including duplicate grants, all seven valid buckets,
+in-capacity insertion, growth from empty vectors, and recent-list
+eviction. The native wrapper, catalog lookup, record copy, and vector
+logic executed; allocation/free, collection update internals, and
+text, hint, audio, and diagnostic service boundaries were substituted.
+This does not verify the real allocator, collection storage, or live
+quest, hint, and audio behavior.
+
+OpenPAL4's slot 111 requires the shared reward hint surface before
+catalog admission, including for silent calls. A known typed equipment
+definition grants one unit through the existing bag operation. The
+notice low byte gates GameString `251` (name and literal count `1`),
+then hint publication, then `WA06`. Other reward callers are unchanged.
+The port does not reproduce native category ordering, collection or
+instance storage, or the raw invalid-category and allocation failure
+paths. Hint and sound delivery in a live quest were not verified.
+
 OpenPAL4's slot 203 uses absolute party slots `0..=3`, regardless of
 team membership, and rejects other slots without redirecting to the
 leader. It stores signed skill IDs without catalog validation and

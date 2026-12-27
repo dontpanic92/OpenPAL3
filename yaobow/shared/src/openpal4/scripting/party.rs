@@ -220,10 +220,8 @@ pub(super) fn add_player_equip(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 
 pub(super) fn add_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, equipment_id: i32, show_notice: i32);
-    vm.vm_context.change_reward(
-        rewards::Reward::Equipment(equipment_id, None, false),
-        show_notice != 0,
-    );
+    vm.vm_context
+        .scripted_add_equipment(equipment_id, show_notice);
     Pal4FunctionState::Completed
 }
 

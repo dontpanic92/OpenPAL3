@@ -362,6 +362,29 @@ impl Pal4Session {
         "WA40"
     }
 
+    fn scripted_add_equipment(
+        &mut self,
+        id: i32,
+        notice: i32,
+        hint_available: bool,
+    ) -> anyhow::Result<Option<&'static str>> {
+        if !hint_available {
+            return Ok(None);
+        }
+        let catalog = self.catalog();
+        let (text, sound) = Reward::Equipment(id, None, false).apply(
+            self.state_mut(),
+            &catalog,
+            notice as u8 != 0,
+        )?;
+        if let Some(text) = text {
+            self.show_reward_notice(text);
+        } else if sound.is_some() {
+            log::warn!("PAL4 giAddEquipment: missing or empty GameString 251");
+        }
+        Ok(sound)
+    }
+
     fn scripted_remove_equipment(
         &mut self,
         id: i32,
@@ -414,6 +437,29 @@ impl Pal4VmContext {
             });
         if let Err(error) = self.play_sound(sound) {
             log::warn!("PAL4 giAddMoney sound: {error:#}");
+        }
+    }
+
+    pub(super) fn scripted_add_equipment(&mut self, id: i32, notice: i32) {
+        let hint_available = self.loader.dialog_artwork().is_some_and(|art| {
+            let available = art.has_reward_hint();
+            if !available {
+                log::warn!("PAL4 giAddEquipment: hintWindow is missing required widgets");
+            }
+            available
+        });
+        let result = self
+            .session_handle()
+            .borrow_mut()
+            .scripted_add_equipment(id, notice, hint_available);
+        match result {
+            Ok(Some(sound)) => {
+                if let Err(error) = self.play_sound(sound.trim_end_matches(".wav")) {
+                    log::warn!("PAL4 giAddEquipment sound: {error:#}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("PAL4 giAddEquipment: {error:#}"),
         }
     }
 
@@ -964,6 +1010,47 @@ mod tests {
         assert_eq!(session.state().money(), 9_999_999);
         assert_eq!(session.reward_notice(), Some("gain money 200"));
         assert_eq!(sound, "WA40");
+    }
+
+    #[test]
+    fn scripted_equipment_grant_requires_hint_before_catalog_and_mutation() {
+        let mut session = scripted_reward_session();
+        session.show_reward_notice("previous".into());
+
+        for notice in [0, 1, 0x100] {
+            assert_eq!(
+                session.scripted_add_equipment(3500, notice, false).unwrap(),
+                None
+            );
+        }
+        assert_eq!(
+            session.scripted_add_equipment(9999, 1, false).unwrap(),
+            None
+        );
+        assert!(session.scripted_add_equipment(9999, 1, true).is_err());
+        assert_eq!(session.state().equipment_count(3500), 0);
+        assert_eq!(session.state().equipment_count(9999), 0);
+        assert_eq!(session.reward_notice(), Some("previous"));
+    }
+
+    #[test]
+    fn scripted_equipment_grant_adds_one_per_call_and_publishes_before_sound() {
+        let mut session = scripted_reward_session();
+        for (notice, count, feedback) in [
+            (0, 1, false),
+            (0x100, 2, false),
+            (2, 3, true),
+            (0x101, 4, true),
+        ] {
+            session.show_reward_notice("previous".into());
+            let sound = session.scripted_add_equipment(3500, notice, true).unwrap();
+            assert_eq!(session.state().equipment_count(3500), count);
+            assert_eq!(
+                session.reward_notice(),
+                Some(if feedback { "gain sword x1" } else { "previous" })
+            );
+            assert_eq!(sound, feedback.then_some("WA06.wav"));
+        }
     }
 
     #[test]
