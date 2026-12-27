@@ -29,6 +29,7 @@ impl Pal3ScreenBump {
             frag_spirv: PAL3_SCREEN_FRAG,
             push_constants: [bump_seed(), 0, 0, 0],
             push_constant_bytes: 4,
+            capture_ui: false,
         }
     }
 

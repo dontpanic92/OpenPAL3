@@ -401,6 +401,10 @@ impl BloomPass {
         self.scene_images[image].vk_image()
     }
 
+    pub(super) fn scene_views(&self) -> &[ImageView] {
+        &self._scene_views
+    }
+
     pub(super) fn scene_framebuffer(&self, image_index: usize) -> vk::Framebuffer {
         self.scene_framebuffers[image_index]
     }

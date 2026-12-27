@@ -153,15 +153,34 @@ impl ImguiRenderer {
     }
 
     pub fn record_command_buffer(&mut self, frame: ImguiFrame, command_buffer: vk::CommandBuffer) {
+        self.record_for_extent(frame, command_buffer, None);
+    }
+
+    pub(super) fn record_for_extent(
+        &mut self,
+        frame: ImguiFrame,
+        command_buffer: vk::CommandBuffer,
+        extent: Option<vk::Extent2D>,
+    ) {
         let [background, foreground] = crate::imgui::additive::take_images();
         if !frame.frame_begun {
             return;
         }
 
-        let draw_data = unsafe {
+        let mut raw_data = unsafe {
             sys::igRender();
-            &*(sys::igGetDrawData() as *mut DrawData)
+            *sys::igGetDrawData()
         };
+        if let Some(extent) = extent
+            && raw_data.DisplaySize.x > 0.
+            && raw_data.DisplaySize.y > 0.
+        {
+            raw_data.FramebufferScale.x = extent.width as f32 / raw_data.DisplaySize.x;
+            raw_data.FramebufferScale.y = extent.height as f32 / raw_data.DisplaySize.y;
+        }
+        // The copied header borrows the same lists for the duration of this draw.
+        use imgui::internal::RawCast;
+        let draw_data = unsafe { DrawData::from_raw(&raw_data) };
 
         self.additive.begin_frame();
         self.draw_overlays(command_buffer, draw_data, &background, true);

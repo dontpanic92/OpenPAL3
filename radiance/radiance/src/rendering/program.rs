@@ -135,6 +135,9 @@ pub struct CustomFullscreenEffect {
     pub push_constants: [u32; 4],
     /// Exact byte size of the shader's push-constant block (0..=16).
     pub push_constant_bytes: u8,
+    /// Draw the supplied frame UI into scene color before sampling it.
+    /// Leave false for effects that should run underneath UI.
+    pub capture_ui: bool,
 }
 
 /// Self-describing static shader program descriptor.

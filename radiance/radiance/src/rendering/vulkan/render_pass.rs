@@ -202,10 +202,44 @@ impl RenderPass {
     /// No depth attachment — imgui doesn't sample depth and skipping
     /// the depth attach saves memory + recreate cost.
     pub fn new_imgui_only(device: Rc<Device>, color_format: vk::Format) -> Self {
-        let render_pass = Self::create_imgui_only_render_pass(&device, color_format).unwrap();
+        let render_pass = Self::create_imgui_only_render_pass(
+            &device,
+            color_format,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+        )
+        .unwrap();
         Self {
             device,
             render_pass,
+        }
+    }
+
+    pub(super) fn for_fullscreen_ui(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: Option<vk::Format>,
+    ) -> VkResult<Self> {
+        // Match the presentation ImGui pipeline's render pass compatibility
+        // in each scaling mode, changing only the attachment load/layouts.
+        match depth_format {
+            Some(depth_format) => Self::for_scene_split(
+                device,
+                color_format,
+                depth_format,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                SceneSplit::Composite,
+            ),
+            None => {
+                let render_pass = Self::create_imgui_only_render_pass(
+                    &device,
+                    color_format,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                )?;
+                Ok(Self {
+                    device,
+                    render_pass,
+                })
+            }
         }
     }
 
@@ -240,6 +274,7 @@ impl RenderPass {
     fn create_imgui_only_render_pass(
         device: &Rc<Device>,
         color_format: vk::Format,
+        final_layout: vk::ImageLayout,
     ) -> VkResult<vk::RenderPass> {
         let color_attachment = vk::AttachmentDescription::default()
             .format(color_format)
@@ -249,7 +284,7 @@ impl RenderPass {
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+            .final_layout(final_layout);
 
         let color_attachment_reference = vk::AttachmentReference::default()
             .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)

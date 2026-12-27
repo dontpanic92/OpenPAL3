@@ -33,6 +33,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct SwapChain {
+    fullscreen_ui: Option<FullscreenUi>,
     // Drop the scatter framebuffers before the scene depth views they borrow.
     light_scatter: Option<super::light_scatter::LightScatterPass>,
     native_scatter_passes: Option<(RenderPass, RenderPass)>,
@@ -91,11 +92,78 @@ pub struct SwapChain {
     device_fn: ash::khr::swapchain::Device,
 }
 
+#[derive(Clone, Copy)]
 struct SceneTarget {
     render_pass: vk::RenderPass,
     framebuffer: vk::Framebuffer,
     color: vk::Image,
     extent: vk::Extent2D,
+}
+
+struct FullscreenUi {
+    device: Rc<Device>,
+    pass: RenderPass,
+    framebuffers: Vec<vk::Framebuffer>,
+    has_depth: bool,
+}
+
+impl FullscreenUi {
+    fn new(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth: Option<(vk::Format, &[ImageView])>,
+        colors: &[ImageView],
+        extent: vk::Extent2D,
+    ) -> VkResult<Self> {
+        let pass =
+            RenderPass::for_fullscreen_ui(device.clone(), color_format, depth.map(|(f, _)| f))?;
+        let mut target = Self {
+            device,
+            pass,
+            framebuffers: Vec::with_capacity(colors.len()),
+            has_depth: depth.is_some(),
+        };
+        for (index, color) in colors.iter().enumerate() {
+            let attachments = [
+                color.vk_image_view(),
+                depth.map_or(vk::ImageView::null(), |(_, views)| {
+                    views[index].vk_image_view()
+                }),
+            ];
+            target.framebuffers.push(
+                target.device.create_framebuffer(
+                    &vk::FramebufferCreateInfo::default()
+                        .render_pass(target.pass.vk_render_pass())
+                        .attachments(&attachments[..if depth.is_some() { 2 } else { 1 }])
+                        .width(extent.width)
+                        .height(extent.height)
+                        .layers(1),
+                )?,
+            );
+        }
+        Ok(target)
+    }
+}
+
+fn route_fullscreen_ui<T>(
+    effect: Option<crate::rendering::CustomFullscreenEffect>,
+    frame: T,
+    capture: impl FnOnce(T),
+) -> Option<T> {
+    if effect.is_some_and(|effect| effect.capture_ui) {
+        capture(frame);
+        None
+    } else {
+        Some(frame)
+    }
+}
+
+impl Drop for FullscreenUi {
+    fn drop(&mut self) {
+        for &framebuffer in &self.framebuffers {
+            self.device.destroy_framebuffer(framebuffer);
+        }
+    }
 }
 
 impl SwapChain {
@@ -296,6 +364,7 @@ impl SwapChain {
             shadow_map,
             logical,
             bloom: None,
+            fullscreen_ui: None,
             water_reflection: None,
             harbor_water: None,
             harbor_water_unavailable: false,
@@ -504,7 +573,9 @@ impl SwapChain {
         } else {
             None
         };
-        let custom_fullscreen_effect = custom_fullscreen_effect.filter(|_| self.bloom.is_some());
+        let custom_fullscreen_effect = custom_fullscreen_effect.filter(|effect| {
+            self.bloom.is_some() && (!effect.capture_ui || self.prepare_fullscreen_ui())
+        });
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -964,10 +1035,6 @@ impl SwapChain {
                 pal4_shadows,
             )?;
         } else if fullscreen_composite {
-            // Native mode with bloom:
-            //   1. Render 3D scene + quads into offscreen scene color target.
-            //   2. Run bright-pass + 512×512 ping-pong blur.
-            //   3. Composite scene + bloom into swapchain, then draw ImGui.
             let fullscreen_pass = self.bloom.as_ref().unwrap();
             let scene = SceneTarget {
                 render_pass: fullscreen_pass.scene_render_pass(),
@@ -1001,6 +1068,16 @@ impl SwapChain {
                 &clear_values,
             );
 
+            let ui_frame = route_fullscreen_ui(custom_fullscreen_effect, ui_frame, |ui_frame| {
+                self.record_fullscreen_ui(
+                    command_buffer,
+                    image_index,
+                    scene.color,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    scene.extent,
+                    ui_frame,
+                );
+            });
             if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_bloom_passes(
                     command_buffer,
@@ -1038,11 +1115,13 @@ impl SwapChain {
                 );
             }
             self.composite_light_scatter(command_buffer, image_index, scatter.is_some());
-            self.imgui
-                .as_ref()
-                .unwrap()
-                .borrow_mut()
-                .record_command_buffer(ui_frame, command_buffer);
+            if let Some(ui_frame) = ui_frame {
+                self.imgui
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut()
+                    .record_command_buffer(ui_frame, command_buffer);
+            }
             self.device.cmd_end_render_pass(command_buffer);
         } else {
             let scene = SceneTarget {
@@ -1139,6 +1218,139 @@ impl SwapChain {
         }
     }
 
+    fn prepare_fullscreen_ui(&mut self) -> bool {
+        if self.fullscreen_ui.is_some() {
+            return true;
+        }
+        let (colors, depth) = match &self.logical {
+            Some(logical) => (logical.offscreen_color_views.as_slice(), None),
+            None => (
+                self.bloom.as_ref().unwrap().scene_views(),
+                Some((self.depth_format, self.depth_image_views.as_slice())),
+            ),
+        };
+        match FullscreenUi::new(
+            self.device.clone(),
+            self.format.format,
+            depth,
+            colors,
+            self.scene_extent(),
+        ) {
+            Ok(target) => {
+                self.fullscreen_ui = Some(target);
+                true
+            }
+            Err(err) => {
+                log::error!(
+                    "Fullscreen UI capture creation failed ({err}); disabling this effect."
+                );
+                false
+            }
+        }
+    }
+
+    fn record_fullscreen_ui(
+        &self,
+        command: vk::CommandBuffer,
+        image: usize,
+        color: vk::Image,
+        previous_layout: vk::ImageLayout,
+        extent: vk::Extent2D,
+        frame: ImguiFrame,
+    ) {
+        self.fullscreen_ui.as_ref().unwrap().record(
+            command,
+            image,
+            color,
+            previous_layout,
+            extent,
+            || {
+                self.imgui.as_ref().unwrap().borrow_mut().record_for_extent(
+                    frame,
+                    command,
+                    Some(extent),
+                );
+            },
+        );
+    }
+}
+
+impl FullscreenUi {
+    fn record(
+        &self,
+        command: vk::CommandBuffer,
+        image: usize,
+        color: vk::Image,
+        previous_layout: vk::ImageLayout,
+        extent: vk::Extent2D,
+        draw: impl FnOnce(),
+    ) {
+        let color_barrier = vk::ImageMemoryBarrier::default()
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(color)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .level_count(1)
+                    .layer_count(1),
+            );
+        let depth_barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            );
+        let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let (depth_stages, depth_barriers) = if self.has_depth {
+            (depth_stages, std::slice::from_ref(&depth_barrier))
+        } else {
+            (vk::PipelineStageFlags::empty(), &[][..])
+        };
+        self.device.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth_stages,
+            vk::DependencyFlags::BY_REGION,
+            depth_barriers,
+            &[],
+            &[color_barrier
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                )
+                .old_layout(previous_layout)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)],
+        );
+        self.device.cmd_begin_render_pass(
+            command,
+            &vk::RenderPassBeginInfo::default()
+                .render_pass(self.pass.vk_render_pass())
+                .framebuffer(self.framebuffers[image])
+                .render_area(vk::Rect2D::default().extent(extent)),
+            vk::SubpassContents::INLINE,
+        );
+        draw();
+        self.device.cmd_end_render_pass(command);
+        self.device.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth_stages,
+            vk::PipelineStageFlags::FRAGMENT_SHADER | depth_stages,
+            vk::DependencyFlags::empty(),
+            depth_barriers,
+            &[],
+            &[color_barrier
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)],
+        );
+    }
+}
+
+impl SwapChain {
     fn prepare_harbor_snapshot(
         &mut self,
         image: usize,
@@ -1691,26 +1903,38 @@ impl SwapChain {
             .layer_count(1);
 
         if bloom.is_some() || custom_fullscreen_effect.is_some() {
-            // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
-            // bloom bright-pass and composite can sample it.
-            let scene_to_read = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ)
-                .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(offscreen_color)
-                .subresource_range(color_subresource);
-            self.device.cmd_pipeline_barrier(
-                command_buffer,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[scene_to_read],
-            );
+            let ui_frame = route_fullscreen_ui(custom_fullscreen_effect, ui_frame, |ui_frame| {
+                self.record_fullscreen_ui(
+                    command_buffer,
+                    image_index,
+                    offscreen_color,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    logical_extent,
+                    ui_frame,
+                );
+            });
+            if ui_frame.is_some() {
+                // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
+                // bloom bright-pass and composite can sample it.
+                let scene_to_read = vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(offscreen_color)
+                    .subresource_range(color_subresource);
+                self.device.cmd_pipeline_barrier(
+                    command_buffer,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[scene_to_read],
+                );
+            }
 
             if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_bloom_passes(
@@ -1771,11 +1995,13 @@ impl SwapChain {
                 );
             }
             self.composite_light_scatter(command_buffer, image_index, scatter.is_some());
-            self.imgui
-                .as_ref()
-                .unwrap()
-                .borrow_mut()
-                .record_command_buffer(ui_frame, command_buffer);
+            if let Some(ui_frame) = ui_frame {
+                self.imgui
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut()
+                    .record_command_buffer(ui_frame, command_buffer);
+            }
             self.device.cmd_end_render_pass(command_buffer);
 
             return Ok(());
@@ -1996,5 +2222,249 @@ impl Drop for SwapChain {
         unsafe {
             self.device_fn.destroy_swapchain(self.handle, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_ui_tests {
+    use super::*;
+    use imgui_rs_vulkan_renderer::{Options, Renderer};
+    use std::sync::{Arc, Mutex};
+
+    fn effect(capture_ui: bool) -> crate::rendering::CustomFullscreenEffect {
+        crate::rendering::CustomFullscreenEffect {
+            id: "test.fullscreen_ui",
+            frag_spirv: &[],
+            push_constants: [0; 4],
+            push_constant_bytes: 0,
+            capture_ui,
+        }
+    }
+
+    #[test]
+    fn fullscreen_ui_routes_each_frame_once() {
+        for (effect, captured) in [
+            (None, false),
+            (Some(effect(false)), false),
+            (Some(effect(true)), true),
+        ] {
+            let mut capture = None;
+            let output =
+                route_fullscreen_ui(effect, String::from("UI"), |frame| capture = Some(frame));
+            assert_eq!(capture.as_deref(), captured.then_some("UI"));
+            assert_eq!(output.as_deref(), (!captured).then_some("UI"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working Vulkan loader and ICD"]
+    fn fullscreen_ui_gpu_preserves_scene_and_captures_overlay_in_both_scale_modes() {
+        let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
+        let instance = Rc::new(Instance::new(entry));
+        let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+        let family = unsafe {
+            instance
+                .vk_instance()
+                .get_physical_device_queue_family_properties(physical)
+        }
+        .iter()
+        .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .unwrap() as u32;
+        let device = Rc::new(Device::new(instance.clone(), physical, family));
+        let allocator = Rc::new(unsafe {
+            vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+                instance.vk_instance(),
+                device.vk_device(),
+                physical,
+            ))
+            .unwrap()
+        });
+        let pool = device
+            .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
+            .unwrap();
+        let runner =
+            AdhocCommandRunner::new(device.clone(), pool, device.get_device_queue(family, 0));
+        let extent = vk::Extent2D {
+            width: 2,
+            height: 1,
+        };
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let color = Image::new_color_attachment_image_with(
+            &allocator,
+            2,
+            1,
+            format,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::SAMPLED,
+        )
+        .unwrap();
+        let depth =
+            Image::new_depth_image(instance.vk_instance(), physical, &allocator, 2, 1).unwrap();
+        let color_view =
+            ImageView::new_color_image_view(device.clone(), color.vk_image(), format, 1).unwrap();
+        let depth_view =
+            ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth.vk_format())
+                .unwrap();
+        let views = [color_view.vk_image_view(), depth_view.vk_image_view()];
+        let mut readback = Buffer::new_staging_dst(&allocator, 8).unwrap();
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        for logical in [false, true] {
+            let output_pass = if logical {
+                RenderPass::new_imgui_only(device.clone(), format)
+            } else {
+                RenderPass::new(device.clone(), format, depth.vk_format())
+            };
+            let renderer_allocator = unsafe {
+                vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+                    instance.vk_instance(),
+                    device.vk_device(),
+                    physical,
+                ))
+                .unwrap()
+            };
+            let mut renderer = Renderer::with_vk_mem_allocator(
+                Arc::new(Mutex::new(renderer_allocator)),
+                device.vk_device().clone(),
+                device.get_device_queue(family, 0),
+                pool,
+                output_pass.vk_render_pass(),
+                &mut imgui,
+                Some(Options {
+                    enable_depth_test: true,
+                    enable_depth_write: true,
+                    ..Options::default()
+                }),
+            )
+            .unwrap();
+            let scale = if logical { 2. } else { 1. };
+            imgui.io_mut().display_size = [2. * scale, scale];
+            imgui.io_mut().display_framebuffer_scale = [1. / scale; 2];
+            let (pass, scene_layout) = if logical {
+                (
+                    RenderPass::new_offscreen_blit_src(device.clone(), format, depth.vk_format()),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                )
+            } else {
+                (
+                    RenderPass::new_offscreen_scene(device.clone(), format, depth.vk_format()),
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )
+            };
+            let scene_fb = device
+                .create_framebuffer(
+                    &vk::FramebufferCreateInfo::default()
+                        .render_pass(pass.vk_render_pass())
+                        .attachments(&views)
+                        .width(2)
+                        .height(1)
+                        .layers(1),
+                )
+                .unwrap();
+            let target = FullscreenUi::new(
+                device.clone(),
+                format,
+                (!logical).then_some((depth.vk_format(), std::slice::from_ref(&depth_view))),
+                std::slice::from_ref(&color_view),
+                extent,
+            )
+            .unwrap();
+            for capture_ui in [false, true] {
+                imgui
+                    .frame()
+                    .get_background_draw_list()
+                    .add_rect([0., 0.], [scale, scale], [0., 0., 1., 1.])
+                    .filled(true)
+                    .build();
+                let draw_data = imgui.render();
+                let range = vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .level_count(1)
+                    .layer_count(1);
+                runner
+                    .run_commands_one_shot(|device, cb| {
+                        let scene = vk::ClearValue {
+                            color: vk::ClearColorValue {
+                                float32: [1., 0., 0., 1.],
+                            },
+                        };
+                        let depth = vk::ClearValue {
+                            depth_stencil: vk::ClearDepthStencilValue {
+                                depth: 1.,
+                                stencil: 0,
+                            },
+                        };
+                        device.cmd_begin_render_pass(
+                            *cb,
+                            &vk::RenderPassBeginInfo::default()
+                                .render_pass(pass.vk_render_pass())
+                                .framebuffer(scene_fb)
+                                .render_area(vk::Rect2D::default().extent(extent))
+                                .clear_values(&[scene, depth]),
+                            vk::SubpassContents::INLINE,
+                        );
+                        device.cmd_end_render_pass(*cb);
+                        let output = route_fullscreen_ui(Some(effect(capture_ui)), (), |()| {
+                            target.record(*cb, 0, color.vk_image(), scene_layout, extent, || {
+                                renderer.cmd_draw(*cb, draw_data).unwrap()
+                            });
+                        });
+                        let layout = if output.is_some() {
+                            scene_layout
+                        } else {
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                        };
+                        device.cmd_pipeline_barrier(
+                            *cb,
+                            vk::PipelineStageFlags::ALL_COMMANDS,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::DependencyFlags::empty(),
+                            &[],
+                            &[],
+                            &[vk::ImageMemoryBarrier::default()
+                                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                                .old_layout(layout)
+                                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                                .image(color.vk_image())
+                                .subresource_range(range)],
+                        );
+                        unsafe {
+                            device.vk_device().cmd_copy_image_to_buffer(
+                                *cb,
+                                color.vk_image(),
+                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                                readback.vk_buffer(),
+                                &[vk::BufferImageCopy::default()
+                                    .image_subresource(
+                                        vk::ImageSubresourceLayers::default()
+                                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                            .layer_count(1),
+                                    )
+                                    .image_extent(vk::Extent3D {
+                                        width: 2,
+                                        height: 1,
+                                        depth: 1,
+                                    })],
+                            );
+                        }
+                    })
+                    .unwrap();
+                let first = if capture_ui {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                assert_eq!(
+                    readback.read_into_vec(8),
+                    [first, [255, 0, 0, 255]].concat()
+                );
+            }
+            device.destroy_framebuffer(scene_fb);
+        }
+        device.destroy_command_pool(pool);
     }
 }

@@ -10812,6 +10812,15 @@ the exact pre-CG callback, including after repeated replacements. The
 CG callback currently submits the normal frame unchanged; no controller
 resources, preparation checks, updates, or visual passes are emulated.
 
+Radiance's custom fullscreen pass now supports opt-in frame UI capture.
+It draws the supplied UI batch into fresh offscreen scene color before
+sampling that color, in both native and logical resolution modes; the
+default still draws UI after composition. The PAL4 callback does not
+enable the option yet: the CG filters and history compositor remain
+unimplemented. The option captures the supplied batch as a unit, so
+any overlays that must stay unfiltered need to be kept outside that
+batch when wiring the PAL4 caller.
+
 ### Final movie waiter and Logo transition
 
 `giPlayMovieFinal` prefixes its argument with `gamedata\video\` and
