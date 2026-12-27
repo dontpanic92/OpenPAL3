@@ -6509,7 +6509,7 @@ The party clump goes into the **primary movement adapter's dynamic atomic
 list** (`+0x2c`). It does not enter the static floor or `_wall` lists or the
 second adapter. In the dynamic stage (`0x005fe8f0`) the row can cancel the
 step on an atomic segment hit; otherwise it submits the two body probes.
-The query skips an atomic whose owner frame matches the mover and supplies
+The query skips an atomic whose owning clump matches the mover and supplies
 no event callback for the party entry. The authored EVF rows use the same
 registry, so the party entry is not a global enable/disable flag for the
 colliding actor, the terrain, or the camera.
@@ -6531,16 +6531,71 @@ redirecting the morph target's position pointer (`+0x14`) to a translated
 vertex buffer moved them again. This fallback reads the current morph
 positions, not an independent copy of the authored vertices. With that
 atomic in a one-atomic clump, the real attach wrapper made the primary
-movement scan cancel a segment-crossing step; matching the owner frame
+movement scan cancel a segment-crossing step; matching the fixture's owner value
 or detaching restored admission.
 
-The fixture did not run retail model initialization or animation. The
-remaining blocker is identifying which atomics in the live slot-1 clump
-pass movement admission, what owner frames they use, and whether retail
-animation replaces or updates the queried morph positions. The replay
-does not establish bind-pose or skinned runtime collision. OpenPAL4
-leaves these hosts unchanged: its static/rigid collider registration
-would affect the wrong queries. Live M03 collision remains unverified.
+**Stock clump admission audit.** Native atomic stream loading binds the
+authored frame index through `0x006b668a`–`0x006b6695` -> `0x00699990`
+(atomic `+0x04`), binds the geometry index at `0x006b66b4`, and prepends
+the resulting atomic to the clump list (`0x006b6ed7`–`0x006b6eed`). The
+last instruction stores the owning **clump** at atomic `+0x3c`. Movement
+self-exclusion at `0x005fe9a1` compares that clump, not the atomic's
+transform frame. The line and sphere paths use the transform frame at
+`+0x04` to convert the query to local space (`0x007a4c5e`, `0x007a52ca`).
+
+Both stock costumes have one atomic per geometry in stream order, all
+with flags `0x05` and one morph target. In `103.dff`, geometries 0–27 are
+skinned on frame 0, and geometries 28–33 bind rigid frames
+3/27/105/106/76/77 in that order. In `104.dff`, geometries 0–37 are
+skinned on frame 0, and geometries 38–43 bind rigid frames
+3/27/100/101/78/79. On attach, `0x005feda0` registers distinct atomics
+without a participation check; the scan applies the checks later. After
+the owner comparison, `0x005fe9b3`–`0x005fe9c5` rejects a row when its
+`0xd8` plugin's `+8` word is nonzero and its `+4` word is zero.
+`0x005fe9d7`–`0x005fe9d9` rejects a row when its `0xc4` plugin has nonzero
+`+4` and zero `+8`. The offsets come from `0x008c3b80` and `0x008c3af0`
+in both images.
+
+Both dumps replayed the actual attach, walk, list insertion, scan gates
+and detach on clumps reconstructed from **all** stock atomic records.
+With default-admitting plugin words, native traversal registered and
+queried 34 and 44 entries respectively, in reverse stream order. A
+matching clump skipped every row; a matching transform frame alone did
+not. Each plugin rejection independently suppressed one row without
+unregistering it; detach removed every row. The fixture ran the native
+frame binding with synchronization adapted, reconstructed the streamed
+clump links, and intercepted the segment/body calls at their boundaries.
+It did not instantiate the retail actor or infer its live plugin words.
+
+The visible actor publishes its loaded clump at `0x00665153`, registers
+it with the animation state at `0x00665175`, and ticks that state at
+`0x0066691b`. The traced tick advances the hierarchy and updates its
+matrices (`0x00664cb1`, `0x00664cb9`), not the queried vertex storage.
+The traced D3D9 software Skin path reads the morph array at `0x0079729a`
+and sends deformation output to the locked render vertex buffer
+(`0x00797308`, `0x0079741d` and adjacent blend variants). Neither path
+establishes whether other live actor setup or updates modify or replace
+the collision array. The no-tree line and sphere branches read the
+current `geometry+0x5c` -> `morph+0x14` at `0x007a4059` and `0x007a4adf`;
+that is not the render vertex buffer.
+
+**Remaining live capture.** For both costumes, capture the stream mapping
+at `0x006b6eed` (`EAX` atomic, `ESI` clump, atomic `+0x04` frame and
+`+0x18` geometry) and snapshot the published slot-1 clump after
+`0x00665153`. At `0x005feda0` log the atomic argument and reconcile it
+against that mapping. At `0x005fe9a1` record `ESI` row, `[ESI+8]` atomic,
+`[EAX+0x3c]` owner and `ECX` mover clump; record both plugin pairs and
+which of `0x005fe9a4`, `0x005fe9c5`, `0x005fe9d9` rejects the row.
+At `0x007a4059` and `0x007a4adf` record geometry, morph and position
+pointers (use `0x007a3421` and `0x007a459d` for the tree branches if
+the geometry plugin at the offset in `0x00975698` is non-null), plus a vertex checksum over
+`geometry+0x14` vertices. Compare across `0x0066691b`–`0x00666920` and
+the render pass; watch writes to the morph pointer, position pointer,
+and active positions to distinguish replacement from in-place updates.
+Repeat for a different mover, the same owning clump, a registered but
+nonparticipating row, and after slot-1 detach (`0x005d2c20`).
+The offline audit stops at this live-state boundary. OpenPAL4's hosts
+remain unchanged; its static/rigid registration serves different queries.
 
 An isolated native dispatcher replay used a wall at X=0, an actor diameter
 of 80 at `(-24, 0, 0)`, and script EVFs at Z=37 and Z=-17. The native
