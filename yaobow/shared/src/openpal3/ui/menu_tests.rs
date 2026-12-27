@@ -7271,8 +7271,29 @@ fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
             now = (now + 37) % 2_147_483_648;
             native.frame(x, y, down, now as i32);
         };
+        assert!(
+            native
+                .renderer
+                .inner::<Pal3StatusRenderer>()
+                .hud_owns_left_pointer([w as f32, h as f32], [w as f32 - 20., 30.], true),
+            "a fresh portrait press belongs to the HUD before it renders"
+        );
         frame(hx, hy, true);
+        frame(20., 500., true);
+        assert!(
+            native
+                .renderer
+                .inner::<Pal3StatusRenderer>()
+                .hud_owns_left_pointer([800., 600.], [20., 500.], false),
+            "a portrait-origin press still belongs to the HUD after dragging off"
+        );
         frame(0., 600., false);
+        assert!(
+            !native
+                .renderer
+                .inner::<Pal3StatusRenderer>()
+                .hud_owns_left_pointer([800., 600.], [20., 500.], false)
+        );
         assert!(
             !native.renderer.is_menu_open(),
             "drag-off cancels HUD activation"

@@ -262,6 +262,16 @@ impl Platform {
         lparam: LPARAM,
     ) -> LRESULT {
         match message {
+            winuser::WM_SETCURSOR
+                if lparam as u16 == winuser::HTCLIENT as u16
+                    && crate::imgui::native_cursor::apply(hwnd) =>
+            {
+                1
+            }
+            winuser::WM_NCDESTROY => {
+                crate::imgui::native_cursor::clear(hwnd);
+                unsafe { winuser::DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
             winuser::WM_ERASEBKGND => 1,
             winuser::WM_CLOSE => {
                 unsafe { winuser::PostMessageW(hwnd, WM_CLOSE_WINDOW, 0, 0) };

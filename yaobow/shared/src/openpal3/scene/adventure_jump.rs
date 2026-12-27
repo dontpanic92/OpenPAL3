@@ -71,31 +71,49 @@ pub(super) fn pick_world(
     let origin = ray.point_at(far_clip - 300.);
     let direction = ray.direction();
     for (layer, mesh) in meshes.iter().take(2).enumerate().rev() {
-        let nearest = mesh
-            .unknown22
-            .iter()
-            .filter_map(|indices| {
-                let a = *mesh.unknown21.get(usize::from(indices.unknown1))?;
-                let b = *mesh.unknown21.get(usize::from(indices.unknown2))?;
-                let c = *mesh.unknown21.get(usize::from(indices.unknown3))?;
-                triangle_distance(origin, direction, a, b, c)
-            })
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        if let Some(distance) = nearest {
-            return Some((
-                layer,
-                Vec3::add(&origin, &Vec3::scalar_mul(distance, &direction)),
-            ));
+        if let Some(point) = pick_mesh(origin, direction, mesh) {
+            return Some((layer, point));
         }
     }
+    pick_plane(origin, direction, actor_height).map(|point| (0, point))
+}
+
+pub(super) fn pick_steering_layer(
+    ray: &PickRay,
+    mesh: Option<&NavUnknown2>,
+    far_clip: f32,
+    actor_height: f32,
+) -> Option<Vec3> {
+    let origin = ray.point_at(far_clip - 300.);
+    let direction = ray.direction();
+    let visible = |point: &Vec3| {
+        let depth = Vec3::dot(&Vec3::sub(point, &ray.point_at(0.)), &direction);
+        (0. ..=far_clip).contains(&depth)
+    };
+    mesh.and_then(|mesh| pick_mesh(origin, direction, mesh))
+        .filter(visible)
+        .or_else(|| pick_plane(origin, direction, actor_height).filter(visible))
+}
+
+fn pick_mesh(origin: Vec3, direction: Vec3, mesh: &NavUnknown2) -> Option<Vec3> {
+    let distance = mesh
+        .unknown22
+        .iter()
+        .filter_map(|indices| {
+            let a = *mesh.unknown21.get(usize::from(indices.unknown1))?;
+            let b = *mesh.unknown21.get(usize::from(indices.unknown2))?;
+            let c = *mesh.unknown21.get(usize::from(indices.unknown3))?;
+            triangle_distance(origin, direction, a, b, c)
+        })
+        .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+    Some(Vec3::add(&origin, &Vec3::scalar_mul(distance, &direction)))
+}
+
+fn pick_plane(origin: Vec3, direction: Vec3, actor_height: f32) -> Option<Vec3> {
     let distance = (actor_height - origin.y) / direction.y;
-    if !distance.is_finite() {
-        return None;
-    }
-    Some((
-        0,
-        Vec3::add(&origin, &Vec3::scalar_mul(distance, &direction)),
-    ))
+    distance
+        .is_finite()
+        .then(|| Vec3::add(&origin, &Vec3::scalar_mul(distance, &direction)))
 }
 
 fn triangle_distance(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {

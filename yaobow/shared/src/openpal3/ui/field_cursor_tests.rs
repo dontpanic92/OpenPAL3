@@ -100,9 +100,22 @@ fn render(
     cursor_update: Option<FieldPointerCursor>,
     resolve: impl FnOnce(i64) -> Option<TextureId>,
 ) -> Frame {
+    capture(ctx, mouse, |ui| {
+        cursor.draw(
+            ui,
+            mouse,
+            cursor_update,
+            #[cfg(windows)]
+            None,
+            resolve,
+        );
+    })
+}
+
+fn capture(ctx: &mut imgui::Context, mouse: [f32; 2], draw: impl FnOnce(&imgui::Ui)) -> Frame {
     ctx.io_mut().mouse_pos = mouse;
     let ui = ctx.frame();
-    cursor.draw(ui, mouse, cursor_update, resolve);
+    draw(ui);
     let mut frame = Frame {
         os_request: ui.mouse_cursor(),
         quads: Vec::new(),
@@ -158,8 +171,13 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
         let path = std::env::var_os(install).unwrap_or_else(|| panic!("{install} is required"));
         let factory = Rc::new(RecordingFactory::default());
         let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory.clone())));
-        let sprites =
-            SpriteService::create(Rc::new(packfs::init_virtual_fs(path, None)), cache.clone());
+        let vfs = Rc::new(packfs::init_virtual_fs(path, None));
+        let sprites = SpriteService::create(vfs.clone(), cache.clone());
+        #[cfg(windows)]
+        assert!(
+            load_native(&vfs).iter().all(Option::is_some),
+            "{install}: all three native cursors and the jump variant must load"
+        );
         let cursor = FieldCursor::load(&sprites);
         let expected = ["jt.tga", "sb_s.tga", "sb_n.tga"].map(|name| {
             let path = format!("/basedata/basedata/ui/cursor/{name}");
@@ -218,6 +236,24 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
             }
         }
 
+        cursor.slot.set(2);
+        for menu_cursor in [&cursor, &FieldCursor::load_menu(&sprites)] {
+            let frame = capture(&mut ctx, [120., 120.], |ui| {
+                menu_cursor.draw_menu(
+                    ui,
+                    #[cfg(windows)]
+                    None,
+                    |id| cache.borrow_mut().resolve(id),
+                );
+            });
+            assert_eq!(frame.os_request, None);
+            assert!(frame.untextured.is_empty());
+            let [(texture, _)] = frame.quads.as_slice() else {
+                panic!("menu should submit exactly one cursor");
+            };
+            assert_eq!(factory.0.borrow()[texture.id() - 1], expected[0]);
+        }
+
         for sprite in cursor.sprites.iter().flatten() {
             cache.borrow_mut().forget(i64::from(sprite.com_id()));
         }
@@ -261,6 +297,17 @@ fn field_cursor_keeps_a_native_cursor_when_art_is_missing() {
     let sprites = SpriteService::create(Rc::new(mini_fs::MiniFs::new(true)), cache);
     let cursor = FieldCursor::load(&sprites);
     let mouse = [37., 61.];
+    let frame = capture(&mut ctx, mouse, |ui| {
+        ui.set_mouse_cursor(Some(MouseCursor::Hand));
+        cursor.draw_menu(
+            ui,
+            #[cfg(windows)]
+            None,
+            |_| None,
+        );
+    });
+    assert_eq!(frame.os_request, Some(MouseCursor::Arrow));
+    assert!(frame.quads.is_empty());
     for (target, native, badge) in fallback_cases() {
         let frame = render(&mut ctx, &cursor, mouse, target, |_| {
             panic!("missing art must not request a texture");

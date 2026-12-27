@@ -61,6 +61,112 @@ pub struct AdventureDirector {
     props: RefCell<AdventureDirectorProps>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldGait {
+    Walk,
+    Run,
+}
+
+impl FieldGait {
+    fn speed(self) -> f32 {
+        match self {
+            Self::Walk => 100.,
+            Self::Run => 200.,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FieldClickState {
+    release_ms: Option<u32>,
+    gait: Option<FieldGait>,
+    held_polls: u32,
+    steering: bool,
+}
+
+impl FieldClickState {
+    fn poll(&mut self, down: bool, pressed: bool, now: u32) {
+        if down {
+            if self.held_polls == 0 || pressed {
+                self.gait = Some(match self.gait {
+                    None => FieldGait::Walk,
+                    Some(_) => FieldGait::Run,
+                });
+                self.release_ms = None;
+                self.held_polls = 0;
+                self.steering = false;
+            }
+            self.held_polls = self.held_polls.saturating_add(1);
+        } else {
+            self.steering = false;
+            self.held_polls = 0;
+            let released = *self.release_ms.get_or_insert(now);
+            if now.wrapping_sub(released) > 100 {
+                self.gait = None;
+            }
+        }
+    }
+
+    fn retarget(&self, dt: f32) -> bool {
+        self.steering && self.held_polls as f32 * dt > 0.5
+    }
+}
+
+#[derive(Default)]
+struct FieldMouseMovement {
+    clicks: FieldClickState,
+    route: Option<FieldMouseRoute>,
+}
+
+struct FieldMouseRoute {
+    waypoints: Vec<Vec3>,
+    target: Vec3,
+    gait: FieldGait,
+    layer: usize,
+    role: i32,
+}
+
+impl FieldMouseRoute {
+    fn next_waypoint(&mut self, position: Vec3) -> Option<Vec3> {
+        while let Some(point) = self.waypoints.last() {
+            if (point.x - position.x).hypot(point.z - position.z) > 0.5 {
+                return Some(*point);
+            }
+            self.waypoints.pop();
+        }
+        None
+    }
+}
+
+impl FieldMouseMovement {
+    fn retarget(
+        &mut self,
+        target: Option<Vec3>,
+        gait: FieldGait,
+        layer: usize,
+        role: i32,
+        plan: impl FnOnce(Vec3) -> Option<Vec<Vec3>>,
+    ) {
+        if let Some(target) = target
+            && self.route.as_ref().is_none_or(|route| {
+                route.gait != gait
+                    || route.layer != layer
+                    || route.role != role
+                    || (route.target.x - target.x).hypot(route.target.z - target.z) > 0.5
+            })
+            && let Some(waypoints) = plan(target)
+        {
+            self.route = Some(FieldMouseRoute {
+                target,
+                waypoints,
+                gait,
+                layer,
+                role,
+            });
+        }
+    }
+}
+
 fn field_footstep_cue(
     game: crate::GameType,
     role: i32,
@@ -254,6 +360,45 @@ fn apply_pickup_rewards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_click_class_and_hold_follow_retail_poll_boundaries() {
+        for (up_elapsed, next) in [(100, FieldGait::Run), (101, FieldGait::Walk)] {
+            let mut clicks = FieldClickState::default();
+            clicks.poll(false, false, 900);
+            clicks.poll(true, true, 1000);
+            assert_eq!(clicks.gait, Some(FieldGait::Walk));
+            clicks.poll(false, false, 1032);
+            clicks.poll(false, false, 1032 + up_elapsed);
+            clicks.poll(true, true, 1033 + up_elapsed);
+            assert_eq!(clicks.gait, Some(next));
+            clicks.steering = true;
+            clicks.poll(true, false, 1350);
+            assert!(!clicks.retarget(0.25));
+            clicks.poll(true, false, 1600);
+            assert!(clicks.retarget(0.25));
+        }
+    }
+
+    #[test]
+    fn released_click_and_failed_held_retargets_keep_the_admitted_route() {
+        let start = Vec3::new_zeros();
+        let bend = Vec3::new(12., 0., 12.);
+        let end = Vec3::new(24., 0., 12.);
+        let mut movement = FieldMouseMovement::default();
+        movement.clicks.poll(true, true, 1000);
+        movement.retarget(Some(end), FieldGait::Walk, 0, 0, |_| Some(vec![end, bend]));
+        movement.clicks.poll(false, false, 1016);
+        movement.retarget(None, FieldGait::Run, 0, 0, |_| {
+            panic!("must not plan on a pick miss")
+        });
+        movement.retarget(Some(Vec3::UP), FieldGait::Run, 0, 0, |_| None);
+        let route = movement.route.as_mut().unwrap();
+        assert_eq!(route.gait, FieldGait::Walk);
+        assert_eq!(route.next_waypoint(start).unwrap().x, bend.x);
+        assert_eq!(route.next_waypoint(bend).unwrap().x, end.x);
+        assert!(route.next_waypoint(end).is_none());
+    }
 
     #[test]
     fn pal3_field_interaction_accepts_either_alias_but_not_jump() {
@@ -603,7 +748,7 @@ impl AdventureDirector {
                 tracked_scene_key: None,
                 npc_interaction: None,
                 coin_throw: None,
-                field_mouse_drag: false,
+                field_mouse: FieldMouseMovement::default(),
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -743,7 +888,7 @@ impl AdventureDirector {
                 tracked_scene_key: None,
                 npc_interaction: None,
                 coin_throw: None,
-                field_mouse_drag: false,
+                field_mouse: FieldMouseMovement::default(),
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -1211,7 +1356,7 @@ struct AdventureDirectorProps {
     tracked_scene_key: Option<(String, String)>,
     npc_interaction: Option<FieldNpcInteraction>,
     coin_throw: Option<FieldCoinThrow>,
-    field_mouse_drag: bool,
+    field_mouse: FieldMouseMovement,
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
@@ -2814,6 +2959,7 @@ impl AdventureDirectorProps {
 
     fn latch_scene_movement(&mut self) {
         if self.sce_vm.state().asset_mgr().game().is_pal3_family() {
+            self.field_mouse = FieldMouseMovement::default();
             self.scene_movement_gate
                 .latch(MovementInput::sample(&*self.input_engine.borrow()));
         }
@@ -2910,7 +3056,7 @@ impl AdventureDirectorProps {
         scene_manager: ComRc<ISceneManager>,
         delta_sec: f32,
         scene: ComRc<IScene>,
-        mouse_goal: Option<Vec3>,
+        mouse_route: &mut Option<FieldMouseRoute>,
     ) -> bool {
         let role = scene_manager
             .get_resolved_role(self.sce_vm.state(), -1)
@@ -2936,20 +3082,31 @@ impl AdventureDirectorProps {
         } else {
             None
         };
-        let (mut moving_direction, walking) =
+        let (mut moving_direction, mut walking) =
             keyboard.unwrap_or_else(|| (input.world_direction(&basis), false));
         let mut speed = keyboard.map(|(_, walking)| if walking { 100. } else { 200. });
-        if moving_direction.norm() <= 0.5
-            && let Some(goal) = mouse_goal
+        let nav_layer = controller.nav_layer();
+        let role_id = self.sce_vm.global_state().role_controlled();
+        if moving_direction.norm() > 0.5
+            || mouse_route
+                .as_ref()
+                .is_some_and(|route| route.layer != nav_layer || route.role != role_id)
         {
-            let offset = Vec3::new(goal.x - position.x, 0., goal.z - position.z);
-            let distance = offset.norm();
-            if distance.is_finite() && distance > 2. && delta_sec > 0. {
-                moving_direction = Vec3::scalar_mul(distance.recip(), &offset);
-                speed = Some((distance / delta_sec).min(200.));
+            *mouse_route = None;
+        }
+        if let Some(route) = mouse_route {
+            if let Some(goal) = route.next_waypoint(position) {
+                if delta_sec > 0. {
+                    let offset = Vec3::new(goal.x - position.x, 0., goal.z - position.z);
+                    let distance = offset.norm();
+                    walking = route.gait == FieldGait::Walk;
+                    moving_direction = Vec3::scalar_mul(distance.recip(), &offset);
+                    speed = Some((distance / delta_sec).min(route.gait.speed()));
+                }
+            } else {
+                *mouse_route = None;
             }
         }
-        let nav_layer = controller.nav_layer();
         let target_position = scn.player_movement_target(
             nav_layer,
             position,
@@ -2979,6 +3136,17 @@ impl AdventureDirectorProps {
                 .persistent_state_mut()
                 .set_position(target_position);
         } else {
+            if has_movement_input && let Some(mut route) = mouse_route.take() {
+                let previous = route.next_waypoint(position);
+                if let Some(waypoints) = scn.field_mouse_route(controller, route.target) {
+                    route.waypoints = waypoints;
+                    if let (Some(old), Some(new)) = (previous, route.next_waypoint(position))
+                        && (old.x - new.x).hypot(old.z - new.z) > 0.5
+                    {
+                        *mouse_route = Some(route);
+                    }
+                }
+            }
             controller.idle();
         }
         has_movement_input
@@ -3408,7 +3576,7 @@ impl AdventureDirectorProps {
         delta_sec: f32,
         footstep_cue: &mut Option<&'static str>,
     ) -> Option<ComRc<IDirector>> {
-        let was_mouse_drag = std::mem::take(&mut self.field_mouse_drag);
+        let mut field_mouse = std::mem::take(&mut self.field_mouse);
         if self.update_coin_throw(delta_sec) {
             return None;
         }
@@ -3438,7 +3606,17 @@ impl AdventureDirectorProps {
         let field_interact_was_available = !self.sce_vm.is_busy()
             && self.npc_interaction.is_none()
             && !self.sce_vm.state().status_renderer().is_menu_open();
+        let previous_scene = self.scene_manager.scn_scene();
         self.update_field_script(delta_sec);
+        if previous_scene.as_ref().map(|scene| scene.ptr_value())
+            != self
+                .scene_manager
+                .scn_scene()
+                .as_ref()
+                .map(|scene| scene.ptr_value())
+        {
+            field_mouse = FieldMouseMovement::default();
+        }
         self.check_npc_interaction_owner();
         if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
             match crate::openpal3::row::RowArena::enter(
@@ -3515,6 +3693,21 @@ impl AdventureDirectorProps {
         // below so movement/triggers stop too.
         let adv_enabled = self.sce_vm.global_state().adv_input_enabled();
         let renderer = self.sce_vm.state().status_renderer();
+        if renderer.is_menu_open() && self.sce_vm.state().asset_mgr().game().is_pal3_family() {
+            renderer
+                .inner::<Pal3StatusRenderer>()
+                .field_cursor
+                .draw_menu(
+                    self.ui.ui(),
+                    #[cfg(windows)]
+                    Some(self.sce_vm.state().asset_mgr().vfs()),
+                    |id| {
+                        self.ui
+                            .texture_resolver()
+                            .and_then(|cache| cache.borrow_mut().resolve(id))
+                    },
+                );
+        }
         let freeze = renderer.is_game_over()
             || (adv_enabled && renderer.is_menu_open())
             || self.sce_vm.state().completion_pending()
@@ -3751,8 +3944,8 @@ impl AdventureDirectorProps {
 
         self.test_save();
 
-        let mut mouse_goal = None;
         let game = self.sce_vm.state().asset_mgr().game();
+        let mut field_owned = false;
         if game.is_pal3_family()
             && field_interact_was_available
             && !self.sce_vm.is_busy()
@@ -3764,23 +3957,39 @@ impl AdventureDirectorProps {
         {
             let scene = scene_rc.inner::<ScnScene>();
             let controller = owner.inner::<RoleController>();
-            if let Some(pointer) = self.field_pointer_position(scene, game)
-                && let Some(hit) = scene.field_pointer(controller, pointer)
+            let ui = self.ui.ui();
+            let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
+            let down = ui.is_mouse_down(imgui::MouseButton::Left);
+            field_mouse
+                .clicks
+                .poll(down, clicked, (ui.time() * 1000.) as u64 as u32);
+            let retarget = field_mouse.clicks.retarget(delta_sec);
+            let status = self.sce_vm.state().status_renderer();
+            let status = status.inner::<Pal3StatusRenderer>();
+            let io = ui.io();
+            let hud_owned = status.hud_owns_left_pointer(io.display_size, io.mouse_pos, clicked);
+            let pointer = self.field_pointer_position(scene, game);
+            field_owned = controller.is_active() && !scene.treasure_mouse_active();
+            if hud_owned || (clicked && pointer.is_none()) {
+                field_mouse = FieldMouseMovement::default();
+            }
+            if let Some(pointer) = pointer
+                && !hud_owned
+                && let Some(hit) = scene.field_pointer_with_steering(controller, pointer, retarget)
             {
-                let ui = self.ui.ui();
-                let status = self.sce_vm.state().status_renderer();
-                status.inner::<Pal3StatusRenderer>().field_cursor.draw(
+                status.field_cursor.draw(
                     ui,
                     pointer.1,
                     hit.cursor,
+                    #[cfg(windows)]
+                    Some(self.sce_vm.state().asset_mgr().vfs()),
                     |id| {
                         self.ui
                             .texture_resolver()
                             .and_then(|cache| cache.borrow_mut().resolve(id))
                     },
                 );
-                let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
-                match hit.target {
+                let goal = match hit.target {
                     FieldPointerTarget::Npc(action) if clicked => {
                         self.dispatch_field_interaction(&scene_rc, player, action);
                         return None;
@@ -3794,23 +4003,38 @@ impl AdventureDirectorProps {
                         }
                         return None;
                     }
-                    FieldPointerTarget::Ground(Some(point)) | FieldPointerTarget::Jump(point)
-                        if ui.is_mouse_down(imgui::MouseButton::Left)
-                            && (clicked || was_mouse_drag) =>
-                    {
-                        self.field_mouse_drag = true;
-                        mouse_goal = Some(point);
-                    }
-                    _ => {}
+                    FieldPointerTarget::Ground(point) => point,
+                    _ => hit.hover_steering,
+                };
+                if clicked && down {
+                    field_mouse.clicks.steering = matches!(
+                        hit.target,
+                        FieldPointerTarget::Ground(_) | FieldPointerTarget::Jump
+                    );
+                }
+                if (clicked && down || retarget)
+                    && let Some(gait) = field_mouse.clicks.gait
+                {
+                    field_mouse.retarget(
+                        goal,
+                        gait,
+                        controller.nav_layer(),
+                        self.sce_vm.global_state().role_controlled(),
+                        |goal| scene.field_mouse_route(controller, goal),
+                    );
                 }
             }
+        }
+        if !field_owned {
+            field_mouse = FieldMouseMovement::default();
         }
         let has_movement_input = self.move_role(
             self.scene_manager.clone(),
             delta_sec,
             self.scene_manager.scene().unwrap(),
-            mouse_goal,
+            &mut field_mouse.route,
         );
+        self.field_mouse = field_mouse;
         if self.sce_vm.state().asset_mgr().game().is_pal3_family()
             && let Some(scene) = self.scene_manager.scn_scene()
             && let Some(entity) = self

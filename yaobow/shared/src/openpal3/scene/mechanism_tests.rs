@@ -9200,7 +9200,7 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             scene
                 .field_pointer(controller, (size, mouse))
                 .map(|hit| hit.target),
-            Some(super::scene::FieldPointerTarget::Jump(_))
+            Some(super::scene::FieldPointerTarget::Jump)
         ));
         assert!(
             !scene.traversal_in_progress(),
@@ -12915,16 +12915,20 @@ fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
         controller.sync_external_position(Vec3::new(0., 0., 0.));
         root.camera_mut()
             .transform_mut()
-            .set_position(&Vec3::new(65., 12., 100.))
+            .set_position(&Vec3::new(65., 60., 100.))
             .look_at(&Vec3::new(65., 12., 0.));
         let pointer = ([800., 600.], [400., 300.]);
 
-        assert!(matches!(
-            scene
-                .field_pointer(controller, pointer)
-                .map(|hit| hit.target),
-            Some(FieldPointerTarget::Object(9))
-        ));
+        let fresh = scene.field_pointer(controller, pointer).unwrap();
+        assert!(matches!(fresh.target, FieldPointerTarget::Object(9)));
+        assert!(fresh.hover_steering.is_none());
+        let held = scene
+            .field_pointer_with_steering(controller, pointer, true)
+            .unwrap();
+        assert!(matches!(held.target, FieldPointerTarget::Object(9)));
+        let held_point = held
+            .hover_steering
+            .expect("object hover must not mask held steering");
         let chest_is_closed = || {
             let mut state = PersistentState::new("OpenPAL3".into());
             scene.snapshot_mechanisms(&mut state);
@@ -12943,12 +12947,14 @@ fn field_pointer_activates_the_hovered_object_not_the_nearest_to_the_player() {
         assert!(chest_is_closed());
 
         scene.get_root_object(9).unwrap().set_visible(false);
-        assert!(!matches!(
-            scene
-                .field_pointer(controller, pointer)
-                .map(|hit| hit.target),
-            Some(FieldPointerTarget::Object(_))
-        ));
+        let clear = scene.field_pointer(controller, pointer).unwrap();
+        let FieldPointerTarget::Ground(Some(ground)) = clear.target else {
+            panic!("the unobstructed ray should hit ground");
+        };
+        assert_eq!(
+            [held_point.x, held_point.y, held_point.z],
+            [ground.x, ground.y, ground.z]
+        );
     }
 }
 

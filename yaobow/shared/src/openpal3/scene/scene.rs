@@ -1,5 +1,7 @@
 use super::{
-    adventure_jump::{JumpFlight, capped_target, landing_fallback, pick_world},
+    adventure_jump::{
+        JumpFlight, capped_target, landing_fallback, pick_steering_layer, pick_world,
+    },
     collision::OrientedBox,
     cvd_entity,
     mechanism::{
@@ -140,7 +142,7 @@ pub(crate) enum WorldInteraction {
 
 pub(crate) enum FieldPointerTarget {
     Ground(Option<Vec3>),
-    Jump(Vec3),
+    Jump,
     Npc(WorldInteraction),
     Object(u16),
 }
@@ -154,6 +156,7 @@ pub(crate) enum FieldPointerCursor {
 }
 
 pub(crate) struct FieldPointer {
+    pub(crate) hover_steering: Option<Vec3>,
     // An NPC without an icon request leaves the current cursor slot unchanged.
     pub(crate) cursor: Option<FieldPointerCursor>,
     pub(crate) target: FieldPointerTarget,
@@ -4198,10 +4201,20 @@ impl ScnScene {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn field_pointer(
         &self,
         player: &RoleController,
         pointer: ([f32; 2], [f32; 2]),
+    ) -> Option<FieldPointer> {
+        self.field_pointer_with_steering(player, pointer, false)
+    }
+
+    pub(crate) fn field_pointer_with_steering(
+        &self,
+        player: &RoleController,
+        pointer: ([f32; 2], [f32; 2]),
+        held_drag: bool,
     ) -> Option<FieldPointer> {
         if !player.is_active() || self.treasure_mouse_active() || self.mechanism_input_locked() {
             return None;
@@ -4212,6 +4225,9 @@ impl ScnScene {
         let far = camera.far_clip();
         let position = player.physical_position();
         let layer = player.nav_layer();
+        let steering =
+            || pick_steering_layer(&ray, self.nav.nav_file.unknown2.get(layer), far, position.y);
+        let held_steering = || held_drag.then(steering).flatten();
         let depth = |entity: &ComRc<IEntity>, min: Vec3, max: Vec3| {
             let (min, max) = radiance::math::transform_aabb(
                 [min.x, min.y, min.z],
@@ -4319,6 +4335,7 @@ impl ScnScene {
                         || (game == crate::GameType::PAL3A
                             && npc.uses_pal3a_companion_interaction()));
                 return Some(FieldPointer {
+                    hover_steering: held_steering(),
                     cursor: show_cursor.then_some(FieldPointerCursor::Npc),
                     target: FieldPointerTarget::Npc(
                         self.field_npc_action(entity, npc, proc)
@@ -4331,31 +4348,67 @@ impl ScnScene {
             && self.field_pointer_object_available(id, layer, position, center)
         {
             return Some(FieldPointer {
+                hover_steering: held_steering(),
                 cursor: Some(FieldPointerCursor::Object),
                 target: FieldPointerTarget::Object(id),
             });
         }
+        let steering = steering();
         let ground = pick_world(&ray, &self.nav.nav_file.unknown2, far, position.y);
-        if let Some((_, point)) = ground
-            && self.jump_target(player, position, ground, None).is_some()
-        {
+        if self.jump_target(player, position, ground, None).is_some() {
             return Some(FieldPointer {
+                hover_steering: steering,
                 cursor: Some(FieldPointerCursor::Jump),
-                target: FieldPointerTarget::Jump(point),
+                target: FieldPointerTarget::Jump,
             });
         }
         Some(FieldPointer {
+            hover_steering: None,
             cursor: Some(FieldPointerCursor::Arrow),
-            target: FieldPointerTarget::Ground(
-                ground
-                    .filter(|(picked_layer, point)| {
-                        let depth =
-                            Vec3::dot(&Vec3::sub(point, &ray.point_at(0.)), &ray.direction());
-                        *picked_layer == layer && (0. ..=far).contains(&depth)
-                    })
-                    .map(|(_, point)| point),
-            ),
+            target: FieldPointerTarget::Ground(steering),
         })
+    }
+
+    pub(crate) fn field_mouse_route(
+        &self,
+        player: &RoleController,
+        goal: Vec3,
+    ) -> Option<Vec<Vec3>> {
+        let start = player.physical_position();
+        let layer = player.nav_layer();
+        let goal_cell = self.nav.role_cell(layer, &goal)?;
+        let start_cell = self.nav.role_cell(layer, &start)?;
+        let nav = match self.script_mutable_navigation() {
+            Ok(nav) => nav,
+            Err(error) => {
+                log::debug!("PAL3 field mouse navigation unavailable: {error:#}");
+                return None;
+            }
+        };
+        let clearance = player.separation_min_clearance();
+        if script_line_visible(start_cell, goal_cell, |cell| {
+            nav.actor_path_cell(layer, cell, clearance, start.y)
+        }) {
+            return Some(vec![goal]);
+        }
+        let path = match nav.find_role_path(layer, start_cell, goal_cell, clearance, start.y) {
+            Ok(path) => path?,
+            Err(error) => {
+                log::warn!("Cannot plan PAL3 field mouse route: {error:#}");
+                return None;
+            }
+        };
+        let reached_requested_cell = path.last() == Some(&goal_cell);
+        let mut waypoints = path
+            .into_iter()
+            .rev()
+            .map(|cell| self.nav.role_grid_position(layer, cell))
+            .collect::<Option<Vec<_>>>()?;
+        waypoints.pop(); // The first cell is the actor's current cell.
+        if reached_requested_cell {
+            *waypoints.first_mut()? = goal;
+        }
+        (!waypoints.is_empty()).then_some(waypoints)
     }
 
     fn field_pointer_object_available(

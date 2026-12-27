@@ -37,7 +37,8 @@ mod text;
 mod widgets;
 
 pub use frame::{
-    ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, with_imgui_frame, with_ui_host,
+    ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, with_imgui_frame, with_ui_frame,
+    with_ui_host,
 };
 pub(crate) use text::native_text_lines;
 pub use text::{DefaultRichTextFormatter, RichTextFormatter, RichTextRun};

@@ -123,6 +123,34 @@ fn field_pointer_selects_the_visible_npc_under_the_ray() {
             Some(FieldPointerTarget::Npc(WorldInteraction::Npc(entity, Some(909))))
                 if entity.ptr_value() == npc.ptr_value()
         ));
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(20., 60., 100.))
+            .look_at(&Vec3::new(20., 12., 0.));
+        let pointer = ([800., 600.], [400., 300.]);
+        let pick = |held| {
+            scene
+                .field_pointer_with_steering(leader.inner::<RoleController>(), pointer, held)
+                .unwrap()
+        };
+        assert!(matches!(pick(false).target, FieldPointerTarget::Npc(_)));
+        assert!(pick(false).hover_steering.is_none());
+        let held = pick(true);
+        assert!(matches!(held.target, FieldPointerTarget::Npc(_)));
+        npc.set_visible(false);
+        let FieldPointerTarget::Ground(Some(ground)) = pick(true).target else {
+            panic!("the unobstructed ray should hit ground");
+        };
+        let held_ground = held
+            .hover_steering
+            .expect("NPC hover must not mask held steering");
+        assert_eq!(
+            [held_ground.x, held_ground.y, held_ground.z],
+            [ground.x, ground.y, ground.z]
+        );
+        npc.set_visible(true);
         controller.set_script_movement_source(5, 0);
         controller.set_proc_id(0);
         let hit = scene
@@ -2693,6 +2721,67 @@ fn player_movement_respects_pal3a_steep_step_guard_in_a_narrow_ramp() {
         let edge = Vec3::new(186., 1., 30.);
         let expected = (game == crate::GameType::PAL3).then_some((186., 1., 48.));
         assert_eq!(advance(edge, direction, 0.15, false).map(xyz), expected);
+    }
+}
+
+#[test]
+fn field_mouse_route_uses_live_grid_to_go_around_a_wall() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (3, 2, 4, 3),
+            0.,
+            0,
+        ));
+        scene.finish_script_initial_navigation();
+        let mut clearance = vec![3; 256];
+        for z in 0..=4 {
+            clearance[z * 16 + 3] = 0;
+        }
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearance);
+        let controller = actors[0].1.inner::<RoleController>();
+        controller.sync_external_position(Vec3::new(30., 1., 30.));
+        let target = Vec3::new(66., 1., 30.);
+        let route = scene.field_mouse_route(controller, target).unwrap();
+        assert!(
+            route.iter().any(|point| point.z >= 66.),
+            "{game:?}: must go around the wall"
+        );
+        let end = route.first().unwrap();
+        assert_eq!([end.x, end.z], [target.x, target.z]);
+
+        let mut position = controller.physical_position();
+        for waypoint in route.into_iter().rev() {
+            let mut reached = false;
+            for _ in 0..120 {
+                let offset = Vec3::new(waypoint.x - position.x, 0., waypoint.z - position.z);
+                let distance = offset.norm();
+                if distance <= 0.5 {
+                    reached = true;
+                    break;
+                }
+                position = scene
+                    .player_movement_target(
+                        0,
+                        position,
+                        Vec3::scalar_mul(distance.recip(), &offset),
+                        0.02,
+                        Some((distance / 0.02).min(200.)),
+                        false,
+                        Some(controller),
+                    )
+                    .unwrap_or_else(|| {
+                        panic!("{game:?}: blocked moving from {position:?} to {waypoint:?}")
+                    });
+                controller.sync_external_position(position);
+            }
+            assert!(reached, "{game:?}: did not reach {waypoint:?}");
+        }
     }
 }
 

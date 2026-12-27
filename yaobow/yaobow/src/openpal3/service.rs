@@ -168,6 +168,7 @@ impl Pal3Service {
             (assets.game() == GameType::PAL3A).then(|| {
                 shared::openpal3::completion::prompt(&assets, "Lang444", "是否继承通关存档？")
             }),
+            Some(assets),
         )
     }
 

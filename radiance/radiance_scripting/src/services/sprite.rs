@@ -250,9 +250,7 @@ impl SpriteService {
                 return None;
             }
         };
-        let decoded = image::load_from_memory(&bytes)
-            .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga));
-        let dyn_image = match decoded {
+        let dyn_image = match decode_sprite_image(&bytes) {
             Ok(img) => img,
             Err(e) => {
                 log::warn!("SpriteService: {} decode failed: {:#}", path, e);
@@ -286,6 +284,11 @@ impl SpriteService {
             pending_forgets,
         }))
     }
+}
+
+pub fn decode_sprite_image(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    image::load_from_memory(bytes)
+        .or_else(|_| image::load_from_memory_with_format(bytes, image::ImageFormat::Tga))
 }
 
 impl ISpriteServiceImpl for SpriteService {

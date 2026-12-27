@@ -11,6 +11,7 @@ use radiance_scripting::comdef::services::{IAudioSource, IInputService, IVideoHa
 use super::{
     canvas::{Canvas, Pointer},
     cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
+    field_cursor::FieldCursor,
     gallery::{Gallery, GalleryAction, Snapshot},
     save_font::SaveFont,
     save_load::{
@@ -18,7 +19,10 @@ use super::{
         paint_confirmation_text,
     },
 };
-use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
+use crate::openpal3::{
+    asset_manager::AssetManager,
+    comdef::{IPal3Service, IPal3UiAtlas},
+};
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Mode {
@@ -72,6 +76,7 @@ pub struct Pal3StartMenuDirector {
     asset_path: String,
     atlas: Option<ComRc<IPal3UiAtlas>>,
     art: Option<CoverArt>,
+    cursor: Option<(FieldCursor, Rc<AssetManager>)>,
     bgm: Option<ComRc<IAudioSource>>,
     sounds: Pal3TitleSounds,
     carryover_text: Option<String>,
@@ -86,7 +91,15 @@ impl Pal3StartMenuDirector {
         input: ComRc<IInputService>,
         asset_path: &str,
     ) -> ComRc<IDirector> {
-        Self::create_with_save_assets(service, input, asset_path, None, Default::default(), None)
+        Self::create_with_save_assets(
+            service,
+            input,
+            asset_path,
+            None,
+            Default::default(),
+            None,
+            None,
+        )
     }
 
     pub fn create_with_save_assets(
@@ -96,11 +109,16 @@ impl Pal3StartMenuDirector {
         font: Option<Rc<SaveFont>>,
         sounds: Pal3TitleSounds,
         carryover_text: Option<String>,
+        assets: Option<Rc<AssetManager>>,
     ) -> ComRc<IDirector> {
         let atlas = service.create_ui_atlas(asset_path);
         let bgm = service.load_menu_bgm(asset_path);
         let art = atlas.as_ref().map(CoverArt::load);
         let intro = service.play_intro_movie(asset_path);
+        let cursor = assets.and_then(|assets| {
+            let sprites = service.create_sprite_service(asset_path)?;
+            Some((FieldCursor::load_menu(&sprites), assets))
+        });
         let mut browser = Browser::new(atlas.as_ref().is_some_and(|a| a.has_sprite(PAL3_BUTTON)));
         browser.font = font;
         ComRc::from_object(Self {
@@ -109,6 +127,7 @@ impl Pal3StartMenuDirector {
             asset_path: asset_path.into(),
             atlas,
             art,
+            cursor,
             bgm,
             sounds,
             carryover_text,
@@ -410,6 +429,19 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 }
                 s.taiji_t = 0.;
             }
+        }
+        if s.intro.is_none()
+            && s.movies.movie.is_none()
+            && let Some((cursor, _assets)) = &self.cursor
+        {
+            radiance_scripting::services::ui_host::with_ui_frame(|ui, textures| {
+                cursor.draw_menu(
+                    ui,
+                    #[cfg(windows)]
+                    Some(_assets.vfs()),
+                    |id| textures.resolve(id),
+                );
+            });
         }
         if let Some(atlas) = &self.atlas {
             if matches!(s.mode, Mode::Dream | Mode::Bbty) {

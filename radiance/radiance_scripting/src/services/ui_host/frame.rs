@@ -283,6 +283,12 @@ impl UiManagerImmediateExt for radiance::radiance::UiManager {
     }
 }
 
+pub fn with_ui_frame<R>(body: impl FnOnce(&imgui::Ui, &mut dyn TextureResolver) -> R) -> Option<R> {
+    with_frame("with_ui_frame", |frame| {
+        body(frame.ui, &mut **frame.textures.borrow_mut())
+    })
+}
+
 pub fn draw_overlay_image(
     texture_com_id: i32,
     rect: [f32; 4],

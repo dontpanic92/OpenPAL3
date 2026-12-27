@@ -131,6 +131,44 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
+    fn hud_panel_rect(lw: f64, lh: f64) -> [f64; 4] {
+        let panel = lh * 0.22;
+        let s = panel / 128.;
+        let x1 = lw + 57. * s;
+        let y0 = (6. - 38.) * s;
+        [x1 - panel, y0, x1, y0 + panel]
+    }
+
+    fn hud_face_rect(lw: f64, lh: f64) -> [f64; 4] {
+        let [x0, y0, ..] = Self::hud_panel_rect(lw, lh);
+        let s = lh * 0.22 / 128.;
+        let x = x0 + 16. * s;
+        let y = y0 + 42. * s;
+        [x, y, x + 64. * s, y + 64. * s]
+    }
+
+    fn hud_face_contains(rect: [f64; 4], x: f64, y: f64) -> bool {
+        let [x0, y0, x1, y1] = rect;
+        x >= x0 && x <= x1 && y >= y0 && y <= y1
+    }
+
+    pub(crate) fn hud_owns_left_pointer(
+        &self,
+        size: [f32; 2],
+        mouse: [f32; 2],
+        pressed: bool,
+    ) -> bool {
+        if pressed {
+            Self::hud_face_contains(
+                Self::hud_face_rect(f64::from(size[0]), f64::from(size[1])),
+                f64::from(mouse[0]),
+                f64::from(mouse[1]),
+            )
+        } else {
+            self.hud_pressed.get()
+        }
+    }
+
     pub(crate) fn render_party_notice_backdrop(
         &self,
         ui: &ComRc<IUiHost>,
@@ -1125,20 +1163,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         let panel = lh * 0.22;
         let s = panel / 128.;
-        let x1 = lw + 57. * s;
-        let x0 = x1 - panel;
-        let y0 = (6. - 38.) * s;
-        let y1 = y0 + panel;
-        let ax0 = x0 + 16. * s;
-        let ay0 = y0 + 42. * s;
-        let ax1 = ax0 + 64. * s;
-        let ay1 = ay0 + 64. * s;
+        let [x0, y0, x1, y1] = Self::hud_panel_rect(lw, lh);
+        let [ax0, ay0, ax1, ay1] = Self::hud_face_rect(lw, lh);
         let mx = f64::from(ui.mouse_pos_x());
         let my = f64::from(ui.mouse_pos_y());
         let down = ui.mouse_down(0);
         let press = down && !self.prev_down.get();
         let release = !down && self.prev_down.get();
-        let over = mx >= ax0 && mx <= ax1 && my >= ay0 && my <= ay1;
+        let over = Self::hud_face_contains([ax0, ay0, ax1, ay1], mx, my);
         let was_open = self.menu_open.get();
         let paint_menu = was_open && !self.menu_needs_refresh.get();
         if press {

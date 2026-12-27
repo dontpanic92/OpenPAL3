@@ -42,6 +42,7 @@ impl ImguiPlatform {
     }
 
     pub fn prepare_render(&mut self, ui: &mut imgui::Ui) {
+        super::super::native_cursor::finish_frame(self.hwnd, ui);
         self.update_cursor_shape(ui);
     }
 
@@ -111,9 +112,16 @@ impl ImguiPlatform {
         let mut point = POINT { x: 0, y: 0 };
         if unsafe {
             winuser::GetCursorPos(&mut point) == 0 || winuser::WindowFromPoint(point) != self.hwnd
-        } || !(0..2)
-            .all(|axis| io.mouse_pos[axis] >= 0. && io.mouse_pos[axis] < io.display_size[axis])
+        } || unsafe { ScreenToClient(self.hwnd, &mut point) } == 0
+            || point.x < 0
+            || point.y < 0
+            || point.x as f32 >= io.display_size[0]
+            || point.y as f32 >= io.display_size[1]
         {
+            return;
+        }
+
+        if super::super::native_cursor::apply(self.hwnd) {
             return;
         }
 
