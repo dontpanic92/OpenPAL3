@@ -4,7 +4,9 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, get_str, map_player_slot};
-use crate::openpal4::{rewards, states, vm_context::Pal4VmContext};
+use crate::openpal4::{
+    gameplay::GameplayCatalog, rewards, session::Pal4Session, states, vm_context::Pal4VmContext,
+};
 
 pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, monster_id: i32, monster_slot: i32);
@@ -194,12 +196,154 @@ pub(super) fn get_player_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 }
 
 pub(super) fn player_add_skill(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player_id: i32, skill_id: i32, _add_skill: i32);
-    let slot = map_player_slot(vm, player_id);
-    vm.vm_context
-        .persistent_state_mut()
-        .add_skill(slot, skill_id);
+    as_params!(vm, player_id: i32, skill_id: i32, feedback: i32);
+    let context = &mut vm.vm_context;
+    let result = {
+        let mut session = context.session_mut();
+        let catalog = session.catalog();
+        grant_player_stunt(
+            &mut session,
+            &catalog,
+            player_id,
+            skill_id,
+            feedback,
+            || context.loader.dialog_artwork().is_some(),
+        )
+    };
+    match result {
+        Ok(true) => {
+            if let Err(error) = context.play_sound("WA17") {
+                log::warn!("giPlayerAddSkill sound: {error:#}");
+            }
+        }
+        Ok(false) => {}
+        Err(error) => log::warn!("giPlayerAddSkill: {error:#}"),
+    }
     Pal4FunctionState::Completed
+}
+
+fn grant_player_stunt(
+    session: &mut Pal4Session,
+    catalog: &GameplayCatalog,
+    player_id: i32,
+    skill_id: i32,
+    feedback: i32,
+    hint_ready: impl FnOnce() -> bool,
+) -> anyhow::Result<bool> {
+    use states::persistent_state::PLAYER_COUNT;
+
+    // Native 0x5d5050 resolves an absolute actor slot and requires a hint window
+    // even for a silent grant. Negative IDs are not a leader alias.
+    anyhow::ensure!(
+        (0..PLAYER_COUNT as i32).contains(&player_id),
+        "invalid player {player_id}"
+    );
+    anyhow::ensure!(hint_ready(), "field hint window unavailable");
+    let stunt = catalog
+        .stunts
+        .get(&skill_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown stunt {skill_id}"))?;
+    let slot = player_id as usize;
+    session.state_mut().add_skill(slot, skill_id);
+    if feedback & 0xff == 0 {
+        return Ok(false);
+    }
+
+    let role_name = catalog
+        .roles
+        .get(&slot)
+        .map_or("", |role| role.name.as_str());
+    let mut parts = catalog
+        .game_strings
+        .get(&280)
+        .map_or("", String::as_str)
+        .splitn(3, "%s");
+    if let (Some(prefix), Some(middle), Some(suffix)) = (parts.next(), parts.next(), parts.next()) {
+        session.show_reward_notice(format!("{prefix}{role_name}{middle}{}{suffix}", stunt.name));
+    } else {
+        log::warn!("giPlayerAddSkill: missing or malformed GameString 280");
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod player_stunt_tests {
+    use super::*;
+    use crate::openpal4::gameplay::{CharacterStats, RoleDefinition, StuntDefinition};
+
+    fn catalog() -> GameplayCatalog {
+        let mut catalog = GameplayCatalog::default();
+        catalog.roles.insert(
+            0,
+            RoleDefinition {
+                id: 1001,
+                name: "Actor".into(),
+                model: String::new(),
+                physical_atk_target: 0,
+                physical_atk_range: 0,
+                stats: CharacterStats::default(),
+            },
+        );
+        catalog.stunts.insert(
+            5502,
+            StuntDefinition {
+                id: 5502,
+                name: "Stunt".into(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 30,
+                ai_cmd_type: 0,
+                target: 4,
+            },
+        );
+        catalog.game_strings.insert(280, "%s learned %s".into());
+        catalog
+    }
+
+    #[test]
+    fn story_stunt_grants_silently_and_notifies_on_a_duplicate() {
+        let mut session = Pal4Session::new();
+        let catalog = catalog();
+        session.state_mut().player_mut(0).skills = vec![5500, 5510];
+        let grant = |session: &mut Pal4Session, feedback| {
+            grant_player_stunt(session, &catalog, 0, 5502, feedback, || true).unwrap()
+        };
+
+        assert!(!grant(&mut session, 0x100));
+        assert_eq!(
+            session.state().player(0).unwrap().skills,
+            [5500, 5502, 5510]
+        );
+        assert!(session.reward_notice().is_none());
+
+        assert!(grant(&mut session, 0x101));
+        assert_eq!(session.reward_notice(), Some("Actor learned Stunt"));
+        assert_eq!(
+            session.state().player(0).unwrap().skills,
+            [5500, 5502, 5510]
+        );
+    }
+
+    #[test]
+    fn story_stunt_requires_an_absolute_slot_catalog_entry_and_hint_window() {
+        let mut session = Pal4Session::new();
+        let catalog = catalog();
+        let initial = session.state().player(0).unwrap().skills.clone();
+        for (player, skill, feedback, ui) in [
+            (-1, 5502, 1, true),
+            (4, 5502, 1, true),
+            (0, 5503, 1, true),
+            (0, 5502, 0, false),
+            (0, 5502, 1, false),
+        ] {
+            assert!(
+                grant_player_stunt(&mut session, &catalog, player, skill, feedback, || ui).is_err()
+            );
+        }
+        assert_eq!(session.state().player(0).unwrap().skills, initial);
+        assert!(session.reward_notice().is_none());
+    }
 }
 
 pub(super) fn check_pack_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

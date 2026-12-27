@@ -944,6 +944,7 @@ impl Pal4PersistentState {
         let player = self.player_mut(slot);
         if !player.skills.contains(&skill_id) {
             player.skills.push(skill_id);
+            player.skills.sort_unstable();
         }
     }
 

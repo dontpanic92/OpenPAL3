@@ -11568,6 +11568,33 @@ computes each character's known stunts as the union of level-unlocked stunts
 stunts in `PlayerState::skills` (`giPlayerAddSkill`), exposed via 5 Stunt
 query methods on `IPal4MenuState`.
 
+`giPlayerAddSkill` (AngelScript slot 144, `0x5d5050`) grants a row from
+`Pal4db.db`'s **Stunt** table, not its separate passive `Skill` table. The
+three stock calls all use absolute actor slot 0 (Yun Tianhe) and feedback `1`:
+Q03 `func2011@0x105c` grants 5502 (落星式), Q09 `func2004@0x3b50` grants
+5504 (逐月式), and M17 `func2002@0xa55e` grants 5506 (恸天贯日式).
+
+Retail resolves the absolute actor (`0x441210`) and obtains the lazily
+created field hint window (`0x4bf4a0`) before testing stunt membership
+(`0x4f3390`). It then inserts into the actor's ordered, unique stunt vector
+(`0x42f580`). Only the low byte of the third operand controls feedback:
+zero still grants, and a duplicate with nonzero feedback still notifies.
+Feedback formats GameString 280 with actor name then stunt name, preserving
+its color markup; it submits the hint at `(0.5, 0.15)` for one second and
+requests `WA17.wav` once. The port uses the shared field hint renderer and
+one-shot audio path. Negative player indices are safely rejected by the
+port: the retail resolver checks only the signed upper bound and would
+compute an out-of-array actor pointer, not select the leader.
+
+Offline replay in both owned retail builds ran the native actor resolution,
+stunt lookups, ordered vector update, lazy-window allocation-failure branch,
+and GameString lookup against fixture-backed state. It observed UI/audio
+requests for all three stock operand tuples and verified duplicate, invalid
+stunt, slot 4, UI allocation failure, and low-byte controls. Final
+widget drawing and audio playback were not executed. The post-grant null-row
+branch is not reachable with an unchanged valid membership table; no stock
+caller exercises it.
+
 `magic_menu.p7` now supports `BtnStunt` (`element = -1`, gated by
 `magic_learn_granted` / `0x13`), switching between `PanelMagic` and
 `PanelStunt`, hiding unused `Stuntpic0..6`/`BtnStunt0..6`/`Magicpic0..5` rows,
