@@ -3979,6 +3979,14 @@ when the notice low byte is nonzero. Unavailable hint artwork does not undo
 the payment. This callback plays no sound and does not change `giAddMoney`
 or other reward and trade paths.
 
+OpenPAL4's slot 211 `giRemoveEquipment` requires the loaded `hintWindow`
+frame and message widgets before the existing backpack debit, even on a
+silent call. A successful removal requests GameString 126 and then WA07
+only for a nonzero notice low byte. Invalid, absent, and equipped-only
+items do not request either. Exact duplicate-instance selection and
+inactive-role ownership remain unported; generic rewards and trade are
+unchanged.
+
 **Scripted poetry (`giShowPoetry`, slot 313).** M01 `func2005@0x14e4` passes
 `(0, true)` and Q01 `func2005@0x1ee6` passes `(1, true)`. The wrapper
 (`0x005e7a60`) replaces the singleton window and attaches the new

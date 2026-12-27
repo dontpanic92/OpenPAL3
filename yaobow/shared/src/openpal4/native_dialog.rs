@@ -237,6 +237,11 @@ fn build_widget_visual(
 }
 
 impl DialogArtwork {
+    pub(super) fn has_reward_hint(&self) -> bool {
+        self.widgets.contains_key("hintWindow/ImgFrame")
+            && self.widgets.contains_key("hintWindow/EditMessage")
+    }
+
     pub(crate) fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
         struct RawWidget {
             rect: Rect,

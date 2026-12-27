@@ -338,6 +338,27 @@ impl ObjectRewards {
 }
 
 impl Pal4Session {
+    fn scripted_remove_equipment(
+        &mut self,
+        id: i32,
+        notice: i32,
+        hint_available: bool,
+    ) -> anyhow::Result<Option<&'static str>> {
+        if !hint_available {
+            return Ok(None);
+        }
+        let catalog = self.catalog();
+        let (text, sound) = Reward::Equipment(id, None, true).apply(
+            self.state_mut(),
+            &catalog,
+            notice as u8 != 0,
+        )?;
+        if let Some(text) = text {
+            self.show_reward_notice(text);
+        }
+        Ok(sound)
+    }
+
     fn scripted_payment(
         &mut self,
         amount: i32,
@@ -358,6 +379,29 @@ impl Pal4Session {
 }
 
 impl Pal4VmContext {
+    pub(super) fn scripted_remove_equipment(&mut self, id: i32, notice: i32) {
+        let hint_available = self.loader.dialog_artwork().is_some_and(|art| {
+            let available = art.has_reward_hint();
+            if !available {
+                log::warn!("PAL4 giRemoveEquipment: hintWindow is missing required widgets");
+            }
+            available
+        });
+        let result = self
+            .session_handle()
+            .borrow_mut()
+            .scripted_remove_equipment(id, notice, hint_available);
+        match result {
+            Ok(Some(sound)) => {
+                if let Err(error) = self.play_sound(sound.trim_end_matches(".wav")) {
+                    log::warn!("PAL4 giRemoveEquipment sound: {error:#}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("PAL4 giRemoveEquipment: {error:#}"),
+        }
+    }
+
     pub(super) fn scripted_payment(&mut self, amount: i32, notice: i32) {
         self.session_handle()
             .borrow_mut()
@@ -827,7 +871,7 @@ mod tests {
         assert_eq!(state.money(), 0);
     }
 
-    fn scripted_payment_session() -> Pal4Session {
+    fn scripted_reward_session() -> Pal4Session {
         let mut session = Pal4Session::new();
         session
             .state_mut()
@@ -837,6 +881,58 @@ mod tests {
             .insert("MaxHP".into(), 100);
         session.install_catalog(catalog().into()).unwrap();
         session
+    }
+
+    #[test]
+    fn scripted_removal_requires_hint_before_debit_and_uses_notice_low_byte() {
+        for (available, notice, remaining, feedback) in [
+            (false, 0, 2, false),
+            (false, 1, 2, false),
+            (false, 0x100, 2, false),
+            (true, 0, 1, false),
+            (true, 0x100, 1, false),
+            (true, 1, 1, true),
+            (true, 2, 1, true),
+            (true, 0x101, 1, true),
+        ] {
+            let mut session = scripted_reward_session();
+            session.state_mut().add_equipment(3500, 2);
+            session.show_reward_notice("previous".into());
+
+            let sound = session
+                .scripted_remove_equipment(3500, notice, available)
+                .unwrap();
+            assert_eq!(session.state().equipment_count(3500), remaining);
+            assert_eq!(
+                session.reward_notice(),
+                Some(if feedback { "lose sword" } else { "previous" }),
+                "hint must already be set when the sound request is returned"
+            );
+            assert_eq!(sound, feedback.then_some("WA07.wav"));
+        }
+    }
+
+    #[test]
+    fn scripted_removal_does_not_notify_for_absent_equipped_only_or_unknown_items() {
+        let mut session = scripted_reward_session();
+        session.show_reward_notice("previous".into());
+        assert_eq!(
+            session.scripted_remove_equipment(3500, 1, true).unwrap(),
+            None
+        );
+        let catalog = session.catalog();
+        session
+            .state_mut()
+            .add_player_equip(0, 3500, &catalog)
+            .unwrap();
+        assert_eq!(
+            session.scripted_remove_equipment(3500, 1, true).unwrap(),
+            None
+        );
+        session.state_mut().add_equipment(9999, 1);
+        assert!(session.scripted_remove_equipment(9999, 1, true).is_err());
+        assert_eq!(session.reward_notice(), Some("previous"));
+        assert_eq!(session.state().equipment_count(9999), 1);
     }
 
     #[test]
@@ -852,7 +948,7 @@ mod tests {
             (100, -i32::MAX, 0),
             (0, -i32::MAX, 9_999_999),
         ] {
-            let mut session = scripted_payment_session();
+            let mut session = scripted_reward_session();
             session.state_mut().add_money(balance);
             session.scripted_payment(amount, 0, || panic!("silent payment requested a hint"));
             assert_eq!(
@@ -865,7 +961,7 @@ mod tests {
 
     #[test]
     fn scripted_payment_requests_only_low_byte_notices_and_keeps_debit_without_hint() {
-        let mut session = scripted_payment_session();
+        let mut session = scripted_reward_session();
         session.state_mut().add_money(100);
         session.show_reward_notice("previous".into());
         session.scripted_payment(25, 0x100, || {

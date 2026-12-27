@@ -591,10 +591,8 @@ pub(super) fn check_equip_in_inventory(
 
 pub(super) fn remove_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, equip_id: i32, show_notice: i32);
-    vm.vm_context.change_reward(
-        rewards::Reward::Equipment(equip_id, None, true),
-        show_notice != 0,
-    );
+    vm.vm_context
+        .scripted_remove_equipment(equip_id, show_notice);
     Pal4FunctionState::Completed
 }
 
