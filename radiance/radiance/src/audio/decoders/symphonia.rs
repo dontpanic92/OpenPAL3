@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{io::Cursor, time::Duration};
 
 use symphonia::core::{
     audio::SampleBuffer,
@@ -87,37 +87,61 @@ impl super::Decoder for SymphoniaDecoder {
 
 impl SymphoniaDecoder {
     pub fn new(data: Vec<u8>) -> Self {
+        Self::try_new(data).expect("unsupported audio")
+    }
+
+    fn try_new(data: Vec<u8>) -> anyhow::Result<Self> {
         let mss = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
         let meta_opts: MetadataOptions = Default::default();
         let fmt_opts: FormatOptions = Default::default();
 
-        let probed = symphonia::default::get_probe()
-            .format(
-                &Hint::new().with_extension("mp3"),
-                mss,
-                &fmt_opts,
-                &meta_opts,
-            )
-            .expect("unsupported format");
+        let probed = symphonia::default::get_probe().format(
+            &Hint::new().with_extension("mp3"),
+            mss,
+            &fmt_opts,
+            &meta_opts,
+        )?;
         let format = probed.format;
 
         let track = format
             .tracks()
             .iter()
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .expect("no supported audio tracks");
+            .ok_or_else(|| anyhow::anyhow!("no supported audio tracks"))?;
 
         let dec_opts: DecoderOptions = Default::default();
 
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &dec_opts)
-            .expect("unsupported codec");
+        let decoder = symphonia::default::get_codecs().make(&track.codec_params, &dec_opts)?;
 
         let track_id = track.id;
-        Self {
+        Ok(Self {
             format,
             decoder,
             track_id,
-        }
+        })
     }
+}
+
+/// Measure the PCM produced by one pass of the same decoder used by the mixer.
+pub fn mp3_decoded_duration(data: Vec<u8>) -> anyhow::Result<Duration> {
+    use super::Decoder as _;
+
+    let mut decoder = SymphoniaDecoder::try_new(data)?;
+    let mut frames = 0_u64;
+    let mut rate = None;
+    while let Some(chunk) = decoder.fetch_samples()? {
+        anyhow::ensure!(
+            matches!(chunk.channels, 1 | 2) && chunk.sample_rate > 0,
+            "unsupported MP3 PCM format"
+        );
+        anyhow::ensure!(
+            *rate.get_or_insert(chunk.sample_rate) == chunk.sample_rate,
+            "MP3 PCM sample rate changed during playback"
+        );
+        frames += (chunk.data.len() / chunk.channels) as u64;
+    }
+    anyhow::ensure!(frames != 0, "MP3 decoded no audio");
+    Ok(Duration::from_secs_f64(
+        frames as f64 / f64::from(rate.unwrap()),
+    ))
 }

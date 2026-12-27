@@ -360,6 +360,79 @@ fn equipment_sale_removes_the_selected_copy_and_rejects_reusing_its_handle() {
 }
 
 #[test]
+fn scripted_equipment_remove_erases_the_oldest_eligible_copy_not_the_recent_one() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.initialize_players(&catalog).unwrap();
+    state.add_player_equip(0, 3501, &catalog).unwrap();
+    let worn = state.player(0).unwrap().equipment_instances[0].unwrap();
+    state.add_equipment(3501, 8);
+    let before = backpack_handles(&mut state, &catalog);
+    let (oldest, _) = before[0];
+    state.forged_instances.insert(
+        oldest,
+        ForgedEquipmentInstance {
+            id: oldest,
+            item_id: 3501,
+            ..Default::default()
+        },
+    );
+    assert!(state.remove_first_script_equipment(3501));
+    assert_eq!(backpack_handles(&mut state, &catalog), before[1..]);
+    assert!(!state.forged_instances.contains_key(&oldest));
+    assert_eq!(state.player(0).unwrap().equipment_instances[0], Some(worn));
+}
+
+#[test]
+fn scripted_equipment_remove_retains_inactive_reference_until_rejoin_without_resurrection() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.initialize_players(&catalog).unwrap();
+    state.add_player_equip(1, 3501, &catalog).unwrap();
+    let old = state.player(1).unwrap().equipment_instances[0].unwrap();
+    state.add_equipment(3501, 1);
+    let backpack = backpack_handles(&mut state, &catalog);
+    assert!(state.remove_first_script_equipment(3501));
+    assert_eq!(backpack_handles(&mut state, &catalog), backpack);
+    assert_eq!(state.player(1).unwrap().equipment_instances[0], Some(old));
+    assert_eq!(state.player(1).unwrap().equipment.weapon, Some(3501));
+    assert_eq!(state.equipped_item_at(1, 0), None);
+
+    let mut restored: Pal4PersistentState =
+        serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert!(
+        restored
+            .change_script_team_membership(1, true, &catalog)
+            .unwrap()
+    );
+    assert_eq!(restored.player(1).unwrap().equipment_instances[0], None);
+    assert_eq!(restored.player(1).unwrap().equipment.weapon, None);
+    assert_eq!(backpack_handles(&mut restored, &catalog), backpack);
+
+    state.add_player_equip(1, 3501, &catalog).unwrap();
+    assert_eq!(backpack_handles(&mut state, &catalog), backpack);
+    assert_ne!(state.player(1).unwrap().equipment_instances[0], Some(old));
+}
+
+#[test]
+fn scripted_equipment_remove_protects_an_instance_referenced_by_any_active_role() {
+    let catalog = catalog();
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    state.initialize_players(&catalog).unwrap();
+    state.add_player_equip(0, 3501, &catalog).unwrap();
+    let worn = state.player(0).unwrap().equipment_instances[0];
+    state.player_mut(1).equipment.weapon = Some(3501);
+    state.player_mut(1).equipment_instances[0] = worn;
+
+    assert!(!state.remove_first_script_equipment(3501));
+    state.add_equipment(3501, 1);
+    assert!(state.remove_first_script_equipment(3501));
+    assert_eq!(state.equipment_count(3501), 0);
+    assert_eq!(state.equipped_item_at(0, 0), Some(3501));
+    assert_eq!(state.equipped_item_at(1, 0), Some(3501));
+}
+
+#[test]
 fn sale_keeps_a_forged_copy_when_its_plain_twin_is_selected_and_refuses_equipped_handles() {
     let catalog = catalog();
     let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());

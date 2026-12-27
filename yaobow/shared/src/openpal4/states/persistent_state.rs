@@ -205,6 +205,9 @@ pub struct Pal4PersistentState {
     // Consecutive grants can be large; keep their handles as ranges, not one row per copy.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     backpack_equipment: HashMap<i32, Vec<RangeInclusive<u64>>>,
+    // Retail can erase a bag record without clearing inactive roles' references.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed_equipment_references: BTreeSet<u64>,
     /// Snapshot of the shared angelscript `ScriptGlobalContext.vars`,
     /// which hold cross-scene story-plot flags.
     #[serde(default)]
@@ -343,6 +346,7 @@ impl Pal4PersistentState {
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
             backpack_equipment: HashMap::new(),
+            removed_equipment_references: BTreeSet::new(),
             script_globals: Vec::new(),
             menu_grants: default_menu_grants(),
             magic_system_grants: default_magic_system_grants(),
@@ -1012,7 +1016,7 @@ impl Pal4PersistentState {
         ];
         let mut cleared = false;
         for position in SLOTS {
-            let Some(id) = self.equipped_item_at(role, position as usize) else {
+            let Some(id) = self.equipment_reference_at(role, position as usize) else {
                 continue;
             };
             let instance = self
@@ -1021,9 +1025,11 @@ impl Pal4PersistentState {
             // Equipment definitions can repeat; retail compares instance IDs.
             let invalid = !catalog.equipment.contains_key(&id)
                 || instance.is_some_and(|handle| {
-                    self.forged_instances
-                        .get(&handle)
-                        .is_some_and(|record| record.item_id != id)
+                    self.removed_equipment_references.contains(&handle)
+                        || self
+                            .forged_instances
+                            .get(&handle)
+                            .is_some_and(|record| record.item_id != id)
                         || members.iter().any(|&member| {
                             self.player(member)
                                 .is_some_and(|p| p.equipment_instances.contains(&Some(handle)))
@@ -1033,6 +1039,9 @@ impl Pal4PersistentState {
                 let player = self.player_mut(role);
                 *player.equipment.at_mut(position) = None;
                 player.equipment_instances[position as usize] = None;
+                if let Some(handle) = instance {
+                    self.prune_removed_equipment_reference(handle);
+                }
                 cleared = true;
             }
         }
@@ -1064,7 +1073,7 @@ impl Pal4PersistentState {
             .ok_or_else(|| anyhow::anyhow!("unknown PAL4 equipment {equip_id}"))?;
         let position = self.player_mut(slot).equipment.script_slot(definition.kind);
         let previous = *self.player_mut(slot).equipment.at_mut(position);
-        if let Some(previous) = previous {
+        if let Some(previous) = self.equipped_item_at(slot, position as usize) {
             anyhow::ensure!(
                 self.equipment_count(previous) < i32::MAX,
                 "PAL4 backpack quantity overflow for {previous}"
@@ -1103,9 +1112,11 @@ impl Pal4PersistentState {
                     .collect()
             })
             .unwrap_or_default();
+        let equipment: [_; 6] =
+            std::array::from_fn(|position| self.equipped_item_at(slot, position));
         let player = self.player_mut(slot);
         let mut effective = player.base_stats.clone();
-        for id in player.equipment.ids() {
+        for id in equipment.into_iter().flatten() {
             let equipment = catalog
                 .equipment
                 .get(&id)
@@ -1437,6 +1448,14 @@ impl Pal4PersistentState {
     }
 
     pub fn equipped_item_at(&self, role: usize, equip_slot: usize) -> Option<i32> {
+        let handle = self.player(role)?.equipment_instances.get(equip_slot)?;
+        if handle.is_some_and(|handle| self.removed_equipment_references.contains(&handle)) {
+            return None;
+        }
+        self.equipment_reference_at(role, equip_slot)
+    }
+
+    fn equipment_reference_at(&self, role: usize, equip_slot: usize) -> Option<i32> {
         let player = self.player(role)?;
         match equip_slot {
             0 => player.equipment.weapon,
@@ -1643,7 +1662,7 @@ impl Pal4PersistentState {
             .equipment
             .script_slot(catalog.equipment[&id].kind);
         let previous = *candidate.player_mut(slot).equipment.at_mut(position);
-        if let Some(previous) = previous {
+        if let Some(previous) = candidate.equipped_item_at(slot, position as usize) {
             candidate.ensure_backpack_handles(previous);
         }
         let instance = candidate
@@ -1678,10 +1697,14 @@ impl Pal4PersistentState {
         );
         candidate.change_equipment_count(id, -1);
         if let Some(previous) = previous {
-            anyhow::ensure!(
-                candidate.equipment_count(previous) < i32::MAX,
-                "PAL4 backpack quantity overflow for {previous}"
-            );
+            if previous_instance
+                .is_none_or(|handle| !candidate.removed_equipment_references.contains(&handle))
+            {
+                anyhow::ensure!(
+                    candidate.equipment_count(previous) < i32::MAX,
+                    "PAL4 backpack quantity overflow for {previous}"
+                );
+            }
             candidate.return_equipment_to_backpack(previous, previous_instance);
         }
         candidate.recalculate_player(slot, catalog)?;
@@ -1708,7 +1731,8 @@ impl Pal4PersistentState {
             "PAL4 player is not in the party"
         );
         let mut candidate = self.clone();
-        let id = (*candidate.player_mut(role).equipment.at_mut(position))
+        let id = candidate
+            .equipped_item_at(role, position as usize)
             .ok_or_else(|| anyhow::anyhow!("PAL4 equipment position is empty"))?;
         anyhow::ensure!(
             catalog.equipment.contains_key(&id),
@@ -2052,6 +2076,12 @@ impl Pal4PersistentState {
     }
 
     fn return_equipment_to_backpack(&mut self, id: i32, instance: Option<u64>) {
+        if let Some(handle) =
+            instance.filter(|handle| self.removed_equipment_references.contains(handle))
+        {
+            self.prune_removed_equipment_reference(handle);
+            return;
+        }
         let handle = instance.unwrap_or_else(|| *self.reserve_equipment_handles(1).start());
         self.backpack_equipment
             .entry(id)
@@ -2142,10 +2172,16 @@ impl Pal4PersistentState {
             .any(|player| player.equipment_instances.contains(&Some(instance)))
     }
 
+    fn prune_removed_equipment_reference(&mut self, handle: u64) {
+        if self.removed_equipment_references.contains(&handle) && !self.instance_equipped(handle) {
+            self.removed_equipment_references.remove(&handle);
+        }
+    }
+
     fn any_player_equipped(&self, equip_id: i32) -> bool {
         self.players
-            .values()
-            .any(|player| player.equipment.ids().any(|id| id == equip_id))
+            .keys()
+            .any(|&role| (0..6).any(|slot| self.equipped_item_at(role, slot) == Some(equip_id)))
     }
 
     fn change_equipment_count(&mut self, equip_id: i32, count: i32) {
@@ -2166,6 +2202,60 @@ impl Pal4PersistentState {
 
     pub fn remove_equipment(&mut self, equip_id: i32, count: i32) {
         self.add_equipment(equip_id, count.saturating_neg());
+    }
+
+    pub(in crate::openpal4) fn remove_first_script_equipment(&mut self, id: i32) -> bool {
+        self.ensure_backpack_handles(id);
+        let active: BTreeSet<_> = self
+            .players
+            .values()
+            .filter(|player| player.in_team)
+            .flat_map(|player| player.equipment_instances.iter().flatten().copied())
+            .collect();
+        let mut first = self
+            .backpack_equipment
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|range| range.clone().find(|handle| !active.contains(handle)))
+            .min();
+        let mut legacy_reference = None;
+        for role in 0..PLAYER_COUNT {
+            let Some(player) = self.player(role).filter(|player| !player.in_team) else {
+                continue;
+            };
+            for (position, handle) in player.equipment_instances.iter().copied().enumerate() {
+                if self.equipped_item_at(role, position) != Some(id) {
+                    continue;
+                }
+                if let Some(handle) = handle {
+                    if !active.contains(&handle) && first.is_none_or(|current| handle < current) {
+                        first = Some(handle);
+                    }
+                } else if legacy_reference.is_none() {
+                    legacy_reference = Some((role, position));
+                }
+            }
+        }
+        let handle = match (first, legacy_reference) {
+            (Some(handle), _) => handle,
+            (None, Some((role, position))) => {
+                let handle = *self.reserve_equipment_handles(1).start();
+                self.player_mut(role).equipment_instances[position] = Some(handle);
+                handle
+            }
+            (None, None) => return false,
+        };
+        if self.instance_equipped(handle) {
+            self.removed_equipment_references.insert(handle);
+        }
+        if self.take_backpack_handle(id, handle) {
+            self.change_equipment_count(id, -1);
+        } else if self.equipment_count(id) == 0 && !self.any_player_equipped(id) {
+            self.equipment_acquisition_order.retain(|&item| item != id);
+        }
+        self.forget_equipment_handle(handle);
+        true
     }
 
     pub fn add_property(

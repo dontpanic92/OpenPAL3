@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_4;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 const PREFILL_CHUNKS: usize = 20;
 const I16_TO_F32: f32 = 1.0 / 32768.0;
@@ -114,12 +115,18 @@ impl SpatialParams {
     }
 }
 
+struct QueuedChunk {
+    samples: Samples,
+    starts_pass: bool,
+}
+
 struct PlaybackState {
     state: AudioSourceState,
     channel: AudioChannel,
     spatial: SpatialParams,
-    queue: VecDeque<Samples>,
+    queue: VecDeque<QueuedChunk>,
     current: Option<Samples>,
+    completed_chunk_seconds: f64,
     /// Fractional frame position inside `current`.
     phase: f64,
     /// Last output sample of the previous chunk for click-free cross-chunk interpolation.
@@ -136,6 +143,7 @@ impl Default for PlaybackState {
             spatial: SpatialParams::default(),
             queue: VecDeque::new(),
             current: None,
+            completed_chunk_seconds: 0.0,
             phase: 0.0,
             prev_frame: (0.0, 0.0),
             eof_reached: false,
@@ -151,9 +159,29 @@ impl PlaybackState {
     fn clear_buffers(&mut self) {
         self.queue.clear();
         self.current = None;
+        self.completed_chunk_seconds = 0.0;
         self.phase = 0.0;
         self.prev_frame = (0.0, 0.0);
         self.eof_reached = false;
+    }
+
+    fn mixed_pass_position(&self) -> Option<Duration> {
+        let chunk = self
+            .current
+            .as_ref()
+            .filter(|chunk| matches!(chunk.channels, 1 | 2) && chunk.sample_rate > 0);
+        let frames = chunk.map_or(0, |chunk| chunk.data.len() / chunk.channels) as f64;
+        if self.state == AudioSourceState::Stopped
+            || (self.eof_reached && self.queue.is_empty() && self.phase >= frames)
+        {
+            return None;
+        }
+        let chunk_seconds = chunk.map_or(0.0, |chunk| {
+            self.phase.min(frames) / f64::from(chunk.sample_rate)
+        });
+        Some(Duration::from_secs_f64(
+            self.completed_chunk_seconds + chunk_seconds,
+        ))
     }
 
     /// Mix `frames` stereo f32 frames into `out` (length `frames * 2`),
@@ -176,7 +204,10 @@ impl PlaybackState {
         while frame_idx < total_frames {
             if self.current.is_none() {
                 if let Some(next) = self.queue.pop_front() {
-                    self.current = Some(next);
+                    if next.starts_pass {
+                        self.completed_chunk_seconds = 0.0;
+                    }
+                    self.current = Some(next.samples);
                 } else {
                     if self.eof_reached {
                         self.state = AudioSourceState::Stopped;
@@ -208,6 +239,8 @@ impl PlaybackState {
                 if idx >= src_frames {
                     // Carry over fractional phase into the next chunk.
                     self.phase -= src_frames as f64;
+                    self.completed_chunk_seconds +=
+                        src_frames as f64 / f64::from(chunk.sample_rate);
                     let last = read_frame(&chunk.data, channels, src_frames - 1);
                     self.prev_frame = last;
                     self.current = None;
@@ -218,7 +251,7 @@ impl PlaybackState {
                 let s0 = read_frame(&chunk.data, channels, idx);
                 let s1 = if idx + 1 < src_frames {
                     read_frame(&chunk.data, channels, idx + 1)
-                } else if let Some(next) = self.queue.front() {
+                } else if let Some(next) = self.queue.front().map(|next| &next.samples) {
                     if next.channels == channels && next.data.len() >= channels {
                         read_frame(&next.data, channels, 0)
                     } else {
@@ -703,6 +736,10 @@ macro_rules! impl_software_audio_source {
                 self.inner.state()
             }
 
+            fn mixed_pass_position(&self) -> Option<Duration> {
+                self.inner.playback.lock().unwrap().mixed_pass_position()
+            }
+
             fn set_channel(&mut self, channel: AudioChannel) {
                 self.inner.playback.lock().unwrap().channel = channel;
             }
@@ -757,17 +794,25 @@ impl AudioCustomDecoderSource for SoftwareCustomDecoderSource {
 fn fetch_repeated_samples(
     decoder: &mut dyn Decoder,
     plays_remaining: &mut u32,
-) -> anyhow::Result<Option<Samples>> {
-    let frame = decoder.fetch_samples()?;
-    if frame.is_some() || *plays_remaining == 1 {
-        return Ok(frame);
+) -> anyhow::Result<Option<QueuedChunk>> {
+    if let Some(samples) = decoder.fetch_samples()? {
+        return Ok(Some(QueuedChunk {
+            samples,
+            starts_pass: false,
+        }));
+    }
+    if *plays_remaining == 1 {
+        return Ok(None);
     }
     if *plays_remaining != 0 {
         *plays_remaining -= 1;
     }
     decoder.reset();
     // An empty decoder must not spin forever, even for an infinite repeat.
-    decoder.fetch_samples()
+    Ok(decoder.fetch_samples()?.map(|samples| QueuedChunk {
+        samples,
+        starts_pass: true,
+    }))
 }
 
 fn create_decoder(data: Vec<u8>, codec: Codec) -> Box<dyn Decoder> {
@@ -864,7 +909,7 @@ mod tests {
         let mut remaining = 3;
         let mut frames = vec![];
         while let Some(frame) = fetch_repeated_samples(&mut clip, &mut remaining).unwrap() {
-            frames.extend(frame.data);
+            frames.extend(frame.samples.data);
         }
         assert_eq!(frames, [1, 2, 1, 2, 1, 2]);
         assert_eq!(clip.resets, 2);
@@ -888,6 +933,7 @@ mod tests {
                 fetch_repeated_samples(&mut clip, &mut remaining)
                     .unwrap()
                     .unwrap()
+                    .samples
                     .data,
                 [expected],
             );
@@ -900,6 +946,44 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn mixed_pass_position_tracks_consumption_not_decoder_rewind() {
+        let engine = SoftwareAudioEngine::new_headless(8000);
+        let mut source = engine.create_custom_decoder_source();
+        source.set_decoder(Box::new(ConstantClip {
+            value: 1000,
+            channels: 1,
+            sample_rate: 4000,
+            frames_per_chunk: 4,
+            chunks_left: 2,
+            total_chunks: 2,
+        }));
+        let render = |frames: usize| engine.mixer().render_stereo_f32(&mut vec![0.; frames * 2]);
+        source.play(true); // Prefill already contains several passes.
+        assert_eq!(source.mixed_pass_position(), Some(Duration::ZERO));
+        render(12);
+        assert_eq!(
+            source.mixed_pass_position(),
+            Some(Duration::from_micros(1500))
+        );
+        source.pause();
+        render(16);
+        assert_eq!(
+            source.mixed_pass_position(),
+            Some(Duration::from_micros(1500))
+        );
+        source.resume();
+        render(4);
+        assert_eq!(source.mixed_pass_position(), Some(Duration::from_millis(2)));
+        render(2);
+        assert_eq!(
+            source.mixed_pass_position(),
+            Some(Duration::from_micros(250))
+        );
+        source.restart();
+        assert_eq!(source.mixed_pass_position(), Some(Duration::ZERO));
     }
 
     #[test]

@@ -123,6 +123,7 @@ struct BgmVoice {
     source: Box<dyn AudioMemorySource>,
     gain: f32,
     gain_per_second: f32,
+    handoff: Option<(std::time::Duration, f32)>,
 }
 
 impl BgmVoice {
@@ -135,7 +136,20 @@ impl BgmVoice {
             source,
             gain,
             gain_per_second: if fading { fade_in.recip() } else { 0. },
+            handoff: None,
         }
+    }
+
+    fn handoff_due(&self) -> bool {
+        // Retail polls the cursor in its steady playback state, after its
+        // terminal-status check, not while updating either fade.
+        self.gain_per_second == 0.
+            && self.source.state() == AudioSourceState::Playing
+            && self.handoff.is_some_and(|(duration, lead)| {
+                self.source
+                    .mixed_pass_position()
+                    .is_some_and(|position| Self::handoff_lead_reached(duration, position, lead))
+            })
     }
 
     fn fade_out(&mut self, seconds: f32) -> bool {
@@ -145,6 +159,17 @@ impl BgmVoice {
         }
         self.gain_per_second = -self.gain / seconds;
         true
+    }
+
+    fn handoff_lead_reached(
+        duration: std::time::Duration,
+        position: std::time::Duration,
+        lead: f32,
+    ) -> bool {
+        let remaining_ms = duration.as_millis().saturating_sub(position.as_millis());
+        // Retail multiplies integer milliseconds by binary32 0.001 in x87
+        // precision before comparing, without rounding the product to f32.
+        (remaining_ms as f64 * f64::from(0.001_f32)) < f64::from(lead)
     }
 
     fn update(&mut self, delta_sec: f32) -> bool {
@@ -1035,9 +1060,7 @@ impl Pal4VmContext {
             drop(scene);
             self.tick_repeat_touch(delta_sec);
         }
-        if let Some(source) = self.bgm_source.as_mut() {
-            source.update(delta_sec);
-        }
+        self.update_bgm(delta_sec);
         self.bgm_fading_out
             .retain_mut(|source| source.update(delta_sec));
         self.script_sounds.update();
@@ -3290,12 +3313,55 @@ impl Pal4VmContext {
                 }
             }
             1 | 2 => {
-                // Policy 1 also sets a Miles remaining-time trigger. The port
-                // cannot schedule that callback without a stream cursor.
                 self.script_music_stop_policy = flag;
                 self.script_music_deferred_fade = fade;
+                if flag == 1 {
+                    self.arm_script_bgm_handoff(fade);
+                }
             }
             _ => {}
+        }
+    }
+
+    fn arm_script_bgm_handoff(&mut self, lead: f32) {
+        let (Some(track), Some(voice)) = (&self.bgm_current, &mut self.bgm_source) else {
+            return;
+        };
+        if voice.source.state() == AudioSourceState::Stopped {
+            return;
+        }
+        if let Some((_, armed_lead)) = voice.handoff.as_mut() {
+            *armed_lead = lead;
+            return;
+        }
+        // Scan a separate decoder, leaving the playing decoder and its queue
+        // untouched. The first pass can be near its end before refill sees EOF.
+        match self
+            .loader
+            .load_music(track)
+            .and_then(radiance::audio::mp3_decoded_duration)
+        {
+            Ok(duration) => voice.handoff = Some((duration, lead)),
+            Err(error) => log::warn!("Cannot arm PAL4 music handoff for '{track}': {error:#}"),
+        }
+    }
+
+    fn update_bgm(&mut self, delta_sec: f32) {
+        let Some(voice) = self.bgm_source.as_mut() else {
+            return;
+        };
+        let steady = voice.gain_per_second == 0.;
+        if voice.update(delta_sec)
+            && steady
+            && self.script_music_active
+            && self.script_music_stop_policy == 1
+            && voice.handoff_due()
+        {
+            self.script_music_active = false;
+            self.fade_out_bgm(self.script_music_deferred_fade);
+            if let Some(baseline) = self.bgm_baseline_track.clone() {
+                self.start_baseline_bgm(&baseline);
+            }
         }
     }
 
@@ -6455,11 +6521,78 @@ mod tests {
         wav.extend([0, 32, 0, 32]);
         source.set_data(wav, Codec::Wav);
         let mut voice = BgmVoice::new(source, false, 0.);
+        voice.handoff = Some((std::time::Duration::from_micros(250), 2.5));
+        assert!(voice.handoff_due());
         let mut samples = [0.; 16];
-        audio.mixer().render_stereo_f32(&mut samples);
+        audio.mixer().render_stereo_f32(&mut samples[..4]);
+        assert!(!voice.handoff_due(), "terminal status takes precedence");
+        audio.mixer().render_stereo_f32(&mut samples[4..]);
         assert_eq!(&samples[..4], &[0.25; 4]);
         assert_eq!(&samples[4..], &[0.; 12]);
         assert!(!voice.update(0.1));
+    }
+
+    #[test]
+    fn script_music_handoff_uses_the_retail_millisecond_gate_after_fade_in() {
+        use super::BgmVoice;
+        use radiance::audio::{AudioEngine, Codec, SoftwareAudioEngine};
+        use std::time::Duration;
+
+        let audio = SoftwareAudioEngine::new_headless(8000);
+        let mut source = audio.create_source();
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0".to_vec();
+        wav[4..8].copy_from_slice(&48_036_u32.to_le_bytes());
+        wav[40..44].copy_from_slice(&48_000_u32.to_le_bytes());
+        wav.resize(48_044, 0);
+        source.set_data(wav, Codec::Wav);
+        let mut voice = BgmVoice::new(source, true, 1.);
+        voice.handoff = Some((Duration::from_secs(3), 2.5));
+        audio.mixer().render_stereo_f32(&mut [0.; 4000 * 2]);
+        assert!(voice.update(1.));
+        assert!(!voice.handoff_due(), "2,500 ms remaining");
+        audio.mixer().render_stereo_f32(&mut [0.; 8 * 2]);
+        voice.source.pause();
+        assert!(!voice.handoff_due());
+        voice.source.resume();
+        assert!(voice.handoff_due(), "2,499 ms remaining");
+        assert!(voice.fade_out(2.5));
+        assert!(!voice.handoff_due());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 p56.smp; set PAL4_ASSET_ROOT"]
+    fn script_music_decodes_stock_p56_duration() {
+        use common::store_ext::StoreExt2;
+        use radiance::audio::{AudioEngine, Codec, SoftwareAudioEngine, mp3_decoded_duration};
+        use std::time::Duration;
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let data = crate::loaders::smp::load_smp(vfs.read_to_end("/gamedata/Music/p56.smp").unwrap())
+            .unwrap();
+        let duration = mp3_decoded_duration(data.clone()).unwrap();
+        let pass_frames = 3_776_256;
+        assert_eq!(duration, Duration::from_secs_f64(pass_frames as f64 / 44100.));
+        let audio = SoftwareAudioEngine::new_headless(44100);
+        let mut source = audio.create_source();
+        source.set_data(data, Codec::Mp3);
+        source.play(true);
+        let render = |mut frames: usize| {
+            let mut buffer = [0.; 4096 * 2];
+            while frames != 0 {
+                audio.update(0.);
+                let count = frames.min(4096);
+                audio.mixer().render_stereo_f32(&mut buffer[..count * 2]);
+                frames -= count;
+            }
+        };
+        for _ in 0..2 {
+            render(pass_frames - 1);
+            let at_end = source.mixed_pass_position().unwrap();
+            assert!(duration.abs_diff(at_end) < Duration::from_micros(25));
+            render(1);
+        }
+        render(1);
+        assert!(source.mixed_pass_position().unwrap() < Duration::from_micros(25));
     }
 
     #[test]

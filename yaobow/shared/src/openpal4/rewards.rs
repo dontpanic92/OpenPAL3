@@ -64,10 +64,9 @@ impl Reward {
                     .get(&id)
                     .ok_or_else(|| anyhow::anyhow!("unknown PAL4 equipment {id}"))?;
                 if remove {
-                    if state.equipment_count(id) == 0 {
+                    if !state.remove_first_script_equipment(id) {
                         return Ok((None, None));
                     }
-                    state.remove_equipment(id, 1);
                 } else {
                     state.add_equipment(id, 1);
                 }
@@ -1091,6 +1090,7 @@ mod tests {
             None
         );
         let catalog = session.catalog();
+        session.state_mut().set_in_team(0, true);
         session
             .state_mut()
             .add_player_equip(0, 3500, &catalog)

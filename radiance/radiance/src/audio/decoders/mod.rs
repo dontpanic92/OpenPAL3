@@ -2,7 +2,7 @@ mod ogg;
 mod symphonia;
 mod wav;
 
-pub use self::symphonia::SymphoniaDecoder;
+pub use self::symphonia::{SymphoniaDecoder, mp3_decoded_duration};
 pub use ogg::OggDecoder;
 pub use wav::WavDecoder;
 

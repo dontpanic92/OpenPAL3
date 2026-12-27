@@ -553,11 +553,15 @@ ordering, not live quest continuation, drawing or audio playback.
 
 Before the bounded port, OpenPAL4 used the generic equipment reward's
 full-word notice flag and did not gate the debit on the hint window.
-Exact instance selection remains outside the port: OpenPAL4's bag-count
-removal does not run the retail category and ownership scan. The
-instance-aware worktree prefers unprotected backpack handles before
-recent or forged ones, rather than selecting the first eligible retail
-bucket record.
+Slot 211 now chooses the oldest surviving handle for the definition,
+including records referenced only by inactive roles. It excludes any
+instance referenced by an active role and does not prioritize recent
+or forged copies. Removed records are no longer usable even if an
+inactive slot still holds their handle; joining validates and clears
+that reference, as in retail. Saves preserve the distinction. Legacy
+saves that did not retain all identity data can only reconstruct a
+deterministic order for the missing handles. Generic backpack removal
+and trade sale selection are unchanged.
 
 #### Scripted skill restrictions (slot 203)
 
@@ -10929,20 +10933,20 @@ it did not play or decode music through the retail audio device.
 
 OpenPAL4 implements the play counts, per-source gain ramps,
 overlapping outgoing and incoming voices, immediate Stop(0)
-handoff and block retirement. Stop(1) no longer cuts the stream
-immediately. Its between-block callback remains unported: the software
-mixer tracks only a fractional position within the current PCM chunk.
-The decoder can already have rewound while the mixer is still consuming
-the previous pass, and the PCM queue carries no loop-boundary markers.
-The MP3 decoder also does not publish the duration of a decoded pass.
-Consequently neither the decoder position nor the queued PCM can give
-the remaining time at the mixer's current position, including on the
-first pass before EOF. A faithful implementation needs a verified pass
-duration and a loop boundary/cursor tracked as the mixer consumes PCM;
-game elapsed time is not a substitute. The desktop output sink also
-does not feed device playback timestamps back to the mixer. Retail
-device timing, gain quantization, and live M09 handoff remain separate
-live checks.
+handoff and block retirement. Stop(1) measures one decoded pass from
+the same SMP asset with a separate MP3 decoder on first arm; rearming
+the same voice reuses its duration. The software mixer tags the first
+chunk after a rewind and resets its pass cursor only when consumption
+reaches that chunk. This keeps decoder read-ahead out of the decision.
+The gate runs in steady playback, not during fades, and uses the
+retail millisecond comparison. Admission relinquishes script ownership,
+fades the outgoing voice by the deferred duration, and starts the
+configured baseline with the existing three-second fade-in.
+Stock `p56.smp` yields 3,776,256 PCM frames at 44,100 Hz (about
+85.629 s); two headless mixed passes verified the duration and wrap.
+First arm scans the file synchronously. The cursor measures software
+mixing, not device playback; hardware buffering, retail gain
+quantization, and live M09 handoff remain separate checks.
 
 ### Native scripted 2D sound counts and stop handles
 
@@ -28358,6 +28362,95 @@ controller, and loads the expression relative to that controller's
 current model. Unlike retail, it rejects empty texture names rather
 than querying the prefix. No stock mismatch was established in this
 slice; no runtime change.
+
+##### M09 caller continuation
+
+All 14 `CALLSYS -188` sites in `M09::func3001` pass the literal NPC
+name `SN001`, construct the expression temporary before the name
+temporary, and free both references before `Suspend`. Together with
+the seven sites above, this accounts for 21 of the 87 census entries.
+
+| Expression | Call offsets |
+| --- | --- |
+| `339_fn` | `0694`, `12fe` |
+| `339_jj` | `0fd0` |
+| `339_mr` | `1944`, `3436`, `5350` |
+| `339_kx` | `2738`, `3982`, `3f9c`, `4878` |
+| `339_zc` | `3694`, `3bfa`, `417c`, `54f6` |
+
+The authored `M09/3/npcInfo.npc` assigns model `339` to `SN001`.
+All five DDS files exist under `339` in `PALActor.cpk` and are
+byte-identical to the loose copies. The replay took its `339\`
+prefix from that roster model, not the expression digits.
+
+Both retail PEs replayed all 14 pairs through exact live-NPC
+registry lookup, native key construction and base-texture
+assignment. Actor and face-material records were seeded; allocation,
+texture dictionary lookup and release were adapted. Seeded hits
+changed only the selected material's base texture. A case-distinct
+name missed before reading the expression. A different model prefix
+changed the requested key; that seeded miss, a missing expression
+asset control and an unbound face all left the materials unchanged.
+
+OpenPAL4 validates both VM strings first, looks up the exact tagged
+NPC and uses its controller's model directory to load the
+replacement. The stock literal pairs do not expose the validation
+order difference. This replay did not run the scene or establish
+the actual live actor/material and dictionary state at each call.
+No stock mismatch was established and no runtime code changed.
+
+##### M18 caller continuation
+
+The two `CALLSYS -188` sites in `M18::func2001` pass literal name
+`MN004`: `686a` sets `203_ss`, and `8622` sets `203_by`. Both
+construct the expression temporary before the name temporary and
+free both references before `Suspend`. This brings the audited
+total to 23 of the 87 stock calls.
+
+The authored `M18/1/npcInfo.npc` assigns model `203` to `MN004`.
+`203/203_ss.dds` and `203/203_by.dds` are present in `PALActor.cpk`
+and byte-identical to the loose copies. In both retail PEs, replay
+with seeded actor and material records used the roster-derived
+prefix to request `203\203_ss` and `203\203_by`. It ran the native
+NPC lookup, string construction and material assignment with
+adapted allocation, texture dictionary lookup and release. A
+seeded hit replaced only the selected material's base texture;
+wrong-case name, wrong-prefix, unbound face and missing-key
+controls left the material unchanged. The name miss returned
+without reading the expression.
+
+OpenPAL4 reads both VM strings first, then looks up the exact tagged
+NPC and uses its controller's model directory to load the texture.
+Neither stock literal pair exposes the validation-order difference.
+The replay did not establish live actor, material or dictionary state.
+No stock mismatch was established and no runtime code changed.
+
+##### M19 caller continuation
+
+All 26 `CALLSYS -188` sites in `M19::func2002` pass `MN001`.
+They construct the expression temporary first and release both
+temporaries before suspension. This brings coverage to 49 of 87
+stock calls.
+
+| Expression | Call offsets |
+| --- | --- |
+| `B21_by` | `55f8`, `94a6` |
+| `B21_lj` | `6b50`, `8b0a`, `d54a`, `110dc`, `14e12`, `15b22`, `185f4`, `18cee` |
+| `B21_zc` | `5064`, `6354`, `9ef4`, `e430`, `fa74`, `121da`, `15fd2`, `188c6`, `190e0` |
+| `B21_zd` | `490c`, `6f02`, `98fa`, `bb92`, `edd2`, `11ebe`, `15306` |
+
+The authored block-2 EVF references `func2002`, and block 2's
+`npcInfo.npc` assigns `MN001` model `B21`. Block 1 has a different
+`MN001` roster entry, model `485Z`; the name alone does not select
+the model. The four inputs are loose PNG textures under `B21`.
+Both retail PEs replayed all 26 calls with the block-2 model and
+seeded materials, through live-NPC lookup, native key construction
+and isolated texture assignment. The alternate `485Z\` prefix, a
+case-distinct name, an unbound face and a missing-key control did
+not change any material. Dictionary and allocation endpoints were
+adapted; this did not establish the live state of the scene.
+OpenPAL4 likewise resolves the actor model before loading the
+texture, so no stock mismatch or runtime change was identified.
 
 #### NPC emotion reset: `giNpcResetEmotion` (slot 188)
 
