@@ -516,6 +516,12 @@ impl Pal4MenuState {
         self.session.borrow().request_field_skill();
     }
 
+    pub(super) fn attach_portrait_field_actions(&self, actions: Weak<Cell<bool>>) {
+        self.session
+            .borrow_mut()
+            .attach_portrait_field_actions(actions);
+    }
+
     pub(super) fn request_field_signpost(&self) {
         self.session.borrow().request_field_signpost();
     }

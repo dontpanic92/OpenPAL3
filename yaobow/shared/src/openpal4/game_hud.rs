@@ -1,4 +1,7 @@
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use radiance::{
@@ -15,6 +18,8 @@ use super::{
     scene::FieldReveal,
     ui_action::ui_action,
 };
+
+const FIELD_ACTIONS_PARENT: &str = "dituanniudi1";
 
 const PORTRAITS: [&str; 4] = [
     "touxianganniu1",
@@ -79,6 +84,8 @@ pub(crate) struct Pal4GameHud {
     minimap: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     portrait_tree: RefCell<Option<UiTree>>,
     minimap_tree: RefCell<Option<UiTree>>,
+    field_action_nodes: RefCell<Vec<u32>>,
+    field_actions_visible: Rc<Cell<bool>>,
     frames: RefCell<Vec<Sprite>>,
     state: RefCell<State>,
 }
@@ -93,6 +100,8 @@ impl Pal4GameHud {
             minimap: RefCell::new(None),
             portrait_tree: RefCell::new(None),
             minimap_tree: RefCell::new(None),
+            field_action_nodes: RefCell::new(Vec::new()),
+            field_actions_visible: Rc::new(Cell::new(true)),
             frames: RefCell::new(Vec::new()),
             state: RefCell::new(State::default()),
         })
@@ -103,6 +112,17 @@ impl Pal4GameHud {
     }
     fn minimap(&self) -> NativeLayout {
         NativeLayout(self.minimap.borrow().clone())
+    }
+
+    fn bind_field_actions(&self) {
+        let visibility = if self.portrait.borrow().is_some() {
+            Rc::downgrade(&self.field_actions_visible)
+        } else {
+            Default::default()
+        };
+        self.game
+            .inner::<super::menu_state::Pal4MenuState>()
+            .attach_portrait_field_actions(visibility);
     }
 
     fn prepare_portrait(&self, state: &mut State) {
@@ -234,6 +254,7 @@ impl Pal4GameHud {
         ui: &ComRc<IUiHost>,
         tree: &mut Option<UiTree>,
         portrait: bool,
+        hidden_nodes: &[u32],
         ox: f32,
         oy: f32,
         scale: f32,
@@ -259,7 +280,8 @@ impl Pal4GameHud {
                 ]
                 .contains(&node.name.as_str())
             } else {
-                !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str())
+                !hidden_nodes.contains(&node.id)
+                    && !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str())
             };
         }
         let pointer = UiPointer {
@@ -443,6 +465,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
     fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
         *self.portrait_tree.borrow_mut() = portrait.as_ref().map(build_ui_tree);
         *self.portrait.borrow_mut() = portrait;
+        self.bind_field_actions();
         self.state.borrow_mut().locomotion = -1;
     }
     fn install_minimap(&self, minimap: Option<ComRc<IUiLayoutHandle>>) {
@@ -452,7 +475,27 @@ impl IPal4GameHudImpl for Pal4GameHud {
             .collect();
         *self.frames.borrow_mut() = frames;
         *self.minimap_tree.borrow_mut() = minimap.as_ref().map(build_ui_tree);
+        // The draw tree is flat; use the layout ancestry for the whole group.
+        let mut nodes = self.field_action_nodes.borrow_mut();
+        nodes.clear();
+        if let (Some(layout), Some(parent)) = (&minimap, art.find(FIELD_ACTIONS_PARENT)) {
+            for id in 0..layout.window_count() {
+                let mut ancestor = id;
+                while ancestor >= 0 {
+                    if ancestor == parent {
+                        nodes.push(id as u32);
+                        break;
+                    }
+                    ancestor = layout.window_parent(ancestor);
+                }
+            }
+        }
+        self.field_actions_visible.set(
+            !art.property(FIELD_ACTIONS_PARENT, "Visible")
+                .eq_ignore_ascii_case("false"),
+        );
         *self.minimap.borrow_mut() = minimap;
+        self.bind_field_actions();
         self.state.borrow_mut().map_role = -1;
     }
 
@@ -483,6 +526,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
             &ui,
             &mut self.portrait_tree.borrow_mut(),
             true,
+            &[],
             fitted.x,
             fitted.y,
             scale,
@@ -523,10 +567,17 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 self.map(&ui, &map, fitted.x, map_oy, scale);
             }
             self.prepare_minimap(&mut state);
+            let field_action_nodes = self.field_action_nodes.borrow();
+            let hidden = if self.field_actions_visible.get() {
+                &[][..]
+            } else {
+                &field_action_nodes[..]
+            };
             for ev in Self::draw(
                 &ui,
                 &mut self.minimap_tree.borrow_mut(),
                 false,
+                hidden,
                 fitted.x,
                 map_oy,
                 scale,

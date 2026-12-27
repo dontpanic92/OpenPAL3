@@ -19,7 +19,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use radiance::math::{Transform, Vec3};
 use radiance_scripting::services::texture_cache::ImguiTextureCache;
@@ -264,6 +264,7 @@ pub(super) enum MinimapUpdate {
 /// the save / load policy for it.
 pub struct Pal4Session {
     state: Pal4PersistentState,
+    portrait_field_actions: Weak<Cell<bool>>,
     pub(super) save_browser: Rc<BrowserMemory>,
     pub(super) completed_rounds: Option<i32>,
     transient: Pal4SessionTransient,
@@ -627,6 +628,29 @@ impl Pal4Session {
         self.transient.pending_field_skill.set(true);
     }
 
+    pub(super) fn attach_portrait_field_actions(&mut self, actions: Weak<Cell<bool>>) {
+        self.portrait_field_actions = actions;
+        self.refresh_portrait_field_actions();
+    }
+
+    pub(super) fn set_arena_skill_enabled(&mut self, enabled: bool) {
+        if self.portrait_field_actions.strong_count() == 0 {
+            return;
+        }
+        self.state.set_arena_skill_enabled(enabled);
+        self.refresh_portrait_field_actions();
+    }
+
+    pub(super) fn refresh_portrait_field_actions(&self) {
+        if let Some(actions) = self.portrait_field_actions.upgrade()
+            && let Some(mode) = self.catalog.as_ref().and_then(|catalog| {
+                catalog.scene_type(self.state.scene_name(), self.state.block_name())
+            })
+        {
+            actions.set(!matches!(mode, 0 | 1) && self.state.arena_skill_enabled());
+        }
+    }
+
     pub(super) fn take_pending_field_skill(&self) -> bool {
         self.transient.pending_field_skill.replace(false)
     }
@@ -726,6 +750,7 @@ impl Pal4Session {
     pub fn new() -> Self {
         Self {
             state: Pal4PersistentState::new(PAL4_APP_NAME.to_string()),
+            portrait_field_actions: Weak::new(),
             save_browser: Rc::default(),
             completed_rounds: None,
             transient: Pal4SessionTransient::default(),
@@ -739,6 +764,7 @@ impl Pal4Session {
     pub fn from_state(state: Pal4PersistentState) -> Self {
         Self {
             state,
+            portrait_field_actions: Weak::new(),
             save_browser: Rc::default(),
             completed_rounds: None,
             transient: Pal4SessionTransient::default(),
@@ -1398,6 +1424,62 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arena_skill_ignores_absent_portrait_and_round_trips_through_story_state() {
+        let mut session = Pal4Session::new();
+        session.set_arena_skill_enabled(false);
+        assert!(session.state().arena_skill_enabled());
+
+        let actions = Rc::new(Cell::new(true));
+        session.attach_portrait_field_actions(Rc::downgrade(&actions));
+        session.set_arena_skill_enabled(false);
+        assert!(actions.get(), "without a mode the widget is unchanged");
+
+        let mut save = serde_json::to_value(session.state()).unwrap();
+        let restored = serde_json::from_value(save.clone()).unwrap();
+        session.restore_saved_state(restored);
+        assert!(!session.state().arena_skill_enabled());
+
+        save.as_object_mut().unwrap().remove("arena_skill_disabled");
+        let legacy: Pal4PersistentState = serde_json::from_value(save).unwrap();
+        assert!(legacy.arena_skill_enabled());
+
+        drop(actions);
+        session.set_arena_skill_enabled(true);
+        assert!(!session.state().arena_skill_enabled());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn arena_skill_visibility_follows_authored_scene_type_and_preserves_missing_mode() {
+        let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let mut session = Pal4Session::new();
+        session
+            .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))
+            .unwrap();
+        let actions = Rc::new(Cell::new(true));
+        session.attach_portrait_field_actions(Rc::downgrade(&actions));
+
+        let set_block = |session: &mut Pal4Session, scene: &str, section: &str| {
+            session.state_mut().set_scene(scene.into(), section.into());
+            session.refresh_portrait_field_actions();
+        };
+        set_block(&mut session, "M03", "1");
+        assert!(actions.get());
+        session.set_arena_skill_enabled(false);
+        assert!(!actions.get());
+        set_block(&mut session, "M15", "2");
+        assert!(!actions.get());
+        session.set_arena_skill_enabled(true);
+        assert!(actions.get());
+        for section in ["Q01", "N01", "missing"] {
+            set_block(&mut session, "Q01", section);
+            assert!(!actions.get());
+        }
+        assert!(session.state().arena_skill_enabled());
     }
 
     #[test]

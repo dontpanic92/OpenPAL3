@@ -562,7 +562,10 @@ pub(super) fn show_signpost(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 }
 
 pub(super) fn arena_skill_enable(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _enable: i32);
+    as_params!(vm, enable: i32);
+    vm.vm_context
+        .session_mut()
+        .set_arena_skill_enabled(enable as u8 != 0);
     Pal4FunctionState::Completed
 }
 

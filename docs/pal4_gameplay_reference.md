@@ -12242,6 +12242,16 @@ that byte as an integer in session key `0x1a`, then refreshes the widget.
 Portrait initialization reads this key when its restore branch is taken
 (`0x004784f0`) and calls the setter with `value > 0`.
 
+Both dumps initialize the portrait byte to `1` (`0x00477812`) and reset
+session key `0x1a` to `1` (`0x005c1ba1`). The portrait virtual at
+`0x004784b0` uses the same low-byte argument as the base window attach/detach
+routine (`0x004bad80`): attaching restores the key; detaching leaves it
+alone. Offline replay confirmed both branches with zero, positive and
+negative words. The story serializer writes the session array as
+`dataInt%d` (`0x005c23e1`), so this is `dataInt26`, not a title profile
+setting. The load loop explicitly defaults key `0x1a` to `1` when absent
+(`0x005c288d`–`0x005c2961`).
+
 The refresh (`0x00478eb0`) makes no widget call without a mode object.
 Modes 0 and 1 pass zero, mode 2 passes bit 0, and other modes pass the stored
 byte to CEGUI `Window::setVisible` (IAT `0x008421bc`), **not**
@@ -12251,6 +12261,16 @@ at portrait `+0x2c`, and lookup at `0x004776c7` stores that widget at minimap
 `+0x30`. The authored `minimap.xml` makes it the parent of both `BtnSkill`
 and `BtnMarker`. `BtnSkill` has a disabled sprite, `dituanniuxiangzinone`,
 but slot 195 does not select it or change either child's enabled byte.
+
+The scene refresh selects the first `Pal4db.db::Scene` record matching
+`SCENE` and `SECTION` (`0x0047a5b6`–`0x0047a67f`). The record's `+0x34`
+is the authored `TYPE` column (`0x004ff743`–`0x004ff798`), not the
+independent minimap exploration setting. The stock layout does not
+override the group's initial visibility. Missing scene records leave
+that group's current visibility unchanged. OpenPAL4 uses the existing
+scene catalog, stores the bool in story state (enabled for older saves),
+and applies the gate to the authored group's flattened draw nodes, so
+hidden children cannot emit the existing click requests.
 
 The portrait key-event branches distinguish two actions:
 

@@ -112,6 +112,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     quest_percentage: i32,
     #[serde(default)]
+    arena_skill_disabled: bool,
+    #[serde(default)]
     leader: usize,
     #[serde(default)]
     scene_name: String,
@@ -293,6 +295,7 @@ impl Pal4PersistentState {
             app_name,
             money: 0,
             quest_percentage: 0,
+            arena_skill_disabled: false,
             leader: 0,
             scene_name: String::new(),
             block_name: String::new(),
@@ -2020,6 +2023,14 @@ impl Pal4PersistentState {
 
     pub fn player_locked(&self) -> bool {
         self.player_locked
+    }
+
+    pub(crate) fn arena_skill_enabled(&self) -> bool {
+        !self.arena_skill_disabled
+    }
+
+    pub(crate) fn set_arena_skill_enabled(&mut self, enabled: bool) {
+        self.arena_skill_disabled = !enabled;
     }
 
     pub fn set_player_locked(&mut self, locked: bool) {

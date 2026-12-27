@@ -376,6 +376,7 @@ impl Pal4SceneSwap {
 
                 let (leader, player_locked) = {
                     let session = session.borrow();
+                    session.refresh_portrait_field_actions();
                     let state = session.state();
                     (state.leader(), state.player_locked())
                 };
@@ -781,6 +782,7 @@ pub(crate) fn swap_pal4_scene(
     // scene (the previous scene's player entities are gone).
     let (leader, player_locked) = {
         let session = session.borrow();
+        session.refresh_portrait_field_actions();
         let state = session.state();
         (state.leader(), state.player_locked())
     };
