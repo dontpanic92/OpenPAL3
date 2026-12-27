@@ -15,6 +15,7 @@ use super::{
     gameplay::GameplayCatalog,
     object_component::Pal4ObjectComponent,
     scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
+    session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
     vm_context::Pal4VmContext,
 };
@@ -336,7 +337,33 @@ impl ObjectRewards {
     }
 }
 
+impl Pal4Session {
+    fn scripted_payment(
+        &mut self,
+        amount: i32,
+        notice: i32,
+        hint_available: impl FnOnce() -> bool,
+    ) {
+        self.state_mut().apply_scripted_payment(amount);
+        let catalog = self.catalog();
+        let Some(template) = catalog.game_strings.get(&267) else {
+            log::warn!("Missing PAL4 scripted payment GameString 267");
+            return;
+        };
+        let text = template.replacen("%d", &amount.to_string(), 1);
+        if notice as u8 != 0 && hint_available() && !text.is_empty() {
+            self.show_reward_notice(text);
+        }
+    }
+}
+
 impl Pal4VmContext {
+    pub(super) fn scripted_payment(&mut self, amount: i32, notice: i32) {
+        self.session_handle()
+            .borrow_mut()
+            .scripted_payment(amount, notice, || self.loader.dialog_artwork().is_some());
+    }
+
     pub(crate) fn change_reward(&mut self, reward: Reward, show: bool) {
         let result = {
             let handle = self.session_handle();
@@ -364,7 +391,6 @@ impl Pal4VmContext {
 mod tests {
     use super::super::{
         gameplay::{CharacterStats, EquipmentDefinition, EquipmentType, PropertyDefinition},
-        session::Pal4Session,
         states::persistent_state::PAL4_APP_NAME,
     };
     use super::*;
@@ -799,6 +825,62 @@ mod tests {
             .apply(&mut state, &catalog, false)
             .unwrap();
         assert_eq!(state.money(), 0);
+    }
+
+    fn scripted_payment_session() -> Pal4Session {
+        let mut session = Pal4Session::new();
+        session
+            .state_mut()
+            .player_mut(0)
+            .base_stats
+            .integers
+            .insert("MaxHP".into(), 100);
+        session.install_catalog(catalog().into()).unwrap();
+        session
+    }
+
+    #[test]
+    fn scripted_payment_wraps_before_clamping_without_a_funds_gate() {
+        for (balance, amount, expected) in [
+            (101, 100, 1),
+            (100, 100, 0),
+            (99, 100, 0),
+            (100, 0, 100),
+            (100, -5, 105),
+            (9_999_998, -2, 9_999_999),
+            (100, i32::MIN, 0),
+            (100, -i32::MAX, 0),
+            (0, -i32::MAX, 9_999_999),
+        ] {
+            let mut session = scripted_payment_session();
+            session.state_mut().add_money(balance);
+            session.scripted_payment(amount, 0, || panic!("silent payment requested a hint"));
+            assert_eq!(
+                session.state().money(),
+                expected,
+                "{balance} minus {amount}"
+            );
+        }
+    }
+
+    #[test]
+    fn scripted_payment_requests_only_low_byte_notices_and_keeps_debit_without_hint() {
+        let mut session = scripted_payment_session();
+        session.state_mut().add_money(100);
+        session.show_reward_notice("previous".into());
+        session.scripted_payment(25, 0x100, || {
+            panic!("high-byte-only payment requested a hint")
+        });
+        assert_eq!(session.state().money(), 75);
+        assert_eq!(session.reward_notice(), Some("previous"));
+
+        session.scripted_payment(25, 1, || false);
+        assert_eq!(session.state().money(), 50);
+        assert_eq!(session.reward_notice(), Some("previous"));
+
+        session.scripted_payment(200, 0x101, || true);
+        assert_eq!(session.state().money(), 0);
+        assert_eq!(session.reward_notice(), Some("pay money 200"));
     }
 
     #[test]

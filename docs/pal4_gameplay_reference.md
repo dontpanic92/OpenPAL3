@@ -3972,6 +3972,13 @@ WA06/WA07 are acquisition/loss sounds. Native AddMoney plays WA40 even when its
 notice flag is false; PayMoney has no reward sound. Money follows the clamp
 at `0x004c5870`: zero through 9,999,999.
 
+OpenPAL4's slot 178 `giPayMoney` applies a wrapping signed 32-bit subtraction
+before clamping, without a funds check. It then formats the original requested
+amount using GameString 267 and requests the existing one-second hint only
+when the notice low byte is nonzero. Unavailable hint artwork does not undo
+the payment. This callback plays no sound and does not change `giAddMoney`
+or other reward and trade paths.
+
 **Scripted poetry (`giShowPoetry`, slot 313).** M01 `func2005@0x14e4` passes
 `(0, true)` and Q01 `func2005@0x1ee6` passes `(1, true)`. The wrapper
 (`0x005e7a60`) replaces the singleton window and attaches the new

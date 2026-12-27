@@ -697,6 +697,10 @@ impl Pal4PersistentState {
         self.money = self.money.saturating_add(amount).clamp(0, 9_999_999);
     }
 
+    pub(in crate::openpal4) fn apply_scripted_payment(&mut self, amount: i32) {
+        self.money = self.money.wrapping_sub(amount).clamp(0, 9_999_999);
+    }
+
     /// Deduct `amount` from money, clamping at zero. Returns `true`
     /// when the player had enough to cover the full cost.
     pub fn pay_money(&mut self, amount: i32) -> bool {
