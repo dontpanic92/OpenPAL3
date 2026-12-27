@@ -10772,6 +10772,17 @@ mode 0 (`0x5e7e70`, `0x5e7f10`). Both dumps reproduced the cleanup
 branches and wait predicate with audio/director objects seeded and
 the mode-transition call adapted.
 
+The standalone requests both pass director kind `0` and payload
+`0` to `0x005b5820`. The waiting form installs a `0x24`-byte task
+through `0x007dd110`; its completion test uses current director
+kind, not the caller's previous kind. Replaying that virtual with a
+seeded director confirmed kind 0 completes, kind 1 keeps waiting,
+and no current director completes. The 37 archived CSBs are
+byte-identical to their loose copies: only M19 calls `giGotoLogo`,
+and none call `giGotoLogoWait`. Both hosts can reach the dispatcher's
+outgoing-director exit virtual before publishing the incoming
+director. No independent stock caller bypasses the M19 lifetime gap.
+
 M19 `func2002` plays `END1.bik` through the ordinary host, then
 `End2.bik` through the final host at `0x1a2fe`. If the script continues,
 the next calls set persisted movie flags 10, 11, and 12 (`0x1a320`,
@@ -11237,7 +11248,25 @@ mode 5 and an explicit seek; Q09 `func4008` flushes at `0x0876`
 before enabling follow and selecting mode 0. These are bytecode
 orders, not frame counts or a requirement to seek or enable follow.
 Slot 89, `giSetTempGameState(int)`, is separate and has no observed
-stock callsite.
+stock callsite. All 37 loose CSBs are byte-identical to their
+same-name `script.cpk` members; scanning both sets, including module
+entry/exit and auxiliary functions, found no `CALLSYS -90`.
+
+Both retail wrappers (`0x005d3170`) convert the **full** signed word
+to a Boolean and dispatch to `palTemperatureGame::set_active`
+(`0x005b3c70`). The setter first broadcasts `show_temperature_ui`
+with that Boolean. Enable then resets the temperature game fields
+(`+0x14..+0x24`: `4`, `0.5`, `0.0625`, `2`, `0`) and initializes
+the `TemperatureWindow` progress if the window exists. It then
+writes the active byte at `+0x28`. Disable broadcasts and clears
+the byte but does not reset those fields. Field update
+(`0x00519912` → `0x005b3b40`) checks the byte before ticking; the
+field cleanup path calls the same setter with false (`0x0051860a`).
+The two dumps replayed zero, positive, high-byte-only, and negative
+operands, plus a missing-window control, with UI endpoints and
+singleton storage supplied by the fixture. This establishes the
+controller's admission and reset, not a stock activation path or
+full minigame behavior. OpenPAL4 leaves the unused host unchanged.
 
 A direct, seeded replay of slot 90 in both dumps initialized the
 native RenderWare math tables and ran the real name lookup, wrapper
@@ -24230,10 +24259,16 @@ group's root frame slot. Object construction (`0x628e00`)
 then requested `EffectObject`, but the class-factory tree lookup
 (`0x63dd60`) read unmapped `0x5e4ea794` in both dumps.
 
-Neither run entered field registration (`0x62f610`). The stock
-class update and detach path were not reached. This probe neither
-substitutes a class instance nor starts a GOB host port, and it does
-not resolve the separate party-unload gap at `0xa300d0`.
+A follow-up rebuilt the class map with its native constructor
+(`0x636a20`) and ran the original registrar (`0x63cf80`).
+The native lookup in both builds found the `EffectObject` entry
+with factory callback `0x63d6b0`. Preparing stock `H_111` now enters
+that callback and reaches a later constructor at `0x644205`. It
+stops at a platform clock import (`0x67510f` in the probe), before
+field registration (`0x62f610`). The fixture initializes the class
+map, not the full live effect manager, and supplies no replacement
+class or successful registration result. Class updates, stock detach
+and the separate party-unload target at `0xa300d0` remain unverified.
 
 ### Field save-point interaction
 
