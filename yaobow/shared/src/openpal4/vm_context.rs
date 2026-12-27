@@ -151,7 +151,7 @@ pub struct Pal4VmContext {
     sound_sources: HashMap<i32, Box<dyn AudioMemorySource>>,
     sound_id: i32,
     actdrop: ActDrop,
-    red_flash: Option<RedFlash>,
+    script_flash: ScriptFlashLayer,
     pub(super) cg_effect: super::cg_effect::CgEffect,
     /// Active voice line. Same lifetime contract as `bgm_source` —
     /// dropping the handle stops the voice immediately, so
@@ -222,20 +222,93 @@ pub struct Pal4VmContext {
     obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
 }
 
-struct RedFlash {
+#[derive(Clone, Copy)]
+pub(super) enum ScriptFlashColor {
+    White,
+    Red,
+}
+
+impl ScriptFlashColor {
+    fn rgb(self) -> [f32; 3] {
+        match self {
+            Self::White => [1.; 3],
+            Self::Red => [229. / 255., 10. / 255., 10. / 255.],
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScriptFlashLayer {
+    active: Option<ScriptFlash>,
+    hidden_alpha: Option<u8>,
+}
+
+impl ScriptFlashLayer {
+    fn finished(&self, actdrop: &ActDrop) -> bool {
+        self.active.is_none() && actdrop.is_finished()
+    }
+
+    fn start(
+        &mut self,
+        actdrop: &mut ActDrop,
+        duration: f32,
+        out: bool,
+        keep: i32,
+        color: ScriptFlashColor,
+    ) -> bool {
+        if !self.finished(actdrop) {
+            return false;
+        }
+        if !duration.is_finite() {
+            log::warn!("Ignoring PAL4 screen flash with non-finite duration: {duration}");
+            return false;
+        }
+        // Admission shows the previous sample, even if the old fade hid it.
+        if let Some(alpha) = self.hidden_alpha.take() {
+            let opacity = f32::from(alpha) / 255.;
+            actdrop.set_darkness(InterpValue::new(opacity, opacity, 0.));
+        }
+        actdrop.set_color(color.rgb());
+        self.active = Some(ScriptFlash {
+            duration,
+            elapsed: 0.,
+            out,
+            hold: out && keep as u8 != 0,
+            color,
+        });
+        true
+    }
+
+    fn advance(&mut self, actdrop: &mut ActDrop, delta_sec: f32, fast_forward: bool) {
+        let Some(flash) = self.active.as_mut() else {
+            actdrop.advance(delta_sec);
+            return;
+        };
+        let (alpha, finished) = flash.advance(delta_sec, fast_forward);
+        let visible = !finished || flash.hold;
+        let opacity = if visible { f32::from(alpha) / 255. } else { 0. };
+        actdrop.set_darkness(InterpValue::new(opacity, opacity, 0.));
+        actdrop.set_color(flash.color.rgb());
+        if finished {
+            self.hidden_alpha = (!visible).then_some(alpha);
+            self.active = None;
+        }
+    }
+}
+
+struct ScriptFlash {
     duration: f32,
     elapsed: f32,
     out: bool,
     hold: bool,
+    color: ScriptFlashColor,
 }
 
-impl RedFlash {
-    const COLOR: [f32; 3] = [229. / 255., 10. / 255., 10. / 255.];
-
+impl ScriptFlash {
     fn advance(&mut self, delta_sec: f32, fast_forward: bool) -> (u8, bool) {
         self.elapsed += delta_sec;
         let finished = fast_forward || self.elapsed >= self.duration;
-        let alpha = if self.duration == 0. || (finished && !self.hold) {
+        let alpha = if self.duration == 0. {
             0
         } else {
             let t = if finished {
@@ -505,7 +578,7 @@ impl Pal4VmContext {
             sound_sources: HashMap::new(),
             sound_id: 0,
             actdrop: ActDrop::new(),
-            red_flash: None,
+            script_flash: ScriptFlashLayer::default(),
             cg_effect: Default::default(),
             voice_source: None,
             main_camera_clip: Default::default(),
@@ -1101,51 +1174,33 @@ impl Pal4VmContext {
     }
 
     pub fn set_actdrop(&mut self, darkness: InterpValue<f32>) {
-        self.red_flash = None;
+        self.script_flash = ScriptFlashLayer::default();
         self.actdrop.set_darkness(darkness);
     }
 
-    pub(crate) fn set_white_actdrop(&mut self, opacity: InterpValue<f32>) {
-        self.set_actdrop(opacity);
-        self.actdrop.set_color([1.; 3]);
+    pub(super) fn start_script_flash(
+        &mut self,
+        duration: f32,
+        out: bool,
+        keep: i32,
+        color: ScriptFlashColor,
+    ) -> bool {
+        self.script_flash
+            .start(&mut self.actdrop, duration, out, keep, color)
     }
 
-    pub(super) fn start_red_flash(&mut self, duration: f32, out: bool, keep: i32) -> bool {
-        if self.red_flash.is_some() || !self.actdrop.is_finished() {
-            return false;
-        }
-        if !duration.is_finite() {
-            log::warn!("Ignoring PAL4 red flash with non-finite duration: {duration}");
-            return false;
-        }
-        self.actdrop.set_color(RedFlash::COLOR);
-        self.red_flash = Some(RedFlash {
-            duration,
-            elapsed: 0.,
-            out,
-            hold: out && keep as u8 != 0,
-        });
-        true
+    pub(super) fn script_flash_active(&self) -> bool {
+        self.script_flash.active.is_some()
     }
 
-    pub(super) fn red_flash_finished(&self) -> bool {
-        self.red_flash.is_none()
+    pub(super) fn script_flash_finished(&self) -> bool {
+        self.script_flash.finished(&self.actdrop)
     }
 
     fn advance_actdrop(&mut self, delta_sec: f32) {
         let fast_forward = self.fast_forward();
-        if let Some(flash) = self.red_flash.as_mut() {
-            let (alpha, finished) = flash.advance(delta_sec, fast_forward);
-            let opacity = f32::from(alpha) / 255.;
-            self.actdrop
-                .set_darkness(InterpValue::new(opacity, opacity, 0.));
-            self.actdrop.set_color(RedFlash::COLOR);
-            if finished {
-                self.red_flash = None;
-            }
-        } else {
-            self.actdrop.advance(delta_sec);
-        }
+        self.script_flash
+            .advance(&mut self.actdrop, delta_sec, fast_forward);
     }
 
     pub(crate) fn blend_player(
@@ -5305,37 +5360,87 @@ mod tests {
 
     #[test]
     fn red_flash_out_reaches_the_endpoint_without_drawing_it_unless_held() {
-        for (hold, endpoint) in [(false, 0), (true, 255)] {
-            let mut flash = super::RedFlash {
-                duration: 0.5,
-                elapsed: 0.,
-                out: true,
-                hold,
-            };
-            assert_eq!(flash.advance(0.25, false), (127, false));
-            assert_eq!(flash.advance(0.25, false), (endpoint, true));
+        use super::{ActDrop, ScriptFlashColor, ScriptFlashLayer};
+        for (keep, endpoint) in [(0, 0.), (1, 1.)] {
+            let mut flash = ScriptFlashLayer::default();
+            let mut drop = ActDrop::new();
+            assert!(flash.start(&mut drop, 0.5, true, keep, ScriptFlashColor::Red));
+            flash.advance(&mut drop, 0.25, false);
+            assert_eq!(drop.current(), 127. / 255.);
+            assert!(!flash.finished(&drop));
+            flash.advance(&mut drop, 0.25, false);
+            assert_eq!(drop.current(), endpoint);
+            assert!(flash.finished(&drop));
         }
     }
 
     #[test]
     fn red_flash_in_starts_opaque_and_zero_duration_out_is_transparent() {
-        let mut flash = super::RedFlash {
+        let mut flash = super::ScriptFlash {
             duration: 0.5,
             elapsed: 0.,
             out: false,
             hold: false,
+            color: super::ScriptFlashColor::Red,
         };
         assert_eq!(flash.advance(0., false), (255, false));
         assert_eq!(flash.advance(0.125, false), (191, false));
         assert_eq!(flash.advance(0., true), (0, true));
 
-        let mut instant = super::RedFlash {
+        let mut instant = super::ScriptFlash {
             duration: 0.,
             elapsed: 0.,
             out: true,
             hold: true,
+            color: super::ScriptFlashColor::Red,
         };
         assert_eq!(instant.advance(0., false), (0, true));
+    }
+
+    #[test]
+    fn white_flash_matches_m08_hold_and_in_sequence() {
+        use super::{ActDrop, ScriptFlashColor::White, ScriptFlashLayer};
+        let mut flash = ScriptFlashLayer::default();
+        let mut drop = ActDrop::new();
+        assert!(flash.start(&mut drop, 1., true, 0x101, White));
+        flash.advance(&mut drop, 0.5, false);
+        assert_eq!(drop.current(), 127. / 255.);
+        assert!(!flash.finished(&drop));
+        assert!(!flash.start(&mut drop, 1., false, 0, White));
+        flash.advance(&mut drop, 0.5, false);
+        assert!(flash.finished(&drop));
+        assert_eq!((drop.color(), drop.current()), ([1.; 3], 1.));
+        assert!(flash.start(&mut drop, 1., false, 0, White));
+        assert_eq!(drop.current(), 1.);
+        flash.advance(&mut drop, 0.25, false);
+        assert_eq!(drop.current(), 191. / 255.);
+        flash.advance(&mut drop, 0.75, false);
+        assert!(flash.finished(&drop));
+        assert_eq!(drop.current(), 0.);
+    }
+
+    #[test]
+    fn white_flash_observes_shared_busy_state_and_preserves_the_hidden_sample() {
+        use super::{
+            ActDrop, InterpValue,
+            ScriptFlashColor::{Red, White},
+            ScriptFlashLayer,
+        };
+        let mut flash = ScriptFlashLayer::default();
+        let mut drop = ActDrop::new();
+        drop.set_darkness(InterpValue::new(0., 1., 1.));
+        assert!(!flash.start(&mut drop, 0.5, true, 1, White));
+        flash.advance(&mut drop, 1., false);
+        assert!(flash.start(&mut drop, 0.5, true, 0x100, White));
+        assert!(!flash.start(&mut drop, 0.5, false, 0, Red));
+        flash.advance(&mut drop, 0.5, false);
+        assert_eq!(drop.current(), 0.);
+        assert!(flash.finished(&drop));
+        assert!(flash.start(&mut drop, 0.5, false, 0, White));
+        assert_eq!(drop.current(), 1.);
+        flash.advance(&mut drop, 0., true);
+        assert!(flash.finished(&drop));
+        assert_eq!(drop.current(), 0.);
     }
 
     #[cfg(target_os = "windows")]

@@ -9841,6 +9841,32 @@ and `(0.01, true, true)` at `0x1a384`. OpenPAL4 uses the existing
 act-drop draw layer and also settles this fade under engine
 fast-forward. No retail framebuffer was compared.
 
+### Scripted white screen fades
+
+M08 `func7004` calls slot 292 `giFlashOutWhite(1.0, true, true)` at
+`0x0144` and slot 293 `giFlashInWhite(1.0, false)` at `0x0308`. The
+retail wrappers (`0x5e4900`, `0x5e49d0`) use the same controller
+(`0x41f300`) and finished flag (`+0x30`) as the other fade colors.
+Both wrappers reject a busy controller without changing the fade or
+queuing a waiter. A completed held overlay does not block a new fade.
+
+Accepted calls enable white drawing immediately with the previous
+sampled alpha, even if the preceding fade hid its last sample. Out
+interpolates 0 to 255 and holds only when the keep operand's low byte
+is nonzero; In interpolates 255 to 0 and never holds. At elapsed time
+`>=` duration the controller finishes and hides non-held overlays;
+the rectangle receives truncated byte alpha. Accepted calls queue a
+native task even when asynchronous: only the sync operand's low byte
+suspends the caller. That task polls the shared finished flag
+(`0x5e4820`), so a subsequent fade admitted before the poll can extend
+the wait. The OpenPAL4 synchronous continuation polls shared
+completion; asynchronous calls require no continuation.
+
+Both owned builds replayed the stock pair, exact endpoints, busy and
+cross-color controls, low-byte behavior, and the white draw request
+with allocation and the final rectangle endpoint adapted. The port
+reuses its shared actdrop; no live framebuffer was compared.
+
 ### Cutscene CG controller lifecycle
 
 `giCGEffPlay` increments the signed script ID with 32-bit wraparound

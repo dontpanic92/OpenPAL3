@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, get_str};
-use crate::openpal4::vm_context::Pal4VmContext;
+use crate::openpal4::vm_context::{Pal4VmContext, ScriptFlashColor};
 
 pub(super) fn camera_ctrl_ypr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, yaw: f32, pitch: f32, roll: f32, keep_target: i32);
@@ -186,7 +186,7 @@ fn camera_playback_waiter(
 
 pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, _keep: i32, sync: i32);
-    if !vm.vm_context.red_flash_finished() {
+    if vm.vm_context.script_flash_active() {
         return Pal4FunctionState::Completed;
     }
 
@@ -212,7 +212,7 @@ pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 
 pub(super) fn flash_in_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, sync: i32);
-    if !vm.vm_context.red_flash_finished() {
+    if vm.vm_context.script_flash_active() {
         return Pal4FunctionState::Completed;
     }
 
@@ -237,63 +237,36 @@ pub(super) fn flash_in_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 }
 
 pub(super) fn flash_out_white(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, duration:f32,_keep:i32,sync:i32);
-    flash_white(vm, duration, sync, 1.)
+    as_params!(vm, duration: f32, keep: i32, sync: i32);
+    flash_screen(vm, duration, keep, sync, true, ScriptFlashColor::White)
 }
 
 pub(super) fn flash_in_white(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, duration:f32,sync:i32);
-    flash_white(vm, duration, sync, 0.)
-}
-
-fn flash_white(
-    vm: &mut ScriptVm<Pal4VmContext>,
-    duration: f32,
-    sync: i32,
-    target: f32,
-) -> Pal4FunctionState {
-    if !vm.vm_context.red_flash_finished() {
-        return Pal4FunctionState::Completed;
-    }
-    vm.vm_context
-        .set_white_actdrop(InterpValue::new(1. - target, target, duration));
-    if sync == 1 {
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context().fast_forward() {
-                vm.vm_context
-                    .set_white_actdrop(InterpValue::new(target, target, 0.));
-                ContinuationState::Completed
-            } else if vm.vm_context.get_actdrop().current() == target {
-                ContinuationState::Completed
-            } else {
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+    as_params!(vm, duration: f32, sync: i32);
+    flash_screen(vm, duration, 0, sync, false, ScriptFlashColor::White)
 }
 
 pub(super) fn flash_out_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, keep: i32, sync: i32);
-    flash_red(vm, duration, true, keep, sync)
+    flash_screen(vm, duration, keep, sync, true, ScriptFlashColor::Red)
 }
 
 pub(super) fn flash_in_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, duration: f32, _keep: i32, sync: i32);
-    flash_red(vm, duration, false, 0, sync)
+    flash_screen(vm, duration, 0, sync, false, ScriptFlashColor::Red)
 }
 
-fn flash_red(
+fn flash_screen(
     vm: &mut ScriptVm<Pal4VmContext>,
     duration: f32,
-    out: bool,
     keep: i32,
     sync: i32,
+    out: bool,
+    color: ScriptFlashColor,
 ) -> Pal4FunctionState {
-    if vm.vm_context.start_red_flash(duration, out, keep) && sync as u8 != 0 {
+    if vm.vm_context.start_script_flash(duration, out, keep, color) && sync as u8 != 0 {
         Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
-            if vm.vm_context.red_flash_finished() {
+            if vm.vm_context.script_flash_finished() {
                 ContinuationState::Completed
             } else {
                 ContinuationState::Loop
