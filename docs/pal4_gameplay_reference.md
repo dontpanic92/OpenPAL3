@@ -4017,6 +4017,40 @@ and UI endpoints substituted. OpenPAL4 writes a separate
 outside story slots and playthrough resets. It does not modify or import
 retail `pal4.set`.
 
+**Title quiz results (`giGetPalTestResult`, slot 219).** Q01
+`func2002` calls `CALLSYS -220` at `0x0770`, `0x078e`, and `0x07ac`
+with IDs 0, 1, and 2, respectively. It stores all three results and
+tests each separately for equality to `1` before its reward block
+(`0x07c8`, `0x085a`, `0x08ec`). Both retail wrappers (`0x005d7a40`)
+return the raw signed words at `palGlobalData + 0x18`, `+0x1c`, and
+`+0x20` for those IDs. Every other ID returns zero without consulting
+the profile singleton (`0x005cbf70`).
+
+The producer is the title quiz, not a story variable or a Q01 dialog
+choice. The title's `BtnQuest` callback (`0x00448260`) emits
+`show_test_ui`; the shipped `PalTestWindow.xml` defines its category,
+question and OK controls. The quiz initializes its per-run pass byte
+to one (`0x0044dbee`). The OK handler (`0x0044db40`) compares the
+zero-based selected answer plus one with the question record's
+one-based key at `+0x44`. A wrong or missing selection clears the pass
+byte. On completion `0x0044dce0` writes `1` only to the passed category
+and calls the profile writer (`0x005cc710`). Failing a later attempt
+does not clear an earlier pass. Invalid categories publish nothing.
+
+The profile reset (`0x005cd240`) clears all three results. They occupy
+the first three words after the leading count in `pal4.set` (file
+offsets `0x04`, `0x08`, `0x0c`). The reader (`0x005ccc40`) resets
+first and restores only the words present in the counted prefix;
+these are not story-slot values. Offline replay in both builds used
+the three stock IDs and confirmed the getter, invalid IDs, the native
+answer/completion path, and the settings prefix. The replay supplied
+question/selection data and substituted presentation and file-stream
+endpoints; it did not drive the title UI or the Q01 reward scene.
+OpenPAL4 has no title quiz producer or equivalent persisted results.
+Slot 219 remains an unresolved parity gap: its existing constant
+return is not retail behavior, and a getter-only port would not
+restore the quiz reward path.
+
 **Title picture gallery.** `BtnPicture` closes the title and emits
 `show_picture_preview` (`0x00448110`). The registered
 `picturePreviewWindow` constructor (`0x0044b7d0`) binds ten authored
