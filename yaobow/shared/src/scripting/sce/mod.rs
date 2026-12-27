@@ -1324,16 +1324,17 @@ impl SceState {
         self.deal_selected = None;
         self.deal_quantity = 1;
     }
-    pub(crate) fn enter_deal_buy(&mut self) {
+    fn enter_deal_buy(&mut self, announce_entry: bool) {
         if self.deal_sale {
             self.status_renderer
                 .inner::<Pal3StatusRenderer>()
                 .reset_deal();
-            if let Some(text) = self
-                .deal_config
-                .as_ref()
-                .and_then(|config| config.dialogue("entrybuy"))
-                .map(str::to_owned)
+            if announce_entry
+                && let Some(text) = self
+                    .deal_config
+                    .as_ref()
+                    .and_then(|config| config.dialogue("entrybuy"))
+                    .map(str::to_owned)
             {
                 self.show_mechanism_notice(text);
             }
@@ -1495,7 +1496,7 @@ impl SceState {
                     commands::DealConfig::sell_limit(state.money(), item.price / 2, owned)
                 } else if !pal3a && equipment_stock {
                     // PAL3 0x45b8c3: equipment Buy caps the draft by bag space.
-                    commands::DealConfig::equipment_capacity(reserved)
+                    commands::DealConfig::bag_capacity(reserved)
                 } else {
                     commands::DealConfig::buy_limit(state.money(), item.price, reserved)
                 },
@@ -1573,9 +1574,14 @@ impl SceState {
         }
         match self.render_deal() {
             Some(DealAction::Select(id)) => self.select_deal_item(id as i32),
-            Some(DealAction::Quantity(id, quantity)) => {
+            Some(DealAction::BuyQuantity {
+                id,
+                quantity,
+                at_capacity,
+            }) => {
                 self.select_deal_item(id as i32);
                 self.deal_quantity = quantity;
+                self.play_deal_quantity_cue(at_capacity);
             }
             Some(DealAction::SellQuantity {
                 id,
@@ -1607,8 +1613,15 @@ impl SceState {
                     .is_some_and(|config| config.equip.contains(&(id as i32)))
                 {
                     self.stage_deal_item(id, quantity);
-                } else if self.buy_selected_deal_item(-1, quantity).is_some() {
-                    self.deal_quantity = 1;
+                } else {
+                    if self.buy_selected_deal_item(-1, quantity).is_some() {
+                        self.deal_quantity = 1;
+                    }
+                    if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                        log::warn!(
+                            "Cannot play Shop Property Buy confirmation sound wa001: {error}"
+                        );
+                    }
                 }
             }
             Some(DealAction::Bargain(id, discount)) => {
@@ -1679,10 +1692,19 @@ impl SceState {
                     .reset_deal();
             }
             Some(DealAction::SaleTab(_)) => {}
-            Some(DealAction::SwitchSide) if self.deal_sale => self.enter_deal_buy(),
+            Some(DealAction::SwitchSide) if self.deal_sale => self.enter_deal_buy(true),
             Some(DealAction::SwitchSide) => self.enter_deal_sale(),
             Some(DealAction::CancelSelection) => self.cancel_deal(),
-            Some(DealAction::Leave) => self.set_deal(false),
+            Some(exit @ (DealAction::ExitSale | DealAction::Leave)) => {
+                if exit == DealAction::ExitSale {
+                    self.enter_deal_buy(false);
+                } else {
+                    self.set_deal(false);
+                }
+                if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                    log::warn!("Cannot play Shop Exit sound wa001: {error}");
+                }
+            }
             None => {}
         }
     }
@@ -1735,9 +1757,8 @@ impl SceState {
             .persistent_state()
             .inventory()
             .quantity(id);
-        let capacity = commands::DealConfig::equipment_capacity(
-            owned.saturating_add(self.deal_cart.quantity(id)),
-        );
+        let capacity =
+            commands::DealConfig::bag_capacity(owned.saturating_add(self.deal_cart.quantity(id)));
         let pal3a = self.menu_state.is_pal3a();
         if count <= 0 || (pal3a && count > capacity) {
             self.show_mechanism_notice("无法加入购物清单。".to_owned());

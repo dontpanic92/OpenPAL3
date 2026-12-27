@@ -174,7 +174,11 @@ pub(crate) struct DealCartView<'a> {
 pub(crate) enum DealAction {
     Select(u32),
     Trade(u32, i32),
-    Quantity(u32, i32),
+    BuyQuantity {
+        id: u32,
+        quantity: i32,
+        at_capacity: bool,
+    },
     SellQuantity {
         id: u32,
         quantity: i32,
@@ -197,7 +201,25 @@ pub(crate) enum DealAction {
     SaleTab(SaleCategory),
     SwitchSide,
     CancelSelection,
+    ExitSale,
     Leave,
+}
+
+fn sell_quantity(row: &DealRow<'_>, quantity: i32) -> DealAction {
+    let quantity = quantity.clamp(0, row.limit);
+    DealAction::SellQuantity {
+        id: row.item.id,
+        quantity,
+        at_boundary: quantity == 0 || quantity == row.limit,
+    }
+}
+
+fn buy_quantity(row: &DealRow<'_>, quantity: i32, add: bool) -> DealAction {
+    DealAction::BuyQuantity {
+        id: row.item.id,
+        quantity,
+        at_capacity: add && quantity == DealConfig::bag_capacity(row.owned),
+    }
 }
 
 struct Layout {
@@ -602,13 +624,46 @@ impl DealWindow {
         let equipment_buy = !view.selling
             && view.cart.is_some()
             && cursor.is_some_and(|index| view.rows[index].equipment_stock);
-        let (add_equipment, sub_equipment) = if pal3a {
+        let property_buy =
+            !view.selling && cursor.is_some_and(|index| !view.rows[index].equipment_stock);
+        let (buy_add, buy_sub) = if pal3a {
             (keys.right, keys.left)
         } else {
             (keys.page_up, keys.page_down)
         };
-        let equipment_quantity_key = equipment_buy && (add_equipment || sub_equipment);
-        let keys = if equipment_quantity_key && !pal3a {
+        let equipment_quantity_key = equipment_buy && (buy_add || buy_sub);
+        let property_quantity_key = property_buy && (buy_add || buy_sub);
+        let property_confirm = property_buy && (keys.confirm || (pal3a && keys.space));
+        let (sale_confirm, sale_delta) = if !view.selling {
+            (false, None)
+        } else if pal3a {
+            // Space, Right, Left, Tab. Enter remains a host shortcut.
+            if keys.space {
+                (true, None)
+            } else if keys.right {
+                (false, Some(1))
+            } else if keys.left {
+                (false, Some(-1))
+            } else {
+                (keys.confirm && !keys.tab, None)
+            }
+        } else {
+            (
+                keys.confirm,
+                if keys.page_up {
+                    Some(1)
+                } else if keys.page_down {
+                    Some(-1)
+                } else {
+                    None
+                },
+            )
+        };
+        let sale_quantity_key = sale_delta.is_some();
+        let keys = if sale_confirm || sale_quantity_key || property_confirm || property_quantity_key
+        {
+            BrowserKeys::default()
+        } else if equipment_quantity_key && !pal3a {
             BrowserKeys {
                 page_up: false,
                 page_down: false,
@@ -618,16 +673,20 @@ impl DealWindow {
             keys
         };
         let tabs = SaleCategory::for_game(pal3a);
-        let keyboard_tab = if view.selling && (keys.left || keys.right) {
-            // PAL3A's retail handler cycles forward; map that action to Right and allow Left to step back.
+        let keyboard_tab = if view.selling
+            && (if pal3a {
+                keys.tab
+            } else {
+                keys.left || keys.right
+            }) {
             let current = tabs
                 .iter()
                 .position(|&category| category == view.category)
                 .unwrap_or(0);
-            let next = if keys.left {
-                current.saturating_sub(1)
-            } else if pal3a {
+            let next = if pal3a {
                 (current + 1) % tabs.len()
+            } else if keys.left {
+                current.saturating_sub(1)
             } else {
                 (current + 1).min(tabs.len() - 1)
             };
@@ -929,17 +988,10 @@ impl DealWindow {
                             (DealAction::Trade(row.item.id, 1), row.limit > 0)
                         }
                     } else if view.selling {
-                        (
-                            DealAction::SellQuantity {
-                                id: row.item.id,
-                                quantity: next,
-                                at_boundary: next == 0 || next == row.limit,
-                            },
-                            (0..=row.limit).contains(&next),
-                        )
+                        (sell_quantity(row, next), (0..=row.limit).contains(&next))
                     } else {
                         (
-                            DealAction::Quantity(row.item.id, next),
+                            buy_quantity(row, next, delta > 0),
                             (1..=row.limit).contains(&next),
                         )
                     };
@@ -1031,7 +1083,12 @@ impl DealWindow {
             over,
             true,
         );
-        let over = shop_target(layout.exit, DealAction::Leave);
+        let exit = if view.selling {
+            DealAction::ExitSale
+        } else {
+            DealAction::Leave
+        };
+        let over = shop_target(layout.exit, exit);
         paint_skinned_button(&c, &art.exit, layout.exit, "离开", over, p.down, true);
         let mut equip_target_action = None;
         if pal3a && let Some(row) = equipment {
@@ -1203,6 +1260,29 @@ impl DealWindow {
                 action
             };
         }
+        if sale_confirm && (pal3a || trade.is_some()) {
+            return trade;
+        }
+        if let Some(delta) = sale_delta {
+            return previous.map(|index| {
+                let row = &view.rows[index];
+                sell_quantity(row, view.quantity.clamp(0, row.limit).saturating_add(delta))
+            });
+        }
+        if property_confirm && (pal3a || trade.is_some()) {
+            return trade;
+        }
+        if property_quantity_key {
+            return previous.and_then(|index| {
+                let row = &view.rows[index];
+                let limit = row.limit.max(1);
+                let count = view.quantity.clamp(1, limit);
+                let next = count
+                    .saturating_add(if buy_add { 1 } else { -1 })
+                    .clamp(1, limit);
+                (next != count).then(|| buy_quantity(row, next, buy_add))
+            });
+        }
         if ui.mouse_clicked(1) && view.selected.is_some() {
             return Some(DealAction::CancelSelection);
         }
@@ -1228,10 +1308,10 @@ impl DealWindow {
                 {
                     return Some(DealAction::CartCheckoutThenAdjust {
                         id: row.item.id,
-                        add: add_equipment,
+                        add: buy_add,
                     });
                 }
-                return if add_equipment {
+                return if buy_add {
                     Some(DealAction::Trade(row.item.id, 1))
                 } else {
                     Some(DealAction::CartReduce(row.item.id))

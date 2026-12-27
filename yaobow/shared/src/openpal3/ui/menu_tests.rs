@@ -481,7 +481,7 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
         .map(|item| DealRow {
             item,
             price: 10,
-            owned: 2,
+            owned: if item.id == 7033 { 97 } else { 2 },
             limit: 2,
             equipment_stock: false,
         })
@@ -754,7 +754,11 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                         at_boundary: quantity != 1,
                     }
                 } else {
-                    DealAction::Quantity(7034, quantity)
+                    DealAction::BuyQuantity {
+                        id: 7034,
+                        quantity,
+                        at_capacity: false,
+                    }
                 })
             };
             assert_eq!(click(1, add_x, add_y), quantity_action(2));
@@ -769,6 +773,87 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
             assert_eq!(click(1, x + 85., 448.), None);
             assert_eq!(click(2, 380., 580.), Some(DealAction::Trade(7034, 2)));
             assert_eq!(click(2, 560., 580.), Some(DealAction::CancelSelection));
+            assert_eq!(
+                click(2, 786., 575.),
+                Some(if selling {
+                    DealAction::ExitSale
+                } else {
+                    DealAction::Leave
+                })
+            );
+            if selling {
+                let mut press = |keys, selection, quantity| {
+                    paint(keys, selection, quantity, 0., 0., false, false, 0.)
+                };
+                let add = BrowserKeys {
+                    page_up: !pal3a,
+                    right: pal3a,
+                    ..Default::default()
+                };
+                let sub = BrowserKeys {
+                    page_down: !pal3a,
+                    left: pal3a,
+                    ..Default::default()
+                };
+                assert_eq!(press(add, None, 1), None);
+                assert_eq!(press(add, Some(7034), 1), quantity_action(2));
+                assert_eq!(press(add, Some(7034), 2), quantity_action(2));
+                assert_eq!(press(sub, Some(7034), 2), quantity_action(1));
+                assert_eq!(press(sub, Some(7034), 0), quantity_action(0));
+                let checkout_and_add = BrowserKeys {
+                    confirm: !pal3a,
+                    space: pal3a,
+                    ..add
+                };
+                assert_eq!(
+                    press(checkout_and_add, Some(7034), 1),
+                    Some(DealAction::Trade(7034, 1))
+                );
+                if pal3a {
+                    assert_eq!(press(checkout_and_add, Some(7034), 0), None);
+                    assert_eq!(
+                        press(BrowserKeys { tab: true, ..add }, Some(7034), 1),
+                        quantity_action(2)
+                    );
+                }
+            } else {
+                let mut press =
+                    |keys, id, quantity| paint(keys, Some(id), quantity, 0., 0., false, false, 0.);
+                let add = BrowserKeys {
+                    page_up: !pal3a,
+                    right: pal3a,
+                    ..Default::default()
+                };
+                let sub = BrowserKeys {
+                    page_down: !pal3a,
+                    left: pal3a,
+                    ..Default::default()
+                };
+                assert_eq!(press(add, 7034, 1), quantity_action(2));
+                assert_eq!(press(add, 7034, 2), None);
+                assert_eq!(press(sub, 7034, 2), quantity_action(1));
+                assert_eq!(press(sub, 7034, 1), None);
+                assert_eq!(
+                    press(add, 7033, 1),
+                    Some(DealAction::BuyQuantity {
+                        id: 7033,
+                        quantity: 2,
+                        at_capacity: true,
+                    })
+                );
+                assert_eq!(
+                    press(
+                        BrowserKeys {
+                            confirm: !pal3a,
+                            space: pal3a,
+                            ..add
+                        },
+                        7034,
+                        1
+                    ),
+                    Some(DealAction::Trade(7034, 1))
+                );
+            }
             assert_eq!(
                 paint(
                     BrowserKeys {
@@ -920,7 +1005,8 @@ fn deal_sale_tabs_use_title_specific_art_and_do_not_appear_while_buying() {
                 true,
                 SaleCategory::Equipment,
                 BrowserKeys {
-                    right: true,
+                    right: game == crate::GameType::PAL3,
+                    tab: game == crate::GameType::PAL3A,
                     ..keys
                 },
                 (0., 0.),

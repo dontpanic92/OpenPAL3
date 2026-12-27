@@ -408,7 +408,7 @@ impl DealConfig {
     }
 
     pub fn buy_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
-        let room = 99 - owned.clamp(0, 99);
+        let room = Self::bag_capacity(owned);
         if unit_price == 0 {
             room
         } else {
@@ -452,7 +452,7 @@ impl DealConfig {
         Some(price)
     }
 
-    pub fn equipment_capacity(reserved: i32) -> i32 {
+    pub fn bag_capacity(reserved: i32) -> i32 {
         99 - reserved.clamp(0, 99)
     }
 
