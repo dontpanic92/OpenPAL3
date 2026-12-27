@@ -1,11 +1,22 @@
 use serde::{Deserialize, Serialize};
 
+use crate::openpal3::combat::battle::PlayerAiStrategy;
+
 const ROLE_COUNT: usize = 5;
+
+fn default_strategies() -> [PlayerAiStrategy; ROLE_COUNT] {
+    [PlayerAiStrategy {
+        negative: true,
+        ..PlayerAiStrategy::default()
+    }; ROLE_COUNT]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartyState {
     members: [bool; ROLE_COUNT],
     formation_slots: [u8; ROLE_COUNT],
+    #[serde(default = "default_strategies")]
+    pub(crate) strategies: [PlayerAiStrategy; ROLE_COUNT],
 }
 
 impl Default for PartyState {
@@ -14,6 +25,7 @@ impl Default for PartyState {
         Self {
             members: [true, false, false, false, false],
             formation_slots: [3, 5, 1, 2, 4],
+            strategies: default_strategies(),
         }
     }
 }
@@ -32,6 +44,31 @@ impl PartyState {
 
     pub fn formation_slot(&self, role_id: i32) -> Option<u8> {
         self.formation_slots.get(role_id as usize).copied()
+    }
+
+    pub(crate) fn toggle_lineup_strategy(&mut self, role: i32, option: usize) -> bool {
+        if !self.contains(role) {
+            return false;
+        }
+        let ai = &mut self.strategies[role as usize];
+        match option {
+            0 if ai.enabled && !ai.attack => ai.attack = true,
+            0 | 5 if ai.enabled => *ai = PlayerAiStrategy::default(),
+            5 => {
+                *ai = PlayerAiStrategy {
+                    enabled: true,
+                    attack: true,
+                    ..PlayerAiStrategy::default()
+                };
+            }
+            0 => return false,
+            1 if ai.enabled => ai.item = !ai.item,
+            2 if ai.enabled => ai.skill = !ai.skill,
+            3 if ai.enabled => ai.magic = !ai.magic,
+            4 if ai.enabled => ai.negative = !ai.negative,
+            _ => return false,
+        }
+        true
     }
 
     pub fn set_formation_slot(&mut self, role_id: i32, slot: i32) -> bool {
@@ -85,6 +122,29 @@ impl PartyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lineup_strategy_is_per_role_and_old_saves_keep_manual_control() {
+        let mut party: PartyState = serde_json::from_str(
+            r#"{"members":[true,true,false,false,false],"formation_slots":[3,1,2,5,4]}"#,
+        )
+        .unwrap();
+        assert!(party.strategies[0].negative);
+        assert!(!party.strategies[0].enabled);
+        assert!(!party.toggle_lineup_strategy(0, 2));
+        assert!(party.toggle_lineup_strategy(1, 5));
+        assert!(party.toggle_lineup_strategy(1, 2));
+        assert!(party.set_formation_slot(1, 3));
+        let mut restored: PartyState =
+            serde_json::from_str(&serde_json::to_string(&party).unwrap()).unwrap();
+        assert!(restored.strategies[1].enabled);
+        assert!(restored.strategies[1].attack);
+        assert!(restored.strategies[1].skill);
+        assert!(!restored.strategies[0].skill);
+        assert!(restored.toggle_lineup_strategy(1, 0));
+        assert_eq!(restored.strategies[1], PlayerAiStrategy::default());
+        assert_eq!(restored.formation_slot(1), Some(3));
+    }
 
     #[test]
     fn joining_allocates_first_free_slot_without_reordering_members() {

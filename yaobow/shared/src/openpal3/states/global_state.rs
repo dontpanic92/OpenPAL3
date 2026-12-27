@@ -952,6 +952,8 @@ mod tests {
             persistent.borrow_mut().party_mut().set_in_team(1, true);
             let mut global = GlobalState::new(assets, Rc::new(SilentAudio), persistent.clone());
             let menu = Pal3MenuState::create(persistent, None);
+            menu.inner::<Pal3MenuState>()
+                .set_earth_pearl_context(2, "M01", false);
             assert_eq!(global.role_controlled(), 0);
             assert!(menu.set_controlled_role(1));
             assert_eq!(global.role_controlled(), 1);

@@ -1622,6 +1622,7 @@ impl PersistentState {
             money: self.money,
             favor: self.favor,
             members: std::array::from_fn(|role| self.party.contains(role as i32)),
+            strategies: self.party.strategies,
         }
     }
 
@@ -1638,6 +1639,7 @@ impl PersistentState {
         self.inventory = next.inventory;
         self.money = next.money;
         self.favor = next.favor;
+        self.party.strategies = next.strategies;
         Ok(())
     }
 

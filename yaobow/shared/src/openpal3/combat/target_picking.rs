@@ -115,6 +115,29 @@ impl PickRay {
             center.y - offset.y,
             center.z - offset.z,
         );
+        self.hits_box_planes(axes, positive, negative)
+    }
+
+    pub(crate) fn hits_oriented_box(&self, transform: &Mat44, size: Vec3) -> bool {
+        if !finite(size) || size.x < 0. || size.y < 0. || size.z < 0. {
+            return false;
+        }
+        let axes =
+            std::array::from_fn(|i| Vec3::new(transform[0][i], transform[1][i], transform[2][i]));
+        let corner = |sign: f64| {
+            let component = |row: usize| {
+                ((f64::from(transform[row][2]) * f64::from(size.z)
+                    + f64::from(transform[row][1]) * f64::from(size.y)
+                    + f64::from(transform[row][0]) * f64::from(size.x))
+                    * (sign * 0.5)
+                    + f64::from(transform[row][3])) as f32
+            };
+            Vec3::new(component(0), component(1), component(2))
+        };
+        self.hits_box_planes(axes, corner(1.), corner(-1.))
+    }
+
+    fn hits_box_planes(&self, axes: [Vec3; 3], positive: Vec3, negative: Vec3) -> bool {
         if !finite(positive) || !finite(negative) {
             return false;
         }

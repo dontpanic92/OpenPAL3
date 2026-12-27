@@ -268,6 +268,7 @@ impl BattleSetup {
             }
             formation_slots[role] = party.formation_slot(role as i32);
             actor.formation = i32::from(formation_slots[role].unwrap());
+            actor.ai = party.strategies[role];
             actors[role] = Some(actor);
         }
         let opening = match opening {

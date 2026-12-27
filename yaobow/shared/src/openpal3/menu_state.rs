@@ -53,6 +53,7 @@ pub struct Pal3MenuState {
     effects: RefCell<super::menu_effects::ItemEffects>,
     sounds: RefCell<Vec<&'static str>>,
     menu_was_open: Cell<bool>,
+    lineup_favor_choice: Cell<Option<i32>>,
     sword_purification: RefCell<Option<SwordPurification>>,
     sword_visuals: RefCell<Option<super::sword_visuals::SwordVisuals>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
@@ -183,6 +184,7 @@ impl Pal3MenuState {
             effects: RefCell::new(super::menu_effects::ItemEffects::default()),
             sounds: RefCell::new(Vec::new()),
             menu_was_open: Cell::new(false),
+            lineup_favor_choice: Cell::new(None),
             sword_purification: RefCell::new(None),
             sword_visuals: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
@@ -304,10 +306,6 @@ impl Pal3MenuState {
         let success = threshold != 0
             && GlobalState::draw_adventure_rng(&self.adventure_rng) % 1024 < threshold;
         Ok(recipe.consume(state.inventory_mut(), success))
-    }
-
-    pub(crate) fn composition_sound(&self, cue: &'static str) {
-        self.sounds.borrow_mut().push(cue);
     }
 
     pub(crate) fn set_earth_pearl_context(
@@ -525,9 +523,70 @@ impl Pal3MenuState {
             }
         }
     }
-    fn formation_preview_state(
+    pub(super) fn formation_hits_stage(&self, mouse: [f32; 2]) -> bool {
+        self.preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|preview| preview.formation_hits_stage(mouse))
+    }
+
+    pub(super) fn pick_formation(
         &self,
-        selected_role: i32,
+        mouse: [f32; 2],
+    ) -> Option<super::menu_preview::LineupPick> {
+        self.preview.borrow().as_ref()?.pick_formation(mouse)
+    }
+
+    pub(super) fn lineup_strategy(
+        &self,
+        role: i32,
+    ) -> Option<super::combat::battle::PlayerAiStrategy> {
+        let state = self.state.borrow();
+        let party = state.party();
+        party
+            .contains(role)
+            .then(|| party.strategies[role as usize])
+    }
+
+    pub(super) fn click_lineup_strategy(&self, role: i32, option: usize) {
+        let changed = self
+            .state
+            .borrow_mut()
+            .party_mut()
+            .toggle_lineup_strategy(role, option);
+        self.queue_menu_sound(if changed { "wa001" } else { "wa004" });
+    }
+
+    pub(super) fn lineup_favor_rows(&self) -> Option<[Option<i32>; 2]> {
+        if !self.is_pal3a() {
+            return None;
+        }
+        let state = self.state.borrow();
+        let party = state.party();
+        (party.contains(0) && party.formation_slot(0) == Some(6))
+            .then(|| [1, 2].map(|role| party.contains(role).then(|| state.favor(role))))
+    }
+
+    pub(super) fn lineup_favor_choice(&self) -> Option<i32> {
+        self.lineup_favor_choice.get()
+    }
+
+    pub(super) fn toggle_lineup_favor_choice(&self, role: i32) {
+        self.lineup_favor_choice
+            .set((self.lineup_favor_choice.get() != Some(role)).then_some(role));
+        self.queue_menu_sound("wa001");
+    }
+
+    pub(super) fn shop_item_preview_texture(&self, id: i32, selling: bool, equipment: bool) -> i32 {
+        self.preview.borrow().as_ref().map_or(0, |preview| {
+            preview.request_shop_item(id, selling, equipment)
+        })
+    }
+
+    fn formation_state(
+        &self,
+        pitch: f32,
+        selected_role: Option<i32>,
     ) -> super::menu_preview::FormationPreviewState {
         let state = self.state.borrow();
         let party = state.party();
@@ -540,7 +599,20 @@ impl Pal3MenuState {
         }
         super::menu_preview::FormationPreviewState {
             slots,
+            pitch,
             selected_role,
+        }
+    }
+
+    pub(super) fn prepare_formation(&self, pitch: f32) -> i32 {
+        self.preview.borrow_mut().as_mut().map_or(0, |preview| {
+            preview.prepare_formation(self.formation_state(pitch, None))
+        })
+    }
+
+    pub(super) fn render_formation(&self, pitch: f32, selected_role: Option<i32>, dt: f32) {
+        if let Some(preview) = self.preview.borrow_mut().as_mut() {
+            preview.render_formation(self.formation_state(pitch, selected_role), dt);
         }
     }
 }
@@ -562,13 +634,10 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                 .map_or(0, |preview| preview.request_status_title(item_id));
         }
         if page == 4 || (400..405).contains(&page) {
-            let selected_role = if page == 4 { -1 } else { page - 400 };
-            let formation = self.formation_preview_state(selected_role);
-            return self
-                .preview
-                .borrow()
-                .as_ref()
-                .map_or(0, |preview| preview.request_formation(formation));
+            let pitch = super::menu_preview::LINEUP_INITIAL_PITCH;
+            let texture = self.prepare_formation(pitch);
+            self.render_formation(pitch, None, 0.);
+            return texture;
         }
         self.preview
             .borrow()
@@ -1257,6 +1326,11 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn set_controlled_role(&self, role: i32) -> bool {
+        // Retail field Lineup checks the current SCN category before changing leader
+        // (PAL3 0x4860c5; PAL3A 0x483bce).
+        if !self.adventure_scene.get() {
+            return false;
+        }
         let mut state = self.state.borrow_mut();
         if !state.party().contains(role) {
             return false;
@@ -2408,26 +2482,35 @@ mod tests {
     }
 
     #[test]
-    fn formation_and_leader_actions_are_explicit_and_shared_by_both_titles() {
+    fn formation_slots_are_editable_but_leader_changes_require_a_maze_in_both_titles() {
         for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
             let data = Rc::new(test_data().with_game_for_test(game));
             let state = Rc::new(RefCell::new(PersistentState::new(game.app_name().into())));
             state.borrow_mut().party_mut().set_in_team(1, true);
             let ui = Pal3MenuState::create(state.clone(), Some(data));
+            let host = ui.inner::<Pal3MenuState>();
             assert_eq!(ui.controlled_role(), 0);
             assert_eq!(ui.formation_slot(0), 3);
             assert_eq!(ui.formation_slot(1), 1);
             assert!(!ui.set_formation_slot(2, 6));
             assert!(!ui.set_formation_slot(0, 7));
-            assert!(!ui.set_controlled_role(2));
+            assert!(!ui.set_controlled_role(1));
+            host.set_earth_pearl_context(1, "Q01", true);
+            assert!(!ui.set_controlled_role(1));
+            assert_eq!(ui.controlled_role(), 0);
             assert!(ui.set_formation_slot(0, 1));
             assert_eq!(ui.formation_slot(0), 1);
             assert_eq!(ui.formation_slot(1), 3);
+            // Eligibility comes from SCN category, not Earth Pearl availability.
+            host.set_earth_pearl_context(2, "M22", false);
+            assert!(!ui.set_controlled_role(2));
             assert!(ui.set_controlled_role(1));
             assert_eq!(ui.controlled_role(), 1);
             assert_eq!(state.borrow().role_controlled(), 1);
             assert!(ui.set_controlled_role(1));
             assert!(!ui.set_controlled_role(-1));
+            host.set_earth_pearl_context(0, "", false);
+            assert!(!ui.set_controlled_role(0));
             let restored: PersistentState =
                 serde_json::from_value(serde_json::to_value(&*state.borrow()).unwrap()).unwrap();
             assert_eq!(restored.role_controlled(), 1);

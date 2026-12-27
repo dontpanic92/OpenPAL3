@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
+use radiance_scripting::comdef::services::ISprite;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
@@ -8,10 +9,11 @@ use super::{
     save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
 };
 use crate::openpal3::{
+    appraisal_art::{note_animation_blend, opening_note_panel},
     comdef::IPal3MenuState,
     composition::{Blocked, Outcome},
     menu_effects::SynthesisSparks,
-    menu_preview::BookClip,
+    menu_preview::{BookClip, LINEUP_MARKER_SCAN, LineupHit, LineupPick},
     menu_state::Pal3MenuState,
     ui_atlas::LIST_SELECTION_SPRITE,
 };
@@ -22,6 +24,9 @@ const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
 const PAL3A_BOOK_EXIT: [f64; 4] = [745., 539., 56., 62.];
 const PAL3A_BOOK_COVER: [f64; 4] = [449., 116., 258., 371.];
 const JOURNAL_ROWS: i32 = 9;
+const LINEUP_LEADER_NOTICE: &str = "非迷宫，不可更换队列";
+const LINEUP_FAVOR_PANEL: [f64; 4] = [392., 0., 248., 103.];
+const LINEUP_FAVOR_FILL_WIDTH: f64 = 125.;
 
 #[derive(Clone, Copy)]
 enum JusticeBook {
@@ -50,6 +55,11 @@ enum CompositionDialog {
 enum JournalExit {
     Waiting(i32),
     Ready,
+}
+
+enum LineupNotice {
+    Open { shown: i32, armed: bool },
+    Closing { started: i32 },
 }
 
 pub(super) struct Menu {
@@ -98,6 +108,42 @@ pub(super) struct Menu {
     magic_first: i32,
     item_sort: u8,
     toolbar_open_at: i32,
+    lineup_camera: LineupCameraInput,
+    lineup_selection: Option<LineupHit>,
+    lineup_favor: LineupFavorAnimation,
+    lineup_notice: Option<LineupNotice>,
+    notes: [Option<ComRc<ISprite>>; 9],
+}
+
+struct LineupCameraInput {
+    pitch: f32,
+    last_mouse_y: Option<f32>,
+}
+
+#[derive(Default)]
+struct LineupFavorAnimation {
+    last_update: Option<i32>,
+    widths: [f64; 2],
+}
+
+impl Default for LineupCameraInput {
+    fn default() -> Self {
+        Self {
+            pitch: super::super::menu_preview::LINEUP_INITIAL_PITCH,
+            last_mouse_y: None,
+        }
+    }
+}
+
+impl LineupCameraInput {
+    fn sample(&mut self, mouse_y: f32, drag_admitted: bool) {
+        let mouse_y = (mouse_y.abs() < i32::MAX as f32).then_some(mouse_y);
+        let previous = std::mem::replace(&mut self.last_mouse_y, mouse_y);
+        // Retail reads the delta since the preceding input poll, even on the press frame.
+        if drag_admitted && let (Some(previous), Some(current)) = (previous, mouse_y) {
+            self.pitch = (self.pitch + current - previous).clamp(-86., -15.);
+        }
+    }
 }
 
 struct FieldMagicTarget {
@@ -153,13 +199,21 @@ impl Default for Menu {
             magic_first: 0,
             item_sort: 0,
             toolbar_open_at: -1,
+            lineup_camera: LineupCameraInput::default(),
+            lineup_selection: None,
+            lineup_favor: LineupFavorAnimation::default(),
+            lineup_notice: None,
+            notes: Default::default(),
         }
     }
 }
 
 impl Menu {
-    pub fn with_save_font(font: Option<Rc<SaveFont>>) -> Self {
-        let mut menu = Self::default();
+    pub fn with_save_font(font: Option<Rc<SaveFont>>, notes: [Option<ComRc<ISprite>>; 9]) -> Self {
+        let mut menu = Self {
+            notes,
+            ..Self::default()
+        };
         menu.browser.font = font;
         menu
     }
@@ -209,6 +263,7 @@ impl Menu {
         self.exit_confirmation = false;
         self.journal_exit = None;
         self.composition_dialog = None;
+        self.lineup_notice = None;
         self.held = -1;
         self.click_cycle = 0;
         self.was_down = false;
@@ -225,6 +280,7 @@ impl Menu {
     pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
         self.composition_dialog = None;
+        self.lineup_notice = None;
         game.sword_purify_cancel();
         self.sword_purifying = false;
         self.sword_confirmation = false;
@@ -300,6 +356,9 @@ impl Menu {
 
     fn enter_panel(&mut self, game: &ComRc<IPal3MenuState>) {
         self.reset_panel();
+        self.lineup_camera = LineupCameraInput::default();
+        self.lineup_selection = None;
+        self.lineup_favor = LineupFavorAnimation::default();
         if matches!(self.tab, 1..=3) {
             self.role = game.member_role(0);
             self.party_page = 0;
@@ -394,11 +453,12 @@ impl Menu {
                 let slot = game.formation_slot(self.role);
                 let step = if keys.left { -1 } else { 1 };
                 game.set_formation_slot(self.role, (slot + step).clamp(1, 6));
+                self.lineup_selection = None;
                 self.held = -1;
                 return true;
             }
             if keys.confirm {
-                game.set_controlled_role(self.role);
+                self.change_lineup_leader(game);
                 self.held = -1;
                 return true;
             }
@@ -701,8 +761,10 @@ impl Menu {
             return !self.button(20, over, p);
         }
         let composition_was_open = self.composition_dialog.is_some();
+        let lineup_notice_was_open = self.lineup_notice.is_some();
         let dialog_pointer = p;
         let mut modal = composition_was_open
+            || lineup_notice_was_open
             || self.browser.is_modal()
             || exiting
             || self.journal_exit.is_some()
@@ -731,7 +793,7 @@ impl Menu {
             game.play_save_browser_sound(super::SaveBrowserSound::Dialog as i32);
             modal = true;
         }
-        if composition_was_open || self.journal_exit.is_some() {
+        if composition_was_open || lineup_notice_was_open || self.journal_exit.is_some() {
             p = Pointer {
                 x: -1.,
                 y: -1.,
@@ -817,12 +879,14 @@ impl Menu {
                                     target.role == role
                                 }
                             });
-                    paint_resources(c, game, role, i, highlighted);
-                    let y = 62. + f64::from(i) * 122.;
+                    let pal3a_status = pal3a && self.tab == 0;
+                    let y = if pal3a_status {
+                        62. + f64::from(i) * 117.
+                    } else {
+                        62. + f64::from(i) * 122.
+                    };
+                    paint_resources(c, game, role, y, highlighted, pal3a_status);
                     let over = p.over(606., y, 184., 100.);
-                    if self.tab == 0 && p.over(f64::from(i) * 148., 0., 148., 330.) {
-                        paint_capabilities(c, game, role, f64::from(i) * 148. + 8., 188.);
-                    }
                     if self.native_targeting && over && p.press && self.second_click {
                         self.use_on(game, role);
                         self.held = -1;
@@ -850,17 +914,18 @@ impl Menu {
                         }
                     }
                 } else if self.tab == 0 {
+                    let (width, height) = if pal3a { (149., 42.) } else { (147., 176.) };
                     c.blit(
                         &format!("{ROOT}State/NoBodyFrame.tga"),
                         f64::from(i) * 148.,
                         0.,
-                        147.,
-                        176.,
+                        width,
+                        height,
                     );
                 }
             }
             if self.tab == 0 && game.is_pal3a() {
-                c.blit(&format!("{ROOT}State/bian.tga"), 0., 0., 597., 549.);
+                c.blit(&format!("{ROOT}State/bian.tga"), 553., 0., 64., 16.);
                 paint_page_preview(c, game, 0);
             }
             if count > 4 && self.tab <= 3 {
@@ -873,7 +938,7 @@ impl Menu {
                 1 => self.paint_inventory(c, game, p),
                 2 => self.paint_equipment(c, game, p),
                 3 => self.paint_magic(c, game, p),
-                4 => self.paint_formation(c, game, p),
+                4 => self.paint_formation(c, game, p, !modal),
                 5 if game.is_pal3a() => self.paint_rwts(c, game, p),
                 5 => self.paint_sword(c, game, p),
                 6 => self.paint_handbook(c, game, p),
@@ -1101,6 +1166,20 @@ impl Menu {
                 right_click,
                 composition_was_open,
             );
+        }
+        if self.lineup_notice.is_some() {
+            let dismiss = lineup_notice_was_open
+                && (dialog_pointer.press
+                    || keys.confirm
+                    || keys.cancel
+                    || keys.space
+                    || keys.up
+                    || keys.down
+                    || keys.left
+                    || keys.right
+                    || keys.tab
+                    || (game.is_pal3a() && (right_click || keys.page_up || keys.page_down)));
+            self.paint_lineup_notice(c, game.is_pal3a(), dismiss);
         }
         if close {
             self.audio.finish(game);
@@ -1988,7 +2067,7 @@ impl Menu {
         match host.check_composition(self.role, product) {
             Ok(()) => {
                 self.feedback.clear();
-                host.composition_sound("wa002");
+                host.queue_menu_sound("wa002");
                 self.composition_dialog = Some(CompositionDialog::Confirm {
                     role: self.role,
                     product,
@@ -2043,7 +2122,7 @@ impl Menu {
                 } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
                     match host.compose(role, product) {
                         Ok(outcome) => {
-                            host.composition_sound("wa025");
+                            host.queue_menu_sound("wa025");
                             self.synthesis_sparks.restart();
                             self.paint_synthesis_sparks(c);
                             self.composition_dialog = Some(CompositionDialog::Resolving {
@@ -2085,7 +2164,7 @@ impl Menu {
                     for &(item, count) in &outcome.losses {
                         writeln!(text, "    失去{} [数量{count}]", game.item_name(item)).unwrap();
                     }
-                    host.composition_sound(if outcome.success { "wa006" } else { "wa007" });
+                    host.queue_menu_sound(if outcome.success { "wa006" } else { "wa007" });
                     Self::paint_composition_notice(c, &text);
                     self.composition_dialog = Some(CompositionDialog::Notice {
                         shown: self.now,
@@ -2133,7 +2212,131 @@ impl Menu {
         c.text(306., 206., 18., [1., 251. / 255., 31. / 255., 1.], text);
     }
 
-    fn paint_formation(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+    fn change_lineup_leader(&mut self, game: &ComRc<IPal3MenuState>) {
+        let cue = if game.set_controlled_role(self.role) {
+            super::SaveBrowserSound::Select
+        } else {
+            self.lineup_notice = Some(LineupNotice::Open {
+                shown: self.now,
+                armed: false,
+            });
+            super::SaveBrowserSound::Dialog
+        };
+        game.play_save_browser_sound(cue as i32);
+    }
+
+    fn paint_lineup_notice(&mut self, c: &Canvas, pal3a: bool, dismiss: bool) {
+        const FRAME: [f32; 4] = [300., 200., 500., 300.];
+        let Some(notice) = self.lineup_notice.as_mut() else {
+            return;
+        };
+        let (frame, text) = match notice {
+            LineupNotice::Open { armed: true, .. } if dismiss => {
+                *notice = LineupNotice::Closing { started: self.now };
+                (FRAME, false)
+            }
+            LineupNotice::Open { shown, armed } => {
+                let age = elapsed(self.now, *shown);
+                *armed |= age > 600;
+                opening_note_panel(FRAME, age.max(0) as f32 / 1000.)
+            }
+            LineupNotice::Closing { started } => {
+                let age = elapsed(self.now, *started);
+                if age >= 500 {
+                    self.lineup_notice = None;
+                    return;
+                }
+                let [l, t, r, b] = FRAME;
+                let blend = note_animation_blend(age.max(0) as f32 / 1000.);
+                (
+                    [
+                        l,
+                        (t + (b - t) * blend).trunc(),
+                        (r + (l - r) * blend).trunc(),
+                        b,
+                    ],
+                    false,
+                )
+            }
+        };
+        super::status::paint_flex_frame(c, &self.notes, frame.map(f64::from));
+        if text {
+            // Lang351: PAL3 adds a blank line and moves the text box inside the frame.
+            let (x, y, color) = if pal3a {
+                (308., 216., [1.; 4])
+            } else {
+                (314., 246., [31. / 255., 251. / 255., 1., 1.])
+            };
+            c.text(x, y, 16., color, LINEUP_LEADER_NOTICE);
+        }
+    }
+
+    fn click_lineup_model(&mut self, game: &ComRc<IPal3MenuState>, hit: LineupHit) {
+        use LineupHit::{EmptySlot, Role};
+
+        let (role, slot) = match (self.lineup_selection.take(), hit) {
+            (None, Role(_)) => {
+                self.lineup_selection = Some(hit);
+                return;
+            }
+            (None, EmptySlot(_)) => {
+                if game.is_pal3a() {
+                    self.lineup_selection = Some(hit);
+                }
+                return;
+            }
+            (Some(Role(from)), Role(to)) if from != to => (from, game.formation_slot(to)),
+            (Some(Role(role)), EmptySlot(slot)) | (Some(EmptySlot(slot)), Role(role)) => {
+                (role, slot)
+            }
+            _ => return,
+        };
+        if game.set_formation_slot(role, slot) {
+            game.inner::<Pal3MenuState>().queue_menu_sound("wa028");
+        }
+    }
+
+    fn click_lineup_pick(&mut self, game: &ComRc<IPal3MenuState>, pick: LineupPick) {
+        match pick {
+            LineupPick::Role(role) => self.click_lineup_model(game, LineupHit::Role(role)),
+            LineupPick::Markers(hits) => {
+                for slot in LINEUP_MARKER_SCAN {
+                    if !hits[(slot - 1) as usize]
+                        || (0..game.member_count())
+                            .any(|index| game.formation_slot(game.member_role(index)) == slot)
+                    {
+                        continue;
+                    }
+                    let had_marker = matches!(self.lineup_selection, Some(LineupHit::EmptySlot(_)));
+                    self.click_lineup_model(game, LineupHit::EmptySlot(slot));
+                    if !game.is_pal3a() || had_marker {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_formation(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        interactive: bool,
+    ) {
+        let host = game.inner::<Pal3MenuState>();
+        let texture = host.prepare_formation(self.lineup_camera.pitch);
+        let favor_rows = host.lineup_favor_rows();
+        let [x, y, w, h] = LINEUP_FAVOR_PANEL;
+        let over_favor = favor_rows.is_some() && p.over(x, y, w, h);
+        self.lineup_camera.sample(
+            c.ui.mouse_pos_y(),
+            interactive
+                && c.ui.mouse_down(1)
+                && !over_favor
+                && p.over(0., 0., 800., 600.)
+                && host.formation_hits_stage([p.x as f32, p.y as f32]),
+        );
         let pal3a = game.is_pal3a();
         if pal3a {
             c.blit(
@@ -2152,9 +2355,11 @@ impl Menu {
             [50., 136., 216., 296., 376.]
         };
         let y = if pal3a { 265. } else { 24. };
+        let mut over_control = false;
         for (i, x) in positions.iter().enumerate() {
             let role = game.member_role(i as i32);
             let over = role >= 0 && p.over(*x, y, 55., 57.);
+            over_control |= over;
             let art = if role < 0 {
                 "NoBody".into()
             } else {
@@ -2185,6 +2390,7 @@ impl Menu {
             if self.button(420 + i as i32, over, p) {
                 game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.role = role;
+                self.feedback.clear();
             }
         }
         if pal3a {
@@ -2192,51 +2398,16 @@ impl Menu {
         } else {
             c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
         }
-        paint_page_preview(
-            c,
-            game,
-            if (0..5).contains(&self.role) {
-                400 + self.role
-            } else {
-                4
-            },
-        );
+        if texture != 0 {
+            c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
+        }
+        over_control |= over_favor;
+        self.paint_lineup_favor(c, host, p, interactive, favor_rows);
+        over_control |= self.paint_lineup_strategies(c, game, p);
         if self.role >= 0 {
-            c.menu_text(650., 76., role_name(self.role, game.is_pal3a()), true);
-            c.menu_text(
-                650.,
-                104.,
-                &format!("等级 {}", game.role_value(self.role, 0)),
-                false,
-            );
-            if game.controlled_role() == self.role {
-                c.menu_text(650., 132., "领队", true);
-            }
-            let slot = game.formation_slot(self.role);
-            for target in 1..=6 {
-                let x = 156. + f64::from(target - 1) * 70.;
-                let over = p.over(x, 446., 62., 30.);
-                let art_state = if slot == target {
-                    "2"
-                } else if over {
-                    "1"
-                } else {
-                    "0"
-                };
-                c.blit(
-                    &format!("{ROOT}Lineup/Lineup{}{art_state}.tga", target - 1),
-                    x,
-                    446.,
-                    62.,
-                    30.,
-                );
-                if self.button(480 + target, over, p) {
-                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-                    game.set_formation_slot(self.role, target);
-                }
-            }
             let leader = game.controlled_role() == self.role;
             let over = p.over(156., 492., 126., 30.);
+            over_control |= over;
             c.menu_text(
                 156.,
                 498.,
@@ -2248,10 +2419,172 @@ impl Menu {
                 leader || over,
             );
             if !leader && self.button(490, over, p) {
-                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-                game.set_controlled_role(self.role);
+                self.change_lineup_leader(game);
             }
         }
+        if interactive
+            && p.press
+            && !over_control
+            && p.over(0., 0., 800., 600.)
+            && let Some(hit) = host.pick_formation([p.x as f32, p.y as f32])
+        {
+            self.click_lineup_pick(game, hit);
+        }
+        let selected_role = match self.lineup_selection {
+            Some(LineupHit::Role(role)) => Some(role),
+            _ => None,
+        };
+        host.render_formation(self.lineup_camera.pitch, selected_role, c.ui.delta_time());
+    }
+
+    fn paint_lineup_favor(
+        &mut self,
+        c: &Canvas,
+        host: &Pal3MenuState,
+        p: Pointer,
+        interactive: bool,
+        rows: Option<[Option<i32>; 2]>,
+    ) {
+        let Some(rows) = rows else {
+            self.lineup_favor = LineupFavorAnimation::default();
+            return;
+        };
+        let [x, y, w, h] = LINEUP_FAVOR_PANEL;
+        c.blit("ui/GameMainUI/Lineup/yhdt.tga", x, y, w, h);
+        let elapsed = self
+            .lineup_favor
+            .last_update
+            .replace(self.now)
+            .map_or(0, |last| self.now.saturating_sub(last).max(0));
+        // 0x448e3b advances the fill by 36 * 3 pixels per second.
+        let step = f64::from(elapsed) * 0.108;
+        let mut y = y + 18.;
+        for (index, favor) in rows.into_iter().enumerate() {
+            let Some(favor) = favor else { continue };
+            let role = index as i32 + 1;
+            let over = interactive && p.over(x + 75., y + 2., 32., 32.);
+            if over && p.press {
+                host.toggle_lineup_favor_choice(role);
+            }
+            let state = if host.lineup_favor_choice() == Some(role) {
+                1
+            } else if over {
+                2
+            } else {
+                3
+            };
+            let art = ["yhwh", "yhpx"][index];
+            c.blit(
+                &format!("{ROOT}Lineup/{art}{state}.tga"),
+                x + 75.,
+                y + 2.,
+                32.,
+                32.,
+            );
+
+            let target = f64::from(favor.clamp(0, 100)) * LINEUP_FAVOR_FILL_WIDTH / 100.;
+            let width = &mut self.lineup_favor.widths[index];
+            *width += (target - *width).clamp(-step, step);
+            let width = width.trunc();
+            let left = x + 112.;
+            let top = y + 22.;
+            if width > 0.
+                && let Some(sprite) = c
+                    .atlas
+                    .and_then(|atlas| atlas.sprite("ui/GameMainUI/Lineup/Progress.tga"))
+            {
+                let (u0, u1) = (f64::from(sprite.u0()), f64::from(sprite.u1()));
+                let u = u0 + (u1 - u0) * (width / f64::from(sprite.width().max(1))).min(1.);
+                c.sprite_uv(
+                    &sprite,
+                    [left, top, left + width, top + 11.],
+                    [u0, sprite.v0().into(), u, sprite.v1().into()],
+                );
+            }
+            c.blit(
+                "ui/GameMainUI/Lineup/Ball.tga",
+                left + width - 5.,
+                top + 1.,
+                10.,
+                9.,
+            );
+            y += 38.;
+        }
+    }
+
+    fn paint_lineup_strategies(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+    ) -> bool {
+        let host = game.inner::<Pal3MenuState>();
+        let pal3a = game.is_pal3a();
+        let leader = game.controlled_role();
+        let roles = std::iter::once(leader).chain((0..5).filter(|&role| role != leader));
+        let x = if pal3a { 642. } else { 638. };
+        let mut y = if pal3a { 43. } else { 42. };
+        let mut over_control = false;
+        for role in roles {
+            let Some(ai) = host.lineup_strategy(role) else {
+                continue;
+            };
+            let (header, name, footer, right, top, width, height, step) = if pal3a {
+                (
+                    [38., 0., 65., 43.],
+                    [47., 27.],
+                    [42., 116., 61., 8.],
+                    72.,
+                    43.,
+                    73.,
+                    25.,
+                    24.,
+                )
+            } else {
+                (
+                    [40., 0., 67., 41.],
+                    [50., 18.],
+                    [44., 118., 64., 8.],
+                    73.,
+                    42.,
+                    74.,
+                    26.,
+                    26.,
+                )
+            };
+            let [dx, dy, w, h] = header;
+            c.blit(&format!("{ROOT}Lineup/PlankUP.tga"), x + dx, y + dy, w, h);
+            c.small_text(x + name[0], y + name[1], role_name(role, pal3a));
+            let [dx, dy, w, h] = footer;
+            c.blit(&format!("{ROOT}Lineup/PlankDW.tga"), x + dx, y + dy, w, h);
+            let buttons = [
+                (0., 0., ai.attack),
+                (0., 1., ai.item),
+                (right, 1., ai.skill),
+                (right, 0., ai.magic),
+                (0., 2., ai.negative),
+                (right, 2., ai.enabled),
+            ];
+            for (option, (dx, row, on)) in buttons.into_iter().enumerate() {
+                let bx = x + dx;
+                let by = y + top + row * step;
+                let over = p.over(bx, by, width, height);
+                over_control |= over;
+                let suffix = u8::from(on && ai.enabled);
+                c.blit(
+                    &format!("{ROOT}Lineup/Lineup{option}{suffix}.tga"),
+                    bx,
+                    by,
+                    width,
+                    height,
+                );
+                if self.button(600 + role * 6 + option as i32, over, p) {
+                    host.click_lineup_strategy(role, option);
+                }
+            }
+            y += 124.;
+        }
+        over_control
     }
 
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
@@ -2996,16 +3329,27 @@ pub(super) fn wrap_description(text: &str, maximum: usize) -> Vec<String> {
 }
 
 fn paint_character(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, column: i32) {
-    let x = f64::from(column) * 148.;
-    c.blit(&format!("{ROOT}State/Shade.tga"), x, 0., 148., 530.);
-    let (top, height) = match role {
-        2 => (32., 283.),
-        4 => (16., 301.),
-        _ => (30., 288.),
+    let (shade_width, shade_height, inset, top, height) = if game.is_pal3a() {
+        (149., 533., 9., 0., 329.)
+    } else {
+        let (top, height) = match role {
+            2 => (32., 283.),
+            4 => (16., 301.),
+            _ => (30., 288.),
+        };
+        (148., 530., 10., top, height)
     };
+    let x = f64::from(column) * 148.;
+    c.blit(
+        &format!("{ROOT}State/Shade.tga"),
+        x,
+        0.,
+        shade_width,
+        shade_height,
+    );
     c.blit(
         &format!("{ROOT}State/Portrait{role}.tga"),
-        x + 10.,
+        x + inset,
         top,
         128.,
         height,
@@ -3049,34 +3393,59 @@ fn paint_character(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, column: 
     );
 }
 
-fn paint_resources(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, row: i32, selected: bool) {
-    let y = 62. + f64::from(row) * 122.;
-    c.blit(&format!("{COMMON}HeadBk.tga"), 686., y, 110., 95.);
+fn paint_resources(
+    c: &Canvas,
+    game: &ComRc<IPal3MenuState>,
+    role: i32,
+    y: f64,
+    selected: bool,
+    pal3a_status: bool,
+) {
+    let (bg, head, name, name_art) = if pal3a_status {
+        (
+            [684., y, 114., 97.],
+            [714., y + 3., 60., 88.],
+            [778., y + 25., 17., 48.],
+            ["wz_ngh", "wz_wh", "wz_px", "wz_xx", "wz_lyg"][role as usize],
+        )
+    } else {
+        (
+            [686., y, 110., 95.],
+            [711., y + 10., 65., 86.],
+            [769., y + 36., 22., 32.],
+            ["jt_name", "xj_name", "lk_name", "zx_name", "cq_name"][role as usize],
+        )
+    };
+    c.blit(&format!("{COMMON}HeadBk.tga"), bg[0], bg[1], bg[2], bg[3]);
     c.blit(
         &format!(
             "{COMMON}RoleHead{role}{}.tga",
-            if selected { "1" } else { "0" }
+            if selected && !pal3a_status { "1" } else { "0" }
         ),
-        711.,
-        y + 10.,
-        65.,
-        86.,
+        head[0],
+        head[1],
+        head[2],
+        head[3],
     );
     c.blit(
-        &format!(
-            "{COMMON}{}_name.tga",
-            ["jt", "xj", "lk", "zx", "cq"][role as usize]
-        ),
-        769.,
-        y + 36.,
-        22.,
-        32.,
+        &format!("{COMMON}{name_art}.tga"),
+        name[0],
+        name[1],
+        name[2],
+        name[3],
     );
-    for (i, (name, offset)) in [("J", 614.), ("Q", 606.), ("S", 616.)].iter().enumerate() {
+    for (i, (name, legacy_x)) in [("J", 614.), ("Q", 606.), ("S", 616.)].iter().enumerate() {
+        let offset = legacy_x - if pal3a_status { 2. } else { 0. };
         let by = y + 21. + i as f64 * 28.;
         let current = game.role_value(role, 3 + i as i32);
         let maximum = game.role_value(role, 6 + i as i32);
-        c.blit(&format!("{COMMON}Bar.tga"), *offset, by, 85., 12.);
+        c.blit(
+            &format!("{COMMON}Bar.tga"),
+            offset,
+            by,
+            if pal3a_status { 86. } else { 85. },
+            12.,
+        );
         let fraction = resource_fraction(current, maximum);
         if let Some(sp) = c
             .atlas
@@ -3101,19 +3470,6 @@ fn paint_resources(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, row: i32
             }
         }
         c.menu_text(offset + 2., by - 1., &format!("{current}/{maximum}"), false);
-    }
-}
-
-fn paint_capabilities(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, x: f64, y: f64) {
-    c.blit(&format!("{COMMON}Info.tga"), x - 6., y - 6., 136., 122.);
-    c.menu_text(x + 4., y + 2., role_name(role, game.is_pal3a()), true);
-    for (i, label) in ["武", "防", "速", "运"].iter().enumerate() {
-        c.menu_text(
-            x + 8.,
-            y + 26. + i as f64 * 21.,
-            &format!("{label}  {}", game.role_value(role, 9 + i as i32)),
-            true,
-        );
     }
 }
 

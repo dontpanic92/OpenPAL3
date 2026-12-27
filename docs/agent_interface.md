@@ -1074,7 +1074,18 @@ list frames, grids, and quantity controls, with a retail tiled footer. The
 full merchant stock and eligible sale inventory are scrollable using the
 wheel, scrollbar, or keyboard. Select an item to see its description and
 preview; use the quantity controls and confirm to buy at list price or sell
-at half price. When a merchant enables it, single-item bargaining uses the
+at half price. Each title uses the communal `Sub`/`Add` art with two
+24×40 buttons and a 20-pixel gap. The buttons follow the selected visible row;
+the vertical positions in the constructors are only initial placeholders.
+The runtime offsets from the row origin are `(200,-4)` for PAL3 buy,
+`(162,-4)` for PAL3 sale, `(162,-5)` for PAL3A buy, and `(160,-5)` for PAL3A
+sale (PAL3 `0x470669`, `0x46c693`, `0x478515`; PAL3A `0x471948`, `0x46c7f7`,
+`0x47a000`). `Communal\Info.tga` backs the item details; the standalone
+buy/sell child panes do not use the parent `Deal\FlagT.tga` stamp.
+The Shop model uses its own orthographic camera and keeps spinning when
+switching directly between rows. Shopping in PAL3A loads weapon previews
+from `Weapon`; `WHC` uses a model from `Item` and a texture from `Weapon`.
+When a merchant enables it, single-item bargaining uses the
 50–90% price offers and separate RNG and accept/refuse/harsh tiers. The sell
 screen uses six tabs in PAL3 and five in PAL3A, in their original order with
 title-specific art and captions. Changing
@@ -1086,26 +1097,48 @@ preview does not equip the item. Accessories are compared against each slot
 independently. Empty slots count as zero, but PAL3 hides penalties when
 previewing a weapon for an empty slot. The original equipment
 shops offer Equip/Don't Equip while items are still staged in the cart.
-Choosing Equip opens eligible role and slot targets, including both accessory
-slots. The equipment change is provisional: dismissing the Equip choice does
+PAL3 stages single-slot equipment directly when exactly one present party
+member is compatible. PAL3A follows the same rule. Otherwise, choosing Equip
+opens eligible role and slot targets, including both accessory slots. The
+equipment change is provisional: dismissing the Equip choice does
 not settle the cart, and canceling the cart restores the backed-up equipment.
-In Yaobow, add equipment stock to the cart, then choose Equip and a role/slot
-or Don't Equip, using the original buttons and hit areas for each title.
-Continue shopping to add more lines, or open the cart to remove a single copy,
-remove a line, check out, or cancel. Removing one copy keeps provisional
+In Yaobow, use the selected Buy row's Add button to stage one copy, then choose Equip (and a target
+if required) or Don't Equip, using the original buttons and hit areas for each title.
+The Buy pane and its model remain visible during the Equip/Don't Equip choice
+and role selection. Click the slot icon beside a compatible party portrait
+to stage equipment; accessories have a separate icon on each side.
+Slot icons pulse without changing their clickable areas. PAL3 uses a fixed
+step per update; PAL3A uses elapsed time. PAL3A comparison icons stay visible
+outside target mode and finish their current pulse at full opacity without
+accepting equipment clicks.
+In both games, attempting Equip with no compatible party member opens a
+notice without removing the item from the draft.
+Use the row's Sub button to remove one copy, or the Buy footer's Yes/No
+buttons to pay or clear the draft. For the selected equipment row, PAL3 uses
+PageUp/PageDown for Add/Sub, while PAL3A uses Right/Left and Space for checkout.
+In PAL3, bag space limits the draft and funds are checked at checkout.
+The footer shows the wallet (`持有`)
+and draft subtotal (`累计`). There is no separate cart screen. Removing one copy keeps provisional
 equipment if a spare copy exists; otherwise it restores the first matching
 role and slot. Bag contents, equipment, and gold are
-updated together only on successful checkout. In PAL3, the separate offer
-panel uses the original 50–90% buttons and applies the discount once to the
-cart subtotal (or to the selected stack for a direct offer). The two opening
+updated together only on successful checkout. An unaffordable checkout
+shows the merchant's warning without charging the party or clearing the draft.
+On the 800×600 Buy canvas, a fifth present role still counts for equipment
+eligibility. Its portrait falls off-screen in PAL3 and is clipped to its top
+edge in PAL3A. Its manual equip targets are off-screen in both titles.
+In PAL3, the footer's bargaining button opens a separate offer
+panel that uses the original 50–90% buttons and applies the discount once to the
+equipment subtotal without changing the selected Buy row. The two opening
 pages and merchant replies must be acknowledged in the dialogue area or
 with Enter or Space. A refusal reopens the offers at the same or a higher
 price. An unaffordable offer shows the no-money reply without rolling an
 outcome; an unaffordable forced list price leaves the cart intact and
 returns to the offers after the reply. Accepted and affordable forced
 prices settle immediately; the forced reply has two pages, not an extra
-payment confirmation. The cart layout is not an exact retail replica.
-Property buys and sales still use single-item or single-stack controls.
+payment confirmation. Property buys and sales still use single-stack controls.
+When a mixed-stock merchant has a pending equipment draft and a property row
+is selected, Yaobow keeps the equipment footer available and moves the
+property's Yes/No buttons to the left so each purchase stays independent.
 Retail PAL3A retains bargaining fields in its merchant data, but all 58
 merchant scripts in the checked release disable them (`DK=0`). Its equipment
 and property confirmation paths charge the undiscounted cart total, and its
@@ -1303,8 +1336,18 @@ failures.
 Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's `XJ_Pic`, `WaterMagic`, and screen
 frame handlers exist, but the inspected retail installation lacks their resources.
-OpenPAL3 does not substitute other artwork for them. The menu Formation panel now
-supports leader/slot editing in both titles; Magic supports field healing, 洒金笺, poison cures, and revive spells.
+OpenPAL3 does not substitute other artwork for them. In both titles, the menu
+Formation panel supports maze-only leader changes and two-click moves or swaps
+on the 3D stage. Outside a maze, a leader change opens the retail-style notice
+without altering the party. Click a role, then another role or an empty marker.
+In both titles, wait for the stage to finish turning after selecting an outer role.
+PAL3A also accepts an empty marker before a role. Moving Nangong Huang to the
+center slot reveals the favorability panel for the heroines currently in the party.
+Click a portrait to select it, or click it again to clear it; this Formation
+choice is separate from the combat Protect command. The right-side tactics panels edit
+per-role battle AI settings, independently of formation slots. These settings
+persist in saves and carry into and out of battle. Magic supports field healing, 洒金笺,
+poison cures, and revive spells.
 PAL3 object interaction (F or Space) checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV

@@ -545,6 +545,9 @@ impl Pal3StatusRenderer {
         font: Option<Rc<SaveFont>>,
     ) -> ComRc<IPal3StatusRenderer> {
         let face = "/basedata/basedata/ui/scene/face/";
+        let notes = std::array::from_fn(|i| {
+            sprites.load_sprite(&format!("/basedata/basedata/ui/flex/Note{i}.tga"))
+        });
         ComRc::from_object(Self {
             atlas,
             sprites: sprites.clone(),
@@ -554,9 +557,7 @@ impl Pal3StatusRenderer {
             game_over_fade: Cell::new(None),
             hp: sprites.load_sprite(&format!("{face}mp.tga")),
             mp: sprites.load_sprite(&format!("{face}hp.tga")),
-            notes: std::array::from_fn(|i| {
-                sprites.load_sprite(&format!("/basedata/basedata/ui/flex/Note{i}.tga"))
-            }),
+            notes: notes.clone(),
             chest_bubble: sprites.load_sprite("/basedata/basedata/ui/combat/dialog.tga"),
             minimap: RefCell::default(),
             ghost_minimap: RefCell::default(),
@@ -565,7 +566,7 @@ impl Pal3StatusRenderer {
                 let variant = i % 3;
                 sprites.load_sprite(&format!("{face}face{role}/face{role}{variant}.tga"))
             }),
-            menu: RefCell::new(Menu::with_save_font(font)),
+            menu: RefCell::new(Menu::with_save_font(font, notes)),
             loading: RefCell::new(LoadingScreen::new(&sprites)),
             kill_flyer: RefCell::new(None),
             kill_flyer_state: RefCell::new(KillFlyer::default()),
@@ -641,7 +642,7 @@ impl Pal3StatusRenderer {
     pub(crate) fn render_deal(
         &self,
         ui: &ComRc<IUiHost>,
-        game: &IPal3MenuState,
+        game: &ComRc<IPal3MenuState>,
         view: DealView<'_>,
     ) -> Option<DealAction> {
         self.deal.borrow_mut().paint(
@@ -1393,8 +1394,13 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     }
 }
 
-fn paint_flex_frame(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], rect: [f64; 4]) {
-    for (sprite, rect) in notes.iter().zip(flex_frame_rects(rect, [32.; 2])) {
+pub(super) fn paint_flex_frame(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], rect: [f64; 4]) {
+    let [x0, y0, x1, y1] = rect;
+    let edge = [
+        32_f64.min(((x1 - x0) * 0.5).floor()),
+        32_f64.min(((y1 - y0) * 0.5).floor()),
+    ];
+    for (sprite, rect) in notes.iter().zip(flex_frame_rects(rect, edge)) {
         c.sprite(sprite.as_ref(), rect);
     }
 }

@@ -706,8 +706,12 @@ fn configure_playback(entity: &ComRc<IEntity>, playback: Playback) {
     }
 }
 
-pub(super) fn configure_background_playback(entity: &ComRc<IEntity>) {
+pub(in crate::openpal3) fn configure_looping_playback(entity: &ComRc<IEntity>) {
     configure_playback(entity, Playback::Loop);
+}
+
+pub(super) fn configure_background_playback(entity: &ComRc<IEntity>) {
+    configure_looping_playback(entity);
     set_background_rate(entity);
 }
 
@@ -775,7 +779,7 @@ pub fn script_model_box(entity: &ComRc<IEntity>) -> Option<super::ScriptPathBox>
         .clone()
 }
 
-pub(super) fn model_bounds(entity: &ComRc<IEntity>) -> Option<(Vec3, Vec3)> {
+pub(in crate::openpal3) fn model_bounds(entity: &ComRc<IEntity>) -> Option<(Vec3, Vec3)> {
     let mut bounds = vec![];
     if let Some(component) = entity.get_component(ICvdModel::uuid()) {
         bounds.extend(component.inner::<CvdModelComponent>().source_bounds);
@@ -796,6 +800,40 @@ pub(super) fn model_bounds(entity: &ComRc<IEntity>) -> Option<(Vec3, Vec3)> {
         max = Vec3::new(max.x.max(b[0]), max.y.max(b[1]), max.z.max(b[2]));
     }
     (!bounds.is_empty()).then_some((min, max))
+}
+
+pub(in crate::openpal3) fn current_model_box(
+    entity: &ComRc<IEntity>,
+) -> Option<super::ScriptPathBox> {
+    fn collect(
+        entity: &ComRc<IEntity>,
+        transform: Mat44,
+        meshes: &mut Vec<super::ScriptMeshBounds>,
+    ) {
+        if let Some(component) = entity.get_component(ICvdModel::uuid())
+            && let Some((min, max)) = component.inner::<CvdModelComponent>().source_bounds
+        {
+            meshes.push(super::ScriptMeshBounds {
+                transform,
+                min: Vec3::from(min),
+                max: Vec3::from(max),
+            });
+        }
+        for child in entity.children() {
+            let frame = Mat44::multiplied(&transform, child.transform().borrow().matrix());
+            collect(&child, frame, meshes);
+        }
+    }
+
+    let root = Mat44::new_identity();
+    let mut meshes = Vec::new();
+    collect(entity, root, &mut meshes);
+    if meshes.is_empty() {
+        return None;
+    }
+    super::ScriptPathBox::from_mesh_bounds(root, &meshes)
+        .inspect_err(|error| log::warn!("Cannot build current CVD model box: {error}"))
+        .ok()
 }
 
 #[cfg(test)]

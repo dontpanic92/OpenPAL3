@@ -30,6 +30,36 @@ pub struct ScriptedRenderTarget {
 
 ComObject_RenderTarget!(super::ScriptedRenderTarget);
 
+/// Registers render targets created while the UI holds the texture cache.
+pub struct RenderTargetRegistrar {
+    forgets: Rc<RefCell<Vec<i64>>>,
+    updates: Rc<RefCell<Vec<(i64, TextureId)>>>,
+}
+
+impl RenderTargetRegistrar {
+    pub fn new(cache: &ImguiTextureCache) -> Self {
+        Self {
+            forgets: cache.pending_forgets_sink(),
+            updates: cache.pending_external_updates_sink(),
+        }
+    }
+
+    pub fn register(
+        &self,
+        target: Box<dyn EngineRenderTarget>,
+    ) -> (
+        ComRc<IRenderTarget>,
+        Rc<RefCell<Box<dyn EngineRenderTarget>>>,
+    ) {
+        let com_id = next_handle_com_id();
+        let tex_id = TextureId::new(target.imgui_texture_id() as usize);
+        self.updates.borrow_mut().push((com_id, tex_id));
+        let inner = Rc::new(RefCell::new(target));
+        let com = ScriptedRenderTarget::wrap(inner.clone(), self.forgets.clone(), com_id);
+        (com, inner)
+    }
+}
+
 impl ScriptedRenderTarget {
     pub fn create(
         target: Box<dyn EngineRenderTarget>,
@@ -46,12 +76,20 @@ impl ScriptedRenderTarget {
             cache_ref.pending_forgets_sink()
         };
         let inner = Rc::new(RefCell::new(target));
-        let com = ComRc::from_object(Self {
-            inner: Rc::clone(&inner),
+        let com = Self::wrap(inner.clone(), pending_forgets, com_id);
+        (com, inner)
+    }
+
+    fn wrap(
+        inner: Rc<RefCell<Box<dyn EngineRenderTarget>>>,
+        pending_forgets: Rc<RefCell<Vec<i64>>>,
+        com_id: i64,
+    ) -> ComRc<IRenderTarget> {
+        ComRc::from_object(Self {
+            inner,
             pending_forgets,
             com_id,
-        });
-        (com, inner)
+        })
     }
 }
 

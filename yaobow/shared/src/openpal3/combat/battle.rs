@@ -30,7 +30,7 @@ use super::{
 
 /// Native per-party-actor AI strategy flags (`role+0x340..0x345`), configured
 /// by `CBAIWindow` (`button[5]`, `0x10a`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerAiStrategy {
     /// `role+0x340` (`attack`, `0xd6`).
     pub attack: bool,

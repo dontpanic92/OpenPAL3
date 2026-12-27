@@ -12,8 +12,12 @@ use crate::openpal3::{
 };
 
 use super::{
-    battle::BattleState, ending_exp::ExpCharacter, ending_gains::Gain, lifecycle::BattleOutcome,
-    native_integer, resources::PartyResourceLosses,
+    battle::{BattleState, PlayerAiStrategy},
+    ending_exp::ExpCharacter,
+    ending_gains::Gain,
+    lifecycle::BattleOutcome,
+    native_integer,
+    resources::PartyResourceLosses,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +45,7 @@ pub(crate) struct BattleFields {
     pub money: i32,
     pub favor: [i32; 5],
     pub members: [bool; 5],
+    pub strategies: [PlayerAiStrategy; 5],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +94,11 @@ impl BattleSettlement {
             party_losses.accumulate(actor.vitals.party_losses());
         }
         let mut staged = state.clone();
+        for (role, strategy) in staged.party_mut().strategies.iter_mut().enumerate() {
+            if let Some(actor) = battle.actor(role) {
+                *strategy = actor.ai;
+            }
+        }
         repair_missing_weapons(&mut staged, data)?;
         let handbook = if data.game().is_pal3_family() {
             (5..11)
@@ -703,6 +713,44 @@ mod tests {
             BattleState::new(actors, Opening::PartyReady, 1, 123),
             data,
         )
+    }
+
+    #[test]
+    fn lineup_strategy_seeds_battle_and_battle_edits_copy_back() {
+        let (mut state, _, data) = fixture();
+        for role in 0..5 {
+            for slot in 0..6 {
+                state.stats_mut().set_equipment(role, slot, None, &data);
+            }
+        }
+        assert!(state.party_mut().toggle_lineup_strategy(0, 5));
+        assert!(state.party_mut().toggle_lineup_strategy(0, 3));
+        let setup = crate::openpal3::combat::setup::BattleSetup::new(
+            state.party(),
+            state.stats(),
+            state.magic(),
+            &data,
+            [None; 6],
+            Opening::PartyReady,
+            crate::openpal3::combat::CombatRng::new(1),
+            state.money(),
+        )
+        .unwrap();
+        let mut battle = setup.battle;
+        let initial = battle.actor(0).unwrap().ai;
+        assert!(initial.enabled && initial.attack && initial.magic);
+        let updated = PlayerAiStrategy {
+            item: true,
+            magic: false,
+            ..initial
+        };
+        assert!(battle.set_actor_ai(0, updated));
+        BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, false)
+            .unwrap()
+            .commit(&mut state)
+            .unwrap();
+        assert_eq!(state.party().strategies[0], updated);
+        assert_eq!(state.party().formation_slot(0), Some(3));
     }
 
     fn shipped_pal3a_title_data() -> StatsData {

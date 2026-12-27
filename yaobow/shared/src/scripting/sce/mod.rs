@@ -1343,6 +1343,12 @@ impl SceState {
         self.deal_quantity = 1;
     }
     pub(crate) fn cancel_deal(&mut self) {
+        self.show_deal_cancel_notice();
+        self.deal_selected = None;
+        self.deal_quantity = 1;
+    }
+
+    fn show_deal_cancel_notice(&mut self) {
         if let Some(text) = self
             .deal_config
             .as_ref()
@@ -1351,8 +1357,6 @@ impl SceState {
         {
             self.show_mechanism_notice(text);
         }
-        self.deal_selected = None;
-        self.deal_quantity = 1;
     }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
         match mode {
@@ -1478,7 +1482,6 @@ impl SceState {
             let equipment_stock =
                 !self.deal_sale && config.is_some_and(|config| config.equip.contains(&(id as i32)));
             let reserved = owned.saturating_add(self.deal_cart.quantity(id));
-            let buy_limit = commands::DealConfig::buy_limit(state.money(), item.price, reserved);
             rows.push(DealRow {
                 item,
                 owned,
@@ -1490,14 +1493,11 @@ impl SceState {
                 },
                 limit: if self.deal_sale {
                     commands::DealConfig::sell_limit(state.money(), item.price / 2, owned)
-                } else if !pal3a && equipment_stock && config.is_some_and(|config| config.dk != 0) {
-                    buy_limit.max(commands::DealConfig::equipment_offer_limit(
-                        state.money(),
-                        item.price,
-                        reserved,
-                    ))
+                } else if !pal3a && equipment_stock {
+                    // PAL3 0x45b8c3: equipment Buy caps the draft by bag space.
+                    commands::DealConfig::equipment_capacity(reserved)
                 } else {
-                    buy_limit
+                    commands::DealConfig::buy_limit(state.money(), item.price, reserved)
                 },
             });
         }
@@ -1556,15 +1556,17 @@ impl SceState {
     }
 
     pub(crate) fn update_deal(&mut self, escape: bool) {
-        if escape {
+        if escape && !matches!(self.deal_cart_mode, DealCartMode::EquipUnavailable(_)) {
             if self.deal_offer_dialogue.is_some() {
                 return;
             }
             if self.deal_offer_floor.take().is_none() {
                 match self.deal_cart_mode {
+                    DealCartMode::Shop if !self.deal_cart.lines().is_empty() => {
+                        self.clear_deal_cart()
+                    }
                     DealCartMode::Shop => self.set_deal(false),
-                    DealCartMode::Cart => self.clear_deal_cart(),
-                    _ => self.deal_cart_mode = DealCartMode::Cart,
+                    _ => self.deal_cart_mode = DealCartMode::Shop,
                 }
             }
             return;
@@ -1604,18 +1606,20 @@ impl SceState {
                 self.select_deal_item(id as i32);
                 self.bargain_deal(discount);
             }
-            Some(DealAction::OpenOffer(id, count)) => {
-                self.select_deal_item(id as i32);
-                self.deal_quantity = count;
-                self.open_deal_offer();
-            }
             Some(DealAction::CloseOffer) => {
                 self.deal_offer_floor = None;
             }
             Some(DealAction::AdvanceOfferDialogue) => self.advance_deal_offer_dialogue(),
-            Some(DealAction::CartMode(mode)) => self.deal_cart_mode = mode,
-            Some(DealAction::CartReduce(id)) => self.deal_cart.remove_one(id),
-            Some(DealAction::CartRemove(id)) => self.deal_cart.remove(id),
+            Some(DealAction::CartMode(mode)) => {
+                if self.menu_state.is_pal3a()
+                    && matches!(mode, DealCartMode::EquipUnavailable(_))
+                    && let Err(error) = self.global_state.play_sound_with_count("wa001", 1)
+                {
+                    log::warn!("Cannot play Shop Equip confirmation sound wa001: {error}");
+                }
+                self.deal_cart_mode = mode;
+            }
+            Some(DealAction::CartReduce(id)) => self.reduce_deal_item(id),
             Some(DealAction::CartEquip(role, slot, id)) => {
                 let data = self.asset_mgr.stats_data();
                 if self.deal_cart.equip(
@@ -1625,7 +1629,7 @@ impl SceState {
                     slot,
                     id,
                 ) {
-                    self.deal_cart_mode = DealCartMode::Cart;
+                    self.deal_cart_mode = DealCartMode::Shop;
                 } else {
                     self.show_mechanism_notice("无法装备此物品。".to_owned());
                 }
@@ -1633,14 +1637,28 @@ impl SceState {
             Some(DealAction::CartCheckout) => {
                 self.settle_deal_cart(-1, true);
             }
+            Some(DealAction::CartCheckoutThenAdjust { id, add }) => {
+                self.settle_deal_cart(-1, true);
+                if add {
+                    self.stage_deal_item(id, 1);
+                } else {
+                    self.reduce_deal_item(id);
+                }
+            }
             Some(DealAction::CartOffer) => {
-                if let Some(&(id, count)) = self.deal_cart.lines().first() {
-                    self.select_deal_item(id as i32);
-                    self.deal_quantity = count;
+                if !self.deal_cart.lines().is_empty() {
                     self.open_deal_offer();
                 }
             }
-            Some(DealAction::CartCancel) => self.clear_deal_cart(),
+            Some(DealAction::CartBargain(tier)) => {
+                if let Some(floor) = self.deal_offer_floor {
+                    self.bargain_equipment_offer(tier, floor);
+                }
+            }
+            Some(DealAction::CartCancel) => {
+                self.clear_deal_cart();
+                self.show_deal_cancel_notice();
+            }
             Some(DealAction::SaleTab(category))
                 if self.deal_sale && category != self.deal_category =>
             {
@@ -1708,12 +1726,11 @@ impl SceState {
             .persistent_state()
             .inventory()
             .quantity(id);
-        if !(1..=99
-            - owned
-                .saturating_add(self.deal_cart.quantity(id))
-                .clamp(0, 99))
-            .contains(&count)
-        {
+        let capacity = commands::DealConfig::equipment_capacity(
+            owned.saturating_add(self.deal_cart.quantity(id)),
+        );
+        let pal3a = self.menu_state.is_pal3a();
+        if count <= 0 || (pal3a && count > capacity) {
             self.show_mechanism_notice("无法加入购物清单。".to_owned());
             return;
         }
@@ -1722,13 +1739,39 @@ impl SceState {
             self.show_mechanism_notice("无法加入购物清单。".to_owned());
             return;
         };
-        self.deal_cart.add(id, count);
-        self.deal_cart_mode = if (7..=11).contains(&item.category) {
+        let equipment = (7..=11).contains(&item.category);
+        if !pal3a {
+            let capped = count >= capacity;
+            self.play_deal_quantity_cue(capped);
+            if capped {
+                // Same localized record as PAL3's synthesis bag-full branch.
+                self.show_mechanism_notice("道具栏巳满".to_owned());
+            }
+        }
+        let added = count.min(capacity);
+        if added > 0 {
+            self.deal_cart.add(id, added);
+        }
+        self.deal_cart_mode = if equipment && self.deal_cart.quantity(id) > 0 {
             DealCartMode::Prompt(id)
         } else {
-            DealCartMode::Cart
+            DealCartMode::Shop
         };
         self.deal_quantity = 1;
+    }
+
+    fn reduce_deal_item(&mut self, id: u32) {
+        self.deal_cart.remove_one(id);
+        if !self.menu_state.is_pal3a() {
+            self.play_deal_quantity_cue(self.deal_cart.quantity(id) == 0);
+        }
+    }
+
+    fn play_deal_quantity_cue(&mut self, at_boundary: bool) {
+        let cue = if at_boundary { "wa004" } else { "wa005" };
+        if let Err(error) = self.global_state.play_sound_with_count(cue, 1) {
+            log::warn!("Cannot play Shop quantity sound {cue}: {error}");
+        }
     }
 
     fn settle_deal_cart(&mut self, discount: i32, normal_notice: bool) -> bool {
@@ -1812,9 +1855,6 @@ impl SceState {
     }
 
     fn bargain_deal(&mut self, discount: i32) -> Option<commands::BargainOutcome> {
-        if let Some(floor) = self.deal_offer_floor {
-            return self.bargain_equipment_offer(discount, floor);
-        }
         let config = self.deal_config.as_ref()?.clone();
         let outcome = config.bargain(
             discount,
@@ -1859,14 +1899,8 @@ impl SceState {
             return None;
         }
         let config = self.deal_config.as_ref()?.clone();
-        let id = u32::try_from(self.deal_selected?).ok()?;
         let data = self.asset_mgr.stats_data();
-        let cart = self.deal_cart_mode == DealCartMode::Cart;
-        let total = if cart {
-            self.deal_cart.total(&data)?
-        } else {
-            data.item(id)?.price.checked_mul(self.deal_quantity)?
-        };
+        let total = self.deal_cart.total(&data)?;
         let money = self.global_state.persistent_state().money();
         let result = config.roll_equipment_offer(
             total,
@@ -1893,25 +1927,7 @@ impl SceState {
             Some(BargainOutcome::Forced) => Some(-1),
             _ => None,
         };
-        let paid = discount.is_some_and(|discount| {
-            if cart {
-                self.settle_deal_cart(discount, false)
-            } else {
-                config
-                    .buy_equipment_offer(
-                        &mut self.global_state.persistent_state_mut(),
-                        &data,
-                        id,
-                        discount,
-                        self.deal_quantity,
-                    )
-                    .is_some()
-            }
-        });
-        if paid {
-            self.deal_quantity = 1;
-            self.deal_harsh = false;
-        }
+        let paid = discount.is_some_and(|discount| self.settle_deal_cart(discount, false));
         let variant = if paid
             || matches!(
                 outcome,
@@ -3225,6 +3241,10 @@ impl SceState {
             .install_preview(crate::openpal3::menu_preview::MenuPreview::new(
                 self.asset_mgr.clone(),
                 cache,
+                self.global_state
+                    .rendering_engine()
+                    .as_ref()
+                    .map(Rc::downgrade),
             ));
     }
 
