@@ -542,6 +542,53 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 if *texture_com_id == sprite_id("ui/assistant/communal/ListBoxSelPic.tga")
                 && [*x0, *y0, *x1, *y1] == [x, y, if game == crate::GameType::PAL3A { 759. } else { 732. }, y + 23.])));
             let pal3a = game == crate::GameType::PAL3A;
+            let has_art = |name, rect| {
+                native.recorder.calls.borrow().iter().any(|call| {
+                    matches!(call,
+                    UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                    if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)
+                })
+            };
+            assert_eq!(
+                has_art(
+                    "ui/GameMainUI/Communal/TopFrame.tga",
+                    [460., 418., 793., 540.]
+                ),
+                pal3a
+            );
+            let (word, rect) = if pal3a {
+                ("ui/GameMainUI/Communal/wz_wp.tga", [430., 150., 448., 189.])
+            } else {
+                (
+                    "ui/GameMainUI/Communal/Prop_word.tga",
+                    [404., 158., 420., 190.],
+                )
+            };
+            if !selling {
+                assert!(has_art(word, rect), "{word}: {rect:?}");
+            }
+            if pal3a {
+                for (name, rect) in [
+                    (
+                        "ui/GameMainUI/Communal/scrollhb.tga",
+                        [762., 23., 792., 64.],
+                    ),
+                    (
+                        "ui/GameMainUI/Communal/Scroll/scrollbar4.tga",
+                        [768., 80., 790., 106.],
+                    ),
+                    (
+                        "ui/GameMainUI/Communal/Scroll/scrollbar7.tga",
+                        [768., 346., 790., 372.],
+                    ),
+                    (
+                        "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
+                        [768., 137., 800., 169.],
+                    ),
+                ] {
+                    assert!(has_art(name, rect), "{name}: {rect:?}");
+                }
+            }
             let sub_x = match (pal3a, selling) {
                 (false, false) => 676.,
                 (false, true) => 638.,
@@ -549,7 +596,8 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 (true, true) => 626.,
             };
             let button_y = y - if pal3a { 5. } else { 4. };
-            for (sprite, button_x) in [("UnSub", sub_x), ("Add0", sub_x + 44.)] {
+            let sub = if selling { "Sub0" } else { "UnSub" };
+            for (sprite, button_x) in [(sub, sub_x), ("Add0", sub_x + 44.)] {
                 let button = sprite_id(&format!("ui/assistant/communal/{sprite}.tga"));
                 assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
                     UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
@@ -644,6 +692,34 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 ),
                 Some(DealAction::Select(7034))
             );
+            if pal3a {
+                assert!(has_art(
+                    "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
+                    [768., 283., 800., 315.]
+                ));
+                paint(BrowserKeys::default(), None, 1, 788., 290., true, true, 0.);
+                assert!(has_art(
+                    "ui/GameMainUI/Communal/Scroll/scrollbar2.tga",
+                    [768., 283., 800., 315.]
+                ));
+                paint(BrowserKeys::default(), None, 1, 788., 144., false, true, 0.);
+                assert!(has_art(
+                    "ui/GameMainUI/Communal/Scroll/scrollbar2.tga",
+                    [768., 137., 800., 169.]
+                ));
+                paint(BrowserKeys::default(), None, 1, 788., 290., false, true, 0.);
+                paint(BrowserKeys::default(), None, 1, 788., 120., true, true, 0.);
+                assert!(
+                    native
+                        .recorder
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|call| matches!(call,
+                    UiCall::TextAt { s, .. } if s == "Item 20"))
+                );
+                paint(BrowserKeys::default(), None, 1, 788., 330., true, true, 0.);
+            }
             let mut click = |quantity, x, y| {
                 assert_eq!(
                     paint(
@@ -670,12 +746,26 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 )
             };
             let (add_x, add_y) = (sub_x + 50., last_y - 10.);
-            assert_eq!(click(1, add_x, add_y), Some(DealAction::Quantity(7034, 2)));
+            let quantity_action = |quantity| {
+                Some(if selling {
+                    DealAction::SellQuantity {
+                        id: 7034,
+                        quantity,
+                        at_boundary: quantity != 1,
+                    }
+                } else {
+                    DealAction::Quantity(7034, quantity)
+                })
+            };
+            assert_eq!(click(1, add_x, add_y), quantity_action(2));
             assert_eq!(click(2, add_x, add_y), None);
-            assert_eq!(
-                click(2, sub_x + 6., add_y),
-                Some(DealAction::Quantity(7034, 1))
-            );
+            assert_eq!(click(2, sub_x + 6., add_y), quantity_action(1));
+            if selling {
+                assert_eq!(click(1, sub_x + 6., add_y), quantity_action(0));
+                assert_eq!(click(0, sub_x + 6., add_y), None);
+                assert_eq!(click(0, 380., 580.), None);
+                assert_eq!(click(0, add_x, add_y), quantity_action(1));
+            }
             assert_eq!(click(1, x + 85., 448.), None);
             assert_eq!(click(2, 380., 580.), Some(DealAction::Trade(7034, 2)));
             assert_eq!(click(2, 560., 580.), Some(DealAction::CancelSelection));
@@ -6034,6 +6124,78 @@ fn shipped_pal3_family_game_over_artwork_exists() {
 }
 
 #[test]
+fn status_sidebar_is_passive_and_only_shows_the_first_four_present_roles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let mut menu = Menu::default();
+        menu.on_open(&native.game);
+        let host = native.game.inner::<Pal3MenuState>();
+        let role = menu.role;
+        let portraits = |role: i32| {
+            let id = sprite_id(&format!("ui/GameMainUI/State/Portrait{role}.tga"));
+            native
+                .recorder
+                .calls
+                .borrow()
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id, x0, ..
+                    } if *texture_com_id == id => Some(*x0),
+                    _ => None,
+                })
+        };
+        for member in 0..5 {
+            native
+                .state
+                .borrow_mut()
+                .party_mut()
+                .set_in_team(member, true);
+        }
+        host.take_menu_sounds();
+        for (x, y) in [(730., 200.), (650., 530.)] {
+            for (down, press, release) in [(true, true, false), (false, false, true)] {
+                native.recorder.calls.borrow_mut().clear();
+                menu.paint(
+                    &c,
+                    &native.game,
+                    Pointer {
+                        x,
+                        y,
+                        down,
+                        press,
+                        release,
+                    },
+                );
+                assert!(portraits(3).is_some());
+                assert!(portraits(4).is_none());
+            }
+        }
+        assert_eq!((menu.role, menu.party_page), (role, 0));
+        assert!(host.take_menu_sounds().is_empty());
+
+        native.state.borrow_mut().party_mut().set_in_team(1, false);
+        native.recorder.calls.borrow_mut().clear();
+        menu.paint(
+            &c,
+            &native.game,
+            Pointer {
+                x: 0.,
+                y: 0.,
+                down: false,
+                press: false,
+                release: false,
+            },
+        );
+        assert!(portraits(1).is_none());
+        assert!(portraits(4).is_some_and(|x| (444. ..592.).contains(&x)));
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_q02_opens_the_standalone_handbook_with_native_artwork() {
     use crate::openpal3::loaders::sce_loader::sce_load_from_file;
@@ -6805,6 +6967,51 @@ fn shipped_lineup_and_shop_notice_assets() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_shop_panel_and_scrollbar_art() {
+    use crate::openpal3::{
+        loaders::{pos, tli::TliDict},
+        ui_atlas::{AtlasManifest, Pal3UiAtlas},
+    };
+    use common::store_ext::StoreExt2;
+
+    for (variable, manifest, names) in [
+        ("PAL3_ASSET_PATH", AtlasManifest::Tli, &["Prop_word"][..]),
+        (
+            "PAL3A_ASSET_PATH",
+            AtlasManifest::Plug,
+            &[
+                "TopFrame",
+                "wz_wp",
+                "scrollhb",
+                "Scroll/scrollbar0",
+                "Scroll/scrollbar1",
+                "Scroll/scrollbar2",
+            ][..],
+        ),
+    ] {
+        let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+        let bytes = vfs
+            .read_to_end(Pal3UiAtlas::manifest_path(manifest))
+            .unwrap();
+        let atlas = match manifest {
+            AtlasManifest::Tli => TliDict::parse(&bytes),
+            AtlasManifest::Plug => pos::parse(&bytes),
+        };
+        for name in names {
+            let key = format!("{COMMON}{name}.tga");
+            assert!(
+                atlas.get(&key).is_some()
+                    || vfs
+                        .read_to_end(&format!("/basedata/basedata/{key}"))
+                        .is_ok(),
+                "{variable}: {key}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lineup_camera_drag_applies_only_held_vertical_motion_over_the_stage() {
     let mut camera = super::LineupCameraInput::default();
     camera.sample(100., false);
@@ -6825,6 +7032,106 @@ fn lineup_camera_drag_applies_only_held_vertical_motion_over_the_stage() {
     assert_eq!(camera.pitch, -86.);
     camera.sample(221., true);
     assert_eq!(camera.pitch, -85.);
+}
+
+#[test]
+fn status_text_follows_each_titles_portrait_and_sidebar_layout() {
+    for (title, level_origin, element_origins) in [
+        (
+            crate::GameType::PAL3,
+            [114., 11.],
+            [
+                [71., 343.],
+                [121., 378.],
+                [44., 428.],
+                [103., 428.],
+                [25., 378.],
+            ],
+        ),
+        (
+            crate::GameType::PAL3A,
+            [122., 38.],
+            [
+                [73., 373.],
+                [118., 404.],
+                [44., 460.],
+                [101., 460.],
+                [27., 404.],
+            ],
+        ),
+    ] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(title))), &[]);
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let assert_text = |text: &str, [x0, y0]: [f32; 2]| {
+            assert!(
+                native.recorder.calls.borrow().iter().any(|call| matches!(
+                    call,
+                    UiCall::TextAt { x, y, s, size: Some(16.), .. }
+                        if s == text && *x == x0 && *y == y0
+                )),
+                "{title:?}: missing {text} at ({x0}, {y0})"
+            );
+        };
+        let assert_column = |text: &str, [left, top]: [f32; 2]| {
+            assert_text(text, [left + 148., top]);
+        };
+        for (level, glyphs) in [(10, "一十级"), (24, "二十四级"), (100, "九十九级")] {
+            native.recorder.calls.borrow_mut().clear();
+            assert!(
+                native
+                    .state
+                    .borrow_mut()
+                    .stats_mut()
+                    .apply_battle_progress(1, 321, level)
+                    .is_some()
+            );
+            super::paint_character(&c, &native.game, 1, 1);
+            for (row, ch) in glyphs.chars().enumerate() {
+                assert_column(
+                    &ch.to_string(),
+                    [level_origin[0], level_origin[1] + 16. * row as f32],
+                );
+            }
+            for (i, xy) in element_origins.into_iter().enumerate() {
+                assert_column(&native.game.role_value(1, 13 + i as i32).to_string(), xy);
+            }
+            let remaining = match level {
+                10 => "679",
+                24 => "2079",
+                _ => "？？？？",
+            };
+            if title == crate::GameType::PAL3A {
+                assert_column("经验值", [15., 482.]);
+                assert_column("321", [111., 482.]);
+                assert_column("下一级", [15., 506.]);
+                let x = match level {
+                    10 => 111.,
+                    24 => 103.,
+                    _ => 79.,
+                };
+                assert_column(remaining, [x, 506.]);
+            } else {
+                assert_column("经验值", [18., 452.]);
+                assert_column("321", [34., 468.]);
+                assert_column("升级所需经验值", [18., 510.]);
+                assert_column(remaining, [34., 526.]);
+            }
+            assert_eq!(native.game.role_value(1, 0), level);
+        }
+        super::paint_resources(&c, &native.game, 1, 62., false, true);
+        let x = if title == crate::GameType::PAL3A {
+            622.
+        } else {
+            624.
+        };
+        for (i, y) in [70., 98., 126.].into_iter().enumerate() {
+            let current = native.game.role_value(1, 3 + i as i32);
+            let max = native.game.role_value(1, 6 + i as i32);
+            assert_text(&format!("{current}/{max}"), [x, y]);
+        }
+    }
 }
 
 #[test]
@@ -6901,6 +7208,8 @@ fn status_portrait_layers_do_not_change_on_hover() {
                 assert!(rects("Communal/Bar").contains(&[612., 200., 698., 212.]));
             } else {
                 assert_eq!(rects("State/Portrait1"), [[158., 30., 286., 318.]]);
+                assert!(rects("Communal/RoleHead01").is_empty());
+                assert_eq!(rects("Communal/RoleHead00"), [[711., 72., 776., 158.]]);
                 assert_eq!(
                     rects("State/Shade"),
                     [[0., 0., 148., 530.], [148., 0., 296., 530.]]
@@ -9027,7 +9336,8 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
     assert!(frame(0.0, 0.0, false, false, false));
     assert!(has_text("12/88"));
     assert!(has_text("321"));
-    assert!(has_text("升级所需经验值\n100"));
+    assert!(has_text("升级所需经验值"));
+    assert!(has_text("100"));
     assert!(!has_text("206/206"), "inactive Longkui must not appear");
     frame(580.0, 570.0, true, false, true);
     assert!(!has_text("Medicine"), "press alone must not navigate");
@@ -9075,9 +9385,15 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
     frame(1050.0, 530.0, true, false, true);
     frame(1050.0, 530.0, false, true, false);
     frame(0.0, 0.0, false, false, false);
+    assert!(!has_text("217/217"), "Status must not page the roster");
+    frame(668.0, 570.0, true, false, true);
+    frame(668.0, 570.0, false, true, false);
+    frame(1050.0, 530.0, true, false, true);
+    frame(1050.0, 530.0, false, true, false);
+    frame(0.0, 0.0, false, false, false);
     assert!(
         has_text("217/217"),
-        "a fifth party member must remain accessible"
+        "a fifth party member must remain accessible in Equipment"
     );
     frame(1100.0, 570.0, true, false, true);
     frame(1100.0, 570.0, false, true, false);

@@ -1577,6 +1577,15 @@ impl SceState {
                 self.select_deal_item(id as i32);
                 self.deal_quantity = quantity;
             }
+            Some(DealAction::SellQuantity {
+                id,
+                quantity,
+                at_boundary,
+            }) => {
+                self.select_deal_item(id as i32);
+                self.deal_quantity = quantity;
+                self.play_deal_quantity_cue(at_boundary);
+            }
             Some(DealAction::Trade(id, quantity)) => {
                 self.select_deal_item(id as i32);
                 if self.deal_sale {

@@ -862,10 +862,12 @@ impl Menu {
                 p.release = false;
                 self.second_click = false;
             }
+            let status = self.tab == 0;
+            let first_member = if status { 0 } else { self.party_page };
             for i in 0..if self.tab <= 3 { 4 } else { 0 } {
-                let role = game.member_role(self.party_page + i);
+                let role = game.member_role(first_member + i);
                 if role >= 0 {
-                    if self.tab == 0 {
+                    if status {
                         paint_character(c, game, role, i);
                     }
                     let highlighted =
@@ -879,13 +881,16 @@ impl Menu {
                                     target.role == role
                                 }
                             });
-                    let pal3a_status = pal3a && self.tab == 0;
+                    let pal3a_status = pal3a && status;
                     let y = if pal3a_status {
                         62. + f64::from(i) * 117.
                     } else {
                         62. + f64::from(i) * 122.
                     };
-                    paint_resources(c, game, role, y, highlighted, pal3a_status);
+                    paint_resources(c, game, role, y, highlighted, status);
+                    if status {
+                        continue;
+                    }
                     let over = p.over(606., y, 184., 100.);
                     if self.native_targeting && over && p.press && self.second_click {
                         self.use_on(game, role);
@@ -913,7 +918,7 @@ impl Menu {
                             self.feedback.clear();
                         }
                     }
-                } else if self.tab == 0 {
+                } else if status {
                     let (width, height) = if pal3a { (149., 42.) } else { (147., 176.) };
                     c.blit(
                         &format!("{ROOT}State/NoBodyFrame.tga"),
@@ -928,7 +933,7 @@ impl Menu {
                 c.blit(&format!("{ROOT}State/bian.tga"), 553., 0., 64., 16.);
                 paint_page_preview(c, game, 0);
             }
-            if count > 4 && self.tab <= 3 {
+            if count > 4 && (1..=3).contains(&self.tab) {
                 c.menu_text(608., 524., "切换队员", true);
                 if self.button(40, p.over(600., 518., 164., 24.), p) {
                     self.party_page = if self.party_page == 0 { 4 } else { 0 };
@@ -3329,7 +3334,8 @@ pub(super) fn wrap_description(text: &str, maximum: usize) -> Vec<String> {
 }
 
 fn paint_character(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, column: i32) {
-    let (shade_width, shade_height, inset, top, height) = if game.is_pal3a() {
+    let pal3a = game.is_pal3a();
+    let (shade_width, shade_height, inset, top, height) = if pal3a {
         (149., 533., 9., 0., 329.)
     } else {
         let (top, height) = match role {
@@ -3354,43 +3360,78 @@ fn paint_character(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, column: 
         128.,
         height,
     );
-    c.menu_text(x + 106., 5., &game.role_value(role, 0).to_string(), false);
-    for (i, (dx, y)) in [
-        (72., 344.),
-        (112., 380.),
-        (48., 426.),
-        (104., 426.),
-        (36., 380.),
-    ]
-    .iter()
-    .enumerate()
-    {
-        c.menu_text(
-            x + dx,
-            *y,
-            &game.role_value(role, 13 + i as i32).to_string(),
-            false,
-        );
+    let ([level_x, level_y], elements) = if pal3a {
+        (
+            [114., 30.],
+            [
+                (65., 365.),
+                (110., 396.),
+                (36., 452.),
+                (93., 452.),
+                (19., 396.),
+            ],
+        )
+    } else {
+        (
+            [shade_width - 42., 3.],
+            [
+                (63., 335.),
+                (113., 370.),
+                (36., 420.),
+                (95., 420.),
+                (17., 370.),
+            ],
+        )
+    };
+    // The 32px level widget has 8px padding, so each Han glyph takes its own line.
+    let level = game.role_value(role, 0).clamp(0, 99) as usize;
+    let digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    let ones = digits[level % 10];
+    let glyphs = if level < 10 {
+        [Some(ones), Some("级"), None, None]
+    } else if level % 10 == 0 {
+        [Some(digits[level / 10]), Some("十"), Some("级"), None]
+    } else {
+        [Some(digits[level / 10]), Some("十"), Some(ones), Some("级")]
+    };
+    for (i, glyph) in glyphs.into_iter().flatten().enumerate() {
+        c.small_text(x + level_x + 8., level_y + 8. + i as f64 * 16., glyph);
     }
-    c.menu_text(
-        x + 10.,
-        444.,
-        &format!("经验值\n{}", game.role_value(role, 1)),
-        false,
-    );
-    c.menu_text(
-        x + 10.,
-        480.,
-        &format!(
-            "升级所需经验值\n{}",
-            if game.role_value(role, 0) >= 99 {
-                "－".into()
+    let element_color = if pal3a {
+        [233. / 255., 196. / 255., 0., 1.]
+    } else {
+        [12. / 255., 31. / 255., 0., 1.]
+    };
+    for (i, (dx, y)) in elements.into_iter().enumerate() {
+        let value = game.role_value(role, 13 + i as i32).to_string();
+        c.text(x + dx + 8., y + 8., 16., element_color, &value);
+    }
+    let experience = Some(game.role_value(role, 1));
+    let next = (level < 99).then(|| game.role_value(role, 2));
+    let (left, rows) = if pal3a {
+        (15., [("经验值", 482., experience), ("下一级", 506., next)])
+    } else {
+        (
+            18.,
+            [("经验值", 452., experience), ("升级所需经验值", 510., next)],
+        )
+    };
+    for (label, y, value) in rows {
+        c.small_text(x + left, y, label);
+        let number = value.map(|value| value.to_string());
+        let text = number.as_deref().unwrap_or("？？？？");
+        if pal3a {
+            // Both labels occupy three full-width cells. Numeric values use %9d.
+            let spaces = if number.is_some() {
+                9_usize.saturating_sub(text.len())
             } else {
-                game.role_value(role, 2).to_string()
-            }
-        ),
-        false,
-    );
+                2
+            };
+            c.small_text(x + left + 48. + 8. * spaces as f64, y, text);
+        } else {
+            c.small_text(x + left + 16., y + 16., text);
+        }
+    }
 }
 
 fn paint_resources(
@@ -3399,8 +3440,9 @@ fn paint_resources(
     role: i32,
     y: f64,
     selected: bool,
-    pal3a_status: bool,
+    status: bool,
 ) {
+    let pal3a_status = status && game.is_pal3a();
     let (bg, head, name, name_art) = if pal3a_status {
         (
             [684., y, 114., 97.],
@@ -3420,7 +3462,7 @@ fn paint_resources(
     c.blit(
         &format!(
             "{COMMON}RoleHead{role}{}.tga",
-            if selected && !pal3a_status { "1" } else { "0" }
+            if selected && !status { "1" } else { "0" }
         ),
         head[0],
         head[1],
@@ -3469,7 +3511,12 @@ fn paint_resources(
                 );
             }
         }
-        c.menu_text(offset + 2., by - 1., &format!("{current}/{maximum}"), false);
+        let text = format!("{current}/{maximum}");
+        if status {
+            c.small_text(if pal3a_status { 622. } else { 624. }, by - 13., &text);
+        } else {
+            c.menu_text(offset + 2., by - 1., &text, false);
+        }
     }
 }
 

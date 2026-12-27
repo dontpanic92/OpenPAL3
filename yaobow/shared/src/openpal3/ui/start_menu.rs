@@ -63,7 +63,8 @@ struct State {
     batch: Batch,
 }
 
-pub type Pal3TitleSounds = Rc<RefCell<[Option<Box<dyn AudioMemorySource>>; 4]>>;
+pub type Pal3TitleSounds =
+    Rc<RefCell<[Option<Box<dyn AudioMemorySource>>; SaveBrowserSound::ALL.len()]>>;
 
 pub struct Pal3StartMenuDirector {
     service: ComRc<IPal3Service>,

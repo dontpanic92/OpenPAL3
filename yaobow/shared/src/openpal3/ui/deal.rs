@@ -175,6 +175,11 @@ pub(crate) enum DealAction {
     Select(u32),
     Trade(u32, i32),
     Quantity(u32, i32),
+    SellQuantity {
+        id: u32,
+        quantity: i32,
+        at_boundary: bool,
+    },
     Bargain(u32, i32),
     CloseOffer,
     AdvanceOfferDialogue,
@@ -182,7 +187,10 @@ pub(crate) enum DealAction {
     CartReduce(u32),
     CartEquip(usize, usize, u32),
     CartCheckout,
-    CartCheckoutThenAdjust { id: u32, add: bool },
+    CartCheckoutThenAdjust {
+        id: u32,
+        add: bool,
+    },
     CartOffer,
     CartBargain(i32),
     CartCancel,
@@ -266,9 +274,13 @@ struct Art {
     caption: [Option<ComRc<ISprite>>; 2],
     frame: Option<ComRc<ISprite>>,
     list_frame: Option<ComRc<ISprite>>,
+    lower_panel: Option<ComRc<ISprite>>,
+    property_word: Option<ComRc<ISprite>>,
     grid: [Option<ComRc<ISprite>>; 2],
     selected: Option<ComRc<ISprite>>,
     scroll: [Option<ComRc<ISprite>>; 7],
+    scroll_header: Option<ComRc<ISprite>>,
+    scroll_thumb_states: [Option<ComRc<ISprite>>; 2],
     add: ButtonArt,
     sub: ButtonArt,
     yes: ButtonArt,
@@ -318,6 +330,14 @@ impl Art {
             } else {
                 "ui/GameMainUI/Equip/ListFrame.tga"
             }),
+            lower_panel: pal3a
+                .then(|| load("ui/GameMainUI/Communal/TopFrame.tga"))
+                .flatten(),
+            property_word: load(if pal3a {
+                "ui/GameMainUI/Communal/wz_wp.tga"
+            } else {
+                "ui/GameMainUI/Communal/Prop_word.tga"
+            }),
             grid: [
                 if pal3a {
                     grid.clone()
@@ -328,6 +348,11 @@ impl Art {
             ],
             selected: common("ListBoxSelPic"),
             scroll: [0, 4, 5, 6, 7, 8, 9].map(|i| load(&format!("{SCROLL}{i}.tga"))),
+            scroll_header: pal3a
+                .then(|| load("ui/GameMainUI/Communal/scrollhb.tga"))
+                .flatten(),
+            scroll_thumb_states: [1, 2]
+                .map(|i| pal3a.then(|| load(&format!("{SCROLL}{i}.tga"))).flatten()),
             add: button(COMMON, "Add", Some("UnAdd")),
             sub: button(COMMON, "Sub", Some("UnSub")),
             yes: button(dialog, "Yes", Some("UnYes")),
@@ -398,6 +423,7 @@ pub(super) struct DealWindow {
     held: Option<DealAction>,
     was_down: bool,
     scroll_drag: bool,
+    scroll_grab_offset: f64,
     notice_timer: Option<(i32, bool)>,
     target_pulse: Option<(u32, u8, bool)>,
     pal3a_slot_pulses: [[Option<(u8, bool)>; 6]; 5],
@@ -642,19 +668,46 @@ impl DealWindow {
                 }
             }
         }
-        let scroll_x = if pal3a { 762. } else { 738. };
-        let frame_top = layout.list_frame[1];
-        let up_top = if view.selling {
-            (frame_top + 23.).max(layout.sale_tab[3])
+        let (up, lower, thumb_x, thumb_width, thumb_height, thumb_inset) = if pal3a {
+            // Both Buy panes and Sell use the same arrow rects and inset the thumb travel.
+            (
+                [768., 80., 790., 106.],
+                [768., 346., 790., 372.],
+                768.,
+                32.,
+                32.,
+                31.,
+            )
         } else {
-            frame_top + 23.
+            let up_top = if view.selling {
+                (layout.list_frame[1] + 23.).max(layout.sale_tab[3])
+            } else {
+                layout.list_frame[1] + 23.
+            };
+            (
+                [738., up_top, 760., up_top + 26.],
+                [738., bottom - 26., 760., bottom],
+                736.,
+                26.,
+                28.,
+                0.,
+            )
         };
-        let up = [scroll_x, up_top, scroll_x + 22., up_top + 26.];
-        let lower = [scroll_x, bottom - 26., scroll_x + 22., bottom];
-        let track = [scroll_x, up[3], scroll_x + 22., lower[1]];
-        let thumb_travel = track[3] - track[1] - 28.;
+        let track = [up[0], up[3], if pal3a { 800. } else { up[2] }, lower[1]];
+        let thumb_top = track[1] + thumb_inset;
+        let thumb_travel = track[3] - thumb_top - thumb_inset - thumb_height;
+        let thumb_y = |first| {
+            if max_first == 0 {
+                thumb_top
+            } else {
+                thumb_top + thumb_travel * first as f64 / max_first as f64
+            }
+        };
         let over_up = shop_hit(up);
         let over_lower = shop_hit(lower);
+        if !p.down {
+            self.scroll_drag = false;
+        }
         let visible_quantity = |first| {
             cursor
                 .and_then(|index| index.checked_sub(first))
@@ -664,23 +717,42 @@ impl DealWindow {
         let hits_quantity = |rects: [[f64; 4]; 2]| rects.into_iter().any(shop_hit);
         if modal_item.is_none() && p.press {
             let over_quantity = visible_quantity(self.first).is_some_and(hits_quantity);
+            let y = thumb_y(self.first);
+            self.scroll_drag = false;
             if !over_quantity && over_up {
                 self.first = self.first.saturating_sub(1);
             } else if !over_quantity && over_lower {
                 self.first = (self.first + 1).min(max_first);
+            } else if !over_quantity && shop_hit(track) {
+                if !pal3a {
+                    self.scroll_drag = true;
+                    self.scroll_grab_offset = thumb_height / 2.;
+                } else if max_first > 0 {
+                    if p.y < y {
+                        self.first = self.first.saturating_sub(1);
+                    } else if p.y >= y + thumb_height {
+                        self.first = (self.first + 1).min(max_first);
+                    } else {
+                        self.scroll_drag = true;
+                        self.scroll_grab_offset = p.y - y;
+                    }
+                }
             }
-            self.scroll_drag = !over_quantity && shop_hit(track);
         }
-        if p.down && self.scroll_drag {
-            let position = ((p.y - track[1] - 14.) / thumb_travel).clamp(0., 1.);
+        let dragged_y = (p.down && self.scroll_drag).then(|| {
+            let position =
+                ((p.y - thumb_top - self.scroll_grab_offset) / thumb_travel).clamp(0., 1.);
             self.first = (position * max_first as f64).round() as usize;
-        }
+            thumb_top + position * thumb_travel
+        });
 
         c.fill([0., 0., 800., 600.], [0.02, 0.035, 0.04, 0.72]);
         let side = usize::from(view.selling);
         sprite_or_fill(&c, art.frame.as_ref(), layout.frame);
         paint_footer(&c, art.footer.as_ref(), pal3a);
         c.sprite(art.list_frame.as_ref(), layout.list_frame);
+        c.sprite(art.lower_panel.as_ref(), [460., 418., 793., 540.]);
+        c.sprite(art.scroll_header.as_ref(), [762., 23., 792., 64.]);
         if view.selling {
             for (index, (&category, sprites)) in tabs.iter().zip(&art.sale_tabs).enumerate() {
                 let offset = index as f64 * layout.sale_tab_pitch;
@@ -752,17 +824,20 @@ impl DealWindow {
         let state = |over| if over && p.down { 2 } else { usize::from(over) };
         sprite_or_fill(&c, art.scroll[1 + state(over_up)].as_ref(), up);
         sprite_or_fill(&c, art.scroll[4 + state(over_lower)].as_ref(), lower);
-        let y = track[1]
-            + if max_first == 0 {
-                0.
+        if !pal3a || max_first > 0 {
+            let y = dragged_y
+                .filter(|_| pal3a)
+                .unwrap_or_else(|| thumb_y(self.first));
+            let rect = [thumb_x, y, thumb_x + thumb_width, y + thumb_height];
+            let thumb = if pal3a && p.down && self.scroll_drag {
+                art.scroll_thumb_states[1].as_ref()
+            } else if pal3a && shop_hit(rect) {
+                art.scroll_thumb_states[0].as_ref()
             } else {
-                thumb_travel * self.first as f64 / max_first as f64
+                None
             };
-        sprite_or_fill(
-            &c,
-            art.scroll[0].as_ref(),
-            [scroll_x - 2., y, scroll_x + 24., y + 28.],
-        );
+            sprite_or_fill(&c, thumb.or(art.scroll[0].as_ref()), rect);
+        }
         let row = cursor.and_then(|index| view.rows.get(index));
         let equipment_footer = view.cart.as_ref().filter(|cart| {
             !view.selling
@@ -817,10 +892,12 @@ impl DealWindow {
                 );
             }
             let quantity = if cursor == previous { view.quantity } else { 1 };
-            let quantity = quantity.clamp(1, row.limit.max(1));
+            let minimum = if view.selling { 0 } else { 1 };
+            let quantity = quantity.clamp(minimum, row.limit.max(minimum));
             let total = row.price.checked_mul(quantity);
             let stage = row.equipment_stock && view.cart.is_some();
-            let enabled = row.limit > 0
+            let enabled = quantity > 0
+                && row.limit > 0
                 && total.is_some_and(|total| stage || view.selling || total <= view.money);
             if enabled && !stage {
                 trade = Some(DealAction::Trade(row.item.id, quantity));
@@ -851,6 +928,15 @@ impl DealWindow {
                         } else {
                             (DealAction::Trade(row.item.id, 1), row.limit > 0)
                         }
+                    } else if view.selling {
+                        (
+                            DealAction::SellQuantity {
+                                id: row.item.id,
+                                quantity: next,
+                                at_boundary: next == 0 || next == row.limit,
+                            },
+                            (0..=row.limit).contains(&next),
+                        )
                     } else {
                         (
                             DealAction::Quantity(row.item.id, next),
@@ -914,19 +1000,19 @@ impl DealWindow {
         {
             c.sprite(art.sale_captions[index].as_ref(), layout.sale_caption);
         }
+        let buy_word = if pal3a {
+            layout.sale_caption
+        } else {
+            [404., 158., 420., 190.]
+        };
         if let Some(row) = equipment {
-            let rect = if pal3a {
-                layout.sale_caption
-            } else {
-                [404., 158., 420., 190.]
-            };
-            c.sprite(
-                art.equipment_words[usize::from(row.item.category - 7)].as_ref(),
-                rect,
-            );
+            let word = art.equipment_words[usize::from(row.item.category - 7)].as_ref();
+            c.sprite(word, buy_word);
             c.clip([0., 0., 800., 600.], |c| {
                 paint_equipment_comparison(c, art, pal3a, row.item, view.party);
             });
+        } else if !view.selling && row.is_some() {
+            c.sprite(art.property_word.as_ref(), buy_word);
         }
         let switch = if equipment.is_some() {
             [230., 531., 365., 558.]
