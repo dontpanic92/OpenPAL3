@@ -568,10 +568,8 @@ pub(super) fn check_magic_mastered(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
 
 pub(super) fn add_money(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, money_amount: i32, show_notice: i32);
-    vm.vm_context.change_reward(
-        rewards::Reward::Money(money_amount, false),
-        show_notice != 0,
-    );
+    vm.vm_context
+        .scripted_money_grant(money_amount, show_notice);
     Pal4FunctionState::Completed
 }
 

@@ -3978,6 +3978,13 @@ WA06/WA07 are acquisition/loss sounds. Native AddMoney plays WA40 even when its
 notice flag is false; PayMoney has no reward sound. Money follows the clamp
 at `0x004c5870`: zero through 9,999,999.
 
+OpenPAL4's slot 177 `giAddMoney` wraps signed 32-bit addition before
+clamping, then formats the original amount with GameString 194 even for
+silent calls. The notice low byte gates the existing one-second hint
+when its widgets are available. WA40 is always requested after that
+step, even when the hint is absent or the balance is unchanged. Generic
+rewards, trade, and settlement keep their existing behavior.
+
 OpenPAL4's slot 178 `giPayMoney` applies a wrapping signed 32-bit subtraction
 before clamping, without a funds check. It then formats the original requested
 amount using GameString 267 and requests the existing one-second hint only

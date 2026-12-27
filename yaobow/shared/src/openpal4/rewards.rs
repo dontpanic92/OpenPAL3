@@ -338,6 +338,30 @@ impl ObjectRewards {
 }
 
 impl Pal4Session {
+    fn scripted_money_grant(
+        &mut self,
+        amount: i32,
+        notice: i32,
+        hint_available: impl FnOnce() -> bool,
+    ) -> &'static str {
+        self.state_mut().apply_scripted_money_grant(amount);
+        let catalog = self.catalog();
+        let text = catalog
+            .game_strings
+            .get(&194)
+            .map(|template| template.replacen("%d", &amount.to_string(), 1));
+        if text.is_none() {
+            log::warn!("Missing PAL4 scripted money grant GameString 194");
+        }
+        if notice as u8 != 0
+            && hint_available()
+            && let Some(text) = text
+        {
+            self.show_reward_notice(text);
+        }
+        "WA40"
+    }
+
     fn scripted_remove_equipment(
         &mut self,
         id: i32,
@@ -379,6 +403,20 @@ impl Pal4Session {
 }
 
 impl Pal4VmContext {
+    pub(super) fn scripted_money_grant(&mut self, amount: i32, notice: i32) {
+        let sound = self
+            .session_handle()
+            .borrow_mut()
+            .scripted_money_grant(amount, notice, || {
+                self.loader
+                    .dialog_artwork()
+                    .is_some_and(|art| art.has_reward_hint())
+            });
+        if let Err(error) = self.play_sound(sound) {
+            log::warn!("PAL4 giAddMoney sound: {error:#}");
+        }
+    }
+
     pub(super) fn scripted_remove_equipment(&mut self, id: i32, notice: i32) {
         let hint_available = self.loader.dialog_artwork().is_some_and(|art| {
             let available = art.has_reward_hint();
@@ -881,6 +919,51 @@ mod tests {
             .insert("MaxHP".into(), 100);
         session.install_catalog(catalog().into()).unwrap();
         session
+    }
+
+    #[test]
+    fn scripted_money_grant_wraps_before_clamping_and_requests_sound_when_silent() {
+        for (balance, amount, expected) in [
+            (100, i32::MAX, 0),
+            (0, i32::MAX, 9_999_999),
+            (100, i32::MIN, 0),
+            (100, -20, 80),
+            (100, -200, 0),
+            (9_999_998, 200, 9_999_999),
+            (9_999_999, 200, 9_999_999),
+            (101, 0, 101),
+        ] {
+            let mut session = scripted_reward_session();
+            session.state_mut().add_money(balance);
+            let sound =
+                session.scripted_money_grant(amount, 0, || panic!("silent grant requested a hint"));
+            assert_eq!(session.state().money(), expected, "{balance} plus {amount}");
+            assert_eq!(session.reward_notice(), None);
+            assert_eq!(sound, "WA40");
+        }
+    }
+
+    #[test]
+    fn scripted_money_grant_uses_low_byte_and_publishes_requested_amount_before_sound() {
+        let mut session = scripted_reward_session();
+        session.state_mut().add_money(9_999_997);
+        session.show_reward_notice("previous".into());
+
+        let sound = session
+            .scripted_money_grant(1, 0x100, || panic!("high-byte-only grant requested a hint"));
+        assert_eq!(session.state().money(), 9_999_998);
+        assert_eq!(session.reward_notice(), Some("previous"));
+        assert_eq!(sound, "WA40");
+
+        let sound = session.scripted_money_grant(1, 1, || false);
+        assert_eq!(session.state().money(), 9_999_999);
+        assert_eq!(session.reward_notice(), Some("previous"));
+        assert_eq!(sound, "WA40");
+
+        let sound = session.scripted_money_grant(200, 0x101, || true);
+        assert_eq!(session.state().money(), 9_999_999);
+        assert_eq!(session.reward_notice(), Some("gain money 200"));
+        assert_eq!(sound, "WA40");
     }
 
     #[test]
