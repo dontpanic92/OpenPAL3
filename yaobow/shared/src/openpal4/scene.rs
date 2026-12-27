@@ -513,6 +513,7 @@ pub struct Pal4Scene {
     party_root: Option<ComRc<IEntity>>,
     pub(crate) player_interaction_diameters: [f32; 4],
     pub(crate) events: Vec<EvfEvent>,
+    placement_blockers: Vec<[Vec3; 3]>,
     hidden_projected_evfs: RefCell<HashSet<usize>>,
     pub(crate) module: Option<Rc<RefCell<ScriptModule>>>,
     /// Engine-owned `Pal4GameContext` CCW shared with the four
@@ -1105,6 +1106,7 @@ impl Pal4Scene {
             ])),
             party_root: None,
             events: vec![],
+            placement_blockers: Vec::new(),
             hidden_projected_evfs: RefCell::default(),
             player_interaction_diameters: [0.; 4],
             module: None,
@@ -1286,6 +1288,38 @@ fn projected_evf_ray_distance(
         event.unknown4 != 0,
         event.unknown5 != 0,
     )
+}
+
+fn placement_blocker_triangles(event: &EvfEvent) -> anyhow::Result<Vec<[Vec3; 3]>> {
+    let Some(mesh) = event.placement_blocker_mesh()? else {
+        return Ok(Vec::new());
+    };
+    let vertices = CameraCollision::evf_world_vertices(&mesh)?;
+    mesh.geometry
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = triangle.index.map(|i| vertices.get(usize::from(i)).copied());
+            let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                anyhow::bail!("invalid EVF placement triangle index");
+            };
+            anyhow::ensure!(
+                [a, b, c]
+                    .iter()
+                    .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()),
+                "invalid EVF placement vertex"
+            );
+            Ok([a, b, c])
+        })
+        .collect()
+}
+
+fn placement_blocked(triangles: &[[Vec3; 3]], point: Vec3) -> bool {
+    let origin = Vec3::new(point.x, point.y + 100., point.z);
+    let delta = Vec3::new(0., -200., 0.);
+    triangles.iter().any(|[a, b, c]| {
+        super::field_picker::intersect_triangle_segment(&origin, &delta, a, b, c).is_some()
+    })
 }
 
 fn register_movement_evf(
@@ -2427,6 +2461,13 @@ impl Pal4SceneLoader {
         let game = game_context.inner::<Pal4GameContext>();
         let player_interaction_diameters = game.player_diameters();
         let platform_rider = game.platform_rider();
+        let mut placement_blockers = Vec::new();
+        for event in &self.events {
+            match placement_blocker_triangles(event) {
+                Ok(triangles) => placement_blockers.extend(triangles),
+                Err(error) => log::warn!("PAL4 placement EVF {:?}: {error:#}", event.name),
+            }
+        }
         let field = Pal4Scene {
             scene,
             scene_name: self.scene_name.clone(),
@@ -2435,6 +2476,7 @@ impl Pal4SceneLoader {
             party_root: self.party_root.take(),
             player_interaction_diameters,
             events: std::mem::take(&mut self.events),
+            placement_blockers,
             hidden_projected_evfs: RefCell::default(),
             module: Some(module),
             game_context: Some(game_context),
@@ -3255,6 +3297,10 @@ impl Pal4Scene {
 
     pub(super) fn try_get_player(&self, player_id: usize) -> Option<ComRc<IEntity>> {
         self.players.borrow().get(player_id).cloned()
+    }
+
+    pub(super) fn random_placement_blocked(&self, point: Vec3) -> bool {
+        placement_blocked(&self.placement_blockers, point)
     }
 
     pub(super) fn reload_player_costume(
@@ -12171,6 +12217,59 @@ mod tests {
         assert!(!s.set_object_position("nope", 0.0, 0.0, 0.0));
         assert!(!s.set_object_position_and_yaw("nope", 0.0, 0.0, 0.0, 0.0));
         assert!(!s.reset_object("nope"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m11_random_placement_blockers_follow_authored_class() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/M11/1/1.evf")
+            .unwrap();
+        let events = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let mut admitted = Vec::new();
+        for mut event in events.events {
+            let name = event.name.to_string().unwrap();
+            let triangles = placement_blocker_triangles(&event).unwrap();
+            if name == "ev_M11_1_3" {
+                assert!(triangles.is_empty());
+                event.event_class = 1;
+            } else {
+                admitted.push(name.clone());
+            }
+            let control = placement_blocker_triangles(&event).unwrap();
+            let point = control
+                .iter()
+                .map(|[a, b, c]| {
+                    Vec3::new(
+                        (a.x + b.x + c.x) / 3.,
+                        (a.y + b.y + c.y) / 3.,
+                        (a.z + b.z + c.z) / 3.,
+                    )
+                })
+                .find(|&point| placement_blocked(&control, point))
+                .unwrap_or_else(|| panic!("{name} lacks a vertical witness"));
+            assert_eq!(
+                placement_blocked(&triangles, point),
+                name != "ev_M11_1_3",
+                "{name}"
+            );
+        }
+        admitted.sort();
+        assert_eq!(
+            admitted,
+            [
+                "ev_M11_1_0",
+                "ev_M11_1_1",
+                "invalidArea1",
+                "invalidArea2",
+                "invalidArea3",
+                "invalidArea4"
+            ]
+        );
     }
 
     #[test]

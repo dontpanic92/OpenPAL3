@@ -24840,11 +24840,16 @@ results and substituted frame/matrix endpoints. It did not establish
 the exact collision geometry, the follow-up service's runtime effects,
 or live M11 behavior.
 
-OpenPAL4 selects the leader and shares the four-draw candidate and
-100-attempt limit, but `random_player_pos` uses one downward ray with
-depth at most 200 and writes the snapped transform directly. It lacks
-the independent blocker scan, size-scaled placement query, and native
-setter/follow-up boundary. This audit makes no runtime change.
+OpenPAL4's current-player host selects the leader and preserves the
+four-draw sequence and 100-attempt limit. It checks a vertical segment
+against cached class-1 EVF triangles before querying support on every
+attempt, including blocked candidates. Placement chooses the floating
+backend only when the leader has an active platform ride in the port;
+otherwise it queries the static floor. It uses diameter-scaled
+rise/drop without comparing backends or changing ownership. On success
+it writes the returned position and queues that point for the minimap,
+without a floor refresh. Indexed random placement keeps its separate
+behavior.
 
 ##### M11/1 blocker records and placement backends
 
@@ -24902,12 +24907,10 @@ The loose M11/1 `GameObjs.gob` has 25 records, including kind-5
 default establish a static baseline, not a measurement of the active
 owner or full registration at the live timer callback. The replay
 does not establish arbitrary RenderWare intersection behavior or
-exact endpoint ties. In OpenPAL4, `scene.rs` movement EVF admission
-cannot substitute for the class-1 registry; `field_picker.rs` supplies
-triangle math, not admission. The support helper in `platforms.rs`
-and its floor-refresh caller in `game_context.rs` do not by themselves
-establish the active-owner-only contract. The post-setter call
-`0x0040de60` is minimap publication, not that floor refresh.
+exact endpoint ties. The port's separate placement cache does not
+depend on movement callback binding or visibility toggles. Its
+active-owner mapping is based on its platform-ride state, not a
+measurement of retail timer-time ownership.
 
 #### Current-player XYZ getters (slots 190–192)
 

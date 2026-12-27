@@ -518,6 +518,22 @@ pub(super) fn floating_floor_hit(
     floating_floor_contact(world, origin).map(|(entity, hit)| (entity, hit.depth))
 }
 
+pub(super) fn placement_support(
+    world: &CollisionWorldComponent,
+    floating: bool,
+    point: Vec3,
+    rise: f32,
+    drop: f32,
+) -> Option<Vec3> {
+    let origin = Vec3::new(point.x, point.y + rise, point.z);
+    let depth = if floating {
+        floating_floor_hit(world, &origin).map(|(_, depth)| depth)
+    } else {
+        world.static_floor_depth(&origin)
+    }?;
+    (depth <= rise + drop).then(|| Vec3::new(point.x, origin.y - depth, point.z))
+}
+
 fn floating_floor_contact(
     world: &CollisionWorldComponent,
     origin: &Vec3,

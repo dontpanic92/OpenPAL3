@@ -1691,6 +1691,35 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn random_current_player_pos(&self, min_dist: f32, max_dist: f32) {
+        if !min_dist.is_finite() || !max_dist.is_finite() {
+            log::warn!("giPlayerCurrentRandomPosition: non-finite distance");
+            return;
+        }
+        let leader = self.leader();
+        let scene = self.scene.borrow();
+        let Some(player) = scene.try_get_player(leader) else {
+            log::warn!("giPlayerCurrentRandomPosition: invalid leader slot {leader}");
+            return;
+        };
+        let transform = player.transform();
+        let base = transform.borrow().position();
+        let game = scene
+            .game_context
+            .as_ref()
+            .map(|game| game.inner::<super::game_context::Pal4GameContext>());
+        let random = self.loader.crt_random();
+        for _ in 0..100 {
+            let candidate = random.player_position_candidate(base, min_dist, max_dist);
+            let blocked = scene.random_placement_blocked(candidate);
+            let support = game.and_then(|game| game.random_placement_support(leader, candidate));
+            if let (false, Some(position), Some(game)) = (blocked, support, game) {
+                game.publish_random_placement(&player, position);
+                return;
+            }
+        }
+    }
+
     pub fn enable_player(&mut self, player: usize, enable: bool) {
         let player = self.scene.borrow().get_player(player);
         player.set_visible(enable);

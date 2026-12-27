@@ -1290,6 +1290,17 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 7., 0.));
+    let candidate = Vec3::new(0., 8., 0.);
+    assert_eq!(
+        placement_support(world, false, candidate, 3., 5.).map(|point| point.y),
+        Some(7.)
+    );
+    assert_eq!(
+        placement_support(world, true, candidate, 3., 5.).map(|point| point.y),
+        Some(10.)
+    );
+    assert!(placement_support(world, true, candidate, 1., 1.25).is_none());
+    assert!(placement_support(world, false, candidate, 3., 0.5).is_none());
     assert_eq!(context.movement_ground(0, Vec3::new(0., 0., 0.)), Some(10.));
     let just_below = Vec3::new(0., -2. * f32::EPSILON, 0.);
     assert_eq!(

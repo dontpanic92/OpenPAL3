@@ -63,6 +63,14 @@ impl EvfEvent {
         self.atomic_mesh().map(Some)
     }
 
+    pub fn placement_blocker_mesh(&self) -> anyhow::Result<Option<EvfAtomicMesh>> {
+        if self.event_class == 1 {
+            self.atomic_mesh().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn atomic_mesh(&self) -> anyhow::Result<EvfAtomicMesh> {
         let mut reader = Cursor::new(self.chunk.mesh_payload.as_slice());
         ensure!(

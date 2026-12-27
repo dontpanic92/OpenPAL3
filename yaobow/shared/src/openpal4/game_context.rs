@@ -509,6 +509,26 @@ impl Pal4GameContext {
             .is_some_and(|ride| ride.belongs_to(leader))
     }
 
+    pub(super) fn random_placement_support(&self, leader: usize, point: Vec3) -> Option<Vec3> {
+        let diameter = *self.player_diameters.get().get(leader)?;
+        if !diameter.is_finite() || diameter <= 0. {
+            return None;
+        }
+        let world = self.scene.collision_world();
+        super::platforms::placement_support(
+            world.inner::<CollisionWorldComponent>(),
+            self.has_floating_support(leader),
+            point,
+            0.35 * diameter,
+            2.53 * diameter,
+        )
+    }
+
+    pub(super) fn publish_random_placement(&self, player: &ComRc<IEntity>, position: Vec3) {
+        player.transform().borrow_mut().set_position(&position);
+        self.record_mechanism_minimap_position(position);
+    }
+
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
         self.resolve_walk_step(leader, from, step, false)
     }
@@ -945,6 +965,27 @@ mod tests {
             vec![0, 1, 2, 0, 2, 3],
         );
         walls
+    }
+
+    #[test]
+    fn random_placement_publishes_xyz_and_the_matching_minimap_point() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        game.set_session(Rc::downgrade(&session));
+        let actor = radiance::scene::CoreEntity::create("player".into(), true);
+        let position = Vec3::new(29., 65., -17.);
+        game.publish_random_placement(&actor, position);
+        let actual = actor.transform().borrow().position();
+        assert_eq!([actual.x, actual.y, actual.z], [29., 65., -17.]);
+        assert_eq!(
+            session.borrow().take_minimap_updates(),
+            [super::super::session::MinimapUpdate::MechanismPosition {
+                x: actual.x,
+                z: actual.z,
+                exploring: true,
+            }]
+        );
     }
 
     #[test]

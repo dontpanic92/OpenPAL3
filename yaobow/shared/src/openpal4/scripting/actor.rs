@@ -169,7 +169,7 @@ pub(super) fn player_current_random_position(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, min_dist: f32, max_dist: f32);
-    vm.vm_context.random_player_pos(-1, min_dist, max_dist);
+    vm.vm_context.random_current_player_pos(min_dist, max_dist);
     Pal4FunctionState::Completed
 }
 
