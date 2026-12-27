@@ -15,7 +15,11 @@ use radiance::utils::free_view::FreeViewController;
 use shared::GameType;
 
 #[cfg(feature = "agent")]
+use radiance::scene::{CoreScene, SceneCaptureClock};
+#[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
+#[cfg(feature = "agent")]
+use std::time::Duration;
 
 use super::context::Pal5ScriptContext;
 use super::world::{Pal5WorldRuntime, StoryStepOutcome};
@@ -27,6 +31,8 @@ pub struct Pal5StoryDirector {
     /// `update` honours pause / fixed-step and fast-forward.
     #[cfg(feature = "agent")]
     agent_bridge: Option<Rc<AgentBridge>>,
+    #[cfg(feature = "agent")]
+    capture_elapsed: Cell<Duration>,
 
     /// Free-fly debug camera, toggled with the `` ` ``/tilde key. While
     /// active the director freezes the plot (the Lua VM and scripted
@@ -79,6 +85,8 @@ impl Pal5StoryDirector {
             world,
             #[cfg(feature = "agent")]
             agent_bridge,
+            #[cfg(feature = "agent")]
+            capture_elapsed: Cell::new(Duration::ZERO),
             debug_cam: Cell::new(false),
             free_view,
             input,
@@ -173,12 +181,45 @@ impl Pal5StoryDirector {
         let remote = false;
         self.debug_cam.get() || remote
     }
+
+    #[cfg(feature = "agent")]
+    fn publish_capture_clock(&self, advance: bool, dt: f32) {
+        let Some(bridge) = &self.agent_bridge else {
+            return;
+        };
+        let clock = if bridge.paused.get() {
+            let step = advance.then_some(dt);
+            if let Some(step) = step {
+                let elapsed = self.capture_elapsed.get();
+                self.capture_elapsed
+                    .set(elapsed.saturating_add(Duration::from_secs_f32(step)));
+            }
+            Some(SceneCaptureClock {
+                step,
+                elapsed: self.capture_elapsed.get(),
+            })
+        } else {
+            self.capture_elapsed.set(Duration::ZERO);
+            None
+        };
+        if let Some(scene) = self.scene_manager.scene() {
+            scene.inner::<CoreScene>().set_capture_clock(clock);
+        }
+    }
 }
 
 impl IDirectorImpl for Pal5StoryDirector {
     fn activate(&self) {}
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        #[cfg(feature = "agent")]
+        let (advance, effective_dt) = self
+            .agent_bridge
+            .as_ref()
+            .map_or((true, delta_sec), |b| b.effective_dt(delta_sec));
+        #[cfg(not(feature = "agent"))]
+        let (advance, effective_dt) = (true, delta_sec);
+
         // Free-fly debug camera (toggled with `~`): when active, freeze
         // the plot entirely — skip the script context update and the VM
         // so neither the story nor the scripted camera advance — and
@@ -189,22 +230,13 @@ impl IDirectorImpl for Pal5StoryDirector {
                 self.free_view.update(scene, delta_sec);
             }
             let context = self.world.context();
-            context.borrow_mut().update_camera_effects(delta_sec);
+            context.borrow_mut().update_camera_effects(effective_dt);
             context.borrow().update_wide_screen();
             self.draw_debug_cam_overlay();
+            #[cfg(feature = "agent")]
+            self.publish_capture_clock(advance, effective_dt);
             return None;
         }
-
-        // Pause / fixed-step gating: when an agent bridge is present
-        // and paused, `advance` is false and `effective_dt` is 0, so
-        // the script clock freezes until a `/v1/time/step` is queued.
-        #[cfg(feature = "agent")]
-        let (advance, effective_dt) = self
-            .agent_bridge
-            .as_ref()
-            .map_or((true, delta_sec), |b| b.effective_dt(delta_sec));
-        #[cfg(not(feature = "agent"))]
-        let (advance, effective_dt) = (true, delta_sec);
 
         if self.return_to_title.is_some() && self.world.context().borrow().game() == GameType::PAL5Q
         {
@@ -223,22 +255,27 @@ impl IDirectorImpl for Pal5StoryDirector {
         let fast_forward = false;
 
         let cutscene_skip = self.input.borrow().get_key_state(Key::Numpad0).pressed();
-        match self
-            .world
-            .step_story(effective_dt, advance, fast_forward, cutscene_skip)
-        {
-            StoryStepOutcome::Continue => None,
-            StoryStepOutcome::RestartRequested => {
-                let Some(create) = &self.return_to_title else {
-                    log::error!("PAL5: story director has no title return factory");
-                    self.world.finish_story_frame(effective_dt);
-                    return None;
-                };
-                self.world.stop_presentation();
-                self.scene_manager.unload_all_scenes();
-                Some(create(self.title_water_time.get()))
-            }
-        }
+        let transition =
+            match self
+                .world
+                .step_story(effective_dt, advance, fast_forward, cutscene_skip)
+            {
+                StoryStepOutcome::Continue => None,
+                StoryStepOutcome::RestartRequested => {
+                    if let Some(create) = &self.return_to_title {
+                        self.world.stop_presentation();
+                        self.scene_manager.unload_all_scenes();
+                        Some(create(self.title_water_time.get()))
+                    } else {
+                        log::error!("PAL5: story director has no title return factory");
+                        self.world.finish_story_frame(effective_dt);
+                        None
+                    }
+                }
+            };
+        #[cfg(feature = "agent")]
+        self.publish_capture_clock(advance, effective_dt);
+        transition
     }
 
     fn deactivate(&self) {}

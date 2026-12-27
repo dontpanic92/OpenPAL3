@@ -7,7 +7,8 @@ use crosscom::ComRc;
 
 use crate::{
     comdef::{IComponentImpl, IEntity, IEntityExt, IHAnimBoneComponentImpl},
-    math::{Mat44, Quaternion, Vec3},
+    math::{Mat44, Quaternion, Transform, Vec3},
+    scene::CoreEntity,
 };
 
 use super::skinned_mesh::AnimKeyFrame;
@@ -184,7 +185,7 @@ fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Ma
 }
 
 impl HAnimBoneProps {
-    pub fn update(&mut self, entity: ComRc<IEntity>, delta_sec: f32) {
+    fn update(&mut self, transform: &RefCell<Transform>, delta_sec: f32) {
         // `clear_animation` installs an empty track, and some shipped
         // animations carry fewer tracks than the armature has bones.
         // A bone with no keys simply keeps whatever pose it has.
@@ -212,12 +213,16 @@ impl HAnimBoneProps {
             if let Some(offset) = &self.local_rotation_offset {
                 matrix.multiply(offset);
             }
-            entity.transform().borrow_mut().set_matrix(matrix);
+            transform.borrow_mut().set_matrix(matrix);
         }
     }
 }
 
 impl HAnimBoneComponent {
+    fn local_transform(&self) -> &RefCell<Transform> {
+        self.entity.inner::<CoreEntity>().local_transform_cell()
+    }
+
     pub fn set_interpolator(&self, interpolator: Rc<dyn BoneInterpolator>) {
         self.props.borrow_mut().interpolator = interpolator;
     }
@@ -229,7 +234,7 @@ impl HAnimBoneComponent {
     pub fn sample_at(&self, time: f32) {
         let mut props = self.props.borrow_mut();
         props.last_time = time;
-        props.update(self.entity.clone(), 0.);
+        props.update(self.local_transform(), 0.);
     }
 
     pub(super) fn start_pose(&self) -> Option<AnimKeyFrame> {
@@ -292,7 +297,7 @@ impl HAnimBoneComponent {
         let mut props = self.props.borrow_mut();
         if !props.track.frames.is_empty() {
             props.last_time = 0.;
-            props.update(self.entity.clone(), 0.);
+            props.update(self.local_transform(), 0.);
             props.track = BoneKeyframeTrack::default();
             props.max_time = 0.;
         }
@@ -344,13 +349,13 @@ impl IComponentImpl for HAnimBoneComponent {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, delta_sec: f32) {
-        if self.armature_clock.get() || self.props.borrow().track.frames.is_empty() {
+        if self.armature_clock.get() {
             return;
         }
 
         self.props
             .borrow_mut()
-            .update(self.entity.clone(), delta_sec);
+            .update(self.local_transform(), delta_sec);
     }
 }
 

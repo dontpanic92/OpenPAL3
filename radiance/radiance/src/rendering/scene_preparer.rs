@@ -202,6 +202,13 @@ pub trait ScenePreparer {
         None
     }
 
+    /// Opt in to early rigid producer rejection. The predicate must exclude
+    /// entities that need deferred evaluation, even when outside all views.
+    /// Changes to the predicate's result must invalidate the entity's render bounds.
+    fn rigid_producer_filter(&self) -> Option<fn(&crate::scene::CoreEntity) -> bool> {
+        None
+    }
+
     /// Called once at the start of view culling/bucketing, before any entities
     /// are evaluated.
     fn begin_view_culling(&self, _camera: &Camera, _frustum: &Frustum) {}

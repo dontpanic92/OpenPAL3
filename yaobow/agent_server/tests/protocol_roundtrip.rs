@@ -63,6 +63,7 @@ fn every_command_roundtrips() {
         }),
         AgentCommand::GetSceneTriggers,
         AgentCommand::GetSceneObjects,
+        AgentCommand::GetActorPoses,
         AgentCommand::GetScriptGlobals(ScriptGlobalsParams {
             start: 0,
             limit: None,
@@ -166,6 +167,7 @@ fn every_response_roundtrips() {
             },
             fast_forward: false,
             paused: true,
+            pending_steps: Some(0),
             current_script_fn: Some("q01_01_main".into()),
             script_running: true,
             movie_playing: false,
@@ -178,6 +180,11 @@ fn every_response_roundtrips() {
             camera_eye: [10.0, 20.0, 30.0],
             camera_target: [1.0, 2.0, 3.0],
             leap_zone_contact: Some(true),
+        }),
+        AgentResponse::ActorPoses(agent_server::protocol::ActorPosesSnapshot {
+            frame: 7,
+            scene: "mingzhou".into(),
+            actors: Vec::new(),
         }),
         AgentResponse::Log(LogTailResponse {
             next_seq: 7,

@@ -192,6 +192,18 @@ fn deferred_child_replacement_keeps_order_and_swaps_lifecycle_once() {
     );
     parent.attach(sibling.clone());
     parent.attach(old.clone());
+    #[cfg(vulkan)]
+    let (scene, original_roster) = {
+        use crate::{rendering::RenderingComponent, scene::CoreScene};
+
+        for entity in [&old, &new] {
+            entity.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
+        }
+        let scene = CoreScene::new();
+        crate::comdef::ISceneImpl::add_entity(&scene, parent.clone());
+        let roster = scene.visible_render_roster();
+        (scene, roster)
+    };
     let parent_copy = parent.clone();
     let old_copy = old.clone();
     let new_copy = new.clone();
@@ -225,6 +237,15 @@ fn deferred_child_replacement_keeps_order_and_swaps_lifecycle_once() {
     );
     assert_eq!(parent.children()[0].ptr_value(), sibling.ptr_value());
     assert_eq!(parent.children()[1].ptr_value(), new.ptr_value());
+    #[cfg(vulkan)]
+    {
+        let updated = scene.visible_render_roster();
+        assert_eq!(original_roster.entries.len(), 1);
+        assert_eq!(updated.entries.len(), 1);
+        assert_eq!(original_roster.entries[0].1.ptr_value(), old.ptr_value());
+        assert_eq!(updated.entries[0].0, 2);
+        assert_eq!(updated.entries[0].1.ptr_value(), new.ptr_value());
+    }
     parent.remove_component(test_uuid(2));
     parent.unload();
 }
@@ -264,6 +285,54 @@ fn detached_bone_dispatch_keeps_child_order_and_honors_removal() {
         assert_eq!(snapshot(&events), expected);
         child.remove_component(test_uuid(1));
     }
+}
+
+#[test]
+fn capture_clock_steps_once_and_still_publishes_paused_edits() {
+    use crate::{
+        math::Vec3,
+        scene::{CoreEntity, CoreScene, IEntityExt, SceneCaptureClock},
+    };
+    use std::time::Duration;
+
+    let scene = CoreScene::create();
+    let core = scene.inner::<CoreScene>();
+    let entity = CoreEntity::create("sample".into(), true);
+    let ticks = Rc::new(RefCell::new(Vec::new()));
+    let record = |label| {
+        let ticks = ticks.clone();
+        make_recording_component_with_hooks(
+            label,
+            Rc::new(RefCell::new(Vec::new())),
+            ComponentHooks {
+                on_updating: Some(Box::new(move |dt| ticks.borrow_mut().push((label, dt)))),
+                ..Default::default()
+            },
+        )
+    };
+    entity.add_component(test_uuid(1), record("entity"));
+    scene.add_component(test_uuid(2), record("scene"));
+    scene.add_entity(entity.clone());
+
+    let elapsed = Duration::from_millis(20);
+    core.set_capture_clock(Some(SceneCaptureClock {
+        step: Some(0.02),
+        elapsed,
+    }));
+    scene.update(0.1);
+    entity
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(4.0, 0.0, 0.0));
+    scene.update(0.1);
+    assert_eq!(*ticks.borrow(), [("entity", 0.02), ("scene", 0.02)]);
+    assert_eq!(entity.world_transform().position().x, 4.0);
+    assert_eq!(core.capture_elapsed(), Some(elapsed));
+
+    core.set_capture_clock(None);
+    scene.update(0.1);
+    assert_eq!(&ticks.borrow()[2..], &[("entity", 0.1), ("scene", 0.1)]);
+    assert_eq!(core.capture_elapsed(), None);
 }
 
 #[test]
@@ -345,8 +414,9 @@ fn descendant_skin_update_reads_the_same_pose_as_the_socket() {
     use crate::components::mesh::skinned_mesh::{
         AnimKeyFrame, ArmatureComponent, HAnimBoneComponent, IArmatureComponentExt,
     };
-    use crate::math::{Quaternion, Transform, Vec3};
-    use crate::scene::CoreEntity;
+    use crate::math::{Mat44, Quaternion, Transform, Vec3};
+    use crate::scene::{CoreEntity, CoreScene, SceneCaptureClock};
+    use std::time::Duration;
 
     let actor = CoreEntity::create("actor".into(), true);
     let bone = CoreEntity::create("bone".into(), false);
@@ -425,6 +495,51 @@ fn descendant_skin_update_reads_the_same_pose_as_the_socket() {
 
     actor.update(0.5);
     assert!((sampled.borrow().unwrap()[0][3] - 6.0).abs() < 1e-5);
+
+    let scene = CoreScene::create();
+    scene.add_entity(actor);
+    let core = scene.inner::<CoreScene>();
+    core.set_capture_clock(Some(SceneCaptureClock {
+        step: None,
+        elapsed: Duration::ZERO,
+    }));
+    scene.update(0.5);
+    let paused_socket = *socket.world_transform().matrix();
+    assert_eq!(paused_socket.floats(), sampled.borrow().unwrap().floats());
+
+    let attachment = CoreEntity::create("attachment".into(), true);
+    let mut local = Mat44::new_identity();
+    local[1][3] = 2.0;
+    attachment.transform().borrow_mut().set_matrix(local);
+    socket.attach(attachment.clone());
+    scene.update(0.5);
+    assert_eq!(
+        socket.world_transform().matrix().floats(),
+        paused_socket.floats()
+    );
+    assert_eq!(
+        attachment.world_transform().matrix().floats(),
+        Mat44::multiplied(&paused_socket, &local).floats()
+    );
+
+    core.set_capture_clock(Some(SceneCaptureClock {
+        step: Some(0.5),
+        elapsed: Duration::from_millis(500),
+    }));
+    scene.update(0.01);
+    let stepped_socket = *socket.world_transform().matrix();
+    assert!((stepped_socket[0][3] - 7.0).abs() < 1e-5);
+    assert_eq!(sampled.borrow().unwrap().floats(), stepped_socket.floats());
+    let stepped_attachment = Mat44::multiplied(&stepped_socket, &local);
+    assert_eq!(
+        attachment.world_transform().matrix().floats(),
+        stepped_attachment.floats()
+    );
+    scene.update(0.2);
+    assert_eq!(
+        attachment.world_transform().matrix().floats(),
+        stepped_attachment.floats()
+    );
 }
 
 #[test]

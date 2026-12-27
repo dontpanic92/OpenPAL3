@@ -14,6 +14,9 @@ use std::rc::Rc;
 
 use super::mutation::{ComponentBag, MutationQueue};
 
+#[cfg(vulkan)]
+type BoundsObservers = Vec<(std::rc::Weak<RefCell<Vec<usize>>>, usize)>;
+
 enum EntityPendingChange {
     AddComponent(Uuid, ComRc<IComponent>),
     RemoveComponent(Uuid),
@@ -28,6 +31,8 @@ pub struct CoreEntity {
     loaded: Cell<bool>,
     mutations: MutationQueue<EntityPendingChange>,
     props: RefCell<CoreEntityProps>,
+    #[cfg(vulkan)]
+    render_bounds_observers: std::cell::OnceCell<Box<RefCell<BoundsObservers>>>,
 }
 
 pub struct CoreEntityProps {
@@ -62,6 +67,8 @@ impl CoreEntity {
             components: ComponentBag::new(),
             loaded: Cell::new(false),
             mutations: MutationQueue::new(),
+            #[cfg(vulkan)]
+            render_bounds_observers: Default::default(),
             props: RefCell::new(CoreEntityProps {
                 name,
                 tags: HashSet::new(),
@@ -81,6 +88,31 @@ impl CoreEntity {
 
     pub(crate) fn invalidate_world_transform(&self) {
         self.props_mut().last_local_version = 0;
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn watch_render_bounds(&self, changes: &Rc<RefCell<Vec<usize>>>, slot: usize) {
+        let mut observers = self
+            .render_bounds_observers
+            .get_or_init(Default::default)
+            .borrow_mut();
+        observers.retain(|(observer, _)| observer.strong_count() != 0);
+        observers.push((Rc::downgrade(changes), slot));
+    }
+
+    /// Notify the render index that presentation state may have changed culling eligibility.
+    pub fn invalidate_render_bounds(&self) {
+        #[cfg(vulkan)]
+        if let Some(observers) = self.render_bounds_observers.get() {
+            observers.borrow_mut().retain(|(observer, slot)| {
+                if let Some(changes) = observer.upgrade() {
+                    changes.borrow_mut().push(*slot);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
     }
 
     /// Add a world-axis displacement after composing this entity with its parent.
@@ -141,6 +173,8 @@ impl CoreEntity {
         }
         new.inner::<CoreEntity>().invalidate_world_transform();
         self.props_mut().children[index] = new.clone();
+        #[cfg(vulkan)]
+        super::invalidate_render_roster();
         if self.loaded.get() {
             old.unload();
             new.load();
@@ -152,15 +186,25 @@ impl CoreEntity {
             let props = self.props();
             props.children.iter().position(|e| e.name() == name)
         };
-        position.map(|p| self.props_mut().children.remove(p))
+        position.map(|p| {
+            #[cfg(vulkan)]
+            super::invalidate_render_roster();
+            self.props_mut().children.remove(p)
+        })
     }
 
     fn attach_child_immediate(&self, child: ComRc<IEntity>) {
         child.inner::<CoreEntity>().invalidate_world_transform();
         self.props_mut().children.push(child);
+        #[cfg(vulkan)]
+        super::invalidate_render_roster();
     }
 
     fn apply_or_queue_add_component(&self, uuid: Uuid, component: ComRc<IComponent>) {
+        #[cfg(vulkan)]
+        if uuid == crate::comdef::IBillboardComponent::uuid() {
+            self.invalidate_render_bounds();
+        }
         if self.mutations.is_iterating() {
             self.mutations
                 .enqueue(EntityPendingChange::AddComponent(uuid, component));
@@ -267,6 +311,10 @@ impl CoreEntity {
 
     pub fn transform(&self) -> Rc<RefCell<Transform>> {
         self.transform.clone()
+    }
+
+    pub(crate) fn local_transform_cell(&self) -> &RefCell<Transform> {
+        &self.transform
     }
 
     pub fn world_transform(&self) -> Transform {
@@ -449,6 +497,7 @@ impl CoreEntity {
                 .any(|(old, new)| old.to_bits() != new.to_bits())
             {
                 props.world_transform.set_matrix(world);
+                self.invalidate_render_bounds();
             }
             props.last_local_version = local_version;
         }
@@ -477,12 +526,37 @@ impl CoreEntity {
         }
     }
 
+    #[cfg(vulkan)]
+    pub(super) fn collect_render_subtree(
+        entity: &ComRc<IEntity>,
+        roster: &mut super::VisibleRenderRoster,
+    ) {
+        let props = entity.inner::<Self>().props();
+        if !props.visible {
+            return;
+        }
+        let index = roster.visible_count;
+        roster.visible_count += 1;
+        if props.rendering_component.is_some() {
+            roster.entries.push((index, entity.clone()));
+        }
+        for child in &props.children {
+            Self::collect_render_subtree(child, roster);
+        }
+    }
+
     pub fn get_rendering_component(&self) -> Option<Rc<RenderingComponent>> {
         self.props().rendering_component.clone()
     }
 
     pub fn set_rendering_component(&self, component: Option<Rc<RenderingComponent>>) {
-        self.props_mut().rendering_component = component;
+        let mut props = self.props_mut();
+        #[cfg(vulkan)]
+        if props.rendering_component.is_some() != component.is_some() {
+            super::invalidate_render_roster();
+        }
+        props.rendering_component = component;
+        self.invalidate_render_bounds();
     }
 }
 
@@ -600,6 +674,8 @@ impl IEntityImpl for CoreEntity {
 
         self.props_mut().rendering_component = None;
         self.props_mut().children.clear();
+        #[cfg(vulkan)]
+        super::invalidate_render_roster();
     }
 
     fn update(&self, delta_sec: f32) -> crosscom::Void {
@@ -611,7 +687,12 @@ impl IEntityImpl for CoreEntity {
     }
 
     fn set_visible(&self, visible: bool) -> () {
-        self.props_mut().visible = visible;
+        let mut props = self.props_mut();
+        if props.visible != visible {
+            props.visible = visible;
+            #[cfg(vulkan)]
+            super::invalidate_render_roster();
+        }
     }
 
     fn attach(&self, child: ComRc<IEntity>) -> () {

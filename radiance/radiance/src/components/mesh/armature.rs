@@ -555,8 +555,15 @@ impl ArmatureComponent {
 
     fn publish_detached_pose(&self) {
         let _timer = crate::perf::timer("mesh.armature_publish_ns");
-        self.root_bone.update_world_transform(&Transform::new());
-        for (bone, frame) in self.frame_mirrors.borrow().iter() {
+        crate::perf::time("mesh.armature_world_propagation_ns", || {
+            self.root_bone.update_world_transform(&Transform::new());
+        });
+        let mirrors = self.frame_mirrors.borrow();
+        if mirrors.is_empty() {
+            return;
+        }
+        let _socket_timer = crate::perf::timer("mesh.armature_frame_mirrors_ns");
+        for (bone, frame) in mirrors.iter() {
             let mat = bone.transform().borrow().matrix().clone();
             frame.transform().borrow_mut().set_matrix(mat);
         }

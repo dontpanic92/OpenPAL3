@@ -50,6 +50,7 @@ pub struct VulkanRenderObject {
     /// character's head vanishing while it sits on a bed).
     local_centroid: Cell<[f32; 3]>,
     local_aabb: Cell<Option<([f32; 3], [f32; 3])>>,
+    tracked_rigid_group: Cell<bool>,
 }
 
 struct ShadowPose {
@@ -204,6 +205,7 @@ impl RenderObject for VulkanRenderObject {
         ) {
             return false;
         }
+        self.invalidate_rigid_group();
         let state = self.color_override.get_or_init(|| ColorOverride {
             color: Cell::new(None),
             material: Rc::new((*self.material).clone()),
@@ -223,6 +225,7 @@ impl RenderObject for VulkanRenderObject {
         if !value.is_finite() || !self.material.program_spec().supports_actor_alpha_tint() {
             return false;
         }
+        self.invalidate_rigid_group();
         let state = self.actor_override.get_or_init(|| ActorOverride {
             alpha: Cell::new(None),
             tint: Cell::new(None),
@@ -234,6 +237,7 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn set_custom_material_flag_y(&self, value: f32) {
+        self.invalidate_rigid_group();
         let material = self
             .custom_param_material
             .get_or_init(|| Rc::new((*self.material).clone()));
@@ -265,6 +269,7 @@ impl RenderObject for VulkanRenderObject {
         {
             return false;
         }
+        self.invalidate_rigid_group();
         let state = self.actor_override.get_or_init(|| ActorOverride {
             alpha: Cell::new(None),
             tint: Cell::new(None),
@@ -308,12 +313,14 @@ impl RenderObject for VulkanRenderObject {
         if clip.center != center {
             return false;
         }
+        self.invalidate_rigid_group();
         clip.distance.set(distance);
         clip.enabled.set(true);
         true
     }
 
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
+        self.invalidate_rigid_group();
         self.weighted_pose.borrow_mut().take();
         updater(self.vertices.borrow_mut());
         self.vertex_revision
@@ -324,6 +331,7 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn update_shadow_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
+        self.invalidate_rigid_group();
         if let Some(shadow) = self.first_joint_shadow.get() {
             shadow.palette.borrow_mut().take();
         }
@@ -428,6 +436,7 @@ impl VulkanRenderObject {
             descriptor_manager: descriptor_manager.clone(),
             local_centroid: Cell::new(local_centroid),
             local_aabb: Cell::new(local_aabb),
+            tracked_rigid_group: Cell::new(false),
         })
     }
 
@@ -473,6 +482,11 @@ impl VulkanRenderObject {
         self.host_dynamic || self.vertex_revision.get() != 0
     }
 
+    pub(crate) fn is_water_surface(&self) -> bool {
+        // Runtime material variants keep the base program's surface role.
+        self.material.program_spec().surface_role() == crate::rendering::SurfaceRole::Water
+    }
+
     pub(super) fn has_static_culling_bounds(&self) -> bool {
         let program = self.material.program_spec();
         !self.has_dynamic_vertices()
@@ -480,6 +494,31 @@ impl VulkanRenderObject {
             && self.grass_material.get().is_none()
             && program.billboard_mode() != crate::rendering::BillboardMode::ViewAligned
             && program.surface_role() != crate::rendering::SurfaceRole::GrassWind
+    }
+
+    pub(super) fn can_group_rigid_bounds(&self) -> bool {
+        let program = self.material.program_spec();
+        self.has_static_culling_bounds()
+            && self.first_joint_shadow.get().is_none()
+            && self.weighted_skin.get().is_none()
+            && self.camera_clip.get().is_none()
+            && self.actor_override.get().is_none()
+            && self.color_override.get().is_none()
+            && self.custom_param_material.get().is_none()
+            && self.material.key().depth != crate::rendering::DepthMode::Skybox
+            && !self.material.params().visibility_background
+            && program.billboard_mode() == crate::rendering::BillboardMode::None
+            && !self.is_water_surface()
+    }
+
+    pub(super) fn track_rigid_group_membership(&self) {
+        self.tracked_rigid_group.set(true);
+    }
+
+    fn invalidate_rigid_group(&self) {
+        if self.tracked_rigid_group.replace(false) {
+            super::rigid_group::invalidate_membership();
+        }
     }
 
     pub fn vertex_revision(&self) -> u64 {
@@ -502,6 +541,7 @@ impl VulkanRenderObject {
         if self.material.shadow_samples_alpha() && source.tex_coord(0).is_none() {
             return false;
         }
+        self.invalidate_rigid_group();
         let shadow = self.first_joint_shadow.get_or_init(|| FirstJointShadow {
             vertices: (0..source.count())
                 .map(|i| {
@@ -551,6 +591,7 @@ impl VulkanRenderObject {
         influence_count: u32,
         bounds: ([f32; 3], [f32; 3]),
     ) {
+        self.invalidate_rigid_group();
         let vertices = self.weighted_skin.get_or_init(|| {
             (0..bind.count())
                 .map(|i| {

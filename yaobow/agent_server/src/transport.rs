@@ -395,6 +395,7 @@ fn handle_request(
     // GET /v1/script/trace/drain.
     let command = match (method.clone(), url.as_str()) {
         (Method::Get, "/v1/state") => Ok(AgentCommand::GetState),
+        (Method::Get, "/v1/capture/actor_poses") => Ok(AgentCommand::GetActorPoses),
         (Method::Get, "/v1/screenshot") => Ok(AgentCommand::Screenshot),
         (Method::Get, "/v1/scene/triggers") => Ok(AgentCommand::GetSceneTriggers),
         (Method::Get, "/v1/scene/objects") => Ok(AgentCommand::GetSceneObjects),

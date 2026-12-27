@@ -23,6 +23,8 @@ mod instance;
 mod light_scatter;
 mod logical_target;
 mod material;
+mod producer_index;
+pub(crate) mod rigid_group;
 mod static_prop_index;
 // The actor projector will wire this offscreen pass into the frame recorder.
 #[cfg_attr(not(test), allow(dead_code))]

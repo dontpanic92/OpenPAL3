@@ -211,6 +211,31 @@ runs one fixed-step frame per real frame of pending budget; long-
 running scripted waits (`giWait`) still consume their own simulated
 time, so issue `fast_forward` if you want a hard skip.
 
+For PAL5 and PAL5Q, pause also holds scene/entity updates and the
+Vulkan scene clock. Entering a new pause interval starts the capture
+shader clock at zero; each queued step advances it by `dt`. Resume
+restores ordinary frame timing. With the debug camera enabled, camera
+input still works and steps advance scene effects and animation, but
+the story remains frozen. `step` queues work rather than waiting for a
+presented frame: poll `/v1/state` until `paused` is true and
+`pending_steps` is zero before requesting a screenshot. The `frame`
+counter can advance while paused, and the drained queue is not a
+guarantee that the renderer presented a new image.
+
+After `/v1/load` in PAL5 or PAL5Q, `script_running` includes queued
+map initialization, not just a script already executing. To let it
+finish under pause, turn off debug camera and advance fixed steps
+before placing the comparison camera.
+
+`GET /v1/capture/actor_poses` (PAL5/PAL5Q) reads the current published
+actor transforms on the game thread. It requires a paused, initialized
+scene with no queued steps, running scripts, or fast-forward. Players
+are keyed by role ID and NPCs by script handle; bones are listed in
+armature order with mounted descendants nested under their parent.
+Compare the scene and actor data across runs, not the process-local
+`frame` value. This inventory does not include all scene effects,
+render options, or draw submissions.
+
 ### Persistence
 
 | Method | Path                                | Body                          |

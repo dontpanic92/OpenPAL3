@@ -1,3 +1,4 @@
+use super::culling::CullSource;
 use super::descriptor_managers::DescriptorManager;
 use super::helpers;
 use super::imgui::ImguiRenderer;
@@ -9,7 +10,7 @@ use super::{
     factory::VulkanComponentFactory,
     uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer},
 };
-use crate::comdef::{IEntity, IScene, ISceneExt};
+use crate::comdef::{IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
 use crate::scene::{Camera, CoreScene, SceneLightShading, Viewport};
 use crate::{
@@ -45,7 +46,7 @@ fn engine_elapsed() -> std::time::Duration {
     START.get_or_init(Instant::now).elapsed()
 }
 
-fn shader_time_seconds(elapsed: std::time::Duration) -> f32 {
+pub(super) fn shader_time_seconds(elapsed: std::time::Duration) -> f32 {
     // Wrap at 3600s: well within f32 precision and a multiple of common wind
     // periods, so the looping animation has no visible discontinuity.
     (elapsed.as_secs_f64() % 3600.0) as f32
@@ -204,16 +205,22 @@ impl RenderingEngine for VulkanRenderingEngine {
         // pure-script directors reaches the swapchain. We pass an empty
         // entity list and a default camera; record_command_buffers handles
         // the empty 3D pass (just clears) and the imgui pass is independent.
-        let (entities, camera) = match scene.as_ref() {
-            Some(s) => {
-                let entities =
-                    crate::perf::time("vulkan.render.collect_visible_entities_total_ns", || {
-                        s.visible_entities()
-                    });
-                (entities, Some(s.camera()))
-            }
-            None => (Vec::new(), None),
-        };
+        static USE_ROSTER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let use_roster = *USE_ROSTER.get_or_init(|| {
+            std::env::var_os("RADIANCE_RENDER_ROSTER").is_some_and(|value| value == "1")
+        });
+        let (entities, roster) = crate::perf::time(
+            "vulkan.render.collect_visible_entities_total_ns",
+            || match scene.as_ref() {
+                Some(s) if use_roster => (
+                    Vec::new(),
+                    Some(s.inner::<CoreScene>().visible_render_roster()),
+                ),
+                Some(s) => (s.visible_entities(), None),
+                None => (Vec::new(), None),
+            },
+        );
+        let camera = scene.as_ref().map(|s| s.camera());
         let lighting = match scene.as_ref() {
             Some(s) => Self::collect_scene_lights(s),
             None => SceneLightsSnapshot::default(),
@@ -226,7 +233,8 @@ impl RenderingEngine for VulkanRenderingEngine {
             .map(|s| s.lighting().custom_frame_params)
             .unwrap_or([[0.0; 4]; 5]);
         let secondary_fog = scene.as_ref().and_then(|s| s.lighting().secondary_fog);
-        crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
+        let visible_count = roster.as_ref().map_or(entities.len(), |r| r.visible_count);
+        crate::perf::gauge("vulkan.render.visible_entities", visible_count as u64);
 
         crate::perf::gauge(
             "vulkan.dub.allocated_slots",
@@ -239,7 +247,9 @@ impl RenderingEngine for VulkanRenderingEngine {
                 scene
                     .as_ref()
                     .is_none_or(|s| s.camera_distance_opt_enabled()),
-                entities,
+                roster
+                    .as_ref()
+                    .map_or(CullSource::Visible(&entities), CullSource::Roster),
                 lighting,
                 water_time,
                 custom_frame_params,
@@ -497,7 +507,10 @@ impl VulkanRenderingEngine {
             _,
             _,
         ) = Self::collect_scene_lights(&scene);
-        let elapsed = engine_elapsed();
+        let elapsed = scene
+            .inner::<CoreScene>()
+            .capture_elapsed()
+            .unwrap_or_else(engine_elapsed);
         target
             .draw_frame_mut()
             .set_elapsed_ms(elapsed.as_millis() as u64);
@@ -1011,7 +1024,7 @@ impl VulkanRenderingEngine {
         &mut self,
         camera: Option<&Camera>,
         camera_distance_opt_enabled: bool,
-        entities: Vec<ComRc<IEntity>>,
+        entities: CullSource<'_>,
         lighting: SceneLightsSnapshot,
         water_time: Option<f32>,
         custom_frame_params: [[f32; 4]; 5],
@@ -1095,7 +1108,7 @@ impl VulkanRenderingEngine {
             let _timer = crate::perf::timer("vulkan.render.bucketize_ns");
             let preparer = scene.map(CoreScene::scene_preparer);
             self.scratch.bucketize_with_skin_culling(
-                &entities,
+                entities,
                 cam,
                 camera_distance_opt_enabled,
                 shadow_sun,
@@ -1125,7 +1138,9 @@ impl VulkanRenderingEngine {
                 (draw, material)
             })
             .collect::<Vec<_>>();
-        let elapsed = engine_elapsed();
+        let elapsed = scene
+            .and_then(CoreScene::capture_elapsed)
+            .unwrap_or_else(engine_elapsed);
         self.draw_frames[frame].set_elapsed_ms(elapsed.as_millis() as u64);
         let updated_vros = crate::perf::time("vulkan.render.ubo_update_total_ns", || {
             let main_preparer = scene

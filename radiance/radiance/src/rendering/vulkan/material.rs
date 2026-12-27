@@ -219,7 +219,11 @@ impl VulkanMaterial {
     }
 
     pub(super) fn update_params(&self, params: MaterialParams) {
-        if params != self.params.get() {
+        let previous = self.params.get();
+        if params != previous {
+            if params.visibility_background != previous.visibility_background {
+                super::rigid_group::invalidate_membership();
+            }
             self.params.set(params);
             self.revision.set(self.revision.get().wrapping_add(1));
         }

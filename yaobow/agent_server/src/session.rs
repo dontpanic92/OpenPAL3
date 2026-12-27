@@ -108,6 +108,7 @@ impl AgentSession for NullAgentSession {
             dialog: DialogSnapshot::default(),
             fast_forward: false,
             paused: false,
+            pending_steps: None,
             current_script_fn: None,
             script_running: false,
             movie_playing: false,

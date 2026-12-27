@@ -47,12 +47,40 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
     match command {
         // --- generic bridge / observability -------------------------------
         C::GetState => AgentResponse::State(build_snapshot(ctx)),
+        C::GetActorPoses => {
+            let state = build_snapshot(ctx);
+            if !state.paused
+                || state.pending_steps != Some(0)
+                || state.fast_forward
+                || state.script_running
+                || state.scene.is_empty()
+            {
+                return AgentResponse::err(AgentError::bad_request(
+                    "PAL5 actor capture requires a paused, initialized scene with no pending steps",
+                ));
+            }
+            let Some(context) = &ctx.context else {
+                return AgentResponse::err(AgentError::bad_request("PAL5 scene not ready"));
+            };
+            AgentResponse::ActorPoses(agent_server::protocol::ActorPosesSnapshot {
+                frame: state.frame,
+                scene: state.scene,
+                actors: context.borrow().capture_actor_poses(),
+            })
+        }
         C::KeyInput(p) => handlers::handle_key_input(ctx.bridge, p),
         C::AxisInput(p) => handlers::handle_axis_input(ctx.bridge, p),
         C::MouseInput(p) => handlers::handle_mouse_input(ctx.bridge, p),
         C::PauseTime => handlers::handle_pause(ctx.bridge, true),
         C::ResumeTime => handlers::handle_pause(ctx.bridge, false),
-        C::StepTime(p) => handlers::handle_step(ctx.bridge, p),
+        C::StepTime(p) => {
+            if p.dt.is_some_and(|dt| {
+                !dt.is_finite() || (dt > 0.0 && std::time::Duration::try_from_secs_f32(dt).is_err())
+            }) {
+                return AgentResponse::err(AgentError::bad_request("invalid PAL5 step duration"));
+            }
+            handlers::handle_step(ctx.bridge, p)
+        }
         C::FastForward(p) => {
             ctx.bridge.fast_forward.set(p.on);
             AgentResponse::Ok
@@ -241,6 +269,7 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
     let mut snap = StateSnapshot {
         frame: ctx.bridge.frame.get(),
         paused: ctx.bridge.paused.get(),
+        pending_steps: Some(ctx.bridge.requested_steps.get()),
         fast_forward: ctx.bridge.fast_forward.get(),
         fps: ctx.bridge.fps_display.get(),
         dt: ctx.bridge.dt_display.get(),
@@ -270,6 +299,7 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
             .collect();
         snap.script_running = !context.is_finished()
             && (context.is_script_active()
+                || context.has_pending_script()
                 || context.is_movie_playing()
                 || context.is_battle_active()
                 || context.is_choice_active());
@@ -290,4 +320,46 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
     }
 
     snap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::input::{Axis, AxisState, InputEngine, KeyState, SyntheticInputBridge};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct IdleInput;
+
+    impl InputEngine for IdleInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    #[test]
+    fn snapshot_reports_step_queue_independently_of_frame_telemetry() {
+        let input = SyntheticInputBridge::new(Rc::new(RefCell::new(IdleInput)));
+        let bridge = Rc::new(AgentBridge::new(Rc::new(RefCell::new(input))));
+        let ctx = Pal5DispatchCtx {
+            bridge: &bridge,
+            context: None,
+        };
+        bridge.paused.set(true);
+        bridge.requested_steps.set(1);
+
+        bridge.publish_frame_telemetry(0.02);
+        let queued = build_snapshot(&ctx);
+        assert_eq!(queued.frame, 1);
+        assert_eq!(queued.pending_steps, Some(1));
+
+        assert!(bridge.effective_dt(0.02).0);
+        let consumed = build_snapshot(&ctx);
+        assert!(consumed.paused);
+        assert_eq!(consumed.frame, queued.frame);
+        assert_eq!(consumed.pending_steps, Some(0));
+    }
 }

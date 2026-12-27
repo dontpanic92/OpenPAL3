@@ -397,6 +397,10 @@ impl HeadlessSceneRenderer {
 
         let lighting_ref = core_scene.lighting();
         let lighting: &SceneLighting = &lighting_ref;
+        let elapsed = core_scene.capture_elapsed().unwrap_or_default();
+        let elapsed_ms = elapsed.as_millis() as u64;
+        let elapsed_seconds = super::vulkan_engine::shader_time_seconds(elapsed);
+        self.draw_frame.set_elapsed_ms(elapsed_ms);
         self.draw_frame.prepare_visible_with_quads(
             &self.scratch.visible_for_prepare,
             &[],
@@ -412,6 +416,7 @@ impl HeadlessSceneRenderer {
         ubo.set_fog(fog);
         ubo.set_custom_fog(custom_fog.0, custom_fog.1);
         ubo.set_emissive_scale(emissive_scale);
+        ubo.set_time(elapsed_seconds);
         ubo.set_grass_lighting(grass_lighting);
         self.ubo.copy_memory_from(&[ubo]);
 
@@ -423,8 +428,8 @@ impl HeadlessSceneRenderer {
                 Some(&camera),
                 (self.extent.width, self.extent.height),
                 FrameClocks {
-                    elapsed_seconds: 0.0,
-                    elapsed_ms: 0,
+                    elapsed_seconds,
+                    elapsed_ms,
                     water_time: core_scene.water_time(),
                 },
                 BackendCapabilities::BASIC_OFFSCREEN,

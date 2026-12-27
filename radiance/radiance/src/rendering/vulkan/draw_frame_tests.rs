@@ -5,8 +5,8 @@ use super::super::{
 use super::*;
 use crate::math::Transform;
 use crate::rendering::{
-    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef, TextureStore,
-    VertexBuffer, VertexComponents, TEXTURED_NO_LIGHT_PROGRAM,
+    MaterialDef, RenderObject, RenderObjectHandle, RenderingComponent, SamplerDef,
+    TEXTURED_NO_LIGHT_PROGRAM, TextureStore, VertexBuffer, VertexComponents,
 };
 use std::sync::Arc;
 
@@ -680,6 +680,11 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         use crate::rendering::{
             DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
         };
+        use crate::{
+            rendering::vulkan::culling::CullSource,
+            scene::{CoreEntity, CoreScene},
+        };
+        struct DeferredVisits(std::cell::Cell<usize>);
         struct StaticPropPreparer;
         impl ScenePreparer for StaticPropPreparer {
             fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
@@ -688,6 +693,37 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
 
             fn static_world_tag(&self) -> Option<&'static str> {
                 Some("test.static_prop")
+            }
+
+            fn rigid_producer_filter(&self) -> Option<fn(&CoreEntity) -> bool> {
+                Some(|entity| entity.user_data::<DeferredVisits>().is_none())
+            }
+
+            fn evaluate_deferred_entity(
+                &self,
+                entity: &crosscom::ComRc<crate::comdef::IEntity>,
+                _world: &crate::math::Mat44,
+                _camera: &crate::scene::Camera,
+                _frustum: &crate::scene::Frustum,
+            ) -> Option<crate::rendering::DeferredEntityDecision> {
+                if let Some(visits) = entity.inner::<CoreEntity>().user_data::<DeferredVisits>() {
+                    visits.0.set(visits.0.get() + 1);
+                }
+                None
+            }
+
+            fn water_reflection_camera_policy(
+                &self,
+                water_y: f32,
+                is_harbor: bool,
+                far_scale: f32,
+                scope: crate::scene::WaterReflectionScope,
+            ) -> crate::rendering::WaterReflectionCameraPolicy {
+                crate::rendering::WaterReflectionCameraPolicy {
+                    cull_reflection_only: true,
+                    ..DefaultScenePreparer
+                        .water_reflection_camera_policy(water_y, is_harbor, far_scale, scope)
+                }
             }
         }
 
@@ -725,6 +761,205 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             assert_eq!(scratch.shadow_casters[0].len(), 1);
             assert!(Rc::ptr_eq(&scratch.shadow_casters[0][0], &rigid));
         }
+
+        let shadow_volumes = [
+            super::super::shadow_map::CascadeVolume {
+                radius: 2.,
+                ..volume
+            },
+            volume,
+        ];
+        let scene = CoreScene::create();
+        scene.add_entity(CoreEntity::create("transform only".into(), true));
+        scene.add_entity(prop.clone());
+        let scene_core = scene.inner::<CoreScene>();
+        scratch.rigid_group_admission = true;
+        for early in [false, true] {
+            scratch.early_shadow_admission = early;
+            for (x, expected) in [(5., 1), (20., 0)] {
+                prop.transform()
+                    .borrow_mut()
+                    .set_position(&crate::math::Vec3::new(x, 0., -2.));
+                prop.update_world_transform(&Transform::new());
+                scratch.bucketize_with_skin_culling(
+                    crate::rendering::vulkan::culling::CullSource::Visible(std::slice::from_ref(
+                        &prop,
+                    )),
+                    &camera,
+                    false,
+                    Some(crate::math::Vec3::new(0., -1., -1.)),
+                    None,
+                    1.0,
+                    crate::scene::WaterReflectionScope::Full,
+                    Some(&shadow_volumes),
+                );
+                assert!(scratch.cutout.is_empty());
+                scratch.cull_shadow_casters(&shadow_volumes);
+                assert!(scratch.shadow_casters[0].is_empty());
+                assert_eq!(scratch.shadow_casters[1].len(), expected);
+                assert_eq!(scratch.shadow_for_prepare.len(), expected);
+                if expected != 0 {
+                    assert!(Rc::ptr_eq(&scratch.shadow_casters[1][0], &rigid));
+                }
+            }
+        }
+
+        scratch.rigid_group_admission = false;
+        scratch.producer_admission = true;
+        let roster = scene_core.visible_render_roster();
+        let visits = Rc::new(DeferredVisits(std::cell::Cell::new(0)));
+        for (x, main, shadow, deferred) in [
+            (20., false, false, false),
+            (5., false, true, false),
+            (0., true, true, false),
+            (20., false, false, false),
+            (20., false, false, true),
+        ] {
+            if deferred {
+                let core = prop.inner::<CoreEntity>();
+                core.set_user_data(Some(visits.clone()));
+                core.invalidate_render_bounds();
+            }
+            prop.transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(x, 0., -2.));
+            prop.update_world_transform(&Transform::new());
+            scratch.bucketize_with_skin_culling(
+                CullSource::Roster(&roster),
+                &camera,
+                false,
+                Some(crate::math::Vec3::new(0., -1., -1.)),
+                Some(&StaticPropPreparer),
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
+                Some(&shadow_volumes),
+            );
+            assert_eq!(scratch.cutout.len(), usize::from(main));
+            scratch.cull_shadow_casters(&shadow_volumes);
+            assert_eq!(scratch.shadow_casters[1].len(), usize::from(shadow));
+        }
+        assert_eq!(
+            visits.0.get(),
+            1,
+            "out-of-view deferred callback was skipped"
+        );
+        prop.inner::<CoreEntity>()
+            .set_user_data::<DeferredVisits>(None);
+        prop.inner::<CoreEntity>().invalidate_render_bounds();
+
+        static WATER: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
+            id: "test.mirror_water",
+            surface_role: crate::rendering::SurfaceRole::Water,
+            ..TEXTURED_NO_LIGHT_PROGRAM
+        };
+        let water_material = Rc::new(VulkanMaterial::new(
+            &MaterialDef::builder(&WATER)
+                .blend(crate::rendering::BlendMode::AlphaBlend)
+                .build(),
+            &device,
+            &allocator,
+            &runner,
+            &mut VulkanTextureStore::new(),
+            &shaders,
+            &descriptors,
+        ));
+        let water_object = Rc::new(
+            VulkanRenderObject::new(
+                VertexBuffer::new(VertexComponents::POSITION, 1),
+                vec![0],
+                water_material,
+                false,
+                &allocator,
+                &runner,
+                &manager,
+                &descriptors,
+            )
+            .unwrap(),
+        );
+        let water = crate::scene::CoreEntity::create("water".into(), true);
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(water_object));
+        water.set_rendering_component(Some(Rc::new(component)));
+        scene.add_entity(water.clone());
+        let roster = scene_core.visible_render_roster();
+        camera
+            .transform_mut()
+            .set_position(&crate::math::Vec3::new(0., 0.75, 0.));
+        for (water_x, x, water_visible, reflected) in [
+            (5., 0., false, false),
+            (0., 0., true, true),
+            (0., 5., true, false),
+        ] {
+            water
+                .transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(water_x, 0., -3.));
+            water.update_world_transform(&Transform::new());
+            prop.transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(x, -1.25, -2.));
+            prop.update_world_transform(&Transform::new());
+            scratch.bucketize_with_skin_culling(
+                CullSource::Roster(&roster),
+                &camera,
+                false,
+                None,
+                Some(&StaticPropPreparer),
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
+                None,
+            );
+            assert_eq!(scratch.primary_water.is_some(), water_visible);
+            if !water_visible {
+                assert_eq!(scratch.pending_reflection_candidates(), 0);
+            }
+            assert!(scratch.cutout.is_empty());
+            assert_eq!(scratch.reflection_only.len(), usize::from(reflected));
+            if reflected {
+                assert!(Rc::ptr_eq(&scratch.reflection_only[0], &rigid));
+                let (_, instance) = scratch
+                    .visible_for_prepare
+                    .iter()
+                    .find(|(object, _)| Rc::ptr_eq(object, &rigid))
+                    .unwrap();
+                assert_eq!(
+                    instance.model().floats(),
+                    prop.world_transform().matrix().floats()
+                );
+            }
+        }
+        water.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
+        scratch.producer_admission = false;
+        scratch.bucketize_visible(
+            &[prop.clone(), water],
+            &camera,
+            false,
+            None,
+            Some(&StaticPropPreparer),
+            1.0,
+            crate::scene::WaterReflectionScope::Full,
+        );
+        assert!(scratch.primary_water.is_none());
+        assert_eq!(scratch.pending_reflection_candidates(), 0);
+        assert!(scratch.reflection_only.is_empty());
+        let rendering = prop.get_rendering_component().unwrap();
+        use crate::rendering::vulkan::rigid_group::BoundsSample;
+        let sample = || {
+            rendering
+                .rigid_group()
+                .sample_world_bounds(&rendering, prop.world_transform().matrix())
+        };
+        prop.transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(27., 0., -2.));
+        prop.update_world_transform(&Transform::new());
+        let BoundsSample::Updated(updated) = sample() else {
+            panic!("Moved rigid producer did not refresh its bounds");
+        };
+        assert!(matches!(sample(), BoundsSample::Reused(bounds) if bounds == updated));
+        rigid.update_vertices(&|_| {});
+        assert!(matches!(sample(), BoundsSample::Unsupported));
+        scratch.rigid_group_admission = false;
 
         for blend in [
             crate::rendering::BlendMode::Opaque,

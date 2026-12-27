@@ -213,6 +213,7 @@ impl RwDeferredEntityExt for CoreEntity {
         RwDeferredEntityState::for_entity(self)
             .deferred_atomic
             .set(Some((key, sphere)));
+        self.invalidate_render_bounds();
     }
 
     fn clear_deferred_atomic(&self) {
@@ -220,6 +221,7 @@ impl RwDeferredEntityExt for CoreEntity {
             state.deferred_atomic.set(None);
             *state.deferred_queue_owner.borrow_mut() = None;
             *state.deferred_clip_distance.borrow_mut() = None;
+            self.invalidate_render_bounds();
         }
     }
 

@@ -89,23 +89,36 @@ pub fn set_gloss_specular(lighting: &mut SceneLighting, specular: f32) {
 /// other view preparation to an inner preparer.
 pub struct Pal5ScenePreparer {
     inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
+    has_static_map_props: bool,
 }
 
+// Only the map loader assigns this tag; install records whether any were assigned.
 pub(super) const STATIC_MAP_PROP_TAG: &str = "pal5.static_map_prop";
 
 impl Pal5ScenePreparer {
-    /// Wrap the scene's current preparer with PAL5 reflection policy.
-    pub fn install(scene: &crosscom::ComRc<radiance::comdef::IScene>) {
+    /// Wrap the current preparer with PAL5 reflection and static prop policy.
+    pub(super) fn install(
+        scene: &crosscom::ComRc<radiance::comdef::IScene>,
+        has_static_map_props: bool,
+    ) {
         use radiance::scene::CoreScene;
         let core = scene.inner::<CoreScene>();
         let inner = core.scene_preparer();
-        core.set_scene_preparer(std::rc::Rc::new(Self { inner }));
+        core.set_scene_preparer(std::rc::Rc::new(Self {
+            inner,
+            has_static_map_props,
+        }));
     }
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
     fn static_world_tag(&self) -> Option<&'static str> {
-        Some(STATIC_MAP_PROP_TAG)
+        self.has_static_map_props.then_some(STATIC_MAP_PROP_TAG)
+    }
+
+    fn rigid_producer_filter(&self) -> Option<fn(&radiance::scene::CoreEntity) -> bool> {
+        use crate::compat::rw::deferred::RwDeferredEntityExt;
+        Some(|entity| entity.deferred_atomic().is_none())
     }
 
     fn prepare_view(
@@ -247,6 +260,7 @@ mod tests {
     fn preparer() -> Pal5ScenePreparer {
         Pal5ScenePreparer {
             inner: Rc::new(DefaultScenePreparer),
+            has_static_map_props: false,
         }
     }
 

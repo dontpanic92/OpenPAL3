@@ -10,6 +10,8 @@
 //! - [`camera`]: follow/static/bound camera modes and smooth camera lerping.
 //! - [`ui`]: dialog rendering, choices, pause menu, battle overlay, and GBK/markup helpers.
 
+#[cfg(feature = "agent")]
+mod actor_poses;
 mod actors;
 mod attachments;
 mod camera;
@@ -1105,6 +1107,27 @@ impl Pal5ScriptContext {
             .and_then(|id| self.asset_loader.map_name(id))
             .unwrap_or("")
             .to_string()
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn capture_actor_poses(&self) -> Vec<agent_server::protocol::ActorPose> {
+        let mut players: Vec<_> = self.players.iter().collect();
+        players.sort_unstable_by_key(|(id, _)| **id);
+        let mut npcs: Vec<_> = self.npcs.iter().collect();
+        npcs.sort_unstable_by_key(|(id, _)| **id);
+        players
+            .into_iter()
+            .map(|(&id, entity)| actor_poses::capture_actor("player", id, None, None, entity))
+            .chain(npcs.into_iter().map(|(&id, npc)| {
+                actor_poses::capture_actor(
+                    "npc",
+                    id,
+                    Some(npc.model_id),
+                    npc.animation,
+                    &npc.entity,
+                )
+            }))
+            .collect()
     }
 
     /// Leader (first party member, falling back to role 1) world position for

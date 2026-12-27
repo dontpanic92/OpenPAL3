@@ -3,7 +3,9 @@ use std::{ops::Range, rc::Rc};
 use crosscom::ComRc;
 
 use super::{
+    producer_index::ProducerIndex,
     render_object::VulkanRenderObject,
+    rigid_group::BoundsSample,
     shadow_map::{
         CASCADE_BLEND_FRACTION, CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP,
         cascade_volume, light_basis, projected_volume, volume_view_proj,
@@ -25,10 +27,36 @@ use crate::{
 
 type CasterCandidate = (
     Rc<VulkanRenderObject>,
-    Option<WorldAabb>,
+    ShadowAdmission,
     PerInstanceUniformBuffer,
-    Option<usize>,
 );
+
+enum ShadowAdmission {
+    Pending(Option<WorldAabb>, Option<usize>),
+    Mask(usize),
+}
+
+fn shadow_intersects(bounds: Option<WorldAabb>, volume: &CascadeVolume) -> bool {
+    bounds.is_none_or(|(min, max)| volume.intersects_world_aabb(min, max))
+}
+
+fn early_shadow_mask(bounds: Option<WorldAabb>, volumes: &[CascadeVolume]) -> usize {
+    volumes
+        .iter()
+        .take(CASCADE_COUNT)
+        .enumerate()
+        .fold(0, |mask, (i, volume)| {
+            mask | (usize::from(shadow_intersects(bounds, volume)) << i)
+        })
+}
+
+struct ReflectionCandidate {
+    cull_entity: usize,
+    object: usize,
+    bounds: WorldAabb,
+    world: Mat44,
+    static_slot: Option<usize>,
+}
 
 pub(super) struct CullEntity<'a> {
     pub(super) index: usize,
@@ -49,6 +77,33 @@ fn collect_cull_entities(entities: &[ComRc<IEntity>]) -> Vec<CullEntity<'_>> {
             })
         })
         .collect()
+}
+
+pub(super) enum CullSource<'a> {
+    Visible(&'a [ComRc<IEntity>]),
+    Roster(&'a Rc<crate::scene::VisibleRenderRoster>),
+}
+
+impl<'a> CullSource<'a> {
+    fn collect(self) -> (Vec<CullEntity<'a>>, usize) {
+        match self {
+            Self::Visible(entities) => (collect_cull_entities(entities), entities.len()),
+            Self::Roster(roster) => (
+                roster
+                    .entries
+                    .iter()
+                    .filter_map(|(index, entity)| {
+                        Some(CullEntity {
+                            index: *index,
+                            entity,
+                            rendering: entity.get_rendering_component()?,
+                        })
+                    })
+                    .collect(),
+                roster.visible_count,
+            ),
+        }
+    }
 }
 
 fn reflection_bounds_visible(
@@ -93,11 +148,18 @@ fn water_plane(object: &VulkanRenderObject, world: &Mat44) -> (f32, bool) {
     (y, super::water_reflection::uses_harbor_refraction(object))
 }
 
-// The nearest visible water draw is selected later. Include every possible
-// plane here, even when it is not visible to the main camera.
+fn reflection_precheck_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED
+        .get_or_init(|| std::env::var_os("RADIANCE_REFLECTION_PRECHECK").is_none_or(|v| v != "0"))
+}
+
+// The nearest visible water draw is selected later. Reject only planes whose
+// static bounds cannot pass the main camera test.
 fn possible_reflections(
     entities: &[CullEntity<'_>],
     camera: &Camera,
+    main: &Frustum,
     preparer: &dyn ScenePreparer,
     far_scale: f32,
     scope: crate::scene::WaterReflectionScope,
@@ -109,6 +171,9 @@ fn possible_reflections(
         entity, rendering, ..
     } in entities
     {
+        if !rendering.has_vulkan_water() {
+            continue;
+        }
         for object in rendering.vulkan_render_objects() {
             let material = object.material();
             if material.program_spec().surface_role() != SurfaceRole::Water {
@@ -120,7 +185,19 @@ fn possible_reflections(
             {
                 return None;
             }
-            let plane = water_plane(object, entity.world_transform().matrix());
+            let world = entity.world_transform();
+            let world = world.matrix();
+            if reflection_precheck_enabled()
+                && let Some((min, max)) = object.local_aabb()
+            {
+                let (min, max) = crate::math::transform_aabb(min, max, world);
+                if min.into_iter().chain(max).all(f32::is_finite)
+                    && !crate::math::aabb_visible(min, max, main)
+                {
+                    continue;
+                }
+            }
+            let plane = water_plane(object, world);
             if !plane.0.is_finite() {
                 return None;
             }
@@ -329,6 +406,10 @@ pub(super) struct PreparedViewExecution {
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
 /// frame.
 pub(super) struct FrameScratch {
+    pub(super) early_shadow_admission: bool,
+    pub(super) rigid_group_admission: bool,
+    pub(super) producer_admission: bool,
+    producer_index: ProducerIndex,
     static_props: StaticPropIndex,
     static_main: Vec<bool>,
     static_reflection: Vec<bool>,
@@ -348,7 +429,7 @@ pub(super) struct FrameScratch {
     pub(super) reflection_opaque: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_cutout: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
-    reflection_candidates: Vec<CasterCandidate>,
+    reflection_candidates: Vec<ReflectionCandidate>,
     pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_deferred_skin: Vec<Rc<VulkanRenderObject>>,
     pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
@@ -361,12 +442,24 @@ pub(super) struct FrameScratch {
 
 impl FrameScratch {
     #[cfg(test)]
+    pub(super) fn pending_reflection_candidates(&self) -> usize {
+        self.reflection_candidates.len()
+    }
+
+    #[cfg(test)]
     pub(super) fn transparent_entry_count(&self) -> usize {
         self.transparent.len()
     }
 
     pub(super) fn new() -> Self {
         Self {
+            early_shadow_admission: std::env::var_os("RADIANCE_EARLY_SHADOW_ADMISSION")
+                .is_some_and(|v| v == "1"),
+            rigid_group_admission: std::env::var_os("RADIANCE_RIGID_GROUP_PREFILTER")
+                .is_some_and(|v| v == "1"),
+            producer_admission: std::env::var_os("RADIANCE_PRODUCER_INDEX")
+                .is_some_and(|v| v == "1"),
+            producer_index: ProducerIndex::default(),
             static_props: StaticPropIndex::default(),
             static_main: Vec::new(),
             static_reflection: Vec::new(),
@@ -442,7 +535,7 @@ impl FrameScratch {
         water_reflection_scope: crate::scene::WaterReflectionScope,
     ) {
         self.bucketize_with_skin_culling(
-            entities,
+            CullSource::Visible(entities),
             camera,
             camera_distance_opt_enabled,
             shadow_sun,
@@ -455,7 +548,7 @@ impl FrameScratch {
 
     pub(super) fn bucketize_with_skin_culling(
         &mut self,
-        entities: &[ComRc<IEntity>],
+        source: CullSource<'_>,
         camera: &Camera,
         camera_distance_opt_enabled: bool,
         shadow_sun: Option<Vec3>,
@@ -485,25 +578,85 @@ impl FrameScratch {
         if let Some(preparer) = preparer {
             preparer.begin_view_culling(camera, &frustum);
         }
-        let cull_entities = collect_cull_entities(entities);
+        let roster = match &source {
+            CullSource::Roster(roster) => Some(*roster),
+            _ => None,
+        };
+        let (cull_entities, visible_count) =
+            crate::perf::time("vulkan.bucket.discovery_ns", || source.collect());
+        let index_timer = crate::perf::timer("vulkan.bucket.static_index_ns");
         self.static_props.update(
             &cull_entities,
-            entities.len(),
+            visible_count,
             preparer.and_then(ScenePreparer::static_world_tag),
         );
         self.static_props
             .query(&mut self.static_main, |(min, max)| {
                 crate::math::aabb_visible(min, max, &frustum)
             });
+        drop(index_timer);
 
         let mut culled_count: u64 = 0;
         let mut total_count: u64 = 0;
-        for &CullEntity {
-            index: entity_idx,
-            entity,
-            ref rendering,
-        } in &cull_entities
+        let mut static_indexed = 0;
+        let mut static_main_misses = 0;
+        let mut static_object_tests = 0;
+        let mut static_object_misses = 0;
+        let reflection_views = || {
+            possible_reflections(
+                &cull_entities,
+                camera,
+                &frustum,
+                effective_preparer,
+                water_reflection_far_scale,
+                water_reflection_scope,
+            )
+        };
+        let admission = if self.producer_admission
+            && let Some(roster) = roster.filter(|r| r.entries.len() == cull_entities.len())
+            && let Some(filter) = preparer.and_then(ScenePreparer::rigid_producer_filter)
+            && (!shadows_enabled || shadow_volumes.is_some())
+            && let Some(views) = reflections.get_or_insert_with(&reflection_views).as_ref()
         {
+            let _timer = crate::perf::timer("vulkan.bucket.producer_index_ns");
+            self.producer_index.update(roster, &cull_entities, filter);
+            Some(
+                self.producer_index.query(
+                    &frustum,
+                    views,
+                    shadow_volumes
+                        .filter(|_| shadows_enabled)
+                        .unwrap_or_default(),
+                ),
+            )
+        } else {
+            self.producer_index.reset();
+            None
+        };
+        let candidate_timer = crate::perf::timer("vulkan.bucket.candidates_ns");
+        let early_shadow_volumes = shadow_volumes.filter(|_| self.early_shadow_admission);
+        let mut shadow_rejected_early = 0;
+        let mut rigid_groups_rejected = 0;
+        let mut rigid_objects_skipped = 0;
+        let mut rigid_bounds_reused = 0;
+        let mut rigid_bounds_updated = 0;
+        let mut producer_rejections = 0;
+        for (
+            cull_entity,
+            &CullEntity {
+                index: entity_idx,
+                entity,
+                ref rendering,
+            },
+        ) in cull_entities.iter().enumerate()
+        {
+            if admission.is_some_and(|admitted| !admitted[cull_entity]) {
+                producer_rejections += 1;
+                let skipped = rendering.vulkan_render_objects().len() as u64;
+                total_count += skipped;
+                culled_count += skipped;
+                continue;
+            }
             let world = *entity.world_transform().matrix();
             let (world, crown, tree_lod, wind, shadow_mat, shadow_wind, billboard_caster) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
@@ -528,10 +681,52 @@ impl FrameScratch {
                 } else {
                     (world, Vec3::UP, false, None, world, None, false)
                 };
-            let shadow_instance =
-                PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
+            let mut shadow_instance = None;
             let deferred =
                 preparer.and_then(|p| p.evaluate_deferred_entity(entity, &world, camera, &frustum));
+            let rigid_bounds = if self.rigid_group_admission
+                && !billboard_caster
+                && deferred.is_none()
+                && !rendering.draw_gated_skinning
+            {
+                match rendering
+                    .rigid_group()
+                    .sample_world_bounds(rendering, &world)
+                {
+                    BoundsSample::Reused(bounds) => {
+                        rigid_bounds_reused += 1;
+                        Some(bounds)
+                    }
+                    BoundsSample::Updated(bounds) => {
+                        rigid_bounds_updated += 1;
+                        Some(bounds)
+                    }
+                    BoundsSample::Unsupported => None,
+                }
+            } else {
+                None
+            };
+            if let Some((min, max)) = rigid_bounds
+                && !crate::math::aabb_visible(min, max, &frustum)
+                && (!shadows_enabled
+                    || shadow_volumes.is_some_and(|volumes| {
+                        !volumes
+                            .iter()
+                            .any(|volume| volume.intersects_world_aabb(min, max))
+                    }))
+                && reflections
+                    .get_or_insert_with(&reflection_views)
+                    .as_ref()
+                    .is_some_and(|views| {
+                        !views
+                            .iter()
+                            .any(|(view, _)| crate::math::aabb_visible(min, max, view))
+                    })
+            {
+                rigid_groups_rejected += 1;
+                rigid_objects_skipped += rendering.vulkan_render_objects().len() as u64;
+                continue;
+            }
             let (mut allow_color, mut allow_shadow) = (true, true);
             if rendering.draw_gated_skinning
                 && let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid())
@@ -563,15 +758,7 @@ impl FrameScratch {
                     (allow_color, allow_shadow) =
                         skin_passes(bounds, &frustum, volumes, |(min, max)| {
                             reflections
-                                .get_or_insert_with(|| {
-                                    possible_reflections(
-                                        &cull_entities,
-                                        camera,
-                                        effective_preparer,
-                                        water_reflection_far_scale,
-                                        water_reflection_scope,
-                                    )
-                                })
+                                .get_or_insert_with(&reflection_views)
                                 .as_ref()
                                 .is_none_or(|views| {
                                     views.iter().any(|(view, harbor)| {
@@ -613,6 +800,8 @@ impl FrameScratch {
                 .slot(entity_idx)
                 .filter(|_| deferred.is_none());
             let coarse_visible = static_slot.is_none_or(|slot| self.static_main[slot]);
+            static_indexed += u64::from(static_slot.is_some());
+            static_main_misses += u64::from(!coarse_visible);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 if vro.prelit_opacity_culled() {
                     continue;
@@ -676,21 +865,27 @@ impl FrameScratch {
                             crate::math::aabb_visible(wmin, wmax, &frustum)
                         })
                 });
+                if static_slot.is_some() && coarse_visible && allow_color {
+                    static_object_tests += 1;
+                    static_object_misses += u64::from(!visible);
+                }
                 if !visible {
                     culled_count += 1;
                 }
-                let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod)
-                    .with_tree_wind(wind);
+                let instance = || {
+                    PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod)
+                        .with_tree_wind(wind)
+                };
                 let blend = material.key().blend;
                 if blend == BlendMode::AlphaBlend && material.params().visibility_background {
                     if !visible {
-                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.visible_for_prepare.push((vro.clone(), instance()));
                     }
                     self.reflection_sun.push(vro.clone());
                 }
                 if let Some(decision) = deferred {
                     if visible {
-                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.visible_for_prepare.push((vro.clone(), instance()));
                         self.deferred_atomic_draws.push(vro.clone());
                         self.deferred_atomic_meta.push(CandidateMeta {
                             entity_index: entity_idx,
@@ -705,7 +900,7 @@ impl FrameScratch {
                     if visible {
                         let center = world_point(&world, vro.local_centroid());
                         let dist_sq = distance_sq(center, camera_world);
-                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.visible_for_prepare.push((vro.clone(), instance()));
                         self.transparent.push((
                             TransparentDrawKey {
                                 // Explicit EFT registration takes precedence over material depth.
@@ -732,13 +927,22 @@ impl FrameScratch {
                     }
                     continue;
                 }
-                if allow_color && !visible && !billboard_caster {
-                    self.reflection_candidates.push((
-                        vro.clone(),
-                        world_aabb,
-                        instance,
+                if allow_color
+                    && !visible
+                    && !billboard_caster
+                    && let Some(bounds) = world_aabb
+                    && reflections
+                        .get_or_insert_with(&reflection_views)
+                        .as_ref()
+                        .is_none_or(|views| !views.is_empty())
+                {
+                    self.reflection_candidates.push(ReflectionCandidate {
+                        cull_entity,
+                        object: ro_idx,
+                        bounds,
+                        world,
                         static_slot,
-                    ));
+                    });
                 }
                 if allow_shadow
                     && shadows_enabled
@@ -757,13 +961,27 @@ impl FrameScratch {
                                 wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind)
                             })
                         });
-                    candidates.push((vro.clone(), caster_aabb, shadow_instance, static_slot));
+                    let admission = if let Some(volumes) = early_shadow_volumes
+                        && static_slot.is_none()
+                    {
+                        ShadowAdmission::Mask(early_shadow_mask(caster_aabb, volumes))
+                    } else {
+                        ShadowAdmission::Pending(caster_aabb, static_slot)
+                    };
+                    if matches!(admission, ShadowAdmission::Mask(0)) {
+                        shadow_rejected_early += 1;
+                    } else {
+                        let instance = shadow_instance.get_or_insert_with(|| {
+                            PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind)
+                        });
+                        candidates.push((vro.clone(), admission, *instance));
+                    }
                 }
                 match blend {
                     BlendMode::Opaque => {
                         if visible {
                             let center = world_point(&world, vro.local_centroid());
-                            self.visible_for_prepare.push((vro.clone(), instance));
+                            self.visible_for_prepare.push((vro.clone(), instance()));
                             self.opaque_entries.push((
                                 vro.clone(),
                                 CandidateMeta {
@@ -778,7 +996,7 @@ impl FrameScratch {
                     BlendMode::AlphaTest => {
                         if visible {
                             let center = world_point(&world, vro.local_centroid());
-                            self.visible_for_prepare.push((vro.clone(), instance));
+                            self.visible_for_prepare.push((vro.clone(), instance()));
                             self.cutout_entries.push((
                                 vro.clone(),
                                 CandidateMeta {
@@ -813,7 +1031,7 @@ impl FrameScratch {
                             // signed integer. Keep the drawn water at its authored height.
                             self.primary_water = Some(water_plane(vro, &world));
                         }
-                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.visible_for_prepare.push((vro.clone(), instance()));
                         self.transparent.push((
                             TransparentDrawKey {
                                 depth_writing: material.key().depth
@@ -854,8 +1072,36 @@ impl FrameScratch {
                 ));
             }
         }
+        drop(candidate_timer);
+        total_count += rigid_objects_skipped;
+        culled_count += rigid_objects_skipped;
+        crate::perf::count("vulkan.bucket.rigid_groups_rejected", rigid_groups_rejected);
+        if self.rigid_group_admission {
+            crate::perf::count("vulkan.bucket.rigid_bounds_reused", rigid_bounds_reused);
+            crate::perf::count("vulkan.bucket.rigid_bounds_updated", rigid_bounds_updated);
+        }
+        crate::perf::count("vulkan.bucket.rigid_objects_skipped", rigid_objects_skipped);
+        crate::perf::count("vulkan.bucket.producer_rejections", producer_rejections);
+        crate::perf::count(
+            "vulkan.bucket.candidate_entities",
+            cull_entities.len() as u64 - producer_rejections,
+        );
+        crate::perf::count("vulkan.bucket.static_indexed", static_indexed);
+        crate::perf::count("vulkan.bucket.static_main_misses", static_main_misses);
+        crate::perf::count("vulkan.bucket.static_object_tests", static_object_tests);
+        crate::perf::count("vulkan.bucket.static_object_misses", static_object_misses);
+        crate::perf::count(
+            "vulkan.bucket.mirror_pending",
+            self.reflection_candidates.len() as u64,
+        );
+        crate::perf::count(
+            "vulkan.bucket.shadow_candidates",
+            (self.caster_candidates_cutout.len() + self.caster_candidates_opaque.len()) as u64,
+        );
+        crate::perf::count("vulkan.bucket.shadow_rejected_early", shadow_rejected_early);
         crate::perf::count("mesh.skin_draw_skips", skins_skipped);
         crate::perf::count("mesh.skin_shadow_only", shadow_only_skins);
+        let reflection_timer = crate::perf::timer("vulkan.bucket.reflection_only_ns");
         let mut reflection_cull = None;
         if let Some((water_y, is_harbor)) = self.primary_water {
             let policy = effective_preparer.water_reflection_camera_policy(
@@ -870,10 +1116,17 @@ impl FrameScratch {
                     .query(&mut self.static_reflection, |(min, max)| {
                         crate::math::aabb_visible(min, max, &frustum)
                     });
-                for (obj, bounds, instance, slot) in self.reflection_candidates.drain(..) {
-                    if slot.is_some_and(|slot| !self.static_reflection[slot]) {
+                for candidate in self.reflection_candidates.drain(..) {
+                    if candidate
+                        .static_slot
+                        .is_some_and(|slot| !self.static_reflection[slot])
+                    {
                         continue;
                     }
+                    let objects = cull_entities[candidate.cull_entity]
+                        .rendering
+                        .vulkan_render_objects();
+                    let obj = &objects[candidate.object];
                     let role = effective_preparer.classify_reflection_object(
                         obj.material().program_spec().surface_role(),
                         obj.material().key().blend,
@@ -884,16 +1137,13 @@ impl FrameScratch {
                     if role == crate::rendering::ReflectionRole::Exclude {
                         continue;
                     }
-                    if bounds.is_some_and(|bounds| {
-                        let clip_y = reflection_clip_for_object(
-                            effective_preparer,
-                            &obj,
-                            policy.world_clip_y,
-                        );
-                        reflection_bounds_visible(&frustum, clip_y, bounds)
-                    }) {
+                    let clip_y =
+                        reflection_clip_for_object(effective_preparer, obj, policy.world_clip_y);
+                    if reflection_bounds_visible(&frustum, clip_y, candidate.bounds) {
+                        // Billboard casters never enter the mirror-only staging list.
+                        let instance = PerInstanceUniformBuffer::_new(&candidate.world);
                         self.visible_for_prepare.push((obj.clone(), instance));
-                        self.reflection_only.push(obj);
+                        self.reflection_only.push(obj.clone());
                     }
                 }
                 self.reflection_only
@@ -902,6 +1152,11 @@ impl FrameScratch {
             } else {
                 self.reflection_candidates.clear();
             }
+            drop(reflection_timer);
+            crate::perf::count(
+                "vulkan.bucket.mirror_only",
+                self.reflection_only.len() as u64,
+            );
         } else {
             self.reflection_candidates.clear();
         }
@@ -917,6 +1172,7 @@ impl FrameScratch {
             culled_count,
         );
 
+        let ordering_timer = crate::perf::timer("vulkan.bucket.order_and_flatten_ns");
         // Sort opaque and cutout buckets by (MaterialKey, material_ptr) in
         // place so command recording runs in a single zero-allocation pass with
         // minimal pipeline and Set-3 material-params rebinds.
@@ -950,12 +1206,14 @@ impl FrameScratch {
                 }
             }
         }
+        drop(ordering_timer);
         crate::perf::gauge(
             "vulkan.render.transparent_draws",
             self.transparent_ordered.len() as u64,
         );
 
         if let Some((_, is_harbor)) = self.primary_water {
+            let _timer = crate::perf::timer("vulkan.bucket.reflection_classify_ns");
             use crate::rendering::ReflectionRole;
 
             let reflected = |obj: &VulkanRenderObject, meta: &CandidateMeta| {
@@ -1423,24 +1681,24 @@ impl FrameScratch {
             self.static_props
                 .query(matches, |(min, max)| volume.intersects_world_aabb(min, max));
         }
-        for (vro, world_aabb, instance, slot) in self
+        for (vro, admission, instance) in self
             .caster_candidates_opaque
             .iter()
             .chain(self.caster_candidates_cutout.iter())
         {
             let mut any = false;
-            for ((list, volume), matches) in self
+            for (index, ((list, volume), matches)) in self
                 .shadow_casters
                 .iter_mut()
                 .zip(volumes)
                 .zip(&self.static_shadow)
+                .enumerate()
             {
-                if slot.is_some_and(|slot| !matches[slot]) {
-                    continue;
-                }
-                let include = match world_aabb {
-                    Some((wmin, wmax)) => volume.intersects_world_aabb(*wmin, *wmax),
-                    None => true,
+                let include = match *admission {
+                    ShadowAdmission::Pending(bounds, slot) => {
+                        slot.is_none_or(|slot| matches[slot]) && shadow_intersects(bounds, volume)
+                    }
+                    ShadowAdmission::Mask(mask) => mask & (1 << index) != 0,
                 };
                 if include {
                     list.push(vro.clone());
@@ -1611,8 +1869,8 @@ mod tests {
         }
         hidden.attach(hidden_draw);
         root.attach(first.clone());
-        root.attach(hidden);
-        scene.add_entity(root);
+        root.attach(hidden.clone());
+        scene.add_entity(root.clone());
         scene.add_entity(second.clone());
 
         let visible = scene.visible_entities();
@@ -1622,6 +1880,54 @@ mod tests {
             .map(|candidate| (candidate.index, candidate.entity.ptr_value()))
             .collect();
         assert_eq!(order, [(1, first.ptr_value()), (2, second.ptr_value())]);
+
+        let core = scene.inner::<CoreScene>();
+        let check_roster = || {
+            let roster = core.visible_render_roster();
+            let visible = scene.visible_entities();
+            let (reference, expected_count) = CullSource::Visible(&visible).collect();
+            let (cached, count) = CullSource::Roster(&roster).collect();
+            assert_eq!(count, expected_count);
+            assert_eq!(cached.len(), reference.len());
+            for (cached, reference) in cached.iter().zip(reference) {
+                assert_eq!(cached.index, reference.index);
+                assert_eq!(cached.entity.ptr_value(), reference.entity.ptr_value());
+                assert!(Rc::ptr_eq(&cached.rendering, &reference.rendering));
+            }
+            roster
+        };
+        let initial = check_roster();
+        first
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(1., 2., 3.));
+        first.set_visible(true);
+        first.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
+        assert!(Rc::ptr_eq(&initial, &check_roster()));
+        hidden.set_visible(true);
+        assert!(!Rc::ptr_eq(&initial, &check_roster()));
+        root.inner::<CoreEntity>()
+            .detach_first("first draw")
+            .unwrap();
+        check_roster();
+        hidden.attach(first.clone());
+        check_roster();
+        let replacement = CoreEntity::create("replacement".into(), true);
+        hidden
+            .inner::<CoreEntity>()
+            .replace_child(&first, replacement.clone());
+        check_roster();
+        replacement.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
+        check_roster();
+        replacement.set_rendering_component(None);
+        check_roster();
+        scene.remove_entity(&second);
+        check_roster();
+        scene.load();
+        root.unload();
+        check_roster();
+        scene.unload();
+        assert_eq!(check_roster().visible_count, 0);
     }
 
     #[test]

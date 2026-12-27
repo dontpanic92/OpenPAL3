@@ -22,6 +22,10 @@ pub struct RenderingComponent {
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vulkan)]
+    has_vulkan_water: bool,
+    #[cfg(vulkan)]
+    rigid_group: std::cell::OnceCell<Box<super::vulkan::rigid_group::RigidGroup>>,
+    #[cfg(vulkan)]
     pub(crate) draw_gated_skinning: bool,
     #[cfg(vitagl)]
     vitagl_objects: Vec<std::rc::Rc<super::vitagl::VitaGLRenderObject>>,
@@ -35,6 +39,10 @@ impl RenderingComponent {
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vulkan)]
+            has_vulkan_water: false,
+            #[cfg(vulkan)]
+            rigid_group: Default::default(),
+            #[cfg(vulkan)]
             draw_gated_skinning: false,
             #[cfg(vitagl)]
             vitagl_objects: vec![],
@@ -44,6 +52,8 @@ impl RenderingComponent {
     pub fn push_render_object(&mut self, handle: RenderObjectHandle) {
         #[cfg(vulkan)]
         if let Some(v) = handle.as_vulkan() {
+            self.has_vulkan_water |= v.is_water_surface();
+            drop(self.rigid_group.take());
             self.vulkan_objects.push(v.clone());
         }
         #[cfg(vitagl)]
@@ -89,6 +99,16 @@ impl RenderingComponent {
     #[cfg(vulkan)]
     pub fn vulkan_render_objects(&self) -> &[std::rc::Rc<super::vulkan::VulkanRenderObject>] {
         &self.vulkan_objects
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn has_vulkan_water(&self) -> bool {
+        self.has_vulkan_water
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn rigid_group(&self) -> &super::vulkan::rigid_group::RigidGroup {
+        self.rigid_group.get_or_init(Box::default)
     }
 
     /// VitaGL counterpart to [`Self::vulkan_render_objects`].

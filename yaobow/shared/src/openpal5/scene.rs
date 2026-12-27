@@ -234,7 +234,6 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
-        super::presentation::Pal5ScenePreparer::install(&scene);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let use_fog = asset_loader.game != crate::GameType::PAL5Q
             || map_lighting
@@ -541,6 +540,10 @@ impl Pal5Scene {
         let mut loaded = 0usize;
         let mut skipped = 0usize;
         let mut failed = 0usize;
+        let mut static_attachment_exclusions = 0usize;
+        let mut static_clip_exclusions = 0usize;
+        let mut static_tagged_roots = 0usize;
+        let mut static_tagged_nodes = 0usize;
         let mut particle_templates = ParticleTemplates::new(asset_loader);
         let mut sprite_emitters = Vec::new();
 
@@ -606,10 +609,14 @@ impl Pal5Scene {
                     node.asset_id
                 );
             }
-            if asset.attachments.is_empty()
-                && asset_loader.animation_path(asset.id as i32, 0).is_none()
-            {
-                tag_static_map_prop(&model);
+            if !asset.attachments.is_empty() {
+                static_attachment_exclusions += 1;
+            } else if asset_loader.animation_path(asset.id as i32, 0).is_some() {
+                static_clip_exclusions += 1;
+            } else {
+                let tagged = tag_static_map_prop(&model);
+                static_tagged_roots += usize::from(tagged != 0);
+                static_tagged_nodes += tagged;
             }
             scene.add_entity(model.clone());
             if particle_templates.load_embedded(&model, &clumps) || !asset.attachments.is_empty() {
@@ -629,6 +636,7 @@ impl Pal5Scene {
             loaded += 1;
         }
 
+        super::presentation::Pal5ScenePreparer::install(&scene, static_tagged_roots != 0);
         log::info!(
             "Pal5Scene '{}': {} models loaded, {} skipped (non-model/unindexed), {} failed of {} nodes, {} sprite emitters",
             scene_name,
@@ -638,6 +646,17 @@ impl Pal5Scene {
             nod.nodes.len(),
             sprite_emitters.len(),
         );
+        if radiance::perf::enabled() {
+            let armature_exclusions = loaded
+                - static_attachment_exclusions
+                - static_clip_exclusions
+                - static_tagged_roots;
+            log::info!(
+                "Pal5Scene '{scene_name}': tagged {static_tagged_nodes} static nodes in \
+                 {static_tagged_roots} props; excluded {static_attachment_exclusions} attachment, \
+                 {static_clip_exclusions} clip-0, and {armature_exclusions} armature roots"
+            );
+        }
 
         let mut grass_fades = Vec::new();
         if !asset_loader
@@ -708,7 +727,7 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
-        super::presentation::Pal5ScenePreparer::install(&scene);
+        super::presentation::Pal5ScenePreparer::install(&scene, false);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let far = map_lighting
             .as_ref()
@@ -1183,14 +1202,16 @@ fn find_tagged_entity(entity: &ComRc<IEntity>, prefix: &str) -> Option<ComRc<IEn
         .find_map(|child| find_tagged_entity(&child, prefix))
 }
 
-fn tag_static_map_prop(entity: &ComRc<IEntity>) {
+fn tag_static_map_prop(entity: &ComRc<IEntity>) -> usize {
     if entity.get_component(IArmatureComponent::uuid()).is_some() {
-        return;
+        return 0;
     }
     entity.add_tag(super::presentation::STATIC_MAP_PROP_TAG);
-    for child in entity.children() {
-        tag_static_map_prop(&child);
-    }
+    1 + entity
+        .children()
+        .iter()
+        .map(tag_static_map_prop)
+        .sum::<usize>()
 }
 
 fn remove_rendering_geometry(entity: &ComRc<IEntity>) {

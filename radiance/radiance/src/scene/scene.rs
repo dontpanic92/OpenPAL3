@@ -15,7 +15,32 @@ use std::{
     any::{Any, TypeId},
     cell::{Cell, Ref, RefCell, RefMut},
     rc::Rc,
+    time::Duration,
 };
+
+#[derive(Clone, Copy)]
+pub struct SceneCaptureClock {
+    pub step: Option<f32>,
+    pub elapsed: Duration,
+}
+
+#[cfg(vulkan)]
+thread_local! {
+    // Roots and subtrees can be shared; a scene cannot infer all owners of an edited entity.
+    static RENDER_ROSTER_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(vulkan)]
+pub(crate) fn invalidate_render_roster() {
+    RENDER_ROSTER_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
+#[cfg(vulkan)]
+#[derive(Default)]
+pub(crate) struct VisibleRenderRoster {
+    pub(crate) entries: Vec<(usize, ComRc<IEntity>)>,
+    pub(crate) visible_count: usize,
+}
 
 enum ScenePendingChange {
     AddEntity(ComRc<IEntity>),
@@ -29,8 +54,11 @@ enum ScenePendingChange {
 pub struct CoreScene {
     active: Cell<bool>,
     time_scale: Cell<f32>,
+    capture_clock: Cell<Option<SceneCaptureClock>>,
     visible: Cell<bool>,
     entities: RefCell<Vec<ComRc<IEntity>>>,
+    #[cfg(vulkan)]
+    render_roster: RefCell<Option<(u64, Rc<VisibleRenderRoster>)>>,
     camera: RefCell<Camera>,
     camera_distance_opt_enabled: Cell<bool>,
     user_data: RefCell<Option<Vec<(TypeId, Rc<dyn Any>)>>>,
@@ -50,8 +78,11 @@ impl CoreScene {
         Self {
             active: Cell::new(true),
             time_scale: Cell::new(1.0),
+            capture_clock: Cell::new(None),
             visible: Cell::new(true),
             entities: RefCell::new(vec![]),
+            #[cfg(vulkan)]
+            render_roster: RefCell::new(None),
             camera: RefCell::new(Camera::new()),
             camera_distance_opt_enabled: Cell::new(true),
             user_data: RefCell::new(None),
@@ -75,6 +106,16 @@ impl CoreScene {
 
     pub fn set_water_time(&self, seconds: f32) {
         self.water_time.set(Some(seconds));
+    }
+
+    /// Override simulation and presentation timing for an externally stepped capture.
+    /// A clock with no step still publishes explicitly edited world transforms.
+    pub fn set_capture_clock(&self, clock: Option<SceneCaptureClock>) {
+        self.capture_clock.set(clock);
+    }
+
+    pub fn capture_elapsed(&self) -> Option<Duration> {
+        self.capture_clock.get().map(|clock| clock.elapsed)
     }
 
     /// Returns the scene-owned [`crate::rendering::ScenePreparer`] invoked for
@@ -177,6 +218,10 @@ impl CoreScene {
             }
         }
 
+        #[cfg(vulkan)]
+        if !entities.is_empty() {
+            invalidate_render_roster();
+        }
         if self.loaded.get() {
             for e in &entities {
                 e.unload();
@@ -198,6 +243,8 @@ impl CoreScene {
                 entity.load();
             }
             self.entities.borrow_mut().push(entity);
+            #[cfg(vulkan)]
+            invalidate_render_roster();
         }
     }
 
@@ -326,6 +373,25 @@ impl CoreScene {
             super::CoreEntity::collect_visible_subtree(e, &mut entities);
         }
         entities
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn visible_render_roster(&self) -> Rc<VisibleRenderRoster> {
+        let epoch = RENDER_ROSTER_EPOCH.with(Cell::get);
+        let mut cache = self.render_roster.borrow_mut();
+        if let Some((previous, roster)) = cache.as_ref()
+            && *previous == epoch
+        {
+            return roster.clone();
+        }
+        let mut roster = VisibleRenderRoster::default();
+        for root in self.entities.borrow().iter() {
+            super::CoreEntity::collect_render_subtree(root, &mut roster);
+        }
+        let roster = Rc::new(roster);
+        *cache = Some((epoch, roster.clone()));
+        crate::perf::count("scene.render_roster_rebuilds", 1);
+        roster
     }
 
     pub fn find_entities_by_tag(&self, tag: &str) -> Vec<ComRc<IEntity>> {
@@ -526,16 +592,26 @@ impl ISceneImpl for CoreScene {
         if !self.active.get() {
             return;
         }
-        let delta_sec = delta_sec * self.time_scale.get();
+        let step = self
+            .capture_clock
+            .get()
+            .map_or(Some(delta_sec), |mut clock| {
+                let step = clock.step.take();
+                self.capture_clock.set(Some(clock));
+                step
+            });
+        let step = step.map(|dt| dt * self.time_scale.get());
         let guard = self.mutations.iter_guard();
         let entities_len = self.entities.borrow().len();
         crate::perf::gauge("scene.root_entities", entities_len as u64);
-        crate::perf::time("scene.entity_update_total_ns", || {
-            for i in 0..entities_len {
-                let entity = self.entities.borrow()[i].clone();
-                entity.inner::<super::CoreEntity>().update_fast(delta_sec);
-            }
-        });
+        if let Some(delta_sec) = step {
+            crate::perf::time("scene.entity_update_total_ns", || {
+                for i in 0..entities_len {
+                    let entity = self.entities.borrow()[i].clone();
+                    entity.inner::<super::CoreEntity>().update_fast(delta_sec);
+                }
+            });
+        }
         crate::perf::time("scene.entity_world_transform_total_ns", || {
             let identity = Transform::new();
             let entities = self.entities.borrow();
@@ -545,8 +621,10 @@ impl ISceneImpl for CoreScene {
                     .update_world_transform_root(&identity);
             }
         });
-        self.components
-            .dispatch_each(|_, component| component.on_updating(delta_sec));
+        if let Some(delta_sec) = step {
+            self.components
+                .dispatch_each(|_, component| component.on_updating(delta_sec));
+        }
         drop(guard);
         if !self.mutations.is_iterating() {
             self.drain_pending();
@@ -566,6 +644,11 @@ impl ISceneImpl for CoreScene {
             e.unload();
         }
         self.entities.borrow_mut().clear();
+        #[cfg(vulkan)]
+        {
+            self.render_roster.borrow_mut().take();
+            invalidate_render_roster();
+        }
         let unloading = self.components.drain_loaded_for_unload();
         for c in unloading {
             c.on_unloading();

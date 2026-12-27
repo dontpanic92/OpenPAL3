@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 pub enum AgentCommand {
     /// Read the current game state snapshot.
     GetState,
+    GetActorPoses,
     /// Inject a key event into the synthetic input bridge.
     KeyInput(KeyInputParams),
     /// Set an axis state (e.g. gamepad stick) into the synthetic
@@ -182,6 +183,7 @@ pub enum AgentResponse {
     Ok,
     /// State snapshot reply.
     State(StateSnapshot),
+    ActorPoses(ActorPosesSnapshot),
     /// Log-tail reply.
     Log(LogTailResponse),
     /// Screenshot reply: PNG bytes encoded as base64.
@@ -449,8 +451,7 @@ pub struct ScriptEvalResponse {
 /// State snapshot returned by `/v1/state`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StateSnapshot {
-    /// Monotonic frame counter. Increments once per game tick;
-    /// useful for clients to detect whether a step actually advanced.
+    /// Monotonic frame counter. May advance while simulation is paused.
     pub frame: u64,
     pub scene: String,
     pub block: String,
@@ -462,6 +463,9 @@ pub struct StateSnapshot {
     pub dialog: DialogSnapshot,
     pub fast_forward: bool,
     pub paused: bool,
+    /// Fixed steps still queued, when reported by the active game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_steps: Option<u32>,
     /// `None` when no script is currently executing.
     pub current_script_fn: Option<String>,
     /// `true` while the AngelScript VM has a call on its stack
@@ -507,6 +511,35 @@ pub struct StateSnapshot {
     /// PAL4 leader's last leap-volume contact/exit result; not a takeoff signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leap_zone_contact: Option<bool>,
+}
+
+/// Actor pose evidence captured on one paused game-thread frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorPosesSnapshot {
+    pub frame: u64,
+    pub scene: String,
+    pub actors: Vec<ActorPose>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorPose {
+    pub kind: String,
+    pub id: i32,
+    pub model_id: Option<i32>,
+    pub animation_id: Option<i32>,
+    pub animation_state: Option<String>,
+    pub animation_tick: Option<f32>,
+    pub root: PoseNode,
+    pub bones: Vec<PoseNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoseNode {
+    pub name: String,
+    pub visible: bool,
+    pub enabled: bool,
+    pub world: [[f32; 4]; 4],
+    pub children: Vec<PoseNode>,
 }
 
 /// One inventory line item in [`StateSnapshot::inventory`].
