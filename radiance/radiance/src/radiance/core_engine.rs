@@ -312,7 +312,7 @@ impl CoreRadianceEngine {
             }
         };
 
-        (self.frame_render.current())(&mut *rendering_engine, scene, viewport, ui_frame);
+        (self.frame_render.current())(&mut *rendering_engine, scene, viewport, ui_frame, delta_sec);
         drop(rendering_engine);
         crate::perf::count(
             "engine.scene_render_total_ns",

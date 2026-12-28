@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     error::Error,
     rc::{Rc, Weak},
 };
@@ -6,8 +7,12 @@ use std::{
 use ash::vk;
 
 use crate::{
+    comdef::IEntityExt,
     math::Mat44,
-    rendering::{AddressMode, Pal4ShadowMaskBatch, Pal4ShadowReceiverVertex, Pal4WorldShadow},
+    rendering::{
+        AddressMode, Pal4ProjectedShadow, Pal4ShadowMaskBatch, Pal4ShadowReceiverVertex,
+        Pal4WorldShadow, ProgramDesc, ProgramKey,
+    },
 };
 
 use super::{
@@ -15,11 +20,12 @@ use super::{
     bloom::BloomPass,
     buffer::{Buffer, BufferType},
     device::Device,
-    pal4_shadow_filter::Pal4ShadowReceiver,
+    pal4_shadow_filter::{Pal4ShadowReceiver, ProjectedMaskLevels},
     pal4_shadow_mask::{
         Pal4ShadowMask, Pal4ShadowMaskMesh, ShadowPipelineInfo, push_shadow_transform,
         shadow_position_uv,
     },
+    render_object::VulkanRenderObject,
     sampler::vk_address,
 };
 
@@ -188,6 +194,139 @@ fn receiver_vertex_count(vertices: &[Pal4ShadowReceiverVertex]) -> Result<u32, B
 
 type ProxySource = Weak<[Pal4ShadowMaskBatch]>;
 
+pub(super) struct ProjectedReceiverBinding {
+    pub(super) layout: vk::DescriptorSetLayout,
+    pub(super) set: vk::DescriptorSet,
+    variants: &'static [(ProgramKey, &'static ProgramDesc)],
+}
+
+pub(super) type ProjectedBindings<'a> =
+    HashMap<*const VulkanRenderObject, &'a ProjectedReceiverBinding>;
+
+impl ProjectedReceiverBinding {
+    pub(super) fn program(&self, key: ProgramKey) -> Option<&'static ProgramDesc> {
+        self.variants
+            .iter()
+            .find_map(|&(base, variant)| (base == key).then_some(variant))
+    }
+}
+
+struct ProjectedDraw {
+    device: Rc<Device>,
+    source: ProxySource,
+    address: AddressMode,
+    adjustment: Option<ProjectedMaskLevels>,
+    actor_to_clip: Mat44,
+    mask: Pal4ShadowMask,
+    uniform: Buffer,
+    pool: vk::DescriptorPool,
+    sampler: vk::Sampler,
+    binding: ProjectedReceiverBinding,
+    objects: Vec<Rc<VulkanRenderObject>>,
+}
+
+impl ProjectedDraw {
+    fn new(
+        device: &Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        source: ProxySource,
+        projection: &Pal4WorldShadow,
+        projected: &Pal4ProjectedShadow,
+        adjustment: Option<ProjectedMaskLevels>,
+        mask: Pal4ShadowMask,
+    ) -> Result<Self, Box<dyn Error>> {
+        let uniform = Buffer::new_dynamic_buffer_with_data(
+            allocator,
+            BufferType::Uniform,
+            &Self::params(projected),
+        )?;
+        let mut draw = Self {
+            device: device.clone(),
+            source,
+            address: projection.filter_address,
+            adjustment,
+            actor_to_clip: projection.actor_to_clip,
+            mask,
+            uniform,
+            pool: vk::DescriptorPool::null(),
+            sampler: vk::Sampler::null(),
+            binding: ProjectedReceiverBinding {
+                layout: vk::DescriptorSetLayout::null(),
+                set: vk::DescriptorSet::null(),
+                variants: projected.variants,
+            },
+            objects: Vec::new(),
+        };
+        let types = [
+            vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            vk::DescriptorType::UNIFORM_BUFFER,
+        ];
+        let sizes = types.map(|ty| vk::DescriptorPoolSize::default().ty(ty).descriptor_count(1));
+        let bindings = [0, 1].map(|index| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(index)
+                .descriptor_type(types[index as usize])
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        });
+        draw.binding.layout = device.create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+        )?;
+        draw.pool = device.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .pool_sizes(&sizes)
+                .max_sets(1),
+        )?;
+        draw.binding.set = device.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(draw.pool)
+                .set_layouts(&[draw.binding.layout]),
+        )?[0];
+        draw.sampler = device.create_sampler(
+            &vk::SamplerCreateInfo::default()
+                .min_filter(vk::Filter::LINEAR)
+                .mag_filter(vk::Filter::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+        )?;
+        BloomPass::write_single_sampler(
+            device,
+            draw.binding.set,
+            draw.mask.filtered_view(),
+            draw.sampler,
+        );
+        let info = [vk::DescriptorBufferInfo::default()
+            .buffer(draw.uniform.vk_buffer())
+            .range(48)];
+        device.update_descriptor_sets(
+            &[vk::WriteDescriptorSet::default()
+                .dst_set(draw.binding.set)
+                .dst_binding(1)
+                .descriptor_type(types[1])
+                .buffer_info(&info)],
+            &[],
+        );
+        Ok(draw)
+    }
+
+    fn params(projected: &Pal4ProjectedShadow) -> [[f32; 4]; 3] {
+        [
+            projected.world_to_uv[0],
+            projected.world_to_uv[1],
+            [projected.strength, 0., 0., 0.],
+        ]
+    }
+}
+
+impl Drop for ProjectedDraw {
+    fn drop(&mut self) {
+        self.device.destroy_descriptor_pool(self.pool);
+        self.device
+            .destroy_descriptor_set_layout(self.binding.layout);
+        self.device.destroy_sampler(self.sampler);
+    }
+}
+
 struct CachedShadowDraw {
     source: ProxySource,
     address: AddressMode,
@@ -200,6 +339,7 @@ struct CachedShadowDraw {
 pub(super) struct Pal4WorldShadowCache {
     meshes: Vec<(ProxySource, Vec<Rc<Pal4ShadowMaskMesh>>)>,
     images: Vec<Vec<CachedShadowDraw>>,
+    projected: Vec<Vec<ProjectedDraw>>,
 }
 
 impl Pal4WorldShadowCache {
@@ -216,6 +356,83 @@ impl Pal4WorldShadowCache {
         allocator: &Rc<vk_mem::Allocator>,
         runner: &Rc<AdhocCommandRunner>,
     ) {
+        self.meshes.retain(|(source, _)| source.strong_count() != 0);
+        if image >= self.projected.len() && projections.iter().any(|p| p.projected.is_some()) {
+            self.projected.resize_with(image + 1, Vec::new);
+        }
+        if let Some(current) = self.projected.get_mut(image) {
+            let mut previous = std::mem::take(current);
+            let limits = unsafe { instance.get_physical_device_properties(physical) }.limits;
+            for projection in projections {
+                let Some(projected) = &projection.projected else {
+                    continue;
+                };
+                if projection.batches.is_empty() || projected.sectors.is_empty() {
+                    continue;
+                }
+                if limits.max_bound_descriptor_sets < 5 {
+                    log::warn!("PAL4 projected shadow requires five bound descriptor sets");
+                    break;
+                }
+                let source = Rc::downgrade(&projection.batches);
+                let adjustment = (projected.strength.abs() != 1. || projected.depth_fade.is_some())
+                    .then(|| ProjectedMaskLevels::new(projected.strength, projected.depth_fade));
+                let result = (|| -> Result<ProjectedDraw, Box<dyn Error>> {
+                    if let Some(index) = previous.iter().position(|draw| {
+                        draw.source.ptr_eq(&source)
+                            && draw.address == projection.filter_address
+                            && draw.adjustment == adjustment
+                    }) {
+                        let mut draw = previous.swap_remove(index);
+                        draw.uniform
+                            .try_copy_memory_from(&ProjectedDraw::params(projected))?;
+                        draw.actor_to_clip = projection.actor_to_clip;
+                        draw.binding.variants = projected.variants;
+                        return Ok(draw);
+                    }
+                    let meshes = cached_proxy_meshes(
+                        &mut self.meshes,
+                        projection,
+                        &source,
+                        device,
+                        allocator,
+                        runner,
+                    )?;
+                    let mask = Pal4ShadowMask::new(
+                        device.clone(),
+                        instance,
+                        physical,
+                        allocator,
+                        meshes,
+                        vk_address(projection.filter_address),
+                        adjustment.map_or(
+                            Pal4ShadowReceiver::Projected,
+                            Pal4ShadowReceiver::ProjectedAdjusted,
+                        ),
+                    )?;
+                    ProjectedDraw::new(
+                        device, allocator, source, projection, projected, adjustment, mask,
+                    )
+                })();
+                match result {
+                    Ok(mut draw) => {
+                        draw.objects.clear();
+                        for sector in &projected.sectors {
+                            if let Some(rendering) = sector.get_rendering_component() {
+                                draw.objects.extend(
+                                    rendering
+                                        .render_objects()
+                                        .iter()
+                                        .filter_map(|o| o.as_vulkan().cloned()),
+                                );
+                            }
+                        }
+                        current.push(draw);
+                    }
+                    Err(error) => log::error!("PAL4 projected shadow preparation failed: {error}"),
+                }
+            }
+        }
         if image >= self.images.len() {
             if projections.is_empty() {
                 return;
@@ -224,9 +441,11 @@ impl Pal4WorldShadowCache {
         }
         let current = &mut self.images[image];
         let mut previous = std::mem::take(current);
-        self.meshes.retain(|(source, _)| source.strong_count() != 0);
         for projection in projections {
-            if projection.batches.is_empty() || projection.receivers.is_empty() {
+            if projection.projected.is_some()
+                || projection.batches.is_empty()
+                || projection.receivers.is_empty()
+            {
                 continue;
             }
             let source = Rc::downgrade(&projection.batches);
@@ -243,20 +462,14 @@ impl Pal4WorldShadowCache {
                     .map(|()| cached)
             } else {
                 (|| {
-                    let meshes = if let Some((_, meshes)) =
-                        self.meshes.iter().find(|(cached, _)| source.ptr_eq(cached))
-                    {
-                        meshes.clone()
-                    } else {
-                        let meshes = Pal4ShadowMaskMesh::upload_batches(
-                            &projection.batches,
-                            device,
-                            allocator,
-                            runner,
-                        )?;
-                        self.meshes.push((source.clone(), meshes.clone()));
-                        meshes
-                    };
+                    let meshes = cached_proxy_meshes(
+                        &mut self.meshes,
+                        projection,
+                        &source,
+                        device,
+                        allocator,
+                        runner,
+                    )?;
                     let mask = Pal4ShadowMask::new(
                         device.clone(),
                         instance,
@@ -292,6 +505,25 @@ impl Pal4WorldShadowCache {
         for frame in self.images.get(image).into_iter().flatten() {
             frame.draw.record_mask(command, &frame.actor_to_clip);
         }
+        for frame in self.projected.get(image).into_iter().flatten() {
+            frame.mask.record(command, &frame.actor_to_clip);
+        }
+    }
+
+    pub(super) fn projected_bindings(&self, image: usize) -> ProjectedBindings<'_> {
+        // One sector draw uses one replacement, not accumulated collision overlays.
+        // Later eligible projectors replace earlier bindings for the same draw.
+        self.projected
+            .get(image)
+            .into_iter()
+            .flatten()
+            .flat_map(|frame| {
+                frame
+                    .objects
+                    .iter()
+                    .map(|object| (Rc::as_ptr(object), &frame.binding))
+            })
+            .collect()
     }
 
     pub(super) fn record_receivers(
@@ -308,6 +540,23 @@ impl Pal4WorldShadowCache {
         }
         submitted
     }
+}
+
+fn cached_proxy_meshes(
+    cache: &mut Vec<(ProxySource, Vec<Rc<Pal4ShadowMaskMesh>>)>,
+    projection: &Pal4WorldShadow,
+    source: &ProxySource,
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+) -> Result<Vec<Rc<Pal4ShadowMaskMesh>>, Box<dyn Error>> {
+    if let Some((_, meshes)) = cache.iter().find(|(cached, _)| source.ptr_eq(cached)) {
+        return Ok(meshes.clone());
+    }
+    let meshes =
+        Pal4ShadowMaskMesh::upload_batches(&projection.batches, device, allocator, runner)?;
+    cache.push((source.clone(), meshes.clone()));
+    Ok(meshes)
 }
 
 impl Drop for Pal4WorldShadowDraw {

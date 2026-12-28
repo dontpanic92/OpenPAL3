@@ -459,7 +459,7 @@ impl CompiledFramePlan {
                             reason: "Vulkan Fullscreen passes require SceneColor main target and reads=[SceneColor]",
                         });
                     }
-                    match *effect {
+                    match effect {
                         FullscreenEffect::Bloom => {
                             if !ctx.bloom_available {
                                 return Err(FramePlanError::UnsupportedOperation {
@@ -524,7 +524,7 @@ impl CompiledFramePlan {
                                     reason: "Custom fullscreen pass requires LoadOp::Clear",
                                 });
                             }
-                            custom_fullscreen_effect = Some(fx);
+                            custom_fullscreen_effect = Some(fx.clone());
                         }
                         FullscreenEffect::CustomProgram(_) => {
                             return Err(FramePlanError::UnsupportedOperation {

@@ -48,7 +48,7 @@ impl GameFontSize {
 
 pub struct ImguiContext {
     context: Rc<RefCell<Context>>,
-    platform: Rc<RefCell<ImguiPlatform>>,
+    platform: Option<Rc<RefCell<ImguiPlatform>>>,
     dpi_scale: f32,
     current_theme: RefCell<String>,
     pending_theme: RefCell<Option<String>>,
@@ -97,15 +97,23 @@ pub fn native_game_font_at(slot: usize) -> Option<(imgui::FontId, f32, f32, f32)
 
 impl ImguiContext {
     pub fn new(platform: &mut Platform) -> Self {
+        #[cfg(target_os = "ios")]
+        let dpi_scale = 1.;
+        #[cfg(not(target_os = "ios"))]
+        let dpi_scale = platform.dpi_scale();
+        Self::with_platform(Some(platform), dpi_scale)
+    }
+
+    pub(crate) fn new_headless() -> Self {
+        Self::with_platform(None, 1.)
+    }
+
+    fn with_platform(platform: Option<&mut Platform>, dpi_scale: f32) -> Self {
         let mut context = Context::create();
         NATIVE_GAME_FONTS.with(|f| f.borrow_mut().clear());
         context.set_ini_filename(None);
         let applied = apply_named_theme(&mut context, DEFAULT_THEME);
 
-        #[cfg(target_os = "ios")]
-        let dpi_scale = 1.0f32;
-        #[cfg(not(target_os = "ios"))]
-        let dpi_scale = platform.dpi_scale();
         context.style_mut().scale_all_sizes(dpi_scale);
         scale_menu_item_padding(dpi_scale);
         #[cfg(not(vita))]
@@ -117,7 +125,7 @@ impl ImguiContext {
         #[cfg(vita)]
         context.fonts().add_font(&[FontSource::TtfData {
             data: radiance_assets::FONT_LXGW_NEOXIHEI_SCREEN,
-            size_pixels: 18. * platform.dpi_scale(),
+            size_pixels: 18. * dpi_scale,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.,
                 glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
@@ -127,17 +135,15 @@ impl ImguiContext {
 
         context.io_mut().config_flags |= imgui::ConfigFlags::DOCKING_ENABLE;
 
-        match clipboard::init() {
-            Some(backend) => {
-                context.set_clipboard_backend(backend);
-            }
-            _ => {
-                log::error!("Failed to initialize clipboard support");
+        if platform.is_some() {
+            match clipboard::init() {
+                Some(backend) => context.set_clipboard_backend(backend),
+                None => log::error!("Failed to initialize clipboard support"),
             }
         }
 
         let context = Rc::new(RefCell::new(context));
-        let platform = ImguiPlatform::new(context.clone(), platform);
+        let platform = platform.map(|platform| ImguiPlatform::new(context.clone(), platform));
         Self {
             context,
             platform,
@@ -311,7 +317,9 @@ impl ImguiContext {
     pub fn draw_ui<F: FnOnce(&Ui)>(&self, delta_sec: f32, draw: F) -> ImguiFrame {
         additive::take_images();
         self.update_delta_time(delta_sec);
-        self.platform.borrow_mut().new_frame();
+        if let Some(platform) = &self.platform {
+            platform.borrow_mut().new_frame();
+        }
 
         let mut context = self.context.borrow_mut();
         // Apply any theme switch requested from the previous frame
@@ -324,7 +332,9 @@ impl ImguiContext {
 
         draw(&ui);
 
-        self.platform.borrow_mut().prepare_render(ui);
+        if let Some(platform) = &self.platform {
+            platform.borrow_mut().prepare_render(ui);
+        }
 
         ImguiFrame { frame_begun: true }
     }

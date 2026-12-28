@@ -11,6 +11,7 @@ mod device;
 mod draw_frame;
 mod error;
 mod factory;
+mod frame_history;
 mod frame_plan_compiler;
 mod headless;
 mod helpers;

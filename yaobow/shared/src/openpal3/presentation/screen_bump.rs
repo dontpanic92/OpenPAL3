@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use radiance::rendering::{CustomFullscreenEffect, RenderingEngine};
+use radiance::rendering::{CustomFullscreenEffect, FullscreenSource, RenderingEngine};
 
 #[cfg(vulkan)]
 static PAL3_SCREEN_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
@@ -26,7 +26,7 @@ impl Pal3ScreenBump {
     pub fn effect() -> CustomFullscreenEffect {
         CustomFullscreenEffect {
             id: "openpal3.screen_bump",
-            frag_spirv: PAL3_SCREEN_FRAG,
+            source: FullscreenSource::StaticShader(PAL3_SCREEN_FRAG),
             push_constants: [bump_seed(), 0, 0, 0],
             push_constant_bytes: 4,
             capture_ui: false,

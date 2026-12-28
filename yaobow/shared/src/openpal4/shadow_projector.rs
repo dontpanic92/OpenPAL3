@@ -7,6 +7,8 @@ use std::{
 
 use anyhow::Context;
 use common::store_ext::StoreExt2;
+#[cfg(vulkan)]
+use crosscom::ComRc;
 use fileformats::rwbs::{
     ChunkHeader, ChunkType, FormatFlag, Vec3f,
     atomic::Atomic,
@@ -33,6 +35,27 @@ use crate::loaders::{
 };
 
 use super::asset_loader::AssetLoader;
+
+#[cfg(vulkan)]
+pub(super) struct ProjectedFieldShadows;
+
+#[cfg(vulkan)]
+static PROJECTED_VARIANTS: &[(
+    radiance::rendering::ProgramKey,
+    &radiance::rendering::ProgramDesc,
+)] = {
+    use crate::programs::{
+        PAL4_EFFECT_PROGRAM, PAL4_LIGHTMAP_PROGRAM, PAL4_PROJECTED_DIFFUSE_PROGRAM,
+        PAL4_PROJECTED_LIGHTMAP_PROGRAM,
+    };
+    &[
+        (PAL4_EFFECT_PROGRAM.key(), &PAL4_PROJECTED_DIFFUSE_PROGRAM),
+        (
+            PAL4_LIGHTMAP_PROGRAM.key(),
+            &PAL4_PROJECTED_LIGHTMAP_PROGRAM,
+        ),
+    ]
+};
 
 const ATOMIC_RENDER: u32 = 0x04;
 const RECEIVER_REACH: f32 = 69.0;
@@ -537,6 +560,108 @@ impl ShadowProjector {
         )
     }
 
+    #[cfg(vulkan)]
+    pub(super) fn projected_receivers(
+        &self,
+        tree: &crate::compat::rw::bsp_visibility::BspVisibility,
+        sectors: &[ComRc<radiance::comdef::IEntity>],
+    ) -> radiance::rendering::Pal4ProjectedShadow {
+        use crate::{
+            compat::rw::bsp_visibility::{BspView, BspVisibility},
+            loaders::bsp::BspDrawSectorBounds,
+        };
+        use radiance::{
+            rendering::Pal4ProjectedShadow,
+            scene::{CoreEntity, Frustum},
+        };
+
+        struct Selection<'a> {
+            camera_min: [f32; 3],
+            camera_max: [f32; 3],
+            frustum: Frustum,
+            reach_min: [f32; 3],
+            reach_max: [f32; 3],
+            owners: std::slice::Iter<'a, ComRc<radiance::comdef::IEntity>>,
+            selected: Vec<ComRc<radiance::comdef::IEntity>>,
+        }
+        impl Selection<'_> {
+            fn visit(&mut self, sector: &BspVisibility, admitted: bool) {
+                match sector {
+                    BspVisibility::Split {
+                        axis,
+                        left_max,
+                        right_min,
+                        left,
+                        right,
+                        ..
+                    } => {
+                        let visits_left = self.camera_min[*axis] < *left_max;
+                        self.visit(left, admitted && visits_left);
+                        self.visit(
+                            right,
+                            admitted && (!visits_left || self.camera_max[*axis] > *right_min),
+                        );
+                    }
+                    BspVisibility::Leaf { min, max } => {
+                        let Some(owner) = self.owners.next() else {
+                            return;
+                        };
+                        if admitted
+                            && radiance::math::aabb_visible(*min, *max, &self.frustum)
+                            && let Some(bounds) = owner
+                                .inner::<CoreEntity>()
+                                .user_data::<BspDrawSectorBounds>()
+                            && (0..3).all(|i| {
+                                bounds.max[i] > self.reach_min[i]
+                                    && bounds.min[i] < self.reach_max[i]
+                            })
+                        {
+                            self.selected.push(owner.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let (view, _) = self.mask_view_projection();
+        let mut camera =
+            Camera::new_with_params(1., 1., 0.001 * self.half_window, 1.5 * self.half_window);
+        camera.set_orthographic(2. * self.half_window);
+        camera.transform_mut().set_matrix(Mat44::inversed(&view));
+        let (_, camera_min, camera_max) = BspView::compute_bounds(&camera);
+        let end = Vec3::add(&self.center, &Vec3::scalar_mul(RECEIVER_REACH, &self.at));
+        let mut selection = Selection {
+            camera_min,
+            camera_max,
+            frustum: camera.frustum(),
+            reach_min: [
+                self.center.x.min(end.x),
+                self.center.y.min(end.y),
+                self.center.z.min(end.z),
+            ],
+            reach_max: [
+                self.center.x.max(end.x),
+                self.center.y.max(end.y),
+                self.center.z.max(end.z),
+            ],
+            owners: sectors.iter(),
+            selected: Vec::new(),
+        };
+        selection.visit(tree, true);
+        let world_to_uv = [0, 1].map(|axis| {
+            let mut row =
+                self.world_to_light[axis].map(|component| -component / (2. * self.half_window));
+            row[3] += 0.5;
+            row
+        });
+        Pal4ProjectedShadow {
+            sectors: selection.selected,
+            variants: PROJECTED_VARIANTS,
+            world_to_uv,
+            strength: 1.,
+            depth_fade: None,
+        }
+    }
+
     pub(super) fn fallback_receivers(
         &self,
         world: &ShadowReceiverWorld,
@@ -610,6 +735,183 @@ impl ShadowProjector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(vulkan)]
+    #[test]
+    fn projected_shadow_requires_camera_membership_and_strict_sector_overlap() {
+        use crate::{compat::rw::bsp_visibility::BspVisibility, loaders::bsp::BspDrawSectorBounds};
+        use radiance::scene::CoreEntity;
+
+        let projector = ShadowProjector {
+            world_to_light: Mat44::new_identity(),
+            center: Vec3::new(0., 0., 4.),
+            at: Vec3::new(0., 0., 1.),
+            local_radius: 5.,
+            half_window: 20.,
+        };
+        let owners = [
+            ([-1., -1., 5.], [1., 1., 8.]),
+            ([0., -1., 5.], [1., 1., 8.]), // Touches the zero-width reach box in X.
+            ([-1., -1., 60.], [1., 1., 65.]), // Strict reach overlap but beyond light far plane.
+        ]
+        .map(|(min, max)| {
+            let entity = CoreEntity::create("sector".into(), true);
+            entity
+                .inner::<CoreEntity>()
+                .set_user_data(Some(Rc::new(BspDrawSectorBounds { min, max })));
+            entity
+        });
+        let leaf = |min, max| Box::new(BspVisibility::Leaf { min, max });
+        let tree = BspVisibility::Split {
+            axis: 2,
+            split: 40.,
+            left_max: 40.,
+            right_min: 40.,
+            left: Box::new(BspVisibility::Split {
+                axis: 0,
+                split: 0.,
+                left_max: 1.,
+                right_min: 0.,
+                left: leaf([-1., -1., 5.], [1., 1., 8.]),
+                right: leaf([0., -1., 5.], [1., 1., 8.]),
+            }),
+            right: leaf([-1., -1., 60.], [1., 1., 65.]),
+        };
+        let projection = projector.projected_receivers(&tree, &owners);
+        assert_eq!(projection.sectors.len(), 1);
+        assert_eq!(projection.sectors[0].ptr_value(), owners[0].ptr_value());
+        assert_eq!(
+            projection.world_to_uv,
+            [[-0.025, 0., 0., 0.5], [0., -0.025, 0., 0.5]]
+        );
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn projected_shadow_replaces_only_the_selected_sector_draw() {
+        use crate::programs::{PAL4_EFFECT_PROGRAM, PAL4_LIGHTMAP_PROGRAM};
+        use radiance::{
+            comdef::IEntityExt,
+            math::Vec2,
+            rendering::{
+                AddressMode, BlendMode, CullMode, HeadlessSceneRenderer, MaterialDef,
+                Pal4ProjectedShadow, Pal4WorldShadow, TextureStore, VertexBuffer, VertexComponents,
+            },
+            scene::{CoreEntity, CoreScene, ISceneExt},
+        };
+
+        let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+        let scene = CoreScene::create();
+        scene.camera_mut().set_aspect(1.);
+        scene.camera_mut().set_orthographic(2.);
+        scene.camera_mut().set_clip_planes(0.1, 10.);
+        let texture = TextureStore::get_or_update("pal4 projected receiver fixture", || {
+            Some(image::RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([160, 100, 60, 128]),
+            ))
+        });
+        let lightmap =
+            TextureStore::get_or_update_opaque("pal4 projected receiver atlas fixture", || {
+                Some(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([128, 48, 255, 255]),
+                ))
+            });
+        let materials = [
+            MaterialDef::builder(&PAL4_EFFECT_PROGRAM)
+                .textures_with_samplers(vec![texture.clone()], vec![SamplerDef::default()])
+                .build(),
+            MaterialDef::builder(&PAL4_LIGHTMAP_PROGRAM)
+                .textures_with_samplers(vec![lightmap, texture], vec![SamplerDef::default(); 2])
+                .build(),
+        ]
+        .map(|m| {
+            m.with_cull(CullMode::None)
+                .with_blend(BlendMode::AlphaBlend)
+        });
+        let factory = renderer.factory();
+        let sectors: [_; 2] = std::array::from_fn(|i| {
+            let (min, max) = [(-0.9, -0.1), (0.1, 0.9)][i];
+            let material = &materials[i];
+            let entity = CoreEntity::create("receiver".into(), true);
+            let components = material.program_desc().vertex_components;
+            let mut v = VertexBuffer::new(components, 4);
+            for (i, (x, y)) in [(min, -0.8), (max, -0.8), (max, 0.8), (min, 0.8)]
+                .into_iter()
+                .enumerate()
+            {
+                v.set_component(i, VertexComponents::POSITION, |p| *p = Vec3::new(x, y, -1.));
+                v.set_component(i, VertexComponents::TEXCOORD, |p| *p = Vec2::new(0.5, 0.5));
+                if components.contains(VertexComponents::TEXCOORD2) {
+                    v.set_component(i, VertexComponents::TEXCOORD2, |p| *p = Vec2::new(0.5, 0.5));
+                }
+                v.set_component(i, VertexComponents::DIFFUSE_ARGB, |p| *p = u32::MAX);
+            }
+            let mesh = factory.create_render_object(v, vec![0, 1, 2, 0, 2, 3], material, false);
+            entity.set_rendering_component(Some(Rc::new(
+                factory.create_rendering_component(vec![mesh]),
+            )));
+            scene.add_entity(entity.clone());
+            entity
+        });
+        scene.update(0.);
+        let batches = Rc::from([Pal4ShadowMaskBatch {
+            vertices: Rc::from(
+                [
+                    [-0.9, -0.9, 0.],
+                    [0.9, -0.9, 0.],
+                    [0.9, 0.9, 0.],
+                    [-0.9, 0.9, 0.],
+                ]
+                .map(|position| Pal4ShadowMaskVertex {
+                    position,
+                    uv: [0.5; 2],
+                }),
+            ),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            texture: None,
+            sampler: SamplerDef::default(),
+            model: Mat44::new_identity(),
+        }]);
+        let core = scene.inner::<CoreScene>();
+        let publish = |sector: usize, strength| {
+            core.set_user_data(Some(Rc::new(vec![Pal4WorldShadow {
+                batches: Rc::clone(&batches),
+                actor_to_clip: Mat44::new_identity(),
+                receivers: Vec::new(),
+                filter_address: AddressMode::Clamp,
+                projected: Some(Pal4ProjectedShadow {
+                    sectors: vec![sectors[sector].clone()],
+                    variants: PROJECTED_VARIANTS,
+                    world_to_uv: [[0., 0., 0., 0.5]; 2],
+                    strength,
+                    depth_fade: None,
+                }),
+            }])));
+        };
+        let clear = [0.1, 0.1, 0.1, 0.];
+        let sample = |frame: &[u8], x: usize| [0, 1, 2, 3].map(|i| frame[(32 * 64 + x) * 4 + i]);
+        let plain = renderer.render_scene_rgba(&scene, clear);
+        assert_ne!(sample(&plain, 16), sample(&plain, 48));
+        for (selected, other) in [(16, 48), (48, 16)] {
+            publish(usize::from(selected == 48), 1.);
+            let projected = renderer.render_scene_rgba(&scene, clear);
+            let dark = sample(&projected, selected);
+            assert_eq!(sample(&projected, other), sample(&plain, other));
+            assert_eq!(dark[..3], [13; 3]);
+            assert!(dark[0] < sample(&plain, selected)[0]);
+            assert_eq!(dark[3], sample(&plain, 16)[3]);
+        }
+        publish(1, -1.);
+        let complemented = renderer.render_scene_rgba(&scene, clear);
+        assert_eq!(sample(&complemented, 48), sample(&plain, 16));
+        core.set_user_data::<Vec<Pal4WorldShadow>>(None);
+        assert_eq!(renderer.render_scene_rgba(&scene, clear), plain);
+    }
 
     #[test]
     fn shadow_caster_keeps_tangent_sphere_and_uses_unscaled_radius() {
@@ -715,6 +1017,23 @@ mod tests {
                 .count()
                 > 5
         );
+        field.set_projected_field_shadows(true);
+        let alternative = Pal4WorldShadow::for_scene(core).unwrap();
+        assert_eq!(alternative.len(), 1);
+        assert!(alternative[0].receivers.is_empty());
+        assert!(
+            !alternative[0]
+                .projected
+                .as_ref()
+                .unwrap()
+                .sectors
+                .is_empty()
+        );
+        let projected = renderer.render_scene_rgba(scene, clear);
+        assert_ne!(projected, unshadowed);
+        assert_ne!(projected, shadowed);
+        field.set_projected_field_shadows(false);
+        assert_eq!(renderer.render_scene_rgba(scene, clear), shadowed);
         actors[0]
             .transform()
             .borrow_mut()

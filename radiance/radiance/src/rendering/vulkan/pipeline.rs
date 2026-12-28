@@ -3,7 +3,7 @@ use super::{
 };
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use crate::rendering::vulkan::material::VulkanMaterial;
-use crate::rendering::{BlendMode, CullMode, DepthMode, MaterialKey};
+use crate::rendering::{BlendMode, CullMode, DepthMode, MaterialKey, ProgramDesc, ProgramSpec};
 use ash::vk;
 use std::error::Error;
 use std::ffi::CString;
@@ -34,9 +34,27 @@ impl Pipeline {
         scatter_source: bool,
         water_mask: bool,
         skin_alpha_pass: SkinAlphaPass,
+        projected: Option<(&'static ProgramDesc, vk::DescriptorSetLayout)>,
     ) -> Self {
-        let descriptor_set_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
-        let pipeline_layout = PipelineLayout::new(device.clone(), &descriptor_set_layouts);
+        let base_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
+        let mut projected_layouts = [vk::DescriptorSetLayout::null(); 5];
+        let projected_shader = projected.map(|(program, layout)| {
+            assert_eq!(
+                program.vertex_components,
+                material.program_spec().desc().vertex_components,
+                "PAL4 projected receiver must reuse the BSP vertex layout"
+            );
+            projected_layouts[..4].copy_from_slice(&base_layouts);
+            projected_layouts[4] = layout;
+            VulkanShader::from_desc(program, device.clone())
+                .expect("PAL4 projected receiver shader")
+        });
+        let layouts = if projected.is_some() {
+            &projected_layouts[..]
+        } else {
+            &base_layouts[..]
+        };
+        let pipeline_layout = PipelineLayout::new(device.clone(), layouts);
         let mut key = *material.key();
         key.depth = match skin_alpha_pass {
             SkinAlphaPass::Unsplit => key.depth,
@@ -53,9 +71,14 @@ impl Pipeline {
             render_pass.vk_render_pass(),
             pipeline_layout.vk_pipeline_layout(),
             &extent,
-            material.shader(),
+            projected_shader
+                .as_ref()
+                .unwrap_or_else(|| material.shader()),
             &key,
-            material.program_spec(),
+            projected.map_or_else(
+                || material.program_spec(),
+                |(program, _)| ProgramSpec(program),
+            ),
             scatter_source,
             water_mask,
             super::water_reflection::is_harbor_water(material),

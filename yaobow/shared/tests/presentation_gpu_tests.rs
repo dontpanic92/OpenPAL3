@@ -1556,6 +1556,7 @@ fn gpu_pal4_field_shadow_precedes_ordered_effect_meshes() {
                 })
                 .collect(),
             filter_address: AddressMode::Clamp,
+            projected: None,
         }]
     };
     let clear = [0., 0., 0., 1.];

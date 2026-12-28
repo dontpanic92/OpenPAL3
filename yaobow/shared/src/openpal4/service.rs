@@ -1342,7 +1342,7 @@ impl Pal4Service {
             self.session_handle(),
         );
         director.vm.borrow_mut().vm_context.cg_effect =
-            super::cg_effect::CgEffect::new(frame_render);
+            super::cg_effect::CgEffect::for_story(frame_render, loader.vfs_rc());
 
         director.set_debug_bundle(self.build_debug_bundle());
         let factory = self.native_factory();

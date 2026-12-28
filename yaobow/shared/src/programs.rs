@@ -99,6 +99,29 @@ pub static PAL4_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
+#[cfg(all(feature = "pal4", vulkan))]
+pub(crate) static PAL4_PROJECTED_DIFFUSE_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.projected_diffuse",
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: PAL4_EFFECT_VERT,
+        frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_projected_diffuse.frag.spv")),
+    },
+    ..PAL4_EFFECT_PROGRAM
+};
+
+#[cfg(all(feature = "pal4", vulkan))]
+pub(crate) static PAL4_PROJECTED_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.projected_lightmap",
+    vulkan: VulkanProgramArtifacts::Spirv {
+        vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_lightmap.vert.spv")),
+        frag: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/pal4_projected_lightmap.frag.spv"
+        )),
+    },
+    ..PAL4_LIGHTMAP_PROGRAM
+};
+
 #[cfg(feature = "renderware")]
 pub static PAL4_BUMP_REFLECTION_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.bump_reflection",

@@ -3152,6 +3152,7 @@ impl CombatPresentation {
                             ),
                             receivers,
                             filter_address: AddressMode::Clamp,
+                            projected: None,
                         }
                     })
                 })

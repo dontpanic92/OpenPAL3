@@ -20,6 +20,7 @@ use crate::rendering::{
 use crate::scene::{CoreScene, ISceneExt, SceneLighting};
 
 use super::adhoc_command_runner::{AdhocCommandRunner, OwnedCommandPool};
+use super::bloom::BloomPass;
 use super::buffer::{Buffer, BufferType};
 use super::creation_helpers;
 use super::culling::FrameScratch;
@@ -203,6 +204,134 @@ impl HeadlessSceneRenderer {
         self.factory.as_component_factory()
     }
 
+    /// Render a synthetic two-color scene through the production fullscreen pipeline.
+    /// The left half uses `colors[0]`; the right half uses `colors[1]`.
+    pub fn render_fullscreen_split_rgba(
+        &mut self,
+        effect: crate::rendering::CustomFullscreenEffect,
+        colors: [[f32; 4]; 2],
+    ) -> Vec<u8> {
+        let pass = self.fullscreen_fixture_pass();
+        assert!(pass.prepare_custom_effect(&effect));
+        self.render_fullscreen_fixture_frame(&pass, effect, colors)
+    }
+
+    fn fullscreen_fixture_pass(&self) -> BloomPass {
+        BloomPass::new(
+            self.device.clone(),
+            &self._allocator,
+            &self.descriptors,
+            self.color.vk_format(),
+            self._depth.vk_format(),
+            self.extent,
+            self.render_pass.vk_render_pass(),
+            None,
+            std::slice::from_ref(&self._depth_view),
+        )
+        .unwrap()
+    }
+
+    fn render_fullscreen_fixture_frame(
+        &mut self,
+        pass: &BloomPass,
+        effect: crate::rendering::CustomFullscreenEffect,
+        colors: [[f32; 4]; 2],
+    ) -> Vec<u8> {
+        let extent = self.extent;
+        let clear = [
+            vk::ClearValue {
+                color: vk::ClearColorValue { float32: colors[0] },
+            },
+            vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue {
+                    depth: 1.,
+                    stencil: 0,
+                },
+            },
+        ];
+        let area = vk::Rect2D::default().extent(extent);
+        self.runner
+            .run_commands_one_shot(|device, cb| {
+                let scene = vk::RenderPassBeginInfo::default()
+                    .render_pass(pass.scene_render_pass())
+                    .framebuffer(pass.scene_framebuffer(0))
+                    .render_area(area)
+                    .clear_values(&clear);
+                device.cmd_begin_render_pass(*cb, &scene, vk::SubpassContents::INLINE);
+                let x = extent.width / 2;
+                unsafe {
+                    device.vk_device().cmd_clear_attachments(
+                        *cb,
+                        &[vk::ClearAttachment::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .color_attachment(0)
+                            .clear_value(vk::ClearValue {
+                                color: vk::ClearColorValue { float32: colors[1] },
+                            })],
+                        &[vk::ClearRect::default().layer_count(1).rect(
+                            vk::Rect2D::default()
+                                .offset(vk::Offset2D { x: x as i32, y: 0 })
+                                .extent(vk::Extent2D {
+                                    width: extent.width - x,
+                                    height: extent.height,
+                                }),
+                        )],
+                    );
+                }
+                device.cmd_end_render_pass(*cb);
+                pass.capture_history(*cb, pass.scene_image(0), Some(&effect));
+                let output_clear = [
+                    vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: [0., 0., 0., 1.],
+                        },
+                    },
+                    clear[1],
+                ];
+                let output = vk::RenderPassBeginInfo::default()
+                    .render_pass(self.render_pass.vk_render_pass())
+                    .framebuffer(self.framebuffer)
+                    .render_area(area)
+                    .clear_values(&output_clear);
+                device.cmd_begin_render_pass(*cb, &output, vk::SubpassContents::INLINE);
+                pass.record_scene_present(*cb, 0, Some(effect));
+                device.cmd_end_render_pass(*cb);
+                device.cmd_pipeline_barrier(
+                    *cb,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                unsafe {
+                    device.vk_device().cmd_copy_image_to_buffer(
+                        *cb,
+                        self.color.vk_image(),
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        self.readback.vk_buffer(),
+                        &[vk::BufferImageCopy::default()
+                            .image_subresource(
+                                vk::ImageSubresourceLayers::default()
+                                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                    .layer_count(1),
+                            )
+                            .image_extent(vk::Extent3D {
+                                width: extent.width,
+                                height: extent.height,
+                                depth: 1,
+                            })],
+                    );
+                }
+            })
+            .unwrap();
+        self.readback
+            .read_into_vec((extent.width * extent.height * 4) as usize)
+    }
+
     /// Renders `scene` once using its installed [`crate::rendering::ScenePreparer`]
     /// and returns the tight RGBA8 pixel buffer (`width * height * 4` bytes).
     /// Panics if the preparer returns an invalid [`crate::rendering::PreparedView`];
@@ -372,6 +501,7 @@ impl HeadlessSceneRenderer {
                     self.pal4_world_shadows
                         .record_receivers(0, *cb, &world_to_clip, scissor)
                 };
+                let projected = self.pal4_world_shadows.projected_bindings(0);
                 super::swapchain::SwapChain::record_main_ops(
                     device,
                     &mut self.pipelines,
@@ -387,6 +517,7 @@ impl HeadlessSceneRenderer {
                         &record_receivers as &dyn Fn() -> bool,
                     )),
                     &mut super::material::StageZeroAddressState::default(),
+                    (!projected.is_empty()).then_some(&projected),
                 );
                 if let Some((shadow, _)) = shadow {
                     device.cmd_set_viewport(*cb, viewport);
@@ -475,7 +606,50 @@ impl HeadlessSceneRenderer {
         actor_to_clip: &Mat44,
         filter_address: AddressMode,
     ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let mask = self.create_pal4_world_shadow_mask(batches, filter_address)?;
+        self.read_pal4_shadow_mask(
+            batches,
+            actor_to_clip,
+            filter_address,
+            Pal4ShadowReceiver::WorldTriangles,
+        )
+    }
+
+    /// Read back the alternate receiver's mask, without inverting it.
+    /// `depth_fade` supplies the projector's reach and visible actor's local radius.
+    pub fn render_pal4_projected_shadow_mask(
+        &self,
+        batches: &[Pal4ShadowMaskBatch],
+        actor_to_clip: &Mat44,
+        filter_address: AddressMode,
+        strength: f32,
+        depth_fade: Option<(f32, f32)>,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use super::pal4_shadow_filter::ProjectedMaskLevels;
+
+        if !strength.is_finite()
+            || strength.abs() > 1.
+            || depth_fade.is_some_and(|(reach, radius)| {
+                !reach.is_finite() || reach < 0. || !radius.is_finite() || radius <= 0.
+            })
+        {
+            return Err("invalid PAL4 projected shadow strength or depth-fade parameters".into());
+        }
+        let receiver = if strength.abs() == 1. && depth_fade.is_none() {
+            Pal4ShadowReceiver::Projected
+        } else {
+            Pal4ShadowReceiver::ProjectedAdjusted(ProjectedMaskLevels::new(strength, depth_fade))
+        };
+        self.read_pal4_shadow_mask(batches, actor_to_clip, filter_address, receiver)
+    }
+
+    fn read_pal4_shadow_mask(
+        &self,
+        batches: &[Pal4ShadowMaskBatch],
+        actor_to_clip: &Mat44,
+        filter_address: AddressMode,
+        receiver: Pal4ShadowReceiver,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mask = self.create_pal4_shadow_mask(batches, filter_address, receiver)?;
         let len = (FILTERED_EXTENT.width * FILTERED_EXTENT.height * 4) as usize;
         let mut readback = Buffer::new_staging_dst(&self._allocator, len)?;
         self.runner.run_commands_one_shot(|device, &cb| {
@@ -490,6 +664,15 @@ impl HeadlessSceneRenderer {
         batches: &[Pal4ShadowMaskBatch],
         filter_address: AddressMode,
     ) -> Result<Pal4ShadowMask, Box<dyn std::error::Error>> {
+        self.create_pal4_shadow_mask(batches, filter_address, Pal4ShadowReceiver::WorldTriangles)
+    }
+
+    fn create_pal4_shadow_mask(
+        &self,
+        batches: &[Pal4ShadowMaskBatch],
+        filter_address: AddressMode,
+        receiver: Pal4ShadowReceiver,
+    ) -> Result<Pal4ShadowMask, Box<dyn std::error::Error>> {
         let meshes = Pal4ShadowMaskMesh::upload_batches(
             batches,
             &self.device,
@@ -503,7 +686,7 @@ impl HeadlessSceneRenderer {
             &self._allocator,
             meshes,
             vk_address(filter_address),
-            Pal4ShadowReceiver::WorldTriangles,
+            receiver,
         )
     }
 }
@@ -563,6 +746,88 @@ fn copy_pal4_filtered_mask(
 mod tests {
     use super::*;
     use crate::rendering::vulkan::{pal4_shadow_filter::Pal4ShadowFilter, texture::VulkanTexture};
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn frame_history_gpu_blends_newest_first_and_releases_on_stop() {
+        use crate::rendering::{CustomFullscreenEffect, FullscreenSource};
+
+        let mut renderer = HeadlessSceneRenderer::try_new(4, 2).expect("Vulkan device required");
+        let mut pass = renderer.fullscreen_fixture_pass();
+        let mut effect = CustomFullscreenEffect::frame_history();
+        let draw = |renderer: &mut HeadlessSceneRenderer,
+                    pass: &mut BloomPass,
+                    mut effect: CustomFullscreenEffect,
+                    dt,
+                    color| {
+            let FullscreenSource::History(history) = &mut effect.source else {
+                unreachable!()
+            };
+            history.delta_sec = dt;
+            assert!(pass.prepare_history(
+                Some(history),
+                &renderer._allocator,
+                renderer.color.vk_format(),
+                renderer.extent
+            ));
+            renderer.render_fullscreen_fixture_frame(pass, effect, [color; 2])
+        };
+        let red = [1., 0., 0., 1.];
+        let green = [0., 1., 0., 1.];
+        let blue = [0., 0., 1., 1.];
+        let dt = 1. / 30.;
+        let at = |pixels: Vec<u8>, rgb: [u8; 3]| {
+            for px in pixels.chunks_exact(4) {
+                assert!(
+                    px.iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1),
+                    "expected {rgb:?}, got {px:?}"
+                );
+            }
+        };
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt / 2., green),
+            [0, 0, 0],
+        );
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt / 2., red),
+            [255, 0, 0],
+        );
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt * 4.5, blue),
+            [229, 0, 26],
+        );
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt / 2., green),
+            [229, 0, 26],
+        );
+        for _ in 0..10 {
+            draw(&mut renderer, &mut pass, effect.clone(), dt, green);
+        }
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), 0., red),
+            [0, 255, 0],
+        );
+        assert!(!pass.prepare_history(
+            None,
+            &renderer._allocator,
+            renderer.color.vk_format(),
+            renderer.extent
+        ));
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt / 2., red),
+            [0, 0, 0],
+        );
+        effect = CustomFullscreenEffect::frame_history();
+        at(
+            draw(&mut renderer, &mut pass, effect.clone(), dt / 2., blue),
+            [0, 0, 0],
+        );
+        let mut recreated = renderer.fullscreen_fixture_pass();
+        at(
+            draw(&mut renderer, &mut recreated, effect, dt / 2., green),
+            [0, 0, 0],
+        );
+    }
 
     #[test]
     #[ignore = "requires a Vulkan device"]
@@ -708,6 +973,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn pal4_projected_mask_adjustment_preserves_the_filtered_mask_and_adds_the_retail_ramp() {
+        use super::super::pal4_shadow_filter::ProjectedMaskLevels;
+
+        let renderer = HeadlessSceneRenderer::try_new(32, 32).expect("Vulkan device required");
+        let rgba = [32u8, 80, 120, 200];
+        let texture = VulkanTexture::from_buffer(
+            &rgba.repeat(64 * 64),
+            0,
+            64,
+            64,
+            &renderer.device,
+            &renderer._allocator,
+            &renderer.runner,
+        )
+        .unwrap();
+        let filter = Pal4ShadowFilter::new(
+            renderer.device.clone(),
+            &renderer._allocator,
+            texture.image_view().vk_image_view(),
+            vk::SamplerAddressMode::CLAMP_TO_EDGE,
+            Pal4ShadowReceiver::ProjectedAdjusted(ProjectedMaskLevels::new(1., Some((69., 10.)))),
+        )
+        .unwrap();
+        let mut readback = Buffer::new_staging_dst(&renderer._allocator, 32 * 32 * 4).unwrap();
+        renderer
+            .runner
+            .run_commands_one_shot(|device, &cb| {
+                filter.record(cb);
+                copy_pal4_filtered_mask(device, cb, filter.filtered_image(), &readback);
+            })
+            .unwrap();
+        let pixels = readback.read_into_vec(32 * 32 * 4);
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            let level = 127. * (1. - (i / 32) as f32 / 32.) / 255.;
+            for (actual, base) in pixel.iter().zip(rgba) {
+                let expected = (f32::from(base) + (255. - f32::from(base)) * level).round() as u8;
+                assert!(actual.abs_diff(expected) <= 1, "{i}: {pixel:?}, {expected}");
+            }
+        }
+        let background = renderer
+            .render_pal4_projected_shadow_mask(
+                &[],
+                &Mat44::new_identity(),
+                AddressMode::Clamp,
+                1.,
+                None,
+            )
+            .unwrap();
+        assert!(background.chunks_exact(4).all(|pixel| pixel == [255, 255, 255, 0]));
     }
 
     #[test]

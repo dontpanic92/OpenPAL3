@@ -26,8 +26,18 @@ pub struct UiManager {
 impl UiManager {
     pub fn new(platform: &mut Platform) -> Self {
         let dpi_scale = platform.dpi_scale();
+        Self::from_context(ImguiContext::new(platform), dpi_scale)
+    }
+
+    /// Construct UI services without a window or native input callbacks.
+    /// To drive frames, supply a display size and build the font atlas first.
+    pub fn new_headless() -> Self {
+        Self::from_context(ImguiContext::new_headless(), 1.)
+    }
+
+    fn from_context(imgui_context: ImguiContext, dpi_scale: f32) -> Self {
         Self {
-            imgui_context: Rc::new(ImguiContext::new(platform)),
+            imgui_context: Rc::new(imgui_context),
             ui: RefCell::new(None),
             dpi_scale,
             layers: Rc::new(RefCell::new(UiLayerStack::default())),

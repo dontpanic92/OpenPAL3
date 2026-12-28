@@ -56,6 +56,8 @@ fn main() {
     if cfg!(feature = "pal4") && radiance_shader_build::target_supports_vulkan() {
         build_vulkan_shader("openpal4/pal4_environment.vert");
         build_vulkan_shader("openpal4/pal4_environment.frag");
+        build_vulkan_shader("openpal4/pal4_projected_diffuse.frag");
+        build_vulkan_shader("openpal4/pal4_projected_lightmap.frag");
     }
     if cfg!(feature = "pal5-runtime") && radiance_shader_build::target_supports_vulkan() {
         for shader in [

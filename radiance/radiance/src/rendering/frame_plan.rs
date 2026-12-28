@@ -62,7 +62,7 @@ pub enum DrawListKind {
 }
 
 /// Fullscreen post-processing or composite effect executed by [`FramePass::Fullscreen`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FullscreenEffect {
     Bloom,
     Custom(CustomFullscreenEffect),

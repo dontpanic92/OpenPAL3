@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
-use super::{AddressMode, SamplerDef};
-use crate::{math::Mat44, scene::CoreScene};
+use super::{AddressMode, ProgramDesc, ProgramKey, SamplerDef};
+use crate::{comdef::IEntity, math::Mat44, scene::CoreScene};
+use crosscom::ComRc;
 
 pub const PAL4_SHADOW_MASK_SIZE: u32 = 64;
 
@@ -40,6 +41,19 @@ pub struct Pal4WorldShadow {
     pub actor_to_clip: Mat44,
     pub receivers: Vec<Pal4ShadowReceiverVertex>,
     pub filter_address: AddressMode,
+    pub projected: Option<Pal4ProjectedShadow>,
+}
+
+/// Replacement programs and admitted BSP draw owners for a single projection.
+/// The programs preserve the original vertex and material descriptor layouts and
+/// receive the mask and projection uniforms in descriptor set 4.
+pub struct Pal4ProjectedShadow {
+    pub sectors: Vec<ComRc<IEntity>>,
+    pub variants: &'static [(ProgramKey, &'static ProgramDesc)],
+    pub world_to_uv: [[f32; 4]; 2],
+    pub strength: f32,
+    /// Projector reach and visible actor's local sphere radius.
+    pub depth_fade: Option<(f32, f32)>,
 }
 
 impl Pal4WorldShadow {

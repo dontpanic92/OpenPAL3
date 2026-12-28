@@ -18,6 +18,15 @@ use super::dff::DffLoaderConfig;
 use crate::compat::rw::{bsp_visibility::BspVisibility, deferred::RwDeferredSceneExt};
 use radiance::comdef::IEntityExt;
 
+#[cfg(all(vulkan, feature = "pal4"))]
+pub(crate) struct BspDrawWorld;
+
+#[cfg(all(vulkan, feature = "pal4"))]
+pub(crate) struct BspDrawSectorBounds {
+    pub(crate) min: [f32; 3],
+    pub(crate) max: [f32; 3],
+}
+
 pub fn create_entity_from_bsp_model<P: AsRef<Path>>(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
@@ -25,7 +34,7 @@ pub fn create_entity_from_bsp_model<P: AsRef<Path>>(
     name: String,
     config: &DffLoaderConfig,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    load_bsp_model(component_factory, vfs, path, name, config, None, |_| {})
+    load_bsp_model(component_factory, vfs, path, name, config, None, |_, _| {})
 }
 
 pub fn create_entity_from_bsp_world<P: AsRef<Path>>(
@@ -43,7 +52,7 @@ pub fn create_entity_from_bsp_world<P: AsRef<Path>>(
         name,
         config,
         Some(scene),
-        |_| {},
+        |_, _| {},
     )
 }
 
@@ -54,7 +63,7 @@ pub(crate) fn load_bsp_model<P: AsRef<Path>>(
     name: String,
     config: &DffLoaderConfig,
     scene: Option<&CoreScene>,
-    visit: impl FnOnce(&Sector),
+    visit: impl FnOnce(&Sector, &mut [Material]),
 ) -> anyhow::Result<ComRc<IEntity>> {
     let entity = CoreEntity::create(name, true);
     let mut data = vec![];
@@ -62,10 +71,10 @@ pub(crate) fn load_bsp_model<P: AsRef<Path>>(
         .with_context(|| format!("opening BSP {}", path.as_ref().display()))?
         .read_to_end(&mut data)
         .with_context(|| format!("reading BSP {}", path.as_ref().display()))?;
-    let chunks =
+    let mut chunks =
         read_bsp(&data).with_context(|| format!("parsing BSP {}", path.as_ref().display()))?;
-    if let Some(world) = chunks.first() {
-        visit(&world.sector);
+    if let Some(world) = chunks.first_mut() {
+        visit(&world.sector, &mut world.materials);
         if let Some(scene) = scene {
             let min = &world.bbox_min;
             let max = &world.bbox_max;
@@ -74,6 +83,10 @@ pub(crate) fn load_bsp_model<P: AsRef<Path>>(
                     format!("building BSP visibility for {}", path.as_ref().display())
                 })?;
             scene.set_bsp_visibility(tree);
+            #[cfg(all(vulkan, feature = "pal4"))]
+            entity
+                .inner::<CoreEntity>()
+                .set_user_data(Some(Rc::new(BspDrawWorld)));
         }
         create_geometries(
             entity.clone(),
@@ -276,6 +289,17 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
     }
 
     let child = CoreEntity::create(format!("{}_sub", entity.name()), true);
+    #[cfg(all(vulkan, feature = "pal4"))]
+    if config.bsp_material_mode.is_some() {
+        let min = &sector.bbox_min;
+        let max = &sector.bbox_max;
+        child
+            .inner::<CoreEntity>()
+            .set_user_data(Some(Rc::new(BspDrawSectorBounds {
+                min: [min.x, min.y, min.z],
+                max: [max.x, max.y, max.z],
+            })));
+    }
     entity.attach(child.clone());
 
     super::dff::create_geometry_internal(

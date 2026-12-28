@@ -1006,6 +1006,10 @@ impl AssetLoader {
                     }
                 });
         let scene = CoreScene::create();
+        let filters = self.load_world_filters(base_dir);
+        scene
+            .inner::<CoreScene>()
+            .set_user_data(Some(Rc::new(filters)));
         let mut receivers = None;
         let entity = load_bsp_model(
             &self.component_factory,
@@ -1017,7 +1021,8 @@ impl AssetLoader {
                 ..DffLoaderConfig::new(&self.texture_resolver)
             },
             Some(scene.inner::<CoreScene>()),
-            |sector| {
+            |sector, materials| {
+                filters.apply(0, materials);
                 if let Some(collision) = camera_collision
                     && let Err(error) = collision.add_bsp(sector)
                 {
@@ -1042,6 +1047,26 @@ impl AssetLoader {
         Ok((scene, entity))
     }
 
+    fn load_world_filters(&self, base_dir: &str) -> WorldFilters {
+        let filter_path = format!("{base_dir}/world.flr");
+        match self.vfs.read_to_end(&filter_path) {
+            Ok(bytes) => {
+                if bytes.len() < 24 {
+                    log::warn!(
+                        "Short PAL4 world filter file {filter_path}: {} bytes",
+                        bytes.len()
+                    );
+                }
+                WorldFilters::read(&bytes)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => WorldFilters::default(),
+            Err(e) => {
+                log::warn!("Failed to read PAL4 world filters {filter_path}: {e}");
+                WorldFilters::default()
+            }
+        }
+    }
+
     /// Attach all optional `World::load` auxiliary layers (`clip`, `clipNA`,
     /// `sky`, `water`, `trans`) and their sibling `.uva` UV animations under
     /// `base_dir`/`stem`. Returns the sky clump's bounding radius when a valid
@@ -1056,8 +1081,12 @@ impl AssetLoader {
     ) -> Option<f32> {
         let mut sky_radius = None;
         let config = DffLoaderConfig::new(&self.texture_resolver);
+        let filters = scene
+            .inner::<CoreScene>()
+            .user_data::<WorldFilters>()
+            .map_or_else(|| self.load_world_filters(base_dir), |filters| *filters);
 
-        for suffix in WORLD_AUX_LAYERS {
+        for (suffix, filter_slot) in WORLD_AUX_LAYERS.into_iter().zip([2, 3, 5, 4, 1]) {
             if field && cfg!(vita) && suffix == "clip" {
                 continue;
             }
@@ -1070,13 +1099,16 @@ impl AssetLoader {
                     continue;
                 }
             };
-            let chunks = match read_dff(&data) {
+            let mut chunks = match read_dff(&data) {
                 Ok(chunks) => chunks,
                 Err(error) => {
                     log::warn!("Failed to parse PAL4 world layer {dff_path}: {error:#}");
                     continue;
                 }
             };
+            for geometry in chunks.iter_mut().flat_map(|clump| &mut clump.geometries) {
+                filters.apply(filter_slot, &mut geometry.materials);
+            }
             if suffix == "sky" {
                 sky_radius = (|| {
                     let [clump] = chunks.as_slice() else {
@@ -1733,6 +1765,39 @@ fn load_portraits_single(
 /// collision-only (`0x518c6c`) and is intentionally omitted from visible layers.
 const WORLD_AUX_LAYERS: [&str; 5] = ["clip", "clipNA", "sky", "water", "trans"];
 
+#[derive(Clone, Copy)]
+struct WorldFilters([u32; 6]);
+
+impl Default for WorldFilters {
+    fn default() -> Self {
+        Self([1; 6])
+    }
+}
+
+impl WorldFilters {
+    fn read(data: &[u8]) -> Self {
+        let mut selectors = Self::default().0;
+        for (selector, bytes) in selectors.iter_mut().zip(data.chunks(4)) {
+            let mut word = selector.to_le_bytes();
+            word[..bytes.len()].copy_from_slice(bytes);
+            *selector = u32::from_le_bytes(word);
+        }
+        Self(selectors)
+    }
+
+    fn apply(&self, slot: usize, materials: &mut [fileformats::rwbs::material::Material]) {
+        let selector = self.0[slot];
+        if selector <= 5 {
+            for texture in materials
+                .iter_mut()
+                .filter_map(|material| material.texture.as_mut())
+            {
+                texture.filter_mode = selector + 1;
+            }
+        }
+    }
+}
+
 pub struct Animation {
     pub keyframes: Vec<Vec<AnimKeyFrame>>,
     pub events: Vec<AnimationEvent>,
@@ -1740,6 +1805,44 @@ pub struct Animation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn world_flr_overrides_only_the_base_filter_for_each_layer() {
+        use super::WorldFilters;
+        use fileformats::rwbs::material::{Material, Texture};
+
+        let bytes = [0u32, 5, 4, 3, 2, 6]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let filters = WorldFilters::read(&bytes);
+        for (slot, expected) in [1, 6, 5, 4, 3, 7].into_iter().enumerate() {
+            let texture = Texture {
+                filter_mode: 7,
+                address_mode_u: 3,
+                address_mode_v: 2,
+                ..Texture::default()
+            };
+            let mut materials = [Material {
+                texture: Some(texture.clone()),
+                lightmap: Some(texture.clone()),
+                dual_uv_texture: Some(texture),
+                ..Material::default()
+            }];
+            filters.apply(slot, &mut materials);
+            let base = materials[0].texture.as_ref().unwrap();
+            assert_eq!(
+                (base.filter_mode, base.address_mode_u, base.address_mode_v),
+                (expected, 3, 2)
+            );
+            assert_eq!(materials[0].lightmap.as_ref().unwrap().filter_mode, 7);
+            assert_eq!(
+                materials[0].dual_uv_texture.as_ref().unwrap().filter_mode,
+                7
+            );
+        }
+        assert_eq!(WorldFilters::read(&bytes[..5]).0, [0, 5, 1, 1, 1, 1]);
+        assert_eq!(WorldFilters::read(&[]).0, [1; 6]);
+    }
     use super::{FogFalloff, WORLD_AUX_LAYERS, decode_field_fog};
 
     #[test]

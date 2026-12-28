@@ -13,10 +13,14 @@ use std::rc::Rc;
 
 use ash::vk;
 
-use crate::scene::Bloom;
+use crate::{
+    rendering::{CustomFullscreenEffect, FullscreenHistory},
+    scene::Bloom,
+};
 
 use super::descriptor_managers::DescriptorManager;
 use super::device::Device;
+use super::frame_history::FrameHistoryPass;
 use super::image::Image;
 use super::image_view::ImageView;
 use super::pipeline_manager::PipelineManager;
@@ -51,6 +55,12 @@ struct BlurPushConstants {
 #[derive(Clone, Copy)]
 struct CompositePushConstants {
     strength: [f32; 4],
+}
+
+pub(super) enum FullscreenBlend {
+    Opaque,
+    Additive,
+    SourceAlpha,
 }
 
 pub(super) struct BloomPass {
@@ -98,10 +108,11 @@ pub(super) struct BloomPass {
     present_pipeline: vk::Pipeline,
     composite_render_pass: vk::RenderPass,
     swapchain_extent: vk::Extent2D,
+    history: Option<(Rc<()>, Option<FrameHistoryPass>)>,
     custom_effects: std::cell::RefCell<
         std::collections::HashMap<
             &'static str,
-            (vk::ShaderModule, vk::PipelineLayout, vk::Pipeline),
+            Option<(vk::ShaderModule, vk::PipelineLayout, vk::Pipeline)>,
         >,
     >,
 }
@@ -386,6 +397,7 @@ impl BloomPass {
             composite_render_pass,
             swapchain_extent,
             custom_effects: std::cell::RefCell::new(std::collections::HashMap::new()),
+            history: None,
         })
     }
 
@@ -524,6 +536,104 @@ impl BloomPass {
         }
     }
 
+    pub(super) fn prepare_custom_effect(
+        &self,
+        effect: &crate::rendering::CustomFullscreenEffect,
+    ) -> bool {
+        let Some(shader) = effect.source.shader_bytes() else {
+            return false;
+        };
+        self.custom_effects
+            .borrow_mut()
+            .entry(effect.id)
+            .or_insert_with(|| {
+                match Self::create_shader_module(&self.device, shader).and_then(|frag_module| {
+                    match Self::create_fullscreen_pipeline(
+                        &self.device,
+                        self.vert_module,
+                        frag_module,
+                        self.single_tex_layout,
+                        effect.push_constant_bytes as u32,
+                        self.composite_render_pass,
+                        self.swapchain_extent,
+                        false,
+                    ) {
+                        Ok((layout, pipeline)) => Ok((frag_module, layout, pipeline)),
+                        Err(err) => {
+                            self.device.destroy_shader_module(frag_module);
+                            Err(Box::new(err))
+                        }
+                    }
+                }) {
+                    Ok(created) => Some(created),
+                    Err(err) => {
+                        log::warn!(
+                            "failed to compile custom fullscreen effect '{}': {:?}",
+                            effect.id,
+                            err
+                        );
+                        None
+                    }
+                }
+            })
+            .is_some()
+    }
+
+    pub(super) fn prepare_history(
+        &mut self,
+        requested: Option<&FullscreenHistory>,
+        allocator: &Rc<vk_mem::Allocator>,
+        format: vk::Format,
+        extent: vk::Extent2D,
+    ) -> bool {
+        if let Some((playback, pass)) = &self.history {
+            if requested.is_some_and(|history| Rc::ptr_eq(playback, &history.playback)) {
+                return pass.is_some();
+            }
+            if pass.is_some() {
+                // Other swapchain images can still have submitted reads from this ring.
+                self.device.wait_idle();
+            }
+            self.history = None;
+        }
+        let Some(history) = requested else {
+            return false;
+        };
+        let pass = match FrameHistoryPass::new(
+            self.device.clone(),
+            allocator,
+            format,
+            extent,
+            self.swapchain_extent,
+            self.composite_render_pass,
+            self.vert_module,
+            self.sampler,
+            self.single_tex_layout,
+        ) {
+            Ok(pass) => Some(pass),
+            Err(error) => {
+                log::warn!("Fullscreen history unavailable: {error}");
+                None
+            }
+        };
+        let prepared = pass.is_some();
+        self.history = Some((history.playback.clone(), pass));
+        prepared
+    }
+
+    pub(super) fn capture_history(
+        &self,
+        cmd: vk::CommandBuffer,
+        source: vk::Image,
+        effect: Option<&CustomFullscreenEffect>,
+    ) {
+        if let Some(history) = effect.and_then(CustomFullscreenEffect::history)
+            && let Some((_, Some(pass))) = &self.history
+        {
+            pass.capture(cmd, source, history.delta_sec);
+        }
+    }
+
     pub(super) fn record_scene_present(
         &self,
         command_buffer: vk::CommandBuffer,
@@ -531,41 +641,19 @@ impl BloomPass {
         custom_effect: Option<crate::rendering::CustomFullscreenEffect>,
     ) {
         if let Some(effect) = custom_effect {
-            let mut cache = self.custom_effects.borrow_mut();
-            let entry = match cache.entry(effect.id) {
-                std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    match Self::create_shader_module(&self.device, effect.frag_spirv).and_then(
-                        |frag_module| match Self::create_fullscreen_pipeline(
-                            &self.device,
-                            self.vert_module,
-                            frag_module,
-                            self.single_tex_layout,
-                            effect.push_constant_bytes as u32,
-                            self.composite_render_pass,
-                            self.swapchain_extent,
-                            false,
-                        ) {
-                            Ok((layout, pipeline)) => Ok((frag_module, layout, pipeline)),
-                            Err(err) => {
-                                self.device.destroy_shader_module(frag_module);
-                                Err(Box::new(err))
-                            }
-                        },
-                    ) {
-                        Ok(created) => Some(*e.insert(created)),
-                        Err(err) => {
-                            log::warn!(
-                                "failed to compile custom fullscreen effect '{}': {:?}",
-                                effect.id,
-                                err
-                            );
-                            None
-                        }
-                    }
+            if effect.history().is_some() {
+                if let Some((_, Some(pass))) = &self.history {
+                    pass.draw(command_buffer);
                 }
-            };
-            if let Some((_, layout, pipeline)) = entry {
+                return;
+            }
+            let pipeline = self
+                .custom_effects
+                .borrow()
+                .get(effect.id)
+                .copied()
+                .flatten();
+            if let Some((_, layout, pipeline)) = pipeline {
                 self.device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -803,6 +891,33 @@ impl BloomPass {
         extent: vk::Extent2D,
         additive: bool,
     ) -> Result<(vk::PipelineLayout, vk::Pipeline), vk::Result> {
+        Self::create_fullscreen_pipeline_with_blend(
+            device,
+            vert_module,
+            frag_module,
+            set_layout,
+            push_constant_size,
+            render_pass,
+            extent,
+            if additive {
+                FullscreenBlend::Additive
+            } else {
+                FullscreenBlend::Opaque
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_fullscreen_pipeline_with_blend(
+        device: &Rc<Device>,
+        vert_module: vk::ShaderModule,
+        frag_module: vk::ShaderModule,
+        set_layout: vk::DescriptorSetLayout,
+        push_constant_size: u32,
+        render_pass: vk::RenderPass,
+        extent: vk::Extent2D,
+        blend: FullscreenBlend,
+    ) -> Result<(vk::PipelineLayout, vk::Pipeline), vk::Result> {
         let set_layouts = [set_layout];
         let pc_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)
@@ -854,15 +969,26 @@ impl BloomPass {
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(false)
             .depth_write_enable(false);
-        let color_blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(additive)
-            .src_color_blend_factor(vk::BlendFactor::ONE)
-            .dst_color_blend_factor(vk::BlendFactor::ONE)
-            .color_write_mask(if additive {
-                vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B
-            } else {
-                vk::ColorComponentFlags::RGBA
-            })];
+        let attachment = vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let color_blend_attachments = [match blend {
+            FullscreenBlend::Opaque => attachment,
+            FullscreenBlend::Additive => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_write_mask(
+                    vk::ColorComponentFlags::R
+                        | vk::ColorComponentFlags::G
+                        | vk::ColorComponentFlags::B,
+                ),
+            FullscreenBlend::SourceAlpha => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .src_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA),
+        }];
         let color_blending =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&color_blend_attachments);
 
@@ -894,6 +1020,7 @@ impl BloomPass {
 
 impl Drop for BloomPass {
     fn drop(&mut self) {
+        drop(self.history.take());
         self.device.destroy_pipeline(self.bright_pipeline);
         self.device
             .destroy_pipeline_layout(self.bright_pipeline_layout);
@@ -903,7 +1030,12 @@ impl Drop for BloomPass {
         self.device.destroy_pipeline(self.composite_pipeline);
         self.device
             .destroy_pipeline_layout(self.composite_pipeline_layout);
-        for (_, (frag_module, layout, pipeline)) in self.custom_effects.borrow_mut().drain() {
+        for (frag_module, layout, pipeline) in self
+            .custom_effects
+            .borrow_mut()
+            .drain()
+            .filter_map(|(_, pipeline)| pipeline)
+        {
             self.device.destroy_pipeline(pipeline);
             self.device.destroy_pipeline_layout(layout);
             self.device.destroy_shader_module(frag_module);

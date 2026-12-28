@@ -820,6 +820,15 @@ const SHOW_TRIGGER_POINT: bool = false;
 /// the fallback used for GOB entries with an unset `trigger_distance`.
 
 impl Pal4Scene {
+    /// Explicitly select the alternate retail field receiver pipeline on Vulkan.
+    /// Stock fields default to the world-triangle path.
+    #[cfg(vulkan)]
+    pub fn set_projected_field_shadows(&self, enabled: bool) {
+        self.scene.inner::<CoreScene>().set_user_data(
+            enabled.then(|| Rc::new(super::shadow_projector::ProjectedFieldShadows)),
+        );
+    }
+
     pub(super) fn set_party_shadows_enabled(&self, enabled: bool) {
         let disabled = (!enabled).then(|| Rc::new(FieldShadowDisabled));
         for player in self.players.borrow().iter() {
@@ -834,9 +843,10 @@ impl Pal4Scene {
         use radiance::rendering::Pal4WorldShadowSource;
 
         let scene = self.scene.inner::<CoreScene>();
-        let Some(world) = scene.user_data::<ShadowReceiverWorld>() else {
+        let world = scene.user_data::<ShadowReceiverWorld>();
+        if world.is_none() && !cfg!(vulkan) {
             return;
-        };
+        }
         let players = Rc::downgrade(&self.players);
         let party_root = self.party_root.as_ref().map(ComRc::ptr_value);
         scene.set_user_data(Some(Rc::new(
@@ -844,7 +854,7 @@ impl Pal4Scene {
                 let Some(players) = players.upgrade() else {
                     return Vec::new();
                 };
-                Self::collect_field_shadows(scene, &world, &players, party_root)
+                Self::collect_field_shadows(scene, world.as_deref(), &players, party_root)
             })
             .before_effect_pass(THUNDER_PASS),
         )));
@@ -852,15 +862,28 @@ impl Pal4Scene {
 
     fn collect_field_shadows(
         scene: &CoreScene,
-        world: &super::shadow_projector::ShadowReceiverWorld,
+        world: Option<&super::shadow_projector::ShadowReceiverWorld>,
         players: &PlayerEntities,
         party_root: Option<*const std::ffi::c_void>,
     ) -> Vec<radiance::rendering::Pal4WorldShadow> {
         use super::shadow_projector::{ShadowProjector, shadow_caster_visible};
         use radiance::rendering::{AddressMode, Pal4WorldShadow};
+        #[cfg(vulkan)]
+        use crate::compat::rw::deferred::RwDeferredSceneExt;
 
         let frustum = scene.camera().frustum();
         let mut shadows = Vec::new();
+        let roots = scene.root_entities();
+        #[cfg(vulkan)]
+        let projected = scene
+            .user_data::<super::shadow_projector::ProjectedFieldShadows>()
+            .and_then(|_| {
+                let tree = scene.bsp_visibility()?;
+                let root = roots.iter().find(|root| {
+                    root.inner::<CoreEntity>().user_data::<crate::loaders::bsp::BspDrawWorld>().is_some()
+                })?;
+                Some((tree, root.children()))
+            });
         let project = |actor: &ComRc<IEntity>| {
             if !actor.visible()
                 || actor
@@ -888,15 +911,26 @@ impl Pal4Scene {
                     return None;
                 }
             };
-            let receivers = projector.fallback_receivers(world, u8::MAX, false);
+            #[cfg(vulkan)]
+            if let Some((tree, sectors)) = &projected {
+                let projected = projector.projected_receivers(tree, sectors);
+                return (!projected.sectors.is_empty()).then(|| Pal4WorldShadow {
+                    batches,
+                    actor_to_clip: projector.field_mask_actor_to_clip(root),
+                    receivers: Vec::new(),
+                    filter_address: AddressMode::Clamp,
+                    projected: Some(projected),
+                });
+            }
+            let receivers = projector.fallback_receivers(world?, u8::MAX, false);
             (!receivers.is_empty()).then(|| Pal4WorldShadow {
                 batches,
                 actor_to_clip: projector.field_mask_actor_to_clip(root),
                 receivers,
                 filter_address: AddressMode::Clamp,
+                projected: None,
             })
         };
-        let roots = scene.root_entities();
         if let Some(party) = party_root {
             if roots
                 .iter()

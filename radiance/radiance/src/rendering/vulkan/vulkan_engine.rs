@@ -146,11 +146,11 @@ pub struct VulkanRenderingEngine {
 }
 
 impl RenderingEngine for VulkanRenderingEngine {
-    fn set_custom_fullscreen_effect(
+    fn replace_custom_fullscreen_effect(
         &mut self,
         effect: Option<crate::rendering::CustomFullscreenEffect>,
-    ) {
-        self.custom_fullscreen_effect = effect;
+    ) -> Option<crate::rendering::CustomFullscreenEffect> {
+        std::mem::replace(&mut self.custom_fullscreen_effect, effect)
     }
 
     fn submit_quads(
@@ -417,7 +417,7 @@ impl VulkanRenderingEngine {
             clocks,
             capabilities,
             shadow_tile_size,
-            custom_fullscreen_effect,
+            custom_fullscreen_effect.clone(),
             color_visibility_probe,
         ) {
             Ok(exec) => exec,
@@ -1145,7 +1145,7 @@ impl VulkanRenderingEngine {
             },
             Self::main_backend_capabilities(),
             shadow_data.map(|_| tile_size),
-            self.custom_fullscreen_effect,
+            self.custom_fullscreen_effect.clone(),
             color_visibility.as_ref().map(|probe| probe.center),
         );
 

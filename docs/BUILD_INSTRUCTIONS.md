@@ -217,6 +217,10 @@ cp ./release/yaobow ./AppDir/usr/bin/
 brew install nasm molten-vk vulkan-headers vulkan-loader shaderc
 ```
 
+PAL4 的 CG 特效使用静态链接的 Shaderc 在运行时编译原版 FX。若构建未找到
+Homebrew 安装的库，可设置 `SHADERC_LIB_DIR="$(brew --prefix shaderc)/lib"`。
+未安装静态 Shaderc 库时，从源码构建 Shaderc 需要 CMake、Ninja 和 Python 3。
+
 ### 2. 安装 ffmpeg
 
 ```bash

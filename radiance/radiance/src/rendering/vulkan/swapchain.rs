@@ -9,7 +9,7 @@ use super::image::Image;
 use super::image_view::ImageView;
 use super::logical_target::LogicalRenderPath;
 use super::material::StageZeroAddressState;
-use super::pal4_shadow_receiver::Pal4WorldShadowCache;
+use super::pal4_shadow_receiver::{Pal4WorldShadowCache, ProjectedBindings};
 use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::render_pass::{RenderPass, SceneSplit};
@@ -146,7 +146,7 @@ impl FullscreenUi {
 }
 
 fn route_fullscreen_ui<T>(
-    effect: Option<crate::rendering::CustomFullscreenEffect>,
+    effect: Option<&crate::rendering::CustomFullscreenEffect>,
     frame: T,
     capture: impl FnOnce(T),
 ) -> Option<T> {
@@ -519,7 +519,7 @@ impl SwapChain {
             .any(|op| matches!(op, CompiledPreSceneOp::WaterReflection(_)));
         let shadow_tile_size = shadow_tile_size.filter(|_| has_shadow);
         let bloom = bloom.filter(|_| compiled.bloom);
-        let custom_fullscreen_effect = compiled.custom_fullscreen_effect;
+        let custom_fullscreen_effect = compiled.custom_fullscreen_effect.clone();
         let water_reflection_ubo = water_reflection_ubo.filter(|_| has_reflection);
         let color_visibility = color_visibility.filter(|_| compiled.read_pixel.is_some());
         let scatter = scatter.filter(|_| compiled.light_scatter);
@@ -576,6 +576,28 @@ impl SwapChain {
         let custom_fullscreen_effect = custom_fullscreen_effect.filter(|effect| {
             self.bloom.is_some() && (!effect.capture_ui || self.prepare_fullscreen_ui())
         });
+        let capture_extent = self
+            .logical
+            .as_ref()
+            .map_or(self.capabilities.current_extent, |logical| {
+                logical.logical_extent
+            });
+        let custom_fullscreen_effect = if let Some(pass) = &mut self.bloom {
+            let history = custom_fullscreen_effect
+                .as_ref()
+                .and_then(crate::rendering::CustomFullscreenEffect::history);
+            let history_ready =
+                pass.prepare_history(history, &self.allocator, self.format.format, capture_extent);
+            custom_fullscreen_effect.filter(|effect| {
+                if effect.history().is_some() {
+                    history_ready
+                } else {
+                    pass.prepare_custom_effect(effect)
+                }
+            })
+        } else {
+            None
+        };
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -1068,16 +1090,22 @@ impl SwapChain {
                 &clear_values,
             );
 
-            let ui_frame = route_fullscreen_ui(custom_fullscreen_effect, ui_frame, |ui_frame| {
-                self.record_fullscreen_ui(
-                    command_buffer,
-                    image_index,
-                    scene.color,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    scene.extent,
-                    ui_frame,
-                );
-            });
+            let ui_frame =
+                route_fullscreen_ui(custom_fullscreen_effect.as_ref(), ui_frame, |ui_frame| {
+                    self.record_fullscreen_ui(
+                        command_buffer,
+                        image_index,
+                        scene.color,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        scene.extent,
+                        ui_frame,
+                    );
+                });
+            self.bloom.as_ref().unwrap().capture_history(
+                command_buffer,
+                scene.color,
+                custom_fullscreen_effect.as_ref(),
+            );
             if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_bloom_passes(
                     command_buffer,
@@ -1474,6 +1502,8 @@ impl SwapChain {
             &self.command_runner,
         );
         self.pal4_world_shadows.record_masks(image, command);
+        let projected = self.pal4_world_shadows.projected_bindings(image);
+        let projected = (!projected.is_empty()).then_some(&projected);
         let record_receivers = || {
             if let Some((_, world_to_clip)) = pal4_shadows {
                 device.cmd_set_viewport(command, rect);
@@ -1535,6 +1565,7 @@ impl SwapChain {
                     )
                 }),
                 &mut addressing,
+                projected,
             );
             draws.record_quads(device, command, pipelines);
             return;
@@ -1562,6 +1593,7 @@ impl SwapChain {
             clear_values,
             None,
             &mut addressing,
+            projected,
         );
         if record_receivers() {
             addressing.clamp();
@@ -1608,6 +1640,7 @@ impl SwapChain {
             clear_values,
             None,
             &mut addressing,
+            projected,
         );
         draws.record_quads(device, command, &mut capture.scene);
     }
@@ -1641,6 +1674,7 @@ impl SwapChain {
             clear_values,
             None,
             &mut StageZeroAddressState::default(),
+            None,
         );
     }
 
@@ -1657,6 +1691,7 @@ impl SwapChain {
         clear_values: &[vk::ClearValue],
         mut receiver: Option<(usize, &dyn Fn() -> bool)>,
         addressing: &mut StageZeroAddressState,
+        projected: Option<&ProjectedBindings<'_>>,
     ) {
         let clear_rect = vk::ClearRect {
             rect: vk::Rect2D {
@@ -1733,6 +1768,7 @@ impl SwapChain {
                             main_draw_list[range.start..start].iter(),
                             draws,
                             addressing,
+                            projected,
                         );
                         if record() {
                             addressing.clamp();
@@ -1754,6 +1790,7 @@ impl SwapChain {
                         main_draw_list[start..range.end].iter(),
                         draws,
                         addressing,
+                        projected,
                     );
                 }
             }
@@ -1903,16 +1940,17 @@ impl SwapChain {
             .layer_count(1);
 
         if bloom.is_some() || custom_fullscreen_effect.is_some() {
-            let ui_frame = route_fullscreen_ui(custom_fullscreen_effect, ui_frame, |ui_frame| {
-                self.record_fullscreen_ui(
-                    command_buffer,
-                    image_index,
-                    offscreen_color,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    logical_extent,
-                    ui_frame,
-                );
-            });
+            let ui_frame =
+                route_fullscreen_ui(custom_fullscreen_effect.as_ref(), ui_frame, |ui_frame| {
+                    self.record_fullscreen_ui(
+                        command_buffer,
+                        image_index,
+                        offscreen_color,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        logical_extent,
+                        ui_frame,
+                    );
+                });
             if ui_frame.is_some() {
                 // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
                 // bloom bright-pass and composite can sample it.
@@ -1935,6 +1973,11 @@ impl SwapChain {
                     &[scene_to_read],
                 );
             }
+            self.bloom.as_ref().unwrap().capture_history(
+                command_buffer,
+                offscreen_color,
+                custom_fullscreen_effect.as_ref(),
+            );
 
             if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_bloom_passes(
@@ -1982,6 +2025,22 @@ impl SwapChain {
                 vk::SubpassContents::INLINE,
             );
             if let Some(effect) = custom_fullscreen_effect {
+                if effect.history().is_some() {
+                    // This render pass loads its attachment. An empty history has
+                    // no draw, so it still needs the output clear.
+                    unsafe {
+                        self.device.vk_device().cmd_clear_attachments(
+                            command_buffer,
+                            &[vk::ClearAttachment::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .color_attachment(0)
+                                .clear_value(clear_values[0])],
+                            &[vk::ClearRect::default()
+                                .rect(vk::Rect2D::default().extent(swapchain_extent))
+                                .layer_count(1)],
+                        );
+                    }
+                }
                 self.bloom.as_ref().unwrap().record_scene_present(
                     command_buffer,
                     image_index,
@@ -2234,7 +2293,7 @@ mod fullscreen_ui_tests {
     fn effect(capture_ui: bool) -> crate::rendering::CustomFullscreenEffect {
         crate::rendering::CustomFullscreenEffect {
             id: "test.fullscreen_ui",
-            frag_spirv: &[],
+            source: crate::rendering::FullscreenSource::StaticShader(&[]),
             push_constants: [0; 4],
             push_constant_bytes: 0,
             capture_ui,
@@ -2249,8 +2308,9 @@ mod fullscreen_ui_tests {
             (Some(effect(true)), true),
         ] {
             let mut capture = None;
-            let output =
-                route_fullscreen_ui(effect, String::from("UI"), |frame| capture = Some(frame));
+            let output = route_fullscreen_ui(effect.as_ref(), String::from("UI"), |frame| {
+                capture = Some(frame)
+            });
             assert_eq!(capture.as_deref(), captured.then_some("UI"));
             assert_eq!(output.as_deref(), (!captured).then_some("UI"));
         }
@@ -2405,7 +2465,7 @@ mod fullscreen_ui_tests {
                             vk::SubpassContents::INLINE,
                         );
                         device.cmd_end_render_pass(*cb);
-                        let output = route_fullscreen_ui(Some(effect(capture_ui)), (), |()| {
+                        let output = route_fullscreen_ui(Some(&effect(capture_ui)), (), |()| {
                             target.record(*cb, 0, color.vk_image(), scene_layout, extent, || {
                                 renderer.cmd_draw(*cb, draw_data).unwrap()
                             });

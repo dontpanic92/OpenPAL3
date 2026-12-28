@@ -5,7 +5,7 @@ use super::{
     render_pass::RenderPass,
 };
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
-use crate::rendering::{BlendMode, MaterialKey};
+use crate::rendering::{BlendMode, MaterialKey, ProgramDesc, ProgramKey};
 use ash::vk;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ pub struct PipelineManager {
     extent: vk::Extent2D,
     render_pass: RenderPass,
     pipelines: HashMap<(MaterialKey, bool, bool, SkinAlphaPass), Pipeline>,
+    projected_pipelines: HashMap<(MaterialKey, ProgramKey, SkinAlphaPass), Pipeline>,
     scatter_source: bool,
     water_mask: bool,
 }
@@ -57,6 +58,7 @@ impl PipelineManager {
             extent,
             render_pass,
             pipelines: HashMap::new(),
+            projected_pipelines: HashMap::new(),
             scatter_source: false,
             water_mask: false,
         }
@@ -136,11 +138,37 @@ impl PipelineManager {
                     scatter_source,
                     self.water_mask,
                     skin_alpha_pass,
+                    None,
                 ),
             );
         }
 
         self.pipelines.get(&key).unwrap()
+    }
+
+    pub(super) fn pipeline_for_projected_draw(
+        &mut self,
+        material: &VulkanMaterial,
+        split_tail: bool,
+        program: &'static ProgramDesc,
+        layout: vk::DescriptorSetLayout,
+    ) -> &Pipeline {
+        let alpha = self.pipeline_key(material, split_tail).3;
+        self.projected_pipelines
+            .entry((*material.key(), program.key(), alpha))
+            .or_insert_with(|| {
+                Pipeline::new(
+                    self.device.clone(),
+                    &self.descriptor_manager,
+                    &self.render_pass,
+                    material,
+                    self.extent,
+                    self.scatter_source,
+                    self.water_mask,
+                    alpha,
+                    Some((program, layout)),
+                )
+            })
     }
 
     pub fn render_pass(&self) -> &RenderPass {
@@ -150,6 +178,7 @@ impl PipelineManager {
     pub(super) fn set_extent(&mut self, extent: vk::Extent2D) {
         if self.extent != extent {
             self.pipelines.clear();
+            self.projected_pipelines.clear();
             self.extent = extent;
         }
     }

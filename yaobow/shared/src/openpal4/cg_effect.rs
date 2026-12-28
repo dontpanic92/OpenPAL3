@@ -1,16 +1,23 @@
 use std::rc::Rc;
 
-use radiance::radiance::{FrameRenderCallback, FrameRenderSlot};
+use radiance::{
+    radiance::{FrameRenderCallback, FrameRenderSlot},
+    rendering::{CustomFullscreenEffect, FullscreenSource},
+};
+
+#[cfg(not(vita))]
+mod stock_fx;
 
 pub(super) struct CgEffect {
     frame_render: FrameRenderSlot,
-    callback: FrameRenderCallback,
     active: Option<ActiveCg>,
+    #[cfg(not(vita))]
+    shaders: Option<stock_fx::Shaders>,
 }
 
 struct ActiveCg {
     key: i32,
-    previous_callback: FrameRenderCallback,
+    previous_callback: Option<FrameRenderCallback>,
 }
 
 impl Default for CgEffect {
@@ -21,12 +28,27 @@ impl Default for CgEffect {
 
 impl CgEffect {
     pub(super) fn new(frame_render: FrameRenderSlot) -> Self {
-        // CG composition is unported. Its callback owns the frame slot,
-        // but still sends the unchanged frame to the normal renderer.
         Self {
             frame_render,
-            callback: Rc::new(|renderer, scene, viewport, ui| renderer.render(scene, viewport, ui)),
             active: None,
+            #[cfg(not(vita))]
+            shaders: None,
+        }
+    }
+
+    pub(super) fn for_story(frame_render: FrameRenderSlot, vfs: Rc<mini_fs::MiniFs>) -> Self {
+        #[cfg(not(vita))]
+        {
+            Self {
+                frame_render,
+                active: None,
+                shaders: Some(stock_fx::Shaders::new(vfs)),
+            }
+        }
+        #[cfg(vita)]
+        {
+            let _ = vfs;
+            Self::new(frame_render)
         }
     }
 
@@ -38,15 +60,45 @@ impl CgEffect {
             return;
         }
 
+        #[cfg(not(vita))]
+        let effect = if key == 6 {
+            Some(CustomFullscreenEffect::frame_history())
+        } else {
+            self.shaders
+                .as_ref()
+                .and_then(|shaders| shaders.effect(key))
+        };
+        #[cfg(vita)]
+        let effect = None;
+        self.install(key, effect);
+    }
+
+    fn install(&mut self, key: i32, effect: Option<CustomFullscreenEffect>) {
+        let previous_callback = effect.map(|effect| {
+            let previous = self.frame_render.current();
+            let draw = previous.clone();
+            self.frame_render
+                .replace(Rc::new(move |renderer, scene, viewport, ui, delta_sec| {
+                    let mut effect = effect.clone();
+                    if let FullscreenSource::History(history) = &mut effect.source {
+                        history.delta_sec = delta_sec;
+                    }
+                    let prior_effect = renderer.replace_custom_fullscreen_effect(Some(effect));
+                    draw(renderer, scene, viewport, ui, delta_sec);
+                    renderer.replace_custom_fullscreen_effect(prior_effect);
+                }))
+        });
         self.active = Some(ActiveCg {
             key,
-            previous_callback: self.frame_render.replace(self.callback.clone()),
+            previous_callback,
         });
     }
 
     pub(super) fn stop(&mut self) {
         if let Some(active) = self.active.take() {
-            self.frame_render.replace(active.previous_callback);
+            if let Some(previous) = active.previous_callback {
+                self.frame_render.replace(previous);
+            }
             log::debug!("PAL4 cleared CG controller selection {}", active.key);
         }
     }
@@ -80,31 +132,65 @@ mod tests {
         ] {
             cg.play(script_id);
             assert_eq!(cg.active.as_ref().map(|active| active.key), key);
-            let expected = if key.is_some() {
-                &cg.callback
-            } else {
-                &baseline
-            };
-            assert!(Rc::ptr_eq(&slot.current(), expected));
+            assert!(Rc::ptr_eq(&slot.current(), &baseline));
         }
     }
 
     #[test]
     fn stop_and_drop_restore_the_callback_saved_before_replacement() {
         let slot = FrameRenderSlot::default();
-        let baseline: FrameRenderCallback = Rc::new(|_, _, _, _| {});
+        let baseline: FrameRenderCallback = Rc::new(|_, _, _, _, _| {});
         slot.replace(baseline.clone());
         {
             let mut cg = CgEffect::new(slot.clone());
             cg.stop();
             assert!(Rc::ptr_eq(&slot.current(), &baseline));
+            let fixture = || CustomFullscreenEffect {
+                id: "test.cg",
+                source: FullscreenSource::StaticShader(&[]),
+                push_constants: [0; 4],
+                push_constant_bytes: 0,
+                capture_ui: true,
+            };
+            cg.install(2, Some(fixture()));
+            assert!(!Rc::ptr_eq(&slot.current(), &baseline));
             cg.play(0);
-            cg.play(1);
+            assert!(Rc::ptr_eq(&slot.current(), &baseline));
+            cg.install(2, Some(fixture()));
             cg.stop();
             assert!(Rc::ptr_eq(&slot.current(), &baseline));
-            cg.play(2);
+            cg.install(2, Some(fixture()));
             assert!(!Rc::ptr_eq(&slot.current(), &baseline));
         }
+        assert!(Rc::ptr_eq(&slot.current(), &baseline));
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    fn missing_stock_shader_keeps_the_original_callback() {
+        let slot = FrameRenderSlot::default();
+        let baseline = slot.current();
+        let mut cg = CgEffect::for_story(slot.clone(), Rc::new(mini_fs::MiniFs::new(false)));
+        cg.play(1);
+        assert_eq!(cg.active.as_ref().map(|active| active.key), Some(2));
+        assert!(Rc::ptr_eq(&slot.current(), &baseline));
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    fn history_uses_the_capture_callback_and_clears_it_on_replacement() {
+        let slot = FrameRenderSlot::default();
+        let baseline = slot.current();
+        let mut cg = CgEffect::new(slot.clone());
+        cg.play(5);
+        let first = slot.current();
+        assert!(!Rc::ptr_eq(&first, &baseline));
+        cg.play(5);
+        assert!(!Rc::ptr_eq(&slot.current(), &first));
+        cg.play(0);
+        assert!(Rc::ptr_eq(&slot.current(), &baseline));
+        cg.play(5);
+        cg.stop();
         assert!(Rc::ptr_eq(&slot.current(), &baseline));
     }
 }

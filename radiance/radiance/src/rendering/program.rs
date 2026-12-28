@@ -1,4 +1,7 @@
-use std::hash::{Hash, Hasher};
+use std::{
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 
 use super::VertexComponents;
 
@@ -124,13 +127,45 @@ pub enum VitaGlProgramArtifacts {
     Unsupported,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FullscreenSource {
+    StaticShader(&'static [u8]),
+    OwnedShader(Rc<[u8]>),
+    History(FullscreenHistory),
+}
+
+impl FullscreenSource {
+    pub fn shader_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::StaticShader(bytes) => Some(bytes),
+            Self::OwnedShader(bytes) => Some(bytes),
+            Self::History(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FullscreenHistory {
+    pub(crate) playback: Rc<()>,
+    pub delta_sec: f32,
+}
+
+impl PartialEq for FullscreenHistory {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.playback, &other.playback)
+            && self.delta_sec.to_bits() == other.delta_sec.to_bits()
+    }
+}
+
+impl Eq for FullscreenHistory {}
+
 /// Generic fullscreen post-process fragment pass executed over `SceneColor`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomFullscreenEffect {
     /// Stable cache key for the compiled fullscreen pipeline.
     pub id: &'static str,
-    /// Vulkan SPIR-V fragment shader sampling `set = 0, binding = 0` (`uScene`).
-    pub frag_spirv: &'static [u8],
+    /// A Vulkan fragment shader sampling set 0/binding 0, or a frame-history composite.
+    pub source: FullscreenSource,
     /// Up to 16 bytes of push constants forwarded to the fragment stage.
     pub push_constants: [u32; 4],
     /// Exact byte size of the shader's push-constant block (0..=16).
@@ -138,6 +173,28 @@ pub struct CustomFullscreenEffect {
     /// Draw the supplied frame UI into scene color before sampling it.
     /// Leave false for effects that should run underneath UI.
     pub capture_ui: bool,
+}
+
+impl CustomFullscreenEffect {
+    pub fn frame_history() -> Self {
+        Self {
+            id: "radiance.fullscreen.history",
+            source: FullscreenSource::History(FullscreenHistory {
+                playback: Rc::new(()),
+                delta_sec: 0.,
+            }),
+            push_constants: [0; 4],
+            push_constant_bytes: 0,
+            capture_ui: true,
+        }
+    }
+
+    pub fn history(&self) -> Option<&FullscreenHistory> {
+        match &self.source {
+            FullscreenSource::History(history) => Some(history),
+            _ => None,
+        }
+    }
 }
 
 /// Self-describing static shader program descriptor.

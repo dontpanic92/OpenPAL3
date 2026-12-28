@@ -494,7 +494,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
 
     // Determine whether scene color renders into an intermediate target for
     // fullscreen post-processing or directly into PrimaryColor.
-    let custom_post = ctx.custom_fullscreen_effect.filter(|_| {
+    let custom_post = ctx.custom_fullscreen_effect.as_ref().filter(|_| {
         ctx.capabilities.supports_fullscreen_effects && ctx.view_purpose == ViewPurpose::Main
     });
     let bloom = ctx.lighting.bloom.filter(|_| {
@@ -619,7 +619,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
             reads: vec![RenderTargetId::SceneColor],
             load_op: LoadOp::Clear,
             depth: DepthPolicy::None,
-            effect: FullscreenEffect::Custom(effect),
+            effect: FullscreenEffect::Custom(effect.clone()),
         });
     } else if bloom.is_some() && scatter.is_some() {
         // Bloom composites SceneColor into PrimaryColor; radial light scatter
@@ -1206,7 +1206,7 @@ mod tests {
                     load_op,
                     effect,
                     ..
-                } => Some((*target, reads.clone(), *load_op, *effect)),
+                } => Some((*target, reads.clone(), *load_op, effect.clone())),
                 _ => None,
             })
             .collect();

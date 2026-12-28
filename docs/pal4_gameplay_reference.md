@@ -10817,20 +10817,145 @@ stops earlier playback, and negative/wrapped indices miss. This does
 not exercise the real controllers' passes, textures, or frame
 composition.
 
-OpenPAL4 selects one controller key at a time and swaps the actual
-engine frame callback. Stop, failed lookup, and story teardown restore
-the exact pre-CG callback, including after repeated replacements. The
-CG callback currently submits the normal frame unchanged; no controller
-resources, preparation checks, updates, or visual passes are emulated.
+The Story startup path installs `0x5c7350` as the CG callback
+(`0x5c7104` -> `0x53dc30`), not the ordinary render callback. In both
+retail executables it updates the director, advances the CG manager
+(`0x5227a0` -> `0x41b6b0`), and begins the CG capture camera before the
+director draw virtual at `0x5c7454`. The manager opens a separate
+color/depth raster pair at `0x41f060` using the engine video dimensions;
+`0x41eff0` copies the scene-camera transform, clears the capture target,
+and begins its update. After ending that capture, the callback invokes
+the controller's post-capture virtual (`0x41a770`), then starts the
+output camera and runs final composition (`0x41b6f0`), then ends and
+presents the output. The capture starts with an opaque black color
+and depth clear (`0x41eff0`, `0x41f060`); it is a fresh director draw,
+not a copy of the previous presented frame. The manager receives the
+original double frame delta at `0x5c73f9`, before capture. It forwards
+that delta to the active controller, rather than the separately
+scaled float used for the director update.
 
-Radiance's custom fullscreen pass now supports opt-in frame UI capture.
-It draws the supplied UI batch into fresh offscreen scene color before
-sampling that color, in both native and logical resolution modes; the
-default still draws UI after composition. The PAL4 callback does not
-enable the option yet: the CG filters and history compositor remain
-unimplemented. The option captures the supplied batch as a unit, so
-any overlays that must stay unfiltered need to be kept outside that
-batch when wiring the PAL4 caller.
+For the field Scene director, the draw virtual is vtable
+`0x8495fc + 8` -> `0x58e050`. After checking arena ready (`+0xc4 == 1`)
+and a non-null draw context camera, it submits, in order: field draw
+(`0x5197f0`), color minimap (`0x40db50`), screen effects including
+the shared fade (`0x41f520` -> `0x41ec80`), in-scene Bink
+(`0x65c440`), the game UI frame manager (`0x4beb10`), a gated
+camera-context overlay (`0x5e8830`), and the console (`0x418db0`).
+These are draw attempts; each layer can have its own visibility
+gate. The diagnostic `rwcWindows` draw (`0x5c74c6`) also runs
+before capture ends when enabled and no explicit output camera
+was supplied. On the normal output path, the callback ends
+capture, calls post-capture, clears and begins output, composites,
+then ends and presents it. It does not redraw the game UI on top
+of the composite.
+
+Both dumps replayed the actual Story callback and Scene draw
+dispatch with renderer/manager leaves adapted. Ready and unready
+arena cases, with and without an explicit output camera, confirmed
+the layer order, the unready skip, and the output camera passed
+to composition. No draw leaf, shader, or framebuffer was replayed.
+
+The two dumps have identical bytes in the controller/compositor region
+(`0x41a1b0`–`0x41f2b0`), the Story callback, and the registered
+controller vtables. Each shader-backed controller opens a literal path
+under `gamedata\2D\ScreenEffect`, found in stock `2d.cpk` under
+`ScreenEffect`. The executable selects and compiles the file at
+preparation; the actual filter is authored there, not in the scene,
+the script, or the manager. The archive's 14 FX files each define one
+pass. They do not declare a blend override; Bloom disables depth,
+and Water enables depth test and writes in its pass.
+
+| Key | Stock asset under `ScreenEffect` | Filter |
+| --- | --- | --- |
+| 1 | `GrayScreen/Gray.fx` | Luminance grayscale |
+| 2 | `InvertScreen/Invert.fx` | RGB negative |
+| 3 | `BloomScreen/Bloom.fx` | Nine diagonal samples with gain, not a separate bright-pass target |
+| 4 | `TilingScreen/Tiling.fx` | 128 tiles per UV axis with center samples and beveled edges |
+| 5 | `EmbossedScreen/Embossed.fx` | Diagonal difference rendered as grayscale relief |
+| 6 | None | Native frame history |
+| 7 | `HilightScreen/Hilight.fx` | Doubles the captured sample |
+| 8 | `GlassScreen/Glass.fx` and `GlassScreen/Glass.dds` | Samples the stock 256×256 noise texture as `texNoise` to offset capture UVs |
+| 9 | `PosterizeScreen/Posterize.fx` | Eight quantization steps in gamma space |
+| 10 | `BlurScreen/Blur.fx` | Center plus twelve offset samples |
+| 11 | `SharpenEdgesScreen/SharpenEdges.fx` | Center-weighted eight-neighbor sharpen (`techSharepenEdges`, retail spelling) |
+| 12 | `OldTVScreen/OldTV.fx` | Warm luminance tint, no animated noise |
+| 13 | `LaplaceScreen/Laplace.fx` | Four-neighbor edge filter |
+| 14 | `WaterScreen/Water.fx` | Native animated mesh, authored vertex projection and texture sample |
+| 15 | `RedScreen/Red.fx` | Red/green color scale, blue suppressed |
+
+Preparation gates on pixel shader 1.1 for keys 1, 2, 7, 12, 14 and
+15, and pixel shader 2.0 for 3, 4, 5, 8, 9, 10, 11 and 13
+(`0x41dd60`). Water also checks vertex shader 1.1 (`0x41dd30`).
+Glass creates its additional texture before preparing the effect
+(`0x41ca60`). For the shared shader path, the manager calls Begin,
+then BeginPass/draw/EndPass for each positive pass, and End
+(`0x41b726`–`0x41b791`). A false draw override submits the shared
+quad inside that pass, so it is still shaded. If no pass ran,
+composition instead blits once without a controller pass. The quad
+at `0x41b810` covers the output video dimensions with UVs 0–1,
+uniform white diffuse, pretransformed depth 0.5 and RHW 1. Its
+native draw requests source-alpha/inverse-source-alpha blending,
+alpha test off, depth test on and depth writes off, then unbinds the
+capture texture and sets depth test/writes on. The ordinary FX
+controllers do not accumulate time.
+
+Key 6 (`0x41d540`) allocates ten full-size capture targets and uses a
+one-pass native override; there is no FX file or extra base blit.
+Before capture, `0x41d7f0` stores the frame delta. After capture,
+`0x41d4c0` adds it to an accumulator; at or above 1/30 second it
+rotates one target into the live capture slot, clears the accumulator
+without carrying the remainder, and increments the valid history
+count up to ten. Composition draws newest to oldest, as full-screen
+white rectangles with source-alpha/inverse-source-alpha blending and
+integer alpha `255 * (10 - index) / 10` (`0x41d810`). Until the first
+sample, the native pass handles the draw without submitting a
+rectangle. Stop swaps the capture slot back before releasing history.
+
+Key 14 resets its phase on Play (`0x41e390`), then accumulates the
+frame delta (`0x41e670`). Its override (`0x41eae0` → `0x41e690`)
+replaces the quad with a triangle strip: 48 rows, 65 vertex pairs per
+row, 6,240 vertices total. It spans the video rectangle with
+undistorted 0–1 UVs and displaces the interior vertex positions in
+pixels by amplitude 3, using `sin(x + elapsed)` and
+`cos(y + elapsed)`. Border positions stay anchored and interior
+displacement is clamped to the rectangle. The effect projects those
+positions with integer half-width/height from the engine video mode.
+Both dumps replayed the history threshold, one rotation on a long
+tick, cap at ten, and newest-first alpha draw requests, plus Water's
+phase reset and accumulation. That replay seeded capture objects
+and intercepted the rectangle draw; it did not render them.
+
+The archived CSBs contain 71 Play calls (slot 135) and 67 Stops
+(slot 136). The only stock Play operands are 1, 5, 9 and 11
+(57, 7, 2 and 5 calls respectively), selecting Invert, frame
+history, Blur and OldTV. This is call-site evidence, not a count of
+calls executed during gameplay. Live shader compilation, adapter
+state, raster sampling and final pixels were not observed.
+
+OpenPAL4 loads keys 2, 10, and 12 from the mounted `2d.cpk`. It
+accepts a single pixel-only D3D9 FX pass, adapts the output semantic
+and scene sampler to the Vulkan ABI, and groups Blur's flat initializer
+into vectors without changing the authored taps. Shaderc compiles the
+adapted HLSL on first use. The original assets remain external; there
+are no scene-specific shader overrides.
+
+Only a prepared shader installs the CG frame callback. Stop, replacement,
+or story teardown restores the preceding callback. Each CG frame
+temporarily sets the renderer effect; unsupported keys or failed FX
+preparation leave normal rendering in place. Vulkan samples fresh scene
+color with the supplied ImGui batch already composited, in both native
+and logical resolution modes. The default still draws UI afterward.
+The port captures the batch as a unit, so this does not establish
+retail parity for individually gated overlays or live D3D9 pixels.
+
+Key 6 uses the same scene-plus-UI capture, with no FX asset. It passes
+the original engine frame delta to the post-capture step and keeps ten
+textures at the scene raster size. Vulkan copies the freshly captured
+image into the next ring slot rather than swapping the engine's
+per-swapchain-image scene target. Until the first sample the output is
+only cleared; after that the newest-to-oldest composite uses the retail
+integer alpha sequence with no extra base blit. Stop, replacement, and
+swapchain recreation discard the ring.
 
 ### Final movie waiter and Logo transition
 
@@ -26182,12 +26307,14 @@ and BSP filter write with file I/O and material traversal
 substituted. Material 55's stage-zero packed filter/address became
 `0x1102` in N02 and stayed `0x1106` in N02Y; stage one stayed
 `0x1106` in both. The captured device calls used linear min/mag
-and no mip filter in both cases. The port takes the filter from
-the texture record instead of `world.flr`, but the loaded N02
-textures are single-level and already use linear min/mag. This
-documents a provenance difference without demonstrating an
-effective filtering defect on these blocks. The shared scene
-order/depth differences were not changed by this control.
+and no mip filter in both cases. The loaded N02 textures are single-level
+and already used linear min/mag, so this control did not demonstrate a
+visible filtering defect. OpenPAL4 now reads `world.flr` once per world
+and applies its selectors to the BSP and all five auxiliary layers.
+A missing sidecar uses the six native defaults; an out-of-range
+selector leaves its layer's serialized filter intact. Only base filters
+change, not U/V addressing or secondary MatFX samplers. The shared scene
+order/depth differences were not changed by this work.
 
 The native controls do not execute the full room's generated
 mesh streams and shader output, and the port capture contains
@@ -27908,8 +28035,65 @@ live flag values.
 
 The implemented world-triangle fallback uses the stock strength of
 `1.0` (`0x8bf380`, read at `0x5fd3ea`), distinct from the `0.1` passed
-at actor initialization (`0x6657ac`). The alternative projected
-world/clump branch remains unimplemented.
+at actor initialization (`0x6657ac`). It remains the default field
+shadow path.
+
+Both dumps replayed the alternate world-sector callback (`0x5fc140`)
+with a reconstructed projector camera list. A sector must occur in
+that list and its bounds must strictly overlap the projector query
+box on all three axes; face-only contact fails. The callback draws a
+nonqualifying sector normally, and restores the original pipeline
+immediately after drawing a qualifying sector with the substitute.
+This is not the fallback's per-collision-triangle acceptance path.
+The alternate render callback (`0x5fc570`) sets stage 1 to modulate
+current RGB with the projected texture, complementing it for
+nonpositive strength, and retains current alpha. It generates the
+texture coordinates from camera-space position with a two-component
+texture transform. Probe flags `0x40` with neither `0x84` bit also
+enable the separate stage-2 modulation; the callback unbinds the
+projector texture and clears the transform and stage setup afterward.
+The replay substituted device entry points and did not draw pixels.
+Porting this mode requires a receiver render-pipeline variant rather
+than reusing the fallback's depth-tested multiply overlay.
+
+The alternate query box is different even before sector selection.
+At `0x5fbef8` it starts with both corners at the actor sphere center
+and extends by `69 * projector_at`, without the fallback's radius
+padding. A native replay exercised both choices with an oblique
+projector axis. For the texture transform (`0x5fc3a0`), both images ran
+the scalar RenderWare matrix helpers and published a matrix to D3D
+texture transform 1 (`0x11`). The replay used three view/projector
+poses, including rotated bases. In projector-local coordinates the
+first two components are `0.5 - light_xy / (2 * half_window)`;
+the third is `light_z / (half_window + reach)` and is not sampled
+by the two-component stage. The fixture adapted frame access and
+device publication, not the matrix math.
+
+The alternate mask skips inversion and can apply a separate untextured
+post-filter quad (`0x5fd070`). It uses inverse destination color and one
+as its source and destination factors. The bottom intensity without
+depth fade is nearest-even `255 * (1 - abs(strength))`; depth fade
+adds a radius-dependent offset and gives the upper and lower vertices
+different intensities. At strength 1 and reach 69, radii 10 and 100
+give upper/lower bytes `127/0` and `255/188` respectively. Both retail
+builds submitted those exact RGBA words and restored their render
+states. Radiance's projected-mask path now reproduces that post-filter
+stage and leaves the existing inverted fallback unchanged.
+
+On Vulkan, `Pal4Scene::set_projected_field_shadows` explicitly selects
+the alternate field mode. The port identifies receivers from the loaded
+BSP hierarchy and authored sector bounds, then binds the projected mask
+on their indexed material draws. It does not generate or submit a
+collision-triangle overlay for this mode. The replacement uses the base
+texture and prelight, not the ordinary lightmap atlas, and modulates
+RGB before the fog and blend steps without multiplying source alpha.
+Nonqualifying draws keep their ordinary pipeline. Headless tests exercise
+both material variants and switching a stock Q01 field back to its
+fallback. The port uses its normal main-pass depth/blend scheduling and
+keeps the last qualifying projector for an overlapping sector; retail
+multi-projector blending, the untextured stage-2 state, and live pixel
+parity have not been established. No stock mode-selection write has
+been demonstrated, so no scene or asset automatically enables it.
 
 #### Remaining field-rendering validation
 

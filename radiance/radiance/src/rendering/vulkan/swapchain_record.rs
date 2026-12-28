@@ -4,6 +4,7 @@ use ash::vk;
 
 use super::draw_frame::DrawFrame;
 use super::material::StageZeroAddressState;
+use super::pal4_shadow_receiver::ProjectedBindings;
 use super::render_object::VulkanRenderObject;
 use super::swapchain::SwapChain;
 
@@ -201,6 +202,7 @@ impl SwapChain {
             dub_manager,
             true,
             None,
+            None,
         );
     }
 
@@ -211,6 +213,7 @@ impl SwapChain {
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
         addressing: &mut StageZeroAddressState,
+        projected: Option<&ProjectedBindings<'_>>,
     ) {
         Self::draw_bucket_impl(
             device,
@@ -220,6 +223,7 @@ impl SwapChain {
             dub_manager,
             true,
             Some(addressing),
+            projected,
         );
     }
 
@@ -238,6 +242,7 @@ impl SwapChain {
             dub_manager,
             false,
             None,
+            None,
         );
     }
 
@@ -249,6 +254,7 @@ impl SwapChain {
         dub_manager: &DrawFrame,
         color: bool,
         mut addressing: Option<&mut StageZeroAddressState>,
+        projected: Option<&ProjectedBindings<'_>>,
     ) {
         let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
@@ -265,9 +271,27 @@ impl SwapChain {
                 Some(state) => object_material.resolve_stage_zero_set(state, texture_set),
                 None => texture_set,
             };
-            let key = pipelines.pipeline_key(object_material, split_tail);
+            let binding = projected.and_then(|map| map.get(&Rc::as_ptr(object)).copied());
+            let replacement = binding.and_then(|binding| {
+                binding
+                    .program(object_material.program_spec().desc().key())
+                    .map(|program| (binding, program))
+            });
+            let key = (
+                pipelines.pipeline_key(object_material, split_tail),
+                replacement.map(|(_, program)| program.key()),
+            );
             if Some(key) != last_key {
-                let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);
+                let pipeline = if let Some((binding, program)) = replacement {
+                    pipelines.pipeline_for_projected_draw(
+                        object_material,
+                        split_tail,
+                        program,
+                        binding.layout,
+                    )
+                } else {
+                    pipelines.pipeline_for_draw(object_material, split_tail)
+                };
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
                 device.cmd_bind_pipeline(
                     command_buffer,
@@ -311,6 +335,16 @@ impl SwapChain {
                 &[dub_manager.descriptor_set(), texture_set],
                 &[dub_manager.get_offset(object.dub_index()) as u32],
             );
+            if let Some((binding, _)) = replacement {
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline_layout,
+                    4,
+                    &[binding.set],
+                    &[],
+                );
+            }
             device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
         };
 

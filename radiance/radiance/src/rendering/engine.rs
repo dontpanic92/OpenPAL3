@@ -19,7 +19,16 @@ pub struct CapturedFrame {
 
 pub trait RenderingEngine {
     /// Enable or clear a custom fullscreen post-process fragment pass for the next frame.
-    fn set_custom_fullscreen_effect(&mut self, _effect: Option<super::CustomFullscreenEffect>) {}
+    fn set_custom_fullscreen_effect(&mut self, effect: Option<super::CustomFullscreenEffect>) {
+        self.replace_custom_fullscreen_effect(effect);
+    }
+
+    fn replace_custom_fullscreen_effect(
+        &mut self,
+        _effect: Option<super::CustomFullscreenEffect>,
+    ) -> Option<super::CustomFullscreenEffect> {
+        None
+    }
 
     /// Enqueue owned clip-space quad packets for this frame's main scene pass.
     /// Unsupported backends return the entire batch unchanged. Offscreen

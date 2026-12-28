@@ -38,14 +38,14 @@ pub use material::{
     StageZeroAddressing, TextureAnimation, decode_texture_data,
 };
 pub use pal4_shadow::{
-    PAL4_SHADOW_MASK_SIZE, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
+    PAL4_SHADOW_MASK_SIZE, Pal4ProjectedShadow, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
     Pal4WorldShadow, Pal4WorldShadowSource,
 };
 pub use platform::Window;
 pub use program::{
-    BillboardMode, BlendAlphaPolicy, ColorOverridePolicy, CustomFullscreenEffect, ProgramDesc,
-    ProgramHandle, ProgramKey, ProgramSpec, ShadowCasterPolicy, SurfaceRole,
-    VitaGlProgramArtifacts, VulkanProgramArtifacts,
+    BillboardMode, BlendAlphaPolicy, ColorOverridePolicy, CustomFullscreenEffect,
+    FullscreenHistory, FullscreenSource, ProgramDesc, ProgramHandle, ProgramKey, ProgramSpec,
+    ShadowCasterPolicy, SurfaceRole, VitaGlProgramArtifacts, VulkanProgramArtifacts,
 };
 pub use render_object::{RenderObject, RenderObjectHandle};
 pub use render_target::RenderTarget;
