@@ -1,0 +1,381 @@
+//! Opt-in input routing and button focus for retained screens.
+
+use crosscom::ComRc;
+
+use crate::{
+    comdef::IUiHost,
+    input::{Axis, InputEngine, Key},
+};
+
+use super::{UiPointer, UiTree};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UiPadInput {
+    pub confirm: bool,
+    pub back: bool,
+    /// D-pad edges, with positive Y pointing up.
+    pub direction: [i8; 2],
+    pub stick: [f32; 2],
+    pub other_button: bool,
+}
+
+impl UiPadInput {
+    pub fn read(input: &dyn InputEngine) -> Self {
+        let pressed = |key| input.get_key_state(key).pressed();
+        let direction =
+            |negative, positive| i8::from(pressed(positive)) - i8::from(pressed(negative));
+        Self {
+            confirm: pressed(Key::GamePadSouth),
+            back: pressed(Key::GamePadEast),
+            direction: [
+                direction(Key::GamePadDPadLeft, Key::GamePadDPadRight),
+                direction(Key::GamePadDPadDown, Key::GamePadDPadUp),
+            ],
+            stick: [Axis::LeftStickX, Axis::LeftStickY]
+                .map(|axis| input.get_axis_state(axis).value()),
+            other_button: pressed(Key::GamePadWest) || pressed(Key::GamePadNorth),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UiInputFrame {
+    pub pointer: UiPointer,
+    pub other_pointer_pressed: bool,
+    pub keyboard_pressed: bool,
+    pub pad: UiPadInput,
+}
+
+impl UiInputFrame {
+    pub fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
+        use imgui::{Key, MouseButton};
+        Self {
+            pointer: UiPointer {
+                x: host.mouse_pos_x(),
+                y: host.mouse_pos_y(),
+                clicked: ui.is_mouse_clicked(MouseButton::Left),
+                down: host.mouse_down(0),
+                released: ui.is_mouse_released(MouseButton::Left),
+                wheel: ui.io().mouse_wheel,
+                ..Default::default()
+            },
+            other_pointer_pressed: ui.is_mouse_clicked(MouseButton::Right),
+            keyboard_pressed: Key::VARIANTS
+                .iter()
+                .copied()
+                .take_while(|&key| key != Key::GamepadStart)
+                .any(|key| ui.is_key_pressed_no_repeat(key)),
+            pad,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiInputMode {
+    #[default]
+    Pointer,
+    Keyboard,
+    Pad,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UiInputRouter {
+    mode: UiInputMode,
+    pointer_anchor: Option<[f32; 2]>,
+    stick_engaged: bool,
+}
+
+pub struct RoutedUiInput {
+    /// No actions are admitted while the owner is blocked.
+    pub mode: Option<UiInputMode>,
+    pub pointer: UiPointer,
+    /// Preserve the pointed-at control when switching from pointer to keyboard focus.
+    pub focus_pointer: Option<[f32; 2]>,
+    pub direction: [i8; 2],
+    pub confirm: bool,
+    pub back: bool,
+}
+
+impl UiInputRouter {
+    /// Route one snapshot to the active tree. The owner selects the modal and
+    /// must pass `false` while it cannot accept input (e.g. during an arming delay).
+    pub fn route(
+        &mut self,
+        tree: &mut UiTree,
+        frame: UiInputFrame,
+        accepts_input: bool,
+    ) -> RoutedUiInput {
+        let pos = [frame.pointer.x, frame.pointer.y];
+        let anchor = *self.pointer_anchor.get_or_insert(pos);
+        let mouse = (pos[0] - anchor[0]).abs().max((pos[1] - anchor[1]).abs()) >= 1.
+            || frame.pointer.clicked
+            || frame.other_pointer_pressed
+            || frame.pointer.wheel != 0.;
+        let mut direction = frame.pad.direction;
+        let [x, y] = frame.pad.stick;
+        let magnitude = x.abs().max(y.abs());
+        if magnitude <= 0.35 {
+            self.stick_engaged = false;
+        } else if magnitude >= 0.55 && !self.stick_engaged {
+            self.stick_engaged = true;
+            if direction == [0, 0] {
+                if x.abs() >= y.abs() {
+                    direction[0] = x.signum() as i8;
+                } else {
+                    direction[1] = y.signum() as i8;
+                }
+            }
+        }
+
+        let previous = self.mode;
+        self.mode = if frame.keyboard_pressed {
+            UiInputMode::Keyboard
+        } else if mouse {
+            UiInputMode::Pointer
+        } else if frame.pad.confirm
+            || frame.pad.back
+            || frame.pad.other_button
+            || direction != [0, 0]
+        {
+            UiInputMode::Pad
+        } else {
+            previous
+        };
+        if mouse || self.mode != previous {
+            self.pointer_anchor = Some(pos);
+        }
+        if self.mode != previous || !accepts_input {
+            tree.reset_pointer();
+        }
+
+        let mode = accepts_input.then_some(self.mode);
+        let pointer_active = mode == Some(UiInputMode::Pointer);
+        let pad_active = mode == Some(UiInputMode::Pad);
+        RoutedUiInput {
+            mode,
+            pointer: if pointer_active {
+                frame.pointer
+            } else {
+                UiPointer::disabled()
+            },
+            focus_pointer: (pointer_active
+                || (mode == Some(UiInputMode::Keyboard) && previous == UiInputMode::Pointer))
+                .then_some(pos),
+            direction: if pad_active { direction } else { [0, 0] },
+            confirm: pad_active && frame.pad.confirm,
+            back: pad_active && frame.pad.back,
+        }
+    }
+}
+
+/// Focus for an explicit, screen-supplied button order.
+#[derive(Clone, Debug, Default)]
+pub struct UiButtonFocus(Option<u32>);
+
+/// A screen-mapped command for an ordered set of retained buttons.
+#[derive(Clone, Copy, Debug)]
+pub enum UiButtonCommand {
+    FocusDefault(u32),
+    MoveFocus {
+        step: isize,
+        wrap: bool,
+    },
+    ActivateFocused,
+    /// With no eligible focus, focus this button without activating it.
+    ActivateFocusedOrFocus(u32),
+    ActivateButton(u32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{ControlKind, UiNode, UiRect};
+
+    #[test]
+    fn parked_pointer_does_not_reclaim_input_but_motion_does() {
+        let mut router = UiInputRouter::default();
+        let mut tree = UiTree::default();
+        let mut frame = UiInputFrame {
+            pointer: UiPointer::new([100., 100.], false, false),
+            ..Default::default()
+        };
+        assert_eq!(
+            router.route(&mut tree, frame, true).mode,
+            Some(UiInputMode::Pointer)
+        );
+        frame.pad.confirm = true;
+        let routed = router.route(&mut tree, frame, true);
+        assert_eq!(routed.mode, Some(UiInputMode::Pad));
+        assert!(routed.confirm);
+        assert!(routed.focus_pointer.is_none());
+        frame.pad.confirm = false;
+        frame.pointer.x += 0.5;
+        assert_eq!(
+            router.route(&mut tree, frame, true).mode,
+            Some(UiInputMode::Pad)
+        );
+        frame.pointer.x += 0.5;
+        let routed = router.route(&mut tree, frame, true);
+        assert_eq!(routed.mode, Some(UiInputMode::Pointer));
+        assert_eq!(routed.focus_pointer, Some([101., 100.]));
+        frame.keyboard_pressed = true;
+        frame.pad.confirm = true;
+        frame.pointer.clicked = true;
+        let routed = router.route(&mut tree, frame, true);
+        assert_eq!(routed.mode, Some(UiInputMode::Keyboard));
+        assert_eq!(routed.focus_pointer, Some([101., 100.]));
+        assert!(!routed.confirm);
+        assert!(!routed.pointer.clicked);
+    }
+
+    #[test]
+    fn stick_rearms_even_when_input_is_blocked_and_yields_to_dpad() {
+        let mut router = UiInputRouter::default();
+        let mut tree = UiTree::default();
+        let mut frame = UiInputFrame::default();
+        for (stick, dpad, ready, expected) in [
+            ([0.54, 0.], [0, 0], true, [0, 0]),
+            ([0.55, 0.], [0, 0], false, [0, 0]),
+            ([0.9, 0.], [0, 0], true, [0, 0]),
+            ([0.36, 0.], [0, 0], true, [0, 0]),
+            ([0.9, 0.], [0, 0], true, [0, 0]),
+            ([0.35, 0.], [0, 0], false, [0, 0]),
+            ([-0.8, 0.9], [0, 0], true, [0, 1]),
+            ([0., 0.], [0, 0], true, [0, 0]),
+            ([0., 0.9], [-1, 0], true, [-1, 0]),
+            ([0., 0.9], [0, 0], true, [0, 0]),
+        ] {
+            frame.pad.stick = stick;
+            frame.pad.direction = dpad;
+            assert_eq!(router.route(&mut tree, frame, ready).direction, expected);
+        }
+    }
+
+    #[test]
+    fn focus_skips_unavailable_buttons_and_can_wrap_or_clamp() {
+        let button = |id| {
+            UiNode::new(
+                id,
+                "",
+                UiRect::default(),
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            )
+        };
+        let panel = |id, child| {
+            let mut node = UiNode::new(id, "", UiRect::default(), ControlKind::Panel);
+            node.children.push(button(child));
+            node
+        };
+        let mut tree = UiTree::from_roots(vec![
+            button(1),
+            panel(6, 2),
+            panel(7, 3),
+            button(4),
+            button(5),
+        ]);
+        tree.set_enabled(6, false);
+        tree.set_visible(7, false);
+        tree.set_enabled(4, false);
+        let order = [1, 2, 3, 4, 5];
+        let mut focus = UiButtonFocus::default();
+        use UiButtonCommand::*;
+        assert_eq!(focus.apply(&tree, &order, ActivateButton(2)), None);
+        for (step, wrap, expected) in [
+            (-1, false, 1),
+            (1, false, 5),
+            (1, false, 5),
+            (1, true, 1),
+            (-1, true, 5),
+        ] {
+            assert_eq!(focus.apply(&tree, &order, MoveFocus { step, wrap }), None);
+            assert_eq!(focus.selected(&tree, &order), Some(expected));
+        }
+        focus.sync(&mut tree, &order, true);
+        assert!(tree.node(5).unwrap().focused);
+        tree.set_visible(5, false);
+        focus.sync(&mut tree, &order, true);
+        assert!(!tree.node(5).unwrap().focused);
+        assert_eq!(focus.apply(&tree, &order, ActivateFocused), None);
+        assert_eq!(focus.apply(&tree, &order, ActivateFocusedOrFocus(1)), None);
+        assert_eq!(
+            focus.apply(&tree, &order, ActivateFocusedOrFocus(1)),
+            Some(1)
+        );
+        assert_eq!(focus.apply(&tree, &order, ActivateButton(5)), None);
+    }
+}
+
+impl UiButtonFocus {
+    /// Apply a command and return the eligible button to pass to
+    /// [`UiTree::render_with_button_activation`], if any.
+    pub fn apply(&mut self, tree: &UiTree, order: &[u32], command: UiButtonCommand) -> Option<u32> {
+        match command {
+            UiButtonCommand::FocusDefault(id) => {
+                if self.selected(tree, order).is_none() {
+                    self.select(tree, order, id);
+                }
+                None
+            }
+            UiButtonCommand::MoveFocus { step, wrap } => {
+                self.step(tree, order, step, wrap);
+                None
+            }
+            UiButtonCommand::ActivateFocused => self.selected(tree, order),
+            UiButtonCommand::ActivateFocusedOrFocus(id) => {
+                let selected = self.selected(tree, order);
+                if selected.is_none() {
+                    self.select(tree, order, id);
+                }
+                selected
+            }
+            UiButtonCommand::ActivateButton(id) => {
+                (order.contains(&id) && tree.can_activate_button(id)).then_some(id)
+            }
+        }
+    }
+
+    pub fn selected(&self, tree: &UiTree, order: &[u32]) -> Option<u32> {
+        self.0
+            .filter(|&id| order.contains(&id) && tree.can_activate_button(id))
+    }
+
+    pub fn select(&mut self, tree: &UiTree, order: &[u32], id: u32) {
+        if order.contains(&id) && tree.can_activate_button(id) {
+            self.0 = Some(id);
+        }
+    }
+
+    pub fn step(&mut self, tree: &UiTree, order: &[u32], step: isize, wrap: bool) {
+        let eligible = || {
+            order
+                .iter()
+                .copied()
+                .filter(|&id| tree.can_activate_button(id))
+        };
+        let count = eligible().count();
+        self.0 = if count == 0 {
+            None
+        } else if let Some(index) = eligible().position(|id| Some(id) == self.0) {
+            let next = (index as isize).saturating_add(step);
+            let next = if wrap {
+                next.rem_euclid(count as isize)
+            } else {
+                next.clamp(0, count as isize - 1)
+            };
+            eligible().nth(next as usize)
+        } else {
+            eligible().next()
+        };
+    }
+
+    pub fn sync(&self, tree: &mut UiTree, order: &[u32], visible: bool) {
+        let focused = visible.then(|| self.selected(tree, order)).flatten();
+        for &id in order {
+            tree.set_focused(id, Some(id) == focused);
+        }
+    }
+}

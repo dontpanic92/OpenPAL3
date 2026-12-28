@@ -39,10 +39,11 @@ impl UiPointer {
         }
     }
 
+    /// A pointer that cannot hit a control, even on an offset canvas.
     pub fn disabled() -> Self {
         Self {
-            x: -1.0,
-            y: -1.0,
+            x: f32::NAN,
+            y: f32::NAN,
             ..Self::default()
         }
     }
@@ -202,12 +203,16 @@ pub struct UiNode {
     pub enabled: bool,
     pub focused: bool,
     pub hovered: bool,
+    /// Keep a button's press capture when dragged out, but stop drawing its pressed skin.
+    pub press_visual_requires_hover: bool,
     pub visual: UiVisual,
     pub state_visuals: Option<StateVisuals>,
     pub overlay: UiVisual,
     pub texture: Option<i32>,
     pub caption: Option<String>,
     pub caption_style: CaptionStyle,
+    /// Vertical caption offsets in design pixels, for normal and pressed visuals respectively.
+    pub caption_y_offsets: [f32; 2],
     pub kind: ControlKind,
     pub children: Vec<UiNode>,
 }
@@ -222,12 +227,14 @@ impl UiNode {
             enabled: true,
             focused: false,
             hovered: false,
+            press_visual_requires_hover: false,
             visual: UiVisual::None,
             state_visuals: None,
             overlay: UiVisual::None,
             texture: None,
             caption: None,
             caption_style: CaptionStyle::default(),
+            caption_y_offsets: [0.; 2],
             kind,
             children: Vec::new(),
         }
@@ -919,6 +926,39 @@ impl UiTree {
         scale: [f32; 2],
         pointer: UiPointer,
     ) -> Vec<UiEvent> {
+        self.render_frame(surface, origin, scale, pointer, None)
+    }
+
+    /// Render a tree with an optional logical button activation. The caller
+    /// owns focus order and input arbitration; activation uses the click path.
+    pub fn render_with_button_activation(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        activate: Option<u32>,
+    ) -> Vec<UiEvent> {
+        self.render_frame(surface, origin, [scale, scale], pointer, activate)
+    }
+
+    /// Hovered interactive control at a screen position, using render order.
+    pub fn pointer_target(&self, origin: [f32; 2], scale: f32, x: f32, y: f32) -> Option<u32> {
+        self.hit_test_interactive(origin, [scale, scale], x, y)
+    }
+
+    pub fn can_activate_button(&self, id: u32) -> bool {
+        self.roots.iter().any(|root| active_button(root, id))
+    }
+
+    fn render_frame(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: [f32; 2],
+        pointer: UiPointer,
+        activate: Option<u32>,
+    ) -> Vec<UiEvent> {
         let mut events = Vec::new();
 
         // Topmost interactive node under pointer.
@@ -1008,6 +1048,8 @@ impl UiTree {
                 }
             }
         }
+
+        let clicked_id = clicked_id.or_else(|| activate.filter(|&id| self.can_activate_button(id)));
 
         // Render every root recursively.
         let pressed_id = self.pressed_id;
@@ -1142,6 +1184,13 @@ fn hit_test_node(
     }
 }
 
+fn active_button(node: &UiNode, id: u32) -> bool {
+    node.visible
+        && node.enabled
+        && ((node.id == id && matches!(node.kind, ControlKind::Button { .. }))
+            || node.children.iter().any(|child| active_button(child, id)))
+}
+
 fn select_radio_in_group(nodes: &mut [UiNode], group_id: u32, selected_id: u32) {
     for node in nodes {
         if let ControlKind::RadioButton { group, selected } = &mut node.kind {
@@ -1183,6 +1232,7 @@ fn render_node(
     };
     let hovered = hovered_id == Some(node.id);
     let pressed = pressed_id == Some(node.id);
+    let pressed_visual = pressed && (!node.press_visual_requires_hover || hovered);
     let clicked = clicked_id == Some(node.id);
     node.hovered = hovered;
 
@@ -1204,7 +1254,7 @@ fn render_node(
                 let visual = if *selected && node.enabled {
                     states.pick(true, true, hovered, true)
                 } else {
-                    states.pick(node.enabled, pressed, hovered || node.focused, false)
+                    states.pick(node.enabled, pressed_visual, hovered || node.focused, false)
                 };
                 draw_visual_scaled(surface, visual, rect, scale);
             } else {
@@ -1560,7 +1610,7 @@ fn render_node(
                 rect,
                 style,
                 rh,
-                node.caption_style.font_size,
+                node.caption_style.font_size * scale,
                 scale,
                 list_rows,
             );
@@ -1654,31 +1704,28 @@ fn render_node(
     }
 
     if let Some(text) = &node.caption {
-        if node.caption_style.colored_markup {
-            draw_colored_prompt(surface, rect, text, node.caption_style.font_size * scale);
-        } else if node.caption_style.vertical_center {
-            let (text_rect, size) = vertically_centered_caption_geometry(
-                rect,
-                node.caption_style.font_size,
-                scale,
-                surface.dpi_scale(),
-            );
-            let x = if node.caption_style.centered {
+        let style = node.caption_style;
+        if style.colored_markup {
+            draw_colored_prompt(surface, rect, text, style.font_size * scale);
+        } else {
+            let (text_rect, size) = if style.vertical_center {
+                vertically_centered_caption_geometry(
+                    rect,
+                    style.font_size,
+                    scale,
+                    surface.dpi_scale(),
+                )
+            } else {
+                (rect, style.font_size * scale)
+            };
+            let x = if style.centered {
                 let w = surface.text_width(size, text);
                 text_rect.x + (text_rect.width - w).max(0.0) * 0.5
             } else {
                 text_rect.x
             };
-            surface.draw_text(x, text_rect.y, size, 0.0, node.caption_style.color, text);
-        } else {
-            let size = node.caption_style.font_size * scale;
-            let x = if node.caption_style.centered {
-                let w = surface.text_width(size, text);
-                rect.x + (rect.width - w).max(0.0) * 0.5
-            } else {
-                rect.x
-            };
-            surface.draw_text(x, rect.y, size, 0.0, node.caption_style.color, text);
+            let y_offset = node.caption_y_offsets[usize::from(pressed_visual)] * scale_xy[1];
+            surface.draw_text(x, text_rect.y + y_offset, size, 0.0, style.color, text);
         }
     }
 
@@ -1956,6 +2003,83 @@ mod tests {
     use super::super::surface::mock::{DrawOp, MockUiSurface};
     use super::super::{SpriteFrame, SpriteSequence, UiSprite};
     use super::*;
+
+    #[test]
+    fn logical_activation_uses_button_events_and_respects_visibility() {
+        let button = UiNode::new(
+            2,
+            "accept",
+            UiRect::new(0., 0., 30., 20.),
+            ControlKind::Button {
+                hover_sound: Some(7),
+                click_sound: Some(8),
+                selected: false,
+            },
+        );
+        let mut panel = UiNode::new(1, "prompt", UiRect::default(), ControlKind::Panel);
+        panel.children.push(button);
+        let mut tree = UiTree::from_node(panel);
+        let surface = MockUiSurface::new();
+        let activate = |tree: &mut UiTree| {
+            tree.render_with_button_activation(
+                &surface,
+                [-5., -5.],
+                1.,
+                UiPointer::disabled(),
+                Some(2),
+            )
+        };
+        assert_eq!(
+            activate(&mut tree),
+            [
+                UiEvent::SoundRequested { sound_id: 8 },
+                UiEvent::Clicked {
+                    id: 2,
+                    name: "accept".into()
+                },
+            ]
+        );
+        tree.set_enabled(2, false);
+        assert!(activate(&mut tree).is_empty());
+        tree.set_enabled(2, true);
+        tree.set_enabled(1, false);
+        assert!(activate(&mut tree).is_empty());
+        tree.set_enabled(1, true);
+        tree.set_visible(1, false);
+        assert!(activate(&mut tree).is_empty());
+    }
+
+    #[test]
+    fn centered_caption_uses_surface_metrics_at_draw_size() {
+        let surface = MockUiSurface::new();
+        {
+            let mut node = UiNode::new(
+                1,
+                "caption",
+                UiRect::new(0., 0., 100., 20.),
+                ControlKind::Static,
+            );
+            node.set_caption(Some("Rest".into()));
+            node.caption_style = CaptionStyle {
+                font_size: 10.,
+                centered: true,
+                ..Default::default()
+            };
+            let mut tree = UiTree::from_roots(vec![node]);
+            tree.render(&surface, [0., 0.], 2., UiPointer::disabled());
+            assert_eq!(
+                surface.ops.borrow_mut().pop(),
+                Some(DrawOp::Text {
+                    x: 70.,
+                    y: 0.,
+                    size: 20.,
+                    wrap_width: 0.,
+                    color: [1.; 4],
+                    text: "Rest".into(),
+                }),
+            );
+        }
+    }
 
     #[test]
     fn repeated_list_rows_scroll_and_select_by_logical_index() {

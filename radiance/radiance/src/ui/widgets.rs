@@ -44,11 +44,10 @@ pub fn render_list_box<'a>(
     rect: UiRect,
     style: &ListBoxStyle,
     row_height: f32,
-    font_size: f32,
+    size: f32,
     scale: f32,
     rows: impl IntoIterator<Item = ListBoxRow<'a>>,
 ) {
-    let text_size = font_size * scale;
     let pad_x = style.text_pad_x * scale;
     let mut y = rect.y;
     for row in rows {
@@ -73,8 +72,8 @@ pub fn render_list_box<'a>(
         } else {
             style.text_color
         };
-        let ty = y + (row_height - text_size).max(0.0) * 0.5;
-        surface.draw_text(rect.x + pad_x, ty, text_size, 0.0, color, row.label);
+        let ty = y + (row_height - size).max(0.0) * 0.5;
+        surface.draw_text(rect.x + pad_x, ty, size, 0.0, color, row.label);
         y += row_height;
     }
 }

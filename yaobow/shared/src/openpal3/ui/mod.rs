@@ -1,4 +1,5 @@
 mod canvas;
+mod confirmation;
 mod cover;
 pub(crate) mod deal;
 mod field_cursor;

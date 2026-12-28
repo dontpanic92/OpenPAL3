@@ -31,7 +31,7 @@ struct StatusHarness {
 fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
     use crate::{
         GameType,
-        openpal3::ui::inn::{InnAction, InnInput, InnView},
+        openpal3::ui::inn::{InnAction, InnUiState, InnView},
     };
     use imgui::MouseButton;
 
@@ -58,7 +58,7 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
         let labels = ["聊天", "住宿", "退出"].map(str::to_owned);
-        let mut input = InnInput::default();
+        let mut input = InnUiState::default();
         let mut frame = |view, x, y, down| {
             native.recorder.calls.borrow_mut().clear();
             native.recorder.mouse_pos.replace((x, y));
@@ -72,22 +72,61 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
                 game,
                 view,
                 &mut input,
+                Default::default(),
             );
             imgui.render();
             action
         };
-        let draws = |name, rect| {
+        let draws = |name: &str, rect| {
             native.recorder.calls.borrow().iter().any(|call| {
                 matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
                     if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)
             })
         };
+        let (middle, bottom, rest_rect, rest_label_y, press_offset, raw) =
+            if game == GameType::PAL3A {
+                (
+                    [358., 198., 445., 223.],
+                    [367., 248., 433., 259.],
+                    [357., 198., 446., 223.],
+                    204.,
+                    2.,
+                    "ui/SubGame/HockShop/Control",
+                )
+            } else {
+                (
+                    [351., 193., 437., 215.],
+                    [360., 240., 428., 251.],
+                    [350., 192., 440., 216.],
+                    197.,
+                    3.,
+                    "SubGame/HockShop/Control",
+                )
+            };
+        let rest_label_x =
+            (rest_rect[0] + rest_rect[2] - native.ui.text_width_size(16., "住宿")) * 0.5;
+        let draws_rest_label = |y| {
+            native.recorder.calls.borrow().iter().any(|call| matches!(
+            call,
+            UiCall::TextAt { x, y: row, size: Some(16.), r: 0.05, g: 0.05, b: 0.08, a: 1., s }
+                if (*x - rest_label_x).abs() < 0.001 && *row == y && s == "住宿"
+        ))
+        };
         assert_eq!(frame(InnView::Choice(&labels), 400., rest_y, true), None);
         assert!(draws("ui/Assistant/Deal/FlagT.tga", top));
+        assert!(draws("ui/Assistant/Deal/FlagM.tga", middle));
+        assert!(draws("ui/Assistant/Deal/FlagB.tga", bottom));
+        assert!(draws(&format!("{raw}/rawbtn2.tga"), rest_rect));
+        assert!(draws_rest_label(rest_label_y + press_offset));
+        assert_eq!(frame(InnView::Choice(&labels), 300., rest_y, true), None);
+        assert!(draws(&format!("{raw}/rawbtn0.tga"), rest_rect));
+        assert!(draws_rest_label(rest_label_y));
         assert_eq!(
             frame(InnView::Choice(&labels), 400., rest_y, false),
             Some(InnAction::Rest)
         );
+        assert!(draws(&format!("{raw}/rawbtn1.tga"), rest_rect));
+        assert!(draws_rest_label(rest_label_y));
         let prompt = |ready| InnView::Price {
             text: "住宿共需50文钱",
             ready,
@@ -107,13 +146,287 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
                 .count(),
             1
         );
+        let (x, y, g, b, text) = if game == GameType::PAL3A {
+            (372., 256., 1., 1., "住宿共需50文钱")
+        } else {
+            (
+                308.,
+                224.,
+                251. / 255.,
+                31. / 255.,
+                "          住宿共需50文钱",
+            )
+        };
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+            call,
+            UiCall::TextAt { x: col, y: row, size: Some(16.), r: 1., g: green, b: blue, a: 1., s }
+                if *col == x && *row == y && *green == g && *blue == b && s == text
+        )));
+        let yes_rect = if game == GameType::PAL3A {
+            [326., 298., 415., 323.]
+        } else {
+            [326., 278., 415., 303.]
+        };
         assert_eq!(frame(prompt(true), 370., yes_y, false), None);
+        assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes1.tga", yes_rect));
         assert_eq!(frame(prompt(true), 370., yes_y, true), None);
+        assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes2.tga", yes_rect));
+        assert_eq!(frame(prompt(true), 320., yes_y, true), None);
+        assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes0.tga", yes_rect));
+        assert_eq!(frame(prompt(true), 370., yes_y, true), None);
+        assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes2.tga", yes_rect));
         assert_eq!(
             frame(prompt(true), 370., yes_y, false),
             Some(InnAction::Answer(true))
         );
     }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn inn_draws_shipped_bitmap_glyphs_at_native_advances() {
+    use crate::{
+        GameType,
+        openpal3::ui::{
+            SaveFont,
+            field_cursor::tests::RecordingFactory,
+            inn::{InnUiState, InnView},
+        },
+    };
+    use radiance_scripting::services::{ImguiTextureCache, sprite::SpriteUploader};
+
+    for (game, key, button_center, label_y, [price_x, price_y]) in [
+        (GameType::PAL3, "PAL3_ASSET_PATH", 395., 173., [388., 224.]),
+        (
+            GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            401.5,
+            179.,
+            [372., 256.],
+        ),
+    ] {
+        let mut cache = ImguiTextureCache::new(Rc::new(RecordingFactory::default()));
+        let vfs = packfs::init_virtual_fs(std::env::var_os(key).expect(key), None);
+        let font = Rc::new(SaveFont::load(&vfs, SpriteUploader::new(&cache)).unwrap());
+        let renderer = Pal3StatusRenderer::create_with_save_font(
+            ComRc::<ISpriteService>::from_object(TestSprites),
+            ComRc::<IPal3UiAtlas>::from_object(TestAtlas),
+            None,
+            Some(font),
+        );
+        let (recorder, host) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.fonts().build_rgba32_texture();
+        let mut draw = |view| {
+            recorder.calls.borrow_mut().clear();
+            renderer.inner::<Pal3StatusRenderer>().render_inn(
+                &host,
+                ctx.frame(),
+                game,
+                view,
+                &mut InnUiState::default(),
+                Default::default(),
+            );
+            ctx.render();
+            let calls = recorder.calls.borrow();
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { .. }))
+            );
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TintedImageRect {
+                        texture_com_id,
+                        rect,
+                        ..
+                    } => {
+                        assert!(cache.resolve(i64::from(*texture_com_id)).is_some());
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let labels = ["金9".into(), String::new(), String::new()];
+        let left = button_center - 12.;
+        assert_eq!(
+            draw(InnView::Choice(&labels)),
+            [
+                [left, label_y, left + 16., label_y + 16.],
+                [left + 16., label_y, left + 24., label_y + 16.]
+            ],
+        );
+        let glyphs = draw(InnView::Price {
+            text: "住宿共需50文钱",
+            ready: false,
+        });
+        let mut x = price_x;
+        let expected = [16., 16., 16., 16., 8., 8., 16., 16.].map(|width| {
+            let rect = [x, price_y, x + width, price_y + 16.];
+            x += width;
+            rect
+        });
+        assert_eq!(glyphs, expected);
+        if game == GameType::PAL3 {
+            assert_eq!(
+                draw(InnView::Price {
+                    text: "9\n金",
+                    ready: false,
+                }),
+                [[388., 224., 396., 240.], [308., 240., 324., 256.]],
+            );
+        }
+    }
+}
+
+#[test]
+fn inn_choice_supports_the_same_keyboard_navigation_in_both_titles() {
+    use crate::{
+        GameType,
+        openpal3::ui::inn::{InnAction, InnUiState, InnView},
+    };
+    use imgui::Key;
+
+    for game in [GameType::PAL3, GameType::PAL3A] {
+        let native = StatusHarness::new(None, &[]);
+        native.recorder.set_display_size(800, 600);
+        native.recorder.mouse_pos.replace((0., 0.));
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.fonts().build_rgba32_texture();
+        let labels = ["Chat", "Rest", "Leave"].map(str::to_owned);
+        let mut state = InnUiState::default();
+        let mut edge = |key, down| {
+            imgui.io_mut().add_key_event(key, down);
+            let action = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+                &native.ui,
+                imgui.frame(),
+                game,
+                InnView::Choice(&labels),
+                &mut state,
+                Default::default(),
+            );
+            imgui.render();
+            action
+        };
+        for (key, action) in [
+            (Key::Enter, None),
+            (Key::UpArrow, None),
+            (Key::Enter, Some(InnAction::Chat)),
+            (Key::DownArrow, None),
+            (Key::Enter, Some(InnAction::Rest)),
+            (Key::DownArrow, None),
+            (Key::DownArrow, None),
+            (Key::Enter, Some(InnAction::Leave)),
+            (Key::Tab, None),
+            (Key::Enter, Some(InnAction::Chat)),
+        ] {
+            assert_eq!(edge(key, true), action, "{game:?}: {key:?}");
+            assert_eq!(edge(key, false), None);
+        }
+    }
+}
+
+#[test]
+fn inn_pad_focus_ignores_a_parked_cursor_and_mouse_can_take_back_control() {
+    use crate::{
+        GameType,
+        openpal3::ui::inn::{InnAction, InnUiState, InnView},
+    };
+    use radiance::{
+        input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge},
+        ui::UiPadInput,
+    };
+
+    struct IdleInput;
+    impl InputEngine for IdleInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let mut imgui = imgui::Context::create();
+    imgui.set_ini_filename(None);
+    imgui.io_mut().display_size = [800., 600.];
+    imgui.fonts().build_rgba32_texture();
+    let labels = ["Chat", "Rest", "Leave"].map(str::to_owned);
+    let mut input = InnUiState::default();
+    let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(IdleInput)));
+    let mut frame = |view, pos, down, pad| {
+        if let Some(key) = pad {
+            bridge.tap(key);
+        }
+        native.recorder.mouse_pos.replace(pos);
+        native.recorder.mouse_is_down.replace(down);
+        imgui
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Left, down);
+        let result = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+            &native.ui,
+            imgui.frame(),
+            GameType::PAL3A,
+            view,
+            &mut input,
+            UiPadInput::read(&bridge),
+        );
+        imgui.render();
+        bridge.end_frame();
+        result
+    };
+    let choice = || InnView::Choice(&labels);
+    let chat = (400., 180.);
+    assert_eq!(frame(choice(), chat, true, None), None);
+    assert_eq!(
+        frame(choice(), chat, true, Some(Key::GamePadDPadDown)),
+        None
+    );
+    assert_eq!(frame(choice(), chat, false, None), None);
+    assert_eq!(
+        frame(choice(), chat, false, Some(Key::GamePadSouth)),
+        Some(InnAction::Rest)
+    );
+
+    let price = |ready| InnView::Price { text: "50", ready };
+    let yes = (370., 310.);
+    assert_eq!(frame(price(false), yes, false, None), None);
+    assert_eq!(
+        frame(price(false), yes, false, Some(Key::GamePadSouth)),
+        None
+    );
+    assert_eq!(frame(price(true), yes, false, None), None);
+    assert_eq!(
+        frame(price(true), yes, false, Some(Key::GamePadSouth)),
+        Some(InnAction::Answer(false))
+    );
+    assert_eq!(
+        frame(price(true), yes, false, Some(Key::GamePadDPadLeft)),
+        None
+    );
+    assert_eq!(
+        frame(price(true), yes, false, Some(Key::GamePadSouth)),
+        Some(InnAction::Answer(true))
+    );
+    assert_eq!(
+        frame(price(true), yes, false, Some(Key::GamePadEast)),
+        Some(InnAction::Answer(false))
+    );
+    assert_eq!(frame(price(true), yes, true, None), None);
+    assert_eq!(
+        frame(price(true), yes, false, None),
+        Some(InnAction::Answer(true))
+    );
 }
 
 #[test]

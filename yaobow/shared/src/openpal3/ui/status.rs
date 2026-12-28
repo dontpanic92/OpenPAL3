@@ -4,7 +4,11 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::{comdef::IUiHost, input::Key};
+use radiance::{
+    comdef::IUiHost,
+    input::Key,
+    ui::{UiInputFrame, UiPadInput, UiSurface},
+};
 use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteService};
 
 use super::{
@@ -14,12 +18,12 @@ use super::{
     hockshop_buy::BuyWindow,
     hockshop_notice::{HockShopNotice, SETTING_CHOICES, SETTING_GROUPS},
     hockshop_sale::SaleWindow,
-    inn::{InnAction, InnArt, InnInput, InnView},
+    inn::{InnAction, InnArt, InnFrame, InnKeyboard, InnUiState, InnView},
     kill_flyer::KillFlyer,
     loading::LoadingScreen,
     menu::{Menu, description_lines, resource_fraction, wrap_description},
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
-    save_font::SaveFont,
+    save_font::{BitmapTextSurface, SaveFont},
     save_load::BrowserKeys,
     smelting::{SmeltingView, SmeltingWindow},
 };
@@ -111,6 +115,7 @@ pub struct Pal3StatusRenderer {
     smelting: RefCell<SmeltingWindow>,
     deal: RefCell<DealWindow>,
     inn: RefCell<Option<InnArt>>,
+    bitmap_font: Option<Rc<SaveFont>>,
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
@@ -636,7 +641,8 @@ impl Pal3StatusRenderer {
                 let variant = i % 3;
                 sprites.load_sprite(&format!("{face}face{role}/face{role}{variant}.tga"))
             }),
-            menu: RefCell::new(Menu::with_save_font(font, notes)),
+            menu: RefCell::new(Menu::with_save_font(font.clone(), notes)),
+            bitmap_font: font,
             loading: RefCell::new(LoadingScreen::new(&sprites)),
             kill_flyer: RefCell::new(None),
             kill_flyer_state: RefCell::new(KillFlyer::default()),
@@ -674,12 +680,42 @@ impl Pal3StatusRenderer {
         ui: &imgui::Ui,
         game: crate::GameType,
         view: InnView<'_>,
-        input: &mut InnInput,
+        state: &mut InnUiState,
+        pad: UiPadInput,
     ) -> Option<InnAction> {
+        let (origin, scale) = Canvas::fitted_transform(host)?;
+        let bitmap = self
+            .bitmap_font
+            .as_deref()
+            .map(|font| BitmapTextSurface { host, font });
+        let surface: &dyn UiSurface = match &bitmap {
+            Some(surface) => surface,
+            None => host,
+        };
+        let frame = InnFrame {
+            surface,
+            origin: origin.map(|coord| coord as f32),
+            scale: scale as f32,
+            input: UiInputFrame::from_imgui(host, ui, pad),
+            keys: Self::inn_keyboard(ui),
+        };
         self.inn
             .borrow_mut()
             .get_or_insert_with(|| InnArt::load(&self.atlas, &self.sprites, game))
-            .paint(host, ui, game, view, input)
+            .render(frame, game, view, state)
+    }
+
+    pub(crate) fn inn_keyboard(ui: &imgui::Ui) -> InnKeyboard {
+        use imgui::Key;
+        let pressed = |key| ui.is_key_pressed_no_repeat(key);
+        InnKeyboard {
+            enter: pressed(Key::Enter),
+            escape: pressed(Key::Escape),
+            space: pressed(Key::Space),
+            tab: pressed(Key::Tab),
+            up: pressed(Key::UpArrow),
+            down: pressed(Key::DownArrow),
+        }
     }
 
     pub(crate) fn prepare_deal(&self, pal3a: bool) {

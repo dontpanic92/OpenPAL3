@@ -6,6 +6,10 @@ use std::{
 
 use crosscom::ComRc;
 use mini_fs::{MiniFs, StoreExt};
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiRect, UiSprite, UiSurface},
+};
 use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use super::canvas::Canvas;
@@ -15,6 +19,7 @@ const GLYPH_BYTES: usize = 32;
 const FILE_BYTES: usize = HEADER.len() + 65536 * GLYPH_BYTES;
 const CELL: usize = 18;
 const PAGE: usize = 16 * CELL;
+pub(super) const NATIVE_SIZE: f32 = 16.;
 
 pub struct SaveFont {
     glyphs: Box<[u8]>,
@@ -63,29 +68,182 @@ impl SaveFont {
             .clone()
     }
 
-    pub(super) fn paint(&self, c: &Canvas, mut x: f64, y: f64, color: [f64; 4], text: &str) {
+    pub(super) fn paint(&self, c: &Canvas, x: f64, y: f64, color: [f64; 4], text: &str) {
+        self.draw_line(
+            x,
+            y,
+            f64::from(NATIVE_SIZE),
+            text,
+            |page, rect, uv| c.sprite_uv_tinted(page, rect, uv, color),
+            |x, y, ch| {
+                c.text(
+                    x,
+                    y,
+                    f64::from(NATIVE_SIZE),
+                    color,
+                    ch.encode_utf8(&mut [0; 4]),
+                )
+            },
+        );
+    }
+
+    fn draw_line(
+        &self,
+        mut x: f64,
+        y: f64,
+        size: f64,
+        text: &str,
+        mut draw: impl FnMut(&ComRc<ISprite>, [f64; 4], [f64; 4]),
+        mut missing: impl FnMut(f64, f64, char),
+    ) {
         for ch in text.chars() {
             let code = ch as usize;
-            let ascii = (' '..='~').contains(&ch);
-            let width = if ascii { 8. } else { 16. };
+            let advance = glyph_advance(ch);
+            let width = size * f64::from(advance);
             if !ch.is_whitespace() {
                 if code > u16::MAX as usize || self.glyph(code).iter().all(|&b| b == 0) {
-                    c.text(x, y, 16., color, ch.encode_utf8(&mut [0; 4]));
+                    missing(x, y, ch);
                 } else {
                     let page = self.page(code / 256);
                     // The native renderer crops printable ASCII to the middle half of its cell.
-                    let u = (code % 16 * CELL + 1 + if ascii { 4 } else { 0 }) as f64;
+                    let u = (code % 16 * CELL + 1 + if advance == 0.5 { 4 } else { 0 }) as f64;
                     let v = (code / 16 % 16 * CELL + 1) as f64;
-                    c.sprite_uv_tinted(
+                    draw(
                         &page,
-                        [x, y, x + width, y + 16.],
-                        [u, v, u + width, v + 16.].map(|n| n / PAGE as f64),
-                        color,
+                        [x, y, x + width, y + size],
+                        [
+                            u,
+                            v,
+                            u + f64::from(NATIVE_SIZE * advance),
+                            v + f64::from(NATIVE_SIZE),
+                        ]
+                        .map(|n| n / PAGE as f64),
                     );
                 }
             }
             x += width;
         }
+    }
+}
+
+fn glyph_advance(ch: char) -> f32 {
+    if (' '..='~').contains(&ch) { 0.5 } else { 1. }
+}
+
+pub(super) fn bitmap_text_width(size: f32, text: &str) -> f32 {
+    text.lines()
+        .map(|line| line.chars().map(glyph_advance).sum::<f32>() * size)
+        .fold(0., f32::max)
+}
+
+pub(super) fn bitmap_lines(text: &str, size: f32, wrap_width: f32, mut emit: impl FnMut(&str)) {
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut start = 0;
+        let mut width = 0.;
+        if wrap_width > 0. {
+            for (end, ch) in line.char_indices() {
+                let advance = glyph_advance(ch) * size;
+                if end > start && width + advance > wrap_width {
+                    emit(&line[start..end]);
+                    start = end;
+                    width = 0.;
+                }
+                width += advance;
+            }
+        }
+        emit(&line[start..]);
+    }
+}
+
+pub(super) struct BitmapTextSurface<'a> {
+    pub host: &'a ComRc<IUiHost>,
+    pub font: &'a SaveFont,
+}
+
+impl UiSurface for BitmapTextSurface<'_> {
+    fn dpi_scale(&self) -> f32 {
+        UiSurface::dpi_scale(self.host)
+    }
+
+    fn delta_time(&self) -> f32 {
+        UiSurface::delta_time(self.host)
+    }
+
+    fn elapsed_time(&self) -> f32 {
+        self.host.elapsed_time()
+    }
+
+    fn draw_sprite(&self, sprite: UiSprite, rect: UiRect) {
+        self.host.draw_sprite(sprite, rect);
+    }
+
+    fn draw_texture(&self, id: i32, rect: UiRect) {
+        self.host.draw_texture(id, rect);
+    }
+
+    fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        UiSurface::clip_rect(self.host, rect, body);
+    }
+
+    fn text_width(&self, size: f32, text: &str) -> f32 {
+        bitmap_text_width(size, text)
+    }
+
+    fn text_height(&self, size: f32, wrap_width: f32, text: &str) -> f32 {
+        let mut lines = 0;
+        bitmap_lines(text, size, wrap_width, |_| lines += 1);
+        lines as f32 * size
+    }
+
+    fn draw_text(
+        &self,
+        x: f32,
+        mut y: f32,
+        size: f32,
+        wrap_width: f32,
+        color: [f32; 4],
+        text: &str,
+    ) {
+        let [r, g, b, a] = color;
+        bitmap_lines(text, size, wrap_width, |line| {
+            self.font.draw_line(
+                f64::from(x),
+                f64::from(y),
+                f64::from(size),
+                line,
+                |page, rect, uv| {
+                    let [x0, y0, x1, y1] = rect.map(|v| v as f32);
+                    let [u0, v0, u1, v1] = uv.map(|v| v as f32);
+                    self.host.image_rect_tinted(
+                        page.com_id(),
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        u0,
+                        v0,
+                        u1,
+                        v1,
+                        r,
+                        g,
+                        b,
+                        a,
+                    );
+                },
+                |x, y, ch| {
+                    self.host.draw_text(
+                        x as f32,
+                        y as f32,
+                        size,
+                        0.,
+                        color,
+                        ch.encode_utf8(&mut [0; 4]),
+                    )
+                },
+            );
+            y += size;
+        });
     }
 }
 
@@ -107,6 +265,15 @@ fn coverage(glyph: &[u8], x: usize, y: usize) -> u8 {
 mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
+
+    #[test]
+    fn bitmap_wrap_uses_native_half_and_full_cell_advances() {
+        let mut lines = Vec::new();
+        bitmap_lines("金90钱\n\n钱", NATIVE_SIZE, 32., |line| {
+            lines.push(line.to_owned())
+        });
+        assert_eq!(lines, ["金90", "钱", "", "钱"]);
+    }
 
     #[test]
     fn save_font_decodes_lsb_first_unicode_cells_and_rejects_truncation() {

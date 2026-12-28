@@ -2298,22 +2298,23 @@ impl SceState {
         let Some(rest) = &mut self.chat_rest else {
             return;
         };
+        let pad = radiance::ui::UiPadInput::read(&*self.input_engine.borrow());
         if let Some(text) = rest.rest_dialogue() {
             let renderer = &self.dialog_renderer;
             self.ui
                 .with_ui_host(|host| renderer.render_dialog(host.clone(), text, delta));
-            rest.advance_rest_dialogue(self.ui.ui(), || renderer.advance_page());
+            rest.advance_rest_dialogue(self.ui.ui(), pad.confirm, || renderer.advance_page());
             return;
         }
         let context = &self.context;
         let game = self.asset_mgr.game();
         let ui = self.ui.ui();
-        let action = rest.render(|view, input| {
+        let action = rest.render(|view, state| {
             self.ui
                 .with_ui_host(|host| {
                     self.status_renderer
                         .inner::<Pal3StatusRenderer>()
-                        .render_inn(host, ui, game, view, input)
+                        .render_inn(host, ui, game, view, state, pad)
                 })
                 .flatten()
         });

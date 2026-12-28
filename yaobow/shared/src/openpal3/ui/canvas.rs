@@ -1,10 +1,32 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::{ComRc, IActionImpl};
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{StateVisuals, UiSprite, UiVisual},
+};
 use radiance_scripting::comdef::services::ISprite;
 
 use crate::openpal3::comdef::IPal3UiAtlas;
+
+pub(super) fn sprite_visual(sprite: &Option<ComRc<ISprite>>) -> UiVisual {
+    sprite.as_ref().map_or(UiVisual::None, |sprite| {
+        UiVisual::Sprite(UiSprite {
+            texture_id: sprite.com_id(),
+            uv: [sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1()],
+        })
+    })
+}
+
+pub(super) fn button_visuals(sprites: &[Option<ComRc<ISprite>>; 3]) -> StateVisuals {
+    let [normal, hover, pressed] = sprites.each_ref().map(sprite_visual);
+    StateVisuals {
+        normal,
+        hover,
+        pressed,
+        ..Default::default()
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Canvas<'a> {
@@ -29,18 +51,23 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fitted(ui: &'a ComRc<IUiHost>, atlas: Option<&'a ComRc<IPal3UiAtlas>>) -> Option<Self> {
+        let ([x, y], scale) = Self::fitted_transform(ui)?;
+        Some(Self {
+            x,
+            y,
+            scale,
+            ..Self::screen(ui, atlas)
+        })
+    }
+
+    pub fn fitted_transform(ui: &ComRc<IUiHost>) -> Option<([f64; 2], f64)> {
         let w = f64::from(ui.display_size_x());
         let h = f64::from(ui.display_size_y());
         if w <= 0. || h <= 0. {
             return None;
         }
         let scale = (w / 800.).min(h / 600.);
-        Some(Self {
-            x: (w - 800. * scale) * 0.5,
-            y: (h - 600. * scale) * 0.5,
-            scale,
-            ..Self::screen(ui, atlas)
-        })
+        Some(([(w - 800. * scale) * 0.5, (h - 600. * scale) * 0.5], scale))
     }
 
     pub fn blit(&self, name: &str, x: f64, y: f64, w: f64, h: f64) {
@@ -182,31 +209,10 @@ impl<'a> Canvas<'a> {
         ));
     }
 
-    pub fn text_wrapped(&self, [x0, y0, x1, y1]: [f64; 4], size: f64, color: [f64; 4], text: &str) {
-        let max_cols = (((x1 - x0) / (size * 0.95)).floor() as usize).max(6);
-        let line_height = size + 4.;
-        let mut y = y0;
-        for paragraph in text.lines() {
-            let mut line = String::new();
-            let mut count = 0usize;
-            for ch in paragraph.chars() {
-                let weight = if ch.is_ascii() { 1 } else { 2 };
-                if count + weight > max_cols * 2 && !line.is_empty() {
-                    if y + size <= y1 {
-                        self.text(x0, y, size, color, &line);
-                    }
-                    y += line_height;
-                    line.clear();
-                    count = 0;
-                }
-                line.push(ch);
-                count += weight;
-            }
-            if !line.is_empty() && y + size <= y1 {
-                self.text(x0, y, size, color, &line);
-                y += line_height;
-            }
-        }
+    pub fn text_wrapped(&self, rect: [f64; 4], size: f64, color: [f64; 4], text: &str) {
+        for_wrapped_text_line(rect, size, text, |x, y, line| {
+            self.text(x, y, size, color, line)
+        });
     }
 
     pub fn menu_text(&self, x: f64, y: f64, text: &str, light: bool) {
@@ -326,6 +332,38 @@ pub(super) fn variant(over: bool, down: bool) -> &'static str {
         "1"
     } else {
         "0"
+    }
+}
+
+pub(super) fn for_wrapped_text_line(
+    [x0, y0, x1, y1]: [f64; 4],
+    size: f64,
+    text: &str,
+    mut line_at: impl FnMut(f64, f64, &str),
+) {
+    let max_cols = (((x1 - x0) / (size * 0.95)).floor() as usize).max(6);
+    let line_height = size + 4.;
+    let mut y = y0;
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        let mut count = 0usize;
+        for ch in paragraph.chars() {
+            let weight = if ch.is_ascii() { 1 } else { 2 };
+            if count + weight > max_cols * 2 && !line.is_empty() {
+                if y + size <= y1 {
+                    line_at(x0, y, &line);
+                }
+                y += line_height;
+                line.clear();
+                count = 0;
+            }
+            line.push(ch);
+            count += weight;
+        }
+        if !line.is_empty() && y + size <= y1 {
+            line_at(x0, y, &line);
+            y += line_height;
+        }
     }
 }
 

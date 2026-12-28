@@ -1379,6 +1379,10 @@ title's `rawbtn` artwork, rectangles, and `AssisLang.lang` labels
 (`Lang348`–`Lang350`). Choose with a left press and release on the same
 row. PAL3A also supports Up/Down and Tab to focus a row, and Enter to
 activate the focused row; PAL3's choice panel is pointer-only.
+Yaobow represents the flag pieces, buttons, and captions in a retained tree.
+Choice captions are vertically centered in a rectangle whose top moves down
+when pressed (`0x43af53` and `0x44359b`). The resulting visible caption
+moves down three design pixels in PAL3 and two in PAL3A.
 Retail layout and dispatch are at PAL3 `0x44b470` / `0x44b710` and PAL3A
 `0x450095` / `0x450c43`; PAL3A's focus handler is `0x44c608`.
 Chat plays `wa001`, closes the panel, and dispatches
@@ -1387,10 +1391,32 @@ checks, dialogue and any state changes; the inn does not charge for Chat.
 Ordinary Rest opens the authored innkeeper dialogue in both titles. Advance it
 with Space or a left click; closing it opens the separate localized price
 prompt with the original `MUIDialog/Normal` artwork and title-specific
-bounds. PAL3A plays `wa003` when that prompt opens. After an update has passed
+bounds. In Yaobow the price panel, text and buttons are retained controls.
+The inn captions use the shipped `gbdata/unicode16.tft` bitmap at 16 design
+pixels, with 8-pixel ASCII and 16-pixel full-width glyph advances. The Yes/No
+labels are part of the button artwork.
+Both retail price text children use an eight-pixel inset. PAL3 adds a leading
+line break and ten half-width spaces (`0x44b143`–`0x44b16f`, template
+`0x59daec`); PAL3A centers the unpadded message in the inner rectangle
+(`0x4505b1`–`0x4505e5`, `0x44ad11`). At 800×600, the first visible glyph
+cell for a 112-pixel-wide message starts at `(388,224)` in PAL3 and
+`(372,256)` in PAL3A. These coordinates refer to the top-left of the
+bitmap quad, not the glyph submission baseline.
+PAL3A plays `wa003` when that prompt opens. After an update has passed
 the 600 ms guard, the prompt shows Yes and No and accepts a fresh Enter
 (Yes), Escape (No), or button click. PAL3A also accepts Space for Yes.
 Both play `wa001` for either answer.
+On the Chat/Rest/Leave panel in both titles, Up/Down moves keyboard focus
+without wrapping, Tab cycles through the choices, and Enter activates the
+focused choice.
+Yaobow also supports the controller in both titles' inns. Use D-pad or left
+stick Up/Down to select Chat, Rest, or Leave; the south button activates the
+selection and advances the innkeeper's dialogue, and east leaves. After the
+price prompt arms, Left/Right selects Yes or No, south confirms, and east
+declines. A stationary mouse cursor does not take focus back from the pad.
+The inn samples input in its game-thread frame adapter. Both retained panels
+use Radiance's opt-in device router, ordered button focus, and button commands;
+shortcut mappings and price readiness remain specific to the inn.
 Cancel closes without spending, restoring resources, or running a continuation.
 Confirm runs the configured enough/not-enough script. The
 paid transition waits for the enough-money script to finish, then fades to

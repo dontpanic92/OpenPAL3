@@ -85,6 +85,10 @@ pub fn game_font(size: usize) -> Option<imgui::FontId> {
     GAME_FONTS.with(|f| f.borrow().get(size).copied())
 }
 
+pub fn regular_game_font(ui: &imgui::Ui) -> imgui::FontId {
+    game_font(GameFontSize::LARGE).unwrap_or_else(|| ui.fonts().fonts()[0])
+}
+
 /// Native game UI face and its imgui size in design pixels (before canvas scaling).
 pub fn native_game_font() -> Option<(imgui::FontId, f32)> {
     native_game_font_at(0).map(|(id, size, _, _)| (id, size))

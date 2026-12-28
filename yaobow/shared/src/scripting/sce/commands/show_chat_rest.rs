@@ -11,7 +11,7 @@ use crate::{
         G_STORY,
         encampment::language_entry,
         states::persistent_state::PersistentState,
-        ui::inn::{InnAction, InnInput, InnView},
+        ui::inn::{InnAction, InnUiState, InnView},
     },
 };
 use common::store_ext::StoreExt2;
@@ -202,7 +202,7 @@ pub(crate) struct ChatRestState {
     phase: Phase,
     price_prompt: String,
     labels: [String; 3],
-    input: InnInput,
+    inn_ui: InnUiState,
     price_opened_at: Option<f64>,
     waiting: Option<ScriptInstanceId>,
     compose_checked: bool,
@@ -227,7 +227,7 @@ impl ChatRestState {
             phase: Phase::Choice,
             price_prompt,
             labels: Default::default(),
-            input: Default::default(),
+            inn_ui: Default::default(),
             price_opened_at: None,
             waiting: None,
             compose_checked: false,
@@ -272,9 +272,16 @@ impl ChatRestState {
         (self.phase == Phase::RestDialogue).then_some(&self.config.rest)
     }
 
-    pub(crate) fn advance_rest_dialogue(&mut self, ui: &Ui, advance_page: impl FnOnce() -> bool) {
+    pub(crate) fn advance_rest_dialogue(
+        &mut self,
+        ui: &Ui,
+        pad_confirm: bool,
+        advance_page: impl FnOnce() -> bool,
+    ) {
         let left = imgui::MouseButton::Left;
-        let advance = ui.is_mouse_clicked(left) || ui.is_key_pressed_no_repeat(imgui::Key::Space);
+        let advance = pad_confirm
+            || ui.is_mouse_clicked(left)
+            || ui.is_key_pressed_no_repeat(imgui::Key::Space);
         if advance && !advance_page() {
             self.phase = Phase::PriceDelay;
         }
@@ -323,7 +330,7 @@ impl ChatRestState {
 
     pub(crate) fn render(
         &mut self,
-        paint: impl FnOnce(InnView<'_>, &mut InnInput) -> Option<InnAction>,
+        paint: impl FnOnce(InnView<'_>, &mut InnUiState) -> Option<InnAction>,
     ) -> Option<InnAction> {
         let view = match self.phase {
             Phase::Choice => InnView::Choice(&self.labels),
@@ -333,7 +340,7 @@ impl ChatRestState {
             },
             _ => return None,
         };
-        paint(view, &mut self.input)
+        paint(view, &mut self.inn_ui)
     }
 
     pub(crate) fn advance_panel(
@@ -351,19 +358,12 @@ impl ChatRestState {
                 _ => None,
             },
             Phase::PriceDelay => self.update_price_guard(ui.time()),
-            Phase::ConfirmRest => {
-                let key = |key| ui.is_key_pressed_no_repeat(key);
-                if action == Some(InnAction::Answer(true))
-                    || key(imgui::Key::Enter)
-                    || (game == GameType::PAL3A && key(imgui::Key::Space))
-                {
-                    Some(self.confirm_rest(true, state.money()))
-                } else if action == Some(InnAction::Answer(false)) || key(imgui::Key::Escape) {
-                    Some(self.confirm_rest(false, state.money()))
-                } else {
-                    None
+            Phase::ConfirmRest => match action {
+                Some(InnAction::Answer(accepted)) => {
+                    Some(self.confirm_rest(accepted, state.money()))
                 }
-            }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -432,6 +432,12 @@ impl ChatRestState {
 mod tests {
     use super::*;
     use crate::openpal3::loaders::{sce_loader::sce_load_from_file, stats::test_data};
+
+    fn price_keyboard_action(ui: &imgui::Ui, game: GameType) -> Option<InnAction> {
+        crate::openpal3::ui::Pal3StatusRenderer::inn_keyboard(ui)
+            .price_answer(game)
+            .map(InnAction::Answer)
+    }
 
     #[test]
     fn pal3a_pauses_at_the_displayed_alpha_and_resumes_through_the_shared_reveal() {
@@ -698,7 +704,7 @@ mod tests {
             (Key::Space, false, 1),
         ] {
             imgui.io_mut().add_key_event(key, down);
-            rest.advance_rest_dialogue(imgui.frame(), || {
+            rest.advance_rest_dialogue(imgui.frame(), false, || {
                 pages += 1;
                 pages == 1
             });
@@ -708,7 +714,7 @@ mod tests {
         imgui
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, true);
-        rest.advance_rest_dialogue(imgui.frame(), || {
+        rest.advance_rest_dialogue(imgui.frame(), true, || {
             pages += 1;
             false
         });
@@ -735,7 +741,9 @@ mod tests {
             if let Some((key, down)) = key {
                 imgui.io_mut().add_key_event(key, down);
             }
-            let event = rest.advance_panel(imgui.frame(), game, &persistent, None);
+            let ui = imgui.frame();
+            let action = price_keyboard_action(ui, game);
+            let event = rest.advance_panel(ui, game, &persistent, action);
             if frame == 0 {
                 let event = event.unwrap();
                 assert!(matches!(event, ChatRestEvent::OpenPricePrompt));
@@ -747,8 +755,10 @@ mod tests {
         }
         assert_eq!(rest.phase, Phase::ConfirmRest);
         imgui.io_mut().add_key_event(Key::Enter, true);
+        let ui = imgui.frame();
+        let action = price_keyboard_action(ui, game);
         assert!(matches!(
-            rest.advance_panel(imgui.frame(), game, &persistent, None),
+            rest.advance_panel(ui, game, &persistent, action),
             Some(ChatRestEvent::Enough(10))
         ));
         imgui.render();
@@ -788,14 +798,16 @@ mod tests {
         imgui.fonts().build_rgba32_texture();
 
         imgui.io_mut().add_key_event(Key::Space, true);
-        rest.advance_rest_dialogue(imgui.frame(), || false);
+        rest.advance_rest_dialogue(imgui.frame(), false, || false);
         imgui.render();
         assert_eq!(rest.phase, Phase::PriceDelay);
         let mut advance = |rest: &mut ChatRestState, key| {
             if let Some((key, down)) = key {
                 imgui.io_mut().add_key_event(key, down);
             }
-            let event = rest.advance_panel(imgui.frame(), game, &persistent, None);
+            let ui = imgui.frame();
+            let action = price_keyboard_action(ui, game);
+            let event = rest.advance_panel(ui, game, &persistent, action);
             imgui.render();
             event
         };

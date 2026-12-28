@@ -177,7 +177,7 @@ impl Pal3Service {
         match SaveFont::load(assets.vfs(), uploader) {
             Ok(font) => Some(Rc::new(font)),
             Err(error) => {
-                log::warn!("Cannot load PAL3 save browser bitmap font: {error}");
+                log::warn!("Cannot load PAL3 UI bitmap font: {error}");
                 None
             }
         }

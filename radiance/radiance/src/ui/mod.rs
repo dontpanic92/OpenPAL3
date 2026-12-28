@@ -7,10 +7,15 @@
 //! list selection/activation, word-wrapped scrolling text, and rendering through
 //! [`UiSurface`] (primarily implemented for [`crosscom::ComRc<crate::comdef::IUiHost>`]).
 
+mod navigation;
 pub mod surface;
 pub mod tree;
 pub mod widgets;
 
+pub use navigation::{
+    RoutedUiInput, UiButtonCommand, UiButtonFocus, UiInputFrame, UiInputMode, UiInputRouter,
+    UiPadInput,
+};
 pub use surface::UiSurface;
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPointer, UiTree, UiTreeObject,

@@ -164,4 +164,4 @@ fn add_jump_badge(image: &mut image::RgbaImage) {
 
 #[cfg(all(test, not(vita)))]
 #[path = "field_cursor_tests.rs"]
-mod tests;
+pub(super) mod tests;

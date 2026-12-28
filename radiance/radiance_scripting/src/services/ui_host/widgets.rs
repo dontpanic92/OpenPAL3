@@ -13,6 +13,46 @@ use super::text::{
     render_clipped_lines,
 };
 
+fn draw_sized_text(
+    position: [f32; 2],
+    size: f32,
+    wrap_width: f32,
+    color: [f32; 4],
+    text: &str,
+    font: impl FnOnce(&imgui::Ui) -> Option<imgui::FontId>,
+) {
+    let [x, y] = position;
+    if ![x, y, size, wrap_width].iter().all(|v| v.is_finite()) || size <= 0. || text.is_empty() {
+        return;
+    }
+    with_frame("draw_sized_text", |f| {
+        let _font = font(f.ui).map(|id| f.ui.push_font(id));
+        let dpi = if f.dpi_scale.is_finite() && f.dpi_scale > 0. {
+            f.dpi_scale
+        } else {
+            1.
+        };
+        let [r, g, b, a] = color;
+        let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
+        unsafe {
+            imgui::sys::ImDrawList_AddText_FontPtr(
+                imgui::sys::igGetBackgroundDrawList_Nil(),
+                imgui::sys::igGetFont(),
+                size * dpi,
+                imgui::sys::ImVec2 {
+                    x: x * dpi,
+                    y: y * dpi,
+                },
+                color,
+                text.as_ptr().cast(),
+                text.as_ptr().add(text.len()).cast(),
+                wrap_width.max(0.) * dpi,
+                std::ptr::null(),
+            );
+        }
+    });
+}
+
 impl IUiHostImpl for ImguiUiHost {
     fn window(&self, title: &str, w: f32, h: f32, flags: i32, body: ComRc<IAction>) {
         with_frame("window", |f| {
@@ -1059,30 +1099,8 @@ impl IUiHostImpl for ImguiUiHost {
     }
 
     fn text_at_size(&self, x: f32, y: f32, size: f32, r: f32, g: f32, b: f32, a: f32, s: &str) {
-        if !size.is_finite() || size <= 0.0 {
-            return;
-        }
-        with_frame("text_at_size", |f| {
-            let font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-                .unwrap_or_else(|| f.ui.fonts().fonts()[0]);
-            let _font = f.ui.push_font(font);
-            let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            unsafe {
-                imgui::sys::ImDrawList_AddText_FontPtr(
-                    imgui::sys::igGetBackgroundDrawList_Nil(),
-                    imgui::sys::igGetFont(),
-                    size * scale,
-                    imgui::sys::ImVec2 {
-                        x: x * scale,
-                        y: y * scale,
-                    },
-                    imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits(),
-                    s.as_ptr().cast(),
-                    s.as_ptr().add(s.len()).cast(),
-                    0.0,
-                    std::ptr::null(),
-                );
-            }
+        draw_sized_text([x, y], size, 0., [r, g, b, a], s, |ui| {
+            Some(radiance::imgui::regular_game_font(ui))
         });
     }
 
@@ -1310,38 +1328,8 @@ impl IUiHostImpl for ImguiUiHost {
         a: f32,
         s: &str,
     ) {
-        if ![x, y, size, wrap_width].iter().all(|v| v.is_finite()) || size <= 0. || s.is_empty() {
-            return;
-        }
-        with_frame("text_at_size_wrapped", |f| {
-            let _font = radiance::imgui::native_game_font().map(|(id, _)| f.ui.push_font(id));
-            let dpi = if f.dpi_scale.is_finite() && f.dpi_scale > 0. {
-                f.dpi_scale
-            } else {
-                1.
-            };
-            let wrap = if wrap_width > 0. {
-                wrap_width * dpi
-            } else {
-                0.0
-            };
-            let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
-            unsafe {
-                imgui::sys::ImDrawList_AddText_FontPtr(
-                    imgui::sys::igGetBackgroundDrawList_Nil(),
-                    imgui::sys::igGetFont(),
-                    size * dpi,
-                    imgui::sys::ImVec2 {
-                        x: x * dpi,
-                        y: y * dpi,
-                    },
-                    color,
-                    s.as_ptr().cast(),
-                    s.as_ptr().add(s.len()).cast(),
-                    wrap,
-                    std::ptr::null(),
-                );
-            }
+        draw_sized_text([x, y], size, wrap_width, [r, g, b, a], s, |_| {
+            radiance::imgui::native_game_font().map(|(id, _)| id)
         });
     }
 

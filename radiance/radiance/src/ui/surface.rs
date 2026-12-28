@@ -15,6 +15,7 @@ use crate::comdef::IUiHost;
 use super::{UiRect, UiSprite, UiVisual};
 
 /// Minimal drawing and text-measurement surface consumed by [`crate::ui::UiTree`].
+/// The surface supplies the game's font for both measurement and drawing.
 pub trait UiSurface {
     fn dpi_scale(&self) -> f32;
     fn delta_time(&self) -> f32;
@@ -35,7 +36,7 @@ pub trait UiSurface {
     /// Execute `body` with rendering clipped to `rect`.
     fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut());
 
-    /// Single-line width of `text` at `size` pixels.
+    /// Single-line width of `text` at `size` logical pixels.
     fn text_width(&self, size: f32, text: &str) -> f32;
 
     /// Height of `text` at `size` pixels, wrapping at `wrap_width` (`<= 0.0` = unwrapped).
@@ -188,10 +189,16 @@ impl UiSurface for ComRc<IUiHost> {
         self.text_height_size(size, wrap_width, text)
     }
 
-    fn draw_text(&self, x: f32, y: f32, size: f32, wrap_width: f32, color: [f32; 4], text: &str) {
-        self.text_at_size_wrapped(
-            x, y, size, wrap_width, color[0], color[1], color[2], color[3], text,
-        );
+    fn draw_text(
+        &self,
+        x: f32,
+        y: f32,
+        size: f32,
+        wrap_width: f32,
+        [r, g, b, a]: [f32; 4],
+        text: &str,
+    ) {
+        self.text_at_size_wrapped(x, y, size, wrap_width, r, g, b, a, text);
     }
 }
 
@@ -276,7 +283,7 @@ pub(crate) mod mock {
         }
 
         fn text_width(&self, size: f32, text: &str) -> f32 {
-            text.chars().count() as f32 * size * 0.5
+            text.chars().count() as f32 * size * 0.75
         }
 
         fn text_height(&self, size: f32, wrap_width: f32, text: &str) -> f32 {
