@@ -246,7 +246,7 @@ impl CommonDialog {
         let routed = self
             .navigation
             .route(&mut self.tree, origin, scale, input, keys, true);
-        let result = self.paint(surface, origin, scale, routed.pointer, routed.activate);
+        let result = self.update_and_paint(surface, origin, scale, routed.pointer, routed.activate);
         if routed.cancelled {
             Some(DialogResult::Cancel)
         } else {
@@ -261,10 +261,10 @@ impl CommonDialog {
         scale: f32,
         pointer: UiPointer,
     ) -> Option<DialogResult> {
-        self.paint(surface, origin, scale, pointer, None)
+        self.update_and_paint(surface, origin, scale, pointer, None)
     }
 
-    fn paint(
+    fn update_and_paint(
         &mut self,
         surface: &dyn UiSurface,
         origin: [f32; 2],

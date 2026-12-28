@@ -4,6 +4,12 @@ use super::bound_list::visible_range;
 use super::tree::WidgetInput;
 use super::{ControlKind, ListBoxRow, UiEvent, UiNode, UiRect, UiSurface, render_list_box};
 
+pub(super) fn capacity(height: f32, row_height: f32, visible_rows: Option<usize>) -> usize {
+    visible_rows
+        .unwrap_or_else(|| (height / row_height.max(1.0)).floor() as usize)
+        .max(1)
+}
+
 pub(super) struct ListBoxFrame {
     rect: UiRect,
     visible: Range<usize>,
@@ -35,13 +41,7 @@ impl ListBoxFrame {
         else {
             unreachable!("list interaction requires a list box");
         };
-        let capacity = visible_rows
-            .unwrap_or_else(|| {
-                (rect.height / (*row_height * scale).max(1.0))
-                    .floor()
-                    .max(1.0) as usize
-            })
-            .max(1);
+        let capacity = capacity(node.rect.height, *row_height, *visible_rows);
         let len = row_ends.last().copied().unwrap_or(items.len());
         let visible = visible_range(*scroll, len, capacity);
         *scroll = visible.start;

@@ -13532,7 +13532,12 @@ popup on release. The keyboard shortcuts still use the hovered item.
 The two-pixel left frame can update hover but cannot open a popup.
 Click capture uses the narrower native render area, excluding both
 that frame and the portion clipped above the viewport during fractional
-scrolling.
+scrolling. The inventory list applies scrollbar input before binding rows,
+so wheel movement can invalidate a pending release in the same frame.
+Row hover, retained click targets, and native row painting use the same
+prepared fractional row positions. The paint clip remains shorter than the
+activation area, and the painted row has its own vertical inset; sharing
+geometry does not make these bounds interchangeable.
 
 The popup creates `OiramLook/Button` windows and sets their enabled state
 at `0x004b4395`. Property gates Use separately from Discard: the latter
@@ -13562,7 +13567,11 @@ ID and artwork.
 The shared menu toolbar also uses retained hit targets. Disabled tabs
 cannot capture a press, and opening an item popup clears any toolbar
 press before the popup takes input. The toolbar's native paint order
-and tab-availability rules are unchanged.
+and tab-availability rules are unchanged. In inventory, the toolbar,
+category and equipment controls, rows, and scrollbar route a press to
+one owner through release. Crossing into another control does not
+transfer the gesture. Wheel input still scrolls the whole list when
+the list owns the pointer.
 
 The inventory scrollbar keeps its pixel offset and native artwork.
 Its retained arrows step on a completed click, the track pages on

@@ -46,7 +46,83 @@ const DOWN: u32 = 1;
 const TRACK: u32 = 2;
 const THUMB: u32 = 3;
 
-struct ScrollbarGeometry {
+const ROW_HEIGHT: f32 = 27.;
+
+pub(super) struct InventoryListFrame {
+    list: Rect,
+    header: Rect,
+    body: Rect,
+    scrollbar: ScrollbarGeometry,
+    pub(super) hover: Rect,
+    pub(super) first: i32,
+    pub(super) rows: Vec<InventoryRowFrame>,
+}
+
+pub(super) struct InventoryRowFrame {
+    pub(super) index: i32,
+    pub(super) cell: Option<(i32, i32)>,
+    pub(super) activation: Rect,
+    hover: Rect,
+    paint: Rect,
+}
+
+impl InventoryListFrame {
+    pub(super) fn new(
+        list: Rect,
+        first: i32,
+        end: i32,
+        count: i32,
+        offset: f32,
+        cells: impl IntoIterator<Item = (i32, i32)>,
+    ) -> Self {
+        let (header, hit, body, up, down) = Pal4MenuShell::list_geometry(list);
+        let hover = Pal4MenuShell::row_hover_bounds(list, hit);
+        let mut cells = cells.into_iter();
+        let rows = (first..end)
+            .map(|index| {
+                let y = hit.y + index as f32 * ROW_HEIGHT - offset;
+                let top = y.max(hit.y);
+                let bottom = (hit.y + (index + 1) as f32 * ROW_HEIGHT - offset).min(hit.y + hit.h);
+                let activation = Rect {
+                    y: top,
+                    h: (bottom - top).max(0.),
+                    ..hit
+                };
+                InventoryRowFrame {
+                    index,
+                    cell: cells.next(),
+                    activation,
+                    hover: Rect {
+                        x: hover.x,
+                        w: hover.w,
+                        ..activation
+                    },
+                    paint: Rect {
+                        y: y + 2.,
+                        h: ROW_HEIGHT,
+                        ..body
+                    },
+                }
+            })
+            .collect();
+        let scrollbar = ScrollbarGeometry::from_bounds(list, hit, up, down, count, offset);
+        Self {
+            list,
+            header,
+            body,
+            scrollbar,
+            hover,
+            first,
+            rows,
+        }
+    }
+
+    pub(super) fn pointed_row(&self, x: f32, y: f32) -> Option<&InventoryRowFrame> {
+        self.rows.iter().find(|row| row.hover.contains(x, y))
+    }
+}
+
+pub(super) struct ScrollbarGeometry {
     up: Rect,
     down: Rect,
     track: Rect,
@@ -56,18 +132,22 @@ struct ScrollbarGeometry {
 }
 
 impl ScrollbarGeometry {
-    fn new(list: Rect, count: i32, offset: f32) -> Self {
+    pub(super) fn new(list: Rect, count: i32, offset: f32) -> Self {
         let (_, hit, _, up, down) = Pal4MenuShell::list_geometry(list);
+        Self::from_bounds(list, hit, up, down, count, offset)
+    }
+
+    fn from_bounds(list: Rect, hit: Rect, up: Rect, down: Rect, count: i32, offset: f32) -> Self {
         let track = Rect {
             x: list.x + list.w - 32.,
             y: list.y + 24.,
             w: 32.,
             h: (list.h - 47.).max(0.),
         };
-        let limit = (count as f32 * 27. - hit.h).max(0.);
+        let limit = (count as f32 * ROW_HEIGHT - hit.h).max(0.);
         let height = track
             .h
-            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * 27.)));
+            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * ROW_HEIGHT)));
         let thumb = Rect {
             x: track.x + 4.,
             y: track.y + (track.h - height) * offset / limit.max(1.),
@@ -83,15 +163,21 @@ impl ScrollbarGeometry {
             limit,
         }
     }
+
+    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
+        [self.up, self.down, self.track, self.thumb]
+            .iter()
+            .any(|rect| rect.contains(x, y))
+    }
 }
 
-struct InventoryScrollbar {
+pub(super) struct InventoryScrollbar {
     tree: UiTree,
     grab: Option<f32>,
 }
 
 impl InventoryScrollbar {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             tree: UiTree::from_roots(
                 [
@@ -121,9 +207,13 @@ impl InventoryScrollbar {
         }
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.tree.reset_pointer();
         self.grab = None;
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.grab.is_some()
     }
 
     fn update(
@@ -131,11 +221,31 @@ impl InventoryScrollbar {
         surface: &dyn radiance::ui::UiSurface,
         list: Rect,
         count: i32,
+        offset: f32,
+        pointer: UiPointer,
+    ) -> f32 {
+        let wheel = if list.contains(pointer.x, pointer.y) {
+            pointer.wheel
+        } else {
+            0.
+        };
+        self.update_prepared(
+            surface,
+            ScrollbarGeometry::new(list, count, offset),
+            offset,
+            pointer,
+            wheel,
+        )
+    }
+
+    pub(super) fn update_prepared(
+        &mut self,
+        surface: &dyn radiance::ui::UiSurface,
+        geometry: ScrollbarGeometry,
         mut offset: f32,
         mut pointer: UiPointer,
+        wheel: f32,
     ) -> f32 {
-        let geometry = ScrollbarGeometry::new(list, count, offset);
-        let wheel = pointer.wheel;
         pointer.wheel = 0.;
         let step = (geometry.page * 0.1).max(1.);
         for (node, rect) in self.tree.roots_mut().iter_mut().zip([
@@ -176,10 +286,7 @@ impl InventoryScrollbar {
                 offset = (pointer.y - grab - geometry.track.y) / span * geometry.limit;
             }
         }
-        if list.contains(pointer.x, pointer.y) {
-            offset -= wheel * step;
-        }
-        offset
+        offset - wheel * step
     }
 }
 
@@ -340,6 +447,10 @@ impl Pal4MenuShell {
 
     pub(super) fn list_row_hover(list: Rect) -> Rect {
         let (_, hit, _, _, _) = Self::list_geometry(list);
+        Self::row_hover_bounds(list, hit)
+    }
+
+    fn row_hover_bounds(list: Rect, hit: Rect) -> Rect {
         Rect {
             x: list.x,
             w: (list.w - 32.).max(0.),
@@ -373,6 +484,24 @@ impl Pal4MenuShell {
         }
     }
 
+    pub(super) fn list_scroll_limit(list: Rect, count: i32) -> f32 {
+        let (_, hit, _, _, _) = Self::list_geometry(list);
+        (count as f32 * ROW_HEIGHT - hit.h).max(0.)
+    }
+
+    pub(super) fn first_visible_row(count: i32, offset: f32) -> i32 {
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = (low + high + 1) / 2;
+            if middle as f32 * ROW_HEIGHT <= offset {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        low
+    }
+
     pub(super) fn paint_rows(
         &self,
         ui: &ComRc<IUiHost>,
@@ -383,30 +512,25 @@ impl Pal4MenuShell {
         x: f32,
         y: f32,
         down: bool,
-        first: i32,
-        offset: f32,
-        count: i32,
-        visible: i32,
+        frame: InventoryListFrame,
         selected: i32,
         hovered: i32,
         dragging: bool,
         role: i32,
-        cells: Vec<(i32, i32)>,
     ) {
-        let (layout, (chrome, headers)) = if tab == 1 {
-            (
-                self.property_list.borrow().clone(),
-                self.property_rows.borrow().clone(),
-            )
+        let (chrome, headers) = if tab == 1 {
+            self.property_rows.borrow().clone()
         } else {
-            (
-                self.equipment_list.borrow().clone(),
-                self.equipment_rows.borrow().clone(),
-            )
+            self.equipment_rows.borrow().clone()
         };
-        let art = NativeLayout(layout);
-        let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
-        let (header, _, body, _, _) = Self::list_geometry(list);
+        let InventoryListFrame {
+            list,
+            header,
+            body,
+            scrollbar,
+            rows,
+            ..
+        } = frame;
         let column0 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
         let column1 =
@@ -486,11 +610,8 @@ impl Pal4MenuShell {
                         scale,
                     );
                 }
-                for row in 0..visible + 2 {
-                    if first + row >= count {
-                        continue;
-                    }
-                    let sep = body.y + (first + row + 1) as f32 * 27. - offset - 4.;
+                for row in &rows {
+                    let sep = row.paint.y + ROW_HEIGHT - 6.;
                     body_chrome.row_sep.draw(
                         &paint_ui,
                         Rect {
@@ -504,24 +625,15 @@ impl Pal4MenuShell {
                         scale,
                     );
                 }
-                for row in 0..visible + 2 {
-                    if first + row >= count {
-                        continue;
-                    }
-                    let r = Rect {
-                        x: body.x,
-                        y: body.y + (first + row) as f32 * 27. - offset + 2.,
-                        w: body.w,
-                        h: 27.,
-                    };
-                    if selected == first + row {
+                for row in &rows {
+                    let r = row.paint;
+                    if selected == row.index {
                         body_chrome.selection.draw(&paint_ui, r, ox, oy, scale);
                     }
-                    if hovered == first + row {
+                    if hovered == row.index {
                         body_chrome.hover.draw(&paint_ui, r, ox, oy, scale);
                     }
-                    if let Some(&(id, quantity)) = cells.get(row as usize).filter(|cell| cell.0 > 0)
-                    {
+                    if let Some((id, quantity)) = row.cell.filter(|cell| cell.0 > 0) {
                         shell.item_text(
                             paint_ui.clone(),
                             tab,
@@ -546,7 +658,7 @@ impl Pal4MenuShell {
             track,
             thumb,
             ..
-        } = ScrollbarGeometry::new(list, count, offset);
+        } = scrollbar;
         chrome.track.draw(ui, track, ox, oy, scale);
         chrome.up[if up.contains(x, y) {
             if down { 2 } else { 1 }
@@ -648,7 +760,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn scroll_dragging(&self) -> bool {
-        self.scroll.borrow().grab.is_some()
+        self.scroll.borrow().dragging()
     }
     fn clear_scroll(&self) {
         self.scroll.borrow_mut().reset();
@@ -966,7 +1078,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         if !hit.contains(x, y) {
             return -1;
         }
-        let row = ((y - hit.y + offset) / 27.).floor() as i32;
+        let row = ((y - hit.y + offset) / ROW_HEIGHT).floor() as i32;
         if row < first { -1 } else { row }
     }
 
@@ -1357,28 +1469,18 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn scroll_limit(&self, tab: i32, count: i32) -> f32 {
-        let (_, hit, _, _, _) = Self::list_geometry(self.list(tab));
-        (count as f32 * 27. - hit.h).max(0.)
+        Self::list_scroll_limit(self.list(tab), count)
     }
 
     fn scroll_first(&self, tab: i32, count: i32, offset: f32) -> i32 {
         let offset = offset.clamp(0., self.scroll_limit(tab, count));
-        let (mut low, mut high) = (0, count);
-        while low < high {
-            let middle = (low + high + 1) / 2;
-            if middle as f32 * 27. <= offset {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        low
+        Self::first_visible_row(count, offset)
     }
 
     fn show_selection(&self, tab: i32, selected: i32, offset: f32) -> f32 {
         let (_, hit, _, _, _) = Self::list_geometry(self.list(tab));
-        let top = selected as f32 * 27.;
-        offset.min(top).max(top + 27. - hit.h)
+        let top = selected as f32 * ROW_HEIGHT;
+        offset.min(top).max(top + ROW_HEIGHT - hit.h)
     }
 
     fn paint_list(
@@ -1400,24 +1502,16 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         dragging: bool,
     ) {
         if scale > 0. {
-            self.paint_rows(
-                &ui,
-                tab,
-                ox,
-                oy,
-                scale,
-                x,
-                y,
-                down,
+            let frame = InventoryListFrame::new(
+                self.list(if tab == 1 { 1 } else { 2 }),
                 first,
-                offset,
+                (first + visible + 2).min(count),
                 count,
-                visible,
-                selected,
-                hovered,
-                dragging,
-                0,
-                Vec::new(),
+                offset,
+                [],
+            );
+            self.paint_rows(
+                &ui, tab, ox, oy, scale, x, y, down, frame, selected, hovered, dragging, 0,
             );
         }
     }

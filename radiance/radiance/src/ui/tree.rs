@@ -7,7 +7,7 @@ use crosscom::ComRc;
 
 use crate::comdef::{IUiHost, IUiTreeImpl};
 
-use super::list_box::ListBoxFrame;
+use super::list_box::{ListBoxFrame, capacity as list_capacity};
 use super::scrollbar::ScrollBarFrame;
 use super::surface::{UiSurface, draw_visual, draw_visual_scaled};
 use super::widgets::{
@@ -386,6 +386,7 @@ impl UiNode {
             row_ends,
             selected: sel,
             scroll,
+            row_height,
             visible_rows,
             ..
         } = &mut self.kind
@@ -393,7 +394,7 @@ impl UiNode {
             *dst = items;
             row_ends.clear();
             *sel = selected.filter(|&row| row < dst.len());
-            let visible = visible_rows.unwrap_or(1).max(1);
+            let visible = list_capacity(self.rect.height, *row_height, *visible_rows);
             *scroll = (*scroll).min(dst.len().saturating_sub(visible));
         }
     }
@@ -409,6 +410,7 @@ impl UiNode {
             items,
             row_ends,
             scroll,
+            row_height,
             visible_rows,
             ..
         } = &mut self.kind
@@ -417,7 +419,7 @@ impl UiNode {
             if row >= len {
                 return;
             }
-            let visible = visible_rows.unwrap_or(1).max(1);
+            let visible = list_capacity(self.rect.height, *row_height, *visible_rows);
             if row < *scroll {
                 *scroll = row;
             } else if row >= *scroll + visible {
@@ -1198,10 +1200,11 @@ impl UiTree {
                             row_ends,
                             scroll,
                             row_height,
+                            visible_rows,
                             ..
                         } => {
                             let visible_rows =
-                                (node.rect.height / row_height.max(1.0)).floor().max(1.0) as usize;
+                                list_capacity(node.rect.height, *row_height, *visible_rows);
                             let len = row_ends.last().copied().unwrap_or(items.len());
                             let max_scroll = super::bound_list::max_first(len, visible_rows);
                             *scroll = scroll
@@ -2187,6 +2190,54 @@ mod tests {
             op,
             DrawOp::Text { text, .. } if text == "last"
         )));
+    }
+
+    #[test]
+    fn list_wheel_reveal_and_rebind_share_the_visible_capacity() {
+        for (row_height, visible_rows) in [(0., Some(6)), (50., None)] {
+            let node = UiNode::new(
+                1,
+                "items",
+                UiRect::new(0., 0., 100., 300.),
+                ControlKind::ListBox {
+                    items: vec!["item".into(); 20],
+                    row_ends: vec![],
+                    selected: None,
+                    row_height,
+                    visible_rows,
+                    row_pitch: None,
+                    scroll: 0,
+                    click_sound: None,
+                    activate_on_click: false,
+                    style: ListBoxStyle::default(),
+                },
+            );
+            let mut tree = UiTree::from_roots(vec![node]);
+            let (frame, _) = tree.update_frame(
+                &MockUiSurface::new(),
+                [0.; 2],
+                [1.5; 2],
+                UiPointer {
+                    x: 5.,
+                    y: 5.,
+                    wheel: -1.,
+                    ..Default::default()
+                },
+                None,
+            );
+            assert_eq!(
+                frame
+                    .list_box_rows(1)
+                    .map(|(row, _)| row)
+                    .collect::<Vec<_>>(),
+                [1, 2, 3, 4, 5, 6]
+            );
+            let node = tree.node_mut(1).unwrap();
+            node.ensure_list_row_visible(9);
+            assert_eq!(node.list_first_row(), Some(4));
+            node.set_list_items(vec!["item".into(); 7], None);
+            assert_eq!(node.list_first_row(), Some(1));
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use radiance::ui::{UiEvent, UiPointer, UiSurface, UiTree};
+use radiance::ui::{UiEvent, UiLayeredPointer, UiPointer, UiSurface, UiTree};
 
 use super::{EQUIPMENT, NativeLayout, PROPERTY, SLOTS, hit_button};
 
@@ -22,6 +22,7 @@ pub(super) struct InventoryControls {
     property: UiTree,
     equipment: UiTree,
     slots: [Option<EquippedSlot>; SLOTS.len()],
+    pointer: UiLayeredPointer,
 }
 
 impl InventoryControls {
@@ -42,22 +43,22 @@ impl InventoryControls {
                 &[&EQUIPMENT[..], &["BtnLeftArrow", "BtnRightArrow"], &SLOTS].concat(),
             ),
             slots: [None; SLOTS.len()],
+            pointer: UiLayeredPointer::default(),
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.property.reset_pointer();
         self.equipment.reset_pointer();
+        self.pointer = UiLayeredPointer::default();
     }
 
     pub(super) fn update(
         &mut self,
         surface: &dyn UiSurface,
-        origin: [f32; 2],
-        scale: f32,
         pointer: UiPointer,
         equipment: Option<[EquippedSlot; SLOTS.len()]>,
-    ) -> (bool, Option<InventoryClick>) {
+    ) -> (UiPointer, UiPointer, Option<InventoryClick>) {
         let tree = if let Some(items) = equipment {
             for (i, ((node, previous), item)) in self.equipment.roots_mut()[FIRST_SLOT as usize..]
                 .iter_mut()
@@ -78,10 +79,11 @@ impl InventoryControls {
             &mut self.property
         };
         let over = tree
-            .pointer_target(origin, scale, pointer.x, pointer.y)
+            .pointer_target([0.; 2], 1., pointer.x, pointer.y)
             .is_some();
-        let (_, events) = tree.update_frame(surface, origin, [scale; 2], pointer, None);
-        let click = if pointer.released {
+        let (list_pointer, controls_pointer) = self.pointer.route(pointer, over);
+        let (_, events) = tree.update_frame(surface, [0.; 2], [1.; 2], controls_pointer, None);
+        let click = if controls_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: LEFT, .. } => Some(InventoryClick::ChangeRole(-1)),
                 UiEvent::Clicked { id: RIGHT, .. } => Some(InventoryClick::ChangeRole(1)),
@@ -96,6 +98,6 @@ impl InventoryControls {
         } else {
             None
         };
-        (over, click)
+        (list_pointer, controls_pointer, click)
     }
 }
