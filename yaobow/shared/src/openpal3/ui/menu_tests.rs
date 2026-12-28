@@ -8974,6 +8974,159 @@ fn sprite_id(name: &str) -> i32 {
 struct TestAtlas;
 ComObject_Pal3UiAtlas!(crate::openpal3::ui::menu::tests::TestAtlas);
 
+struct MovieGalleryUnlocks;
+struct MinigameGalleryUnlocks;
+ComObject_Pal3MovieGallery!(crate::openpal3::ui::menu::tests::MovieGalleryUnlocks);
+ComObject_Pal3MinigameGallery!(crate::openpal3::ui::menu::tests::MinigameGalleryUnlocks);
+
+impl crate::openpal3::comdef::IPal3MovieGalleryImpl for MovieGalleryUnlocks {
+    fn unlocked(&self, index: i32) -> bool {
+        matches!(index, 0 | 2 | 16)
+    }
+
+    fn title(&self, _: i32) -> &str {
+        "Movie title"
+    }
+}
+
+impl crate::openpal3::comdef::IPal3MinigameGalleryImpl for MinigameGalleryUnlocks {
+    fn unlocked(&self, index: i32) -> bool {
+        matches!(index, 0 | 2)
+    }
+
+    fn description(&self, index: i32) -> &str {
+        if index == 0 {
+            "First minigame\nDescription"
+        } else {
+            "Other minigame"
+        }
+    }
+}
+
+#[test]
+fn galleries_navigate_sparse_tiles_without_activating_locked_or_uncaptured_tiles() {
+    use super::super::gallery::{Gallery, GalleryAction, Snapshot};
+    use radiance::ui::{UiInputFrame, UiPadInput, UiPointer, UiRect};
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    let (recorder, ui) = RecordingUiHost::create();
+    let viewport = UiRect::new(0., 0., 800., 600.);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    for (snapshot, locked, unlocked) in [
+        (
+            Snapshot::Movies(ComRc::from_object(MovieGalleryUnlocks)),
+            [150., 80.],
+            [240., 80.],
+        ),
+        (
+            Snapshot::Minigames(ComRc::from_object(MinigameGalleryUnlocks)),
+            [300., 200.],
+            [560., 200.],
+        ),
+    ] {
+        let minigames = matches!(snapshot, Snapshot::Minigames(_));
+        let mut gallery = Gallery::default();
+        gallery.begin(snapshot);
+        let mut paint = |pointer, pad| {
+            let action = gallery.paint(
+                &ui,
+                &atlas,
+                viewport,
+                1.,
+                UiInputFrame {
+                    pointer,
+                    pad,
+                    ..Default::default()
+                },
+                false,
+            );
+            (action, gallery.selected)
+        };
+        let idle = UiPadInput::default();
+        let mouse = |pos, down, clicked| UiPointer::new(pos, down, clicked);
+        let parked = mouse(unlocked, false, false);
+        assert!(matches!(
+            paint(mouse(locked, true, true), idle).0,
+            GalleryAction::None
+        ));
+        assert!(matches!(paint(parked, idle).0, GalleryAction::None));
+        assert!(matches!(
+            paint(
+                parked,
+                UiPadInput {
+                    confirm: true,
+                    ..idle
+                }
+            ),
+            (GalleryAction::Play, 2)
+        ));
+        recorder.calls.borrow_mut().clear();
+        assert!(matches!(
+            paint(
+                parked,
+                UiPadInput {
+                    direction: [-1, 0],
+                    ..idle
+                }
+            )
+            .0,
+            GalleryAction::None
+        ));
+        if minigames {
+            let calls = recorder.calls.borrow();
+            assert!(calls.iter().any(
+                |call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
+                if *texture_com_id == sprite_id("ui/menu/bbty/sdcty.tga"))
+            ));
+            assert!(!calls.iter().any(
+                |call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
+                if *texture_com_id == sprite_id("ui/menu/bbty/hx.tga"))
+            ));
+            let lines = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                lines,
+                [(192., 66., "First minigame"), (192., 84., "Description")]
+            );
+            assert!(calls.iter().any(|call| matches!(
+                call,
+                UiCall::ClipRect {
+                    x0: 192.,
+                    y0: 66.,
+                    x1: 620.,
+                    y1: 148.
+                }
+            )));
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| matches!(call, UiCall::FillRect { r: 1., g: 0.86, .. }))
+                    .count(),
+                4
+            );
+        }
+        assert!(matches!(
+            paint(
+                parked,
+                UiPadInput {
+                    confirm: true,
+                    ..idle
+                }
+            ),
+            (GalleryAction::Play, 0)
+        ));
+        assert!(matches!(
+            paint(parked, UiPadInput { back: true, ..idle }).0,
+            GalleryAction::Return { clicked: false }
+        ));
+    }
+}
+
 impl IPal3UiAtlasImpl for TestAtlas {
     fn has_sprite(&self, _: &str) -> bool {
         true

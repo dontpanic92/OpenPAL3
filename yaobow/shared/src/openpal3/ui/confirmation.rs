@@ -5,7 +5,7 @@ use radiance::ui::{
 use radiance_scripting::comdef::services::ISprite;
 
 use super::{
-    canvas::{Canvas, Pointer, button_visuals, sprite_visual},
+    canvas::{Canvas, Pointer, sprite_button, sprite_visual},
     save_font::{BitmapTextSurface, NATIVE_SIZE, SaveFont, bitmap_lines, bitmap_text_width},
 };
 
@@ -88,19 +88,12 @@ impl ConfirmationArt {
             add_label(text, [x, y, right, bottom], layout.fallback_size);
         }
         for (i, (id, name)) in [(YES, "yes"), (NO, "no")].into_iter().enumerate() {
-            let mut button = UiNode::new(
+            panel.children.push(sprite_button(
                 id,
                 name,
                 rect(layout.answers[i], panel_origin),
-                ControlKind::Button {
-                    hover_sound: None,
-                    click_sound: None,
-                    selected: false,
-                },
-            );
-            button.set_state_visuals(Some(button_visuals(&self.answers[i])));
-            button.press_visual_requires_hover = true;
-            panel.children.push(button);
+                &self.answers[i],
+            ));
         }
         UiTree::from_roots(vec![panel])
     }

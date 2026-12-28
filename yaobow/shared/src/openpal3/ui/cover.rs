@@ -1,9 +1,17 @@
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        UiButtonCommand, UiButtonFocus, UiInputFrame, UiInputMode, UiInputRouter, UiRect,
+        UiSurface, UiTree,
+    },
+};
 use radiance_scripting::comdef::services::ISprite;
 use rand::Rng;
 
 use crate::openpal3::comdef::IPal3UiAtlas;
+
+use super::{canvas::sprite_button, confirmation::pick_button};
 
 struct CloudGroup {
     sprites: &'static [usize],
@@ -147,15 +155,79 @@ impl Cloud {
     }
 }
 pub(super) const PAL3_BUTTON: &str = "ui/menu/btn_qianchenyimeng0.tga";
-const BUTTON_IDS: [i32; 6] = [1, 4, 3, 2, 5, 6];
-const COVER_FOCUS_ORDER: [usize; 6] = [2, 3, 1, 5, 4, 0];
+// Action ID, PAL3/PAL3A sprite names, and per-title fallback origins.
+const BUTTONS: [(u32, [&str; 2], [[f32; 2]; 2]); 6] = [
+    (1, ["qianchenyimeng", "qctm"], [[59., 175.], [120., 208.]]),
+    (4, ["babitongyou", "yxxx"], [[585., 179.], [590., 181.]]),
+    (3, ["xindegushi", "xdgs"], [[152., 0.], [166., 30.]]),
+    (2, ["jiudehuiyi", "jdhy"], [[416., 0.], [406., 126.]]),
+    (5, ["zhizuoqun", "xjtm"], [[142., 446.], [164., 392.]]),
+    (6, ["likaiyouxi", "lkyx"], [[410., 446.], [406., 423.]]),
+];
+const COVER_FOCUS_ORDER: [u32; 6] = [3, 2, 4, 6, 5, 1];
 
 #[derive(Default)]
 pub(super) struct CoverInput {
-    focus: Option<usize>,
-    keyboard_highlight: bool,
-    pub tab: bool,
-    pub confirm: bool,
+    tree: UiTree,
+    router: UiInputRouter,
+    focus: UiButtonFocus,
+}
+
+impl CoverInput {
+    fn new(mut tree: UiTree) -> Self {
+        tree.root_hit_first = true;
+        Self {
+            tree,
+            ..Self::default()
+        }
+    }
+
+    pub fn paint(
+        &mut self,
+        ui: &dyn UiSurface,
+        clip: UiRect,
+        scale: f32,
+        frame: UiInputFrame,
+        enabled: bool,
+        [tab, confirm, escape]: [bool; 3],
+    ) -> Option<i32> {
+        use UiInputMode::{Keyboard, Pad};
+        let order = &COVER_FOCUS_ORDER;
+        let tree = &mut self.tree;
+        let focus = &mut self.focus;
+        let origin = [clip.x, clip.y];
+        let route = self.router.route(tree, frame, enabled);
+        if let Some([x, y]) = route.focus_pointer
+            && let Some(id) = tree.pointer_target(origin, scale, x, y)
+        {
+            focus.select(tree, order, id);
+        }
+        let [x, y] = route.direction;
+        let keyboard = route.mode == Some(Keyboard);
+        let step = if keyboard {
+            i8::from(tab)
+        } else if x != 0 {
+            x
+        } else {
+            -y
+        };
+        if step != 0 {
+            focus.step(tree, order, step.into(), true);
+        }
+        if route.mode == Some(Pad) {
+            focus.apply(tree, order, UiButtonCommand::FocusDefault(order[0]));
+        }
+        let back = route.back || (keyboard && escape);
+        let activate = focus
+            .selected(tree, order)
+            .filter(|_| !back && ((keyboard && confirm) || (route.confirm && step == 0)));
+        focus.sync(tree, order, matches!(route.mode, Some(Pad | Keyboard)));
+        let mut clicked = None;
+        ui.clip_rect(clip, &mut || {
+            clicked = pick_button(tree, ui, origin, scale, route.pointer, activate);
+        });
+        back.then_some(6).or(clicked.map(|id| id as i32))
+    }
 }
 
 struct Sprite {
@@ -202,24 +274,39 @@ pub(super) struct CoverArt {
     plate: Option<Sprite>,
     credits: Option<Sprite>,
     logo: Option<Sprite>,
-    buttons: [[Option<Sprite>; 3]; 6],
+    button_tree: UiTree,
+    _buttons: [[Option<ComRc<ISprite>>; 3]; 6],
 }
 
 impl CoverArt {
     pub fn load(atlas: &ComRc<IPal3UiAtlas>) -> Self {
         let pal3a = !atlas.has_sprite(PAL3_BUTTON);
-        let names = if pal3a {
-            ["qctm", "yxxx", "xdgs", "jdhy", "xjtm", "lkyx"]
-        } else {
-            [
-                "qianchenyimeng",
-                "babitongyou",
-                "xindegushi",
-                "jiudehuiyi",
-                "zhizuoqun",
-                "likaiyouxi",
-            ]
-        };
+        let title = usize::from(pal3a);
+        let names = BUTTONS.map(|(_, names, _)| names[title]);
+        let buttons = names.map(|name| {
+            std::array::from_fn(|i| atlas.sprite(&format!("ui/menu/btn_{name}{i}.tga")))
+        });
+        let button_tree = UiTree::from_roots(
+            BUTTONS
+                .iter()
+                .zip(&buttons)
+                .filter_map(|(&(id, names, positions), sprites)| {
+                    let normal = sprites[0].as_ref()?;
+                    let path = format!("ui/menu/btn_{}0.tga", names[title]);
+                    let [x, y] = if pal3a && atlas.has_position(&path) {
+                        [atlas.pos_x(&path) as f32, atlas.pos_y(&path) as f32]
+                    } else {
+                        positions[title]
+                    };
+                    Some(sprite_button(
+                        id,
+                        names[title],
+                        UiRect::new(x, y, normal.width() as f32, normal.height() as f32),
+                        sprites,
+                    ))
+                })
+                .collect(),
+        );
         Self {
             pal3a,
             native: [atlas.native_width().into(), atlas.native_height().into()],
@@ -232,10 +319,13 @@ impl CoverArt {
             plate: Sprite::load(atlas, "ui/menu/ditu.tga"),
             credits: Sprite::load(atlas, "ui/uilib/zzq.tga"),
             logo: Sprite::load(atlas, "ui/menu/log0.tga"),
-            buttons: names.map(|name| {
-                std::array::from_fn(|i| Sprite::load(atlas, &format!("ui/menu/btn_{name}{i}.tga")))
-            }),
+            button_tree,
+            _buttons: buttons,
         }
+    }
+
+    pub fn controls(&self) -> CoverInput {
+        CoverInput::new(self.button_tree.clone())
     }
 
     fn cloud_groups(&self) -> &[CloudGroup; 3] {
@@ -295,8 +385,7 @@ impl CoverArt {
         angle: f64,
         credits: &CreditsRoll,
         batch: &mut Batch,
-        input: &mut CoverInput,
-    ) -> Option<i32> {
+    ) -> Option<(UiRect, f32)> {
         let w = f64::from(ui.display_size_x());
         let h = f64::from(ui.display_size_y());
         if w <= 0. || h <= 0. || self.native[0] <= 0. || self.native[1] <= 0. {
@@ -397,89 +486,6 @@ impl CoverArt {
         }
         taiji(batch);
         natural(batch, &self.plate, 0., 0., 1.);
-        let positions = if self.pal3a {
-            [
-                [120., 208.],
-                [590., 181.],
-                [166., 30.],
-                [406., 126.],
-                [164., 392.],
-                [406., 423.],
-            ]
-        } else {
-            [
-                [59., 175.],
-                [585., 179.],
-                [152., 0.],
-                [416., 0.],
-                [142., 446.],
-                [410., 446.],
-            ]
-        };
-        let positions = std::array::from_fn::<_, 6, _>(|i| {
-            if self.pal3a {
-                Sprite::position(&self.buttons[i][0], positions[i])
-            } else {
-                positions[i]
-            }
-        });
-        let mx = f64::from(ui.mouse_pos_x());
-        let my = f64::from(ui.mouse_pos_y());
-        let held = ui.mouse_down(0);
-        let over = positions.map(|[nx, ny]| [(mx - x) / scale - nx, (my - y) / scale - ny]);
-        let over = std::array::from_fn::<_, 6, _>(|i| {
-            let [dx, dy] = over[i];
-            self.buttons[i][0]
-                .as_ref()
-                .is_some_and(|s| dx >= 0. && dx <= s.w && dy >= 0. && dy <= s.h)
-        });
-        if let Some(i) = COVER_FOCUS_ORDER.into_iter().rev().find(|&i| over[i]) {
-            input.focus = Some(i);
-            input.keyboard_highlight = false;
-        } else if input.tab {
-            let start = input
-                .focus
-                .and_then(|focus| COVER_FOCUS_ORDER.iter().position(|&i| i == focus))
-                .map_or(0, |i| i + 1);
-            input.focus = COVER_FOCUS_ORDER
-                .into_iter()
-                .cycle()
-                .skip(start)
-                .take(BUTTON_IDS.len())
-                .find(|&i| self.buttons[i][0].is_some());
-            input.keyboard_highlight = true;
-        }
-        let mut click = None;
-        for (i, [nx, ny]) in positions.into_iter().enumerate() {
-            let Some(normal) = &self.buttons[i][0] else {
-                continue;
-            };
-            let press = ui.press_latch();
-            let pressed = press == BUTTON_IDS[i] && held && over[i];
-            let highlighted = over[i] || (input.keyboard_highlight && input.focus == Some(i));
-            let state = if pressed && self.buttons[i][2].is_some() {
-                2
-            } else if !pressed && highlighted && self.buttons[i][1].is_some() {
-                1
-            } else {
-                0
-            };
-            blit(
-                batch,
-                &self.buttons[i][state],
-                nx,
-                ny,
-                normal.w,
-                normal.h,
-                1.,
-            );
-            if over[i] && held && press == -1 {
-                ui.set_press_latch(BUTTON_IDS[i]);
-            } else if press == BUTTON_IDS[i] && !held && over[i] {
-                ui.set_press_latch(-1);
-                click = Some(BUTTON_IDS[i]);
-            }
-        }
         ui.image_batch_clipped(
             x as f32,
             y as f32,
@@ -489,10 +495,10 @@ impl CoverArt {
             &batch.textures,
             &batch.commands,
         );
-        if click.is_none() && input.confirm {
-            click = input.focus.map(|i| BUTTON_IDS[i]);
-        }
-        click
+        Some((
+            UiRect::new(x as f32, y as f32, fw as f32, fh as f32),
+            scale as f32,
+        ))
     }
 }
 
@@ -590,7 +596,145 @@ impl CreditsRoll {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use radiance::ui::{UiPadInput, UiPointer};
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
     use rand::{SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn cover_navigation_arbitrates_devices_and_discards_blocked_capture() {
+        let (_, host) = RecordingUiHost::create();
+        let mut cover = CoverInput::new(UiTree::from_roots(
+            COVER_FOCUS_ORDER
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    sprite_button(
+                        id,
+                        "button",
+                        UiRect::new(20. * i as f32, 0., 19., 19.),
+                        &[None, None, None],
+                    )
+                })
+                .collect(),
+        ));
+        let mut paint = |pointer, pad, keys: [bool; 3], enabled| {
+            cover.paint(
+                &host,
+                UiRect::new(0., 0., 800., 600.),
+                1.,
+                UiInputFrame {
+                    pointer,
+                    pad,
+                    keyboard_pressed: keys.contains(&true),
+                    ..Default::default()
+                },
+                enabled,
+                keys,
+            )
+        };
+        let idle = [false; 3];
+        let mouse = |x, down, clicked| UiPointer::new([x, 5.], down, clicked);
+        let no_pad = UiPadInput::default();
+        let confirm = UiPadInput {
+            confirm: true,
+            ..no_pad
+        };
+        let right = UiPadInput {
+            direction: [1, 0],
+            ..no_pad
+        };
+        let stick_back = UiPadInput {
+            stick: [-0.8, 0.],
+            ..no_pad
+        };
+        let parked = mouse(105., false, false);
+        assert_eq!(paint(parked, confirm, idle, true), Some(3));
+        assert_eq!(paint(parked, right, idle, true), None);
+        assert_eq!(paint(parked, confirm, idle, true), Some(2));
+        assert_eq!(paint(parked, stick_back, idle, true), None);
+        assert_eq!(paint(parked, confirm, idle, true), Some(3));
+        assert_eq!(paint(parked, no_pad, [true, true, false], true), Some(2));
+        assert_eq!(paint(mouse(5., true, true), no_pad, idle, true), None);
+        assert_eq!(paint(mouse(25., false, false), no_pad, idle, true), None);
+        assert_eq!(paint(mouse(5., true, true), no_pad, idle, true), None);
+        assert_eq!(paint(mouse(5., true, false), no_pad, idle, false), None);
+        assert_eq!(paint(mouse(5., false, false), no_pad, idle, true), None);
+        assert_eq!(paint(mouse(25., true, true), no_pad, idle, true), None);
+        assert_eq!(paint(mouse(25., false, false), no_pad, idle, true), Some(2));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_cover_buttons_keep_first_hit_priority_at_overlaps() {
+        use crate::openpal3::{
+            loaders::{pos, tli::TliDict},
+            ui_atlas::{AtlasManifest, Pal3UiAtlas},
+        };
+        use common::store_ext::StoreExt2;
+
+        for (title, install, kind) in [
+            (0, "PAL3_ASSET_PATH", AtlasManifest::Tli),
+            (1, "PAL3A_ASSET_PATH", AtlasManifest::Plug),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var_os(install).unwrap(), None);
+            let manifest = vfs.read_to_end(Pal3UiAtlas::manifest_path(kind)).unwrap();
+            let (sprites, positions) = match kind {
+                AtlasManifest::Tli => (TliDict::parse(&manifest), Default::default()),
+                AtlasManifest::Plug => {
+                    let layout = vfs.read_to_end("/basedata/basedata/ui/UIPos.pos").unwrap();
+                    (
+                        pos::parse(&manifest),
+                        pos::parse_positions(&manifest, &layout),
+                    )
+                }
+            };
+            let rects = BUTTONS.map(|(id, names, fallback)| {
+                let path = format!("ui/menu/btn_{}0.tga", names[title]);
+                let sprite = sprites
+                    .get(&path)
+                    .unwrap_or_else(|| panic!("{install}: {path}"));
+                let [x, y] = positions
+                    .get(&path)
+                    .map_or(fallback[title], |&(x, y)| [x as f32, y as f32]);
+                (id, x, y, x + sprite.w as f32, y + sprite.h as f32)
+            });
+            let cover = CoverInput::new(UiTree::from_roots(
+                rects
+                    .iter()
+                    .map(|&(id, x, y, right, bottom)| {
+                        sprite_button(
+                            id,
+                            "button",
+                            UiRect::new(x, y, right - x, bottom - y),
+                            &[None, None, None],
+                        )
+                    })
+                    .collect(),
+            ));
+            let mut saw_pal3a_overlap = false;
+            for (i, &(id, x, y, right, bottom)) in rects.iter().enumerate() {
+                for &(other, ox, oy, oright, obottom) in &rects[..i] {
+                    let (left, top, r, b) =
+                        (x.max(ox), y.max(oy), right.min(oright), bottom.min(obottom));
+                    if left < r && top < b {
+                        saw_pal3a_overlap |= (id, other) == (2, 4);
+                        let (px, py) = ((left + r) / 2., (top + b) / 2.);
+                        let expected = rects
+                            .iter()
+                            .find(|&&(_, l, t, r, b)| (l..r).contains(&px) && (t..b).contains(&py))
+                            .unwrap()
+                            .0;
+                        assert_eq!(
+                            cover.tree.pointer_target([0.; 2], 1., px, py),
+                            Some(expected),
+                            "{install}: {id}/{other}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(saw_pal3a_overlap, title == 1);
+        }
+    }
 
     #[test]
     fn cloud_moves_and_fades_until_its_right_edge_reaches_150() {

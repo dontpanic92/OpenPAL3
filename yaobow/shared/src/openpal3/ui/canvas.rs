@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use crosscom::{ComRc, IActionImpl};
 use radiance::{
     comdef::IUiHost,
-    ui::{StateVisuals, UiSprite, UiVisual},
+    ui::{ControlKind, UiNode, UiRect, UiSprite, UiVisual},
 };
 use radiance_scripting::comdef::services::ISprite;
 
@@ -18,14 +18,31 @@ pub(super) fn sprite_visual(sprite: &Option<ComRc<ISprite>>) -> UiVisual {
     })
 }
 
-pub(super) fn button_visuals(sprites: &[Option<ComRc<ISprite>>; 3]) -> StateVisuals {
+pub(super) fn sprite_button(
+    id: u32,
+    name: &str,
+    rect: UiRect,
+    sprites: &[Option<ComRc<ISprite>>; 3],
+) -> UiNode {
     let [normal, hover, pressed] = sprites.each_ref().map(sprite_visual);
-    StateVisuals {
+    let mut button = UiNode::new(
+        id,
+        name,
+        rect,
+        ControlKind::Button {
+            hover_sound: None,
+            click_sound: None,
+            selected: false,
+        },
+    );
+    button.set_state_visuals(Some(radiance::ui::StateVisuals {
         normal,
         hover,
         pressed,
         ..Default::default()
-    }
+    }));
+    button.press_visual_requires_hover = true;
+    button
 }
 
 #[derive(Clone)]

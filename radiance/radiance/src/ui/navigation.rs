@@ -21,7 +21,13 @@ pub struct UiPadInput {
 
 impl UiPadInput {
     pub fn read(input: &dyn InputEngine) -> Self {
-        let pressed = |key| input.get_key_state(key).pressed();
+        Self::from_state(
+            |key| input.get_key_state(key).pressed(),
+            |axis| input.get_axis_state(axis).value(),
+        )
+    }
+
+    pub fn from_state(pressed: impl Fn(Key) -> bool, axis_value: impl Fn(Axis) -> f32) -> Self {
         let direction =
             |negative, positive| i8::from(pressed(positive)) - i8::from(pressed(negative));
         Self {
@@ -31,8 +37,7 @@ impl UiPadInput {
                 direction(Key::GamePadDPadLeft, Key::GamePadDPadRight),
                 direction(Key::GamePadDPadDown, Key::GamePadDPadUp),
             ],
-            stick: [Axis::LeftStickX, Axis::LeftStickY]
-                .map(|axis| input.get_axis_state(axis).value()),
+            stick: [Axis::LeftStickX, Axis::LeftStickY].map(axis_value),
             other_button: pressed(Key::GamePadWest) || pressed(Key::GamePadNorth),
         }
     }

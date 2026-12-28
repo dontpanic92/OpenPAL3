@@ -1225,6 +1225,11 @@ fn native_cover_intro_credits_dismissal_and_closing() {
                 "intro must not overlap menu BGM"
             );
             native.frame(0., 0., false, 5.);
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+                call,
+                UiCall::ImageRect { texture_com_id: -9876, x0, y0, x1, y1, .. }
+                    if [*x0, *y0, *x1, *y1] == [200., 0., 1400., 900.]
+            )));
             if skip {
                 native.escape.set(true);
             } else {
@@ -1472,6 +1477,42 @@ fn native_cover_galleries_playback_capture_and_deferred_minigames() {
     assert!(cover_update(&native));
     assert_eq!(*native.calls.minigames.borrow(), [1, 2]);
     native.director.deactivate();
+}
+
+#[test]
+fn gallery_movie_keeps_pad_focus_and_consumes_only_the_dismissal_press() {
+    use radiance::input::Key;
+
+    let native = CoverHarness::new(Some(CoverKind::Pal3), false);
+    native.recorder.set_display_size(1920, 900);
+    cover_click(&native, 100., 300.);
+    cover_click(&native, 700., 280.);
+    cover_update(&native);
+    assert_eq!(*native.calls.requests.borrow(), [31]);
+    native.frame(0., 0., false, 0.016);
+    {
+        let calls = native.recorder.calls.borrow();
+        assert!(calls.windows(3).any(|calls| matches!(
+            calls,
+            [
+                UiCall::ClipRect { x0: 360., y0: 0., x1: 1560., y1: 900. },
+                UiCall::BodyEnter("clip_rect"),
+                UiCall::ImageRect { texture_com_id: -9876, x0: 480., y0: 90., x1: 1440., y1: 810., .. }
+            ]
+        )));
+    }
+
+    cover_key(&native, Key::GamePadEast);
+    assert_eq!(native.calls.state.get(), 0);
+    assert_eq!(*native.calls.audio.borrow(), ["play", "pause"]);
+
+    cover_key(&native, Key::GamePadSouth);
+    cover_update(&native);
+    assert_eq!(*native.calls.requests.borrow(), [31, 31]);
+    native.calls.state.set(0);
+    native.frame(0., 0., false, 0.016);
+    cover_key(&native, Key::GamePadEast);
+    assert_eq!(*native.calls.audio.borrow(), ["play", "pause", "resume"]);
 }
 
 #[test]

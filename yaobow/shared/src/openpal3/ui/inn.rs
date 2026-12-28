@@ -6,7 +6,7 @@ use radiance::ui::{
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
 use super::{
-    canvas::{button_visuals, sprite_visual},
+    canvas::{sprite_button, sprite_visual},
     confirmation::{
         ANSWERS, ConfirmationArt, ConfirmationLayout, NO, YES, answer_id, pick_button, shortcut,
     },
@@ -143,18 +143,7 @@ impl InnArt {
                 ),
                 1,
             ));
-            let mut button = UiNode::new(
-                i as u32,
-                name,
-                UiRect::new(x, row_y, w, h),
-                ControlKind::Button {
-                    hover_sound: None,
-                    click_sound: None,
-                    selected: false,
-                },
-            );
-            button.set_state_visuals(Some(button_visuals(&self.raw)));
-            button.press_visual_requires_hover = true;
+            let mut button = sprite_button(i as u32, name, UiRect::new(x, row_y, w, h), &self.raw);
             button.set_caption(Some(label.clone()));
             button.caption_style = CaptionStyle {
                 font_size: NATIVE_SIZE,

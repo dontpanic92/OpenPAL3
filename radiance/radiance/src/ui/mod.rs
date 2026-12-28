@@ -135,6 +135,8 @@ pub enum UiVisual {
     None,
     /// Direct texture + UV quad.
     Sprite(UiSprite),
+    /// An inset outline with thickness in design pixels.
+    Outline { color: [f32; 4], thickness: f32 },
     /// Frame-animated sequence of sprites.
     Animated(SpriteSequence),
     /// 9-slice stretchable panel (corners fixed at logical `edges`, edges/center stretched).

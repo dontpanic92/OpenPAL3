@@ -27,6 +27,8 @@ pub trait UiSurface {
 
     fn draw_sprite(&self, sprite: UiSprite, rect: UiRect);
 
+    fn draw_outline(&self, _rect: UiRect, _thickness: f32, _color: [f32; 4]) {}
+
     /// Resolve and draw an opaque game-specific symbol ID (e.g. PAL5 `uvlist` picture ID).
     fn draw_symbol(&self, _id: u32, _rect: UiRect) {}
 
@@ -45,6 +47,11 @@ pub trait UiSurface {
     /// Draw `text` at `(x, y)` in `size` pixels, wrapping at `wrap_width` (`<= 0.0` = unwrapped).
     fn draw_text(&self, x: f32, y: f32, size: f32, wrap_width: f32, color: [f32; 4], text: &str);
 
+    /// Draw an authored line in the surface's regular UI font, without wrapping.
+    fn draw_caption_line(&self, x: f32, y: f32, size: f32, color: [f32; 4], text: &str) {
+        self.draw_text(x, y, size, 0., color, text);
+    }
+
     /// Optional UI sound effect hook (e.g. button click / hover sound ID).
     fn play_sound(&self, _sound_id: u32) {}
 }
@@ -62,6 +69,9 @@ pub fn draw_visual_scaled(surface: &dyn UiSurface, visual: &UiVisual, rect: UiRe
     match visual {
         UiVisual::None => {}
         UiVisual::Sprite(sprite) => surface.draw_sprite(*sprite, rect),
+        UiVisual::Outline { color, thickness } => {
+            surface.draw_outline(rect, thickness * scale, *color);
+        }
         UiVisual::Animated(seq) => {
             if let Some(sprite) = seq.sample(surface.elapsed_time()) {
                 surface.draw_sprite(sprite, rect);
@@ -164,6 +174,21 @@ impl UiSurface for ComRc<IUiHost> {
         );
     }
 
+    fn draw_outline(&self, rect: UiRect, thickness: f32, [r, g, b, a]: [f32; 4]) {
+        let UiRect {
+            x,
+            y,
+            width,
+            height,
+        } = rect;
+        let t = thickness.clamp(0., width.min(height) * 0.5);
+        let (right, bottom) = (x + width, y + height);
+        self.fill_rect(x, y, right, y + t, r, g, b, a);
+        self.fill_rect(x, bottom - t, right, bottom, r, g, b, a);
+        self.fill_rect(x, y + t, x + t, bottom - t, r, g, b, a);
+        self.fill_rect(right - t, y + t, right, bottom - t, r, g, b, a);
+    }
+
     fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
         // Erase the lifetime strictly for the synchronous `IUiHost::clip_rect` call.
         let raw: *mut (dyn FnMut() + '_) = body;
@@ -199,6 +224,10 @@ impl UiSurface for ComRc<IUiHost> {
         text: &str,
     ) {
         self.text_at_size_wrapped(x, y, size, wrap_width, r, g, b, a, text);
+    }
+
+    fn draw_caption_line(&self, x: f32, y: f32, size: f32, [r, g, b, a]: [f32; 4], text: &str) {
+        self.text_at_size(x, y, size, r, g, b, a, text);
     }
 }
 

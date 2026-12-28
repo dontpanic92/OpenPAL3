@@ -43,6 +43,21 @@ This document records completed portable evidence, remaining implementation gaps
   on the cover in both titles. In OpenPAL3 this is an intentional
   modernization, not retail PAL3 behavior. Save-browser controls are
   unchanged. PAL3A's Minigames and Extras panels remain unimplemented.
+- **Yaobow controller:** The six cover buttons share a retained tree. The
+  D-pad and left stick cycle the same focus order in either direction;
+  South confirms (defaulting to New Game with no prior focus), and East
+  follows Escape on the cover or dismisses the intro or credits. In the
+  Movie Gallery and PAL3 Minigame Gallery, the pad moves through unlocked
+  tiles by row or column, and South plays the focused entry. East stops a
+  playing movie; a fresh press returns to the cover. The save browser and
+  New Game+ prompt keep their existing controls.
+- **Gallery presentation:** The browsing tree retains its backdrop, artwork,
+  tiles, Back button, preview, focus outline, and clipped description. The
+  gallery and title intro share `MovieView` for playback. The gallery centers
+  native-size video in its fitted 800×600 layout and keeps browsing focus;
+  the intro aspect-fits video to the full window. The title director clears
+  the background and supplies the fitted viewport; the galleries render
+  through `UiSurface`.
 
 - **Clouds at 800×600:** Both games draw, from back to front, the upper
   cloud band, mountain A, middle band, mountain B, and lower band, before

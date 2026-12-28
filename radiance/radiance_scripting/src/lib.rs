@@ -21,6 +21,7 @@ pub mod script_bridges {
     }
 }
 
+pub mod movie_view;
 pub mod proxies;
 #[cfg(feature = "protosept")]
 pub mod runtime;

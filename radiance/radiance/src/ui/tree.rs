@@ -211,6 +211,8 @@ pub struct UiNode {
     pub texture: Option<i32>,
     pub caption: Option<String>,
     pub caption_style: CaptionStyle,
+    /// Draw pre-wrapped, left-aligned caption lines at this design-pixel pitch, clipped to the node.
+    pub caption_line_height: Option<f32>,
     /// Vertical caption offsets in design pixels, for normal and pressed visuals respectively.
     pub caption_y_offsets: [f32; 2],
     pub kind: ControlKind,
@@ -234,6 +236,7 @@ impl UiNode {
             texture: None,
             caption: None,
             caption_style: CaptionStyle::default(),
+            caption_line_height: None,
             caption_y_offsets: [0.; 2],
             kind,
             children: Vec::new(),
@@ -641,6 +644,8 @@ pub struct UiTree {
     /// `root.rect.{x,y}` as design-time metadata. When `true` (default for
     /// [`UiTree::from_roots`]), roots are offset by `root.rect.{x,y} * scale`.
     pub root_uses_local_offset: bool,
+    /// Hit the first matching root instead of the last, without changing draw order.
+    pub root_hit_first: bool,
     pressed_id: Option<u32>,
     last_hovered_id: Option<u32>,
     prev_down: bool,
@@ -651,19 +656,14 @@ impl UiTree {
         Self {
             roots,
             root_uses_local_offset: true,
-            pressed_id: None,
-            last_hovered_id: None,
-            prev_down: false,
+            ..Self::default()
         }
     }
 
     pub fn from_node(root: UiNode) -> Self {
         Self {
             roots: vec![root],
-            root_uses_local_offset: false,
-            pressed_id: None,
-            last_hovered_id: None,
-            prev_down: false,
+            ..Self::default()
         }
     }
 
@@ -1103,6 +1103,9 @@ impl UiTree {
                 &mut hit,
                 is_interactive_kind,
             );
+            if self.root_hit_first && hit.is_some() {
+                break;
+            }
         }
         hit
     }
@@ -1707,6 +1710,22 @@ fn render_node(
         let style = node.caption_style;
         if style.colored_markup {
             draw_colored_prompt(surface, rect, text, style.font_size * scale);
+        } else if let Some(pitch) = node.caption_line_height {
+            surface.clip_rect(rect, &mut || {
+                for (row, line) in text.split('\n').enumerate() {
+                    let y = rect.y + row as f32 * pitch * scale_xy[1];
+                    if y >= rect.y + rect.height {
+                        break;
+                    }
+                    surface.draw_caption_line(
+                        rect.x,
+                        y,
+                        style.font_size * scale,
+                        style.color,
+                        line,
+                    );
+                }
+            });
         } else {
             let (text_rect, size) = if style.vertical_center {
                 vertically_centered_caption_geometry(
