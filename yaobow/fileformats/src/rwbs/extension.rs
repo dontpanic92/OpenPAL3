@@ -226,7 +226,7 @@ pub struct UserDataPlugin {
     #[serde(skip)]
     indexed_strings: Vec<String>,
     #[serde(skip)]
-    first_string: Option<String>,
+    entry_first_strings: Vec<Option<String>>,
 }
 
 impl UserDataPlugin {
@@ -234,7 +234,7 @@ impl UserDataPlugin {
         let entry_count = cursor.read_u32_le()?;
         let mut data = HashMap::new();
         let mut indexed_strings = Vec::new();
-        let mut first_string = None;
+        let mut entry_first_strings = Vec::new();
         for index in 0..entry_count as usize {
             let entry_name = Self::read_string(cursor)?;
             let ty = cursor.read_u32_le()?;
@@ -253,16 +253,14 @@ impl UserDataPlugin {
             if let Some(UserData::String(value)) = items.get(index) {
                 indexed_strings.push(value.clone());
             }
-            if index == 0 {
-                first_string = items.first().and_then(UserData::get_string);
-            }
+            entry_first_strings.push(items.first().and_then(UserData::get_string));
             data.insert(entry_name, items);
         }
 
         Ok(Self {
             data,
             indexed_strings,
-            first_string,
+            entry_first_strings,
         })
     }
 
@@ -281,7 +279,7 @@ impl UserDataPlugin {
         Self {
             data,
             indexed_strings: Vec::new(),
-            first_string: None,
+            entry_first_strings: Vec::new(),
         }
     }
 
@@ -293,11 +291,23 @@ impl UserDataPlugin {
 
 /// String value zero of UserData array zero, regardless of the array name.
 pub fn first_userdata_string(extensions: &[Extension]) -> Option<&str> {
-    let plugin = extensions.iter().find_map(|extension| match extension {
-        Extension::UserDataPlugin(plugin) => Some(plugin),
-        _ => None,
-    })?;
-    plugin.first_string.as_deref()
+    userdata_entry_first_strings(extensions).next().flatten()
+}
+
+/// String value zero of each UserData array, in serialized order. A
+/// non-string or empty array still occupies an array index.
+pub fn userdata_entry_first_strings(
+    extensions: &[Extension],
+) -> impl Iterator<Item = Option<&str>> {
+    extensions
+        .iter()
+        .find_map(|extension| match extension {
+            Extension::UserDataPlugin(plugin) => Some(plugin.entry_first_strings.as_slice()),
+            _ => None,
+        })
+        .into_iter()
+        .flatten()
+        .map(Option::as_deref)
 }
 
 #[derive(Debug, Serialize)]

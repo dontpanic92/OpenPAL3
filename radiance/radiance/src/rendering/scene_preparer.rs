@@ -197,6 +197,12 @@ pub struct WaterReflectionCameraPolicy {
 pub trait ScenePreparer {
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView;
 
+    /// Reuse the scene's visible render roster for windowed Vulkan.
+    /// Pre-view hooks must not install rendering on previously non-rendering entities.
+    fn reuse_visible_render_roster(&self) -> bool {
+        false
+    }
+
     /// Entity tag for rigid world geometry eligible for a shared spatial broad phase.
     fn static_world_tag(&self) -> Option<&'static str> {
         None

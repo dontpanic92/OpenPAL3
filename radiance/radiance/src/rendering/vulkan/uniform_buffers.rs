@@ -74,6 +74,28 @@ impl PerInstanceUniformBuffer {
         &self.model
     }
 
+    pub(super) fn hash_capture_state(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+
+        for row in self
+            .model
+            .floats()
+            .iter()
+            .chain(&self.instance_light_pos)
+            .chain(&self.instance_light_diffuse)
+            .chain(&self.instance_light_ambient)
+            .chain(&self.instance_light_attenuation)
+            .chain([
+                &self.crown_direction,
+                &self.tree_root_extent,
+                &self.tree_wind,
+                &self.quad_eye_depth,
+            ])
+        {
+            row.map(f32::to_bits).hash(hasher);
+        }
+    }
+
     pub fn with_instance_lights(mut self, lights: [Option<SceneLightShading>; 2]) -> Self {
         for (slot, light) in lights.into_iter().enumerate() {
             let Some(light) = light else { continue };

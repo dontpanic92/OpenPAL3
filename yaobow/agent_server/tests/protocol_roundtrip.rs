@@ -64,6 +64,9 @@ fn every_command_roundtrips() {
         AgentCommand::GetSceneTriggers,
         AgentCommand::GetSceneObjects,
         AgentCommand::GetActorPoses,
+        AgentCommand::SetCaptureProducerIndex(agent_server::protocol::DebugCameraParams {
+            enabled: true,
+        }),
         AgentCommand::GetScriptGlobals(ScriptGlobalsParams {
             start: 0,
             limit: None,

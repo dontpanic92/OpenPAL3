@@ -112,6 +112,10 @@ impl Pal5ScenePreparer {
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
+    fn reuse_visible_render_roster(&self) -> bool {
+        true
+    }
+
     fn static_world_tag(&self) -> Option<&'static str> {
         self.has_static_map_props.then_some(STATIC_MAP_PROP_TAG)
     }

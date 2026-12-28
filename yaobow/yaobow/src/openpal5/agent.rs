@@ -47,6 +47,28 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
     match command {
         // --- generic bridge / observability -------------------------------
         C::GetState => AgentResponse::State(build_snapshot(ctx)),
+        C::SetCaptureProducerIndex(p) => {
+            let state = build_snapshot(ctx);
+            if !state.paused
+                || state.pending_steps != Some(0)
+                || state.fast_forward
+                || state.script_running
+                || state.scene.is_empty()
+            {
+                return AgentResponse::err(AgentError::bad_request(
+                    "PAL5 producer capture requires a paused, initialized scene with no pending steps",
+                ));
+            }
+            if ctx
+                .context
+                .as_ref()
+                .is_some_and(|context| context.borrow().set_capture_producer_index(p.enabled))
+            {
+                AgentResponse::Ok
+            } else {
+                AgentResponse::err(AgentError::bad_request("PAL5 scene not ready"))
+            }
+        }
         C::GetActorPoses => {
             let state = build_snapshot(ctx);
             if !state.paused

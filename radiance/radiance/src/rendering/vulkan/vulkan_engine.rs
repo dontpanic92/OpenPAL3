@@ -205,17 +205,24 @@ impl RenderingEngine for VulkanRenderingEngine {
         // pure-script directors reaches the swapchain. We pass an empty
         // entity list and a default camera; record_command_buffers handles
         // the empty 3D pass (just clears) and the imgui pass is independent.
-        static USE_ROSTER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let use_roster = *USE_ROSTER.get_or_init(|| {
-            std::env::var_os("RADIANCE_RENDER_ROSTER").is_some_and(|value| value == "1")
-        });
+        static USE_ROSTER: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        let override_roster = *USE_ROSTER
+            .get_or_init(|| std::env::var_os("RADIANCE_RENDER_ROSTER").map(|value| value == "1"));
         let (entities, roster) = crate::perf::time(
             "vulkan.render.collect_visible_entities_total_ns",
             || match scene.as_ref() {
-                Some(s) if use_roster => (
-                    Vec::new(),
-                    Some(s.inner::<CoreScene>().visible_render_roster()),
-                ),
+                Some(s)
+                    if override_roster.unwrap_or_else(|| {
+                        s.inner::<CoreScene>()
+                            .scene_preparer()
+                            .reuse_visible_render_roster()
+                    }) =>
+                {
+                    (
+                        Vec::new(),
+                        Some(s.inner::<CoreScene>().visible_render_roster()),
+                    )
+                }
                 Some(s) => (s.visible_entities(), None),
                 None => (Vec::new(), None),
             },
@@ -1107,6 +1114,10 @@ impl VulkanRenderingEngine {
         if let Some(cam) = camera {
             let _timer = crate::perf::timer("vulkan.render.bucketize_ns");
             let preparer = scene.map(CoreScene::scene_preparer);
+            let default_admission = self.scratch.producer_admission;
+            if let Some(enabled) = scene.and_then(CoreScene::capture_producer_index) {
+                self.scratch.producer_admission = enabled;
+            }
             self.scratch.bucketize_with_skin_culling(
                 entities,
                 cam,
@@ -1117,6 +1128,7 @@ impl VulkanRenderingEngine {
                 water_reflection_scope,
                 Some(shadow_volumes),
             );
+            self.scratch.producer_admission = default_admission;
         } else {
             self.scratch.clear_scene();
         }
@@ -1128,6 +1140,44 @@ impl VulkanRenderingEngine {
             self.scratch.clear_shadow_casters();
         }
         let shadow_data = shadow_fit.map(|(matrices, splits, _, _)| (matrices, splits));
+        if let Some(scene) = scene.filter(|scene| scene.capture_elapsed().is_some()) {
+            let mirror_skin = &self.scratch.reflection_deferred_skin;
+            let mirror = [
+                &self.scratch.reflection_sky,
+                &self.scratch.reflection_opaque,
+                &self.scratch.reflection_cutout,
+                &self.scratch.reflection_only,
+                &self.scratch.reflection_sun,
+            ];
+            let mut secondary = entities.capture_draw_sources(
+                mirror_skin
+                    .iter()
+                    .chain(mirror.into_iter().flatten())
+                    .chain(self.scratch.shadow_casters.iter().flatten()),
+            );
+            let shadow = secondary
+                .split_off(mirror_skin.len() + mirror.iter().map(|b| b.len()).sum::<usize>());
+            let other_mirror = secondary.split_off(mirror_skin.len());
+            scene.set_capture_secondary_draws(
+                secondary,
+                other_mirror.into_iter().flatten(),
+                shadow.into_iter().flatten(),
+            );
+            let owner = |meta: &super::culling::CandidateMeta| {
+                let entity = entities
+                    .entity(meta.entity_index)
+                    .expect("main bucket source ordinal");
+                (entity.clone(), meta.object_index)
+            };
+            scene.set_capture_main_draws(
+                self.scratch.opaque_meta.iter().map(owner),
+                self.scratch.cutout_meta.iter().map(owner),
+                self.scratch.transparent_meta.iter().map(owner),
+            );
+        }
+        if crate::perf::enabled() && scene.and_then(CoreScene::capture_producer_index).is_some() {
+            self.scratch.record_capture_draw_signatures();
+        }
 
         let quads = std::mem::take(&mut self.pending_quads)
             .into_iter()

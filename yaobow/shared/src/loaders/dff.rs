@@ -6,7 +6,9 @@ use crosscom::ComRc;
 use fileformats::rwbs::{
     Matrix44f, TexCoord, Triangle, Vec3f,
     clump::Clump,
-    extension::{Extension, SkinPlugin, UserData, first_userdata_string},
+    extension::{
+        Extension, SkinPlugin, UserData, first_userdata_string, userdata_entry_first_strings,
+    },
     frame::Frame,
     geometry::Geometry,
     material::Material,
@@ -632,7 +634,47 @@ fn deferred_atomic_ordinals(chunk: &Clump) -> Option<Vec<u32>> {
     (frames_seen == parents.len()).then_some(ordinals)
 }
 
+/// Identifies one loaded clump instance. The ordinal is only meaningful
+/// within the source DFF; use `Rc::ptr_eq` for instance identity.
+pub struct Pal5SkinClumpSource {
+    pub clump_index: usize,
+    /// Serialized order, including rigid and non-rendered members.
+    pub atomics: Box<[Pal5ClumpAtomicInput]>,
+    pub placement: Option<Pal5ClumpPlacementSource>,
+}
+
+/// Yaobow transform inputs for comparison, not a native packet matrix.
+pub struct Pal5ClumpPlacementSource {
+    pub container: std::rc::Weak<std::cell::RefCell<radiance::math::Transform>>,
+    /// Present only when the streamed clump has an unambiguous root.
+    pub root: Option<Pal5ClumpRootSource>,
+}
+
+pub struct Pal5ClumpRootSource {
+    pub frame_index: usize,
+    pub authored_local: Mat44,
+    pub current_local: std::rc::Weak<std::cell::RefCell<radiance::math::Transform>>,
+}
+
+pub struct Pal5ClumpAtomicInput {
+    pub has_skin_geometry: bool,
+    /// Flags from serialized User Data only, before native runtime changes.
+    pub authored_flags: u32,
+    pub authored_secondary_flags: u32,
+    /// The native rebuild uses material zero, not a draw's material subset.
+    pub first_material_matfx: Option<u32>,
+}
+
+/// Source provenance, not a claim about the retail packet lead or live matrix.
+pub struct Pal5SkinAtomicSource {
+    pub clump: Rc<Pal5SkinClumpSource>,
+    pub atomic_index: usize,
+    pub frame_index: u32,
+    pub geometry_index: u32,
+}
+
 pub(crate) struct SkinnedMeshInfo {
+    pal5_source: Option<Rc<Pal5SkinAtomicSource>>,
     armature: ComRc<IArmatureComponent>,
     keep_atomic: bool,
     pal5_lighting: bool,
@@ -933,6 +975,35 @@ fn load_clump(
         .map(|idx| entities[idx].0.clone())
         .unwrap_or_else(|| parent.clone());
 
+    let pal5_skin_source =
+        (config.pal5_material_rules && armature.is_some() && has_skinned_geometry).then(|| {
+            Rc::new(Pal5SkinClumpSource {
+                clump_index,
+                placement: Some(Pal5ClumpPlacementSource {
+                    container: Rc::downgrade(&parent.transform()),
+                    root: pal5_clump_root_source(&chunk.frames, &entities),
+                }),
+                atomics: chunk
+                    .atomics
+                    .iter()
+                    .map(|atomic| {
+                        let frame = &chunk.frames[atomic.frame as usize];
+                        let geometry = &chunk.geometries[atomic.geometry as usize];
+                        let (authored_flags, authored_secondary_flags) =
+                            pal5_authored_atomic_flags(frame, &geometry.materials);
+                        Pal5ClumpAtomicInput {
+                            has_skin_geometry: geometry_skin(geometry).is_some(),
+                            authored_flags,
+                            authored_secondary_flags,
+                            first_material_matfx: geometry
+                                .materials
+                                .first()
+                                .and_then(|m| m.matfx_type),
+                        }
+                    })
+                    .collect(),
+            })
+        });
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
         #[cfg(feature = "pal4")]
         if matches!(hooks, DffHooks::Pal4FieldActor) {
@@ -1156,6 +1227,15 @@ fn load_clump(
             hanim_bone.as_ref(),
             armature.clone(),
             pal5_skin_lighting,
+            pal5_skin_source
+                .as_ref()
+                .filter(|_| skinned_draw)
+                .map(|clump| Pal5SkinAtomicSource {
+                    clump: clump.clone(),
+                    atomic_index,
+                    frame_index: atomic.frame,
+                    geometry_index: atomic.geometry,
+                }),
             vfs,
             &path,
             mesh_textures,
@@ -1182,6 +1262,25 @@ fn load_clump(
             attach_billboard(None);
         }
     }
+}
+
+fn pal5_clump_root_source(
+    frames: &[Frame],
+    entities: &[(ComRc<IEntity>, Option<ComRc<IEntity>>)],
+) -> Option<Pal5ClumpRootSource> {
+    let mut roots = frames
+        .iter()
+        .enumerate()
+        .filter(|(i, frame)| frame_attachment(frame.parent, *i) == FrameAttachment::ClumpRoot);
+    let (frame_index, frame) = roots.next()?;
+    if roots.next().is_some() {
+        return None;
+    }
+    Some(Pal5ClumpRootSource {
+        frame_index,
+        authored_local: frame_transform(frame),
+        current_local: Rc::downgrade(&entities.get(frame_index)?.0.transform()),
+    })
 }
 
 fn billboard_parent_to_tree(
@@ -1586,6 +1685,7 @@ fn create_geometry(
     hanim_bone: Option<&HAnimBone>,
     armature: Option<ComRc<IArmatureComponent>>,
     pal5_skin_lighting: bool,
+    pal5_skin_source: Option<Pal5SkinAtomicSource>,
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
@@ -1740,6 +1840,7 @@ fn create_geometry(
         }
 
         SkinnedMeshInfo {
+            pal5_source: pal5_skin_source.map(Rc::new),
             armature,
             keep_atomic: use_eft_bin_mesh,
             pal5_lighting: pal5_skin_lighting,
@@ -1915,6 +2016,85 @@ fn prt_flags(prt: Option<&str>) -> &str {
 
 fn dff_prt_flags(material: &Material) -> &str {
     prt_flags(material.prt.as_deref())
+}
+
+fn pal5_authored_atomic_flags(frame: &Frame, materials: &[Material]) -> (u32, u32) {
+    userdata_entry_first_strings(frame.extensions())
+        .flatten()
+        .chain(
+            materials
+                .iter()
+                .filter_map(|m| m.first_userdata_string.as_deref()),
+        )
+        .fold((0, 0), |(primary, secondary), tag| {
+            let (a, b) = pal5_authored_tag_flags(tag);
+            (primary | a, secondary | b)
+        })
+}
+
+fn pal5_authored_tag_flags(tag: &str) -> (u32, u32) {
+    let Some(tag) = tag.strip_prefix('[') else {
+        return (0, 0);
+    };
+    let mut flags = 0;
+    let mut secondary = 0;
+    let mut bytes = tag.bytes().take_while(|b| !matches!(b, 0 | b']'));
+    while let Some(tag) = bytes.next() {
+        secondary |= match tag {
+            b'k' | b'K' => 1,
+            b'u' | b'U' => 2,
+            b'm' | b'M' => 4,
+            b'o' | b'O' => 8,
+            b'q' | b'Q' => 0x10,
+            b'r' | b'R' => 0x20,
+            b'v' | b'V' => 0x40,
+            b'y' | b'Y' => 0x80,
+            b'Z' => 0x100,
+            b'h' | b'H' => 0x200,
+            b'<' => 0x400,
+            b'>' => 0x800,
+            b'?' => 0x1000,
+            b'+' => 0x2000,
+            b'=' => 0x4000,
+            _ => 0,
+        };
+        flags |= match tag {
+            b'@' => match bytes.next() {
+                Some(slot @ b'1'..=b'9') => u32::from(slot - b'0'),
+                Some(slot @ b'a'..=b'z') => u32::from(slot - b'a' + 10),
+                _ => 0,
+            },
+            b'#' => 0x1000_0000,
+            b'$' => 0x2000_0000,
+            b'%' => 0x4000_0000,
+            b'^' => 0x8000_0000,
+            b'&' => 0x0800_0000,
+            b'*' => 0x0400_0000,
+            b'(' => 0x0200_0000,
+            b')' => 0x0100_0000,
+            b'z' => 0x0040_0000,
+            b'i' | b'I' => 0x0020_0000,
+            b'l' | b'L' => 0x0010_0000,
+            b'~' => 0x0008_0000,
+            b'p' | b'P' => 0x0004_0000,
+            b'x' | b'X' => 0x0002_0000,
+            b'j' | b'J' => 0x0001_0000,
+            b'w' | b'W' => 0x0000_8000,
+            b'f' | b'F' => 0x0000_4000,
+            b'a' | b'A' => 0x0000_2000,
+            b'b' | b'B' => 0x0000_1000,
+            b'c' | b'C' => 0x0000_0800,
+            b'n' | b'N' => 0x0000_0400,
+            b'd' | b'D' => 0x0000_0200,
+            b'e' | b'E' => 0x0000_0100,
+            b'g' | b'G' => 0x0000_0080,
+            b'q' | b'Q' | b'h' | b'H' => 0x8000_0000,
+            b's' | b'S' => 0xe000_0000,
+            b't' | b'T' => 0xd000_0000,
+            _ => 0,
+        };
+    }
+    (flags, secondary)
 }
 
 fn pal5_rigid_gloss(
@@ -2788,6 +2968,11 @@ pub(crate) fn create_geometry_internal(
 
             let attach_mesh = |mut geometries: Vec<_>, face_slot: Option<usize>| {
                 let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
+                if let Some(source) = &skin_info.pal5_source {
+                    child
+                        .inner::<CoreEntity>()
+                        .set_user_data(Some(source.clone()));
+                }
                 let (indices, weights) = if skin_info.keep_atomic {
                     (bone_id.clone(), skin_info.v_weights.clone())
                 } else {
@@ -4259,6 +4444,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 false,
+                None,
                 &vfs,
                 Path::new("/Model/load/jiemianyun.dff"),
                 &resolver,
@@ -4935,7 +5121,19 @@ mod lightmap_cache_key_tests {
         let materials = [RwMaterial::default(), RwMaterial::default()];
         for (keep_atomic, expected_children) in [(true, 1), (false, 2)] {
             let entity = CoreEntity::create("skin parent".into(), true);
+            let clump = Rc::new(Pal5SkinClumpSource {
+                clump_index: 1,
+                placement: None,
+                atomics: Box::new([]),
+            });
+            let atomic = Rc::new(Pal5SkinAtomicSource {
+                clump: clump.clone(),
+                atomic_index: 3,
+                frame_index: 2,
+                geometry_index: 4,
+            });
             let skin = SkinnedMeshInfo {
+                pal5_source: Some(atomic.clone()),
                 armature: ComRc::from_object(ArmatureComponent::new(
                     entity.clone(),
                     CoreEntity::create("skin root".into(), false),
@@ -4977,11 +5175,24 @@ mod lightmap_cache_key_tests {
             );
             let children = entity.children();
             assert_eq!(children.len(), expected_children);
-            assert!(
-                children
-                    .iter()
-                    .all(|child| { child.get_component(ISkinnedMeshComponent::uuid()).is_some() })
-            );
+            for child in children {
+                assert!(child.get_component(ISkinnedMeshComponent::uuid()).is_some());
+                let source = child
+                    .inner::<CoreEntity>()
+                    .user_data::<Pal5SkinAtomicSource>()
+                    .unwrap();
+                assert!(Rc::ptr_eq(&source, &atomic));
+                assert!(Rc::ptr_eq(&source.clump, &clump));
+                assert_eq!(
+                    (
+                        source.clump.clump_index,
+                        source.atomic_index,
+                        source.frame_index,
+                        source.geometry_index
+                    ),
+                    (1, 3, 2, 4)
+                );
+            }
         }
     }
 
@@ -5723,6 +5934,34 @@ mod foliage_tag_tests {
         let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
         frame.extensions.push(tag_extension("prt", tag));
         frame
+    }
+
+    #[test]
+    fn pal5_packet_authored_flags_include_frame_arrays_and_material_zero() {
+        let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
+        frame.extensions.push(tag_extensions(&[
+            ("other", "not a tag"),
+            ("prt", "[cx]ignored[*]"),
+            ("prt", "[@z~]"),
+        ]));
+        let materials = [super::Material {
+            prt: Some("[^]not User Data array zero".into()),
+            first_userdata_string: Some("[*#]".into()),
+            ..Default::default()
+        }];
+        assert_eq!(
+            super::pal5_authored_atomic_flags(&frame, &materials),
+            (0x140a_0823, 0),
+        );
+        assert_eq!(super::pal5_authored_tag_flags("[@X(m]"), (0x0200_0000, 4));
+        assert_eq!(
+            super::pal5_authored_tag_flags("[stqh]"),
+            (0xf000_0000, 0x210)
+        );
+        assert_eq!(super::pal5_authored_tag_flags("[m(*x$]"), (0x2602_0000, 4));
+        assert_eq!(super::pal5_authored_tag_flags("[@4m]"), (4, 4));
+        assert_eq!(super::pal5_authored_tag_flags("[+]"), (0, 0x2000));
+        assert_eq!(super::pal5_authored_tag_flags("[A]"), (0x2000, 0));
     }
 
     #[test]

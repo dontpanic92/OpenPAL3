@@ -79,12 +79,56 @@ fn collect_cull_entities(entities: &[ComRc<IEntity>]) -> Vec<CullEntity<'_>> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum CullSource<'a> {
     Visible(&'a [ComRc<IEntity>]),
     Roster(&'a Rc<crate::scene::VisibleRenderRoster>),
 }
 
 impl<'a> CullSource<'a> {
+    pub(super) fn capture_draw_sources<'b>(
+        self,
+        draws: impl Iterator<Item = &'b Rc<VulkanRenderObject>> + Clone,
+    ) -> Vec<Option<(ComRc<IEntity>, usize)>> {
+        let mut sources: std::collections::HashMap<_, _> = draws
+            .clone()
+            .map(|object| (Rc::as_ptr(object), (0usize, None)))
+            .collect();
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let (entities, _) = self.collect();
+        for CullEntity {
+            entity, rendering, ..
+        } in entities
+        {
+            for (index, object) in rendering.vulkan_render_objects().iter().enumerate() {
+                if let Some((count, owner)) = sources.get_mut(&Rc::as_ptr(object)) {
+                    *count += 1;
+                    *owner = (*count == 1).then_some((entity, index));
+                }
+            }
+        }
+        draws
+            .map(|object| {
+                sources[&Rc::as_ptr(object)]
+                    .1
+                    .map(|(entity, index)| (entity.clone(), index))
+            })
+            .collect()
+    }
+
+    pub(super) fn entity(self, ordinal: usize) -> Option<&'a ComRc<IEntity>> {
+        match self {
+            Self::Visible(entities) => entities.get(ordinal),
+            Self::Roster(roster) => roster
+                .entries
+                .binary_search_by_key(&ordinal, |(index, _)| *index)
+                .ok()
+                .map(|i| &roster.entries[i].1),
+        }
+    }
+
     fn collect(self) -> (Vec<CullEntity<'a>>, usize) {
         match self {
             Self::Visible(entities) => (collect_cull_entities(entities), entities.len()),
@@ -441,9 +485,61 @@ pub(super) struct FrameScratch {
 }
 
 impl FrameScratch {
+    pub(super) fn record_capture_draw_signatures(&self) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        fn draws(hash: &mut DefaultHasher, objects: &[Rc<VulkanRenderObject>]) {
+            objects.len().hash(hash);
+            for object in objects {
+                Rc::as_ptr(object).hash(hash);
+            }
+        }
+
+        let mut main = DefaultHasher::new();
+        for list in [&self.opaque, &self.cutout, &self.transparent_ordered] {
+            draws(&mut main, list);
+        }
+        let mut mirror = DefaultHasher::new();
+        for list in [
+            &self.reflection_sky,
+            &self.reflection_opaque,
+            &self.reflection_cutout,
+            &self.reflection_only,
+            &self.reflection_sun,
+            &self.reflection_deferred_skin,
+        ] {
+            draws(&mut mirror, list);
+        }
+        let mut shadow = DefaultHasher::new();
+        for cascade in &self.shadow_casters {
+            draws(&mut shadow, cascade);
+        }
+        let mut instances = DefaultHasher::new();
+        for list in [&self.visible_for_prepare, &self.shadow_for_prepare] {
+            list.len().hash(&mut instances);
+            for (object, instance) in list {
+                Rc::as_ptr(object).hash(&mut instances);
+                instance.hash_capture_state(&mut instances);
+            }
+        }
+        for (name, hash) in [
+            ("vulkan.capture.main_draws", main),
+            ("vulkan.capture.mirror_draws", mirror),
+            ("vulkan.capture.shadow_draws", shadow),
+            ("vulkan.capture.instances", instances),
+        ] {
+            crate::perf::gauge(name, hash.finish());
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn pending_reflection_candidates(&self) -> usize {
         self.reflection_candidates.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_shadow_candidates(&self) -> usize {
+        self.caster_candidates_opaque.len() + self.caster_candidates_cutout.len()
     }
 
     #[cfg(test)]
@@ -651,7 +747,8 @@ impl FrameScratch {
             },
         ) in cull_entities.iter().enumerate()
         {
-            if admission.is_some_and(|admitted| !admitted[cull_entity]) {
+            let producer_passes = admission.map(|admitted| admitted[cull_entity]);
+            if producer_passes.is_some_and(|passes| !passes.any()) {
                 producer_rejections += 1;
                 let skipped = rendering.vulkan_render_objects().len() as u64;
                 total_count += skipped;
@@ -728,7 +825,8 @@ impl FrameScratch {
                 rigid_objects_skipped += rendering.vulkan_render_objects().len() as u64;
                 continue;
             }
-            let (mut allow_color, mut allow_shadow) = (true, true);
+            let mut allow_color = true;
+            let mut allow_shadow = producer_passes.is_none_or(|passes| passes.shadow());
             if rendering.draw_gated_skinning
                 && let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid())
             {
@@ -931,6 +1029,7 @@ impl FrameScratch {
                 if allow_color
                     && !visible
                     && !billboard_caster
+                    && producer_passes.is_none_or(|passes| passes.mirror())
                     && let Some(bounds) = world_aabb
                     && reflections
                         .get_or_insert_with(&reflection_views)
@@ -1083,6 +1182,10 @@ impl FrameScratch {
         }
         crate::perf::count("vulkan.bucket.rigid_objects_skipped", rigid_objects_skipped);
         crate::perf::count("vulkan.bucket.producer_rejections", producer_rejections);
+        crate::perf::gauge(
+            "vulkan.bucket.producer_rejections_last",
+            producer_rejections,
+        );
         crate::perf::count(
             "vulkan.bucket.candidate_entities",
             cull_entities.len() as u64 - producer_rejections,

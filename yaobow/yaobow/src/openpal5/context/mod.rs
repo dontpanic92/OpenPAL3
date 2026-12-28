@@ -1110,14 +1110,35 @@ impl Pal5ScriptContext {
     }
 
     #[cfg(feature = "agent")]
+    pub(super) fn set_capture_producer_index(&self, enabled: bool) -> bool {
+        let Some(scene) = &self.scene else {
+            return false;
+        };
+        scene
+            .scene
+            .inner::<radiance::scene::CoreScene>()
+            .set_capture_producer_index(enabled);
+        true
+    }
+
+    #[cfg(feature = "agent")]
     pub(super) fn capture_actor_poses(&self) -> Vec<agent_server::protocol::ActorPose> {
+        let buckets = self
+            .scene
+            .as_ref()
+            .map_or_else(actor_poses::PoseBuckets::default, |scene| {
+                let scene = scene.scene.inner::<radiance::scene::CoreScene>();
+                actor_poses::PoseBuckets::from_scene(scene)
+            });
         let mut players: Vec<_> = self.players.iter().collect();
         players.sort_unstable_by_key(|(id, _)| **id);
         let mut npcs: Vec<_> = self.npcs.iter().collect();
         npcs.sort_unstable_by_key(|(id, _)| **id);
         players
             .into_iter()
-            .map(|(&id, entity)| actor_poses::capture_actor("player", id, None, None, entity))
+            .map(|(&id, entity)| {
+                actor_poses::capture_actor("player", id, None, None, entity, &buckets)
+            })
             .chain(npcs.into_iter().map(|(&id, npc)| {
                 actor_poses::capture_actor(
                     "npc",
@@ -1125,6 +1146,7 @@ impl Pal5ScriptContext {
                     Some(npc.model_id),
                     npc.animation,
                     &npc.entity,
+                    &buckets,
                 )
             }))
             .collect()

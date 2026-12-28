@@ -51,10 +51,24 @@ enum ScenePendingChange {
     RemoveComponent(Uuid),
 }
 
+type DrawOwners = Vec<(ComRc<IEntity>, usize)>;
+
+#[derive(Default)]
+pub struct MainDrawOwners {
+    pub opaque: DrawOwners,
+    pub cutout: DrawOwners,
+    pub transparent: DrawOwners,
+}
+
 pub struct CoreScene {
     active: Cell<bool>,
     time_scale: Cell<f32>,
     capture_clock: Cell<Option<SceneCaptureClock>>,
+    capture_producer_index: Cell<Option<bool>>,
+    capture_main_draws: RefCell<MainDrawOwners>,
+    capture_mirror_skin_draws: RefCell<Vec<Option<(ComRc<IEntity>, usize)>>>,
+    capture_other_mirror_draws: RefCell<DrawOwners>,
+    capture_shadow_draws: RefCell<DrawOwners>,
     visible: Cell<bool>,
     entities: RefCell<Vec<ComRc<IEntity>>>,
     #[cfg(vulkan)]
@@ -79,6 +93,11 @@ impl CoreScene {
             active: Cell::new(true),
             time_scale: Cell::new(1.0),
             capture_clock: Cell::new(None),
+            capture_producer_index: Cell::new(None),
+            capture_main_draws: RefCell::new(MainDrawOwners::default()),
+            capture_mirror_skin_draws: RefCell::new(Vec::new()),
+            capture_other_mirror_draws: RefCell::new(Vec::new()),
+            capture_shadow_draws: RefCell::new(Vec::new()),
             visible: Cell::new(true),
             entities: RefCell::new(vec![]),
             #[cfg(vulkan)]
@@ -111,11 +130,82 @@ impl CoreScene {
     /// Override simulation and presentation timing for an externally stepped capture.
     /// A clock with no step still publishes explicitly edited world transforms.
     pub fn set_capture_clock(&self, clock: Option<SceneCaptureClock>) {
-        self.capture_clock.set(clock);
+        let was_capturing = self.capture_clock.replace(clock).is_some();
+        if clock.is_none() {
+            self.capture_producer_index.set(None);
+            if was_capturing {
+                let mut main = self.capture_main_draws.borrow_mut();
+                main.opaque.clear();
+                main.cutout.clear();
+                main.transparent.clear();
+                self.capture_mirror_skin_draws.borrow_mut().clear();
+                self.capture_other_mirror_draws.borrow_mut().clear();
+                self.capture_shadow_draws.borrow_mut().clear();
+            }
+        }
+    }
+
+    pub fn set_capture_producer_index(&self, enabled: bool) {
+        self.capture_producer_index.set(Some(enabled));
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn capture_producer_index(&self) -> Option<bool> {
+        self.capture_producer_index.get()
     }
 
     pub fn capture_elapsed(&self) -> Option<Duration> {
         self.capture_clock.get().map(|clock| clock.elapsed)
+    }
+
+    /// Ordered main buckets from the last paused Vulkan view.
+    pub fn capture_main_draws(&self) -> Ref<'_, MainDrawOwners> {
+        self.capture_main_draws.borrow()
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn set_capture_main_draws(
+        &self,
+        opaque: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+        cutout: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+        transparent: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+    ) {
+        let mut captured = self.capture_main_draws.borrow_mut();
+        captured.opaque.clear();
+        captured.opaque.extend(opaque);
+        captured.cutout.clear();
+        captured.cutout.extend(cutout);
+        captured.transparent.clear();
+        captured.transparent.extend(transparent);
+    }
+
+    /// Ordered deferred mirror skin bucket. `None` preserves an unattributed row's index.
+    pub fn capture_mirror_skin_draws(&self) -> Ref<'_, [Option<(ComRc<IEntity>, usize)>]> {
+        Ref::map(self.capture_mirror_skin_draws.borrow(), Vec::as_slice)
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn set_capture_secondary_draws(
+        &self,
+        mirror_skin: Vec<Option<(ComRc<IEntity>, usize)>>,
+        other_mirror: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+        shadow: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+    ) {
+        *self.capture_mirror_skin_draws.borrow_mut() = mirror_skin;
+        let mut captured_mirror = self.capture_other_mirror_draws.borrow_mut();
+        captured_mirror.clear();
+        captured_mirror.extend(other_mirror);
+        let mut captured_shadow = self.capture_shadow_draws.borrow_mut();
+        captured_shadow.clear();
+        captured_shadow.extend(shadow);
+    }
+
+    pub fn capture_other_mirror_draws(&self) -> Ref<'_, [(ComRc<IEntity>, usize)]> {
+        Ref::map(self.capture_other_mirror_draws.borrow(), Vec::as_slice)
+    }
+
+    pub fn capture_shadow_draws(&self) -> Ref<'_, [(ComRc<IEntity>, usize)]> {
+        Ref::map(self.capture_shadow_draws.borrow(), Vec::as_slice)
     }
 
     /// Returns the scene-owned [`crate::rendering::ScenePreparer`] invoked for

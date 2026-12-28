@@ -18,6 +18,28 @@ use super::{
 
 type ProducerFilter = fn(&CoreEntity) -> bool;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ProducerPasses(u8);
+
+impl ProducerPasses {
+    const MAIN: u8 = 1;
+    const MIRROR: u8 = 2;
+    const SHADOW: u8 = 4;
+    const FALLBACK: Self = Self(Self::MAIN | Self::MIRROR | Self::SHADOW);
+
+    pub(super) fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    pub(super) fn shadow(self) -> bool {
+        self.0 & Self::SHADOW != 0
+    }
+
+    pub(super) fn mirror(self) -> bool {
+        self.0 & Self::MIRROR != 0
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ProducerIndex {
     roster: Weak<VisibleRenderRoster>,
@@ -26,9 +48,9 @@ pub(super) struct ProducerIndex {
     changes: Rc<RefCell<Vec<usize>>>,
     dirty: Vec<usize>,
     bounds: Vec<Option<WorldAabb>>,
-    fallback: Vec<bool>,
+    fallback: Vec<ProducerPasses>,
     tree: BoundsTree,
-    admitted: Vec<bool>,
+    admitted: Vec<ProducerPasses>,
 }
 
 impl ProducerIndex {
@@ -97,8 +119,13 @@ impl ProducerIndex {
         self.tree
             .rebuild(self.bounds.len(), |slot| self.bounds[slot]);
         self.fallback.clear();
-        self.fallback
-            .extend(self.bounds.iter().map(Option::is_none));
+        self.fallback.extend(self.bounds.iter().map(|bounds| {
+            if bounds.is_none() {
+                ProducerPasses::FALLBACK
+            } else {
+                ProducerPasses::default()
+            }
+        }));
         crate::perf::count("vulkan.bucket.producer_tree_rebuilds", 1);
     }
 
@@ -107,17 +134,22 @@ impl ProducerIndex {
         main: &Frustum,
         mirrors: &[(Frustum, bool)],
         shadows: &[CascadeVolume],
-    ) -> &[bool] {
+    ) -> &[ProducerPasses] {
         self.admitted.clone_from(&self.fallback);
-        let mut emit = |slot| self.admitted[slot] = true;
-        for view in std::iter::once(main).chain(mirrors.iter().map(|(view, _)| view)) {
-            self.tree
-                .visit_matches(|(min, max)| aabb_visible(min, max, view), &mut emit);
+        self.tree.visit_matches(
+            |(min, max)| aabb_visible(min, max, main),
+            |slot| self.admitted[slot].0 |= ProducerPasses::MAIN,
+        );
+        for (view, _) in mirrors {
+            self.tree.visit_matches(
+                |(min, max)| aabb_visible(min, max, view),
+                |slot| self.admitted[slot].0 |= ProducerPasses::MIRROR,
+            );
         }
         for volume in shadows {
             self.tree.visit_matches(
                 |(min, max)| volume.intersects_world_aabb(min, max),
-                &mut emit,
+                |slot| self.admitted[slot].0 |= ProducerPasses::SHADOW,
             );
         }
         &self.admitted
@@ -138,6 +170,7 @@ fn producer_bounds(
     {
         return None;
     }
+
     match entity
         .rendering
         .rigid_group()
@@ -145,5 +178,41 @@ fn producer_bounds(
     {
         BoundsSample::Reused(bounds) | BoundsSample::Updated(bounds) => Some(bounds),
         BoundsSample::Unsupported => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Mat44;
+
+    #[test]
+    fn shadow_hit_does_not_admit_a_producer_to_the_mirror() {
+        let mut index = ProducerIndex {
+            bounds: vec![Some(([2., 0., -3.], [3., 1., -2.])), None],
+            ..Default::default()
+        };
+        index.rebuild_tree();
+        let miss = Frustum {
+            planes: [[-1., 0., 0., 0.]; 6],
+        };
+        let hit = Frustum {
+            planes: [[1., 0., 0., 0.]; 6],
+        };
+        let volume = CascadeVolume {
+            view: Mat44::new_identity(),
+            radius: 10.,
+            near: 0.1,
+            far: 10.,
+        };
+
+        let passes = index.query(&miss, &[(miss.clone(), false)], &[volume]);
+        assert!(passes[0].shadow());
+        assert!(!passes[0].mirror());
+        assert!(passes[1].shadow() && passes[1].mirror());
+
+        let passes = index.query(&miss, &[(hit, false)], &[]);
+        assert!(passes[0].mirror());
+        assert!(!passes[0].shadow());
     }
 }

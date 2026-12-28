@@ -24,6 +24,7 @@ pub enum AgentCommand {
     /// Read the current game state snapshot.
     GetState,
     GetActorPoses,
+    SetCaptureProducerIndex(DebugCameraParams),
     /// Inject a key event into the synthetic input bridge.
     KeyInput(KeyInputParams),
     /// Set an axis state (e.g. gamepad stick) into the synthetic
@@ -529,8 +530,99 @@ pub struct ActorPose {
     pub animation_id: Option<i32>,
     pub animation_state: Option<String>,
     pub animation_tick: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_structure: Option<ActorPoseStructure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_work: Option<ActorPoseWork>,
     pub root: PoseNode,
     pub bones: Vec<PoseNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_clumps: Vec<ActorSkinClump>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActorPoseStructure {
+    pub frame_driven: bool,
+    pub compact_ticks: bool,
+    pub compact_publication: bool,
+    pub mirrored_frames: usize,
+    pub mirrored_frames_with_dependents: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActorPoseWork {
+    pub capture_id: u64,
+    pub tick_calls: u64,
+    pub tick_ns: u64,
+    pub publication_calls: u64,
+    pub publication_ns: u64,
+    #[serde(default)]
+    pub projectile_socket_reads: u64,
+    #[serde(default)]
+    pub light_anchor_reads: u64,
+    #[serde(default)]
+    pub palette_refresh_calls: u64,
+    #[serde(default)]
+    pub palette_refresh_ns: u64,
+    #[serde(default)]
+    pub palette_all_hit_calls: u64,
+    #[serde(default)]
+    pub palette_all_hit_ns: u64,
+    #[serde(default)]
+    pub palette_all_hit_joint_visits: u64,
+    #[serde(default)]
+    pub palette_joint_visits: u64,
+    #[serde(default)]
+    pub palette_matrices_built: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorSkinClump {
+    pub dff_clump_index: usize,
+    pub atomics: Vec<ActorSkinAtomic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_inputs: Option<SkinClumpPlacementInputs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinClumpPlacementInputs {
+    pub container_local: Option<[[f32; 4]; 4]>,
+    /// Whether the container is the captured actor itself; null if unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_is_actor: Option<bool>,
+    pub modelling_root: Option<SkinClumpRootInputs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinClumpRootInputs {
+    pub frame_index: usize,
+    pub authored_local: [[f32; 4]; 4],
+    pub current_local: Option<[[f32; 4]; 4]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorSkinAtomic {
+    pub has_skin_geometry: bool,
+    pub authored_flags: u32,
+    #[serde(default)]
+    pub authored_secondary_flags: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_material_matfx: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkinDrawSource {
+    /// Index into this actor's `skin_clumps`, not the DFF's clump ordinal.
+    pub clump_instance: usize,
+    pub atomic_index: usize,
+    pub frame_index: u32,
+    pub geometry_index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapturedBucketDraw {
+    pub bucket_index: usize,
+    pub object_index: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -539,6 +631,20 @@ pub struct PoseNode {
     pub visible: bool,
     pub enabled: bool,
     pub world: [[f32; 4]; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_source: Option<SkinDrawSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_opaque_draws: Vec<CapturedBucketDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_cutout_draws: Vec<CapturedBucketDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_transparent_draws: Vec<CapturedBucketDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirror_deferred_skin_draws: Vec<CapturedBucketDraw>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_other_mirror_bucket: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_shadow_bucket: bool,
     pub children: Vec<PoseNode>,
 }
 

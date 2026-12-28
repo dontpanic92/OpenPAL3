@@ -589,6 +589,9 @@ fn parse_post_command(url: &str, req: &mut Request) -> Result<AgentCommand, Agen
         "/v1/player/teleport" => AgentCommand::TeleportPlayer(parse::<TeleportParams>(&body)?),
         "/v1/dialog/advance" => AgentCommand::AdvanceDialog,
         "/v1/time/pause" => AgentCommand::PauseTime,
+        "/v1/capture/producer_index" => AgentCommand::SetCaptureProducerIndex(parse::<
+            crate::protocol::DebugCameraParams,
+        >(&body)?),
         "/v1/time/resume" => AgentCommand::ResumeTime,
         "/v1/time/step" => AgentCommand::StepTime(parse::<StepTimeParams>(&body)?),
         "/v1/time/fast_forward" => AgentCommand::FastForward(parse::<FastForwardParams>(&body)?),
