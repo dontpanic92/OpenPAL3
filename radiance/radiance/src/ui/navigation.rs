@@ -177,6 +177,104 @@ impl UiInputRouter {
 #[derive(Clone, Debug, Default)]
 pub struct UiButtonFocus(Option<u32>);
 
+/// Keyboard bindings resolved by the owning screen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UiNavigationKeys {
+    pub step: isize,
+    pub confirm: bool,
+    pub back: bool,
+}
+
+pub struct UiNavigationFrame {
+    pub pointer: UiPointer,
+    pub activate: Option<u32>,
+    pub focused: Option<u32>,
+    pub cancelled: bool,
+}
+
+/// Ordered navigation for screens using the standard directional, confirm and back actions.
+pub struct UiOrderedNavigation {
+    order: Vec<u32>,
+    wrap: bool,
+    router: UiInputRouter,
+    focus: UiButtonFocus,
+}
+
+impl UiOrderedNavigation {
+    pub fn new(order: Vec<u32>, wrap: bool) -> Self {
+        Self {
+            order,
+            wrap,
+            router: UiInputRouter::default(),
+            focus: UiButtonFocus::default(),
+        }
+    }
+
+    pub fn reset(&mut self, tree: &mut UiTree) {
+        self.router = UiInputRouter::default();
+        self.focus = UiButtonFocus::default();
+        self.focus.sync(tree, &self.order, false);
+        tree.reset_pointer();
+    }
+
+    pub fn route(
+        &mut self,
+        tree: &mut UiTree,
+        origin: [f32; 2],
+        scale: f32,
+        input: UiInputFrame,
+        keys: UiNavigationKeys,
+        accepts_input: bool,
+    ) -> UiNavigationFrame {
+        let routed = self.router.route(tree, input, accepts_input);
+        let keyboard = routed.mode == Some(UiInputMode::Keyboard);
+        let show_focus = keyboard || routed.mode == Some(UiInputMode::Pad);
+        let cancelled = routed.back || (keyboard && keys.back);
+
+        if cancelled {
+            tree.reset_pointer();
+            return UiNavigationFrame {
+                pointer: UiPointer::disabled(),
+                activate: None,
+                focused: None,
+                cancelled,
+            };
+        }
+        if let Some([x, y]) = routed.focus_pointer
+            && let Some(id) = tree.pointer_target(origin, scale, x, y)
+        {
+            self.focus.select(tree, &self.order, id);
+        }
+        let [x, y] = routed.direction;
+        let step = if keyboard {
+            keys.step
+        } else if y != 0 {
+            -isize::from(y)
+        } else {
+            isize::from(x)
+        };
+        if step != 0 {
+            self.focus.step(tree, &self.order, step, self.wrap);
+        } else if show_focus && self.focus.selected(tree, &self.order).is_none() {
+            self.focus.step(tree, &self.order, 0, false);
+        }
+        self.focus.sync(tree, &self.order, show_focus);
+        let focused = show_focus
+            .then(|| self.focus.selected(tree, &self.order))
+            .flatten();
+        UiNavigationFrame {
+            pointer: routed.pointer,
+            activate: if routed.confirm || (keyboard && keys.confirm) {
+                focused
+            } else {
+                None
+            },
+            focused,
+            cancelled: false,
+        }
+    }
+}
+
 /// A screen-mapped command for an ordered set of retained buttons.
 #[derive(Clone, Copy, Debug)]
 pub enum UiButtonCommand {

@@ -5,8 +5,8 @@ use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
     ui::{
-        ControlKind, UiButtonFocus, UiEvent, UiInputFrame, UiInputMode, UiInputRouter, UiNode,
-        UiPadInput, UiPointer, UiRect, UiSurface, UiTree,
+        ControlKind, UiEvent, UiInputFrame, UiNavigationKeys, UiNode, UiOrderedNavigation,
+        UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
     },
     utils::free_view::FreeViewController,
 };
@@ -126,17 +126,9 @@ fn load_close_button(name: &str) -> bool {
 }
 
 #[derive(Default)]
-struct LoadNavigation {
-    router: UiInputRouter,
-    focus: UiButtonFocus,
-}
-
-#[derive(Default)]
 struct LoadInput {
     frame: UiInputFrame,
-    keyboard_step: isize,
-    confirm: bool,
-    back: bool,
+    keys: UiNavigationKeys,
 }
 
 impl LoadInput {
@@ -147,9 +139,11 @@ impl LoadInput {
         let confirm = pressed(Key::Enter);
         let back = pressed(Key::Escape);
         Self {
-            keyboard_step,
-            confirm,
-            back,
+            keys: UiNavigationKeys {
+                step: keyboard_step,
+                confirm,
+                back,
+            },
             frame: UiInputFrame {
                 pointer: UiPointer::sample_host(ui),
                 keyboard_pressed: keyboard_step != 0 || confirm || back,
@@ -168,15 +162,12 @@ pub(crate) struct Pal4StartMenuDirector {
     gallery_input: Rc<RefCell<dyn InputEngine>>,
     asset_path: String,
     layout: Option<ComRc<IUiLayoutHandle>>,
-    load_layout: Option<ComRc<IUiLayoutHandle>>,
     main_tree: Rc<RefCell<Option<UiTree>>>,
-    load_tree: Rc<RefCell<Option<UiTree>>>,
-    load_navigation: Rc<RefCell<LoadNavigation>>,
+    load_browser: Rc<RefCell<Option<LoadBrowser>>>,
     gallery: Rc<RefCell<Option<PictureGallery>>>,
     movies: Rc<RefCell<Option<MovieGallery>>>,
     quiz: Rc<RefCell<Option<TitleQuiz>>>,
     bgm: Option<ComRc<IAudioSource>>,
-    rows: SaveRows,
     state: Rc<RefCell<State>>,
     scene_pushed: std::cell::Cell<bool>,
 }
@@ -252,16 +243,8 @@ impl Pal4StartMenuDirector {
                 None
             }
         };
-        let mut load_tree = load_layout.as_ref().map(build_load_tree);
-        if let Some(tree) = &mut load_tree {
-            for hidden in ["ImgSelectMask", "StaticSelectMask"] {
-                if let Some(node) = tree.find_mut(hidden) {
-                    node.visible = false;
-                }
-            }
-        }
+        let load_browser = load_layout.map(LoadBrowser::new);
         let bgm = service.load_music(BGM);
-        let rows = SaveRows::new(load_layout.clone(), "ImgSelectMask");
         ComRc::from_object(Self {
             service,
             app,
@@ -270,15 +253,12 @@ impl Pal4StartMenuDirector {
             gallery_input: input,
             asset_path: asset_path.into(),
             layout,
-            load_layout,
             main_tree: Rc::new(RefCell::new(main_tree)),
-            load_tree: Rc::new(RefCell::new(load_tree)),
-            load_navigation: Rc::default(),
+            load_browser: Rc::new(RefCell::new(load_browser)),
             gallery: Rc::new(RefCell::new(gallery)),
             movies: Rc::new(RefCell::new(movies)),
             quiz: Rc::new(RefCell::new(quiz)),
             bgm,
-            rows,
             state: Rc::new(RefCell::new(State {
                 selected: -1,
                 ..State::default()
@@ -363,16 +343,13 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         }
         let paint_ui = ui.clone();
         let layout = self.layout.clone();
-        let load_layout = self.load_layout.clone();
         let main_tree = self.main_tree.clone();
-        let load_tree = self.load_tree.clone();
-        let load_navigation = self.load_navigation.clone();
+        let load_browser = self.load_browser.clone();
         let gallery = self.gallery.clone();
         let movies = self.movies.clone();
         let quiz = self.quiz.clone();
         let gallery_input = self.gallery_input.clone();
-        let load_available = load_layout.is_some();
-        let rows = self.rows.clone();
+        let load_available = load_browser.borrow().is_some();
         let state = self.state.clone();
         let service = self.service.clone();
         ui.window_fullscreen(
@@ -393,19 +370,13 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                 } else if let Some(quiz) = quiz.as_mut().filter(|quiz| quiz.is_open()) {
                     quiz.paint(&paint_ui, &service);
                 } else if load {
-                    if let (Some(layout), Some(tree)) =
-                        (&load_layout, load_tree.borrow_mut().as_mut())
-                    {
+                    if let Some(browser) = load_browser.borrow_mut().as_mut() {
                         let input = LoadInput::read(&paint_ui, &*gallery_input.borrow());
-                        paint_load(
+                        browser.run_frame(
                             &paint_ui,
-                            layout,
-                            tree,
-                            &rows,
-                            &state,
-                            &mut load_navigation.borrow_mut(),
+                            &mut state.borrow_mut(),
                             input,
-                            |id| play_button_click(layout, id, &service),
+                            |layout, id| play_button_click(layout, id, &service),
                         );
                     } else {
                         missing(
@@ -609,179 +580,222 @@ fn paint_main(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_load(
-    ui: &ComRc<IUiHost>,
-    layout: &ComRc<IUiLayoutHandle>,
-    tree: &mut UiTree,
-    rows: &SaveRows,
-    state: &RefCell<State>,
-    navigation: &mut LoadNavigation,
-    input: LoadInput,
-    play_click: impl Fn(u32),
-) {
-    let (fitted, scale) = fit(ui, layout);
-    if scale <= 0. {
-        return;
-    }
-    let (slots, page, first) = {
-        let state = state.borrow();
-        (state.slots.clone(), state.page, state.first)
-    };
-    if let Some(area) = tree.node_mut(LOAD_SCROLL) {
-        area.enabled = slots.is_some();
-        if let ControlKind::ScrollArea { value, .. } = &mut area.kind {
-            *value = first as f32;
-        }
-        for (row, node) in area
-            .children
-            .iter_mut()
-            .take(LOAD_VISIBLE_ROWS as usize)
-            .enumerate()
-        {
-            node.enabled = slots.is_some();
-            node.binding_key = Some((page * LOAD_PAGE_SIZE + first + row as i32 + 1) as u64);
-        }
-        for arrow in area.children.iter_mut().skip(LOAD_VISIBLE_ROWS as usize) {
-            arrow.enabled = slots.is_some();
-        }
-    }
-    let origin = [fitted.x, fitted.y];
-    let routed = navigation.router.route(tree, input.frame, true);
-    let keyboard = routed.mode == Some(UiInputMode::Keyboard);
-    let show_focus = keyboard || routed.mode == Some(UiInputMode::Pad);
-    let cancel = routed.back || (keyboard && input.back);
-    let mut order: Vec<_> = tree
-        .node(LOAD_SCROLL)
-        .into_iter()
-        .flat_map(|area| area.children.iter().map(|node| node.id))
-        .collect();
-    order.extend(PAGES.iter().filter_map(|name| tree.find_id(name)));
-    if let Some(close) = find_load_close(tree.roots()) {
-        order.push(close);
-    }
-    if let Some([x, y]) = routed.focus_pointer
-        && let Some(id) = tree.pointer_target(origin, scale, x, y)
-    {
-        navigation.focus.select(tree, &order, id);
-    }
-    let [x, y] = routed.direction;
-    let step = if keyboard {
-        input.keyboard_step
-    } else if y != 0 {
-        -isize::from(y)
-    } else {
-        isize::from(x)
-    };
-    if step != 0 {
-        navigation.focus.step(tree, &order, step, true);
-    } else if show_focus && navigation.focus.selected(tree, &order).is_none() {
-        navigation.focus.step(tree, &order, 0, false);
-    }
-    navigation.focus.sync(tree, &order, show_focus);
-    if cancel {
-        state.borrow_mut().load = false;
-        tree.reset_pointer();
-    }
-    let activate = (!cancel && (routed.confirm || (keyboard && input.confirm)))
-        .then(|| navigation.focus.selected(tree, &order))
-        .flatten();
-    let pointer = if cancel {
-        UiPointer::disabled()
-    } else {
-        routed.pointer
-    };
-    let (frame, events) = tree.update_frame(ui, origin, [scale; 2], pointer, activate);
-    for event in &events {
-        if let UiEvent::Clicked { id, name } = event
-            && *id < LOAD_SCROLL
-        {
-            state.borrow_mut().load_click(name);
-            play_click(*id);
-        }
-    }
-    tree.paint_frame(ui, &frame);
-    let Some(slots) = slots else { return };
-    let (page, first, selected) = {
-        let state = state.borrow();
-        (state.page, state.first, state.selected)
-    };
-    if let Some(area) = tree.node(LOAD_SCROLL) {
-        let list = Rect {
-            x: area.rect.x,
-            y: area.rect.y,
-            w: area.rect.width,
-            h: area.rect.height,
-        };
-        rows.paint(
-            ui, &slots, list, page, first, selected, fitted.x, fitted.y, scale,
-        );
-        if show_focus
-            && let Some(id) = navigation.focus.selected(tree, &order)
-            && area.children.iter().any(|child| child.id == id)
-            && let Some(rect) = tree.screen_rect(id, origin, scale)
-        {
-            ui.draw_outline(rect, 2. * scale, [1., 0.9, 0.55, 1.]);
-        }
-    }
-    // The title browser displays row and arrow changes on the next frame.
-    let mut wheel_first = None;
-    for event in events {
-        match event {
-            UiEvent::Clicked { id: LOAD_UP, .. } => state.borrow_mut().first = (first - 1).max(0),
-            UiEvent::Clicked { id: LOAD_DOWN, .. } => {
-                state.borrow_mut().first = (first + 1).min(LOAD_LAST_FIRST)
+struct LoadBrowser {
+    layout: ComRc<IUiLayoutHandle>,
+    tree: UiTree,
+    rows: SaveRows,
+    navigation: UiOrderedNavigation,
+    page_labels: [Rect; PAGES.len()],
+}
+
+enum LoadAction {
+    LayoutClick { id: u32, name: String },
+    Close,
+    Select(i32),
+    ScrollBy(i32),
+    ScrollTo(i32),
+}
+
+impl LoadBrowser {
+    fn new(layout: ComRc<IUiLayoutHandle>) -> Self {
+        let mut tree = build_load_tree(&layout);
+        for hidden in ["ImgSelectMask", "StaticSelectMask"] {
+            if let Some(node) = tree.find_mut(hidden) {
+                node.visible = false;
             }
-            UiEvent::Clicked { id, .. }
-                if let Some(slot) = tree.node(id).and_then(|node| node.binding_key) =>
-            {
-                let slot = slot as i32;
-                let row = (slot - 1) % LOAD_PAGE_SIZE;
-                state
-                    .borrow_mut()
-                    .click_row(row, slot, slots.status(slot) == 1);
-            }
-            UiEvent::ScrollChanged {
-                id: LOAD_SCROLL,
-                value,
-                ..
-            } => wheel_first = Some(value as i32),
-            _ => {}
         }
-    }
-    if let Some(first) = wheel_first {
-        state.borrow_mut().first = first;
-    }
-    if !state.borrow().load {
-        tree.reset_pointer();
-        *navigation = LoadNavigation::default();
-    }
-    let art = NativeLayout(Some(layout.clone()));
-    for (page_index, name) in PAGES.iter().enumerate() {
-        let anchor = art.draw_rect(name).unwrap_or(Rect {
+        let order = tree
+            .node(LOAD_SCROLL)
+            .into_iter()
+            .flat_map(|area| area.children.iter().map(|node| node.id))
+            .chain(PAGES.iter().filter_map(|name| tree.find_id(name)))
+            .chain(find_load_close(tree.roots()))
+            .collect();
+        let art = NativeLayout(Some(layout.clone()));
+        let fallback = Rect {
             x: layout.native_width() as f32 * 0.25,
             y: layout.native_height() as f32 * 0.30,
             w: layout.native_width() as f32 * 0.50,
             h: layout.native_height() as f32 * 0.40,
-        });
-        if anchor.w <= 0. || anchor.h <= 0. {
-            continue;
-        }
-        let label = LABELS[page_index];
-        let label_w = ui.calc_text_size_x(label);
-        let label_h = ui.calc_text_size_y(label);
-        ui.set_cursor_pos(
-            fitted.x + (anchor.x + (anchor.w - label_w / scale) * 0.5) * scale,
-            fitted.y + (anchor.y + (anchor.h - label_h / scale) * 0.5) * scale,
-        );
-        let (r, g, b) = if page_index as i32 == page {
-            (0., 0.3, 0.6)
-        } else {
-            (0.1, 0.1, 0.1)
         };
-        let text_ui = ui.clone();
-        let label = label.to_owned();
-        ui.style_color(0, r, g, b, 1., ui_action(move || text_ui.text(&label)));
+        Self {
+            rows: SaveRows::new(Some(layout.clone()), "ImgSelectMask"),
+            layout,
+            tree,
+            navigation: UiOrderedNavigation::new(order, true),
+            page_labels: PAGES.map(|name| art.draw_rect(name).unwrap_or(fallback)),
+        }
+    }
+
+    fn sync(&mut self, state: &State) {
+        if let Some(area) = self.tree.node_mut(LOAD_SCROLL) {
+            area.enabled = state.slots.is_some();
+            if let ControlKind::ScrollArea { value, .. } = &mut area.kind {
+                *value = state.first as f32;
+            }
+            for (row, node) in area
+                .children
+                .iter_mut()
+                .take(LOAD_VISIBLE_ROWS as usize)
+                .enumerate()
+            {
+                node.binding_key =
+                    Some((state.page * LOAD_PAGE_SIZE + state.first + row as i32 + 1) as u64);
+            }
+        }
+    }
+
+    fn update(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        input: LoadInput,
+    ) -> (UiTreeFrame, Option<u32>, Vec<LoadAction>) {
+        let routed =
+            self.navigation
+                .route(&mut self.tree, origin, scale, input.frame, input.keys, true);
+        let (frame, events) =
+            self.tree
+                .update_frame(surface, origin, [scale; 2], routed.pointer, routed.activate);
+        let actions = routed
+            .cancelled
+            .then_some(LoadAction::Close)
+            .into_iter()
+            .chain(events.into_iter().filter_map(|event| {
+                match event {
+                    UiEvent::Clicked { id: LOAD_UP, .. } => Some(LoadAction::ScrollBy(-1)),
+                    UiEvent::Clicked { id: LOAD_DOWN, .. } => Some(LoadAction::ScrollBy(1)),
+                    UiEvent::Clicked { id, name } if id < LOAD_SCROLL => {
+                        Some(LoadAction::LayoutClick { id, name })
+                    }
+                    UiEvent::Clicked { id, .. } => self
+                        .tree
+                        .node(id)
+                        .and_then(|node| node.binding_key)
+                        .map(|slot| LoadAction::Select(slot as i32)),
+                    UiEvent::ScrollChanged {
+                        id: LOAD_SCROLL,
+                        value,
+                        ..
+                    } => Some(LoadAction::ScrollTo(value as i32)),
+                    _ => None,
+                }
+            }))
+            .collect();
+        (frame, routed.focused, actions)
+    }
+
+    fn run_frame(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        state: &mut State,
+        input: LoadInput,
+        play_click: impl Fn(&ComRc<IUiLayoutHandle>, u32),
+    ) {
+        let (fitted, scale) = fit(ui, &self.layout);
+        if scale <= 0. {
+            return;
+        }
+        self.sync(state);
+        let origin = [fitted.x, fitted.y];
+        let (frame, focused, actions) = self.update(ui, origin, scale, input);
+        for action in &actions {
+            match action {
+                LoadAction::LayoutClick { id, name } => {
+                    state.load_click(name);
+                    play_click(&self.layout, *id);
+                }
+                LoadAction::Close => state.load = false,
+                _ => {}
+            }
+        }
+        self.paint(ui, state, origin, scale, &frame, focused);
+        // Row and scroll changes become visible on the next title frame.
+        let mut wheel_first = None;
+        for action in actions {
+            match action {
+                LoadAction::Select(slot) => {
+                    let readable = state
+                        .slots
+                        .as_ref()
+                        .is_some_and(|slots| slots.status(slot) == 1);
+                    state.click_row((slot - 1) % LOAD_PAGE_SIZE, slot, readable);
+                }
+                LoadAction::ScrollBy(delta) => {
+                    state.first = (state.first + delta).clamp(0, LOAD_LAST_FIRST)
+                }
+                LoadAction::ScrollTo(first) => wheel_first = Some(first),
+                _ => {}
+            }
+        }
+        if let Some(first) = wheel_first {
+            state.first = first;
+        }
+        if !state.load {
+            self.navigation.reset(&mut self.tree);
+        }
+    }
+
+    fn paint(
+        &self,
+        ui: &ComRc<IUiHost>,
+        state: &State,
+        [ox, oy]: [f32; 2],
+        scale: f32,
+        frame: &UiTreeFrame,
+        focused: Option<u32>,
+    ) {
+        self.tree.paint_frame(ui, frame);
+        let Some(slots) = &state.slots else { return };
+        if let Some(area) = self.tree.node(LOAD_SCROLL) {
+            let list = Rect {
+                x: area.rect.x,
+                y: area.rect.y,
+                w: area.rect.width,
+                h: area.rect.height,
+            };
+            self.rows.paint(
+                ui,
+                slots,
+                list,
+                state.page,
+                state.first,
+                state.selected,
+                ox,
+                oy,
+                scale,
+            );
+            if let Some(id) = focused
+                && area.children.iter().any(|child| child.id == id)
+                && let Some(rect) = self.tree.screen_rect(id, [ox, oy], scale)
+            {
+                ui.draw_outline(rect, 2. * scale, [1., 0.9, 0.55, 1.]);
+            }
+        }
+        self.paint_page_labels(ui, [ox, oy], scale, state.page);
+    }
+
+    fn paint_page_labels(&self, ui: &ComRc<IUiHost>, [ox, oy]: [f32; 2], scale: f32, page: i32) {
+        for (page_index, (anchor, label)) in self.page_labels.iter().zip(LABELS).enumerate() {
+            if anchor.w <= 0. || anchor.h <= 0. {
+                continue;
+            }
+            let label_w = ui.calc_text_size_x(label);
+            let label_h = ui.calc_text_size_y(label);
+            ui.set_cursor_pos(
+                ox + (anchor.x + (anchor.w - label_w / scale) * 0.5) * scale,
+                oy + (anchor.y + (anchor.h - label_h / scale) * 0.5) * scale,
+            );
+            let (r, g, b) = if page_index as i32 == page {
+                (0., 0.3, 0.6)
+            } else {
+                (0.1, 0.1, 0.1)
+            };
+            let text_ui = ui.clone();
+            let label = label.to_owned();
+            ui.style_color(0, r, g, b, 1., ui_action(move || text_ui.text(&label)));
+        }
     }
 }
 
@@ -833,8 +847,6 @@ mod tests {
     fn title_load_browser_pointer_and_draw_baseline() {
         let layout = load_browser_layout();
         assert_eq!((layout.native_width(), layout.native_height()), (800, 600));
-        let rows = SaveRows::new(Some(layout.clone()), "ImgSelectMask");
-
         for ((width, height), origin, scale) in [((800, 600), 0., 1.), ((1800, 1200), 100., 2.)] {
             let (recorder, ui) = RecordingUiHost::create();
             recorder.set_display_size(width, height);
@@ -843,8 +855,7 @@ mod tests {
                 ..State::default()
             });
             state.borrow_mut().open_load(Pal4SaveSlots::empty());
-            let mut tree = build_load_tree(&layout);
-            let mut navigation = LoadNavigation::default();
+            let mut browser = LoadBrowser::new(layout.clone());
             let mut frame = |x, y, down, wheel| {
                 *recorder.mouse_pos.borrow_mut() = (origin + x * scale, y * scale);
                 recorder.mouse_clicked_buttons.borrow_mut()[0] =
@@ -859,18 +870,9 @@ mod tests {
                     },
                     ..LoadInput::default()
                 };
-                paint_load(
-                    &ui,
-                    &layout,
-                    &mut tree,
-                    &rows,
-                    &state,
-                    &mut navigation,
-                    input,
-                    |_| {
-                        panic!("fixture has no layout buttons");
-                    },
-                );
+                browser.run_frame(&ui, &mut state.borrow_mut(), input, |_, _| {
+                    panic!("fixture has no layout buttons");
+                });
             };
 
             frame(0., 0., false, 0.);
@@ -941,29 +943,18 @@ mod tests {
     #[test]
     fn title_load_browser_routes_pad_selection_and_keyboard_cancel() {
         let layout = load_browser_layout();
-        let rows = SaveRows::new(Some(layout.clone()), "ImgSelectMask");
         let state = RefCell::new(State {
             load: true,
             ..State::default()
         });
         state.borrow_mut().open_load(Pal4SaveSlots::empty());
-        let mut tree = build_load_tree(&layout);
-        let mut navigation = LoadNavigation::default();
+        let mut browser = LoadBrowser::new(layout);
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
         let mut frame = |input| {
-            paint_load(
-                &ui,
-                &layout,
-                &mut tree,
-                &rows,
-                &state,
-                &mut navigation,
-                input,
-                |_| {
-                    panic!("fixture has no layout buttons");
-                },
-            );
+            browser.run_frame(&ui, &mut state.borrow_mut(), input, |_, _| {
+                panic!("fixture has no layout buttons");
+            });
         };
         let down = || LoadInput {
             frame: UiInputFrame {
@@ -994,7 +985,10 @@ mod tests {
                 keyboard_pressed: true,
                 ..UiInputFrame::default()
             },
-            back: true,
+            keys: UiNavigationKeys {
+                back: true,
+                ..Default::default()
+            },
             ..LoadInput::default()
         });
         assert!(!state.borrow().load);
