@@ -294,29 +294,6 @@ pub(crate) fn bitmap_level(
     true
 }
 
-pub(crate) fn track_press(
-    ui: &ComRc<IUiHost>,
-    key: i32,
-    hovered: bool,
-    held: bool,
-    click: impl FnOnce(),
-) {
-    let was = ui.press_latch();
-    if hovered && held && was == -1 {
-        ui.set_press_latch(key);
-    }
-    if was == key && !held && hovered {
-        ui.set_press_latch(-1);
-        click();
-    }
-}
-
-pub(crate) fn end_press(ui: &ComRc<IUiHost>) {
-    if !ui.mouse_down(0) {
-        ui.set_press_latch(-1);
-    }
-}
-
 pub(crate) fn confirmation_text(
     ui: &ComRc<IUiHost>,
     r: Rect,
@@ -729,8 +706,6 @@ fn text(
 
 #[cfg(test)]
 mod tests {
-    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
-
     use super::*;
 
     #[test]
@@ -772,20 +747,5 @@ mod tests {
                 h: 23.
             }
         );
-    }
-
-    #[test]
-    fn native_ui_press_latch_clears_after_release() {
-        let (recorder, ui) = RecordingUiHost::create();
-        let mut clicked = false;
-        track_press(&ui, 42, true, true, || clicked = true);
-        assert_eq!(recorder.press_latch.get(), 42);
-        assert!(!clicked);
-        track_press(&ui, 42, true, false, || clicked = true);
-        assert!(clicked);
-        assert_eq!(recorder.press_latch.get(), -1);
-        recorder.press_latch.set(42);
-        end_press(&ui);
-        assert_eq!(recorder.press_latch.get(), -1);
     }
 }

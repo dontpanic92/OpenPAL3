@@ -3,8 +3,11 @@ use std::{cell::RefCell, rc::Rc};
 use crosscom::ComRc;
 use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
-    input::InputEngine,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree},
+    input::{InputEngine, Key},
+    ui::{
+        ControlKind, UiButtonFocus, UiEvent, UiInputFrame, UiInputMode, UiInputRouter, UiNode,
+        UiPadInput, UiPointer, UiRect, UiSurface, UiTree,
+    },
     utils::free_view::FreeViewController,
 };
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
@@ -16,7 +19,7 @@ use crate::loaders::cegui::{
 
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
-    native_ui::{NativeLayout, Rect, SaveRows, end_press, track_press},
+    native_ui::{NativeLayout, Rect, SaveRows},
     save_slots::Pal4SaveSlots,
     service::Pal4Service,
     ui_action::ui_action,
@@ -32,7 +35,13 @@ use title_quiz::TitleQuiz;
 const MAIN_LAYOUT: &str = "/gamedata/ui/layouts/MainWindow.xml";
 const LOAD_LAYOUT: &str = "/gamedata/ui/layouts/loadWindow.xml";
 const BGM: &str = "p01-1";
-const SLOT_KEY: i32 = 1_000_000;
+const LOAD_SCROLL: u32 = 1_000_000;
+const LOAD_UP: u32 = LOAD_SCROLL + 1;
+const LOAD_DOWN: u32 = LOAD_SCROLL + 2;
+const LOAD_SLOT: u32 = LOAD_SCROLL + 100;
+const LOAD_VISIBLE_ROWS: i32 = 4;
+const LOAD_PAGE_SIZE: i32 = 10;
+const LOAD_LAST_FIRST: i32 = LOAD_PAGE_SIZE - LOAD_VISIBLE_ROWS;
 const PAGES: [&str; 10] = [
     "BtnLoad0", "BtnLoad1", "BtnLoad2", "BtnLoad3", "BtnLoad4", "BtnLoad5", "BtnLoad6", "BtnLoad7",
     "BtnLoad8", "BtnLoad9",
@@ -98,10 +107,7 @@ impl State {
     }
 
     fn load_click(&mut self, name: &str) {
-        if ["Back", "back", "Return", "Cancel", "Close", "Esc", "Exit"]
-            .iter()
-            .any(|part| name.contains(part))
-        {
+        if load_close_button(name) {
             self.load = false;
         }
         if let Some(page) = PAGES.iter().position(|page| *page == name) {
@@ -109,6 +115,47 @@ impl State {
             self.first = 0;
             self.selected = -1;
             self.row_armed = false;
+        }
+    }
+}
+
+fn load_close_button(name: &str) -> bool {
+    ["Back", "back", "Return", "Cancel", "Close", "Esc", "Exit"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+#[derive(Default)]
+struct LoadNavigation {
+    router: UiInputRouter,
+    focus: UiButtonFocus,
+}
+
+#[derive(Default)]
+struct LoadInput {
+    frame: UiInputFrame,
+    keyboard_step: isize,
+    confirm: bool,
+    back: bool,
+}
+
+impl LoadInput {
+    fn read(ui: &ComRc<IUiHost>, input: &dyn InputEngine) -> Self {
+        let pressed = |key| input.get_key_state(key).pressed();
+        let keyboard_step = isize::from(pressed(Key::Down) || pressed(Key::Right))
+            - isize::from(pressed(Key::Up) || pressed(Key::Left));
+        let confirm = pressed(Key::Enter);
+        let back = pressed(Key::Escape);
+        Self {
+            keyboard_step,
+            confirm,
+            back,
+            frame: UiInputFrame {
+                pointer: UiPointer::sample_host(ui),
+                keyboard_pressed: keyboard_step != 0 || confirm || back,
+                pad: UiPadInput::read(input),
+                ..UiInputFrame::default()
+            },
         }
     }
 }
@@ -124,6 +171,7 @@ pub(crate) struct Pal4StartMenuDirector {
     load_layout: Option<ComRc<IUiLayoutHandle>>,
     main_tree: Rc<RefCell<Option<UiTree>>>,
     load_tree: Rc<RefCell<Option<UiTree>>>,
+    load_navigation: Rc<RefCell<LoadNavigation>>,
     gallery: Rc<RefCell<Option<PictureGallery>>>,
     movies: Rc<RefCell<Option<MovieGallery>>>,
     quiz: Rc<RefCell<Option<TitleQuiz>>>,
@@ -204,7 +252,7 @@ impl Pal4StartMenuDirector {
                 None
             }
         };
-        let mut load_tree = load_layout.as_ref().map(build_ui_tree);
+        let mut load_tree = load_layout.as_ref().map(build_load_tree);
         if let Some(tree) = &mut load_tree {
             for hidden in ["ImgSelectMask", "StaticSelectMask"] {
                 if let Some(node) = tree.find_mut(hidden) {
@@ -225,6 +273,7 @@ impl Pal4StartMenuDirector {
             load_layout,
             main_tree: Rc::new(RefCell::new(main_tree)),
             load_tree: Rc::new(RefCell::new(load_tree)),
+            load_navigation: Rc::default(),
             gallery: Rc::new(RefCell::new(gallery)),
             movies: Rc::new(RefCell::new(movies)),
             quiz: Rc::new(RefCell::new(quiz)),
@@ -317,6 +366,7 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         let load_layout = self.load_layout.clone();
         let main_tree = self.main_tree.clone();
         let load_tree = self.load_tree.clone();
+        let load_navigation = self.load_navigation.clone();
         let gallery = self.gallery.clone();
         let movies = self.movies.clone();
         let quiz = self.quiz.clone();
@@ -346,7 +396,17 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                     if let (Some(layout), Some(tree)) =
                         (&load_layout, load_tree.borrow_mut().as_mut())
                     {
-                        paint_load(&paint_ui, layout, tree, &rows, &state, &service);
+                        let input = LoadInput::read(&paint_ui, &*gallery_input.borrow());
+                        paint_load(
+                            &paint_ui,
+                            layout,
+                            tree,
+                            &rows,
+                            &state,
+                            &mut load_navigation.borrow_mut(),
+                            input,
+                            |id| play_button_click(layout, id, &service),
+                        );
                     } else {
                         missing(
                             &paint_ui,
@@ -380,7 +440,6 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                         "PAL4 start menu: layout MainWindow.xml not found.",
                     );
                 }
-                end_press(&paint_ui);
             }),
         );
     }
@@ -393,6 +452,49 @@ fn missing(ui: &ComRc<IUiHost>, message: &str) {
 
 fn fit(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>) -> (Rect, f32) {
     Rect::viewport(ui).fit(layout.native_width() as f32, layout.native_height() as f32)
+}
+
+fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
+    let mut tree = build_ui_tree(layout);
+    let list = NativeLayout(Some(layout.clone())).rect("List");
+    if list.w <= 0. || list.h <= 0. {
+        log::warn!("PAL4 title load browser is missing its List bounds");
+        return tree;
+    }
+    let mut area = UiNode::new(
+        LOAD_SCROLL,
+        "SaveList",
+        UiRect::new(list.x, list.y, list.w, list.h),
+        ControlKind::ScrollArea {
+            value: 0.,
+            max: LOAD_LAST_FIRST as f32,
+        },
+    );
+    let mut button = |id, name, bounds: Rect| {
+        let mut node = UiNode::new(
+            id,
+            name,
+            UiRect::new(bounds.x - list.x, bounds.y - list.y, bounds.w, bounds.h),
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        );
+        node.press_on_hover_while_held = true;
+        area.children.push(node);
+    };
+    for row in 0..LOAD_VISIBLE_ROWS {
+        button(
+            LOAD_SLOT + row as u32 + 1,
+            "SaveSlot",
+            SaveRows::row(list, row),
+        );
+    }
+    button(LOAD_UP, "SaveListUp", SaveRows::arrow(list, 0));
+    button(LOAD_DOWN, "SaveListDown", SaveRows::arrow(list, 1));
+    tree.push_root(area);
+    tree
 }
 
 fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
@@ -507,71 +609,152 @@ fn paint_main(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_load(
     ui: &ComRc<IUiHost>,
     layout: &ComRc<IUiLayoutHandle>,
     tree: &mut UiTree,
     rows: &SaveRows,
     state: &RefCell<State>,
-    service: &ComRc<IPal4Service>,
+    navigation: &mut LoadNavigation,
+    input: LoadInput,
+    play_click: impl Fn(u32),
 ) {
     let (fitted, scale) = fit(ui, layout);
     if scale <= 0. {
         return;
     }
-    let art = NativeLayout(Some(layout.clone()));
-    let list = art.rect("List");
-    let x = (ui.mouse_pos_x() - fitted.x) / scale;
-    let y = (ui.mouse_pos_y() - fitted.y) / scale;
-    let down = ui.mouse_down(0);
-    let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
-    for event in events {
-        if let UiEvent::Clicked { id, name } = event {
-            state.borrow_mut().load_click(&name);
-            play_button_click(layout, id, service);
-        }
-    }
-
-    let (slots, page, first, selected) = {
+    let (slots, page, first) = {
         let state = state.borrow();
-        (state.slots.clone(), state.page, state.first, state.selected)
+        (state.slots.clone(), state.page, state.first)
     };
+    if let Some(area) = tree.node_mut(LOAD_SCROLL) {
+        area.enabled = slots.is_some();
+        if let ControlKind::ScrollArea { value, .. } = &mut area.kind {
+            *value = first as f32;
+        }
+        for (row, node) in area
+            .children
+            .iter_mut()
+            .take(LOAD_VISIBLE_ROWS as usize)
+            .enumerate()
+        {
+            node.enabled = slots.is_some();
+            node.id = LOAD_SLOT + (page * LOAD_PAGE_SIZE + first + row as i32 + 1) as u32;
+        }
+        for arrow in area.children.iter_mut().skip(LOAD_VISIBLE_ROWS as usize) {
+            arrow.enabled = slots.is_some();
+        }
+    }
+    let origin = [fitted.x, fitted.y];
+    let routed = navigation.router.route(tree, input.frame, true);
+    let keyboard = routed.mode == Some(UiInputMode::Keyboard);
+    let show_focus = keyboard || routed.mode == Some(UiInputMode::Pad);
+    let cancel = routed.back || (keyboard && input.back);
+    let mut order: Vec<_> = tree
+        .node(LOAD_SCROLL)
+        .into_iter()
+        .flat_map(|area| area.children.iter().map(|node| node.id))
+        .collect();
+    order.extend(PAGES.iter().filter_map(|name| tree.find_id(name)));
+    if let Some(close) = find_load_close(tree.roots()) {
+        order.push(close);
+    }
+    if let Some([x, y]) = routed.focus_pointer
+        && let Some(id) = tree.pointer_target(origin, scale, x, y)
+    {
+        navigation.focus.select(tree, &order, id);
+    }
+    let [x, y] = routed.direction;
+    let step = if keyboard {
+        input.keyboard_step
+    } else if y != 0 {
+        -isize::from(y)
+    } else {
+        isize::from(x)
+    };
+    if step != 0 {
+        navigation.focus.step(tree, &order, step, true);
+    } else if show_focus && navigation.focus.selected(tree, &order).is_none() {
+        navigation.focus.step(tree, &order, 0, false);
+    }
+    navigation.focus.sync(tree, &order, show_focus);
+    if cancel {
+        state.borrow_mut().load = false;
+        tree.reset_pointer();
+    }
+    let activate = (!cancel && (routed.confirm || (keyboard && input.confirm)))
+        .then(|| navigation.focus.selected(tree, &order))
+        .flatten();
+    let pointer = if cancel {
+        UiPointer::disabled()
+    } else {
+        routed.pointer
+    };
+    let (frame, events) = tree.update_frame(ui, origin, [scale; 2], pointer, activate);
+    for event in &events {
+        if let UiEvent::Clicked { id, name } = event
+            && *id < LOAD_SCROLL
+        {
+            state.borrow_mut().load_click(name);
+            play_click(*id);
+        }
+    }
+    tree.paint_frame(ui, &frame);
     let Some(slots) = slots else { return };
-    rows.paint(
-        ui, &slots, list, page, first, selected, fitted.x, fitted.y, scale,
-    );
-    for visible in 0..4 {
-        let index = first + visible;
-        let slot = page * 10 + index + 1;
-        let rect = SaveRows::row(list, visible);
-        track_press(ui, SLOT_KEY + slot, rect.contains(x, y), down, || {
-            state
-                .borrow_mut()
-                .click_row(index, slot, slots.status(slot) == 1);
-        });
-    }
-    for direction in 0..2 {
-        let rect = SaveRows::arrow(list, direction);
-        track_press(
-            ui,
-            SLOT_KEY + 201 + direction,
-            rect.contains(x, y),
-            down,
-            || {
-                let mut state = state.borrow_mut();
-                state.first = (state.first + if direction == 0 { -1 } else { 1 }).clamp(0, 6);
-            },
+    let (page, first, selected) = {
+        let state = state.borrow();
+        (state.page, state.first, state.selected)
+    };
+    if let Some(area) = tree.node(LOAD_SCROLL) {
+        let list = Rect {
+            x: area.rect.x,
+            y: area.rect.y,
+            w: area.rect.width,
+            h: area.rect.height,
+        };
+        rows.paint(
+            ui, &slots, list, page, first, selected, fitted.x, fitted.y, scale,
         );
-    }
-    if list.contains(x, y) {
-        let wheel = ui.mouse_wheel();
-        if wheel > 0. {
-            state.borrow_mut().first = (first - 1).max(0);
-        }
-        if wheel < 0. {
-            state.borrow_mut().first = (first + 1).min(6);
+        if show_focus
+            && let Some(id) = navigation.focus.selected(tree, &order)
+            && area.children.iter().any(|child| child.id == id)
+            && let Some(rect) = tree.screen_rect(id, origin, scale)
+        {
+            ui.draw_outline(rect, 2. * scale, [1., 0.9, 0.55, 1.]);
         }
     }
+    // The title browser displays row and arrow changes on the next frame.
+    let mut wheel_first = None;
+    for event in events {
+        match event {
+            UiEvent::Clicked { id: LOAD_UP, .. } => state.borrow_mut().first = (first - 1).max(0),
+            UiEvent::Clicked { id: LOAD_DOWN, .. } => {
+                state.borrow_mut().first = (first + 1).min(LOAD_LAST_FIRST)
+            }
+            UiEvent::Clicked { id, .. } if id > LOAD_SLOT => {
+                let slot = (id - LOAD_SLOT) as i32;
+                let row = (slot - 1) % LOAD_PAGE_SIZE;
+                state
+                    .borrow_mut()
+                    .click_row(row, slot, slots.status(slot) == 1);
+            }
+            UiEvent::ScrollChanged {
+                id: LOAD_SCROLL,
+                value,
+                ..
+            } => wheel_first = Some(value as i32),
+            _ => {}
+        }
+    }
+    if let Some(first) = wheel_first {
+        state.borrow_mut().first = first;
+    }
+    if !state.borrow().load {
+        tree.reset_pointer();
+        *navigation = LoadNavigation::default();
+    }
+    let art = NativeLayout(Some(layout.clone()));
     for (page_index, name) in PAGES.iter().enumerate() {
         let anchor = art.draw_rect(name).unwrap_or(Rect {
             x: layout.native_width() as f32 * 0.25,
@@ -600,9 +783,220 @@ fn paint_load(
     }
 }
 
+fn find_load_close(nodes: &[UiNode]) -> Option<u32> {
+    nodes
+        .iter()
+        .filter(|node| node.visible && node.enabled)
+        .find_map(|node| {
+            if matches!(node.kind, ControlKind::Button { .. }) && load_close_button(&node.name) {
+                Some(node.id)
+            } else {
+                find_load_close(&node.children)
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        loaders::cegui::ui_layout_handle::UiLayoutHandle,
+        openpal4::platforms::tests::UnrenderedFactory,
+    };
+    use mini_fs::{MiniFs, RamFs};
+    use radiance_scripting::services::{
+        texture_cache::ImguiTextureCache,
+        ui_host_recording::{RecordingUiHost, UiCall},
+    };
+
+    fn load_browser_layout() -> ComRc<IUiLayoutHandle> {
+        let mut files = RamFs::new();
+        files.touch(
+            LOAD_LAYOUT.trim_start_matches('/'),
+            br#"<GUILayout>
+                <Window Type="DefaultWindow" Name="List">
+                    <Property Name="UnifiedAreaRect" Value="{{0,10},{0,20},{0,650},{0,420}}" />
+                </Window>
+            </GUILayout>"#
+                .as_slice(),
+        );
+        let vfs = MiniFs::new(false).mount("/", files);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        UiLayoutHandle::try_create(&vfs, LOAD_LAYOUT, cache).unwrap()
+    }
+
+    #[test]
+    fn title_load_browser_pointer_and_draw_baseline() {
+        let layout = load_browser_layout();
+        assert_eq!((layout.native_width(), layout.native_height()), (800, 600));
+        let rows = SaveRows::new(Some(layout.clone()), "ImgSelectMask");
+
+        for ((width, height), origin, scale) in [((800, 600), 0., 1.), ((1800, 1200), 100., 2.)] {
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let state = RefCell::new(State {
+                load: true,
+                ..State::default()
+            });
+            state.borrow_mut().open_load(Pal4SaveSlots::empty());
+            let mut tree = build_load_tree(&layout);
+            let mut navigation = LoadNavigation::default();
+            let mut frame = |x, y, down, wheel| {
+                *recorder.mouse_pos.borrow_mut() = (origin + x * scale, y * scale);
+                recorder.mouse_clicked_buttons.borrow_mut()[0] =
+                    down && !*recorder.mouse_is_down.borrow();
+                recorder.set_mouse_down(down);
+                recorder.set_mouse_wheel(wheel);
+                recorder.calls.borrow_mut().clear();
+                let input = LoadInput {
+                    frame: UiInputFrame {
+                        pointer: UiPointer::sample_host(&ui),
+                        ..UiInputFrame::default()
+                    },
+                    ..LoadInput::default()
+                };
+                paint_load(
+                    &ui,
+                    &layout,
+                    &mut tree,
+                    &rows,
+                    &state,
+                    &mut navigation,
+                    input,
+                    |_| {
+                        panic!("fixture has no layout buttons");
+                    },
+                );
+            };
+
+            frame(0., 0., false, 0.);
+            {
+                let calls = recorder.calls.borrow();
+                assert!(calls.contains(&UiCall::ClipRect {
+                    x0: origin + 10. * scale,
+                    y0: 20. * scale,
+                    x1: origin + 650. * scale,
+                    y1: 420. * scale,
+                }));
+                let numbers: Vec<_> = calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    numbers,
+                    ["1", "2", "3", "4"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| (
+                            origin + 19. * scale,
+                            (81. + i as f32 * 91.) * scale,
+                            label
+                        ))
+                        .collect::<Vec<_>>(),
+                );
+            }
+
+            frame(40., 150., true, 0.);
+            frame(0., 0., false, 0.);
+            assert_eq!(state.borrow().selected, 0);
+
+            // The existing title browser can acquire a row while already held.
+            frame(0., 0., true, 0.);
+            frame(40., 150., true, 0.);
+            assert_eq!(state.borrow().selected, 0);
+            frame(40., 150., false, 0.);
+            assert_eq!(state.borrow().selected, 1);
+            assert!(matches!(state.borrow().intent, Intent::None));
+
+            frame(0., 0., false, -1.);
+            assert_eq!(state.borrow().first, 0);
+            for _ in 0..7 {
+                frame(40., 150., false, -1.);
+            }
+            assert_eq!(state.borrow().first, 6);
+            frame(630., 30., true, 0.);
+            frame(630., 30., false, 0.);
+            assert_eq!(state.borrow().first, 5);
+
+            frame(40., 55., true, 0.);
+            frame(40., 55., true, -1.);
+            assert_eq!(state.borrow().first, 6);
+            frame(40., 55., false, 0.);
+            assert_eq!(
+                state.borrow().selected,
+                1,
+                "a rebound row must not activate"
+            );
+            assert_eq!(recorder.press_latch.get(), -1);
+        }
+    }
+
+    #[test]
+    fn title_load_browser_routes_pad_selection_and_keyboard_cancel() {
+        let layout = load_browser_layout();
+        let rows = SaveRows::new(Some(layout.clone()), "ImgSelectMask");
+        let state = RefCell::new(State {
+            load: true,
+            ..State::default()
+        });
+        state.borrow_mut().open_load(Pal4SaveSlots::empty());
+        let mut tree = build_load_tree(&layout);
+        let mut navigation = LoadNavigation::default();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let mut frame = |input| {
+            paint_load(
+                &ui,
+                &layout,
+                &mut tree,
+                &rows,
+                &state,
+                &mut navigation,
+                input,
+                |_| {
+                    panic!("fixture has no layout buttons");
+                },
+            );
+        };
+        let down = || LoadInput {
+            frame: UiInputFrame {
+                pad: UiPadInput {
+                    direction: [0, -1],
+                    ..UiPadInput::default()
+                },
+                ..UiInputFrame::default()
+            },
+            ..LoadInput::default()
+        };
+        frame(down());
+        frame(down());
+        frame(LoadInput {
+            frame: UiInputFrame {
+                pad: UiPadInput {
+                    confirm: true,
+                    ..UiPadInput::default()
+                },
+                ..UiInputFrame::default()
+            },
+            ..LoadInput::default()
+        });
+        assert_eq!(state.borrow().selected, 1);
+        assert!(matches!(state.borrow().intent, Intent::None));
+        frame(LoadInput {
+            frame: UiInputFrame {
+                keyboard_pressed: true,
+                ..UiInputFrame::default()
+            },
+            back: true,
+            ..LoadInput::default()
+        });
+        assert!(!state.borrow().load);
+    }
 
     #[test]
     fn native_start_menu_intents_and_load_browser() {
@@ -614,10 +1008,13 @@ mod tests {
         assert!(!state.load);
         assert!(state.main_click("BtnLoadGame", true));
         assert!(state.load);
+        state.first = 5;
+        state.click_row(7, 8, true);
         state.load_click("BtnLoad9");
         assert_eq!(state.page, 9);
         assert_eq!(state.first, 0);
         assert_eq!(state.selected, -1);
+        assert!(!state.row_armed);
         state.load_click("BtnClose");
         assert!(!state.load);
         state.main_click("BtnMovie", true);

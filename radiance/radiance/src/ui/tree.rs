@@ -1,16 +1,18 @@
 //! Retained UI node tree, pointer interaction, and `IUiTree` COM object.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crosscom::ComRc;
 
 use crate::comdef::{IUiHost, IUiTreeImpl};
 
+use super::list_box::ListBoxFrame;
+use super::scrollbar::ScrollBarFrame;
 use super::surface::{UiSurface, draw_visual, draw_visual_scaled};
 use super::widgets::{
-    ListBoxRow, ListBoxStyle, ScrollTextMetrics, caption_pixel_size, caption_scroll_range,
-    draw_colored_prompt, draw_scroll_text, render_list_box, scroll_text_lines,
-    vertically_centered_caption_geometry,
+    ListBoxStyle, ScrollTextMetrics, caption_pixel_size, caption_scroll_range, draw_colored_prompt,
+    draw_scroll_text, scroll_text_lines, vertically_centered_caption_geometry,
 };
 use super::{StateVisuals, ThumbVisual, UiRect, UiVisual};
 
@@ -119,6 +121,11 @@ pub enum ScrollBarPart {
 pub enum ControlKind {
     Panel,
     Static,
+    /// A wheel-only scroll region with one step per frame containing wheel input.
+    ScrollArea {
+        value: f32,
+        max: f32,
+    },
     Button {
         hover_sound: Option<u32>,
         click_sound: Option<u32>,
@@ -196,6 +203,7 @@ pub enum UiEvent {
 /// Single node in a retained [`UiTree`].
 #[derive(Clone, Debug)]
 pub struct UiNode {
+    /// Stable identifier, unique within this node's tree.
     pub id: u32,
     pub name: String,
     pub rect: UiRect,
@@ -205,6 +213,8 @@ pub struct UiNode {
     pub hovered: bool,
     /// Keep a button's press capture when dragged out, but stop drawing its pressed skin.
     pub press_visual_requires_hover: bool,
+    /// Allow a held pointer with no captured node to acquire this control on entry.
+    pub press_on_hover_while_held: bool,
     pub visual: UiVisual,
     pub state_visuals: Option<StateVisuals>,
     pub overlay: UiVisual,
@@ -230,6 +240,7 @@ impl UiNode {
             focused: false,
             hovered: false,
             press_visual_requires_hover: false,
+            press_on_hover_while_held: false,
             visual: UiVisual::None,
             state_visuals: None,
             overlay: UiVisual::None,
@@ -651,6 +662,22 @@ pub struct UiTree {
     prev_down: bool,
 }
 
+/// Transient layout and interaction visuals prepared by [`UiTree::update_frame`].
+pub struct UiTreeFrame {
+    origin: [f32; 2],
+    scale: [f32; 2],
+    hovered: Option<u32>,
+    pressed: Option<u32>,
+    widgets: HashMap<u32, WidgetFrame>,
+    radio_selection: Option<(u32, Vec<u32>)>,
+}
+
+enum WidgetFrame {
+    ScrollBar(ScrollBarFrame),
+    ListBox(ListBoxFrame),
+    ScrollText(ScrollTextFrame),
+}
+
 impl UiTree {
     pub fn from_roots(roots: Vec<UiNode>) -> Self {
         Self {
@@ -959,6 +986,28 @@ impl UiTree {
         pointer: UiPointer,
         activate: Option<u32>,
     ) -> Vec<UiEvent> {
+        let (frame, events) = self.update_frame(surface, origin, scale, pointer, activate);
+        for event in &events {
+            if let UiEvent::SoundRequested { sound_id } = event {
+                surface.play_sound(*sound_id);
+            }
+        }
+        self.paint_frame(surface, &frame);
+        events
+    }
+
+    /// Advance the tree once, using `surface` for text metrics and frame timing.
+    /// No drawing or sound playback occurs here. The caller handles returned
+    /// events, including any [`UiEvent::SoundRequested`], exactly once.
+    /// `activate` optionally routes a logical activation through the button click path.
+    pub fn update_frame(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: [f32; 2],
+        pointer: UiPointer,
+        activate: Option<u32>,
+    ) -> (UiTreeFrame, Vec<UiEvent>) {
         let mut events = Vec::new();
 
         // Topmost interactive node under pointer.
@@ -972,7 +1021,6 @@ impl UiTree {
                         ..
                     } = node.kind
                     {
-                        surface.play_sound(sound_id);
                         events.push(UiEvent::SoundRequested { sound_id });
                     }
                 }
@@ -980,7 +1028,13 @@ impl UiTree {
             self.last_hovered_id = hovered_id;
         }
 
-        if pointer.clicked {
+        if pointer.clicked
+            || (pointer.down
+                && self.pressed_id.is_none()
+                && hovered_id
+                    .and_then(|id| self.node(id))
+                    .is_some_and(|node| node.press_on_hover_while_held))
+        {
             self.pressed_id = hovered_id;
         }
 
@@ -1006,6 +1060,17 @@ impl UiTree {
                 let delta = -pointer.wheel;
                 if let Some(node) = self.node_mut(scroll_target) {
                     match &mut node.kind {
+                        ControlKind::ScrollArea { value, max } => {
+                            let next = (*value + delta.signum()).clamp(0.0, *max);
+                            if next != *value {
+                                *value = next;
+                                events.push(UiEvent::ScrollChanged {
+                                    id: node.id,
+                                    name: node.name.clone(),
+                                    value: next,
+                                });
+                            }
+                        }
                         ControlKind::ScrollBar {
                             vertical,
                             min,
@@ -1051,22 +1116,25 @@ impl UiTree {
 
         let clicked_id = clicked_id.or_else(|| activate.filter(|&id| self.can_activate_button(id)));
 
-        // Render every root recursively.
-        let pressed_id = self.pressed_id;
+        let mut frame = UiTreeFrame {
+            origin,
+            scale,
+            hovered: hovered_id,
+            pressed: self.pressed_id,
+            widgets: HashMap::new(),
+            radio_selection: None,
+        };
+        let mut update = FrameUpdate {
+            surface,
+            dt: surface.delta_time(),
+            pointer,
+            clicked: clicked_id,
+            events: &mut events,
+            frame: &mut frame,
+        };
         let use_local_offset = self.root_uses_local_offset;
         for root in &mut self.roots {
-            render_node(
-                root,
-                surface,
-                origin,
-                use_local_offset,
-                scale,
-                pointer,
-                hovered_id,
-                pressed_id,
-                clicked_id,
-                &mut events,
-            );
+            update.node(root, origin, use_local_offset);
         }
 
         // Synchronize radio-button groups if a radio button was clicked.
@@ -1076,11 +1144,28 @@ impl UiTree {
                 _ => None,
             });
             if let Some(group_id) = group {
-                select_radio_in_group(&mut self.roots, group_id, cid);
+                let mut before_sync = Vec::new();
+                select_radio_in_group(&mut self.roots, group_id, cid, &mut before_sync);
+                frame.radio_selection = Some((group_id, before_sync));
             }
         }
 
-        events
+        (frame, events)
+    }
+
+    /// Draw a frame without changing interaction state or playing sounds.
+    /// Use the same tree and layout as in `update_frame`; prepare a new frame
+    /// after changing the node structure, geometry, visibility, or scrollable content.
+    pub fn paint_frame(&self, surface: &dyn UiSurface, frame: &UiTreeFrame) {
+        for root in &self.roots {
+            paint_node(
+                root,
+                surface,
+                frame.origin,
+                self.root_uses_local_offset,
+                frame,
+            );
+        }
     }
 
     fn hit_test_interactive(
@@ -1149,7 +1234,8 @@ fn is_interactive_kind(kind: &ControlKind) -> bool {
 fn is_scrollable_kind(kind: &ControlKind) -> bool {
     matches!(
         kind,
-        ControlKind::ScrollBar { .. }
+        ControlKind::ScrollArea { .. }
+            | ControlKind::ScrollBar { .. }
             | ControlKind::ScrollText { .. }
             | ControlKind::ListBox { .. }
     )
@@ -1194,36 +1280,119 @@ fn active_button(node: &UiNode, id: u32) -> bool {
             || node.children.iter().any(|child| active_button(child, id)))
 }
 
-fn select_radio_in_group(nodes: &mut [UiNode], group_id: u32, selected_id: u32) {
+fn select_radio_in_group(
+    nodes: &mut [UiNode],
+    group_id: u32,
+    selected_id: u32,
+    before_sync: &mut Vec<u32>,
+) {
     for node in nodes {
         if let ControlKind::RadioButton { group, selected } = &mut node.kind {
             if *group == group_id {
+                if *selected {
+                    before_sync.push(node.id);
+                }
                 *selected = node.id == selected_id;
             }
         }
-        select_radio_in_group(&mut node.children, group_id, selected_id);
+        select_radio_in_group(&mut node.children, group_id, selected_id, before_sync);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_node(
-    node: &mut UiNode,
-    surface: &dyn UiSurface,
+struct FrameUpdate<'a> {
+    surface: &'a dyn UiSurface,
+    dt: f32,
+    pointer: UiPointer,
+    clicked: Option<u32>,
+    events: &'a mut Vec<UiEvent>,
+    frame: &'a mut UiTreeFrame,
+}
+
+impl FrameUpdate<'_> {
+    fn node(&mut self, node: &mut UiNode, origin: [f32; 2], local_offset: bool) {
+        if !node.visible {
+            return;
+        }
+        let scale_xy = self.frame.scale;
+        let scale = scale_xy[0].min(scale_xy[1]);
+        let rect = frame_rect(node, origin, local_offset, scale_xy);
+        node.hovered = self.frame.hovered == Some(node.id);
+        let clicked = node.enabled && self.clicked == Some(node.id);
+        match &mut node.kind {
+            ControlKind::Button { click_sound, .. } if clicked => {
+                if let Some(sound_id) = *click_sound {
+                    self.events.push(UiEvent::SoundRequested { sound_id });
+                }
+                self.clicked(node);
+            }
+            ControlKind::CheckBox { checked } if clicked => {
+                *checked = !*checked;
+                self.clicked(node);
+            }
+            ControlKind::RadioButton { selected, .. } if clicked => {
+                *selected = true;
+                self.clicked(node);
+            }
+            ControlKind::ScrollBar { value, .. } => {
+                let prev_value = *value;
+                let frame =
+                    ScrollBarFrame::new(&node.kind, rect, scale, node.enabled, self.pointer);
+                if let Some(sound_id) = frame.update(&mut node.kind, self.pointer, self.dt) {
+                    self.events.push(UiEvent::SoundRequested { sound_id });
+                }
+                if let ControlKind::ScrollBar { value, .. } = node.kind
+                    && (value - prev_value).abs() > f32::EPSILON
+                {
+                    self.events.push(UiEvent::ScrollChanged {
+                        id: node.id,
+                        name: node.name.clone(),
+                        value,
+                    });
+                }
+                self.frame
+                    .widgets
+                    .insert(node.id, WidgetFrame::ScrollBar(frame));
+            }
+            ControlKind::ListBox { .. } => {
+                let frame = ListBoxFrame::update(node, rect, scale, self.pointer, self.events);
+                self.frame
+                    .widgets
+                    .insert(node.id, WidgetFrame::ListBox(frame));
+            }
+            ControlKind::ScrollText { .. } => {
+                let frame = ScrollTextFrame::layout(node, self.surface, rect, scale);
+                frame.update_before_children(node);
+                for child in &mut node.children {
+                    self.node(child, [rect.x, rect.y], true);
+                }
+                ScrollTextFrame::update_after_children(node);
+                self.frame
+                    .widgets
+                    .insert(node.id, WidgetFrame::ScrollText(frame));
+                return;
+            }
+            _ => {}
+        }
+        for child in &mut node.children {
+            self.node(child, [rect.x, rect.y], true);
+        }
+    }
+
+    fn clicked(&mut self, node: &UiNode) {
+        self.events.push(UiEvent::Clicked {
+            id: node.id,
+            name: node.name.clone(),
+        });
+    }
+}
+
+fn frame_rect(
+    node: &UiNode,
     origin: [f32; 2],
     use_local_offset: bool,
     scale_xy: [f32; 2],
-    pointer: UiPointer,
-    hovered_id: Option<u32>,
-    pressed_id: Option<u32>,
-    clicked_id: Option<u32>,
-    events: &mut Vec<UiEvent>,
-) {
-    if !node.visible {
-        return;
-    }
-
-    let scale = scale_xy[0].min(scale_xy[1]);
-    let rect = if use_local_offset {
+) -> UiRect {
+    if use_local_offset {
         node.rect.scaled_xy(origin, scale_xy)
     } else {
         UiRect::new(
@@ -1232,15 +1401,28 @@ fn render_node(
             node.rect.width * scale_xy[0],
             node.rect.height * scale_xy[1],
         )
-    };
-    let hovered = hovered_id == Some(node.id);
-    let pressed = pressed_id == Some(node.id);
-    let pressed_visual = pressed && (!node.press_visual_requires_hover || hovered);
-    let clicked = clicked_id == Some(node.id);
-    node.hovered = hovered;
+    }
+}
 
-    match &mut node.kind {
-        ControlKind::Panel | ControlKind::Static => {
+fn paint_node(
+    node: &UiNode,
+    surface: &dyn UiSurface,
+    origin: [f32; 2],
+    use_local_offset: bool,
+    frame: &UiTreeFrame,
+) {
+    if !node.visible {
+        return;
+    }
+    let scale_xy = frame.scale;
+    let scale = scale_xy[0].min(scale_xy[1]);
+    let rect = frame_rect(node, origin, use_local_offset, scale_xy);
+    let hovered = frame.hovered == Some(node.id);
+    let pressed = frame.pressed == Some(node.id);
+    let pressed_visual = pressed && (!node.press_visual_requires_hover || hovered);
+
+    match &node.kind {
+        ControlKind::Panel | ControlKind::Static | ControlKind::ScrollArea { .. } => {
             if let Some(states) = &node.state_visuals {
                 let visual = states.pick(node.enabled, false, false, node.focused);
                 draw_visual_scaled(surface, visual, rect, scale);
@@ -1248,11 +1430,7 @@ fn render_node(
                 draw_visual_scaled(surface, &node.visual, rect, scale);
             }
         }
-        ControlKind::Button {
-            click_sound,
-            selected,
-            ..
-        } => {
+        ControlKind::Button { selected, .. } => {
             if let Some(states) = &node.state_visuals {
                 let visual = if *selected && node.enabled {
                     states.pick(true, true, hovered, true)
@@ -1263,25 +1441,8 @@ fn render_node(
             } else {
                 draw_visual_scaled(surface, &node.visual, rect, scale);
             }
-            if clicked && node.enabled {
-                if let Some(sound_id) = *click_sound {
-                    surface.play_sound(sound_id);
-                    events.push(UiEvent::SoundRequested { sound_id });
-                }
-                events.push(UiEvent::Clicked {
-                    id: node.id,
-                    name: node.name.clone(),
-                });
-            }
         }
         ControlKind::CheckBox { checked } => {
-            if clicked && node.enabled {
-                *checked = !*checked;
-                events.push(UiEvent::Clicked {
-                    id: node.id,
-                    name: node.name.clone(),
-                });
-            }
             if let Some(states) = &node.state_visuals {
                 let visual = states.pick(node.enabled, pressed || *checked, hovered, *checked);
                 draw_visual(surface, visual, rect);
@@ -1289,389 +1450,44 @@ fn render_node(
                 draw_visual(surface, &node.visual, rect);
             }
         }
-        ControlKind::RadioButton { selected, .. } => {
-            if clicked && node.enabled {
-                *selected = true;
-                events.push(UiEvent::Clicked {
-                    id: node.id,
-                    name: node.name.clone(),
-                });
-            }
+        ControlKind::RadioButton { group, selected } => {
+            // The combined renderer painted radio buttons before group synchronization.
+            let selected = match &frame.radio_selection {
+                Some((changed, before_sync)) if changed == group => before_sync.contains(&node.id),
+                _ => *selected,
+            };
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, pressed || *selected, hovered, *selected);
+                let visual = states.pick(node.enabled, pressed || selected, hovered, selected);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
             }
         }
-        ControlKind::ScrollBar {
-            vertical,
-            min,
-            max,
-            value,
-            step,
-            page,
-            up,
-            down,
-            end_size,
-            thumb,
-            thumb_len,
-            click_sound,
-            active_part,
-            repeat_timer,
-            thumb_start,
-            track_pad_start,
-            track_pad_end,
-            track_cross,
-            thumb_cross,
-        } => {
-            let prev_value = *value;
-            let end = *end_size * scale;
-            let pad_start = *track_pad_start * scale + end;
-            let pad_end = *track_pad_end * scale + end;
-            let track_origin = if *vertical {
-                rect.y + pad_start
-            } else {
-                rect.x + pad_start
-            };
-            let track_span =
-                (if *vertical { rect.height } else { rect.width } - pad_start - pad_end).max(0.0);
-            let track_rect = match *track_cross {
-                Some((off, size)) if *vertical => {
-                    UiRect::new(rect.x + off * scale, track_origin, size * scale, track_span)
-                }
-                Some((off, size)) => {
-                    UiRect::new(track_origin, rect.y + off * scale, track_span, size * scale)
-                }
-                None => rect,
-            };
-            draw_visual(surface, &node.visual, track_rect);
-            let t_len = (*thumb_len * scale).clamp(1.0, track_span.max(1.0));
-            let travel = (track_span - t_len).max(0.0);
-            let range = (*max - *min).max(0.0);
-            let bar_enabled = node.enabled && range > 0.0 && travel > 0.0;
-            let delta = surface.delta_time();
-
-            let thumb_pos_for = |val: f32| -> f32 {
-                if range > 0.0 {
-                    track_origin + ((val - *min) / range).clamp(0.0, 1.0) * travel
-                } else {
-                    track_origin
-                }
-            };
-            let thumb_rect_at = |pos: f32| -> UiRect {
-                match (*vertical, *thumb_cross) {
-                    (true, Some((off, size))) => {
-                        UiRect::new(rect.x + off * scale, pos, size * scale, t_len)
-                    }
-                    (true, None) => UiRect::new(rect.x, pos, rect.width, t_len),
-                    (false, Some((off, size))) => {
-                        UiRect::new(pos, rect.y + off * scale, t_len, size * scale)
-                    }
-                    (false, None) => UiRect::new(pos, rect.y, t_len, rect.height),
-                }
-            };
-            let thumb_pos = thumb_pos_for(*value);
-            let thumb_rect = thumb_rect_at(thumb_pos);
-
-            let up_rect = if *vertical {
-                UiRect::new(rect.x, rect.y, rect.width, end)
-            } else {
-                UiRect::new(rect.x, rect.y, end, rect.height)
-            };
-            let down_rect = if *vertical {
-                UiRect::new(rect.x, rect.y + rect.height - end, rect.width, end)
-            } else {
-                UiRect::new(rect.x + rect.width - end, rect.y, end, rect.height)
-            };
-
-            let cursor = if *vertical { pointer.y } else { pointer.x };
-            let thumb_hovered = bar_enabled && thumb_rect.contains(pointer.x, pointer.y);
-            let up_hovered =
-                bar_enabled && end > 0.0 && up.is_some() && up_rect.contains(pointer.x, pointer.y);
-            let down_hovered = bar_enabled
-                && end > 0.0
-                && down.is_some()
-                && down_rect.contains(pointer.x, pointer.y);
-
-            if !bar_enabled || !pointer.down {
-                *active_part = None;
-            } else if pointer.clicked {
-                if thumb_hovered {
-                    *active_part = Some(ScrollBarPart::Thumb);
-                    *thumb_start = (cursor, *value);
-                    if let Some(sound_id) = *click_sound {
-                        surface.play_sound(sound_id);
-                        events.push(UiEvent::SoundRequested { sound_id });
-                    }
-                } else if up_hovered {
-                    *active_part = Some(ScrollBarPart::Step(-1));
-                    *repeat_timer = 0.3;
-                    *value = (*value - (*step).max(1.0)).clamp(*min, *max);
-                    if let Some(sound_id) = *click_sound {
-                        surface.play_sound(sound_id);
-                        events.push(UiEvent::SoundRequested { sound_id });
-                    }
-                } else if down_hovered {
-                    *active_part = Some(ScrollBarPart::Step(1));
-                    *repeat_timer = 0.3;
-                    *value = (*value + (*step).max(1.0)).clamp(*min, *max);
-                    if let Some(sound_id) = *click_sound {
-                        surface.play_sound(sound_id);
-                        events.push(UiEvent::SoundRequested { sound_id });
-                    }
-                } else if rect.contains(pointer.x, pointer.y) {
-                    let dir = if cursor < thumb_pos { -1 } else { 1 };
-                    *active_part = Some(ScrollBarPart::Page(dir));
-                    *repeat_timer = 0.3;
-                    *value = (*value + dir as f32 * (*page).max(1.0)).clamp(*min, *max);
-                }
-            } else if let Some(part) = *active_part {
-                match part {
-                    ScrollBarPart::Thumb => {
-                        let (grab, start_val) = *thumb_start;
-                        let delta_val =
-                            f64::from(cursor - grab) * f64::from(range) / f64::from(travel);
-                        *value = (f64::from(start_val) + delta_val)
-                            .ceil()
-                            .clamp(f64::from(*min), f64::from(*max))
-                            as f32;
-                    }
-                    ScrollBarPart::Step(dir) => {
-                        *repeat_timer -= delta;
-                        if *repeat_timer <= 0.0 {
-                            *repeat_timer = 0.1 - (-*repeat_timer).rem_euclid(0.1);
-                            *value = (*value + dir as f32 * (*step).max(1.0)).clamp(*min, *max);
-                        }
-                    }
-                    ScrollBarPart::Page(dir) => {
-                        let page_rect = if dir < 0 {
-                            if *vertical {
-                                UiRect::new(
-                                    rect.x,
-                                    track_origin,
-                                    rect.width,
-                                    (thumb_pos - track_origin).max(0.0),
-                                )
-                            } else {
-                                UiRect::new(
-                                    track_origin,
-                                    rect.y,
-                                    (thumb_pos - track_origin).max(0.0),
-                                    rect.height,
-                                )
-                            }
-                        } else {
-                            let after = thumb_pos + t_len;
-                            let limit = track_origin + track_span;
-                            if *vertical {
-                                UiRect::new(rect.x, after, rect.width, (limit - after).max(0.0))
-                            } else {
-                                UiRect::new(after, rect.y, (limit - after).max(0.0), rect.height)
-                            }
-                        };
-                        if page_rect.contains(pointer.x, pointer.y) {
-                            *repeat_timer -= delta;
-                            if *repeat_timer <= 0.0 {
-                                *repeat_timer = 0.1 - (-*repeat_timer).rem_euclid(0.1);
-                                *value = (*value + dir as f32 * (*page).max(1.0)).clamp(*min, *max);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (*value - prev_value).abs() > f32::EPSILON {
-                events.push(UiEvent::ScrollChanged {
-                    id: node.id,
-                    name: node.name.clone(),
-                    value: *value,
-                });
-            }
-
-            let part_pressed = *active_part;
-            if let Some(up_states) = up {
-                let p = part_pressed == Some(ScrollBarPart::Step(-1));
-                let h = if part_pressed.is_some() {
-                    p
-                } else {
-                    up_hovered
-                };
-                draw_visual(surface, up_states.pick(bar_enabled, p, h, false), up_rect);
-            }
-            if let Some(down_states) = down {
-                let p = part_pressed == Some(ScrollBarPart::Step(1));
-                let h = if part_pressed.is_some() {
-                    p
-                } else {
-                    down_hovered
-                };
-                draw_visual(
-                    surface,
-                    down_states.pick(bar_enabled, p, h, false),
-                    down_rect,
-                );
-            }
-
-            let final_thumb_pos = thumb_pos_for(*value);
-            let final_thumb_rect = thumb_rect_at(final_thumb_pos);
-            let t_pressed = part_pressed == Some(ScrollBarPart::Thumb);
-            let t_hovered = if part_pressed.is_some() {
-                t_pressed
-            } else {
-                thumb_hovered
-            };
-            if bar_enabled || (up.is_some() && *thumb_len > 0.0) {
-                draw_thumb(
-                    surface,
-                    thumb,
-                    final_thumb_rect,
-                    scale,
-                    bar_enabled,
-                    t_pressed,
-                    t_hovered || node.focused,
-                );
+        ControlKind::ScrollBar { .. } => {
+            if let Some(WidgetFrame::ScrollBar(bar)) = frame.widgets.get(&node.id) {
+                draw_visual(surface, &node.visual, bar.track);
+                bar.paint_parts(&node.kind, surface, node.focused);
             }
         }
-        ControlKind::ListBox {
-            items,
-            row_ends,
-            selected,
-            row_height,
-            visible_rows,
-            row_pitch,
-            scroll,
-            click_sound,
-            activate_on_click,
-            style,
-        } => {
+        ControlKind::ListBox { .. } => {
             draw_visual(surface, &node.visual, rect);
-            let max_visible = visible_rows.unwrap_or_else(|| {
-                (rect.height / (*row_height * scale).max(1.0))
-                    .floor()
-                    .max(1.0) as usize
-            });
-            let len = row_ends.last().copied().unwrap_or(items.len());
-            *scroll = (*scroll).min(len.saturating_sub(max_visible.max(1)));
-            let rh = row_pitch.map(|pitch| pitch * scale).unwrap_or_else(|| {
-                if let Some(v) = visible_rows {
-                    rect.height / (*v).max(1) as f32
-                } else {
-                    (*row_height * scale).max(1.0)
-                }
-            });
-            let mut list_rows = Vec::new();
-            for (offset, index) in (*scroll..len).take(max_visible.max(1)).enumerate() {
-                let label = if row_ends.is_empty() {
-                    &items[index]
-                } else {
-                    &items[row_ends.partition_point(|&end| end <= index)]
-                };
-                let row_y = rect.y + offset as f32 * rh;
-                if row_y + rh > rect.y + rect.height + 0.5 && row_pitch.is_none() {
-                    break;
-                }
-                let row_rect = UiRect::new(rect.x, row_y, rect.width, rh);
-                let row_hovered = node.enabled && row_rect.contains(pointer.x, pointer.y);
-                if row_hovered && pointer.clicked {
-                    if let Some(sound_id) = *click_sound {
-                        surface.play_sound(sound_id);
-                        events.push(UiEvent::SoundRequested { sound_id });
-                    }
-                    if *selected != Some(index) {
-                        *selected = Some(index);
-                        events.push(UiEvent::ListSelectionChanged {
-                            id: node.id,
-                            name: node.name.clone(),
-                            row: index,
-                        });
-                    }
-                    if *activate_on_click {
-                        events.push(UiEvent::ListActivated {
-                            id: node.id,
-                            name: node.name.clone(),
-                            row: index,
-                        });
-                    }
-                }
-                if row_hovered && pointer.double_clicked && !*activate_on_click {
-                    *selected = Some(index);
-                    events.push(UiEvent::ListActivated {
-                        id: node.id,
-                        name: node.name.clone(),
-                        row: index,
-                    });
-                }
-                list_rows.push(ListBoxRow {
-                    label: label.as_str(),
-                    selected: *selected == Some(index),
-                    hovered: row_hovered,
-                });
+            if let Some(WidgetFrame::ListBox(list)) = frame.widgets.get(&node.id) {
+                list.paint(node, surface, scale);
             }
-            render_list_box(
-                surface,
-                rect,
-                style,
-                rh,
-                node.caption_style.font_size * scale,
-                scale,
-                list_rows,
-            );
         }
-        ControlKind::ScrollText {
-            scroll,
-            pending_step,
-            metrics,
-        } => {
+        ControlKind::ScrollText { .. } => {
             if let Some(states) = &node.state_visuals {
                 let visual = states.pick(node.enabled, false, false, false);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
             }
-            let text = node.caption.as_deref().unwrap_or_default();
-            let size =
-                caption_pixel_size(node.caption_style.font_size * scale, surface.dpi_scale());
-            let lines = scroll_text_lines(surface, text, rect.width, size, *metrics);
-            let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
-            let (max_f, step_f, page_f) = (max as f32, 1.0, page as f32);
-            let steps = std::mem::take(pending_step);
-            *scroll = (*scroll + steps * step_f).clamp(0.0, max_f);
-
-            for child in &mut node.children {
-                if matches!(child.kind, ControlKind::ScrollBar { .. }) {
-                    child.set_scroll(*scroll, max_f, [step_f, page_f]);
-                }
-            }
-            for child in &mut node.children {
-                render_node(
-                    child,
-                    surface,
-                    [rect.x, rect.y],
-                    true,
-                    scale_xy,
-                    pointer,
-                    hovered_id,
-                    pressed_id,
-                    clicked_id,
-                    events,
-                );
-            }
             for child in &node.children {
-                if let Some(value) = child.scroll_value() {
-                    *scroll = value;
-                    break;
-                }
+                paint_node(child, surface, [rect.x, rect.y], true, frame);
             }
-            draw_scroll_text(
-                surface,
-                rect,
-                lines.into_iter().skip(*scroll as usize).take(page),
-                size,
-                *metrics,
-                node.caption_style.centered,
-                node.caption_style.color,
-            );
+            if let Some(WidgetFrame::ScrollText(text)) = frame.widgets.get(&node.id) {
+                text.paint(node, surface);
+            }
             return;
         }
         ControlKind::ProgressBar {
@@ -1748,62 +1564,76 @@ fn render_node(
         }
     }
 
-    for child in &mut node.children {
-        render_node(
-            child,
-            surface,
-            [rect.x, rect.y],
-            true,
-            scale_xy,
-            pointer,
-            hovered_id,
-            pressed_id,
-            clicked_id,
-            events,
-        );
+    for child in &node.children {
+        paint_node(child, surface, [rect.x, rect.y], true, frame);
     }
 }
 
-fn draw_thumb(
-    surface: &dyn UiSurface,
-    thumb: &ThumbVisual,
+struct ScrollTextFrame {
     rect: UiRect,
-    scale: f32,
-    enabled: bool,
-    dragging: bool,
-    hovered: bool,
-) {
-    match thumb {
-        ThumbVisual::Single(states) => {
-            let visual = states.pick(enabled, dragging, hovered, false);
-            draw_visual(surface, visual, rect);
+    lines: Vec<String>,
+    size: f32,
+    page: usize,
+    max_scroll: f32,
+    metrics: ScrollTextMetrics,
+}
+
+impl ScrollTextFrame {
+    fn layout(node: &UiNode, surface: &dyn UiSurface, rect: UiRect, scale: f32) -> Self {
+        let ControlKind::ScrollText { metrics, .. } = node.kind else {
+            unreachable!("scroll text layout requires a scroll-text node");
+        };
+        let text = node.caption.as_deref().unwrap_or_default();
+        let size = caption_pixel_size(node.caption_style.font_size * scale, surface.dpi_scale());
+        let lines = scroll_text_lines(surface, text, rect.width, size, metrics);
+        let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
+        Self {
+            rect,
+            lines,
+            size,
+            page,
+            max_scroll: max as f32,
+            metrics,
         }
-        ThumbVisual::ThreeSlice {
-            normal,
-            hover,
-            cap_h,
-        } => {
-            let slice = if dragging || hovered { hover } else { normal };
-            let cap = (*cap_h * scale).min(rect.height * 0.5);
-            let mid_h = (rect.height - cap * 2.0).max(0.0);
-            draw_visual(
-                surface,
-                &slice[0],
-                UiRect::new(rect.x, rect.y, rect.width, cap),
-            );
-            if mid_h > 0.0 {
-                draw_visual(
-                    surface,
-                    &slice[1],
-                    UiRect::new(rect.x, rect.y + cap, rect.width, mid_h),
-                );
-            }
-            draw_visual(
-                surface,
-                &slice[2],
-                UiRect::new(rect.x, rect.y + cap + mid_h, rect.width, cap),
-            );
+    }
+
+    fn update_before_children(&self, node: &mut UiNode) {
+        let ControlKind::ScrollText {
+            scroll,
+            pending_step,
+            ..
+        } = &mut node.kind
+        else {
+            unreachable!("scroll text update requires a scroll-text node");
+        };
+        *scroll = (*scroll + std::mem::take(pending_step)).clamp(0.0, self.max_scroll);
+        for child in &mut node.children {
+            child.set_scroll(*scroll, self.max_scroll, [1.0, self.page as f32]);
         }
+    }
+
+    fn update_after_children(node: &mut UiNode) {
+        let ControlKind::ScrollText { scroll, .. } = &mut node.kind else {
+            unreachable!("scroll text update requires a scroll-text node");
+        };
+        if let Some(value) = node.children.iter().find_map(UiNode::scroll_value) {
+            *scroll = value;
+        }
+    }
+
+    fn paint(&self, node: &UiNode, surface: &dyn UiSurface) {
+        let ControlKind::ScrollText { scroll, .. } = node.kind else {
+            unreachable!("scroll text painting requires a scroll-text node");
+        };
+        draw_scroll_text(
+            surface,
+            self.rect,
+            self.lines.iter().skip(scroll as usize).take(self.page),
+            self.size,
+            self.metrics,
+            node.caption_style.centered,
+            node.caption_style.color,
+        );
     }
 }
 
@@ -2024,6 +1854,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tree_update_is_silent_and_paint_can_be_repeated_without_another_click() {
+        let rect = UiRect::new(0., 0., 40., 20.);
+        let mut button = UiNode::new(
+            2,
+            "accept",
+            rect,
+            ControlKind::Button {
+                hover_sound: Some(7),
+                click_sound: Some(8),
+                selected: false,
+            },
+        );
+        button.state_visuals = Some(StateVisuals::from_symbols(10, 11, 12, 13));
+        let mut panel = UiNode::new(1, "prompt", rect, ControlKind::Panel);
+        panel.children.push(button);
+        let mut tree = UiTree::from_node(panel);
+        let surface = MockUiSurface::new();
+        let (_, press) = tree.update_frame(
+            &surface,
+            [0., 0.],
+            [1., 1.],
+            UiPointer::new([10., 10.], true, true),
+            None,
+        );
+        assert_eq!(press, [UiEvent::SoundRequested { sound_id: 7 }]);
+
+        let released = UiPointer::new([10., 10.], false, false);
+        let (frame, events) = tree.update_frame(&surface, [0., 0.], [1., 1.], released, None);
+        assert!(surface.ops().is_empty());
+        assert_eq!(
+            events,
+            [
+                UiEvent::SoundRequested { sound_id: 8 },
+                UiEvent::Clicked {
+                    id: 2,
+                    name: "accept".into()
+                },
+            ],
+        );
+        tree.paint_frame(&surface, &frame);
+        tree.paint_frame(&surface, &frame);
+        assert_eq!(
+            surface.ops(),
+            [DrawOp::Symbol(11, rect), DrawOp::Symbol(11, rect)]
+        );
+        let (_, idle) = tree.update_frame(&surface, [0., 0.], [1., 1.], released, None);
+        assert!(idle.is_empty());
+    }
+
+    #[test]
+    fn radio_group_commits_during_update_but_retains_click_frame_visuals() {
+        let radio = |id, x, selected| {
+            let mut node = UiNode::new(
+                id,
+                "radio",
+                UiRect::new(x, 0., 20., 20.),
+                ControlKind::RadioButton { group: 3, selected },
+            );
+            node.state_visuals = Some(StateVisuals::from_symbols(10, 11, 12, 13));
+            node
+        };
+        let mut tree = UiTree::from_roots(vec![radio(1, 0., true), radio(2, 20., false)]);
+        let surface = MockUiSurface::new();
+        tree.update_frame(
+            &surface,
+            [0., 0.],
+            [1., 1.],
+            UiPointer::new([30., 10.], true, true),
+            None,
+        );
+        let (frame, _) = tree.update_frame(
+            &surface,
+            [0., 0.],
+            [1., 1.],
+            UiPointer::new([30., 10.], false, false),
+            None,
+        );
+        assert!(matches!(
+            tree.root().kind,
+            ControlKind::RadioButton {
+                selected: false,
+                ..
+            }
+        ));
+        tree.paint_frame(&surface, &frame);
+        assert!(matches!(surface.ops()[0], DrawOp::Symbol(12, _)));
+        surface.ops.borrow_mut().clear();
+        let (frame, _) =
+            tree.update_frame(&surface, [0., 0.], [1., 1.], UiPointer::disabled(), None);
+        tree.paint_frame(&surface, &frame);
+        assert!(matches!(surface.ops()[0], DrawOp::Symbol(10, _)));
+        assert!(matches!(surface.ops()[1], DrawOp::Symbol(12, _)));
+    }
+
+    #[test]
     fn logical_activation_uses_button_events_and_respects_visibility() {
         let button = UiNode::new(
             2,
@@ -2146,6 +2071,138 @@ mod tests {
             op,
             DrawOp::Text { text, .. } if text == "last"
         )));
+    }
+
+    #[test]
+    fn list_box_update_emits_activation_once_and_paint_is_repeatable() {
+        let rect = UiRect::new(0., 0., 100., 40.);
+        let mut node = UiNode::new(
+            1,
+            "items",
+            rect,
+            ControlKind::ListBox {
+                items: vec!["first".into(), "second".into()],
+                row_ends: vec![],
+                selected: Some(0),
+                row_height: 20.,
+                visible_rows: None,
+                row_pitch: None,
+                scroll: 0,
+                click_sound: Some(7),
+                activate_on_click: true,
+                style: ListBoxStyle {
+                    selected_bg: UiVisual::Symbol(9),
+                    ..ListBoxStyle::default()
+                },
+            },
+        );
+        let mut events = Vec::new();
+        let frame = ListBoxFrame::update(
+            &mut node,
+            rect,
+            1.,
+            UiPointer::new([10., 25.], true, true),
+            &mut events,
+        );
+        assert_eq!(
+            events,
+            [
+                UiEvent::SoundRequested { sound_id: 7 },
+                UiEvent::ListSelectionChanged {
+                    id: 1,
+                    name: "items".into(),
+                    row: 1
+                },
+                UiEvent::ListActivated {
+                    id: 1,
+                    name: "items".into(),
+                    row: 1
+                },
+            ],
+        );
+        let surface = MockUiSurface::new();
+        frame.paint(&node, &surface, 1.);
+        let first = surface.ops();
+        assert!(first.contains(&DrawOp::Symbol(9, UiRect::new(0., 20., 100., 20.))));
+        assert!(!first.iter().any(|op| matches!(op, DrawOp::Sound(_))));
+        surface.ops.borrow_mut().clear();
+        frame.paint(&node, &surface, 1.);
+        assert_eq!(surface.ops(), first);
+    }
+
+    #[test]
+    fn scroll_text_applies_child_scroll_before_painting_and_repaint_is_read_only() {
+        let rect = UiRect::new(0., 0., 100., 20.);
+        let mut node = UiNode::new(
+            1,
+            "log",
+            rect,
+            ControlKind::ScrollText {
+                scroll: 0.,
+                pending_step: 1.,
+                metrics: ScrollTextMetrics::Natural,
+            },
+        );
+        node.set_caption(Some("first\nsecond\nthird\nfourth".into()));
+        node.children.push(UiNode::new(
+            2,
+            "scroll",
+            UiRect::new(90., 0., 10., 20.),
+            ControlKind::ScrollBar {
+                vertical: true,
+                min: 0.,
+                max: 0.,
+                value: 0.,
+                step: 0.,
+                page: 0.,
+                up: None,
+                down: Some(StateVisuals::default()),
+                end_size: 4.,
+                thumb: ThumbVisual::default(),
+                thumb_len: 4.,
+                click_sound: None,
+                active_part: None,
+                repeat_timer: 0.,
+                thumb_start: (0., 0.),
+                track_pad_start: 0.,
+                track_pad_end: 0.,
+                track_cross: None,
+                thumb_cross: None,
+            },
+        ));
+        let surface = MockUiSurface::new();
+        let mut tree = UiTree::from_roots(vec![node]);
+        let events = tree.render(
+            &surface,
+            [0., 0.],
+            1.,
+            UiPointer::new([95., 18.], true, true),
+        );
+        assert_eq!(
+            events,
+            [UiEvent::ScrollChanged {
+                id: 2,
+                name: "scroll".into(),
+                value: 2.
+            }]
+        );
+        assert_eq!(tree.scroll_value(1), Some(2.));
+        let drawn_rows = |surface: &MockUiSurface| {
+            surface
+                .ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    DrawOp::Text { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn_rows(&surface), ["third"]);
+        let frame = ScrollTextFrame::layout(tree.root(), &surface, rect, 1.);
+        surface.ops.borrow_mut().clear();
+        frame.paint(tree.root(), &surface);
+        frame.paint(tree.root(), &surface);
+        assert_eq!(drawn_rows(&surface), ["third", "third"]);
     }
 
     #[test]

@@ -6,8 +6,12 @@
 //! hit-testing, hover/press/selected/disabled visual states, scrollbar dragging,
 //! list selection/activation, word-wrapped scrolling text, and rendering through
 //! [`UiSurface`] (primarily implemented for [`crosscom::ComRc<crate::comdef::IUiHost>`]).
+//! Composed screens can call [`UiTree::update_frame`] once and
+//! [`UiTree::paint_frame`] separately; the `render*` helpers still do both.
 
+mod list_box;
 mod navigation;
+mod scrollbar;
 pub mod surface;
 pub mod tree;
 pub mod widgets;
@@ -18,7 +22,8 @@ pub use navigation::{
 };
 pub use surface::UiSurface;
 pub use tree::{
-    CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPointer, UiTree, UiTreeObject,
+    CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPointer, UiTree, UiTreeFrame,
+    UiTreeObject,
 };
 pub use widgets::{
     ListBoxRow, ListBoxStyle, PANEL_TEXT_COLOR, PANEL_TEXT_HIGHLIGHT_COLOR, PanelTextStyle,
