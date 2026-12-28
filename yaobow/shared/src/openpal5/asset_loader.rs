@@ -100,6 +100,7 @@ pub struct BattleTeam {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelUsage {
     General,
+    MapProp,
     StoryActor,
     SocketEffect,
     UnlitEffect,
@@ -782,7 +783,7 @@ impl AssetLoader {
             &asset.file_path.to_string(),
             Some(asset),
             false,
-            ModelUsage::General,
+            ModelUsage::MapProp,
             placement_height_scale,
             &self.texture_resolver,
         )
@@ -936,6 +937,10 @@ impl AssetLoader {
                 texture_resolver,
                 hide_tagged_part_meshes: self.retail_pal5_scene || usage == ModelUsage::StoryActor,
                 pal5_material_rules: true,
+                // Mounted roles with either ordinary model-list flag use the same collectors.
+                hide_pal5_percent_helpers: usage == ModelUsage::MapProp
+                    || (usage == ModelUsage::SocketEffect
+                        && asset.is_some_and(|role| role.unknown[1] == 1 || role.unknown[5] == 1)),
                 ignore_root_frame_translation: false,
 
                 bsp_material_mode: None,

@@ -20,7 +20,10 @@ use radiance::{
     rendering::{BlendMode, DepthMode, MaterialDef},
     scene::CoreEntity,
 };
-use shared::{loaders::anm::load_anm, openpal5::asset_loader::AssetLoader};
+use shared::{
+    loaders::{anm::load_anm, dff::PAL5_HIDDEN_HELPER_MODEL_TAG},
+    openpal5::asset_loader::AssetLoader,
+};
 
 use super::context::point_light::find_socket_anchor;
 
@@ -612,7 +615,7 @@ impl Instance {
         }
         if keyed_color {
             ensure!(
-                !meshes.is_empty()
+                (!meshes.is_empty() || entity.has_tag(PAL5_HIDDEN_HELPER_MODEL_TAG))
                     && meshes.iter().all(|mesh| mesh
                         .inner::<StaticMeshComponent>()
                         .supports_color_override()),

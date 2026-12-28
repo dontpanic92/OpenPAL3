@@ -48,6 +48,8 @@ pub struct DffLoaderConfig<'a> {
     pub hide_tagged_part_meshes: bool,
     /// Use PAL5-family prelight and material `prt` rules.
     pub pal5_material_rules: bool,
+    /// Omit PAL5-family rigid helpers rejected by both native draw list modes.
+    pub hide_pal5_percent_helpers: bool,
     /// When `true`, the translation column of every clump-root frame
     /// (`parent == -1`) is forced to zero before being applied to the
     /// frame's entity. PAL4 game-object DFFs bake a small "world-rest"
@@ -125,6 +127,7 @@ impl<'a> DffLoaderConfig<'a> {
             texture_resolver,
             hide_tagged_part_meshes: false,
             pal5_material_rules: false,
+            hide_pal5_percent_helpers: false,
             ignore_root_frame_translation: false,
             bsp_material_mode: None,
             dynamic_lighting: false,
@@ -688,6 +691,8 @@ pub(crate) struct SkinnedMeshInfo {
 }
 
 pub(crate) const DFF_ATOMIC_TAG: &str = "rw_atomic:";
+/// Marks a single-clump model whose atomics were all omitted by the PAL5 helper filter.
+pub const PAL5_HIDDEN_HELPER_MODEL_TAG: &str = "pal5_hidden_helper_model";
 #[cfg(feature = "pal4")]
 pub(crate) const PAL4_COLLISION_FRAME_TAG: &str = "pal4_collision_frame:";
 pub(crate) const PAL4_EFT_HOOK_MODEL_TAG: &str = "pal4_eft_hook_model";
@@ -1004,6 +1009,8 @@ fn load_clump(
                     .collect(),
             })
         });
+    let mut helper_only =
+        single_clump && config.hide_pal5_percent_helpers && !chunk.atomics.is_empty();
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
         #[cfg(feature = "pal4")]
         if matches!(hooks, DffHooks::Pal4FieldActor) {
@@ -1115,8 +1122,12 @@ fn load_clump(
         let hidden_frame = frame_prt(frame).as_deref().is_some_and(|tag| {
             is_hidden_prt(tag) && (!config.pal5_material_rules || !tag.starts_with("[^"))
         });
+        let hidden_helper = config.hide_pal5_percent_helpers
+            && is_pal5_percent_helper_atomic(frame, &geometry.materials);
+        helper_only &= hidden_helper;
         if hidden_frame
             || (config.pal5_material_rules && is_pal5_collision_atomic(frame, &geometry.materials))
+            || hidden_helper
             || hidden_mount
             || hidden_hook
         {
@@ -1270,6 +1281,9 @@ fn load_clump(
             attach_billboard(None);
         }
     }
+    if helper_only {
+        parent.add_tag(PAL5_HIDDEN_HELPER_MODEL_TAG);
+    }
 }
 
 fn pal5_clump_root_source(
@@ -1369,6 +1383,12 @@ fn is_pal5_collision_atomic(frame: &Frame, materials: &[Material]) -> bool {
             .iter()
             .filter_map(|material| material.first_userdata_string.as_deref())
             .any(has_pal5_caret_tag)
+}
+
+fn is_pal5_percent_helper_atomic(frame: &Frame, materials: &[Material]) -> bool {
+    let (flags, _) = pal5_authored_atomic_flags(frame, materials);
+    // '%' rejects the ordinary list, while the alternate list requires 0x80000000.
+    flags & 0xc000_0000 == 0x4000_0000
 }
 
 fn has_pal5_caret_tag(tag: &str) -> bool {
@@ -6122,6 +6142,29 @@ mod foliage_tag_tests {
         }
         frame.extensions[0] = tag_extension("arbitrary", "[^]frame");
         assert!(super::is_pal5_collision_atomic(&frame, &[]));
+    }
+
+    #[test]
+    fn pal5_percent_helpers_use_native_frame_and_material_flags() {
+        let flags = |tag: &str| super::Material {
+            first_userdata_string: Some(tag.into()),
+            ..Default::default()
+        };
+        assert!(super::is_pal5_percent_helper_atomic(
+            &frame_with_prt("[%]box"),
+            &[],
+        ));
+        let socket = frame_with_prt("[@1]box01");
+        assert!(super::is_pal5_percent_helper_atomic(&socket, &[flags("[%]")]));
+        assert!(!super::is_pal5_percent_helper_atomic(&socket, &[]));
+        assert!(!super::is_pal5_percent_helper_atomic(
+            &frame_with_prt("[%]box"),
+            &[flags("[h]")],
+        ));
+        assert!(!super::is_pal5_percent_helper_atomic(
+            &frame_with_prt("[@%]not a percent flag"),
+            &[],
+        ));
     }
 
     #[test]
