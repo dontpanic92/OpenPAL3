@@ -4,6 +4,63 @@ This document records completed portable evidence, remaining implementation gaps
 
 ---
 
+## Start cover artwork, transitions, and keyboard
+
+- **PAL3:** The title constructor assigns explicit background, mountain, logo,
+  and taiji rectangles (`PAL3unpacked.exe:0x44c184..0x44c403`). The two
+  800×600 taiji pivots are `(406, 590)` and `(336, 28)`. The visible
+  child list draws in registration order (`0x445bf0`, `0x445cd0`):
+  background, cloud groups and mountains, credits when active, logo,
+  taiji A and B, foreground plate, then buttons (`0x44c169..0x44c5f0`).
+  The logo starts transparent and fades in at 80 of 255 per second
+  (`0x44c76d..0x44c77a`, `0x44da30..0x44dab7`); credits fade it out
+  at the same rate (`0x44ddd8..0x44de43`). The credits texture is a
+  `366×1024` crop at X=220, starts at Y=518, and ends when its bottom
+  reaches Y=36. Although construction seeds 16.68 pixels/s, opening
+  the roll overwrites it with 22.68 pixels/s
+  (`0x44c281..0x44c2cf`, `0x44c840..0x44c90d`). The audited root update
+  (`0x44dc9b..0x44df97`) processes pointer input but has no PAL3A-style
+  keyboard focus loop; standalone save-browser controls are separate.
+- **PAL3A at 800×600:** The title constructor loads the 800-pixel artwork
+  (`PAL3Aunpacked.exe:0x452469..0x452ea8`). `UIArtist.plug` provides the
+  trimmed sprites, while `UIPos.pos` supplies their on-screen coordinates.
+  Its two taiji panels rotate about the same pivots as PAL3; they do not
+  translate sideways. The retail angle ceiling is 82 degrees, and the exit
+  path resets the angular step to 2.8 and sets 0.5 degrees of acceleration
+  per update before waiting for both panels to close (`0x452bf4..0x452cc7`,
+  `0x44b509..0x44b589`, `0x45496a..0x45499f`, `0x4546a8..0x4546c5`).
+  The PAL3A title logo starts at zero alpha and gains 80 of 255 per second
+  (`0x451960..0x451969`, `0x454092..0x454106`). Yaobow uses the authored
+  positions, restores the mountain layers, and uses the existing frame-based
+  pivot animation for PAL3A instead of the previous slide.
+- **PAL3A keys:** `Tab` advances New Game → Load → Minigames → Exit →
+  Extras → Movie Gallery → New Game; focus starts unset. Pointer hover
+  takes precedence. Enter and Space activate the focused button; Escape
+  requests the same closing path as Exit. The focus array and native input
+  branches are at `0x4517ae..0x451801` and `0x454508..0x454694`. The key
+  slots resolve to Space, Enter, Escape, and Tab via `0x4073de..0x40742b`,
+  `0x40324a..0x4032a7`, and `0x4084e8..0x408515`. Yaobow uses these keys
+  on the cover in both titles. In OpenPAL3 this is an intentional
+  modernization, not retail PAL3 behavior. Save-browser controls are
+  unchanged. PAL3A's Minigames and Extras panels remain unimplemented.
+
+- **Clouds at 800×600:** Both games draw, from back to front, the upper
+  cloud band, mountain A, middle band, mountain B, and lower band, before
+  the logo, both taiji panels and the foreground plate. PAL3 uses
+  10/16/22 slots; PAL3A uses 5/5/10 and a smaller texture set. The bands
+  pick Y in 70–109, 111–160 and 238–397, respectively, and initial X in
+  150–649. Each cloud travels left at 20–50 px/s in 2 px/s increments
+  and cycles opacity at 30–57 alpha units/s. When its right edge reaches
+  X=150, it keeps its texture but rerolls motion, opacity and position,
+  returning at X=698–817. See PAL3 `0x44c1be..0x44c265`,
+  `0x44cb30..0x44da2d` and PAL3A `0x452a85..0x452cf2`,
+  `0x4531c3..0x454085`. Yaobow uses the same ranges and layer order, not
+  the native RNG sequence.
+
+The separate PAL3A 1024×768 artwork path (`0x451a42..0x452453`) is not
+selected by Yaobow. Native frame cadence and live side-by-side Windows
+presentation remain unverified.
+
 ## Field and combat camera framing
 
 Both retail DLLs derive the vertical near-plane span from the authored

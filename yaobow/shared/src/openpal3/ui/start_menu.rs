@@ -10,7 +10,7 @@ use radiance_scripting::comdef::services::{IAudioSource, IInputService, IVideoHa
 
 use super::{
     canvas::{Canvas, Pointer},
-    cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
+    cover::{Batch, Cloud, CoverArt, CoverInput, CreditsRoll, PAL3_BUTTON, TaijiMotion},
     field_cursor::FieldCursor,
     gallery::{Gallery, GalleryAction, Snapshot},
     save_font::SaveFont,
@@ -49,13 +49,13 @@ enum Intent {
 struct State {
     mode: Mode,
     intent: Intent,
-    taiji_t: f64,
     closing: bool,
     taiji: TaijiMotion,
+    cover_input: CoverInput,
     credits: CreditsRoll,
     cover_input_blocked: bool,
     activation_pending: bool,
-    clouds: [f64; 18],
+    clouds: [Vec<Cloud>; 3],
     intro: Option<ComRc<IVideoHandle>>,
     browser: Browser,
     load_prev_down: bool,
@@ -114,6 +114,9 @@ impl Pal3StartMenuDirector {
         let atlas = service.create_ui_atlas(asset_path);
         let bgm = service.load_menu_bgm(asset_path);
         let art = atlas.as_ref().map(CoverArt::load);
+        let clouds = art
+            .as_ref()
+            .map_or_else(Default::default, CoverArt::spawn_clouds);
         let intro = service.play_intro_movie(asset_path);
         let cursor = assets.and_then(|assets| {
             let sprites = service.create_sprite_service(asset_path)?;
@@ -133,7 +136,7 @@ impl Pal3StartMenuDirector {
             carryover_text,
             state: RefCell::new(State {
                 browser,
-                clouds: CLOUD_X,
+                clouds,
                 intro,
                 ..State::default()
             }),
@@ -227,10 +230,10 @@ impl IDirectorImpl for Pal3StartMenuDirector {
                 bgm.play(true);
             }
         }
-        s.taiji_t = 0.;
         s.closing = false;
         s.taiji = TaijiMotion::default();
-        s.credits.active = false;
+        s.cover_input = CoverInput::default();
+        s.credits = CreditsRoll::default();
         s.cover_input_blocked = false;
         s.activation_pending = true;
         s.intent = Intent::None;
@@ -257,7 +260,6 @@ impl IDirectorImpl for Pal3StartMenuDirector {
             }
             Mode::Main => {}
         }
-        s.credits.alpha = 1.;
     }
 
     fn deactivate(&self) {
@@ -288,15 +290,7 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         }
         let mut s = self.state.borrow_mut();
         if s.closing {
-            let native = self
-                .atlas
-                .as_ref()
-                .is_some_and(|a| a.has_sprite(PAL3_BUTTON));
-            let finished = if native {
-                s.taiji.angle <= 0.
-            } else {
-                s.taiji_t <= 0.
-            };
+            let finished = s.taiji.angle <= 0.;
             s.intent = Intent::None;
             if finished {
                 s.closing = false;
@@ -390,8 +384,7 @@ impl IDirectorImpl for Pal3StartMenuDirector {
 
 impl IUiLayerImpl for Pal3StartMenuDirector {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
-        let dt = f64::from(dt);
-        let anim_dt = if dt > 0.1 { 0.1 } else { dt };
+        let dt = f64::from(dt).max(0.);
         let mut s = self.state.borrow_mut();
         if s.activation_pending {
             s.activation_pending = false;
@@ -399,25 +392,17 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             s.cover_input_blocked = ui.mouse_down(0) && !ui.mouse_clicked(0);
         }
         let closing = s.closing;
-        if s.intro.is_none() {
+        if s.intro.is_none() && s.mode == Mode::Main {
             s.taiji.advance(closing);
-        }
-        if closing {
-            if s.taiji_t > 0. {
-                s.taiji_t -= anim_dt;
-                if s.taiji_t < 0. {
-                    s.taiji_t = 0.;
-                    s.taiji = TaijiMotion::default();
-                }
-            }
-        } else if s.taiji_t < 0.4 {
-            s.taiji_t = (s.taiji_t + anim_dt).min(0.4);
         }
         if let Some(bgm) = &self.bgm {
             bgm.update();
         }
-        if let Some(art) = &self.art {
-            art.advance_clouds(&mut s.clouds, anim_dt);
+        if s.intro.is_none()
+            && s.mode == Mode::Main
+            && let Some(art) = &self.art
+        {
+            art.advance_clouds(&mut s.clouds, dt);
         }
         if let Some(intro) = s.intro.clone() {
             if intro.state() == 0 || self.input.key_pressed(Key::Escape as i32) {
@@ -427,7 +412,6 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 if let Some(bgm) = &self.bgm {
                     bgm.play(true);
                 }
-                s.taiji_t = 0.;
             }
         }
         if s.intro.is_none()
@@ -512,7 +496,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
         let was_active = s.credits.active;
         if s.intro.is_none() && s.mode == Mode::Main {
             s.credits
-                .advance(anim_dt, ui.mouse_clicked(0) || ui.mouse_clicked(1));
+                .advance(dt, ui.mouse_clicked(0) || ui.mouse_clicked(1));
         }
         if was_active && !s.credits.active {
             s.cover_input_blocked = true;
@@ -543,16 +527,25 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                     );
                 }
             } else if let Some(art) = &self.art {
+                let keyboard = !s.cover_input_blocked
+                    && !s.carryover_prompt
+                    && !s.credits.active
+                    && s.mode == Mode::Main;
+                let escape = keyboard && self.input.key_pressed(Key::Escape as i32);
+                s.cover_input.tab = keyboard && self.input.key_pressed(Key::Tab as i32);
+                s.cover_input.confirm = keyboard
+                    && (self.input.key_pressed(Key::Enter as i32)
+                        || self.input.key_pressed(Key::Space as i32));
                 let State {
                     clouds,
-                    taiji_t,
                     taiji,
                     credits,
                     batch,
+                    cover_input,
                     ..
                 } = &mut *s;
-                let clicks = art.paint(&ui, clouds, *taiji_t, taiji.angle, credits, batch);
-                for id in clicks {
+                let click = art.paint(&ui, clouds, taiji.angle, credits, batch, cover_input);
+                if let Some(id) = if escape { Some(6) } else { click } {
                     self.dispatch(&mut s, id);
                 }
             } else {
@@ -565,15 +558,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                     1.,
                     "PAL3 start menu: UI_opt.tli not found in basedata.cpk.",
                 );
-                ui.text_at(
-                    20.,
-                    50.,
-                    1.,
-                    1.,
-                    1.,
-                    1.,
-                    "Press the Exit hotkey (Esc / Alt+F4) to quit.",
-                );
+                ui.text_at(20., 50., 1., 1., 1., 1., "Close the window to quit.");
             }
             if !ui.mouse_down(0) {
                 ui.set_press_latch(-1);

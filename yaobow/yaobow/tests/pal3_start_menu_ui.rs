@@ -160,8 +160,15 @@ struct CreditsLoader {
 }
 radiance_scripting::ComObject_SpriteService!(crate::CreditsLoader);
 impl radiance_scripting::comdef::services::ISpriteServiceImpl for CreditsLoader {
-    fn load_sprite(&self, _: &str) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
-        panic!("load the page to preserve native source cropping")
+    fn load_sprite(
+        &self,
+        path: &str,
+    ) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
+        assert_eq!(
+            path,
+            "/basedata/basedata/ui/Assistant/Communal/ListBoxSelPic.tga"
+        );
+        None
     }
     fn load_atlas_page(
         &self,
@@ -531,7 +538,9 @@ impl radiance_scripting::comdef::services::ISpriteImpl for CoverSprite {
         cover_sprite_id(&self.0)
     }
     fn width(&self) -> i32 {
-        if self.0.contains("btn_") {
+        if self.0.contains("taiji") {
+            312
+        } else if self.0.contains("btn_") {
             if self.0.contains("qianchenyimeng")
                 || self.0.contains("babitongyou")
                 || self.0.contains("qctm")
@@ -550,7 +559,9 @@ impl radiance_scripting::comdef::services::ISpriteImpl for CoverSprite {
         }
     }
     fn height(&self) -> i32 {
-        if self.0.contains("btn_") {
+        if self.0.contains("taiji") {
+            417
+        } else if self.0.contains("btn_") {
             if self.width() == 128 { 256 } else { 153 }
         } else if self.0.ends_with("zzq.tga") {
             1024
@@ -637,6 +648,7 @@ impl CoverHarness {
             None,
             std::rc::Rc::new(std::cell::RefCell::new(sources)),
             (kind == Some(CoverKind::Pal3a)).then(|| "Inherit the completion save?".into()),
+            None,
         );
         let layer = director
             .query_interface::<IUiLayer>()
@@ -683,13 +695,136 @@ fn cover_key(native: &CoverHarness, key: radiance::input::Key) {
 }
 
 #[test]
+fn pal3_cover_modernization_uses_pal3a_keyboard_controls() {
+    use radiance::input::Key;
+
+    let native = CoverHarness::new(Some(CoverKind::Pal3), false);
+    native.recorder.set_display_size(800, 600);
+    cover_key(&native, Key::Enter);
+    assert!(!cover_update(&native), "there is no initial keyboard focus");
+    for name in [
+        "xindegushi",
+        "jiudehuiyi",
+        "babitongyou",
+        "likaiyouxi",
+        "zhizuoqun",
+        "qianchenyimeng",
+        "xindegushi",
+    ] {
+        cover_key(&native, Key::Tab);
+        let id = cover_sprite_id(&format!("ui/menu/btn_{name}1.tga"));
+        assert!(
+            native.recorder.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == id
+            )),
+            "{name} should have focus"
+        );
+    }
+    cover_key(&native, Key::Space);
+    assert!(cover_update(&native));
+    assert_eq!(native.calls.new_games.get(), 1);
+
+    cover_key(&native, Key::Tab);
+    native.key.set(Key::Enter as i32);
+    native.frame(200., 40., false, 0.016);
+    native.key.set(-1);
+    assert!(
+        cover_update(&native),
+        "hovered New Game overrides keyboard focus on Load"
+    );
+    assert_eq!(native.calls.new_games.get(), 2);
+
+    for _ in 0..15 {
+        native.frame(0., 0., false, 0.016);
+    }
+    cover_key(&native, Key::Escape);
+    assert!(!cover_update(&native));
+    assert_eq!(
+        native.calls.exits.get(),
+        0,
+        "Exit waits for the closing animation"
+    );
+    for _ in 0..15 {
+        native.frame(0., 0., false, 0.016);
+        cover_update(&native);
+    }
+    assert_eq!(native.calls.exits.get(), 1);
+}
+
+#[test]
+fn pal3a_cover_uses_retail_focus_order_and_pivoted_exit() {
+    use radiance::input::Key;
+
+    let native = CoverHarness::new(Some(CoverKind::Pal3a), false);
+    native.recorder.set_display_size(800, 600);
+    cover_key(&native, Key::Enter);
+    assert!(!cover_update(&native), "there is no initial keyboard focus");
+    for name in ["xdgs", "jdhy", "yxxx", "lkyx", "xjtm", "qctm", "xdgs"] {
+        cover_key(&native, Key::Tab);
+        let id = cover_sprite_id(&format!("ui/menu/btn_{name}1.tga"));
+        assert!(
+            native.recorder.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == id
+            )),
+            "{name} should have focus"
+        );
+    }
+    cover_key(&native, Key::Space);
+    assert!(cover_update(&native));
+    assert_eq!(native.calls.new_games.get(), 1);
+
+    for _ in 0..15 {
+        native.frame(0., 0., false, 0.016);
+    }
+    let angle = |native: &CoverHarness| {
+        native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .find_map(|call| match call {
+                UiCall::RotatedImage {
+                    texture_com_id,
+                    rect,
+                    pivot,
+                    radians,
+                    ..
+                } if *texture_com_id == cover_sprite_id("ui/menu/taijia.tga") => {
+                    assert_eq!(*rect, [192., 91., 504., 508.]);
+                    assert_eq!(*pivot, [406., 590.]);
+                    Some(radians.to_degrees())
+                }
+                _ => None,
+            })
+            .expect("the PAL3A taiji must rotate around its retail pivot")
+    };
+    assert!((angle(&native) + 82.).abs() < 0.001);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, x0, y0, .. }
+            if *texture_com_id == cover_sprite_id("ui/menu/mountaina.tga")
+                && (*x0, *y0) == (183., 211.)
+    )));
+    cover_key(&native, Key::Escape);
+    assert!(!cover_update(&native));
+    native.frame(0., 0., false, 0.1);
+    assert!((angle(&native) + 78.7).abs() < 0.001);
+    assert_eq!(native.calls.exits.get(), 0);
+    for _ in 0..15 {
+        native.frame(0., 0., false, 0.016);
+        cover_update(&native);
+    }
+    assert_eq!(native.calls.exits.get(), 1);
+}
+
+#[test]
 fn cover_button_sounds_follow_accepted_releases_and_native_rejection() {
     for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
         for (index, (x, y)) in [
-            (100., 215.),
+            (150., 215.),
             (600., 215.),
             (200., 40.),
-            (450., 40.),
+            (450., 135.),
             (200., 500.),
             (450., 500.),
         ]
@@ -736,9 +871,9 @@ fn cover_button_sounds_follow_accepted_releases_and_native_rejection() {
 fn title_panel_return_plays_one_sound_only_on_the_accepted_click() {
     for (kind, open_x, open_y) in [
         (CoverKind::Pal3, 450., 40.),
-        (CoverKind::Pal3a, 450., 40.),
+        (CoverKind::Pal3a, 450., 135.),
         (CoverKind::Pal3, 100., 215.),
-        (CoverKind::Pal3a, 100., 215.),
+        (CoverKind::Pal3a, 150., 215.),
         (CoverKind::Pal3, 600., 215.),
     ] {
         let native = CoverHarness::new(Some(kind), false);
@@ -824,7 +959,7 @@ fn native_cover_reentry_captures_held_input_and_discards_deferred_actions() {
         assert_eq!(native.calls.new_games.get(), 0);
         assert_eq!(native.calls.exits.get(), 0);
 
-        cover_click(&native, 450., 40.);
+        cover_click(&native, 450., 135.);
         native.key.set(Key::Escape as i32);
         native.frame(200., 40., true, 0.016);
         native.key.set(-1);
@@ -999,6 +1134,85 @@ fn native_cover_pal3_pal3a_missing_art_and_animation() {
 }
 
 #[test]
+fn retail_cover_cloud_bands_straddle_the_two_mountains() {
+    let cloud_ids: Vec<_> = (0..18)
+        .map(|i| cover_sprite_id(&format!("ui/menu/yun{i}.tga")))
+        .collect();
+    let barriers = [
+        "ui/menu/mountaina.tga",
+        "ui/menu/mountainb.tga",
+        "ui/menu/log0.tga",
+    ]
+    .map(cover_sprite_id);
+    for (kind, counts) in [
+        (CoverKind::Pal3, [10, 16, 22]),
+        (CoverKind::Pal3a, [5, 5, 10]),
+    ] {
+        let native = CoverHarness::new(Some(kind), false);
+        native.recorder.set_display_size(800, 600);
+        native.frame(0., 0., false, 0.);
+        let mut band = 0;
+        let mut seen = [0; 3];
+        let min_y = [70., 111., 238.];
+        let max_y = [110., 161., 398.];
+        for call in native.recorder.calls.borrow().iter() {
+            match call {
+                UiCall::ImageRect {
+                    texture_com_id,
+                    x0,
+                    y0,
+                    ..
+                } if cloud_ids.contains(texture_com_id) => {
+                    assert!(band < 3, "clouds belong behind the logo");
+                    assert!((150. ..650.).contains(x0));
+                    assert!((min_y[band]..max_y[band]).contains(y0));
+                    seen[band] += 1;
+                }
+                UiCall::ImageRect { texture_com_id, .. } if barriers.contains(texture_com_id) => {
+                    assert_eq!(*texture_com_id, barriers[band]);
+                    band += 1;
+                }
+                UiCall::RotatedImage { .. } => assert_eq!(band, 3, "panels cover the logo"),
+                _ => {}
+            }
+        }
+        assert_eq!(band, 3);
+        assert_eq!(seen, counts);
+    }
+}
+
+#[test]
+fn pal3_logo_is_drawn_between_mountains_and_taiji() {
+    let native = CoverHarness::new(Some(CoverKind::Pal3), false);
+    native.recorder.set_display_size(800, 600);
+    for dt in [0., 0.5] {
+        native.frame(0., 0., false, dt);
+        let calls = native.recorder.calls.borrow();
+        let layer = |name| {
+            let id = cover_sprite_id(name);
+            calls
+                .iter()
+                .position(|call| match call {
+                    UiCall::ImageRect { texture_com_id, .. }
+                    | UiCall::RotatedImage { texture_com_id, .. } => *texture_com_id == id,
+                    _ => false,
+                })
+                .expect("cover sprite not drawn")
+        };
+        let logo = layer("ui/menu/log0.tga");
+        assert!(layer("ui/menu/mountainb.tga") < logo);
+        for panel in ["ui/menu/taijia.tga", "ui/menu/taijib.tga"] {
+            let panel = layer(panel);
+            assert!(logo < panel && panel < layer("ui/menu/ditu.tga"));
+        }
+        let UiCall::ImageRect { x0, y0, x1, y1, .. } = &calls[logo] else {
+            panic!("the PAL3 logo must not rotate with the panels");
+        };
+        assert_eq!([*x0, *y0, *x1, *y1], [200., 223., 581., 366.]);
+    }
+}
+
+#[test]
 fn native_cover_intro_credits_dismissal_and_closing() {
     for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
         for skip in [false, true] {
@@ -1065,7 +1279,7 @@ fn native_cover_load_browser_and_deferred_load_failures() {
     for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
         let native = CoverHarness::new(Some(kind), false);
         native.recorder.set_display_size(333, 777);
-        cover_click(&native, 450., 40.);
+        cover_click(&native, 450., 135.);
         native.frame(0., 0., false, 0.016);
         if kind == CoverKind::Pal3 {
             cover_key(&native, Key::Down);
@@ -1156,7 +1370,7 @@ fn native_pal3a_delete_is_confirmed_deferred_and_refreshes_the_browser_without_l
     use radiance::input::Key;
     let native = CoverHarness::new(Some(CoverKind::Pal3a), false);
     native.recorder.set_display_size(1600, 900);
-    cover_click(&native, 450., 40.);
+    cover_click(&native, 450., 135.);
     cover_click(&native, 600., 540.);
     cover_key(&native, Key::Escape);
     cover_update(&native);
@@ -1268,7 +1482,7 @@ fn pal3a_save_load_uses_native_portraits_and_banner_and_qcym_movie_gallery() {
     native.recorder.set_display_size(1600, 900);
 
     // Standalone Save/Load (JDHY): banner + PAL3A 1dk portrait on slot 1, PAL3 jtdk only on slot 99.
-    cover_click(&native, 450., 40.);
+    cover_click(&native, 450., 135.);
     native.frame(0., 0., false, 0.016);
     assert!(
         native.recorder.calls.borrow().iter().any(|call| matches!(
@@ -1308,8 +1522,7 @@ fn pal3a_save_load_uses_native_portraits_and_banner_and_qcym_movie_gallery() {
     cover_key(&native, Key::Escape);
     native.frame(0., 0., false, 0.016);
 
-    // Open PAL3A QCYM movie gallery (btn_qctm at cover x = 100, y = 300).
-    cover_click(&native, 100., 300.);
+    cover_click(&native, 150., 300.);
     native.frame(0., 0., false, 0.016);
     assert!(
         native.recorder.calls.borrow().iter().any(|call| matches!(
