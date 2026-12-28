@@ -12,7 +12,7 @@ use std::{
 
 use crosscom::ComRc;
 use radiance::{
-    comdef::IEntity,
+    comdef::{IEntity, IEntityExt},
     math::{BoundingSphere, Mat44},
     rendering::{
         DefaultScenePreparer, DeferredEntityDecision, PreparedView, ScenePrepareContext,
@@ -40,28 +40,67 @@ struct DeferredFrameQueue {
 
 struct DeferredFrame {
     queue: Weak<DeferredFrameQueue>,
-    pending: Cell<bool>,
+    pending: Cell<Option<DirtyFrame>>,
     last_sync: Cell<Option<u64>>,
+    last_matrix_sync: Cell<Option<u64>>,
+    matrix_snapshots: RefCell<Vec<Weak<DeferredMatrixSnapshots>>>,
     next_branch: Cell<u32>,
+}
+
+/// World matrices captured when a deferred root performs a full frame sync.
+/// The caller owns the subscription and supplies the frames in lookup order.
+pub struct DeferredMatrixSnapshots {
+    frames: Vec<(ComRc<IEntity>, Cell<Option<Mat44>>)>,
+}
+
+impl DeferredMatrixSnapshots {
+    pub fn matrix(&self, index: usize) -> Option<Mat44> {
+        self.frames.get(index)?.1.get()
+    }
+
+    fn capture(&self) {
+        for (frame, matrix) in &self.frames {
+            matrix.set(Some(*frame.world_transform().matrix()));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DirtyFrame {
+    Objects,
+    MatricesAndObjects,
 }
 
 impl DeferredFrameQueue {
     fn track(self: &Rc<Self>) -> Rc<DeferredFrame> {
         Rc::new(DeferredFrame {
             queue: Rc::downgrade(self),
-            pending: Cell::new(false),
+            pending: Cell::new(None),
             last_sync: Cell::new(None),
+            last_matrix_sync: Cell::new(None),
+            matrix_snapshots: RefCell::new(Vec::new()),
             next_branch: Cell::new(0),
         })
     }
 
     fn drain(&self) {
         for root in self.pending.borrow_mut().drain(..).rev() {
-            if let Some(root) = root.upgrade() {
-                root.pending.set(false);
+            if let Some(root) = root.upgrade()
+                && let Some(dirty) = root.pending.take()
+            {
                 let serial = self.last_sync.get() + 1;
                 self.last_sync.set(serial);
                 root.last_sync.set(Some(serial));
+                if dirty == DirtyFrame::MatricesAndObjects {
+                    root.last_matrix_sync.set(Some(serial));
+                    root.matrix_snapshots.borrow_mut().retain(|snapshot| {
+                        let Some(snapshot) = snapshot.upgrade() else {
+                            return false;
+                        };
+                        snapshot.capture();
+                        true
+                    });
+                }
             }
         }
     }
@@ -73,9 +112,18 @@ impl DeferredFrame {
     }
 
     fn mark(self: &Rc<Self>) {
-        if let Some(queue) = self.queue.upgrade()
-            && !self.pending.replace(true)
-        {
+        self.mark_dirty(DirtyFrame::MatricesAndObjects);
+    }
+
+    fn mark_dirty(self: &Rc<Self>, dirty: DirtyFrame) {
+        let Some(queue) = self.queue.upgrade() else {
+            return;
+        };
+        // A matrix rebuild can upgrade an object refresh, not its queue position.
+        if let Some(pending) = self.pending.get() {
+            self.pending.set(Some(pending.max(dirty)));
+        } else {
+            self.pending.set(Some(dirty));
             queue.pending.borrow_mut().push(Rc::downgrade(self));
         }
     }
@@ -172,6 +220,7 @@ fn bind_deferred_atomics(entity: &CoreEntity, root: &Rc<DeferredFrame>, branch: 
 struct RwDeferredSceneState {
     bsp_visibility: RefCell<Option<Rc<BspVisibility>>>,
     deferred_frames: Rc<DeferredFrameQueue>,
+    main_draw_preparer: RefCell<Option<Rc<dyn ScenePreparer>>>,
 }
 
 impl RwDeferredSceneState {
@@ -182,6 +231,7 @@ impl RwDeferredSceneState {
         let state = Rc::new(Self {
             bsp_visibility: RefCell::new(None),
             deferred_frames: Rc::new(DeferredFrameQueue::default()),
+            main_draw_preparer: RefCell::new(None),
         });
         scene.set_user_data(Some(state.clone()));
         scene.set_scene_preparer(Rc::new(RwDeferredScenePreparer::new(state.clone())));
@@ -203,8 +253,11 @@ pub trait RwDeferredEntityExt {
     fn deferred_clip_distance(&self) -> Option<f32>;
     fn set_deferred_atomic_ordinal(&self, ordinal: Option<u32>);
     fn mark_deferred_frame(&self);
+    fn mark_deferred_objects(&self);
+    fn deferred_object_notifier(&self) -> Option<Rc<dyn Fn()>>;
     fn renew_deferred_frame(&self);
     fn deferred_frame_sync_serial(&self) -> Option<u64>;
+    fn deferred_frame_matrix_sync_serial(&self) -> Option<u64>;
     fn deferred_atomic_sync_key(&self) -> Option<(u64, u32, u32)>;
 }
 
@@ -271,6 +324,24 @@ impl RwDeferredEntityExt for CoreEntity {
         }
     }
 
+    fn mark_deferred_objects(&self) {
+        if let Some(state) = self.user_data::<RwDeferredEntityState>()
+            && let Some(root) = state.deferred_frame.borrow().as_ref()
+        {
+            root.mark_dirty(DirtyFrame::Objects);
+        }
+    }
+
+    fn deferred_object_notifier(&self) -> Option<Rc<dyn Fn()>> {
+        let state = self.user_data::<RwDeferredEntityState>()?;
+        let root = Rc::downgrade(state.deferred_frame.borrow().as_ref()?);
+        Some(Rc::new(move || {
+            if let Some(root) = root.upgrade() {
+                root.mark_dirty(DirtyFrame::Objects);
+            }
+        }))
+    }
+
     fn renew_deferred_frame(&self) {
         let frame = self.user_data::<RwDeferredEntityState>().and_then(|s| {
             s.deferred_frame
@@ -287,6 +358,11 @@ impl RwDeferredEntityExt for CoreEntity {
     fn deferred_frame_sync_serial(&self) -> Option<u64> {
         self.user_data::<RwDeferredEntityState>()
             .and_then(|s| s.deferred_frame.borrow().as_ref()?.last_sync())
+    }
+
+    fn deferred_frame_matrix_sync_serial(&self) -> Option<u64> {
+        self.user_data::<RwDeferredEntityState>()
+            .and_then(|s| s.deferred_frame.borrow().as_ref()?.last_matrix_sync.get())
     }
 
     fn deferred_atomic_sync_key(&self) -> Option<(u64, u32, u32)> {
@@ -342,7 +418,16 @@ pub trait RwDeferredSceneExt {
         owner: &ComRc<IEntity>,
         models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
     );
+    /// Bind disjoint, already-parented clumps in frame-tree order without
+    /// dirtying the owner. Returns false without binding if a clump is missing.
+    fn bind_deferred_frame_tree(&self, owner: &ComRc<IEntity>, models: &[&ComRc<IEntity>]) -> bool;
+    fn track_deferred_matrices(
+        &self,
+        owner: &ComRc<IEntity>,
+        frames: Vec<ComRc<IEntity>>,
+    ) -> Rc<DeferredMatrixSnapshots>;
     fn sync_deferred_frames(&self);
+    fn set_main_draw_preparer(&self, preparer: Rc<dyn ScenePreparer>);
 }
 
 impl RwDeferredSceneExt for CoreScene {
@@ -396,10 +481,66 @@ impl RwDeferredSceneExt for CoreScene {
         root.mark();
     }
 
+    fn bind_deferred_frame_tree(&self, owner: &ComRc<IEntity>, models: &[&ComRc<IEntity>]) -> bool {
+        if models.is_empty() {
+            return true;
+        }
+        let mut branches = Vec::with_capacity(models.len());
+        let mut pending = owner.inner::<CoreEntity>().children();
+        while let Some(frame) = pending.pop() {
+            if models
+                .iter()
+                .any(|model| model.ptr_value() == frame.ptr_value())
+            {
+                branches.push(frame);
+                if branches.len() == models.len() {
+                    break;
+                }
+            } else {
+                // RenderWare prepends children; CoreEntity appends them.
+                pending.extend(frame.inner::<CoreEntity>().children());
+            }
+        }
+        if branches.len() != models.len() {
+            return false;
+        }
+        let state = RwDeferredSceneState::for_scene(self);
+        let root = ensure_deferred_frame(owner.inner::<CoreEntity>(), &state.deferred_frames);
+        for (branch, model) in branches.iter().enumerate() {
+            bind_deferred_frame(model.inner::<CoreEntity>(), root.clone(), branch as u32);
+        }
+        true
+    }
+
+    fn track_deferred_matrices(
+        &self,
+        owner: &ComRc<IEntity>,
+        frames: Vec<ComRc<IEntity>>,
+    ) -> Rc<DeferredMatrixSnapshots> {
+        let state = RwDeferredSceneState::for_scene(self);
+        let root = ensure_deferred_frame(owner.inner::<CoreEntity>(), &state.deferred_frames);
+        let snapshots = Rc::new(DeferredMatrixSnapshots {
+            frames: frames
+                .into_iter()
+                .map(|frame| (frame, Cell::new(None)))
+                .collect(),
+        });
+        root.matrix_snapshots
+            .borrow_mut()
+            .push(Rc::downgrade(&snapshots));
+        snapshots
+    }
+
     fn sync_deferred_frames(&self) {
         if let Some(state) = self.user_data::<RwDeferredSceneState>() {
             state.deferred_frames.drain();
         }
+    }
+
+    fn set_main_draw_preparer(&self, preparer: Rc<dyn ScenePreparer>) {
+        *RwDeferredSceneState::for_scene(self)
+            .main_draw_preparer
+            .borrow_mut() = Some(preparer);
     }
 }
 
@@ -427,7 +568,7 @@ fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
     }
 }
 
-fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -> bool {
+pub(crate) fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -> bool {
     let [x, y, z] = sphere.center;
     frustum
         .planes
@@ -435,7 +576,7 @@ fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -> bool {
         .all(|&[nx, ny, nz, d]| nx * x + ny * y + nz * z + d >= -sphere.radius)
 }
 
-fn deferred_world_sphere(world: &Mat44, local: BoundingSphere) -> Option<BoundingSphere> {
+pub(crate) fn deferred_world_sphere(world: &Mat44, local: BoundingSphere) -> Option<BoundingSphere> {
     if !local.radius.is_finite() || local.radius < 0.0 {
         return None;
     }
@@ -661,10 +802,13 @@ impl RwDeferredScenePreparer {
 
 impl ScenePreparer for RwDeferredScenePreparer {
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
-        DefaultScenePreparer.prepare_view(ctx)
+        match self.state.main_draw_preparer.borrow().as_ref() {
+            Some(preparer) => preparer.prepare_view(ctx),
+            None => DefaultScenePreparer.prepare_view(ctx),
+        }
     }
 
-    fn begin_view_culling(&self, camera: &Camera, _frustum: &Frustum) {
+    fn begin_view_culling(&self, camera: &Camera, frustum: &Frustum) {
         self.state.deferred_frames.drain();
         self.frame_tokens.borrow_mut().clear();
         self.blocked_passes.borrow_mut().fill(false);
@@ -673,6 +817,21 @@ impl ScenePreparer for RwDeferredScenePreparer {
             (bsp, eye, min, max)
         });
         *self.current_bsp_bounds.borrow_mut() = bounds;
+        if let Some(preparer) = self.state.main_draw_preparer.borrow().as_ref() {
+            preparer.begin_view_culling(camera, frustum);
+        }
+    }
+
+    fn visit_primary_view_entity(
+        &self,
+        index: usize,
+        entity: &ComRc<IEntity>,
+        world: &mut Mat44,
+        frustum: &Frustum,
+    ) -> Option<bool> {
+        self.state.main_draw_preparer.borrow().as_ref().and_then(|preparer| {
+            preparer.visit_primary_view_entity(index, entity, world, frustum)
+        })
     }
 
     fn evaluate_deferred_entity(
@@ -806,6 +965,119 @@ mod tests {
     }
 
     #[test]
+    fn object_refresh_retains_matrix_serial_and_full_write_keeps_queue_position() {
+        let scene = CoreScene::new();
+        let holder = CoreEntity::create("holder".into(), true);
+        let standalone = CoreEntity::create("standalone".into(), true);
+        scene.track_deferred_frame(&holder);
+        scene.track_deferred_frame(&standalone);
+        let holder = holder.inner::<CoreEntity>();
+        let standalone = standalone.inner::<CoreEntity>();
+
+        holder.mark_deferred_frame();
+        scene.sync_deferred_frames();
+        let baseline = holder.deferred_frame_matrix_sync_serial().unwrap();
+
+        holder.mark_deferred_objects();
+        scene.sync_deferred_frames();
+        assert_eq!(holder.deferred_frame_sync_serial(), Some(baseline + 1));
+        assert_eq!(holder.deferred_frame_matrix_sync_serial(), Some(baseline));
+
+        holder.mark_deferred_objects();
+        standalone.mark_deferred_frame();
+        holder.mark_deferred_frame();
+        holder.mark_deferred_objects();
+        scene.sync_deferred_frames();
+        assert_eq!(standalone.deferred_frame_sync_serial(), Some(baseline + 2));
+        assert_eq!(holder.deferred_frame_sync_serial(), Some(baseline + 3));
+        assert_eq!(
+            holder.deferred_frame_matrix_sync_serial(),
+            Some(baseline + 3)
+        );
+    }
+
+    #[test]
+    fn full_sync_captures_hidden_frames_without_waiting_for_a_view() {
+        use radiance::math::{Transform, Vec3};
+
+        let scene = CoreScene::new();
+        let owner = CoreEntity::create("holder".into(), true);
+        let frame = CoreEntity::create("hidden frame".into(), false);
+        frame.set_visible(false);
+        owner.attach(frame.clone());
+        let core = owner.inner::<CoreEntity>();
+        let snapshots = scene.track_deferred_matrices(&owner, vec![frame.clone()]);
+        let write_frame = |x| {
+            frame
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 0., 0.));
+            owner.update_world_transform(&Transform::new());
+        };
+        let captured_x = || snapshots.matrix(0).map(|matrix| matrix[0][3]);
+
+        assert_eq!(captured_x(), None);
+        write_frame(5.);
+        core.mark_deferred_frame();
+        scene.sync_deferred_frames();
+        assert_eq!(captured_x(), Some(5.));
+
+        write_frame(10.);
+        core.mark_deferred_objects();
+        scene.sync_deferred_frames();
+        assert_eq!(frame.world_transform().position().x, 10.);
+        assert_eq!(captured_x(), Some(5.));
+
+        core.mark_deferred_objects();
+        core.mark_deferred_frame();
+        scene.sync_deferred_frames();
+        assert_eq!(captured_x(), Some(10.));
+
+        let subscription = Rc::downgrade(&snapshots);
+        drop(snapshots);
+        assert!(subscription.upgrade().is_none());
+        core.mark_deferred_frame();
+        scene.sync_deferred_frames();
+        let state = core.user_data::<RwDeferredEntityState>().unwrap();
+        let root = state.deferred_frame.borrow();
+        assert!(root.as_ref().unwrap().matrix_snapshots.borrow().is_empty());
+    }
+
+    #[test]
+    fn held_branch_keys_follow_socket_tree_regardless_of_mount_order() {
+        for mount_order in [[0, 1], [1, 0]] {
+            let scene = CoreScene::new();
+            let owner = CoreEntity::create("holder".into(), true);
+            let sockets =
+                ["first socket", "second socket"].map(|name| CoreEntity::create(name.into(), true));
+            let models =
+                ["first prop", "second prop"].map(|name| CoreEntity::create(name.into(), true));
+            let branches = mount_order.map(|i| &models[i]);
+            for socket in &sockets {
+                owner.attach(socket.clone());
+            }
+            for i in mount_order {
+                models[i]
+                    .inner::<CoreEntity>()
+                    .set_deferred_atomic_ordinal(Some(0));
+                sockets[i].attach(models[i].clone());
+            }
+
+            assert!(scene.bind_deferred_frame_tree(&owner, &branches));
+            let keys = || {
+                models
+                    .each_ref()
+                    .map(|model| model.inner::<CoreEntity>().deferred_atomic_sync_key())
+            };
+            scene.sync_deferred_frames();
+            assert_eq!(keys(), [None, None]);
+            owner.inner::<CoreEntity>().mark_deferred_objects();
+            scene.sync_deferred_frames();
+            assert_eq!(keys(), [Some((1, 1, 0)), Some((1, 0, 0))]);
+        }
+    }
+
+    #[test]
     fn deferred_clip_uses_frame_origin_and_includes_exact_distance() {
         let mut world = Mat44::new_identity();
         world[0][3] = 1200.0;
@@ -881,6 +1153,7 @@ mod tests {
         let e1 = CoreEntity::create("e1".into(), true);
         let e2 = CoreEntity::create("e2".into(), true);
         scene.set_bsp_visibility(BspVisibility::Leaf {
+            ordinal: 0,
             min: [-10.0, -10.0, -10.0],
             max: [10.0, 10.0, 10.0],
         });
@@ -977,6 +1250,7 @@ mod tests {
         let valid = CoreEntity::create("valid".into(), true);
         let incomplete = CoreEntity::create("incomplete".into(), true);
         scene.set_bsp_visibility(BspVisibility::Leaf {
+            ordinal: 0,
             min: [-10.0, -10.0, -10.0],
             max: [10.0, 10.0, 10.0],
         });

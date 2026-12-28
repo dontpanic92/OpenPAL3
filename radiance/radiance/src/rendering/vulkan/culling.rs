@@ -1104,7 +1104,10 @@ impl FrameScratch {
                 culled_count += skipped;
                 continue;
             }
-            let world = *entity.world_transform().matrix();
+            let mut world = *entity.world_transform().matrix();
+            let primary_color_visible = preparer.filter(|_| view_colors.is_none()).and_then(|p| {
+                p.visit_primary_view_entity(entity_idx, entity, &mut world, &frustum)
+            });
             let (world, crown, tree_lod, wind, shadow_mat, shadow_wind, billboard_caster) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
                     let transform = entity.transform();
@@ -1134,6 +1137,7 @@ impl FrameScratch {
             let rigid_bounds = if self.rigid_group_admission
                 && !billboard_caster
                 && deferred.is_none()
+                && primary_color_visible.is_none()
                 && !rendering.draw_gated_skinning
             {
                 match rendering
@@ -1303,7 +1307,7 @@ impl FrameScratch {
                 } else {
                     world
                 };
-                if camera_distance_opt_enabled {
+                if camera_distance_opt_enabled && primary_color_visible != Some(false) {
                     let (culled, temporary_color) = vro.prepare_camera_clip(
                         &world,
                         &eye,
@@ -1334,7 +1338,7 @@ impl FrameScratch {
                 } else {
                     None
                 };
-                let visible = atomic_visible.unwrap_or_else(|| {
+                let visible = atomic_visible.or(primary_color_visible).unwrap_or_else(|| {
                     allow_color
                         && coarse_visible
                         && world_aabb.is_none_or(|(wmin, wmax)| {

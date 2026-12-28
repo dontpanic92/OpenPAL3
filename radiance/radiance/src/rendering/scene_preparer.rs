@@ -80,6 +80,7 @@ pub struct SecondaryViewRequest {
 
 /// Read-only input snapshot passed to [`ScenePreparer::prepare_view`] after
 /// animation and world transforms have settled.
+#[derive(Clone)]
 pub struct ScenePrepareContext<'a> {
     pub view_purpose: ViewPurpose,
     pub camera: Option<&'a Camera>,
@@ -269,6 +270,20 @@ pub trait ScenePreparer {
     /// Called once at the start of view culling/bucketing, before any entities
     /// are evaluated.
     fn begin_view_culling(&self, _camera: &Camera, _frustum: &Frustum) {}
+
+    /// Associate primary-view candidate entity indices with scene-owned metadata.
+    /// A returned decision replaces bounds-based color admission for this entity.
+    /// Implementations may replace the matrix used for admission and rendering.
+    /// Entities with replacement matrices must not be in the static or producer indices.
+    fn visit_primary_view_entity(
+        &self,
+        _index: usize,
+        _entity: &ComRc<IEntity>,
+        _world: &mut Mat44,
+        _frustum: &Frustum,
+    ) -> Option<bool> {
+        None
+    }
 
     /// Resolve registered per-object clipping before material selection, without
     /// moving the object into a deferred queue.

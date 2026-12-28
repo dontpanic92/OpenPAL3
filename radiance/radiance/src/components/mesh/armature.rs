@@ -203,6 +203,50 @@ fn pose_socket_reads_follow_mirror_registration() {
     );
 }
 
+#[test]
+fn detached_pose_observer_sees_mirror_writes_including_repeated_poses() {
+    use crate::{
+        comdef::IComponent,
+        math::{Quaternion, Vec3},
+    };
+
+    let actor = CoreEntity::create("actor".into(), true);
+    let bone = CoreEntity::create("bone".into(), false);
+    let mirror = CoreEntity::create("mirror".into(), true);
+    let component = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(bone.clone(), 1));
+    bone.add_component(IHAnimBoneComponent::uuid(), component);
+    bone.load();
+
+    let armature = ArmatureComponent::new(actor, bone.clone(), vec![bone.clone()]);
+    armature.set_frame_mirrors(vec![(bone, mirror.clone())]);
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let observer: Rc<dyn Fn()> = Rc::new({
+        let samples = samples.clone();
+        let mirror = mirror.transform();
+        move || samples.borrow_mut().push(mirror.borrow().position().x)
+    });
+    armature.set_detached_pose_observer(Some(Rc::downgrade(&observer)));
+    armature.advance_scene_pose(0.125);
+    assert!(samples.borrow().is_empty());
+
+    let key = |timestamp| AnimKeyFrame {
+        rotation: Quaternion::new(0., 0., 0., 1.),
+        position: Vec3::new(3., 0., 0.),
+        timestamp,
+    };
+    armature.set_animation(vec![vec![key(0.), key(1.)]], vec![]);
+    armature.publish_start_pose();
+    armature.advance_scene_pose(0.125);
+    assert_eq!(*samples.borrow(), [3., 3.]);
+    armature.pause();
+    armature.advance_scene_pose(0.125);
+    assert_eq!(*samples.borrow(), [3., 3.]);
+
+    drop(observer);
+    armature.sample_bones_at(0.25);
+    assert_eq!(*samples.borrow(), [3., 3.]);
+}
+
 struct PoseWorkCensus {
     capture_id: u64,
     tick: Cell<PoseWorkCounters>,
@@ -287,6 +331,7 @@ pub struct ArmatureComponent {
     /// rigid unskinned atomics attached to HAnim bone frames (e.g. weapons)
     /// follow the animated skeleton.
     frame_mirrors: RefCell<Vec<(ComRc<IEntity>, ComRc<IEntity>)>>,
+    detached_pose_observer: RefCell<Option<Weak<dyn Fn()>>>,
     playback_rate: RefCell<Option<Rc<Cell<f32>>>>,
     skip_scene_pose: Cell<bool>,
     animation_tick: RefCell<f32>,
@@ -318,6 +363,7 @@ impl ArmatureComponent {
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
             frame_mirrors: RefCell::new(Vec::new()),
+            detached_pose_observer: RefCell::new(None),
             playback_rate: RefCell::new(None),
             skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
@@ -348,6 +394,7 @@ impl ArmatureComponent {
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
             frame_mirrors: RefCell::new(Vec::new()),
+            detached_pose_observer: RefCell::new(None),
             playback_rate: RefCell::new(None),
             skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
@@ -550,6 +597,13 @@ impl ArmatureComponent {
             self.tick_detached_bones(0.);
             self.publish_detached_pose();
         }
+    }
+
+    /// Observe detached pose publication after the bone and mirror writes,
+    /// including when a sample repeats the previous pose. The subscriber
+    /// retains the callback; the armature does not own it.
+    pub fn set_detached_pose_observer(&self, observer: Option<Weak<dyn Fn()>>) {
+        self.detached_pose_observer.replace(observer);
     }
 
     /// Set how many complete cycles a non-looping clip plays before
@@ -880,14 +934,23 @@ impl ArmatureComponent {
             }
             self.root_bone.update_world_transform(&Transform::new());
         });
-        let mirrors = self.frame_mirrors.borrow();
-        if mirrors.is_empty() {
-            return;
+        {
+            let mirrors = self.frame_mirrors.borrow();
+            if !mirrors.is_empty() {
+                let _socket_timer = crate::perf::timer("mesh.armature_frame_mirrors_ns");
+                for (bone, frame) in mirrors.iter() {
+                    let mat = bone.transform().borrow().matrix().clone();
+                    frame.transform().borrow_mut().set_matrix(mat);
+                }
+            }
         }
-        let _socket_timer = crate::perf::timer("mesh.armature_frame_mirrors_ns");
-        for (bone, frame) in mirrors.iter() {
-            let mat = bone.transform().borrow().matrix().clone();
-            frame.transform().borrow_mut().set_matrix(mat);
+        let observer = self
+            .detached_pose_observer
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade);
+        if let Some(observer) = observer {
+            observer();
         }
     }
 
