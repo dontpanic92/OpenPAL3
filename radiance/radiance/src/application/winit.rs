@@ -30,6 +30,8 @@ pub type WindowReadyCallback = Box<dyn FnOnce(&Rc<Window>)>;
 
 pub struct Platform {
     event_loop: Cell<Option<EventLoop<()>>>,
+    #[cfg(target_os = "macos")]
+    transparent_cursor: winit::window::CustomCursor,
     /// Attributes used to materialise the `Window` on first resumed.
     /// Taken (Option::take) by the `ApplicationHandler` on first
     /// resumed so subsequent resumes don't re-create the window.
@@ -57,6 +59,11 @@ pub struct Platform {
 impl Platform {
     pub fn new() -> Self {
         let event_loop = EventLoop::new().unwrap();
+        #[cfg(target_os = "macos")]
+        let transparent_cursor = event_loop.create_custom_cursor(
+            winit::window::CustomCursor::from_rgba(vec![0; 4], 1, 1, 0, 0)
+                .expect("valid transparent 1x1 RGBA cursor"),
+        );
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let wa = WindowAttributes::default()
             .with_title("Radiance")
@@ -67,6 +74,8 @@ impl Platform {
 
         Self {
             event_loop: Cell::new(Some(event_loop)),
+            #[cfg(target_os = "macos")]
+            transparent_cursor,
             window_attributes: Cell::new(Some(wa)),
             window: Rc::new(RefCell::new(None)),
             dpi_scale: Rc::new(Cell::new(1.0)),
@@ -129,6 +138,11 @@ impl Platform {
                  from inside or after first ApplicationHandler::resumed)",
             )
             .clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn transparent_cursor(&self) -> winit::window::CustomCursor {
+        self.transparent_cursor.clone()
     }
 
     pub fn run_event_loop<F1: 'static + FnMut()>(&self, update_engine: F1) {

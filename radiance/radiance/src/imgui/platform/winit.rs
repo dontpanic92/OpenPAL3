@@ -12,6 +12,10 @@ pub struct ImguiPlatform {
     context: Rc<RefCell<Context>>,
     winit_platform: WinitPlatform,
     window: Rc<Window>,
+    #[cfg(target_os = "macos")]
+    transparent_cursor: winit::window::CustomCursor,
+    #[cfg(target_os = "macos")]
+    cursor: Option<imgui::MouseCursor>,
 }
 
 impl ImguiPlatform {
@@ -28,6 +32,10 @@ impl ImguiPlatform {
             context: context.clone(),
             winit_platform,
             window,
+            #[cfg(target_os = "macos")]
+            transparent_cursor: platform.transparent_cursor(),
+            #[cfg(target_os = "macos")]
+            cursor: Some(imgui::MouseCursor::Arrow),
         }));
 
         let window_clone = imgui_platform.clone();
@@ -53,7 +61,49 @@ impl ImguiPlatform {
     }
 
     pub fn prepare_render(&mut self, ui: &mut imgui::Ui) {
+        #[cfg(not(target_os = "macos"))]
         self.winit_platform.prepare_render(ui, &self.window);
+        #[cfg(target_os = "macos")]
+        self.prepare_cursor(ui);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_cursor(&mut self, ui: &imgui::Ui) {
+        use imgui::{ConfigFlags, MouseCursor};
+        use winit::window::CursorIcon;
+
+        let io = ui.io();
+        if io
+            .config_flags
+            .contains(ConfigFlags::NO_MOUSE_CURSOR_CHANGE)
+        {
+            return;
+        }
+        let cursor = if io.mouse_draw_cursor {
+            None
+        } else {
+            ui.mouse_cursor()
+        };
+        if self.cursor == cursor {
+            return;
+        }
+        self.cursor = cursor;
+        if let Some(cursor) = cursor {
+            self.window.set_cursor(match cursor {
+                MouseCursor::Arrow => CursorIcon::Default,
+                MouseCursor::TextInput => CursorIcon::Text,
+                MouseCursor::ResizeAll => CursorIcon::Move,
+                MouseCursor::ResizeNS => CursorIcon::NsResize,
+                MouseCursor::ResizeEW => CursorIcon::EwResize,
+                MouseCursor::ResizeNESW => CursorIcon::NeswResize,
+                MouseCursor::ResizeNWSE => CursorIcon::NwseResize,
+                MouseCursor::Hand => CursorIcon::Grab,
+                MouseCursor::NotAllowed => CursorIcon::NotAllowed,
+            });
+        } else {
+            // Winit's macOS visibility path decodes an embedded GIF in ImageIO.
+            self.window.set_cursor(self.transparent_cursor.clone());
+        }
     }
 
     fn prepare_frame(&self, io: &mut Io) {
