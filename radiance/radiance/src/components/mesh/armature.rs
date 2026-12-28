@@ -12,13 +12,14 @@ use crate::{
         IHAnimBoneComponent,
     },
     math::{Mat44, Transform},
-    scene::CoreEntity,
+    scene::{CoreEntity, DetachedPoseNode},
 };
 
 use super::{
     event::{AnimationEvent, AnimationEventManager},
     hanim_bone::{
-        BoneInterpolator, HAnimBoneComponent, IHAnimBoneComponentExt, sample_frames, sample_pose,
+        BoneInterpolator, CompactBoneTick, HAnimBoneComponent, IHAnimBoneComponentExt,
+        sample_frames, sample_pose,
     },
     skinned_mesh::{AnimKeyFrame, AnimationState, SkinPalette},
 };
@@ -85,6 +86,171 @@ pub(crate) enum AnimationEventAdvance {
     End(f32),
 }
 
+struct CompactDetachedTicks {
+    valid: Rc<Cell<bool>>,
+    bones: Vec<CompactBoneTick>,
+    publication: Option<Vec<DetachedPoseNode>>,
+    verify: bool,
+}
+
+pub struct ArmaturePoseStructure {
+    pub frame_driven: bool,
+    pub compact_ticks: bool,
+    pub compact_publication: bool,
+    pub mirrored_frames: usize,
+    pub mirrored_frames_with_dependents: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoseWorkCounters {
+    pub calls: u64,
+    pub total_ns: u64,
+}
+
+struct PoseWorkTimer<'a> {
+    start: std::time::Instant,
+    counters: &'a Cell<PoseWorkCounters>,
+}
+
+impl Drop for PoseWorkTimer<'_> {
+    fn drop(&mut self) {
+        add_pose_work(self.counters, self.start.elapsed().as_nanos() as u64);
+    }
+}
+
+fn add_pose_work(counters: &Cell<PoseWorkCounters>, elapsed: u64) {
+    let mut sample = counters.get();
+    sample.calls += 1;
+    sample.total_ns += elapsed;
+    counters.set(sample);
+}
+
+pub struct ArmaturePoseWork {
+    pub capture_id: u64,
+    pub tick: PoseWorkCounters,
+    pub publication: PoseWorkCounters,
+    pub palette_refresh: PoseWorkCounters,
+    pub palette_all_hits: PoseWorkCounters,
+    pub palette_all_hit_joint_visits: u64,
+    pub palette_joint_visits: u64,
+    pub palette_matrices_built: u64,
+    pub projectile_socket_reads: u64,
+    pub light_anchor_reads: u64,
+}
+
+#[derive(Default)]
+struct PoseSocketReads {
+    projectile: Cell<u64>,
+    light: Cell<u64>,
+}
+
+struct PoseSocketOwner(Weak<PoseSocketReads>);
+
+pub enum PoseSocketRead {
+    Projectile,
+    LightAnchor,
+}
+
+static POSE_CENSUS_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Count a known socket read only when the target is a registered mirrored frame.
+pub fn record_pose_socket_read(frame: &ComRc<IEntity>, read: PoseSocketRead) {
+    if POSE_CENSUS_ENABLED.get() == Some(&true) {
+        tally_pose_socket_read(frame, read);
+    }
+}
+
+fn tally_pose_socket_read(frame: &ComRc<IEntity>, read: PoseSocketRead) {
+    if let Some(owner) = frame.inner::<CoreEntity>().user_data::<PoseSocketOwner>()
+        && let Some(reads) = owner.0.upgrade()
+    {
+        let count = match read {
+            PoseSocketRead::Projectile => &reads.projectile,
+            PoseSocketRead::LightAnchor => &reads.light,
+        };
+        count.set(count.get() + 1);
+    }
+}
+
+#[test]
+fn pose_socket_reads_follow_mirror_registration() {
+    let actor = CoreEntity::create("actor".into(), true);
+    let bone = CoreEntity::create("bone".into(), true);
+    let first = CoreEntity::create("first mirror".into(), true);
+    let second = CoreEntity::create("second mirror".into(), true);
+    let mut armature = ArmatureComponent::new(actor, bone.clone(), vec![bone.clone()]);
+    armature.pose_work = Some(Box::new(PoseWorkCensus {
+        capture_id: 1,
+        tick: Cell::default(),
+        publication: Cell::default(),
+        palette_refresh: Cell::default(),
+        palette_all_hits: Cell::default(),
+        palette_all_hit_joint_visits: Cell::default(),
+        palette_joint_visits: Cell::default(),
+        palette_matrices_built: Cell::default(),
+        socket_reads: Rc::default(),
+    }));
+    armature.set_frame_mirrors(vec![(bone.clone(), first.clone())]);
+    tally_pose_socket_read(&first, PoseSocketRead::Projectile);
+    tally_pose_socket_read(&second, PoseSocketRead::LightAnchor);
+    armature.set_frame_mirrors(vec![(bone, second.clone())]);
+    tally_pose_socket_read(&first, PoseSocketRead::Projectile);
+    tally_pose_socket_read(&second, PoseSocketRead::LightAnchor);
+    let work = armature.pose_work().unwrap();
+    assert_eq!(
+        (work.projectile_socket_reads, work.light_anchor_reads),
+        (1, 1)
+    );
+}
+
+struct PoseWorkCensus {
+    capture_id: u64,
+    tick: Cell<PoseWorkCounters>,
+    publication: Cell<PoseWorkCounters>,
+    palette_refresh: Cell<PoseWorkCounters>,
+    palette_all_hits: Cell<PoseWorkCounters>,
+    palette_all_hit_joint_visits: Cell<u64>,
+    palette_joint_visits: Cell<u64>,
+    palette_matrices_built: Cell<u64>,
+    socket_reads: Rc<PoseSocketReads>,
+}
+
+impl PoseWorkCensus {
+    fn new() -> Option<Box<Self>> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        POSE_CENSUS_ENABLED
+            .get_or_init(|| std::env::var_os("RADIANCE_POSE_WORK_CENSUS").is_some_and(|v| v == "1"))
+            .then(|| {
+                Box::new(Self {
+                    capture_id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                    tick: Cell::default(),
+                    publication: Cell::default(),
+                    palette_refresh: Cell::default(),
+                    palette_all_hits: Cell::default(),
+                    palette_all_hit_joint_visits: Cell::default(),
+                    palette_joint_visits: Cell::default(),
+                    palette_matrices_built: Cell::default(),
+                    socket_reads: Rc::default(),
+                })
+            })
+    }
+
+    fn measure(counters: &Cell<PoseWorkCounters>) -> PoseWorkTimer<'_> {
+        PoseWorkTimer {
+            start: std::time::Instant::now(),
+            counters,
+        }
+    }
+}
+
+fn verify_compact_armature() -> bool {
+    static VERIFY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VERIFY.get_or_init(|| {
+        std::env::var_os("RADIANCE_VERIFY_COMPACT_ARMATURE").is_some_and(|value| value == "1")
+    })
+}
+
 pub struct ArmatureComponent {
     // Held so the armature owns a refcount on the entity it's attached to;
     // dropping this field would change the entity's ownership graph.
@@ -92,6 +258,8 @@ pub struct ArmatureComponent {
     entity: ComRc<IEntity>,
     root_bone: ComRc<IEntity>,
     bones: Vec<ComRc<IEntity>>,
+    compact_detached_ticks: RefCell<Option<CompactDetachedTicks>>,
+    pose_work: Option<Box<PoseWorkCensus>>,
     skin_palettes: RefCell<Vec<Weak<RefCell<SkinPalette>>>>,
     animation_state: RefCell<AnimationState>,
     animation_length: RefCell<f32>,
@@ -139,6 +307,8 @@ impl ArmatureComponent {
             entity,
             root_bone,
             bones,
+            compact_detached_ticks: RefCell::new(None),
+            pose_work: PoseWorkCensus::new(),
             skin_palettes: RefCell::new(Vec::new()),
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
@@ -167,6 +337,8 @@ impl ArmatureComponent {
             entity: entity.clone(),
             root_bone: entity,
             bones,
+            compact_detached_ticks: RefCell::new(None),
+            pose_work: PoseWorkCensus::new(),
             skin_palettes: RefCell::new(Vec::new()),
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
@@ -187,6 +359,40 @@ impl ArmatureComponent {
     fn reset_animation_state(&self) {
         self.event_manager.borrow_mut().reset();
         self.rewind_pose();
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_events(&self) -> std::cell::RefMut<'_, AnimationEventManager> {
+        self.event_manager.borrow_mut()
+    }
+
+    /// Precompute child-first ticks for a detached tree of native bones
+    /// with the default interpolator and no other updatable components.
+    pub fn enable_compact_detached_ticks(
+        &self,
+        native_bones: &[CompactBoneTick],
+        compact_publication: bool,
+    ) -> bool {
+        if self.frame_driven || native_bones.is_empty() {
+            return false;
+        }
+        let mut plan = self.compact_detached_ticks.borrow_mut();
+        if plan.as_ref().is_some_and(|plan| plan.valid.get()) {
+            return true;
+        }
+        let valid = Rc::new(Cell::new(true));
+        *plan = CoreEntity::plan_detached_bone_ticks(&self.root_bone, native_bones, &valid).map(
+            |(bones, nodes)| CompactDetachedTicks {
+                valid,
+                bones,
+                publication: compact_publication.then_some(nodes),
+                verify: verify_compact_armature(),
+            },
+        );
+        if plan.is_some() {
+            crate::perf::count("mesh.armature_compact_plans", 1);
+        }
+        plan.is_some()
     }
 
     fn rewind_pose(&self) {
@@ -471,7 +677,88 @@ impl ArmatureComponent {
     }
 
     pub fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
-        self.frame_mirrors.replace(mirrors);
+        let old = self.frame_mirrors.replace(mirrors);
+        if let Some(work) = &self.pose_work {
+            let owner = Rc::new(PoseSocketOwner(Rc::downgrade(&work.socket_reads)));
+            for (_, frame) in old {
+                let entity = frame.inner::<CoreEntity>();
+                if entity
+                    .user_data::<PoseSocketOwner>()
+                    .is_some_and(|previous| previous.0.ptr_eq(&owner.0))
+                {
+                    entity.set_user_data::<PoseSocketOwner>(None);
+                }
+            }
+            for (_, frame) in self.frame_mirrors.borrow().iter() {
+                frame
+                    .inner::<CoreEntity>()
+                    .set_user_data(Some(owner.clone()));
+            }
+        }
+    }
+
+    /// Structural pose dependencies for captures, not a record of live reads.
+    pub fn pose_structure(&self) -> ArmaturePoseStructure {
+        let compact = self.compact_detached_ticks.borrow();
+        let valid = compact.as_ref().filter(|plan| plan.valid.get());
+        let mirrors = self.frame_mirrors.borrow();
+        let frames: std::collections::HashSet<_> =
+            mirrors.iter().map(|(_, frame)| frame.ptr_value()).collect();
+        ArmaturePoseStructure {
+            frame_driven: self.frame_driven,
+            compact_ticks: valid.is_some(),
+            compact_publication: valid.is_some_and(|plan| plan.publication.is_some()),
+            mirrored_frames: mirrors.len(),
+            mirrored_frames_with_dependents: mirrors
+                .iter()
+                .filter(|(_, frame)| {
+                    frame.get_rendering_component().is_some()
+                        || frame
+                            .children()
+                            .iter()
+                            .any(|child| !frames.contains(&child.ptr_value()))
+                })
+                .count(),
+        }
+    }
+
+    pub fn pose_work(&self) -> Option<ArmaturePoseWork> {
+        self.pose_work.as_ref().map(|work| ArmaturePoseWork {
+            capture_id: work.capture_id,
+            tick: work.tick.get(),
+            publication: work.publication.get(),
+            palette_refresh: work.palette_refresh.get(),
+            palette_all_hits: work.palette_all_hits.get(),
+            palette_all_hit_joint_visits: work.palette_all_hit_joint_visits.get(),
+            palette_joint_visits: work.palette_joint_visits.get(),
+            palette_matrices_built: work.palette_matrices_built.get(),
+            projectile_socket_reads: work.socket_reads.projectile.get(),
+            light_anchor_reads: work.socket_reads.light.get(),
+        })
+    }
+
+    pub(super) fn measure_palette_refresh(
+        &self,
+        joint_count: usize,
+        refresh: impl FnOnce() -> (u64, bool),
+    ) -> (u64, bool) {
+        let Some(work) = &self.pose_work else {
+            return refresh();
+        };
+        let start = std::time::Instant::now();
+        let result = refresh();
+        let elapsed = start.elapsed().as_nanos() as u64;
+        add_pose_work(&work.palette_refresh, elapsed);
+        if joint_count > 0 && result.0 == 0 {
+            add_pose_work(&work.palette_all_hits, elapsed);
+            work.palette_all_hit_joint_visits
+                .set(work.palette_all_hit_joint_visits.get() + joint_count as u64);
+        }
+        work.palette_joint_visits
+            .set(work.palette_joint_visits.get() + joint_count as u64);
+        work.palette_matrices_built
+            .set(work.palette_matrices_built.get() + result.0);
+        result
     }
 
     /// Bind a shared playback rate for detached bones and their animation events.
@@ -554,8 +841,43 @@ impl ArmatureComponent {
     }
 
     fn publish_detached_pose(&self) {
+        let _census = self
+            .pose_work
+            .as_ref()
+            .map(|work| PoseWorkCensus::measure(&work.publication));
         let _timer = crate::perf::timer("mesh.armature_publish_ns");
         crate::perf::time("mesh.armature_world_propagation_ns", || {
+            if let Some(plan) = self.compact_detached_ticks.borrow_mut().as_mut()
+                && plan.valid.get()
+                && let Some(nodes) = plan.publication.as_mut()
+            {
+                if plan.verify {
+                    let before: Vec<_> = nodes.iter().map(DetachedPoseNode::snapshot).collect();
+                    self.root_bone.update_world_transform(&Transform::new());
+                    let reference: Vec<_> = nodes.iter().map(DetachedPoseNode::snapshot).collect();
+                    for (node, snapshot) in nodes.iter().zip(before) {
+                        node.restore(snapshot);
+                    }
+                    DetachedPoseNode::publish(nodes);
+                    for (node, (world, local_version)) in nodes.iter().zip(reference) {
+                        let (actual, actual_local_version) = node.snapshot();
+                        assert_eq!(
+                            local_version, actual_local_version,
+                            "bone publication revision"
+                        );
+                        assert_eq!(world.version(), actual.version(), "bone world revision");
+                        assert_eq!(
+                            world.matrix().floats().map(|row| row.map(f32::to_bits)),
+                            actual.matrix().floats().map(|row| row.map(f32::to_bits)),
+                            "bone world matrix",
+                        );
+                    }
+                    crate::perf::count("mesh.armature_verified_publications", 1);
+                } else {
+                    DetachedPoseNode::publish(nodes);
+                }
+                return;
+            }
             self.root_bone.update_world_transform(&Transform::new());
         });
         let mirrors = self.frame_mirrors.borrow();
@@ -570,7 +892,42 @@ impl ArmatureComponent {
     }
 
     fn tick_detached_bones(&self, delta_sec: f32) {
+        let _census = self
+            .pose_work
+            .as_ref()
+            .map(|work| PoseWorkCensus::measure(&work.tick));
         let _timer = crate::perf::timer("mesh.armature_bone_tick_ns");
+        {
+            let mut compact = self.compact_detached_ticks.borrow_mut();
+            if let Some(plan) = compact.as_ref() {
+                if plan.valid.get() {
+                    if plan.verify {
+                        let before: Vec<_> =
+                            plan.bones.iter().map(CompactBoneTick::snapshot).collect();
+                        self.root_bone
+                            .inner::<CoreEntity>()
+                            .update_detached_bones(delta_sec);
+                        let reference: Vec<_> =
+                            plan.bones.iter().map(CompactBoneTick::snapshot).collect();
+                        for (bone, snapshot) in plan.bones.iter().zip(before) {
+                            bone.restore(snapshot);
+                        }
+                        for (bone, expected) in plan.bones.iter().zip(reference) {
+                            bone.tick(delta_sec);
+                            expected.assert_matches(&bone.snapshot());
+                        }
+                        crate::perf::count("mesh.armature_verified_ticks", 1);
+                        return;
+                    }
+                    for bone in &plan.bones {
+                        bone.tick(delta_sec);
+                    }
+                    return;
+                }
+                compact.take();
+                crate::perf::count("mesh.armature_compact_invalidations", 1);
+            }
+        }
         self.root_bone
             .inner::<CoreEntity>()
             .update_detached_bones(delta_sec);

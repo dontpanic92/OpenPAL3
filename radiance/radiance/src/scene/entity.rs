@@ -5,12 +5,13 @@ use crate::comdef::{
     IArmatureComponent, IComponent, IComponentContainerImpl, IEntity, IEntityImpl,
 };
 use crate::components::mesh::armature::ArmatureComponent;
+use crate::components::mesh::hanim_bone::CompactBoneTick;
 use crate::math::{Mat44, Transform, Vec3};
 use crate::rendering::RenderingComponent;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::mutation::{ComponentBag, MutationQueue};
 
@@ -31,8 +32,42 @@ pub struct CoreEntity {
     loaded: Cell<bool>,
     mutations: MutationQueue<EntityPendingChange>,
     props: RefCell<CoreEntityProps>,
+    compact_bone_plan: RefCell<Weak<Cell<bool>>>,
     #[cfg(vulkan)]
     render_bounds_observers: std::cell::OnceCell<Box<RefCell<BoundsObservers>>>,
+}
+
+pub(crate) struct DetachedPoseNode {
+    entity: ComRc<IEntity>,
+    parent: Option<usize>,
+    world: Mat44,
+}
+
+impl DetachedPoseNode {
+    pub(crate) fn snapshot(&self) -> (Transform, u64) {
+        let props = self.entity.inner::<CoreEntity>().props();
+        (props.world_transform.clone(), props.last_local_version)
+    }
+
+    pub(crate) fn restore(&self, (world, local_version): (Transform, u64)) {
+        let mut props = self.entity.inner::<CoreEntity>().props_mut();
+        props.world_transform = world;
+        props.last_local_version = local_version;
+    }
+
+    pub(crate) fn publish(nodes: &mut [Self]) {
+        let identity = Mat44::new_identity();
+        for i in 0..nodes.len() {
+            let parent = nodes[i]
+                .parent
+                .map_or(identity, |parent| nodes[parent].world);
+            let node = &mut nodes[i];
+            let core = node.entity.inner::<CoreEntity>();
+            let mut props = core.props_mut();
+            core.publish_world_matrix(&mut props, &core.transform.borrow(), &parent);
+            node.world = *props.world_transform.matrix();
+        }
+    }
 }
 
 pub struct CoreEntityProps {
@@ -67,6 +102,7 @@ impl CoreEntity {
             components: ComponentBag::new(),
             loaded: Cell::new(false),
             mutations: MutationQueue::new(),
+            compact_bone_plan: RefCell::new(Weak::new()),
             #[cfg(vulkan)]
             render_bounds_observers: Default::default(),
             props: RefCell::new(CoreEntityProps {
@@ -171,6 +207,7 @@ impl CoreEntity {
         if old.ptr_value() == new.ptr_value() {
             return;
         }
+        self.invalidate_compact_bone_plan();
         new.inner::<CoreEntity>().invalidate_world_transform();
         self.props_mut().children[index] = new.clone();
         #[cfg(vulkan)]
@@ -187,6 +224,7 @@ impl CoreEntity {
             props.children.iter().position(|e| e.name() == name)
         };
         position.map(|p| {
+            self.invalidate_compact_bone_plan();
             #[cfg(vulkan)]
             super::invalidate_render_roster();
             self.props_mut().children.remove(p)
@@ -194,6 +232,7 @@ impl CoreEntity {
     }
 
     fn attach_child_immediate(&self, child: ComRc<IEntity>) {
+        self.invalidate_compact_bone_plan();
         child.inner::<CoreEntity>().invalidate_world_transform();
         self.props_mut().children.push(child);
         #[cfg(vulkan)]
@@ -201,6 +240,7 @@ impl CoreEntity {
     }
 
     fn apply_or_queue_add_component(&self, uuid: Uuid, component: ComRc<IComponent>) {
+        self.invalidate_compact_bone_plan();
         #[cfg(vulkan)]
         if uuid == crate::comdef::IBillboardComponent::uuid() {
             self.invalidate_render_bounds();
@@ -214,6 +254,7 @@ impl CoreEntity {
     }
 
     fn apply_or_queue_remove_component(&self, uuid: Uuid) -> Option<ComRc<IComponent>> {
+        self.invalidate_compact_bone_plan();
         if self.mutations.is_iterating() {
             let (component, was_loaded) = self.components.mark_pending_removal(uuid)?;
             if was_loaded {
@@ -394,6 +435,87 @@ impl CoreEntity {
         self.update_tree::<true>(delta_sec);
     }
 
+    pub(crate) fn invalidate_compact_bone_plan(&self) {
+        if let Some(valid) = self.compact_bone_plan.take().upgrade() {
+            valid.set(false);
+        }
+    }
+
+    pub(crate) fn plan_detached_bone_ticks(
+        root: &ComRc<IEntity>,
+        native_bones: &[CompactBoneTick],
+        valid: &Rc<Cell<bool>>,
+    ) -> Option<(Vec<CompactBoneTick>, Vec<DetachedPoseNode>)> {
+        use std::{collections::HashMap, ffi::c_void};
+
+        fn collect(
+            entity: &ComRc<IEntity>,
+            native: &HashMap<*const c_void, &CompactBoneTick>,
+            seen: &mut HashSet<*const c_void>,
+            nodes: &mut Vec<DetachedPoseNode>,
+            ticks: &mut Vec<CompactBoneTick>,
+            parent: Option<usize>,
+        ) -> Option<()> {
+            let core = entity.inner::<CoreEntity>();
+            let props = core.props();
+            if !props.enabled
+                || core.mutations.is_iterating()
+                || core.mutations.has_pending()
+                || core
+                    .compact_bone_plan
+                    .borrow()
+                    .upgrade()
+                    .is_some_and(|v| v.get())
+                || !seen.insert(entity.ptr_value())
+            {
+                return None;
+            }
+            let bone = if core.components.has_updatable() {
+                let component = core.components.single_hanim_bone()?;
+                let bone = *native.get(&component.ptr_value())?;
+                if !bone.eligible_for(entity) {
+                    return None;
+                }
+                Some(bone)
+            } else {
+                None
+            };
+            let index = nodes.len();
+            nodes.push(DetachedPoseNode {
+                entity: entity.clone(),
+                parent,
+                world: Mat44::new_identity(),
+            });
+            for child in &props.children {
+                collect(child, native, seen, nodes, ticks, Some(index))?;
+            }
+            ticks.extend(bone.cloned());
+            Some(())
+        }
+
+        let native = native_bones
+            .iter()
+            .map(|bone| (bone.component().ptr_value(), bone))
+            .collect();
+        let mut nodes = Vec::new();
+        let mut ticks = Vec::new();
+        collect(
+            root,
+            &native,
+            &mut HashSet::new(),
+            &mut nodes,
+            &mut ticks,
+            None,
+        )?;
+        if ticks.is_empty() {
+            return None;
+        }
+        for node in &nodes {
+            *node.entity.inner::<Self>().compact_bone_plan.borrow_mut() = Rc::downgrade(valid);
+        }
+        Some((ticks, nodes))
+    }
+
     fn update_tree<const DETACHED: bool>(&self, delta_sec: f32) {
         let has_updatable = self.components.has_updatable();
         let children_len = {
@@ -476,30 +598,7 @@ impl CoreEntity {
         let mut props = self.props_mut();
         let dirty = parent_dirty || props.last_local_version != local_version;
         if dirty {
-            let parent = props
-                .world_parent_snapshot
-                .as_deref()
-                .unwrap_or(parent_transform);
-            let mut world = Mat44::multiplied(parent.matrix(), local.matrix());
-            if let Some(offset) = props.world_translation_offset {
-                world[0][3] += offset.x;
-                world[1][3] += offset.y;
-                world[2][3] += offset.z;
-            }
-            // Forced publication can recompute the same pose (e.g. detached bones).
-            if props
-                .world_transform
-                .matrix()
-                .floats()
-                .iter()
-                .flatten()
-                .zip(world.floats().iter().flatten())
-                .any(|(old, new)| old.to_bits() != new.to_bits())
-            {
-                props.world_transform.set_matrix(world);
-                self.invalidate_render_bounds();
-            }
-            props.last_local_version = local_version;
+            self.publish_world_matrix(&mut props, &local, parent_transform.matrix());
         }
         drop(local);
 
@@ -507,6 +606,33 @@ impl CoreEntity {
             e.inner::<CoreEntity>()
                 .update_world_transform_inner(&props.world_transform, dirty);
         }
+    }
+
+    fn publish_world_matrix(&self, props: &mut CoreEntityProps, local: &Transform, parent: &Mat44) {
+        let parent = props
+            .world_parent_snapshot
+            .as_deref()
+            .map_or(parent, Transform::matrix);
+        let mut world = Mat44::multiplied(parent, local.matrix());
+        if let Some(offset) = props.world_translation_offset {
+            world[0][3] += offset.x;
+            world[1][3] += offset.y;
+            world[2][3] += offset.z;
+        }
+        // Forced publication can recompute the same pose (e.g. detached bones).
+        if props
+            .world_transform
+            .matrix()
+            .floats()
+            .iter()
+            .flatten()
+            .zip(world.floats().iter().flatten())
+            .any(|(old, new)| old.to_bits() != new.to_bits())
+        {
+            props.world_transform.set_matrix(world);
+            self.invalidate_render_bounds();
+        }
+        props.last_local_version = local.version();
     }
 
     pub fn children(&self) -> Vec<ComRc<IEntity>> {
@@ -662,6 +788,7 @@ impl IEntityImpl for CoreEntity {
             return;
         }
         self.loaded.set(false);
+        self.invalidate_compact_bone_plan();
 
         for e in self.props().children.clone() {
             e.unload();
@@ -709,7 +836,11 @@ impl IEntityImpl for CoreEntity {
     }
 
     fn set_enabled(&self, enabled: bool) -> () {
-        self.props_mut().enabled = enabled;
+        let mut props = self.props_mut();
+        if props.enabled != enabled {
+            props.enabled = enabled;
+            self.invalidate_compact_bone_plan();
+        }
     }
 
     fn position_x(&self) -> f32 {

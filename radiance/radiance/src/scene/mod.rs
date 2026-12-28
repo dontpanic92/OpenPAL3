@@ -7,6 +7,7 @@ mod scene_camera_control;
 mod scene_manager;
 
 pub use camera::{Camera, Frustum, Viewport};
+pub(crate) use entity::DetachedPoseNode;
 pub use entity::{CoreEntity, IEntityExt};
 pub use light::{
     Bloom, DirectionalLight, Fog, FogFalloff, ProjectedSunShadows, SceneLight, SceneLightShading,

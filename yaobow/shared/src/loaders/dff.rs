@@ -700,6 +700,15 @@ fn load_clump(
     let mut root_bone = None;
     let mut root_bone_frame_idx: Option<usize> = None;
     let mut bone_id_map: HashMap<u32, ComRc<IEntity>> = HashMap::new();
+    let has_skinned_geometry = chunk.geometries.iter().any(|g| geometry_skin(g).is_some());
+    static COMPACT_BONE_TICKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static COMPACT_BONE_PUBLISH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let compact_ticks = has_skinned_geometry
+        && config.pal5_material_rules
+        && *COMPACT_BONE_TICKS.get_or_init(|| {
+            std::env::var_os("RADIANCE_COMPACT_BONE_TICKS").is_none_or(|value| value == "1")
+        });
+    let mut native_bones = Vec::new();
     let entities: Vec<(ComRc<IEntity>, Option<ComRc<IEntity>>)> = chunk
         .frames
         .iter()
@@ -738,10 +747,15 @@ fn load_clump(
                 // present in a partial animation track set retain rest pose.
                 bone.transform().borrow_mut().set_matrix(m.clone());
 
-                let bone_component = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(
-                    bone.clone(),
-                    hanim.header.id,
-                ));
+                let component = HAnimBoneComponent::new(bone.clone(), hanim.header.id);
+                let bone_component = if compact_ticks {
+                    let tick = component.compact_tick();
+                    let handle = tick.component().clone();
+                    native_bones.push(tick);
+                    handle
+                } else {
+                    ComRc::<IComponent>::from_object(component)
+                };
                 bone.add_component(IHAnimBoneComponent::uuid(), bone_component);
                 bone_id_map.insert(hanim.header.id, bone.clone());
 
@@ -820,15 +834,22 @@ fn load_clump(
     // install a `frame_driven` armature that only owns the shared
     // timeline (loop reset / hold). Skinned actors keep the original
     // detached-skeleton path.
-    let has_skinned_geometry = chunk.geometries.iter().any(|g| geometry_skin(g).is_some());
-
     let armature: Option<ComRc<IArmatureComponent>> = match (&hanim_bone, has_skinned_geometry) {
         (Some(hanim_bone), true) => {
-            let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+            let armature = ArmatureComponent::new(
                 parent.clone(),
                 hanim_bone.bone_root.clone(),
                 hanim_bone.bones.clone(),
-            ));
+            );
+            armature.enable_compact_detached_ticks(
+                &native_bones,
+                compact_ticks
+                    && *COMPACT_BONE_PUBLISH.get_or_init(|| {
+                        std::env::var_os("RADIANCE_COMPACT_BONE_PUBLISH")
+                            .is_none_or(|value| value == "1")
+                    }),
+            );
+            let armature = ComRc::<IArmatureComponent>::from_object(armature);
             // Mirror animated detached bone local transforms back onto their
             // corresponding scene-graph frame entities so rigid unskinned
             // atomics hung off HAnim bone frames (e.g. held weapons) move with

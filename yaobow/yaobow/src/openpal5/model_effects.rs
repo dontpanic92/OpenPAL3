@@ -435,11 +435,14 @@ fn resolve_projectile_endpoints(
     actor: &ComRc<IEntity>,
     record: &ProjectileEffectRecord,
 ) -> (Vec3, Vec3) {
+    use radiance::components::mesh::armature::{PoseSocketRead, record_pose_socket_read};
+    let socket_position = |socket| {
+        let anchor = find_socket_anchor(actor, socket).unwrap_or_else(|| actor.clone());
+        record_pose_socket_read(&anchor, PoseSocketRead::Projectile);
+        anchor.world_transform().position()
+    };
     let target_base = if record.target_use_socket {
-        find_socket_anchor(actor, record.target_socket)
-            .unwrap_or_else(|| actor.clone())
-            .world_transform()
-            .position()
+        socket_position(record.target_socket)
     } else {
         actor.world_transform().position()
     };
@@ -448,10 +451,7 @@ fn resolve_projectile_endpoints(
 
     let [sx, sy, sz] = record.source_offset;
     let source = if record.source_use_socket {
-        let source_base = find_socket_anchor(actor, record.source_socket)
-            .unwrap_or_else(|| actor.clone())
-            .world_transform()
-            .position();
+        let source_base = socket_position(record.source_socket);
         Vec3::add(&source_base, &Vec3::new(sx, sy, sz))
     } else {
         // Retail `Pal5.exe 0x66d706..0x66d750`: when source socket is disabled,
@@ -1266,8 +1266,13 @@ mod tests {
 
     #[test]
     fn projectile_endpoints_resolve_target_socket_and_relative_source() {
+        use radiance::components::mesh::armature::ArmatureComponent;
+
         let actor = CoreEntity::create("actor".into(), true);
         let sock = CoreEntity::create("[@i] chest".into(), true);
+        let bone = CoreEntity::create("chest bone".into(), true);
+        let armature = ArmatureComponent::new(actor.clone(), bone.clone(), vec![bone.clone()]);
+        armature.set_frame_mirrors(vec![(bone, sock.clone())]);
         sock.transform()
             .borrow_mut()
             .set_position(&Vec3::new(10.0, 20.0, 30.0));
@@ -1278,6 +1283,17 @@ mod tests {
         let (src, dst) = resolve_projectile_endpoints(&actor, &record);
         assert_eq!([dst.x, dst.y, dst.z], [-290.0, -80.0, -60.0]);
         assert_eq!([src.x, src.y, src.z], [260.0, 120.0, 140.0]);
+        let mut fallback = record;
+        fallback.target_socket = b'X';
+        let _ = resolve_projectile_endpoints(&actor, &fallback);
+        assert_eq!(
+            armature
+                .pose_work()
+                .map(|work| (work.projectile_socket_reads, work.light_anchor_reads)),
+            std::env::var_os("RADIANCE_POSE_WORK_CENSUS")
+                .is_some_and(|v| v == "1")
+                .then_some((1, 0))
+        );
     }
 
     #[test]

@@ -72,6 +72,27 @@ fn skin_palettes_share_only_matching_bind_data_on_one_armature() {
     assert!(!Rc::ptr_eq(&shared, &armature.skin_palette(vec![offset])));
 }
 
+#[cfg(vulkan)]
+#[test]
+fn authored_skin_box_checks_both_faces_in_local_space() {
+    let sphere = BoundingSphere {
+        center: [10., -4., 3.],
+        radius: 2.,
+    };
+    assert_eq!(
+        authored_skin_bounds_escape(sphere, ([8., -6., 1.], [12., -2., 5.])),
+        Some(0.)
+    );
+    assert_eq!(
+        authored_skin_bounds_escape(sphere, ([7., -6., 1.], [12., -2., 8.])),
+        Some(3.)
+    );
+    assert_eq!(
+        authored_skin_bounds_escape(sphere, ([8., f32::NAN, 1.], [12., -2., 5.])),
+        None
+    );
+}
+
 #[test]
 fn cached_skin_position_preserves_matrix_divisor_and_zero_fallback() {
     let mut matrix = Mat44::new_identity();
@@ -356,6 +377,104 @@ fn armature_initializes_bind_pose_world_transforms_and_mirrors_frames() {
     assert!((mirrored[0][3] - 2.5).abs() < 1e-4, "x={}", mirrored[0][3]);
     assert!((mirrored[1][3] - 27.0).abs() < 1e-4, "y={}", mirrored[1][3]);
     assert!((mirrored[2][3] - -1.0).abs() < 1e-4, "z={}", mirrored[2][3]);
+}
+
+#[test]
+fn compact_detached_ticks_match_generic_pose_and_fall_back_for_disabled_subtree() {
+    use crate::{comdef::IComponent, components::mesh::event::AnimationEvent, scene::CoreEntity};
+
+    let run = |compact, flat_publish| {
+        let actor = CoreEntity::create("actor".into(), true);
+        let root = CoreEntity::create("root".into(), false);
+        let child = CoreEntity::create("child".into(), false);
+        let socket = CoreEntity::create("socket".into(), true);
+        root.attach(child.clone());
+        let mut parent_snapshot = Transform::new();
+        parent_snapshot.set_position(&Vec3::new(4., 5., 6.));
+        root.inner::<CoreEntity>()
+            .set_world_parent_snapshot(parent_snapshot);
+        child
+            .inner::<CoreEntity>()
+            .set_world_translation_offset(Some(Vec3::new(1., 2., 3.)));
+        let ticks = [&root, &child].map(|bone| {
+            let tick = HAnimBoneComponent::new(bone.clone(), 1).compact_tick();
+            bone.add_component(IHAnimBoneComponent::uuid(), tick.component().clone());
+            tick
+        });
+        let armature =
+            ArmatureComponent::new(actor, root.clone(), vec![root.clone(), child.clone()]);
+        if compact {
+            assert!(armature.enable_compact_detached_ticks(&ticks, flat_publish));
+        }
+        armature.set_frame_mirrors(vec![(child.clone(), socket.clone())]);
+        let armature = ComRc::<IArmatureComponent>::from_object(armature);
+        let track = |x, y| {
+            vec![
+                kf(0.),
+                AnimKeyFrame {
+                    rotation: Quaternion::new(0., 0., 0., 1.),
+                    position: Vec3::new(x, y, 0.),
+                    timestamp: 1.,
+                },
+            ]
+        };
+        let core = armature.inner::<ArmatureComponent>();
+        core.test_events().set_capture_events(true);
+        armature.set_animation(
+            vec![track(8., 0.), track(0., 12.)],
+            vec![AnimationEvent::new("step".into(), 0.25)],
+        );
+        armature.set_looping(true);
+        let update = armature.query_interface::<IComponent>().unwrap();
+        [
+            (true, 0.25, false),
+            (true, 0.25, false),
+            (true, 0., false),
+            (true, 0.60, false),
+            (true, 0.25, false),
+            (true, 0.10, true),
+            (true, 0.10, false),
+            (true, 0.10, false),
+            (false, 0.10, false),
+            (true, 0.10, false),
+        ]
+        .map(|(enabled, delta, blend)| {
+            if blend {
+                core.set_animation_with_start_pose_blend(
+                    vec![track(-5., 0.), track(0., -4.)],
+                    vec![AnimationEvent::new("blend-step".into(), 0.05)],
+                    0.15,
+                );
+            }
+            root.set_enabled(enabled);
+            update.on_updating(delta);
+            let world = child.world_transform();
+            (
+                world.matrix().floats().map(|row| row.map(f32::to_bits)),
+                socket
+                    .transform()
+                    .borrow()
+                    .matrix()
+                    .floats()
+                    .map(|row| row.map(f32::to_bits)),
+                world.version(),
+                core.test_events()
+                    .take_events()
+                    .into_iter()
+                    .map(|event| event.name)
+                    .collect::<Vec<_>>(),
+            )
+        })
+    };
+    let generic = run(false, false);
+    assert_eq!(run(true, false), generic);
+    assert_eq!(run(true, true), generic);
+    assert_ne!(generic[0], generic[1]);
+    assert_eq!(generic[1].0, generic[2].0);
+    assert_eq!(generic[0].3, ["step"]);
+    assert!(generic[4..].iter().any(|sample| sample.3 == ["blend-step"]));
+    assert_eq!(generic[7].0, generic[8].0);
+    assert_ne!(generic[8].0, generic[9].0);
 }
 
 #[test]

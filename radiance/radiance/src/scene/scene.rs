@@ -437,6 +437,8 @@ impl CoreScene {
         let mut light = *light;
         // Resolve after the scene has evaluated animation and world transforms.
         if let Some(anchor) = anchor {
+            use crate::components::mesh::armature::{PoseSocketRead, record_pose_socket_read};
+            record_pose_socket_read(anchor, PoseSocketRead::LightAnchor);
             light.position = anchor.world_transform().position();
         }
         Some(light)
@@ -701,9 +703,14 @@ mod tests {
 
     #[test]
     fn anchored_light_follows_current_world_pose_without_replacing_scene_lighting() {
+        use crate::components::mesh::armature::ArmatureComponent;
+
         let scene = CoreScene::create();
         let root = CoreEntity::create("actor".into(), true);
         let socket = CoreEntity::create("socket".into(), false);
+        let bone = CoreEntity::create("light bone".into(), true);
+        let armature = ArmatureComponent::new(root.clone(), bone.clone(), vec![bone.clone()]);
+        armature.set_frame_mirrors(vec![(bone, socket.clone())]);
         root.attach(socket.clone());
         scene.add_entity(root.clone());
         let core = scene.inner::<CoreScene>();
@@ -722,6 +729,14 @@ mod tests {
         core.set_anchored_light(None);
         assert!(core.anchored_light().is_none());
         assert_eq!(scene.lighting().lights.len(), 1);
+        assert_eq!(
+            armature
+                .pose_work()
+                .map(|work| (work.projectile_socket_reads, work.light_anchor_reads)),
+            std::env::var_os("RADIANCE_POSE_WORK_CENSUS")
+                .is_some_and(|v| v == "1")
+                .then_some((0, 1))
+        );
         assert_eq!(scene.lighting().ambient, [0.3; 3]);
     }
 

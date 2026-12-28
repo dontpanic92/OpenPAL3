@@ -202,6 +202,22 @@ impl SkinnedMeshComponent {
                         influences,
                         bounds,
                     );
+                    if census_authored_skin_bounds()
+                        && object.weighted_skin_needs_exact_bounds()
+                        && let Some(sphere) = self.model_sphere()
+                        && let Some(bounds) =
+                            crate::rendering::RenderObject::local_aabb(object.as_ref())
+                        && let Some(escape) = authored_skin_bounds_escape(sphere, bounds)
+                    {
+                        crate::perf::count("mesh.skin_authored_bounds_samples", 1);
+                        if escape > 0. {
+                            crate::perf::count("mesh.skin_authored_bounds_escapes", 1);
+                        }
+                        crate::perf::gauge(
+                            "mesh.skin_authored_bounds_escape_milli",
+                            (escape * 1000.).ceil() as u64,
+                        );
+                    }
                 }
                 self.applied_palette_revision.set(*revision);
                 self.skinned_once.set(true);
@@ -640,6 +656,38 @@ fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
+#[cfg(vulkan)]
+fn census_authored_skin_bounds() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("RADIANCE_POSE_WORK_CENSUS").is_some_and(|v| v == "1"))
+}
+
+#[cfg(vulkan)]
+fn authored_skin_bounds_escape(
+    sphere: BoundingSphere,
+    (min, max): ([f32; 3], [f32; 3]),
+) -> Option<f64> {
+    if sphere.radius < 0.
+        || !sphere.radius.is_finite()
+        || !sphere
+            .center
+            .into_iter()
+            .chain(min)
+            .chain(max)
+            .all(f32::is_finite)
+    {
+        return None;
+    }
+    let radius = f64::from(sphere.radius);
+    let mut escape = 0.0_f64;
+    for axis in 0..3 {
+        let center = f64::from(sphere.center[axis]);
+        escape = escape.max(center - radius - f64::from(min[axis]));
+        escape = escape.max(f64::from(max[axis]) - (center + radius));
+    }
+    Some(escape)
+}
+
 pub(super) struct SkinPalette {
     bind: Vec<Mat44>,
     matrices: Rc<Vec<SkinMatrix>>,
@@ -729,15 +777,22 @@ impl IComponentImpl for SkinnedMeshComponent {
         }
 
         let mut palette = self.skin_palette.borrow_mut();
-        let mut matrices_built = 0;
-        let mut changed = false;
-        for (index, bone) in self.bones.iter().take(palette.bind.len()).enumerate() {
-            let world = bone.inner::<CoreEntity>().world_transform_ref();
-            if let Some(joint_changed) = palette.refresh_joint(index, &world) {
-                matrices_built += 1;
-                changed |= joint_changed;
-            }
-        }
+        let joint_count = self.bones.len().min(palette.bind.len());
+        let (matrices_built, changed) = self
+            .armature
+            .inner::<ArmatureComponent>()
+            .measure_palette_refresh(joint_count, || {
+                let mut matrices_built = 0;
+                let mut changed = false;
+                for (index, bone) in self.bones[..joint_count].iter().enumerate() {
+                    let world = bone.inner::<CoreEntity>().world_transform_ref();
+                    if let Some(joint_changed) = palette.refresh_joint(index, &world) {
+                        matrices_built += 1;
+                        changed |= joint_changed;
+                    }
+                }
+                (matrices_built, changed)
+            });
         if matrices_built == 0 && self.skinned_once.get() {
             crate::perf::count("mesh.skin_revision_hits", 1);
         } else if matrices_built != 0 {

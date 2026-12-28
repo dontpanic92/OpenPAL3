@@ -6,7 +6,7 @@ use std::{
 use crosscom::ComRc;
 
 use crate::{
-    comdef::{IComponentImpl, IEntity, IEntityExt, IHAnimBoneComponentImpl},
+    comdef::{IComponent, IComponentImpl, IEntity, IEntityExt, IHAnimBoneComponentImpl},
     math::{Mat44, Quaternion, Transform, Vec3},
     scene::CoreEntity,
 };
@@ -47,9 +47,78 @@ pub struct HAnimBoneComponent {
     id: u32,
     props: RefCell<HAnimBoneProps>,
     armature_clock: Cell<bool>,
+    uses_default_interpolator: Cell<bool>,
 }
 
 ComObject_HAnimBoneComponent!(super::HAnimBoneComponent);
+
+/// A handle known to be backed by a native HAnim component, not an arbitrary
+/// implementation installed under the HAnim component UUID.
+#[derive(Clone)]
+pub struct CompactBoneTick(ComRc<IComponent>);
+
+pub(super) struct BoneTickSnapshot {
+    local: Transform,
+    time: f32,
+    cursor: Option<usize>,
+}
+
+impl BoneTickSnapshot {
+    pub(super) fn assert_matches(&self, actual: &Self) {
+        assert_eq!(self.time.to_bits(), actual.time.to_bits(), "bone clock");
+        assert_eq!(self.cursor, actual.cursor, "bone key interval");
+        assert_eq!(
+            self.local.version(),
+            actual.local.version(),
+            "bone local revision"
+        );
+        assert_eq!(
+            self.local
+                .matrix()
+                .floats()
+                .map(|row| row.map(f32::to_bits)),
+            actual
+                .local
+                .matrix()
+                .floats()
+                .map(|row| row.map(f32::to_bits)),
+            "bone local matrix",
+        );
+    }
+}
+
+impl CompactBoneTick {
+    pub fn component(&self) -> &ComRc<IComponent> {
+        &self.0
+    }
+
+    pub(crate) fn eligible_for(&self, entity: &ComRc<IEntity>) -> bool {
+        let bone = self.0.inner::<HAnimBoneComponent>();
+        bone.entity.ptr_value() == entity.ptr_value() && bone.uses_default_interpolator.get()
+    }
+
+    pub(crate) fn tick(&self, delta_sec: f32) {
+        self.0.inner::<HAnimBoneComponent>().on_updating(delta_sec);
+    }
+
+    pub(super) fn snapshot(&self) -> BoneTickSnapshot {
+        let bone = self.0.inner::<HAnimBoneComponent>();
+        let props = bone.props.borrow();
+        BoneTickSnapshot {
+            local: bone.local_transform().borrow().clone(),
+            time: props.last_time,
+            cursor: props.track.sorted_cursor.get(),
+        }
+    }
+
+    pub(super) fn restore(&self, snapshot: BoneTickSnapshot) {
+        let bone = self.0.inner::<HAnimBoneComponent>();
+        let mut props = bone.props.borrow_mut();
+        *bone.local_transform().borrow_mut() = snapshot.local;
+        props.last_time = snapshot.time;
+        props.track.sorted_cursor.set(snapshot.cursor);
+    }
+}
 
 struct HAnimBoneProps {
     bond_pose: Mat44,
@@ -219,11 +288,19 @@ impl HAnimBoneProps {
 }
 
 impl HAnimBoneComponent {
+    pub fn compact_tick(self) -> CompactBoneTick {
+        CompactBoneTick(ComRc::from_object(self))
+    }
+
     fn local_transform(&self) -> &RefCell<Transform> {
         self.entity.inner::<CoreEntity>().local_transform_cell()
     }
 
     pub fn set_interpolator(&self, interpolator: Rc<dyn BoneInterpolator>) {
+        self.entity
+            .inner::<CoreEntity>()
+            .invalidate_compact_bone_plan();
+        self.uses_default_interpolator.set(false);
         self.props.borrow_mut().interpolator = interpolator;
     }
 
@@ -254,6 +331,7 @@ impl HAnimBoneComponent {
             entity,
             id,
             armature_clock: Cell::new(false),
+            uses_default_interpolator: Cell::new(true),
             props: RefCell::new(HAnimBoneProps {
                 bond_pose: Mat44::new_identity(),
                 local_rotation_offset: None,
