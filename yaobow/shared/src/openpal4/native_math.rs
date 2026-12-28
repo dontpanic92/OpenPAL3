@@ -1,5 +1,22 @@
 use radiance::math::Vec3;
 
+pub(super) fn advance_linear_clock(elapsed: &mut f32, duration: f32, delta: f32) -> bool {
+    let updated = f64::from(*elapsed) + f64::from(delta);
+    *elapsed = (updated as f32).min(duration);
+    updated >= f64::from(duration)
+}
+
+pub(super) fn linear_interpolate(start: Vec3, target: Vec3, fraction: f32) -> Vec3 {
+    // Mode 0 of 0x00661bf0 rounds the fraction and the output, not each product.
+    let t = f64::from(fraction);
+    let blend = |a, b| (f64::from(a) * (1. - t) + f64::from(b) * t) as f32;
+    Vec3::new(
+        blend(start.x, target.x),
+        blend(start.y, target.y),
+        blend(start.z, target.z),
+    )
+}
+
 pub(super) fn vector_length(vector: Vec3) -> f32 {
     let (x, y, z) = (
         f64::from(vector.x),

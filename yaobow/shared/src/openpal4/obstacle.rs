@@ -1205,7 +1205,8 @@ impl ObjectObstacle {
             ObstacleTask::Move {
                 duration, target, ..
             } => {
-                let finished = advance_move_and_spin_clock(&mut clock.elapsed, *duration, delta);
+                let finished =
+                    super::native_math::advance_linear_clock(&mut clock.elapsed, *duration, delta);
                 let target = if returning {
                     &self.saved_starts[index]
                 } else {
@@ -1322,8 +1323,11 @@ impl ObjectObstacle {
         direct_dist: Option<f32>,
         delta: f32,
     ) -> bool {
-        let finished =
-            advance_move_and_spin_clock(&mut self.task_elapsed, self.task_duration, delta);
+        let finished = super::native_math::advance_linear_clock(
+            &mut self.task_elapsed,
+            self.task_duration,
+            delta,
+        );
         let t = if self.task_duration > 0.0 {
             (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
         } else {
@@ -1337,7 +1341,7 @@ impl ObjectObstacle {
                 self.task_start_pos.z + self.task_forward.z * d,
             )
         } else {
-            task22_lerp(self.task_start_pos, target, t)
+            super::native_math::linear_interpolate(self.task_start_pos, target, t)
         };
         let tf = entity.transform();
         let mut transform = tf.borrow_mut();
@@ -1369,7 +1373,7 @@ impl ObjectObstacle {
             ObstacleTask::MoveAndSelfRot { .. }
         );
         let finished = if task22 {
-            advance_move_and_spin_clock(
+            super::native_math::advance_linear_clock(
                 &mut self.rollback_elapsed,
                 self.rollback_duration,
                 delta_sec,
@@ -1384,7 +1388,11 @@ impl ObjectObstacle {
             1.0
         };
         let pos = if task22 {
-            task22_lerp(self.rollback_start_pos, self.rollback_target_pos, t)
+            super::native_math::linear_interpolate(
+                self.rollback_start_pos,
+                self.rollback_target_pos,
+                t,
+            )
         } else {
             Vec3::lerp(&self.rollback_start_pos, &self.rollback_target_pos, t)
         };
@@ -1571,23 +1579,6 @@ fn apply_pose(entity: &ComRc<IEntity>, pos: Vec3, rot_deg: Vec3) {
         .rotate_axis_angle_local(&Vec3::EAST, rot_deg.x.to_radians())
         .set_position(&pos);
     apply_task_start_pose(entity, *pose.matrix());
-}
-
-fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> bool {
-    let updated = f64::from(*elapsed) + f64::from(delta);
-    *elapsed = (updated as f32).min(duration);
-    updated >= f64::from(duration)
-}
-
-fn task22_lerp(start: Vec3, target: Vec3, t: f32) -> Vec3 {
-    // The blend fraction is stored as a float, but native 0x00661bf0 rounds only the result.
-    let t = f64::from(t);
-    let blend = |a, b| (f64::from(a) * (1.0 - t) + f64::from(b) * t) as f32;
-    Vec3::new(
-        blend(start.x, target.x),
-        blend(start.y, target.y),
-        blend(start.z, target.z),
-    )
 }
 
 fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {

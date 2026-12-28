@@ -23,6 +23,7 @@ use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 use super::{
     asset_loader::Animation,
     flat_motion::{FlatMotion, FlatMotionProgress},
+    native_math::{advance_linear_clock, linear_interpolate},
     object_component::Pal4ObjectComponent,
     obstacle::ObjectObstacle,
     platform_motion::{SequentialMotion, SequentialProgress},
@@ -65,8 +66,7 @@ pub(crate) struct ScriptObjectMotion {
 
 impl ScriptObjectMotion {
     fn new(entity: &ComRc<IEntity>, duration: f32, target: Vec3) -> Option<Self> {
-        if !entity.enabled()
-            || !duration.is_finite()
+        if !duration.is_finite()
             || duration <= 0.
             || ![target.x, target.y, target.z].iter().all(|v| v.is_finite())
         {
@@ -81,25 +81,24 @@ impl ScriptObjectMotion {
         })
     }
 
-    fn advance(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) {
-        if !entity.enabled() {
+    fn advance(&mut self, entity: &ComRc<IEntity>, delta_sec: f32, registered: bool) {
+        if !registered {
             self.completed.set(true);
             return;
         }
         if self.completed.get() || !delta_sec.is_finite() || delta_sec <= 0. {
             return;
         }
-        self.elapsed = (self.elapsed + delta_sec).min(self.duration);
+        let done = advance_linear_clock(&mut self.elapsed, self.duration, delta_sec);
         let amount = self.elapsed / self.duration;
-        entity.transform().borrow_mut().set_position(&Vec3::new(
-            self.start.x * (1. - amount) + self.target.x * amount,
-            self.start.y * (1. - amount) + self.target.y * amount,
-            self.start.z * (1. - amount) + self.target.z * amount,
-        ));
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&linear_interpolate(self.start, self.target, amount));
         entity
             .inner::<radiance::scene::CoreEntity>()
             .mark_deferred_frame();
-        self.completed.set(self.elapsed == self.duration);
+        self.completed.set(done);
     }
 }
 
@@ -2430,12 +2429,14 @@ impl Pal4VmContext {
     ) -> Option<Rc<Cell<bool>>> {
         let entity = self.scene.borrow().get_object(name)?;
         let component = object_component(&entity)?;
+        let component = component.inner::<Pal4ObjectComponent>();
+        if !component.active.get() {
+            log::debug!("giGOBMovment: object {name:?} is not registered");
+            return None;
+        }
         let motion = ScriptObjectMotion::new(&entity, duration, target)?;
         let completed = motion.completed.clone();
-        *component
-            .inner::<Pal4ObjectComponent>()
-            .script_motion
-            .borrow_mut() = Some(motion);
+        *component.script_motion.borrow_mut() = Some(motion);
         Some(completed)
     }
 
@@ -2767,7 +2768,7 @@ impl Pal4VmContext {
             }
             let mut script_motion = component.script_motion.borrow_mut();
             if let Some(motion) = script_motion.as_mut() {
-                motion.advance(&entity, delta_sec);
+                motion.advance(&entity, delta_sec, component.active.get());
                 if motion.completed.get() {
                     *script_motion = None;
                 }

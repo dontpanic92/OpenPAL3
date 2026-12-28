@@ -524,6 +524,12 @@ fn original_rendered_activation_targets_require_complete_registered_motion_progr
         object.script_motion.replace(Some(scripted));
         scene.activate_object(target, false).unwrap();
         assert!(!entity.enabled() && !entity.visible() && !scene.object_active(target));
+        assert!(!finished.get());
+        object.script_motion.borrow_mut().as_mut().unwrap().advance(
+            &entity,
+            0.1,
+            scene.object_active(target),
+        );
         assert!(finished.get());
         assert_eq!(*sound.lock().unwrap(), ["stop"]);
         motion.borrow_mut().advance(&entity, 100.);
@@ -1361,14 +1367,14 @@ fn scripted_motion_uses_duration_and_xyz_without_changing_rotation_or_scale() {
         initial.floats()
     );
     for delta in [0., -1., f32::NAN, f32::INFINITY] {
-        motion.advance(&entity, delta);
+        motion.advance(&entity, delta, true);
     }
     assert_eq!(motion.elapsed, 0.);
-    motion.advance(&entity, 1.);
+    motion.advance(&entity, 1., true);
     let position = entity.transform().borrow().position();
     assert_eq!([position.x, position.y, position.z], [20., 30., 10.]);
     assert!(!completed.get());
-    motion.advance(&entity, 100.);
+    motion.advance(&entity, 100., true);
     let position = entity.transform().borrow().position();
     assert_eq!([position.x, position.y, position.z], [10., 20., -30.]);
     assert!(completed.get());
@@ -1383,20 +1389,54 @@ fn scripted_motion_uses_duration_and_xyz_without_changing_rotation_or_scale() {
 }
 
 #[test]
-fn scripted_motion_rejects_invalid_duration_and_finishes_if_disabled() {
+fn scripted_motion_matches_native_m07_ladder_position_and_clock() {
+    let entity = CoreEntity::create("NO006".into(), true);
+    entity
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(-1294.7418, 96.573105, 1749.4895));
+    let target = Vec3::new(-1279.7418, 222.5731, 1749.4895);
+    let mut motion = ScriptObjectMotion::new(&entity, 3., target).unwrap();
+    motion.advance(&entity, 1. / 60., true);
+    let position = entity.transform().borrow().position();
+    assert_eq!(
+        [position.x, position.y, position.z].map(f32::to_bits),
+        [0xc4a1_d512, 0x42c2_8bd4, 0x44da_afaa]
+    );
+    for _ in 1..180 {
+        motion.advance(&entity, 1. / 60., true);
+    }
+    assert!(!motion.completed.get());
+    motion.advance(&entity, 1. / 60., true);
+    assert!(motion.completed.get());
+    assert_eq!(
+        Vec3::sub(&entity.transform().borrow().position(), &target).norm(),
+        0.
+    );
+
+    let mut motion = ScriptObjectMotion::new(&entity, 3., target).unwrap();
+    let previous = f32::from_bits(3_f32.to_bits() - 1);
+    let half_ulp = (3. - previous) * 0.5;
+    motion.elapsed = previous;
+    motion.advance(&entity, half_ulp, true);
+    assert!(!motion.completed.get());
+    motion.advance(&entity, half_ulp, true);
+    assert!(motion.completed.get());
+}
+
+#[test]
+fn scripted_motion_rejects_invalid_duration_and_finishes_if_unregistered() {
     let entity = CoreEntity::create("prop".into(), true);
     for duration in [0., -1., f32::NAN, f32::INFINITY] {
         assert!(ScriptObjectMotion::new(&entity, duration, Vec3::new(1., 2., 3.)).is_none());
     }
     assert!(ScriptObjectMotion::new(&entity, 1., Vec3::new(f32::NAN, 2., 3.)).is_none());
     let mut motion = ScriptObjectMotion::new(&entity, 2., Vec3::new(10., 20., 30.)).unwrap();
-    motion.advance(&entity, 1.);
+    motion.advance(&entity, 1., true);
     let position = entity.transform().borrow().position();
-    entity.set_enabled(false);
-    motion.advance(&entity, 1.);
+    motion.advance(&entity, 1., false);
     assert!(motion.completed.get());
-    entity.set_enabled(true);
-    motion.advance(&entity, 1.);
+    motion.advance(&entity, 1., true);
     let actual = entity.transform().borrow().position();
     assert_eq!(
         [actual.x, actual.y, actual.z],
@@ -2074,7 +2114,7 @@ fn cancelled_legacy_motion_restores_its_actual_pose_without_restarting() {
 
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-fn original_object_reactivation_cancels_groups_and_script_motion_and_restarts_only_auto() {
+fn original_object_reactivation_restarts_only_auto_groups_and_keeps_unpolled_script_motion() {
     use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -2133,7 +2173,7 @@ fn original_object_reactivation_cancels_groups_and_script_motion_and_restarts_on
         let completed = scripted.completed.clone();
         object.script_motion.replace(Some(scripted));
         assert!(scene.enable_object(name, false).is_some());
-        assert!(completed.get(), "{name} script wait");
+        assert!(!completed.get(), "{name} script wait before next poll");
         assert_eq!(
             *sound.lock().unwrap(),
             ["stop"],
@@ -2157,6 +2197,7 @@ fn original_object_reactivation_cancels_groups_and_script_motion_and_restarts_on
                 .is_some_and(|v| v != 0)
         });
         scene.enable_object(name, true).unwrap();
+        assert!(!completed.get(), "{name} script wait after re-registration");
         assert!(entity.enabled() && entity.visible() && scene.object_active(name));
         assert_eq!(motion.borrow().running(), automatic, "{name} restart");
         assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
@@ -2174,6 +2215,12 @@ fn original_object_reactivation_cancels_groups_and_script_motion_and_restarts_on
             "{name} repeated enable"
         );
         scene.enable_object(name, false).unwrap();
+        object.script_motion.borrow_mut().as_mut().unwrap().advance(
+            &entity,
+            0.1,
+            scene.object_active(name),
+        );
+        assert!(completed.get(), "{name} script wait after unregister poll");
         if motion.borrow().stored {
             let key = format!("{map}\\{block}\\{name}").to_lowercase();
             let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());

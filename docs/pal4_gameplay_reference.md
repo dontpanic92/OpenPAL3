@@ -5325,8 +5325,13 @@ Read-only native evidence from the local original executable:
   Translation's operation ID is 5.
 
 The runtime retains non-waiting translations independently of their script
-call. Waiting calls yield on their own completion token; replacement,
-disable and unload release that waiter. Simulation pause freezes progress,
+call. Admission and updates use the GOB registration flag, not draw
+visibility. Both retail builds replayed generic visibility changes with
+adapted model and cleanup endpoints: Hide did not finish the task
+immediately; the next poll completed it without moving if still
+unregistered. Hide followed by Show before the poll let it continue.
+OpenPAL4 waits for that registration poll; replacement and unload
+still release the waiter. Simulation pause freezes progress,
 fixed stepping advances it deterministically, and fast-forward accelerates
 it with the existing script-motion multiplier. Nonfinite authored duration
 or coordinates are rejected defensively. These are transient script tasks,
@@ -5395,6 +5400,12 @@ settlement boundaries. They require automatic floating activation and
 touch type 1; the native constructor forces unlimited activation count
 for this type, including M17's authored count of 1. This does not imply
 automatic repetition or manual player interaction.
+  Like `giGOBScale`, it stores elapsed at f32 precision but compares the
+  wider sum, then rounds each weighted coordinate only at publication.
+  Both retail builds replayed the three-second M07 ladder operands at a
+  constant f32 `1/60`: the first published XYZ words were
+  `c4a1d512 42c28bd4 44daafaa`, and completion occurred on poll 181.
+  The position virtual was intercepted; this was not a live scene run.
 
 Eligible empty-task surfaces, including M08/2 `floor02`, also participate
 in collision and rider selection. M08/2 `floor01` remains excluded because

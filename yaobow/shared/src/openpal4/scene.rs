@@ -4678,7 +4678,6 @@ impl Pal4Scene {
             if let Some(controller) = &component.traversal {
                 controller.borrow_mut().cancel();
             }
-            component.script_motion.borrow_mut().take();
             if let Some(camera) = &component.camera {
                 camera.cancel();
             }
