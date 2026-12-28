@@ -8,7 +8,8 @@ use radiance::{
 };
 
 use super::{
-    menu_shell::{InventoryListFrame, InventoryScrollbar, Pal4MenuShell, ScrollbarGeometry},
+    inventory_layout::{InventoryListFrame, InventoryListLayout},
+    menu_shell::{InventoryScrollbar, Pal4MenuShell},
     native_ui::Rect,
 };
 
@@ -77,12 +78,13 @@ impl InventoryList {
         moved: bool,
         cell: impl FnMut(i32) -> (i32, i32),
     ) -> InventoryListUpdate {
-        let geometry = ScrollbarGeometry::new(list, count, offset);
+        let layout = InventoryListLayout::new(list);
+        let geometry = layout.scrollbar(count, offset);
         let over_scrollbar = geometry.contains(pointer.x, pointer.y);
         let (row_pointer, scrollbar_pointer) = self.pointer.route(pointer, over_scrollbar);
         // Wheel input scrolls the entire list, even while a row owns the press.
         // Rebind before that row can activate on release.
-        let wheel = if list.contains(pointer.x, pointer.y) {
+        let wheel = if layout.bounds.contains(pointer.x, pointer.y) {
             pointer.wheel
         } else {
             0.
@@ -93,15 +95,13 @@ impl InventoryList {
         let (first, offset) = if frozen_window {
             (first, offset)
         } else {
-            let offset = offset.clamp(0., Pal4MenuShell::list_scroll_limit(list, count));
-            (Pal4MenuShell::first_visible_row(count, offset), offset)
+            layout.scroll_window(count, offset)
         };
         let page = if tab == 2 { 4 } else { 6 };
         let end = (first + page + 2).min(count);
-        let layout =
-            InventoryListFrame::new(list, first, end, count, offset, (first..end).map(cell));
+        let layout = layout.prepare(first, end, count, offset, (first..end).map(cell));
         let dragging = self.scrollbar.dragging();
-        let over = layout.hover.contains(row_pointer.x, row_pointer.y);
+        let over = layout.layout.hover.contains(row_pointer.x, row_pointer.y);
         let pointed = if over && (moved || row_pointer.clicked) {
             layout
                 .pointed_row(row_pointer.x, row_pointer.y)

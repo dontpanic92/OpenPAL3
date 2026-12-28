@@ -1963,7 +1963,8 @@ mod tests {
                 .add_property(item.id, 1, &catalog)
                 .unwrap();
         }
-        let (_, authored_hit, _, _, down_arrow) = Pal4MenuShell::list_geometry(list);
+        let layout = super::super::inventory_layout::InventoryListLayout::new(list);
+        let (authored_hit, down_arrow) = (layout.activation, layout.down);
         let frame_x = list.x + 1.;
         let left = list.x + 3.;
         let first_visible_y = authored_hit.y + 1.;

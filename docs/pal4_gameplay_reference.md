@@ -13537,7 +13537,12 @@ so wheel movement can invalidate a pending release in the same frame.
 Row hover, retained click targets, and native row painting use the same
 prepared fractional row positions. The paint clip remains shorter than the
 activation area, and the painted row has its own vertical inset; sharing
-geometry does not make these bounds interchangeable.
+geometry does not make these bounds interchangeable. The native inventory
+and its script bridge derive scrolling limits, selection reveal, and
+scrollbar placement from that same list layout. Hover queries use the
+same half-open row edges, so a rounded fractional offset cannot select
+different rows in the two paths. Item name and value clips use the
+painted row height, not its clipped activation height.
 
 The popup creates `OiramLook/Button` windows and sets their enabled state
 at `0x004b4395`. Property gates Use separately from Discard: the latter

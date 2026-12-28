@@ -14,6 +14,9 @@ use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
+    inventory_layout::{
+        InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
+    },
     native_ui::{ListChrome, NativeLayout, Rect, Sprite, bitmap_level},
     ui_action::ui_action,
 };
@@ -45,131 +48,6 @@ const UP: u32 = 0;
 const DOWN: u32 = 1;
 const TRACK: u32 = 2;
 const THUMB: u32 = 3;
-
-const ROW_HEIGHT: f32 = 27.;
-
-pub(super) struct InventoryListFrame {
-    list: Rect,
-    header: Rect,
-    body: Rect,
-    scrollbar: ScrollbarGeometry,
-    pub(super) hover: Rect,
-    pub(super) first: i32,
-    pub(super) rows: Vec<InventoryRowFrame>,
-}
-
-pub(super) struct InventoryRowFrame {
-    pub(super) index: i32,
-    pub(super) cell: Option<(i32, i32)>,
-    pub(super) activation: Rect,
-    hover: Rect,
-    paint: Rect,
-}
-
-impl InventoryListFrame {
-    pub(super) fn new(
-        list: Rect,
-        first: i32,
-        end: i32,
-        count: i32,
-        offset: f32,
-        cells: impl IntoIterator<Item = (i32, i32)>,
-    ) -> Self {
-        let (header, hit, body, up, down) = Pal4MenuShell::list_geometry(list);
-        let hover = Pal4MenuShell::row_hover_bounds(list, hit);
-        let mut cells = cells.into_iter();
-        let rows = (first..end)
-            .map(|index| {
-                let y = hit.y + index as f32 * ROW_HEIGHT - offset;
-                let top = y.max(hit.y);
-                let bottom = (hit.y + (index + 1) as f32 * ROW_HEIGHT - offset).min(hit.y + hit.h);
-                let activation = Rect {
-                    y: top,
-                    h: (bottom - top).max(0.),
-                    ..hit
-                };
-                InventoryRowFrame {
-                    index,
-                    cell: cells.next(),
-                    activation,
-                    hover: Rect {
-                        x: hover.x,
-                        w: hover.w,
-                        ..activation
-                    },
-                    paint: Rect {
-                        y: y + 2.,
-                        h: ROW_HEIGHT,
-                        ..body
-                    },
-                }
-            })
-            .collect();
-        let scrollbar = ScrollbarGeometry::from_bounds(list, hit, up, down, count, offset);
-        Self {
-            list,
-            header,
-            body,
-            scrollbar,
-            hover,
-            first,
-            rows,
-        }
-    }
-
-    pub(super) fn pointed_row(&self, x: f32, y: f32) -> Option<&InventoryRowFrame> {
-        self.rows.iter().find(|row| row.hover.contains(x, y))
-    }
-}
-
-pub(super) struct ScrollbarGeometry {
-    up: Rect,
-    down: Rect,
-    track: Rect,
-    thumb: Rect,
-    page: f32,
-    limit: f32,
-}
-
-impl ScrollbarGeometry {
-    pub(super) fn new(list: Rect, count: i32, offset: f32) -> Self {
-        let (_, hit, _, up, down) = Pal4MenuShell::list_geometry(list);
-        Self::from_bounds(list, hit, up, down, count, offset)
-    }
-
-    fn from_bounds(list: Rect, hit: Rect, up: Rect, down: Rect, count: i32, offset: f32) -> Self {
-        let track = Rect {
-            x: list.x + list.w - 32.,
-            y: list.y + 24.,
-            w: 32.,
-            h: (list.h - 47.).max(0.),
-        };
-        let limit = (count as f32 * ROW_HEIGHT - hit.h).max(0.);
-        let height = track
-            .h
-            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * ROW_HEIGHT)));
-        let thumb = Rect {
-            x: track.x + 4.,
-            y: track.y + (track.h - height) * offset / limit.max(1.),
-            w: 24.,
-            h: height,
-        };
-        Self {
-            up,
-            down,
-            track,
-            thumb,
-            page: hit.h,
-            limit,
-        }
-    }
-
-    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
-        [self.up, self.down, self.track, self.thumb]
-            .iter()
-            .any(|rect| rect.contains(x, y))
-    }
-}
 
 pub(super) struct InventoryScrollbar {
     tree: UiTree,
@@ -231,7 +109,7 @@ impl InventoryScrollbar {
         };
         self.update_prepared(
             surface,
-            ScrollbarGeometry::new(list, count, offset),
+            InventoryListLayout::new(list).scrollbar(count, offset),
             offset,
             pointer,
             wheel,
@@ -413,51 +291,6 @@ impl Pal4MenuShell {
         )
     }
 
-    pub(super) fn list_geometry(list: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
-        let header = Rect {
-            x: list.x + 2.,
-            y: list.y + 2.,
-            w: (list.w - 36.).max(0.),
-            h: 22.,
-        };
-        let hit = Rect {
-            x: list.x + 2.,
-            y: list.y + 28.,
-            w: (list.w - 34.).max(0.),
-            h: (list.h - 26.).max(0.),
-        };
-        let body = Rect {
-            h: (list.h - 30.).max(0.),
-            ..hit
-        };
-        let up = Rect {
-            x: list.x + list.w - 32.,
-            y: list.y,
-            w: 32.,
-            h: 24.,
-        };
-        let down = Rect {
-            x: list.x + list.w - 32.,
-            y: list.y + list.h - 23.,
-            w: 32.,
-            h: 23.,
-        };
-        (header, hit, body, up, down)
-    }
-
-    pub(super) fn list_row_hover(list: Rect) -> Rect {
-        let (_, hit, _, _, _) = Self::list_geometry(list);
-        Self::row_hover_bounds(list, hit)
-    }
-
-    fn row_hover_bounds(list: Rect, hit: Rect) -> Rect {
-        Rect {
-            x: list.x,
-            w: (list.w - 32.).max(0.),
-            ..hit
-        }
-    }
-
     fn slot_position(control: i32) -> i32 {
         [0, 2, 3, 1, 4, 5]
             .get(control as usize)
@@ -484,22 +317,60 @@ impl Pal4MenuShell {
         }
     }
 
-    pub(super) fn list_scroll_limit(list: Rect, count: i32) -> f32 {
-        let (_, hit, _, _, _) = Self::list_geometry(list);
-        (count as f32 * ROW_HEIGHT - hit.h).max(0.)
-    }
-
-    pub(super) fn first_visible_row(count: i32, offset: f32) -> i32 {
-        let (mut low, mut high) = (0, count);
-        while low < high {
-            let middle = (low + high + 1) / 2;
-            if middle as f32 * ROW_HEIGHT <= offset {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
+    fn paint_item_cells(
+        &self,
+        ui: &ComRc<IUiHost>,
+        tab: i32,
+        role: i32,
+        id: i32,
+        quantity: i32,
+        origin: [f32; 2],
+        scale: f32,
+        cells: [Rect; 2],
+    ) {
+        let level = if tab == 2 {
+            self.game.equipment_level_limit(role, id)
+        } else {
+            0
+        };
+        let gray = if tab == 2 && (level <= 0 || self.game.member_value(role, 0) < level) {
+            0.5
+        } else {
+            0.
+        };
+        let value = if tab == 1 {
+            quantity.to_string()
+        } else if level > 0 {
+            level.to_string()
+        } else {
+            "--".into()
+        };
+        let [ox, oy] = origin;
+        let name = self.game.item_name(id).to_owned();
+        for (bounds, text) in cells.into_iter().zip([name, value]) {
+            let paint_ui = ui.clone();
+            ui.clip_rect(
+                ox + bounds.x * scale,
+                oy + bounds.y * scale,
+                ox + (bounds.x + bounds.w) * scale,
+                oy + (bounds.y + bounds.h) * scale,
+                ui_action(move || {
+                    paint_ui.text_at_native(
+                        1,
+                        ox + (bounds.x + 7.) * scale,
+                        oy + (bounds.y + 6.) * scale,
+                        13. * scale,
+                        0.,
+                        0.,
+                        gray,
+                        gray,
+                        gray,
+                        1.,
+                        &text,
+                    )
+                }),
+            );
         }
-        low
     }
 
     pub(super) fn paint_rows(
@@ -524,13 +395,14 @@ impl Pal4MenuShell {
             self.equipment_rows.borrow().clone()
         };
         let InventoryListFrame {
-            list,
-            header,
-            body,
+            layout,
             scrollbar,
             rows,
             ..
         } = frame;
+        let list = layout.bounds;
+        let header = layout.header;
+        let body = layout.paint_clip;
         let column0 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
         let column1 =
@@ -611,12 +483,11 @@ impl Pal4MenuShell {
                     );
                 }
                 for row in &rows {
-                    let sep = row.paint.y + ROW_HEIGHT - 6.;
                     body_chrome.row_sep.draw(
                         &paint_ui,
                         Rect {
                             x: body.x,
-                            y: sep,
+                            y: row.separator_y,
                             w: body.w,
                             h: 4.,
                         },
@@ -634,19 +505,15 @@ impl Pal4MenuShell {
                         body_chrome.hover.draw(&paint_ui, r, ox, oy, scale);
                     }
                     if let Some((id, quantity)) = row.cell.filter(|cell| cell.0 > 0) {
-                        shell.item_text(
-                            paint_ui.clone(),
+                        shell.inner::<Pal4MenuShell>().paint_item_cells(
+                            &paint_ui,
                             tab,
                             role,
                             id,
                             quantity,
-                            ox,
-                            oy,
+                            [ox, oy],
                             scale,
-                            r.x,
-                            r.y,
-                            column0,
-                            column1,
+                            row.text_cells([column0, column1]),
                         );
                     }
                 }
@@ -1074,12 +941,9 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn row_at(&self, tab: i32, first: i32, offset: f32, x: f32, y: f32) -> i32 {
-        let hit = Self::list_row_hover(self.list(tab));
-        if !hit.contains(x, y) {
-            return -1;
-        }
-        let row = ((y - hit.y + offset) / ROW_HEIGHT).floor() as i32;
-        if row < first { -1 } else { row }
+        InventoryListLayout::new(self.list(tab))
+            .row_at(first, offset, x, y)
+            .unwrap_or(-1)
     }
 
     fn item_text(
@@ -1097,67 +961,15 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         first_width: f32,
         second_width: f32,
     ) {
-        let level = if tab == 2 {
-            self.game.equipment_level_limit(role, id)
-        } else {
-            0
-        };
-        let gray = if tab == 2 && (level <= 0 || self.game.member_value(role, 0) < level) {
-            0.5
-        } else {
-            0.
-        };
-        let value = if tab == 1 {
-            quantity.to_string()
-        } else if level > 0 {
-            level.to_string()
-        } else {
-            "--".into()
-        };
-        let name = self.game.item_name(id).to_owned();
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + x * scale,
-            oy + y * scale,
-            ox + (x + first_width) * scale,
-            oy + (y + 27.) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    1,
-                    ox + (x + 7.) * scale,
-                    oy + (y + 6.) * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    gray,
-                    gray,
-                    gray,
-                    1.,
-                    &name,
-                )
-            }),
-        );
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + (x + first_width) * scale,
-            oy + y * scale,
-            ox + (x + first_width + second_width) * scale,
-            oy + (y + 27.) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    1,
-                    ox + (x + first_width + 7.) * scale,
-                    oy + (y + 6.) * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    gray,
-                    gray,
-                    gray,
-                    1.,
-                    &value,
-                )
-            }),
+        self.paint_item_cells(
+            &ui,
+            tab,
+            role,
+            id,
+            quantity,
+            [ox, oy],
+            scale,
+            legacy_text_cells(x, y, [first_width, second_width]),
         );
     }
 
@@ -1469,18 +1281,17 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn scroll_limit(&self, tab: i32, count: i32) -> f32 {
-        Self::list_scroll_limit(self.list(tab), count)
+        InventoryListLayout::new(self.list(tab)).scroll_limit(count)
     }
 
     fn scroll_first(&self, tab: i32, count: i32, offset: f32) -> i32 {
-        let offset = offset.clamp(0., self.scroll_limit(tab, count));
-        Self::first_visible_row(count, offset)
+        InventoryListLayout::new(self.list(tab))
+            .scroll_window(count, offset)
+            .0
     }
 
     fn show_selection(&self, tab: i32, selected: i32, offset: f32) -> f32 {
-        let (_, hit, _, _, _) = Self::list_geometry(self.list(tab));
-        let top = selected as f32 * ROW_HEIGHT;
-        offset.min(top).max(top + ROW_HEIGHT - hit.h)
+        InventoryListLayout::new(self.list(tab)).reveal(selected, offset)
     }
 
     fn paint_list(
@@ -1502,8 +1313,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         dragging: bool,
     ) {
         if scale > 0. {
-            let frame = InventoryListFrame::new(
-                self.list(if tab == 1 { 1 } else { 2 }),
+            let frame = InventoryListLayout::new(self.list(if tab == 1 { 1 } else { 2 })).prepare(
                 first,
                 (first + visible + 2).min(count),
                 count,
@@ -1762,7 +1572,9 @@ mod tests {
             w: 300.,
             h: 200.,
         };
-        let (header, hit, body, up, down) = Pal4MenuShell::list_geometry(list);
+        let layout = InventoryListLayout::new(list);
+        let (header, hit, body) = (layout.header, layout.activation, layout.paint_clip);
+        let ScrollbarGeometry { up, down, .. } = layout.scrollbar(16, 0.);
         assert_eq!(
             header,
             Rect {
@@ -2001,7 +1813,7 @@ mod tests {
             h: 200.,
         };
         let offset = 50.;
-        let geometry = ScrollbarGeometry::new(list, 16, offset);
+        let geometry = InventoryListLayout::new(list).scrollbar(16, offset);
         let x = 228.;
         let press = |y| UiPointer::new([x, y], true, true);
         let release = |y| UiPointer {
