@@ -9,7 +9,7 @@ use crate::openpal3::{
 
 fn check_fallback_spell_names(data: &StatsData) {
     let mut panel = BattleUi::default();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -367,7 +367,7 @@ fn skill_window_lists_owned_skills_updates_description_and_closes_on_cancel() {
     assert_eq!(ui.skill_description(), "");
 
     // Hover row 1 inside SKILL_LIST ([5+39, 237+110] = [44, 347], row 1 at y = 347+4+19+5 = 375).
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -545,7 +545,7 @@ fn item_window_filters_tabs_hovers_and_cancels() {
     assert_eq!(ui.item_description(), "");
 
     // Hover row 1 inside ITEM_LIST ([6+39, 278+78] = [45, 356], row 1 at y = 356+4+19+5 = 384).
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -669,7 +669,7 @@ fn speech_bubble_fades_and_expires_after_native_duration() {
     assert_eq!(bubble.alpha(12.01), None);
 
     ui.now = 12.5;
-    let mut imgui = imgui::Context::create();
+    let mut imgui = crate::test_imgui::context();
     imgui.set_ini_filename(None);
     imgui.io_mut().display_size = [800., 600.];
     let _ = imgui.fonts().build_rgba32_texture();
@@ -1121,7 +1121,7 @@ fn spell_parent_cancel_yields_to_later_activation_or_navigation_not_disabled_row
         assert!(panel.select_source(&commands, 0));
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
@@ -1182,7 +1182,7 @@ fn newly_shown_spell_root_paints_without_receiving_global_input() {
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().config_input_trickle_event_queue = false;
@@ -1219,7 +1219,7 @@ fn check_spell_input_mailbox(
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = size;
     context.io_mut().config_input_trickle_event_queue = false;
@@ -1364,7 +1364,7 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = size;
     context.io_mut().config_input_trickle_event_queue = false;
@@ -1574,7 +1574,7 @@ fn original_coupled_spell_list_pointer_sequences_match_owned_ui_feedback() {
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.io_mut().config_input_trickle_event_queue = false;
@@ -1649,7 +1649,7 @@ fn spell_mouse_delays_held_tab_clicks_and_discards_hidden_or_modal_edges() {
     let mut panel = BattleUi::default();
     panel.enable_player_spells(data);
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().config_input_trickle_event_queue = false;
@@ -1712,7 +1712,7 @@ fn spell_keys_delay_navigation_allow_mouse_overwrite_and_defer_casting() {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().config_input_trickle_event_queue = false;
@@ -1810,7 +1810,7 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.io_mut().config_input_trickle_event_queue = false;
@@ -1901,7 +1901,7 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
 
 #[test]
 fn spell_text_renders_at_native_sixteen_pixels_instead_of_the_ui_font_size() {
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1953,7 +1953,7 @@ fn original_spell_row_colors_match_rendered_glyphs_in_both_native_formats() {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -2084,7 +2084,7 @@ fn shipped_spell_rows_retain_native_availability_until_menu_reentry() {
             assert!(panel.select_source(&commands, 0));
             assert!(panel.open_spells(&commands));
             panel.spell_tabs[0] = 3;
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.fonts().build_rgba32_texture();
@@ -2191,7 +2191,7 @@ fn spell_hover_keeps_description_until_tab_or_menu_reentry_without_charging() {
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -2604,7 +2604,7 @@ fn drawing_clears_a_pending_click_when_its_actor_has_become_busy() {
                 .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
                 .unwrap();
         }
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
@@ -2633,7 +2633,7 @@ fn scene_hits_keep_last_eligible_target_and_clicking_empty_space_confirms_it() {
     let mut panel = BattleUi::default();
     assert!(panel.select_source(&commands, 0));
     assert!(panel.begin_attack(&commands));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().add_mouse_pos_event([700., 100.]);
@@ -2682,7 +2682,7 @@ fn scene_hits_keep_last_eligible_target_and_clicking_empty_space_confirms_it() {
 fn unavailable_source_discards_owned_target_completion_before_reselection() {
     let commands = commands(false);
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -2718,7 +2718,7 @@ fn scene_target_cancel_delays_the_edge_and_overrides_simultaneous_confirmation()
     assert!(panel.select_source(&commands, 0));
     assert!(panel.begin_attack(&commands));
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().add_mouse_pos_event([400., 200.]);
@@ -2758,7 +2758,7 @@ fn fallback_target_cancel_does_not_require_scene_hit_data() {
         assert!(panel.select_source(&commands, 0));
         assert!(panel.begin_attack(&commands));
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
@@ -2789,7 +2789,7 @@ fn check_physical_target_input(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
             panel.enable_player_spells(data);
             assert!(panel.select_source(&commands, 0));
             let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().config_input_trickle_event_queue = false;
@@ -2944,7 +2944,7 @@ fn check_physical_spell_mouse(skin: Rc<BattleUiSkin>, native: &serde_json::Value
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().config_input_trickle_event_queue = false;
@@ -3043,7 +3043,7 @@ fn spell_target_cancel_is_not_replayed_to_the_reopened_menu() {
         panel.spell_tabs[0] = 3;
         assert!(panel.begin_spell(&commands, 301));
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.io_mut().config_input_trickle_event_queue = false;
@@ -3112,7 +3112,7 @@ fn check_original_spell_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
         panel.enable_player_spells(data.clone());
         panel.spell_tabs[source] = case["group"].as_u64().unwrap() as usize;
         assert!(panel.select_source(&commands, source));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().config_input_trickle_event_queue = false;
@@ -3275,7 +3275,7 @@ fn check_original_selector_dispatch(
         panel.enable_player_spells(data.clone());
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -3367,7 +3367,7 @@ fn check_original_defend_paint(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().delta_time = 0.016;
@@ -3546,7 +3546,7 @@ fn check_original_target_frame_paint(
         }
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().delta_time = 0.016;
@@ -4073,7 +4073,7 @@ fn check_original_wheel_transition_paint(
         panel.spell_tabs[source] = 3;
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().delta_time = 0.016;
@@ -4200,7 +4200,7 @@ fn check_original_defend_selector(
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -4392,7 +4392,7 @@ fn check_original_selector_rejection(
                 0x4DC7A0
             }
         );
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -4470,7 +4470,7 @@ fn check_original_spell_tab_memory(
         panel.select_spell_tab(&commands, &groups, case["group"].as_u64().unwrap() as usize);
         let saved = std::array::from_fn(|slot| case["saved"][slot].as_u64().unwrap() as usize);
         assert_eq!(panel.spell_tabs, saved);
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -4560,7 +4560,7 @@ fn check_original_ready_source(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
                 .map(|actor| actor.vitals.clone())
         });
         let ready: Vec<_> = commands.ready_actors().collect();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -4663,7 +4663,7 @@ fn check_original_wheel_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
             panel.set_skin(skin.clone(), &commands, &models).unwrap();
             panel.enable_player_spells(data.clone());
             assert!(panel.select_source(&commands, source));
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().config_input_trickle_event_queue = false;
@@ -4802,7 +4802,7 @@ fn check_original_tab_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
         assert!(panel.select_source(&commands, 0));
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().config_input_trickle_event_queue = false;
@@ -4913,7 +4913,7 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         let before = serde_json::to_value(commands.battle().party_magic().unwrap()).unwrap();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().config_input_trickle_event_queue = false;
@@ -5069,7 +5069,7 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         assert!(panel.select_source(&commands, 0));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -5144,7 +5144,7 @@ fn check_original_wheel_ui(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         let before = serde_json::to_value(commands.battle().party_magic().unwrap()).unwrap();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -5332,7 +5332,7 @@ fn shipped_combined_spell_row_rejects_normal_casting_without_spending_resources(
             let rows = spell_selection::rows(&data, commands.battle().party_magic().unwrap(), 0);
             assert_eq!(rows[tab].len(), 1);
             assert_eq!(rows[tab][0].definition.id, spell);
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().delta_time = 0.016;
@@ -5701,7 +5701,7 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         assert!(panel.select_source(&commands, 0));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -5959,7 +5959,7 @@ fn check_original_wheel_inert_input(
         let mut panel = BattleUi::default();
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, 0));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.io_mut().config_input_trickle_event_queue = false;
@@ -6054,7 +6054,7 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
         let mut panel = BattleUi::default();
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.advance_party(&commands, 1., 1.).unwrap();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -7250,7 +7250,7 @@ fn skill_list_to_command_execution_and_cancel_roundtrip() {
 fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
     let (data, mut commands) = spell_commands();
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.io_mut().add_mouse_pos_event([700., 100.]);
@@ -7478,7 +7478,7 @@ fn item_menu_scrollbar_supports_arrow_clicks_thumb_drag_and_keyboard() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_item(&commands));
 
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -7650,7 +7650,7 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_skill(&commands));
 
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -7800,7 +7800,7 @@ fn shipped_skill_and_item_target_cancel_preserves_submenu() {
     panel.set_inventory(inventory);
     assert!(panel.select_source(&commands, 0));
 
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().delta_time = 1. / 60.;
@@ -7911,7 +7911,7 @@ fn skill_and_item_keyboard_navigation_persists_and_activates_row() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_skill(&commands));
 
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -8566,7 +8566,7 @@ fn pal3a_keyboard_cycles_spell_and_item_tabs_while_pal3_does_not() {
         assert!(panel.open_spells(&commands));
         assert_eq!(panel.spell_tabs[0], 0);
 
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
@@ -8804,7 +8804,7 @@ fn pal3a_quick_hotkeys_q_r_f_match_native_and_do_not_trigger_in_pal3() {
 
     // Draw-loop keyboard integration: pressing Q on an open PAL3A command wheel queues Defend.
     assert!(ui.select_source(&pal3a_commands, 0));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();

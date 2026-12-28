@@ -53,7 +53,7 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
     ] {
         let native = StatusHarness::new(None, &[]);
         native.recorder.set_display_size(800, 600);
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
@@ -219,7 +219,7 @@ fn inn_draws_shipped_bitmap_glyphs_at_native_advances() {
         );
         let (recorder, host) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
-        let mut ctx = imgui::Context::create();
+        let mut ctx = crate::test_imgui::context();
         ctx.set_ini_filename(None);
         ctx.io_mut().display_size = [800., 600.];
         ctx.fonts().build_rgba32_texture();
@@ -299,7 +299,7 @@ fn inn_choice_supports_the_same_keyboard_navigation_in_both_titles() {
         let native = StatusHarness::new(None, &[]);
         native.recorder.set_display_size(800, 600);
         native.recorder.mouse_pos.replace((0., 0.));
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
@@ -360,7 +360,7 @@ fn inn_pad_focus_ignores_a_parked_cursor_and_mouse_can_take_back_control() {
 
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    let mut imgui = imgui::Context::create();
+    let mut imgui = crate::test_imgui::context();
     imgui.set_ini_filename(None);
     imgui.io_mut().display_size = [800., 600.];
     imgui.fonts().build_rgba32_texture();

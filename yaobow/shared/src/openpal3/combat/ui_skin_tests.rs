@@ -39,7 +39,7 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
         .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
     for case in native["cases"].as_array().unwrap() {
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.fonts().build_rgba32_texture();
@@ -168,7 +168,7 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
     let textures: Vec<_> = skin.spells.tabs.iter().flatten().map(texture).collect();
     for case in native["tabs"].as_array().unwrap() {
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().config_input_trickle_event_queue = false;
@@ -451,7 +451,7 @@ fn check_original_wheel_art(skin: &BattleUiSkin, native: &serde_json::Value, siz
     for case in native["wheel_cases"].as_array().unwrap() {
         let mut controls = CommandButtons::default();
         let mut mouse = super::super::spell_selection::SpellMouse::default();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -592,7 +592,7 @@ fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks(
         }
     }
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -739,7 +739,7 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
     actor.poison.active = [true; 5];
     actor.counter = true;
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -934,7 +934,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
         .find(|sample| sample["time"].as_f64() == Some(4.125))
         .unwrap();
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -1162,7 +1162,7 @@ fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
     );
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
         let mut hud = PartyHud::new(&battle).unwrap();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
@@ -1352,7 +1352,7 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         "PAL3A RewardLabels must load from lang.txt"
     );
 
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800.0, 600.0];
     context.fonts().build_rgba32_texture();

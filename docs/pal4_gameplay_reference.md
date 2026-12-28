@@ -4038,10 +4038,12 @@ which requests survive in a live run are not.
 OpenPAL4's title browser selects a row on pointer-down. Activating a
 readable preview opens the authored Yes/No `CommonDialog` with
 GameString 229; only Yes queues the captured slot. No and Escape
-return to the browser. The retained UI sends input only to the
-dialog while it is open and discards a pointer gesture crossing that
-boundary. Rows retain the port's same-slot press/release safety rule:
-scrolling cannot make a release activate a replacement row.
+return to the browser and restore its previous focus. Keyboard and
+controller confirmation start on No; a parked cursor cannot move focus
+to Yes without a fresh click or pointer motion. The retained UI sends
+input only to the dialog while it is open and discards a pointer gesture
+crossing that boundary. Rows retain the port's same-slot press/release
+safety rule: scrolling cannot make a release activate a replacement row.
 
 On pointer activation the browser asks for `WA03` before `WA02` when
 a dialog opens; empty rows can ask for `WA02` without opening it.

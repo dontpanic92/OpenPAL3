@@ -77,8 +77,8 @@ impl ComponentFactory for RecordingFactory {
     }
 }
 
-fn context() -> imgui::Context {
-    let mut ctx = imgui::Context::create();
+fn context() -> crate::test_imgui::TestContext {
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [960., 540.];
     ctx.fonts().build_rgba32_texture();

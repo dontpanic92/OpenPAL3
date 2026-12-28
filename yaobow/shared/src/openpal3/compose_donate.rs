@@ -1326,7 +1326,7 @@ mod tests {
             state.party_mut().set_in_team(group as i32, true);
         }
 
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
@@ -1558,7 +1558,7 @@ mod tests {
             carousel: CarouselState::new(&state, 1),
             carousel_scene: None,
         };
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();

@@ -1547,7 +1547,7 @@ mod tests {
 
     #[test]
     fn marker_dialog_keyboard_and_mouse_inputs_follow_the_native_styles() {
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
@@ -1712,7 +1712,7 @@ mod tests {
         assert!(map.artwork.is_some());
         assert!(map.spirit_frames.iter().flatten().all(Option::is_some));
 
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.io_mut().delta_time = 0.1;
@@ -1817,7 +1817,7 @@ mod tests {
         map.prepare_artwork(&assets);
         let options = |id| (id == 1).then_some(2);
 
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.fonts().build_rgba32_texture();
         let mut frame = |map: &mut WorldMapState, size, point, down, delta| {

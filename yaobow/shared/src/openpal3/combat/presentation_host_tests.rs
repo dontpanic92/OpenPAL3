@@ -612,7 +612,7 @@ fn shipped_melee_return_releases_tasks_then_retires_group_and_root_in_separate_p
             .unwrap();
         host.commands
             .set_command_slot_for_test(id, case["command_slot"].as_u64().unwrap() as usize);
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.fonts().build_rgba32_texture();
         let mut phase = None;
@@ -771,7 +771,7 @@ fn shipped_fatal_melee_releases_reaction_before_group_and_root_retirement() {
             .mutate_hp_for_test(source, -10000);
         host.receive_damage(source).unwrap();
         let rng = *host.commands.battle().rng();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.fonts().build_rgba32_texture();
         for frame in 1..4 {
@@ -908,7 +908,7 @@ fn shipped_fatal_selected_source_retires_ui_before_reselection() {
                 host.apply_death_presentations().unwrap();
                 let magic = host.commands.battle().party_magic().unwrap().clone();
                 let rng = *host.commands.battle().rng();
-                let mut context = imgui::Context::create();
+                let mut context = crate::test_imgui::context();
                 context.set_ini_filename(None);
                 context.io_mut().display_size = [800., 600.];
                 context.io_mut().delta_time = 0.016;
@@ -1091,7 +1091,7 @@ fn check_shipped_selected_reaction_commands(
             host.enable_trial_casting(&assets).unwrap();
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().delta_time = 0.016;
@@ -1480,7 +1480,7 @@ fn shipped_completed_group_packets_preserve_masks_and_return_before_publication(
             }
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().delta_time = 0.016;
@@ -2130,7 +2130,7 @@ fn shipped_fatal_defend_wheel_handoffs_start_only_live_guards() {
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
             let rng = *host.commands.battle().rng();
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().delta_time = 0.016;
@@ -2764,7 +2764,7 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
                 .held()
         );
         assert!(guard.guards[source].is_none());
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
@@ -3355,7 +3355,7 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
         fatal.arena.scene.unload();
     }
     host.set_ui_skin(skin, &models).unwrap();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -3807,7 +3807,7 @@ fn shipped_blank_wheel_input_preserves_source_hold_without_dispatch_or_entry_rep
                 .unwrap()
                 .vitals
                 .current;
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().config_input_trickle_event_queue = false;
@@ -3992,7 +3992,7 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                 assert!(host.ui.open_spells(&host.commands));
                 let scale = (size[0] / 800.0_f32).min(size[1] / 600.);
                 let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
-                let mut context = imgui::Context::create();
+                let mut context = crate::test_imgui::context();
                 context.set_ini_filename(None);
                 context.io_mut().display_size = size;
                 context.io_mut().delta_time = 0.016;
@@ -4475,7 +4475,7 @@ fn shipped_combined_attack_stays_gated_in_the_physical_wheel_and_core() {
                 .set_skin(skin.clone(), &host.commands, &models)
                 .unwrap();
             assert!(host.select_source(0));
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().delta_time = 0.016;
@@ -4705,7 +4705,7 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     source_actor.vitals.current.hp, source_actor.vitals.maximum.hp
                 ),
             );
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.io_mut().config_input_trickle_event_queue = false;
@@ -6160,7 +6160,7 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                     .vitals
                     .current
                     .mp;
-                let mut context = imgui::Context::create();
+                let mut context = crate::test_imgui::context();
                 context.set_ini_filename(None);
                 context.fonts().build_rgba32_texture();
                 let mut admitted = None;
@@ -6459,7 +6459,7 @@ fn shipped_casting_host_draws_and_retires_native_spell_names() {
                     .mp = 0;
             }
             let before_hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = [800., 600.];
             context.fonts().build_rgba32_texture();
@@ -7138,7 +7138,7 @@ fn live_resource_feedback_binds_global_scan_shared_rng_stacking_and_ui_draw() {
     assert!(host.feedback_draws[0].text.starts_with('-'));
 
     // Live ImGui draw_controls must render the floating feedback text onto the background draw list.
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800.0, 600.0];
     ctx.fonts().build_rgba32_texture();
@@ -7362,7 +7362,7 @@ fn live_ending_ui_renders_victory_banner_exp_gains_rewards_and_defeat_fade() {
         .unwrap();
         assert!(host.ending_ui.is_some());
 
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800.0, 600.0];
         context.fonts().build_rgba32_texture();
@@ -7745,7 +7745,7 @@ fn shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_s
     //    (always_auto_resize ImGui windows emit vertices on frame 2).
     let mut noskin = live_admission_host(assets.clone(), 0, 0);
     noskin.enable_trial_casting(&assets).unwrap();
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.fonts().build_rgba32_texture();
     ctx.io_mut().display_size = [800., 600.];
@@ -7775,7 +7775,7 @@ fn shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_s
     // down and frames 3..=4 release it (SpellMouse lags physical input by 1 frame,
     // matching native 402a90). Every native-skin draw_trial_ui frame must match
     // draw_ui's draw-list count (no extra "PAL3 spell trial" debug window).
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.fonts().build_rgba32_texture();
     ctx.io_mut().display_size = [800., 600.];
@@ -7873,7 +7873,7 @@ fn shipped_trial_native_wheel_flee_prepares_rolls_and_displays_banner() {
     assert!(host.select_source(0));
 
     // Native wheel origin [10, 225] + Flee button[6] center [113, 215] = [123, 440].
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.fonts().build_rgba32_texture();
     ctx.io_mut().display_size = [800., 600.];
@@ -8027,7 +8027,7 @@ fn shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks() {
         .set_progress(0, READY_THRESHOLD, 0, false);
     assert!(host.select_source(0));
 
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.fonts().build_rgba32_texture();
     ctx.io_mut().display_size = [800., 600.];
@@ -8135,7 +8135,7 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
     });
     host.set_ui_skin(skin, &models).unwrap();
     let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().config_input_trickle_event_queue = false;
@@ -8352,7 +8352,7 @@ fn shipped_trial_native_wheel_protect_window_requires_center_formation_and_updat
     });
     host.set_ui_skin(skin, &models).unwrap();
     let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().delta_time = 1. / 60.;
@@ -8463,7 +8463,7 @@ fn shipped_trial_native_wheel_skill_window_opens_hovers_and_cancels() {
     });
     host.set_ui_skin(skin, &models).unwrap();
     let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().delta_time = 1. / 60.;
@@ -8573,7 +8573,7 @@ fn shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels() {
     });
     host.set_ui_skin(skin, &models).unwrap();
     let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.io_mut().display_size = [800., 600.];
     ctx.io_mut().delta_time = 1. / 60.;
@@ -8977,7 +8977,7 @@ fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
     host.arena.scene.update(1. / 60.);
 
     let names: [String; ACTOR_SLOTS] = std::array::from_fn(|i| format!("actor_{i}"));
-    let mut ctx = imgui::Context::create();
+    let mut ctx = crate::test_imgui::context();
     ctx.set_ini_filename(None);
     ctx.fonts().build_rgba32_texture();
     ctx.io_mut().display_size = [800.0, 600.0];

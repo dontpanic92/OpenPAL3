@@ -85,6 +85,76 @@ impl UiModalInput {
     }
 }
 
+/// One modal payload and its input/focus handoff. The caller still owns both
+/// trees' layout, painting, and interpretation of the modal result.
+pub struct UiModal<T> {
+    input: UiModalInput,
+    payload: Option<T>,
+}
+
+impl<T> UiModal<T> {
+    pub fn new() -> Self {
+        Self {
+            input: UiModalInput::default(),
+            payload: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.payload.is_some()
+    }
+
+    pub fn open(&mut self, payload: T, tree: &mut UiTree, navigation: &UiOrderedNavigation) {
+        navigation.suspend(tree);
+        self.payload = Some(payload);
+    }
+
+    pub fn route(&mut self, input: UiInputFrame) -> UiModalRoute {
+        self.input.route(self.payload.is_some(), input)
+    }
+
+    pub fn close(&mut self, pointer: UiPointer, navigation: &mut UiOrderedNavigation) -> Option<T> {
+        let payload = self.payload.take()?;
+        navigation.resume_at(pointer);
+        Some(payload)
+    }
+}
+
+/// Exclusive pointer routing for two trees, with the foreground painted last.
+/// A press stays with its original tree, even outside that tree's bounds.
+#[derive(Default)]
+pub struct UiLayeredPointer {
+    captured_foreground: Option<bool>,
+}
+
+impl UiLayeredPointer {
+    /// Returns (background, foreground). `over_foreground` is the caller's
+    /// hit policy for the foreground tree, evaluated in screen coordinates.
+    pub fn route(
+        &mut self,
+        mut pointer: UiPointer,
+        over_foreground: bool,
+    ) -> (UiPointer, UiPointer) {
+        if pointer.clicked {
+            self.captured_foreground = Some(over_foreground);
+        }
+        let foreground = self.captured_foreground.unwrap_or(over_foreground);
+        if self.captured_foreground.is_none() {
+            pointer.down = false;
+            pointer.released = false;
+        }
+        if !pointer.down {
+            self.captured_foreground = None;
+        }
+        let blocked = UiPointer::disabled();
+        if foreground {
+            (blocked, pointer)
+        } else {
+            (pointer, blocked)
+        }
+    }
+}
+
 impl UiInputFrame {
     pub fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
         use imgui::{Key, MouseButton};
@@ -136,10 +206,14 @@ pub struct RoutedUiInput {
 }
 
 impl UiInputRouter {
-    fn pointer_intent(&self, frame: UiInputFrame) -> bool {
-        let pos = [frame.pointer.x, frame.pointer.y];
+    fn pointer_moved(&self, pointer: UiPointer) -> bool {
+        let pos = [pointer.x, pointer.y];
         let anchor = self.pointer_anchor.unwrap_or(pos);
         (pos[0] - anchor[0]).abs().max((pos[1] - anchor[1]).abs()) >= 1.
+    }
+
+    fn pointer_intent(&self, frame: UiInputFrame) -> bool {
+        self.pointer_moved(frame.pointer)
             || frame.pointer.clicked
             || frame.other_pointer_pressed
             || frame.pointer.wheel != 0.
@@ -231,12 +305,21 @@ pub struct UiNavigationFrame {
     pub cancelled: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum UiFocusEntry {
+    #[default]
+    FollowPointer,
+    /// Keep the authored default until the pointer moves or clicks.
+    Default(u32),
+}
+
 /// Ordered navigation for screens using the standard directional, confirm and back actions.
 pub struct UiOrderedNavigation {
     order: Vec<u32>,
     wrap: bool,
     router: UiInputRouter,
     focus: UiButtonFocus,
+    entry: UiFocusEntry,
     restore_focus: bool,
 }
 
@@ -247,8 +330,14 @@ impl UiOrderedNavigation {
             wrap,
             router: UiInputRouter::default(),
             focus: UiButtonFocus::default(),
+            entry: UiFocusEntry::FollowPointer,
             restore_focus: false,
         }
+    }
+
+    pub fn with_focus_entry(mut self, entry: UiFocusEntry) -> Self {
+        self.entry = entry;
+        self
     }
 
     pub fn reset(&mut self, tree: &mut UiTree) {
@@ -257,6 +346,14 @@ impl UiOrderedNavigation {
         self.restore_focus = false;
         self.focus.sync(tree, &self.order, false);
         tree.reset_pointer();
+    }
+
+    pub fn enter(&mut self, tree: &mut UiTree, pointer: UiPointer) {
+        self.reset(tree);
+        if let UiFocusEntry::Default(id) = self.entry {
+            self.focus.select(tree, &self.order, id);
+            self.resume_at(pointer);
+        }
     }
 
     /// Cancel capture and hide focus without forgetting the selected button.
@@ -280,7 +377,8 @@ impl UiOrderedNavigation {
         keys: UiNavigationKeys,
         accepts_input: bool,
     ) -> UiNavigationFrame {
-        let pointer_intent = self.router.pointer_intent(input);
+        let pointer_focus_intent =
+            self.router.pointer_moved(input.pointer) || input.pointer.clicked;
         let routed = self.router.route(tree, input, accepts_input);
         let keyboard = routed.mode == Some(UiInputMode::Keyboard);
         let show_focus = keyboard || routed.mode == Some(UiInputMode::Pad);
@@ -295,13 +393,13 @@ impl UiOrderedNavigation {
                 cancelled,
             };
         }
-        if (!self.restore_focus || pointer_intent)
+        if (!self.restore_focus || pointer_focus_intent)
             && let Some([x, y]) = routed.focus_pointer
             && let Some(id) = tree.pointer_target(origin, scale, x, y)
         {
             self.focus.select(tree, &self.order, id);
         }
-        if pointer_intent || show_focus {
+        if pointer_focus_intent {
             self.restore_focus = false;
         }
         let [x, y] = routed.direction;
@@ -377,6 +475,33 @@ mod tests {
         assert!(
             matches!(owner.route(false, frame(true, true, false)), UiModalRoute::Background(input) if input.pointer.down && input.pointer.clicked)
         );
+    }
+
+    #[test]
+    fn layered_pointer_keeps_press_and_release_in_one_tree() {
+        let mut router = UiLayeredPointer::default();
+        let (_, front) = router.route(UiPointer::new([10., 10.], true, false), true);
+        assert!(!front.down);
+        for starts_in_front in [false, true] {
+            let press = UiPointer::new([10., 10.], true, true);
+            let release = UiPointer {
+                released: true,
+                ..UiPointer::new([20., 20.], false, false)
+            };
+            let (back, front) = router.route(press, starts_in_front);
+            assert_eq!(front.clicked, starts_in_front);
+            assert_eq!(back.clicked, !starts_in_front);
+            let (back, front) = router.route(release, !starts_in_front);
+            assert_eq!(front.released, starts_in_front);
+            assert_eq!(back.released, !starts_in_front);
+            let wheel = UiPointer {
+                wheel: 1.,
+                ..release
+            };
+            let (back, front) = router.route(wheel, !starts_in_front);
+            assert_eq!(front.wheel, if starts_in_front { 0. } else { 1. });
+            assert_eq!(back.wheel, if starts_in_front { 1. } else { 0. });
+        }
     }
 
     #[test]

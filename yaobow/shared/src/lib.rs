@@ -26,6 +26,8 @@ pub mod openpal5;
 pub mod openswd5;
 pub mod programs;
 pub mod scripting;
+#[cfg(test)]
+mod test_imgui;
 pub mod theme_runtime;
 pub mod ui_action;
 /// Auto-generated script bridges from `[protosept(scriptable)]` IDLs.

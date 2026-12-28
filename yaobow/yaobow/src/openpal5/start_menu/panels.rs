@@ -5,7 +5,7 @@ use crate::openpal5::ui::{
     ControlKind, ScrollTextMetrics, UiCanvas, UiEvent, UiNode, UiPointer, UiTree, UiVisual,
 };
 use layout::{MenuPanel, PictureStates};
-use radiance::ui::{UiInputFrame, UiModalInput, UiModalRoute};
+use radiance::ui::{UiInputFrame, UiLayeredPointer, UiModalInput, UiModalRoute};
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
@@ -115,6 +115,7 @@ pub(super) struct PanelState {
     dlc_page: usize,
     confirming_slot: Option<i32>,
     modal_input: UiModalInput,
+    load_pointer: UiLayeredPointer,
 }
 
 fn first_scroll_text_node(node: &UiNode) -> Option<u32> {
@@ -358,19 +359,30 @@ impl Pal5StartMenuDirector {
         let play_sound = |id: u32| self.audio.play_sound(id);
         let canvas = UiCanvas::new(ui, &self.ui, &draw_sprite, &play_sound);
 
+        let embedded_save = save_load_template
+            .filter(|_| panel.kind == PanelKind::Load)
+            .zip(
+                panel
+                    .tree
+                    .find("ButtonLoadContent")
+                    .and_then(|content| panel.tree.node_rect(content.id, origin, scale)),
+            );
+        let (tree_pointer, list_pointer) = if let Some((_, rect)) = embedded_save {
+            state
+                .load_pointer
+                .route(panel_pointer, panel_pointer.over(rect))
+        } else {
+            (panel_pointer, UiPointer::disabled())
+        };
         let events = if let Some((_, tree)) = state.panel_tree.as_mut() {
-            tree.render(&canvas, origin, scale, panel_pointer)
+            tree.render(&canvas, origin, scale, tree_pointer)
         } else {
             Vec::new()
         };
 
         // Render embedded save-slot list inside ButtonLoadContent.
         let mut activated_load_slot = None;
-        if panel.kind == PanelKind::Load
-            && let Some(template) = save_load_template
-            && let Some(content) = panel.tree.find("ButtonLoadContent")
-            && let Some(rect) = panel.tree.node_rect(content.id, origin, scale)
-        {
+        if let Some((template, rect)) = embedded_save {
             let slots = self.save_slots.borrow();
             let entries: Vec<SaveCardEntry<'_>> = slots
                 .iter()
@@ -392,7 +404,7 @@ impl Pal5StartMenuDirector {
                     rect,
                     &entries,
                     scale,
-                    panel_pointer,
+                    list_pointer,
                     i32::from(pad_down) - i32::from(pad_up),
                 );
             }

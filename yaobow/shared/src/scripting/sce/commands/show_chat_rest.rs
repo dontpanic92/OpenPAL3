@@ -690,7 +690,7 @@ mod tests {
             ChatRestEvent::BeginRestDialogue
         ));
 
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.io_mut().delta_time = 0.25;
@@ -791,7 +791,7 @@ mod tests {
             rest.request_rest(game, &persistent),
             ChatRestEvent::BeginRestDialogue
         ));
-        let mut imgui = imgui::Context::create();
+        let mut imgui = crate::test_imgui::context();
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.io_mut().delta_time = 0.25;

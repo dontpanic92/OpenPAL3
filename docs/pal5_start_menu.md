@@ -1054,7 +1054,7 @@ The static audit found no shipped script calls in either title.
 
 Prequel's save rows have no `DownSound`. In title Load mode (`0x8fe871`), releasing a populated row opens the authored `AskBox` with system string 33 (`0x901ce1`–`0x901d29`); opening it plays 1003 (`0x8f4801`–`0x8f480d`). OK starts the selected load (`0x8f4b50` → `0x8f4890`), and Cancel closes only the confirmation (`0x8f4bb0`). Both buttons use their authored press cue 1002. The picker remains visible and cannot scroll or select another slot while the confirmation is up. PAL5's picker is unchanged.
 
-The shared PAL5/PAL5Q title picker binds each visible card to its slot before the retained input pass. A release resolves that card's binding, not the scrollbar's new position; scrolling a different slot into a pressed card cancels the gesture. PAL5Q's `AskBox` takes exclusive pointer ownership while the picker continues to draw.
+The shared PAL5/PAL5Q title picker binds each visible card to its slot before the retained input pass. A release resolves that card's binding, not the scrollbar's new position; scrolling a different slot into a pressed card cancels the gesture. A press inside the embedded picker belongs to that tree through release; a press outside belongs to the enclosing panel. PAL5Q's `AskBox` takes exclusive pointer ownership while both background trees continue to draw.
 
 Prequel's scrollbar emits `DownSound` once on pressing either arrow or the thumb; clicks on the bare track still page, but make no sound. The hit test (`0x5f8b50`) assigns the three buttons IDs 0–2 and the track IDs 3–4. The press dispatcher skips the sound callback for IDs 3 and up (`0x5f70f5`–`0x5f7187`).
 

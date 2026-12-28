@@ -52,6 +52,11 @@ pub trait UiSurface {
         self.draw_text(x, y, size, 0., color, text);
     }
 
+    /// Draw a line using a surface-defined font role, falling back to its regular font.
+    fn draw_font_line(&self, _role: i32, [x, y]: [f32; 2], size: f32, color: [f32; 4], text: &str) {
+        self.draw_caption_line(x, y, size, color, text);
+    }
+
     /// Optional UI sound effect hook (e.g. button click / hover sound ID).
     fn play_sound(&self, _sound_id: u32) {}
 }
@@ -228,6 +233,17 @@ impl UiSurface for ComRc<IUiHost> {
 
     fn draw_caption_line(&self, x: f32, y: f32, size: f32, [r, g, b, a]: [f32; 4], text: &str) {
         self.text_at_size(x, y, size, r, g, b, a, text);
+    }
+
+    fn draw_font_line(
+        &self,
+        role: i32,
+        [x, y]: [f32; 2],
+        size: f32,
+        [r, g, b, a]: [f32; 4],
+        text: &str,
+    ) {
+        self.text_at_native(role, x, y, size, 0., 0., r, g, b, a, text);
     }
 }
 

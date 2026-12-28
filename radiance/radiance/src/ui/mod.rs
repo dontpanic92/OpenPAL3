@@ -17,9 +17,9 @@ pub mod tree;
 pub mod widgets;
 
 pub use navigation::{
-    RoutedUiInput, UiButtonCommand, UiButtonFocus, UiInputFrame, UiInputMode, UiInputRouter,
-    UiModalInput, UiModalRoute, UiNavigationFrame, UiNavigationKeys, UiOrderedNavigation,
-    UiPadInput,
+    RoutedUiInput, UiButtonCommand, UiButtonFocus, UiFocusEntry, UiInputFrame, UiInputMode,
+    UiInputRouter, UiLayeredPointer, UiModal, UiModalInput, UiModalRoute, UiNavigationFrame,
+    UiNavigationKeys, UiOrderedNavigation, UiPadInput,
 };
 pub use surface::UiSurface;
 pub use tree::{

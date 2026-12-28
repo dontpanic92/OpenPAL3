@@ -89,7 +89,7 @@ impl AudioMemorySource for SilentSource {
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn debug_skip_settles_scripted_battles_without_loading_an_arena() {
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -386,7 +386,7 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
     adventure.set_active(true);
     let original_camera = adventure.camera().transform().position();
 
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1061,7 +1061,7 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m12", "1"));
 
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1150,7 +1150,7 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     );
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m17", "1"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1374,7 +1374,7 @@ fn shipped_m19_carryover_flows_from_721_settlement_into_722_setup() {
 
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m19", "2"));
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1429,7 +1429,7 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     scenes.push_scene(adventure.clone());
     adventure.set_active(true);
 
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1674,7 +1674,7 @@ fn run_shipped_ordinary_world_encounter_trial(
     assert_eq!(player_pose.0, contact_role);
     assert_eq!(player_pose.1, contact_transform);
 
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
@@ -1920,7 +1920,7 @@ fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
     }
     assert_eq!(reward_counts(&before), [0, 0]);
     let saved = serde_json::to_string(&before).unwrap();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();

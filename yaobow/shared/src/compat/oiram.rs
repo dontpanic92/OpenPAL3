@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(rec_ui.pixel_aligned_native(12.25), 12.0);
         assert_eq!(rec_ui.pixel_aligned_native(-0.75), 0.0);
 
-        let mut ctx = imgui::Context::create();
+        let mut ctx = crate::test_imgui::context();
         ctx.set_ini_filename(None);
         ctx.io_mut().display_size = [800.0, 600.0];
         ctx.io_mut().delta_time = 1.0 / 60.0;

@@ -796,7 +796,7 @@ mod tests {
     fn appraisal_verdicts_share_the_scaled_retail_glyph_origin() {
         let session =
             super::super::minigames::AppraisalSession::new(true, [false; 5], vec![], vec![]);
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.fonts().build_rgba32_texture();
         for (viewport, glyph_origin) in
@@ -904,7 +904,7 @@ mod tests {
         let mut note = AppraisalVerdictNote::default();
         let start = Instant::now();
         assert!(!note.update(0., start));
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.fonts().build_rgba32_texture();
         context.io_mut().display_size = [800., 600.];

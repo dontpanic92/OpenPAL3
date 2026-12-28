@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn appraisal_comparison_click_requires_press_and_release_on_the_same_model() {
         let mut preview = comparison_pick_preview();
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         let size = APPRAISAL_CANVAS_SIZE;
         context.io_mut().display_size = size;
@@ -1181,7 +1181,7 @@ mod tests {
             study_gallery: Some(gallery),
             ..Default::default()
         };
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = display;
         context.fonts().build_rgba32_texture();
@@ -1258,7 +1258,7 @@ mod tests {
             study_gallery_yaw: 88.,
             ..Default::default()
         };
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = display;
         context.fonts().build_rgba32_texture();

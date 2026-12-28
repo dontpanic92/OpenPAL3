@@ -71,7 +71,7 @@ fn shipped_exp_cards_draw_native_gauge_crops_and_bitmap_resource_numbers() {
         &std::fs::read(std::env::var("PAL3_EXP_GRAPHICS_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [1200., 900.];
     context.fonts().build_rgba32_texture();
@@ -218,7 +218,7 @@ fn shipped_gain_notices_draw_all_native_panels_and_dismiss_immediate_spell_ranks
         &std::fs::read(std::env::var("PAL3_GAIN_NOTICE_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [1200., 900.];
     context.fonts().build_rgba32_texture();
@@ -346,7 +346,7 @@ fn shipped_reward_notices_draw_real_art_and_item_names() {
         .advance_to(17., EndingUiInput::default(), true)
         .unwrap();
     overlay.apply(&notice, &step);
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [1200., 900.];
     context.fonts().build_rgba32_texture();
@@ -407,7 +407,7 @@ fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
         &std::fs::read(std::env::var("PAL3_ENDING_UI_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
-    let mut context = imgui::Context::create();
+    let mut context = crate::test_imgui::context();
     context.set_ini_filename(None);
     context.io_mut().display_size = [1200., 900.];
     context.fonts().build_rgba32_texture();
@@ -3301,7 +3301,7 @@ fn shipped_live_ui_revalidates_clicks_and_physical_ai_preserves_authored_profile
         let mut host = live_admission_host(assets.clone(), 0, 3);
         assert!(host.select_source(0));
         if !stale {
-            let mut context = imgui::Context::create();
+            let mut context = crate::test_imgui::context();
             context.set_ini_filename(None);
             context.io_mut().display_size = [800., 600.];
             context.fonts().build_rgba32_texture();

@@ -1,5 +1,8 @@
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiRect, UiSurface, surface::draw_visual},
+};
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use crate::loaders::cegui::layout::parse_image_ref;
@@ -312,7 +315,8 @@ pub(crate) fn confirmation_text(
     }
     let segments = [prefix.to_owned(), name.to_owned(), "吗？".to_owned()];
     let paint_ui = ui.clone();
-    ui.clip_rect(
+    IUiHost::clip_rect(
+        ui,
         ox + r.x * scale,
         oy + r.y * scale,
         ox + (r.x + r.w) * scale,
@@ -521,7 +525,7 @@ impl SaveRows {
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
-        ui: &ComRc<IUiHost>,
+        surface: &dyn UiSurface,
         slots: &ComRc<IPal4SaveSlots>,
         list: Rect,
         page: i32,
@@ -531,177 +535,85 @@ impl SaveRows {
         oy: f32,
         scale: f32,
     ) {
-        let rows = self.clone();
-        let slots = slots.clone();
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + list.x * scale,
-            oy + list.y * scale,
-            ox + (list.x + list.w) * scale,
-            oy + (list.y + list.h) * scale,
-            ui_action(move || {
-                for visible in 0..4 {
-                    let index = first + visible;
-                    if index >= 10 {
-                        continue;
-                    }
-                    let slot = page * 10 + index + 1;
-                    let r = Self::row(list, visible);
-                    let status = slots.status(slot);
-                    if rows.frames.len() == 3 {
-                        rows.frames[usize::from(status == 1)].draw(&paint_ui, r, ox, oy, scale);
-                        if selected == index {
-                            rows.frames[2].draw(&paint_ui, r, ox, oy, scale);
-                        }
-                    }
-                    text(
-                        &paint_ui,
-                        r.x + 7.,
-                        r.y + 35.,
-                        26.,
-                        &slot.to_string(),
-                        ox,
-                        oy,
-                        scale,
-                    );
-                    if status == 1 {
-                        let leader = slots.leader(slot);
-                        if let Some(portrait) = usize::try_from(leader)
-                            .ok()
-                            .and_then(|i| rows.portraits.get(i))
-                        {
-                            portrait.draw(
-                                &paint_ui,
-                                Rect {
-                                    x: r.x + 26.,
-                                    y: r.y + 4.,
-                                    w: 53.,
-                                    h: 65.,
-                                },
-                                ox,
-                                oy,
-                                scale,
-                            );
-                        }
-                        text(
-                            &paint_ui,
-                            r.x + 42.,
-                            r.y + 73.,
-                            90.,
-                            &format!("{}级", slots.level(slot)),
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        text(
-                            &paint_ui,
-                            r.x + 258.,
-                            r.y + 10.,
-                            228.,
-                            slots.detail(slot, 0),
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        text(
-                            &paint_ui,
-                            r.x + 258.,
-                            r.y + 37.,
-                            65.,
-                            slots.detail(slot, 2),
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        text(
-                            &paint_ui,
-                            r.x + 324.,
-                            r.y + 37.,
-                            162.,
-                            slots.detail(slot, 1),
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        text(
-                            &paint_ui,
-                            r.x + 258.,
-                            r.y + 64.,
-                            228.,
-                            slots.detail(slot, 3),
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        if let Some(image) = slots.thumbnail(slot) {
-                            paint_ui.image_rect(
-                                image.com_id(),
-                                ox + (r.x + 495.) * scale,
-                                oy + (r.y + 7.) * scale,
-                                ox + (r.x + 593.) * scale,
-                                oy + (r.y + 82.) * scale,
-                                0.,
-                                0.,
-                                1.,
-                                1.,
-                            );
-                        }
-                    } else if status == 2 {
-                        text(
-                            &paint_ui,
-                            r.x + 258.,
-                            r.y + 37.,
-                            228.,
-                            "存档损坏或无法读取",
-                            ox,
-                            oy,
-                            scale,
-                        );
+        let screen =
+            |r: Rect| UiRect::new(ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale);
+        let draw =
+            |sprite: &Sprite, rect| draw_visual(surface, &sprite.to_ui_visual(), screen(rect));
+        let text = |x, y, width, value: &str| {
+            let rect = screen(Rect {
+                x,
+                y,
+                w: width,
+                h: 20.,
+            });
+            surface.clip_rect(rect, &mut || {
+                surface.draw_font_line(1, [rect.x, rect.y], 13. * scale, [0., 0., 0., 1.], value);
+            });
+        };
+        surface.clip_rect(screen(list), &mut || {
+            for visible in 0..4 {
+                let index = first + visible;
+                if index >= 10 {
+                    continue;
+                }
+                let slot = page * 10 + index + 1;
+                let r = Self::row(list, visible);
+                let status = slots.status(slot);
+                if self.frames.len() == 3 {
+                    draw(&self.frames[usize::from(status == 1)], r);
+                    if selected == index {
+                        draw(&self.frames[2], r);
                     }
                 }
-            }),
-        );
+                text(r.x + 7., r.y + 35., 26., &slot.to_string());
+                if status == 1 {
+                    let leader = slots.leader(slot);
+                    if let Some(portrait) = usize::try_from(leader)
+                        .ok()
+                        .and_then(|i| self.portraits.get(i))
+                    {
+                        draw(
+                            portrait,
+                            Rect {
+                                x: r.x + 26.,
+                                y: r.y + 4.,
+                                w: 53.,
+                                h: 65.,
+                            },
+                        );
+                    }
+                    text(
+                        r.x + 42.,
+                        r.y + 73.,
+                        90.,
+                        &format!("{}级", slots.level(slot)),
+                    );
+                    text(r.x + 258., r.y + 10., 228., slots.detail(slot, 0));
+                    text(r.x + 258., r.y + 37., 65., slots.detail(slot, 2));
+                    text(r.x + 324., r.y + 37., 162., slots.detail(slot, 1));
+                    text(r.x + 258., r.y + 64., 228., slots.detail(slot, 3));
+                    if let Some(image) = slots.thumbnail(slot) {
+                        surface.draw_texture(
+                            image.com_id(),
+                            screen(Rect {
+                                x: r.x + 495.,
+                                y: r.y + 7.,
+                                w: 98.,
+                                h: 75.,
+                            }),
+                        );
+                    }
+                } else if status == 2 {
+                    text(r.x + 258., r.y + 37., 228., "存档损坏或无法读取");
+                }
+            }
+        });
         if self.arrows.len() == 2 {
             for (direction, arrow) in self.arrows.iter().enumerate() {
-                arrow.draw(ui, Self::arrow(list, direction as i32), ox, oy, scale);
+                draw(arrow, Self::arrow(list, direction as i32));
             }
         }
     }
-}
-
-fn text(
-    ui: &ComRc<IUiHost>,
-    x: f32,
-    y: f32,
-    width: f32,
-    value: &str,
-    ox: f32,
-    oy: f32,
-    scale: f32,
-) {
-    let paint_ui = ui.clone();
-    let value = value.to_owned();
-    ui.clip_rect(
-        ox + x * scale,
-        oy + y * scale,
-        ox + (x + width) * scale,
-        oy + (y + 20.) * scale,
-        ui_action(move || {
-            paint_ui.text_at_native(
-                1,
-                ox + x * scale,
-                oy + y * scale,
-                13. * scale,
-                0.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                &value,
-            )
-        }),
-    );
 }
 
 #[cfg(test)]

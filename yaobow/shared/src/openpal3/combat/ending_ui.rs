@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn defeat_skip_accepts_fresh_keyboard_and_mouse_input() {
-        let mut context = imgui::Context::create();
+        let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();

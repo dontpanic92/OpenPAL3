@@ -5,7 +5,7 @@ use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
     ui::{
-        ControlKind, UiEvent, UiInputFrame, UiModalInput, UiModalRoute, UiNavigationKeys, UiNode,
+        ControlKind, UiEvent, UiInputFrame, UiModal, UiModalRoute, UiNavigationKeys, UiNode,
         UiOrderedNavigation, UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
         UiVisual,
     },
@@ -114,7 +114,7 @@ fn load_close_button(name: &str) -> bool {
         .any(|part| name.contains(part))
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct LoadInput {
     frame: UiInputFrame,
     keys: UiNavigationKeys,
@@ -605,8 +605,7 @@ struct LoadBrowser {
     navigation: UiOrderedNavigation,
     page_labels: [Rect; PAGES.len()],
     confirmation: LoadConfirmation,
-    pending: Option<LoadRequest>,
-    modal_input: UiModalInput,
+    modal: UiModal<LoadRequest>,
 }
 
 #[derive(Clone, Copy)]
@@ -655,8 +654,7 @@ impl LoadBrowser {
             navigation: UiOrderedNavigation::new(order, true),
             page_labels: PAGES.map(|name| art.draw_rect(name).unwrap_or(fallback)),
             confirmation,
-            pending: None,
-            modal_input: UiModalInput::default(),
+            modal: UiModal::new(),
         }
     }
 
@@ -744,7 +742,7 @@ impl LoadBrowser {
         }
         self.sync(state);
         let origin = [fitted.x, fitted.y];
-        match self.modal_input.route(self.pending.is_some(), input.frame) {
+        match self.modal.route(input.frame) {
             UiModalRoute::Background(frame) => input.frame = frame,
             UiModalRoute::Modal(frame) => {
                 input.frame = frame;
@@ -754,7 +752,7 @@ impl LoadBrowser {
                 self.paint(ui, state, origin, scale, &background);
                 let pointer = input.frame.pointer;
                 if let Some(answer) = self.confirmation.run_frame(ui, fitted, scale, input) {
-                    if let Some(request) = self.pending.take()
+                    if let Some(request) = self.modal.close(pointer, &mut self.navigation)
                         && matches!(answer, Answer::Yes)
                     {
                         state.load = false;
@@ -763,10 +761,7 @@ impl LoadBrowser {
                             first: request.first,
                         };
                     }
-                    self.confirmation.reset();
-                    if state.load {
-                        self.navigation.resume_at(pointer);
-                    } else {
+                    if !state.load {
                         self.reset();
                     }
                     if !matches!(answer, Answer::Cancel) {
@@ -778,6 +773,7 @@ impl LoadBrowser {
         }
         let (frame, actions) = self.update(ui, origin, scale, input);
         let mut wheel_first = None;
+        let mut request = None;
         for action in &actions {
             match *action {
                 LoadAction::LayoutClick { id, ref name } => {
@@ -800,7 +796,7 @@ impl LoadBrowser {
                         .as_ref()
                         .is_some_and(|slots| slots.status(slot) == 1);
                     if readable {
-                        self.pending = Some(LoadRequest {
+                        request = Some(LoadRequest {
                             slot,
                             first: state.first,
                         });
@@ -822,14 +818,14 @@ impl LoadBrowser {
         }
         if !state.load {
             self.reset();
-        } else if self.pending.is_some() {
-            self.navigation.suspend(&mut self.tree);
+        } else if let Some(request) = request {
+            self.modal.open(request, &mut self.tree, &self.navigation);
+            self.confirmation.open(input.frame.pointer);
         }
     }
 
     fn reset(&mut self) {
-        self.pending = None;
-        self.modal_input = UiModalInput::default();
+        self.modal = UiModal::new();
         self.navigation.reset(&mut self.tree);
     }
 
@@ -841,13 +837,13 @@ impl LoadBrowser {
         scale: f32,
         frame: &UiTreeFrame,
     ) {
-        self.tree.paint_frame_with(ui, frame, &|_, ctx| {
+        self.tree.paint_frame_with(ui, frame, &|surface, ctx| {
             if ctx.id == LOAD_SCROLL
                 && let Some(slots) = &state.slots
             {
                 let [w, h] = ctx.logical_size;
                 self.rows.paint(
-                    ui,
+                    surface,
                     slots,
                     Rect { x: 0., y: 0., w, h },
                     state.page,
@@ -1112,6 +1108,41 @@ mod tests {
     }
 
     #[test]
+    fn title_load_confirmation_defaults_to_no_under_a_parked_cursor() {
+        let mut confirmation = LoadConfirmation::fixture(load_browser_layout());
+        let (_, ui) = RecordingUiHost::create();
+        let viewport = Rect {
+            x: 0.,
+            y: 0.,
+            w: 800.,
+            h: 600.,
+        };
+        let cursor = UiPointer::new([320., 332.], false, false);
+        confirmation.open(cursor);
+        let mut input = LoadInput::default();
+        input.frame.pointer = cursor;
+        assert!(confirmation.run_frame(&ui, viewport, 1., input).is_none());
+        input.frame.keyboard_pressed = true;
+        input.keys.confirm = true;
+        assert!(matches!(
+            confirmation.run_frame(&ui, viewport, 1., input),
+            Some(Answer::No)
+        ));
+
+        confirmation.open(cursor);
+        input.frame.keyboard_pressed = false;
+        input.keys.confirm = false;
+        input.frame.pointer.x += 2.;
+        assert!(confirmation.run_frame(&ui, viewport, 1., input).is_none());
+        input.frame.keyboard_pressed = true;
+        input.keys.confirm = true;
+        assert!(matches!(
+            confirmation.run_frame(&ui, viewport, 1., input),
+            Some(Answer::Yes)
+        ));
+    }
+
+    #[test]
     fn title_load_confirmation_owns_input_and_only_yes_queues_the_original_slot() {
         let mut state = State {
             load: true,
@@ -1156,7 +1187,7 @@ mod tests {
             frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.)),
             ["WA02"]
         );
-        assert!(browser.pending.is_none());
+        assert!(!browser.modal.is_open());
         frame(&mut browser, &mut state, mouse(40., 25., true, true, 0.));
         assert_eq!(state.selected, -1);
         assert!(frame(&mut browser, &mut state, mouse(40., 25., false, false, 0.)).is_empty());
@@ -1166,7 +1197,7 @@ mod tests {
             frame(&mut browser, &mut state, row(false)),
             ["WA03", "WA02"]
         );
-        assert!(browser.pending.is_some());
+        assert!(browser.modal.is_open());
         assert!(matches!(state.intent, Intent::None));
 
         // A click and wheel over the browser are consumed by the modal.
@@ -1174,9 +1205,9 @@ mod tests {
         frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.));
         let cursor = UiPointer::new([40., 55.], false, false);
         assert_eq!((state.first, state.selected), (0, 1));
-        assert!(browser.pending.is_some());
+        assert!(browser.modal.is_open());
         assert!(frame(&mut browser, &mut state, key(cursor, false, true)).is_empty());
-        assert!(state.load && browser.pending.is_none());
+        assert!(state.load && !browser.modal.is_open());
         assert!(matches!(state.intent, Intent::None));
 
         // The modal left the cursor over a different row. Enter restores the old focus.
@@ -1193,7 +1224,7 @@ mod tests {
             ),
             ["WA01"]
         );
-        assert!(state.load && browser.pending.is_none());
+        assert!(state.load && !browser.modal.is_open());
         assert!(matches!(state.intent, Intent::None));
 
         frame(&mut browser, &mut state, row(true));
