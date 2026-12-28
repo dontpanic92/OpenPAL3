@@ -1264,6 +1264,7 @@ mod tests {
             homing: false,
             is_particle: false,
             linger_on_hit: false,
+            arc_height: 0,
         }
     }
 

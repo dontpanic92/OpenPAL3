@@ -322,18 +322,20 @@ pub struct ProjectileEffectRecord {
     pub homing: bool,
     pub is_particle: bool,
     pub linger_on_hit: bool,
+    /// Signed authored height for the retail projectile's vertical arc.
+    pub arc_height: i32,
 }
 
 /// Read a v114 type-1 projectile effect record (`300` bytes in `SETable.tb`).
 pub fn indexed_projectile_effect_record(table: &[u8], id: u32) -> Option<ProjectileEffectRecord> {
     const PAYLOAD_SIZE_TAG: u32 = 0x124;
-    const RECORD_BODY_LEN: usize = 0x120;
+    const RECORD_BODY_LEN: usize = 0x124;
 
     if table.get(8..12)? != b"114\0" {
         return None;
     }
 
-    let record = indexed_record(table, id)?.get(4..)?;
+    let record = indexed_record_at(table, id, 4)?;
     if word(record, 0)? != 1 || word(record, 4)? != PAYLOAD_SIZE_TAG {
         return None;
     }
@@ -397,6 +399,7 @@ pub fn indexed_projectile_effect_record(table: &[u8], id: u32) -> Option<Project
         homing: *body.get(0xd8)? != 0,
         is_particle: *body.get(0xdb)? != 0,
         linger_on_hit: *body.get(0xdc)? != 0,
+        arc_height: word(body, 0x120)? as i32,
     })
 }
 
@@ -700,8 +703,8 @@ mod tests {
     fn projectile_effect_reads_v114_type1_fields_and_rejects_type7() {
         let mut bytes = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
         let size = 300usize;
-        bytes.extend_from_slice(&(size as u32).to_le_bytes());
-        bytes.resize(16 + size, 0);
+        bytes.extend_from_slice(&((size + 4) as u32).to_le_bytes());
+        bytes.resize(16 + 4 + size, 0);
         let rec = 16;
         let body = rec + 12;
         for (offset, value) in [
@@ -719,6 +722,7 @@ mod tests {
             (body + 0xc0, 0.10f32.to_bits()),
             (body + 0xc8, 1840.0f32.to_bits()),
             (body + 0xd0, (-1220.0f32).to_bits()),
+            (body + 0x120, 30),
         ] {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
@@ -740,7 +744,21 @@ mod tests {
         assert_eq!((proj.count_min, proj.spawn_interval), (1, 0.10));
         assert_eq!((proj.speed, proj.acceleration), (1840.0, -1220.0));
         assert!(!proj.homing && !proj.is_particle && !proj.linger_on_hit);
+        assert_eq!(proj.arc_height, 30);
         assert!(indexed_model_effect_record(&bytes, 581).is_none());
+
+        bytes[body + 0x120..body + 0x124].copy_from_slice(&(-2i32).to_le_bytes());
+        assert_eq!(
+            indexed_projectile_effect_record(&bytes, 581)
+                .unwrap()
+                .arc_height,
+            -2
+        );
+
+        let declared_size = 16 + 4 + size + 4;
+        bytes[declared_size..declared_size + 4].copy_from_slice(&((size - 4) as u32).to_le_bytes());
+        assert!(indexed_projectile_effect_record(&bytes, 581).is_none());
+        bytes[declared_size..declared_size + 4].copy_from_slice(&(size as u32).to_le_bytes());
 
         // Type-7 records must be rejected by both type-1 and type-3 readers.
         bytes[rec + 4..rec + 8].copy_from_slice(&7u32.to_le_bytes());
