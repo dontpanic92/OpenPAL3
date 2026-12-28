@@ -3974,12 +3974,9 @@ OpenPAL4 now requests `WA01.wav` on accepted release of an authored
 `OiramLook/Button` in either title layout and `WA10.wav` once a title
 archive has yielded a usable snapshot. The launch service retains the
 active listener-relative sound across title-to-story and loading director swaps without
-changing `p01-1` BGM ownership. This does not change the port's slot
-selection and confirmation UX or synthesize button sounds for its
-custom rows, scroll arrows, or missing-layout fallback. The native
-deny and list-selection cue mappings above do not imply those
-controls are equivalent to the port's custom ones. Audible onset,
-overlap and mix still require a retail audio capture.
+changing `p01-1` BGM ownership. The browser does not synthesize denial
+or pushbutton sounds for custom scroll arrows. Audible onset, overlap
+and mix still require a retail audio capture.
 
 ### Title load list and confirmation cue eligibility
 
@@ -4038,14 +4035,19 @@ result without invoking the button click, so it does not request
 `WA01`. Request order is established offline; audible timing and
 which requests survive in a live run are not.
 
-OpenPAL4's title browser currently uses two-click synthetic rows,
-not native list selection followed by a Yes/No presenter. Its
-highlighted/armed row is not the widget's first selected item, and
-the second click is not an authored confirmation-button release.
-Keep those controls silent rather than attaching approximate cues.
-Matching the list and confirmation audio requires matching their
-interaction events first, then routing their requests through the
-same non-interrupting UI player.
+OpenPAL4's title browser selects a row on pointer-down. Activating a
+readable preview opens the authored Yes/No `CommonDialog` with
+GameString 229; only Yes queues the captured slot. No and Escape
+return to the browser. The retained UI sends input only to the
+dialog while it is open and discards a pointer gesture crossing that
+boundary. Rows retain the port's same-slot press/release safety rule:
+scrolling cannot make a release activate a replacement row.
+
+On pointer activation the browser asks for `WA03` before `WA02` when
+a dialog opens; empty rows can ask for `WA02` without opening it.
+Keyboard and gamepad activation do not synthesize the list click.
+Yes/No ask for `WA01` after the result is handled, while direct cancel
+does not. These requests use the same non-interrupting title player.
 
 ### Portable-save browser return lifecycle
 

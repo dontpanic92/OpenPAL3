@@ -210,6 +210,7 @@ pub enum ControlKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEvent {
     Clicked { id: u32, name: String },
+    Pressed { id: u32, name: String },
     ScrollChanged { id: u32, name: String, value: f32 },
     ListSelectionChanged { id: u32, name: String, row: usize },
     ListActivated { id: u32, name: String, row: usize },
@@ -237,6 +238,8 @@ pub struct UiNode {
     pub press_visual_requires_hover: bool,
     /// Allow a held pointer with no captured node to acquire this control on entry.
     pub press_on_hover_while_held: bool,
+    /// Report a pointer-down edge in addition to the normal click on release.
+    pub report_pointer_press: bool,
     pub visual: UiVisual,
     pub state_visuals: Option<StateVisuals>,
     pub overlay: UiVisual,
@@ -266,6 +269,7 @@ impl UiNode {
             hovered: false,
             press_visual_requires_hover: false,
             press_on_hover_while_held: false,
+            report_pointer_press: false,
             visual: UiVisual::None,
             state_visuals: None,
             overlay: UiVisual::None,
@@ -1110,6 +1114,12 @@ impl UiTree {
                 || (pointer.down && !self.suppress_held_entry && node.press_on_hover_while_held))
         {
             pressed = Some(node.id);
+            if pointer.clicked && node.report_pointer_press {
+                events.push(UiEvent::Pressed {
+                    id: node.id,
+                    name: node.name.clone(),
+                });
+            }
             self.capture = Some(PointerCapture {
                 id: node.id,
                 binding_key: node.binding_key,
@@ -1887,6 +1897,7 @@ impl IUiTreeImpl for UiTreeObject {
             UiEvent::ListSelectionChanged { .. } => 2,
             UiEvent::ListActivated { .. } => 3,
             UiEvent::SoundRequested { .. } => 4,
+            UiEvent::Pressed { .. } => 5,
         }
     }
 
@@ -1897,6 +1908,7 @@ impl IUiTreeImpl for UiTreeObject {
         };
         match ev {
             UiEvent::Clicked { id, .. }
+            | UiEvent::Pressed { id, .. }
             | UiEvent::ScrollChanged { id, .. }
             | UiEvent::ListSelectionChanged { id, .. }
             | UiEvent::ListActivated { id, .. } => *id as i32,

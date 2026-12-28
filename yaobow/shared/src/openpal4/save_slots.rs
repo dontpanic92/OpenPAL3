@@ -74,6 +74,16 @@ impl Pal4SaveSlots {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn with_readable_slot(slot: usize) -> ComRc<IPal4SaveSlots> {
+        let mut slots: Vec<_> = (0..slot).map(|_| Slot::default()).collect();
+        slots[slot - 1].status = 1;
+        ComRc::from_object(Self {
+            slots,
+            browser: None,
+        })
+    }
+
     pub(super) fn snapshot(
         app_name: &str,
         catalog: Option<&super::gameplay::GameplayCatalog>,

@@ -51,6 +51,40 @@ pub struct UiInputFrame {
     pub pad: UiPadInput,
 }
 
+pub enum UiModalRoute {
+    Background(UiInputFrame),
+    Modal(UiInputFrame),
+}
+
+/// Give a frame to either a single modal or its background, never both.
+/// A pointer gesture already in progress cannot cross the ownership boundary.
+#[derive(Default)]
+pub struct UiModalInput {
+    modal: bool,
+    suppress_gesture: bool,
+}
+
+impl UiModalInput {
+    pub fn route(&mut self, modal: bool, mut input: UiInputFrame) -> UiModalRoute {
+        let changed = self.modal != modal;
+        self.modal = modal;
+        if input.pointer.clicked {
+            self.suppress_gesture = false;
+        } else if changed && input.pointer.down {
+            self.suppress_gesture = true;
+        }
+        if self.suppress_gesture || (changed && !input.pointer.clicked) {
+            self.suppress_gesture = input.pointer.down;
+            input.pointer = UiPointer::new([input.pointer.x, input.pointer.y], false, false);
+        }
+        if modal {
+            UiModalRoute::Modal(input)
+        } else {
+            UiModalRoute::Background(input)
+        }
+    }
+}
+
 impl UiInputFrame {
     pub fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
         use imgui::{Key, MouseButton};
@@ -102,6 +136,15 @@ pub struct RoutedUiInput {
 }
 
 impl UiInputRouter {
+    fn pointer_intent(&self, frame: UiInputFrame) -> bool {
+        let pos = [frame.pointer.x, frame.pointer.y];
+        let anchor = self.pointer_anchor.unwrap_or(pos);
+        (pos[0] - anchor[0]).abs().max((pos[1] - anchor[1]).abs()) >= 1.
+            || frame.pointer.clicked
+            || frame.other_pointer_pressed
+            || frame.pointer.wheel != 0.
+    }
+
     /// Route one snapshot to the active tree. The owner selects the modal and
     /// must pass `false` while it cannot accept input (e.g. during an arming delay).
     pub fn route(
@@ -111,11 +154,8 @@ impl UiInputRouter {
         accepts_input: bool,
     ) -> RoutedUiInput {
         let pos = [frame.pointer.x, frame.pointer.y];
-        let anchor = *self.pointer_anchor.get_or_insert(pos);
-        let mouse = (pos[0] - anchor[0]).abs().max((pos[1] - anchor[1]).abs()) >= 1.
-            || frame.pointer.clicked
-            || frame.other_pointer_pressed
-            || frame.pointer.wheel != 0.;
+        let mouse = self.pointer_intent(frame);
+        self.pointer_anchor.get_or_insert(pos);
         let mut direction = frame.pad.direction;
         let [x, y] = frame.pad.stick;
         let magnitude = x.abs().max(y.abs());
@@ -197,6 +237,7 @@ pub struct UiOrderedNavigation {
     wrap: bool,
     router: UiInputRouter,
     focus: UiButtonFocus,
+    restore_focus: bool,
 }
 
 impl UiOrderedNavigation {
@@ -206,14 +247,28 @@ impl UiOrderedNavigation {
             wrap,
             router: UiInputRouter::default(),
             focus: UiButtonFocus::default(),
+            restore_focus: false,
         }
     }
 
     pub fn reset(&mut self, tree: &mut UiTree) {
         self.router = UiInputRouter::default();
         self.focus = UiButtonFocus::default();
+        self.restore_focus = false;
         self.focus.sync(tree, &self.order, false);
         tree.reset_pointer();
+    }
+
+    /// Cancel capture and hide focus without forgetting the selected button.
+    pub fn suspend(&self, tree: &mut UiTree) {
+        self.focus.sync(tree, &self.order, false);
+        tree.reset_pointer();
+    }
+
+    /// A cursor left behind by a modal is not new pointer motion.
+    pub fn resume_at(&mut self, pointer: UiPointer) {
+        self.router.pointer_anchor = Some([pointer.x, pointer.y]);
+        self.restore_focus = true;
     }
 
     pub fn route(
@@ -225,6 +280,7 @@ impl UiOrderedNavigation {
         keys: UiNavigationKeys,
         accepts_input: bool,
     ) -> UiNavigationFrame {
+        let pointer_intent = self.router.pointer_intent(input);
         let routed = self.router.route(tree, input, accepts_input);
         let keyboard = routed.mode == Some(UiInputMode::Keyboard);
         let show_focus = keyboard || routed.mode == Some(UiInputMode::Pad);
@@ -239,10 +295,14 @@ impl UiOrderedNavigation {
                 cancelled,
             };
         }
-        if let Some([x, y]) = routed.focus_pointer
+        if (!self.restore_focus || pointer_intent)
+            && let Some([x, y]) = routed.focus_pointer
             && let Some(id) = tree.pointer_target(origin, scale, x, y)
         {
             self.focus.select(tree, &self.order, id);
+        }
+        if pointer_intent || show_focus {
+            self.restore_focus = false;
         }
         let [x, y] = routed.direction;
         let step = if keyboard {
@@ -291,6 +351,33 @@ pub enum UiButtonCommand {
 mod tests {
     use super::*;
     use crate::ui::{ControlKind, UiNode, UiRect};
+
+    #[test]
+    fn modal_owner_does_not_inherit_held_pointer_or_its_release() {
+        let mut owner = UiModalInput::default();
+        let frame = |down, clicked, released| UiInputFrame {
+            pointer: UiPointer {
+                released,
+                ..UiPointer::new([10., 10.], down, clicked)
+            },
+            ..Default::default()
+        };
+        assert!(
+            matches!(owner.route(false, frame(true, true, false)), UiModalRoute::Background(input) if input.pointer.clicked)
+        );
+        assert!(
+            matches!(owner.route(true, frame(true, false, false)), UiModalRoute::Modal(input) if !input.pointer.down)
+        );
+        assert!(
+            matches!(owner.route(false, frame(true, false, false)), UiModalRoute::Background(input) if !input.pointer.down)
+        );
+        assert!(
+            matches!(owner.route(false, frame(false, false, true)), UiModalRoute::Background(input) if !input.pointer.released)
+        );
+        assert!(
+            matches!(owner.route(false, frame(true, true, false)), UiModalRoute::Background(input) if input.pointer.down && input.pointer.clicked)
+        );
+    }
 
     #[test]
     fn parked_pointer_does_not_reclaim_input_but_motion_does() {

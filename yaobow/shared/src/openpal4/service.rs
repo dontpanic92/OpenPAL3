@@ -34,8 +34,9 @@ use radiance::audio::{
     AudioChannel, AudioMemorySource, AudioSourceState, Codec, create_mixed_source,
 };
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
+use radiance::input::InputEngine;
 #[cfg(feature = "agent")]
-use radiance::input::{InputEngine, SyntheticInputBridge};
+use radiance::input::SyntheticInputBridge;
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle, IVideoHandle};
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
@@ -231,6 +232,17 @@ impl Pal4Service {
             .as_ref()
             .context("no PAL4 title asset loader")?
             .gameplay_catalog()
+    }
+
+    pub(super) fn title_load_input(
+        &self,
+        physical: &Rc<RefCell<dyn InputEngine>>,
+    ) -> Rc<RefCell<dyn InputEngine>> {
+        #[cfg(feature = "agent")]
+        if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
+            return bridge.input_bridge.clone();
+        }
+        physical.clone()
     }
 
     pub(super) fn replay_title_movie(&self, file: &str) -> anyhow::Result<ComRc<IVideoHandle>> {

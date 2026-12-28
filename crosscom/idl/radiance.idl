@@ -957,6 +957,7 @@ interface IUiHost: IUnknown {
 //   2 = ListSelectionChanged
 //   3 = ListActivated
 //   4 = SoundRequested
+//   5 = Pressed (opt-in pointer down)
 [uuid(9c7d2f18-4b3a-4e85-9a21-6f0e3d5c8b42), protosept(scriptable)]
 interface IUiTree: IUnknown {
     int find_node(&str path);

@@ -5,8 +5,9 @@ use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
     ui::{
-        ControlKind, UiEvent, UiInputFrame, UiNavigationKeys, UiNode, UiOrderedNavigation,
-        UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
+        ControlKind, UiEvent, UiInputFrame, UiModalInput, UiModalRoute, UiNavigationKeys, UiNode,
+        UiOrderedNavigation, UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+        UiVisual,
     },
     utils::free_view::FreeViewController,
 };
@@ -25,9 +26,11 @@ use super::{
     ui_action::ui_action,
 };
 
+mod load_confirmation;
 mod movie_gallery;
 mod picture_gallery;
 mod title_quiz;
+use load_confirmation::{Answer, LoadConfirmation};
 use movie_gallery::MovieGallery;
 use picture_gallery::PictureGallery;
 use title_quiz::TitleQuiz;
@@ -38,6 +41,7 @@ const BGM: &str = "p01-1";
 const LOAD_SCROLL: u32 = 1_000_000;
 const LOAD_UP: u32 = LOAD_SCROLL + 1;
 const LOAD_DOWN: u32 = LOAD_SCROLL + 2;
+const LOAD_BACKGROUND: u32 = LOAD_SCROLL + 3;
 const LOAD_SLOT: u32 = LOAD_SCROLL + 100;
 const LOAD_VISIBLE_ROWS: i32 = 4;
 const LOAD_PAGE_SIZE: i32 = 10;
@@ -70,7 +74,6 @@ struct State {
     page: i32,
     first: i32,
     selected: i32,
-    row_armed: bool,
     slots: Option<ComRc<IPal4SaveSlots>>,
 }
 
@@ -90,20 +93,7 @@ impl State {
 
     fn open_load(&mut self, slots: ComRc<IPal4SaveSlots>) {
         (self.page, self.selected, self.first) = slots.inner::<Pal4SaveSlots>().browser_position();
-        self.row_armed = false;
         self.slots = Some(slots);
-    }
-
-    fn click_row(&mut self, row: i32, slot: i32, readable: bool) {
-        if self.row_armed && self.selected == row && readable {
-            self.intent = Intent::Load {
-                slot,
-                first: self.first,
-            };
-        } else {
-            self.selected = row;
-            self.row_armed = true;
-        }
     }
 
     fn load_click(&mut self, name: &str) {
@@ -114,7 +104,6 @@ impl State {
             self.page = page as i32;
             self.first = 0;
             self.selected = -1;
-            self.row_armed = false;
         }
     }
 }
@@ -243,7 +232,19 @@ impl Pal4StartMenuDirector {
                 None
             }
         };
-        let load_browser = load_layout.map(LoadBrowser::new);
+        let load_browser = load_layout.and_then(|layout| match LoadConfirmation::load(&service) {
+            Ok(confirmation) => Some(LoadBrowser::new(layout, confirmation)),
+            Err(error) => {
+                log::warn!("PAL4 title load confirmation: {error:#}");
+                if let Some(node) = main_tree
+                    .as_mut()
+                    .and_then(|tree| tree.find_mut("BtnLoadGame"))
+                {
+                    node.enabled = false;
+                }
+                None
+            }
+        });
         let bgm = service.load_music(BGM);
         ComRc::from_object(Self {
             service,
@@ -371,13 +372,12 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                     quiz.paint(&paint_ui, &service);
                 } else if load {
                     if let Some(browser) = load_browser.borrow_mut().as_mut() {
-                        let input = LoadInput::read(&paint_ui, &*gallery_input.borrow());
-                        browser.run_frame(
-                            &paint_ui,
-                            &mut state.borrow_mut(),
-                            input,
-                            |layout, id| play_button_click(layout, id, &service),
-                        );
+                        let native = service.inner::<Pal4Service>();
+                        let input = native.title_load_input(&gallery_input);
+                        let input = LoadInput::read(&paint_ui, &*input.borrow());
+                        browser.run_frame(&paint_ui, &mut state.borrow_mut(), input, |cue| {
+                            native.play_title_cue(cue)
+                        });
                     } else {
                         missing(
                             &paint_ui,
@@ -442,6 +442,18 @@ fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
         },
     );
     area.custom_paint = true;
+    let mut background = UiNode::new(
+        LOAD_BACKGROUND,
+        "SaveListBackground",
+        UiRect::new(0., 0., list.w, list.h),
+        ControlKind::Button {
+            hover_sound: None,
+            click_sound: None,
+            selected: false,
+        },
+    );
+    background.report_pointer_press = true;
+    area.children.push(background);
     let mut button = |id, name, bounds: Rect| {
         let mut node = UiNode::new(
             id,
@@ -453,7 +465,8 @@ fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
                 selected: false,
             },
         );
-        node.press_on_hover_while_held = true;
+        node.report_pointer_press = id > LOAD_SLOT;
+        node.press_on_hover_while_held = !node.report_pointer_press;
         node.focus_visual = UiVisual::Outline {
             color: [1., 0.9, 0.55, 1.],
             thickness: 2.,
@@ -591,18 +604,29 @@ struct LoadBrowser {
     rows: SaveRows,
     navigation: UiOrderedNavigation,
     page_labels: [Rect; PAGES.len()],
+    confirmation: LoadConfirmation,
+    pending: Option<LoadRequest>,
+    modal_input: UiModalInput,
+}
+
+#[derive(Clone, Copy)]
+struct LoadRequest {
+    slot: i32,
+    first: i32,
 }
 
 enum LoadAction {
     LayoutClick { id: u32, name: String },
     Close,
+    ClearSelection,
     Select(i32),
+    Activate { slot: i32, pointer: bool },
     ScrollBy(i32),
     ScrollTo(i32),
 }
 
 impl LoadBrowser {
-    fn new(layout: ComRc<IUiLayoutHandle>) -> Self {
+    fn new(layout: ComRc<IUiLayoutHandle>, confirmation: LoadConfirmation) -> Self {
         let mut tree = build_load_tree(&layout);
         for hidden in ["ImgSelectMask", "StaticSelectMask"] {
             if let Some(node) = tree.find_mut(hidden) {
@@ -613,6 +637,7 @@ impl LoadBrowser {
             .node(LOAD_SCROLL)
             .into_iter()
             .flat_map(|area| area.children.iter().map(|node| node.id))
+            .filter(|&id| id != LOAD_BACKGROUND)
             .chain(PAGES.iter().filter_map(|name| tree.find_id(name)))
             .chain(find_load_close(tree.roots()))
             .collect();
@@ -629,6 +654,9 @@ impl LoadBrowser {
             tree,
             navigation: UiOrderedNavigation::new(order, true),
             page_labels: PAGES.map(|name| art.draw_rect(name).unwrap_or(fallback)),
+            confirmation,
+            pending: None,
+            modal_input: UiModalInput::default(),
         }
     }
 
@@ -641,7 +669,7 @@ impl LoadBrowser {
             for (row, node) in area
                 .children
                 .iter_mut()
-                .take(LOAD_VISIBLE_ROWS as usize)
+                .filter(|node| node.id > LOAD_SLOT)
                 .enumerate()
             {
                 node.binding_key =
@@ -669,6 +697,15 @@ impl LoadBrowser {
             .into_iter()
             .chain(events.into_iter().filter_map(|event| {
                 match event {
+                    UiEvent::Pressed {
+                        id: LOAD_BACKGROUND,
+                        ..
+                    } => Some(LoadAction::ClearSelection),
+                    UiEvent::Pressed { id, .. } => self
+                        .tree
+                        .node(id)
+                        .and_then(|node| node.binding_key)
+                        .map(|slot| LoadAction::Select(slot as i32)),
                     UiEvent::Clicked { id: LOAD_UP, .. } => Some(LoadAction::ScrollBy(-1)),
                     UiEvent::Clicked { id: LOAD_DOWN, .. } => Some(LoadAction::ScrollBy(1)),
                     UiEvent::Clicked { id, name } if id < LOAD_SCROLL => {
@@ -678,7 +715,10 @@ impl LoadBrowser {
                         .tree
                         .node(id)
                         .and_then(|node| node.binding_key)
-                        .map(|slot| LoadAction::Select(slot as i32)),
+                        .map(|slot| LoadAction::Activate {
+                            slot: slot as i32,
+                            pointer: routed.activate != Some(id),
+                        }),
                     UiEvent::ScrollChanged {
                         id: LOAD_SCROLL,
                         value,
@@ -695,8 +735,8 @@ impl LoadBrowser {
         &mut self,
         ui: &ComRc<IUiHost>,
         state: &mut State,
-        input: LoadInput,
-        play_click: impl Fn(&ComRc<IUiLayoutHandle>, u32),
+        mut input: LoadInput,
+        mut play_cue: impl FnMut(&str),
     ) {
         let (fitted, scale) = fit(ui, &self.layout);
         if scale <= 0. {
@@ -704,42 +744,93 @@ impl LoadBrowser {
         }
         self.sync(state);
         let origin = [fitted.x, fitted.y];
-        let (frame, actions) = self.update(ui, origin, scale, input);
-        for action in &actions {
-            match action {
-                LoadAction::LayoutClick { id, name } => {
-                    state.load_click(name);
-                    play_click(&self.layout, *id);
+        match self.modal_input.route(self.pending.is_some(), input.frame) {
+            UiModalRoute::Background(frame) => input.frame = frame,
+            UiModalRoute::Modal(frame) => {
+                input.frame = frame;
+                let (background, _) =
+                    self.tree
+                        .update_frame(ui, origin, [scale; 2], UiPointer::disabled(), None);
+                self.paint(ui, state, origin, scale, &background);
+                let pointer = input.frame.pointer;
+                if let Some(answer) = self.confirmation.run_frame(ui, fitted, scale, input) {
+                    if let Some(request) = self.pending.take()
+                        && matches!(answer, Answer::Yes)
+                    {
+                        state.load = false;
+                        state.intent = Intent::Load {
+                            slot: request.slot,
+                            first: request.first,
+                        };
+                    }
+                    self.confirmation.reset();
+                    if state.load {
+                        self.navigation.resume_at(pointer);
+                    } else {
+                        self.reset();
+                    }
+                    if !matches!(answer, Answer::Cancel) {
+                        play_cue("WA01");
+                    }
                 }
-                LoadAction::Close => state.load = false,
-                _ => {}
+                return;
             }
         }
-        self.paint(ui, state, origin, scale, &frame);
-        // Row and scroll changes become visible on the next title frame.
+        let (frame, actions) = self.update(ui, origin, scale, input);
         let mut wheel_first = None;
-        for action in actions {
-            match action {
+        for action in &actions {
+            match *action {
+                LoadAction::LayoutClick { id, ref name } => {
+                    state.load_click(name);
+                    if self.layout.window_type(id as i32) == "OiramLook/Button" {
+                        play_cue("WA01");
+                    }
+                }
+                LoadAction::Close => state.load = false,
+                LoadAction::ClearSelection => state.selected = -1,
                 LoadAction::Select(slot) => {
+                    state.selected = (slot - 1) % LOAD_PAGE_SIZE;
+                }
+                LoadAction::Activate { slot, pointer } => {
+                    if !pointer {
+                        state.selected = (slot - 1) % LOAD_PAGE_SIZE;
+                    }
                     let readable = state
                         .slots
                         .as_ref()
                         .is_some_and(|slots| slots.status(slot) == 1);
-                    state.click_row((slot - 1) % LOAD_PAGE_SIZE, slot, readable);
+                    if readable {
+                        self.pending = Some(LoadRequest {
+                            slot,
+                            first: state.first,
+                        });
+                        play_cue("WA03");
+                    }
+                    if pointer && state.selected >= 0 {
+                        play_cue("WA02");
+                    }
                 }
                 LoadAction::ScrollBy(delta) => {
-                    state.first = (state.first + delta).clamp(0, LOAD_LAST_FIRST)
+                    wheel_first.get_or_insert((state.first + delta).clamp(0, LOAD_LAST_FIRST));
                 }
                 LoadAction::ScrollTo(first) => wheel_first = Some(first),
-                _ => {}
             }
         }
+        self.paint(ui, state, origin, scale, &frame);
         if let Some(first) = wheel_first {
             state.first = first;
         }
         if !state.load {
-            self.navigation.reset(&mut self.tree);
+            self.reset();
+        } else if self.pending.is_some() {
+            self.navigation.suspend(&mut self.tree);
         }
+    }
+
+    fn reset(&mut self) {
+        self.pending = None;
+        self.modal_input = UiModalInput::default();
+        self.navigation.reset(&mut self.tree);
     }
 
     fn paint(
@@ -851,8 +942,11 @@ mod tests {
                 load: true,
                 ..State::default()
             });
-            state.borrow_mut().open_load(Pal4SaveSlots::empty());
-            let mut browser = LoadBrowser::new(layout.clone());
+            state
+                .borrow_mut()
+                .open_load(Pal4SaveSlots::with_readable_slot(7));
+            let mut browser =
+                LoadBrowser::new(layout.clone(), LoadConfirmation::fixture(layout.clone()));
             let mut frame = |x, y, down, wheel| {
                 *recorder.mouse_pos.borrow_mut() = (origin + x * scale, y * scale);
                 recorder.mouse_clicked_buttons.borrow_mut()[0] =
@@ -867,8 +961,8 @@ mod tests {
                     },
                     ..LoadInput::default()
                 };
-                browser.run_frame(&ui, &mut state.borrow_mut(), input, |_, _| {
-                    panic!("fixture has no layout buttons");
+                browser.run_frame(&ui, &mut state.borrow_mut(), input, |cue| {
+                    assert_ne!(cue, "WA03", "the row must not activate after rebinding");
                 });
             };
 
@@ -903,14 +997,13 @@ mod tests {
             }
 
             frame(40., 150., true, 0.);
+            assert_eq!(state.borrow().selected, 1, "a row selects on pointer down");
             frame(0., 0., false, 0.);
-            assert_eq!(state.borrow().selected, 0);
 
-            // The existing title browser can acquire a row while already held.
+            // Entering another row while already held cannot select or activate it.
             frame(0., 0., true, 0.);
-            frame(40., 150., true, 0.);
-            assert_eq!(state.borrow().selected, 0);
-            frame(40., 150., false, 0.);
+            frame(40., 55., true, 0.);
+            frame(40., 55., false, 0.);
             assert_eq!(state.borrow().selected, 1);
             assert!(matches!(state.borrow().intent, Intent::None));
 
@@ -930,8 +1023,8 @@ mod tests {
             frame(40., 55., false, 0.);
             assert_eq!(
                 state.borrow().selected,
-                1,
-                "a rebound row must not activate"
+                5,
+                "release over a rebound row must not select the replacement"
             );
             assert_eq!(recorder.press_latch.get(), -1);
         }
@@ -945,12 +1038,13 @@ mod tests {
             ..State::default()
         });
         state.borrow_mut().open_load(Pal4SaveSlots::empty());
-        let mut browser = LoadBrowser::new(layout);
+        let confirmation = LoadConfirmation::fixture(layout.clone());
+        let mut browser = LoadBrowser::new(layout, confirmation);
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
         let mut frame = |input| {
-            browser.run_frame(&ui, &mut state.borrow_mut(), input, |_, _| {
-                panic!("fixture has no layout buttons");
+            browser.run_frame(&ui, &mut state.borrow_mut(), input, |_| {
+                panic!("keyboard and pad selection of empty rows is silent");
             });
         };
         let down = || LoadInput {
@@ -1002,12 +1096,11 @@ mod tests {
         assert!(state.main_click("BtnLoadGame", true));
         assert!(state.load);
         state.first = 5;
-        state.click_row(7, 8, true);
+        state.selected = 7;
         state.load_click("BtnLoad9");
         assert_eq!(state.page, 9);
         assert_eq!(state.first, 0);
         assert_eq!(state.selected, -1);
-        assert!(!state.row_armed);
         state.load_click("BtnClose");
         assert!(!state.load);
         state.main_click("BtnMovie", true);
@@ -1019,18 +1112,102 @@ mod tests {
     }
 
     #[test]
-    fn remembered_row_does_not_bypass_title_load_activation() {
-        let mut state = State::default();
-        state.open_load(Pal4SaveSlots::empty());
-        assert_eq!((state.page, state.selected, state.first), (0, 0, 0));
-        state.click_row(0, 1, false);
-        state.click_row(0, 1, false);
+    fn title_load_confirmation_owns_input_and_only_yes_queues_the_original_slot() {
+        let mut state = State {
+            load: true,
+            ..State::default()
+        };
+        state.open_load(Pal4SaveSlots::with_readable_slot(2));
+        let layout = load_browser_layout();
+        let confirmation = LoadConfirmation::fixture(layout.clone());
+        let mut browser = LoadBrowser::new(layout, confirmation);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let frame = |browser: &mut LoadBrowser, state: &mut State, input| {
+            let mut cues = Vec::new();
+            browser.run_frame(&ui, state, input, |cue| cues.push(cue.to_owned()));
+            cues
+        };
+        let mouse = |x, y, down, clicked, wheel| LoadInput {
+            frame: UiInputFrame {
+                pointer: UiPointer {
+                    wheel,
+                    ..UiPointer::new([x, y], down, clicked)
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let key = |pointer, confirm, back| LoadInput {
+            frame: UiInputFrame {
+                pointer,
+                keyboard_pressed: true,
+                ..Default::default()
+            },
+            keys: UiNavigationKeys {
+                confirm,
+                back,
+                ..Default::default()
+            },
+        };
+        let row = |down| mouse(40., 150., down, down, 0.);
+        frame(&mut browser, &mut state, mouse(40., 55., true, true, 0.));
+        assert_eq!(
+            frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.)),
+            ["WA02"]
+        );
+        assert!(browser.pending.is_none());
+        frame(&mut browser, &mut state, mouse(40., 25., true, true, 0.));
+        assert_eq!(state.selected, -1);
+        assert!(frame(&mut browser, &mut state, mouse(40., 25., false, false, 0.)).is_empty());
+        assert!(frame(&mut browser, &mut state, row(true)).is_empty());
+        assert_eq!(state.selected, 1);
+        assert_eq!(
+            frame(&mut browser, &mut state, row(false)),
+            ["WA03", "WA02"]
+        );
+        assert!(browser.pending.is_some());
         assert!(matches!(state.intent, Intent::None));
 
-        state.open_load(Pal4SaveSlots::empty());
-        state.click_row(0, 1, true);
+        // A click and wheel over the browser are consumed by the modal.
+        frame(&mut browser, &mut state, mouse(40., 55., true, true, -1.));
+        frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.));
+        let cursor = UiPointer::new([40., 55.], false, false);
+        assert_eq!((state.first, state.selected), (0, 1));
+        assert!(browser.pending.is_some());
+        assert!(frame(&mut browser, &mut state, key(cursor, false, true)).is_empty());
+        assert!(state.load && browser.pending.is_none());
         assert!(matches!(state.intent, Intent::None));
-        state.click_row(0, 1, true);
-        assert!(matches!(state.intent, Intent::Load { slot: 1, first: 0 }));
+
+        // The modal left the cursor over a different row. Enter restores the old focus.
+        assert_eq!(
+            frame(&mut browser, &mut state, key(cursor, true, false)),
+            ["WA03"]
+        );
+        frame(&mut browser, &mut state, mouse(460., 332., true, true, 0.));
+        assert_eq!(
+            frame(
+                &mut browser,
+                &mut state,
+                mouse(460., 332., false, false, 0.)
+            ),
+            ["WA01"]
+        );
+        assert!(state.load && browser.pending.is_none());
+        assert!(matches!(state.intent, Intent::None));
+
+        frame(&mut browser, &mut state, row(true));
+        frame(&mut browser, &mut state, row(false));
+        frame(&mut browser, &mut state, mouse(320., 332., true, true, 0.));
+        assert_eq!(
+            frame(
+                &mut browser,
+                &mut state,
+                mouse(320., 332., false, false, 0.)
+            ),
+            ["WA01"]
+        );
+        assert!(matches!(state.intent, Intent::Load { slot: 2, first: 0 }));
+        assert!(!state.load);
     }
 }
