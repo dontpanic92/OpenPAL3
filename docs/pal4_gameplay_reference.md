@@ -4795,6 +4795,9 @@ the approach at the other end of the climb does not depend on anchor distance.
 Live F input selected `func7005` in the M10 overlap and still started
 Q01's `func1013` at its authored endpoint `(756, -378, 951)`, outside
 the second ladder's 60-unit anchor radius.
+The M10 overlap measures ranking, not cold admission: both `mario` rows
+author research disabled. The headless test now explicitly enables them
+for the distance comparison.
 
 Ordinary scripted examine eligibility is separate from object activation.
 The native reader at `0x00599847` loads the third post-callback GOB flag
@@ -6886,18 +6889,414 @@ order with the secondary texture path disabled and GPU calls adapted.
 BinMesh order differs from first-seen polygon material order in three
 Q01 leaves and eight M01/1 leaves. For example, zero-based Q01 leaf 56
 starts with materials `6, 5` in BinMesh and `5, 6` in the polygon
-array. The current BSP loader feeds polygons into a first-seen material
-grouper; that is not a valid native packet order for an ordered field
-pass. The audit does not establish a visible stock overlap or the
-GOB tie insertion history.
+array. The PAL4 Vulkan BSP loader now builds one draw geometry per
+drawable BinMesh row, preserving row order and repeated materials.
+Decoded packet faces and winding match the polygon array in all 52
+nonempty leaves checked. Collision keeps the polygon array, and BSPs
+without a usable BinMesh keep polygon-based drawing. This provides
+packet input for an ordered field pass without changing cross-sector
+submission. The visibility tree and draw owners share the authored leaf
+ordinal, including leaves with no draw packets; filtering draw owners
+therefore does not renumber the leaves used by atomic ties.
 
-Vulkan currently state-sorts opaque and cutout draws separately and
-orders depth-writing transparent entries ahead of ordinary depth-test-only
-transparency. This preserves neither cross-sector interleaving nor
-interleaving by atomic tie. Matching retail therefore needs the incoming
-sector/atomic stream across these material classes, not a new depth or
-distance bias for clipped props. The existing EFT queue sort represents
-a different native stage and must remain separate.
+An offline tie replay in both retail builds used stock Q01 `GameObjs.gob`
+rows `1` and `2`, their shared `A.dff` frame tree and target-zero spheres,
+and the 84-leaf Q01 BSP. The three atomics attach to sibling frames 2, 3,
+and 4 in stream order. Cold setup (`0x005190b9` → `0x005a63a0`) visits
+the name-ordered registry, not the stream row sequence, and calls
+`0x0051b530` for each entry. Both retail builds registered `1` then `2`
+even when the two entries were inserted into the native map in reverse
+order. Cold setup and re-registration (`0x0051c430`) both put the clump
+in the world through `0x006608e0` → `0x006b53d0`. They mark frames dirty
+without inserting ties before the dirty-root drain. The drain called GOB
+`2` before `1`, and called each clump's atomics in stream-ordinal order
+`2, 1, 0`. Each insertion prepended, so the resulting per-leaf draw order
+was `0, 1, 2`.
+
+The fourth GOB string, `t03`, is not an atomic or frame selector. Both
+builds load the model with automatic default-companion setup enabled
+(`0x005993dd`, `0x00665287`–`0x00665294`). The GOB wrapper compares the
+constructor's stored base stem with the fourth string using case-sensitive
+`strcmp` (`0x0059941a`–`0x00599437`). Equal, empty, or uninitialized
+keys skip replacement. Stock Q01 `A.dff` therefore keeps its `t03`
+texture and authored `0x1106` sampler. An earlier replay that forced the
+resource branch established how it resolves a request, not that this
+stock placement takes it.
+
+On a mismatch the wrapper requests `<folder><key>.png` and, on success,
+passes the texture and key to `0x00666700`. The installed reader
+(`0x0066bd30`) prefers the same stem's DDS and forwards the original PNG
+request on a miss. The replacement provider sets filter mode 2
+(`0x00667a5b`): bilinear with no mip filtering.
+
+The binding path (`0x00661a50` → `0x00661ba0`) does not pick or reorder
+atomics. It requires a named texture on the first material of the first
+runtime atomic (last streamed atomic), then compares every loaded
+primary texture name to it, case-sensitively. Both replays rejected a
+missing initial texture or a second name, but accepted later null
+textures and bound the replacement to them too. The resource key need
+not match the original name: stock `CKA10` requests a distinct PNG
+instead of the pickup model's authored `CKA1`.
+
+Yaobow applies the key only to GOB model loads, and binds the replacement
+before material construction. This updates diffuse content and the
+provider sampler without replacing authored MatFX auxiliary textures.
+Equal keys, missing resources, and rejected clumps keep their original
+bindings. The implementation covers single-clump models, which contain
+all 3,549 keyed placements in the surveyed stock assets. Of these, 214
+have a key different from the streamed base name. A successful
+replacement clears the default companion and probes `<model>_<key>.eff`
+(`0x0066679a`–`0x006667a1`); a failed replacement retains the default.
+
+There are 1,718 keyed placements with a matching sidecar. Of these,
+1,591 use their default key (1,442 bump-reflection and 149 environment)
+and 127 use a replacement key (79 bump-reflection and 48 environment).
+None of the matched sidecars enable dual, bump-only, or both reflection
+types. For CKA the default `CKA1` selects environment, whereas `CKA10`
+selects bump reflection with gain 0.44, base modulation enabled, and
+`008.png`. Both builds dispatched those stock `CKA10` parameters in an
+offline replay with stream and setup calls intercepted. Yaobow routes
+the bindings through its existing companion renderer, with no separate
+EFT dispatch. Live retail framebuffer parity remains unverified.
+
+GOB `1` tied to zero-based BSP leaves 2 and 9; GOB `2` tied to 53, 60,
+63, and 65. Same-pose resync rebuilt `1`'s ties without changing its
+order in those exclusive leaves. Native removal (`0x0051c4f0` →
+`0x00660930` → `0x006b5530`) removed `1`'s ties immediately; re-add
+restored them only on the next drain. For a seeded visitation of
+`9, 2` or `2, 9`, the three atomics submitted once, between the first
+and second BSP callbacks. The stock placements did not share a leaf.
+In a separate synthetic control, giving `1` the same placement as `2`
+made all six atomics share four leaves. Resyncing only `2`, without
+changing its placement, moved its three ties ahead of `1` in every
+shared leaf.
+
+The replay used the port's GOB transform composition and discarded the
+DFF root pivot translation, as the port does. It seeded frame links and
+matrix classification, adapted matrix multiplication, point transforms,
+allocation and unrelated callbacks, and seeded camera visibility and a
+near clip sample for draw order. It did not establish the live cold
+frame's intervening sync points or a stock framebuffer overlap. Yaobow
+already reads the target-zero rigid sphere and the BSP split extents;
+supported rigid GOBs with one streamed clump and unambiguous atomic
+frame attachments retain native callback ordinals and track their
+registration and dirtied roots. For field color views, the PAL4 scene
+preparer uses the visible BSP traversal to submit each leaf's packets,
+then its tracked atomics in reverse sync insertion order. An atomic tied
+to multiple visible leaves draws only at the first one. Each owner keeps
+its packet order across blend modes; the renderer still handles immediate
+material follow-ups. Sky stays first, and untracked draws and deferred
+EFTs keep their relative bucket order afterward. Offscreen auxiliary views
+keep their existing path. Multi-clump, skinned, billboard, and ambiguous
+atomic attachments remain outside this ordered pass.
+
+A stock census of 271 `GameObjs.gob` files resolved 283 distinct DFF
+paths for 2,041 model-backed placements. Of the 350 generic placements,
+349 use rigid clumps with one atomic per frame and a supported frame
+tree. The sole generic exception is M07/9 `SO002` (`JQU`), a skinned model
+with shared atomic frames that starts hidden. No surveyed model-backed
+placement used more than one streamed clump or a billboard-tagged frame.
+This only measures DFF eligibility, not draw or visibility admission.
+
+The census found 1,658 non-generic rigid placements: 351 floats, 233
+machines, 353 action objects, 484 pickups, and 237 obstacles. Besides
+eligible generic and pickup clumps, the ordered pass admits 54 visible
+obstacles that cannot exhaust and 109 visible finite obstacles with no
+authored task program. It manages 74 self-invisible obstacles without
+inserting them. Floats, machines, and action objects remain outside
+the pass. Another 33 machine/action
+placements use skin and shared atomic frames. The native registration
+entry points (`0x0051b530`, `0x0051c430`) check active state (`+0x184`),
+the world-insertion flag (`+0x170`), and external attachment (`+0x18`)
+before adding a standalone clump; neither selects on the GOB class
+number. Those fields are set by the class and its lifecycle. The counts
+therefore do not justify registering every model-backed placement:
+task retirement, moving roots, and attachment transitions still need
+class-specific witnesses before widening admission.
+
+Type-7 pickup touch (`0x0059da60`) settles through `0x00599af0`,
+the same decrement and auto-disappearance helper as generic research.
+Both retail images replayed the shared field boundaries for M03/3
+`item209`/`item210` and M06/1B `item201`: cold registration calls world
+insertion; the last use queues a one-second fade without removing the
+clump. The material reaches zero RGBA at exactly one second while the
+object remains active. The first update beyond one second calls world
+removal. The type-7 writer already saves the exhausted pickup as
+inactive during that fade. Reset restores the authored pose and
+research count without reinserting or restoring material color.
+Explicit show then runs remove/add at the same pose and retains zero
+RGBA. These stock-object replays intercepted world add/remove and used
+a one-atomic material fixture. A separate type-7 replay with overlapping
+Q01 clumps executed the actual tie logic in both builds: the ties
+survived fade equality, disappeared immediately on retirement, and
+returned at the head of the same leaves after show and the next dirty
+frame drain. The port uses name-ordered cold admission,
+updates membership on explicit show/hide and saved activation changes,
+and removes exhausted pickups through the shared research fade.
+
+Type-10 obstacles read `selfvisible` into the world-insertion word
+`+0x170` (`0x005a4993`), overriding the base GOB value. This controls
+membership, not just draw visibility: explicit show activates the
+obstacle even when the mesh fails the insertion gate. Both launcher
+branches remove the old ties before rereading properties and placing,
+activating, and touching the projectile, then use runtime insertion
+again. Both retail images replayed the property and insertion gates
+using M17/1 `cookie01_1` (`1`) and `cookie01_2` (`0`) with the Q01 BSP
+overlap fixture. The visible branch adds ties on the next dirty-frame
+sync; the hidden branch keeps the obstacle active without ties. The
+launcher replay intercepted property reread, positioning and task
+touch; it did not run projectile motion or device rendering.
+
+All 109 stock visible finite auto-disappearing obstacles have one
+use, an authored research callback, and no GOM tasks. Both retail
+images replayed named touch with M10/1 `wine001` and its five empty
+machine conditions. Type-10 touch (`0x005a4700`) attempts to register
+`M10[func7001]` before machine touch. A reserved key or failed executor
+creation still reaches settlement. The inherited touch (`0x005a1400`)
+spends the first use even with no tasks; the immediate settlement
+helper (`0x00599af0`) spends a second positive use if present and queues
+the fade on zero. Negative counts remain unlimited. Named touch does
+not require activation, but the fade queue rejects inactive objects.
+The replay adapted property lookup and executor/queue endpoints; it
+ran the native touch and settlement functions, not the callback body.
+OpenPAL4 uses the same named-touch sequence for taskless obstacles with
+empty conditions. Their ordered clumps stay registered at zero opacity
+at exactly one second and are removed on the first update beyond it.
+
+Physical examine instead requires live activation, research enabled, and
+a nonzero count. Type 10 uses the base predicate at vtable `+0x84`
+(`0x00599a50`). Proximity selection calls it from `0x005a6610`; the
+projected winner is checked at `0x00425130` before the player may invoke
+touch slot `+0x50` at `0x0042537b`. The proximity fallback invokes that
+same slot at `0x00425408`. Both retail builds replayed the proximity scan,
+the projected winner gate, and the projected touch tail using M10/1
+`wine001`, with a one-entry registry and clump presence supplied. Disabling
+research, deactivating the object, or exhausting it rejected selection;
+an enabled one-use obstacle still exhausted with its callback key reserved.
+This replay did not synthesize a mouse ray or run the callback script.
+OpenPAL4 routes proximity and entity-targeted examine for the supported
+taskless obstacles through the same settlement as named touch. It leaves
+named touch ungated by the research flag and leaves task-backed paths unchanged.
+
+The packed M10 module makes no calls to `giGameObjectSetResearch` or
+`giGOMTouch`. `func7005` constructs `wineNNN` for `giGetVisibleObject`,
+`giGOBReset`, and `giSetObjectVisible`; these sites are not evidence of
+scripted research enablement. The replays that enable research are
+controlled cases, not a claim that the stock timer enables it.
+
+Type-10 `STORE` does not persist activation, research count, or pose.
+The field capture callback (`0x0051e0b0`) calls the class writer
+(`0x005a4c80`), which emits only the object name when STORE is enabled.
+The restore loop (`0x0051e010`) resolves that name and invokes
+`0x005a5aa0`; the record callback only returns class ID 10. Both retail
+images replayed capture and restore for M10/1 `wine001` with active,
+exhausted, and inactive source states. Even a record captured after
+retirement left the newly loaded object's authored activation, count,
+and transform unchanged. The replay adapted name lookup and storage
+allocation; it did not run scene init scripts. OpenPAL4 therefore
+does not snapshot type-10 model activation from blends and ignores
+older activation snapshots for these objects.
+
+The 20 stock finite task-backed obstacles are self-invisible M17
+projectiles, so they have no mesh ties to retire. Their inherited
+machine update checks the count and disappearance flag only after task
+group settlement (`0x0059f0cb`–`0x0059f0ec`). A M17/1 `cookie01_2`
+fixture ran the scheduler, fade queue, and deactivation in both retail
+images with movement and model callbacks adapted. Travel completion
+stopped the trail; the next scan destroyed the finished task; only
+the following scan cleared busy and queued the one-second fade. The
+obstacle remained active when that scan entered contact processing and
+at fade equality; elapsed time strictly greater than one second
+deactivated it. Setting repeat took precedence over disappearance even
+when the exhausted touch could not restart. OpenPAL4 queues the shared
+fade at that same settlement edge for single-task projectiles. They
+remain out of the BSP draw lists, and the launcher can reactivate them
+after retirement. Other finite task programs still need their own
+retirement evidence before ordered admission.
+
+**Rigid FLOAT cold membership.** The type-2 constructor inherits the
+base world-insertion default of one (`0x0059914e`). FLOAT's property reader
+(`0x0059ce10`) delegates to the machine and base readers; it does not set
+an obstacle-style `selfvisible` gate. The field loader restores stored GOB
+records at `0x0051906b`, before the name-ordered cold registration walk
+at `0x005190c5`. The type-2 restore (`0x0059d0b0`) applies activation,
+position, rotation, and remaining uses without inserting the clump.
+Cold registration then reads the restored active field. FLOAT add/remove
+hooks (`0x0059cd20` / `0x0059cd70`) update collider and rider services
+beside the common clump registration; they do not determine BSP membership.
+
+Both retail images replayed the stored M15/1 `JPuzzleA03` FLOAT case with
+the Q01 rigid overlap clump. Restoring inactive left the clump out of the
+cold walk; restoring active inserted it on deferred sync. Named hide
+removed ties immediately, and show or repeated show rebuilt them on the
+next sync. A frame dirty write refreshed the registered ties without
+restarting the object. The replay adapted pose and collision/rider service
+endpoints; it did not draw M15 or execute the platform's stock task program.
+
+OpenPAL4 binds deferred roots during staging but leaves their BSP
+membership pending. After the field restore pass, it walks the authored
+names in byte order and admits the active, visible clumps. Visibility
+changes during restore do not queue runtime re-adds; any frame already
+dirtied by a pose write keeps its queue position. The editor's stand-alone
+field loader performs the same cold walk against authored state without
+a save.
+
+The packed corpus has 351 FLOAT placements that pass the rigid DFF shape
+gate. All carry a FLOAT parameter block; the native reader clears
+inherited auto-disappearance at `0x0059ce2a` when that block resolves.
+Of those placements, 332 author `object-clip=0` and 19 request clipping.
+Both retail builds use the same clip installer on cold registration
+(`0x0051b5a2`) and Show (`0x0051c4a0`) and remove it on Hide
+(`0x0051c551`). A bounded type-2 replay used the authored `JPuzzleG_7`
+clip word, the Q01 BSP/clump overlap fixture, adapted collider/rider
+services, and controlled distances. At cutoff minus 50, cutoff minus 25,
+and cutoff, the saved draw received RGBA bytes 255, 127, and 0,
+respectively. Beyond cutoff it was not called. Neither the ramp nor the
+skip changed the ties or active flag; Hide removed the ties and restored
+the saved callback.
+
+OpenPAL4 admits supported standalone rigid FLOATs to the ordered pass
+and installs the same shared-color clip policy as generic GOBs when the
+authored property requests it. It installs the policy after cold restore
+and reinstalls it on Show using the current distance setting. A clump
+that cannot install the policy remains outside the ordered pass. This
+does not change task or collider eligibility. Actor-held clumps retain
+the actor-parented draw path rather than being culled as unregistered
+standalone props.
+
+**Held-clump BSP order.** The hand-mount helpers reparent the prop
+frame, then insert the clump through `0x006608e0` (left-hand call at
+`0x004426aa`) without the ordinary GOB registration callbacks. A
+subsequent named Show uses ordinary registration, including the authored
+clip installer, but leaves the hand parent in place.
+
+Both retail builds replayed actual RenderWare reparenting, dirty-frame
+sync, atomic tie insertion and sector submission with two overlapping
+Q01 clumps. The fixture used synthetic holder frames and adapted the
+mount matrix, marker lookup and effect setup. The mounted prop entered
+the BSP after sync even though its named GOB active flag was clear.
+Moving the holder moved the prop's ties. Marking the holder dirty at
+the same pose refreshed its ties and changed its order relative to an
+overlapping standalone clump that had synced more recently. A visible
+sector submitted its own draw first, then its held and standalone
+atomics; later sectors did not draw either atomic twice. In a separate
+two-socket control under one holder root, reversing the mount calls did
+not change the callback order: the holder's frame-tree traversal
+determined it.
+
+Hide removed held ties immediately without unparenting; Show restored
+them on the next sync. Detach after Show removed the ties and unparented
+the frame without clearing the named active flag. Re-showing the
+detached GOB inserted it as a standalone clump. The stock hand props
+`JQ02`, `JQA`, and `OJ22` pass the rigid DFF shape gate. The port admits
+eligible rigid GOBs under a detached armature and field BSP. It keeps
+the actor-parented fallback where that data or the object's ordered
+registration lifecycle is unavailable.
+
+**Holder-pose publication.** The actor update at `0x00442180` gates
+skeletal advance on actor `+0x1f0`. The controller at `0x00668280`
+requires a model and an active action and skips advance while its hold
+field (`+0x4c`) is set. Its call to `0x007937a0` publishes the
+hierarchy after advance or blend. Actor setup enables flags `0x3000`:
+`0x1000` writes the bound node's local matrix and `0x2000` queues the
+containing root and publishes bound node world matrices. The root
+queue does not compare the old and new pose.
+
+Both retail builds replayed the actual actor update and hierarchy
+publication with a synthetic one-node hierarchy and injected key
+samples. An unchanged sample invoked the held atomic callbacks and
+put their ties ahead of a more recently synced standalone clump.
+Disabled update, missing action, and hold left the standalone clump
+first; the fixture disabled route publication to isolate that result.
+Explicit position (`0x00665800`) and rotation (`0x00665990`) writes
+also refreshed the held ties at the same pose when a clump existed,
+and did not queue a frame without a clump.
+
+Callback publication is not itself proof of attached-frame motion.
+In the synthetic control where the bound node doubled as the socket
+and holder root, changing the key sample updated the socket's local
+and world matrices, but the mounted child's cached world matrix and
+BSP leaves did not change during the HAnim sync. An explicit frame
+write and invalidation on that same socket did migrate the held ties.
+
+Both builds also replayed the `101.dff` frame tree from `PALActor.cpk`
+with its authored parent indices, bone IDs and all 133 HAnim node
+flags. `hook_LHWeapon` is frame 72, under frame 70, and is itself
+bound as node ID 2038. This fixture used identity keys plus a controlled
+socket translation, not a retail action clip. The result matched the
+synthetic control: HAnim alone moved the bound socket and refreshed
+the held ties at the child's cached matrix. A subsequent frame matrix
+getter (`0x00693690`) on the held child neither changed that matrix
+nor queued callbacks. A root frame invalidation (`0x00693610`)
+propagated the socket pose and moved the ties. Pairing this invalidation
+with HAnim in either order before sync produced one callback per
+atomic; an independent GOB dirty mark confirmed that upgrading the
+holder to a full frame sync kept its original queue position.
+
+The party prepass (`0x0043ec90`) runs skeletal publication before it
+consumes the route outputs. Both builds replayed that prepass on the
+same tree with the real party vtable, an empty party task list, and
+injected route direction and position. With the route tail enabled
+(`actor +0x5f4 == 0`), a zero XZ direction left the held matrix cached.
+A forward direction invoked the rotation and position virtuals at
+`0x00442345` and `0x00442351`; the port must treat those as full frame
+writes. Repeating the same direction and position produced an
+identical holder root matrix on both writes, yet propagated the new
+socket pose each time and moved the ties. This is a route-output
+control, not a replay of ordinary input, floor following, or navigation.
+
+For held BSP admission, the port therefore needs to distinguish an
+object-only refresh from a descendant matrix rebuild. OpenPAL4's
+scripted movement publishes a route step through `npc_behavior::publish_pose`
+in the director update. The field armature normally advances later,
+during the scene update, which also propagates world transforms for the
+entire visible attachment tree. That propagation is not evidence that
+retail rebuilt a held frame; a matrix-delta check would also miss the
+repeated route write. Held draw order needs the original queue boundary
+and cached held matrices without changing the engine's ordinary scene
+update semantics. The RenderWare compatibility queue now exposes a
+callback sync serial and a separate matrix sync serial. An object-only
+mark advances only the former; a full mark advances both, even if it
+upgrades a pending object mark. Existing callers still use full marks.
+Radiance exposes a game-agnostic detached pose notification after the
+bone and mirror writes, so a holder observer can mark the object queue
+even for repeated samples without polling transforms. Opt-in matrix
+subscriptions capture at full queue drain, including for hidden frames;
+object-only drains retain the previous snapshot. The compatibility
+layer can bind already-parented clump branches by walking the holder
+tree in head-first order (reversing CoreEntity's append order). This
+bind does not queue a pose write or change the EFT binding path. Held
+rendering can now supply a snapshot through the primary-view hook
+before sector admission, clipping, and instance preparation. The
+headless overlap fixture moves the live frame: an object-only refresh
+retains its pixels at the cached position, and a full sync moves them.
+In the stock M20 mount regression, the animation observer refreshes
+ties without a matrix rebuild, an explicit holder pose write requests
+the rebuild, and Hide/Show/detach return the prop to the expected
+membership without changing the existing script visibility semantics.
+The isolated regression does not prove first-write order across all
+field subsystems, or live retail rendering across the combat transition.
+
+The M19/2 regression uses the authored `MN001` model and `MO002`
+placement and verifies ordered admission on the right weapon socket.
+This OJ22 placement disables camera clipping. A controlled mount using
+the clipped OJ22 placement from Q06/Q06H verifies that the mount removes
+the ordinary clip wrapper, named Show reinstalls it without reparenting,
+and Hide removes it again. With an independent standalone GOB
+position write between the holder's animation sample and explicit
+pose write, the full mark upgrades the holder's pending object mark
+without changing its queue position. Swapping the first two writes
+reverses the two roots' callback order.
+
+Both retail dumps place GOB dispatch (`0x00519930`) before the party
+and NPC actor-update passes (`0x00519941` and `0x00519952`), and the
+EFT manager (`0x005199a8`) after both. The port's director ticks GOBs
+and EFTs before the engine advances detached armatures in scene update.
+Consequently, a holder first marked by animation and an EFT first
+marked during its tick can enter the queue in opposite orders. An
+earlier explicit holder write can mask that difference. The controlled
+regression verifies coalescing for the supplied call order, not
+mixed first-write parity across the field scheduler.
 
 OJ22's untextured groups carry flags `0x73` (`LIGHT` and material
 modulation, no prelight or texture), ambient coefficient 1, and nonwhite
@@ -28744,6 +29143,27 @@ D3D/D3DX and traversal endpoints, synthetic draw packets rather
 than stock triangle buffers, and no receiver geometry. They do
 not establish live alpha reference, which retail skin meshes use
 each route, or a portable threshold for all PAL4 materials.
+
+An offline writer audit of the two executables found the same immediate
+RenderWare alpha-compare requests: the shadow-mask filter sets `ALWAYS`
+before the quad (`0x5fd215`) and `GREATER` afterward (`0x5fd269`). A
+whole-function replay of `0x5fd070`, with camera and quad publication
+adapted, confirmed that incoming `GREATER/0` and `GREATEREQUAL/128`
+submit the quad with `ALWAYS` and the incoming reference, then return
+with `GREATER` and that same reference. A rejected camera submits no
+quad and changes neither setting. The separate receiver pass is not
+this filter.
+
+The immediate D3D cache-writer candidates for `ALPHAFUNC` and `ALPHAREF`
+are initialization (`0x69f345`, `0x69f35b`), cache rebuild (`0x69f9f1`,
+`0x69f9fd`), and the RenderWare reference-setter branch (`0x6a0c67`).
+The compare-setter branch writes the cached compare directly
+(`0x6a0c31`). Both builds replayed cache rebuild from `0x69f430` through
+these writes and recovered the incoming compare and reference rather
+than resetting to startup. The audit covers the identified RenderWare
+state paths and immediate call sites; it does not exclude dynamic
+arguments, direct D3D calls, or effect state blocks. No new threshold is
+established for live GOB draws.
 
 The ignored Vulkan test `stock_q01_fog_reaches_posed_field_actor`
 loads each stock fog sidecar through the field loader, removes the
