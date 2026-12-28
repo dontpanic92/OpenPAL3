@@ -29,11 +29,13 @@ impl FloorSurface {
             let [r, g, b, _] = color.to_le_bytes();
             [r, g, b]
         });
-        if a == b || a == c {
-            self.rgb = Some(a);
+        self.rgb = Some(if a == b || a == c {
+            a
         } else if b == c {
-            self.rgb = Some(b);
-        }
+            b
+        } else {
+            [0, 0, 0]
+        });
 
         let [a, b, c] = prelight.map(|color| color.to_le_bytes()[3]);
         self.arena_alpha = if a == b || a == c {
@@ -305,17 +307,19 @@ mod tests {
     }
 
     #[test]
-    fn exact_rgb_majority_selects_sound_independently_of_alpha() {
+    fn exact_rgb_majority_selects_sound_and_disagreement_clears_it() {
         let a = |alpha| u32::from_le_bytes([255, 204, 153, alpha]);
         let b = |alpha| u32::from_le_bytes([153, 51, 0, alpha]);
         let near_a = u32::from_le_bytes([255, 204, 152, 255]);
         let mut surface = FloorSurface::default();
         surface.refresh(Some([a(0), b(0), a(255)]));
         assert_eq!(surface.sound(), Some("WF011"));
-        surface.refresh(Some([a(0), b(0), near_a]));
-        assert_eq!(surface.sound(), Some("WF011"));
-        surface.refresh(Some([a(0), b(255), b(0)]));
         surface.refresh(None);
+        assert_eq!(surface.sound(), Some("WF011"));
+        surface.refresh(Some([a(51), b(51), near_a]));
+        assert_eq!(surface.sound(), None);
+        assert_eq!(surface.arena_alpha(), 51);
+        surface.refresh(Some([a(0), b(255), b(0)]));
         assert_eq!(surface.sound(), Some("WF013"));
         surface.refresh(Some([near_a, near_a, a(255)]));
         assert_eq!(surface.sound(), None);
