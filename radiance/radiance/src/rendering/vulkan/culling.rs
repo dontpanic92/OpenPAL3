@@ -558,6 +558,7 @@ impl FrameScratch {
         shadow_volumes: Option<&[CascadeVolume]>,
     ) {
         self.clear_scene();
+        let _alpha_index_view = super::render_object::AlphaIndexViewBudget::begin();
         let shadow_basis = shadow_sun.map(light_basis);
         let shadows_enabled = shadow_basis.is_some();
 

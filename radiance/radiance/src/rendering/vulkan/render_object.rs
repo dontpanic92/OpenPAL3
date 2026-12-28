@@ -21,6 +21,7 @@ pub struct VulkanRenderObject {
     shadow_pose: OnceCell<ShadowPose>,
     first_joint_shadow: OnceCell<FirstJointShadow>,
     weighted_skin: OnceCell<Vec<WeightedSkinVertex>>,
+    weighted_bound_indices: OnceCell<Option<Box<[u32]>>>,
     weighted_skin_buffer: OnceCell<Buffer>,
     weighted_pose: RefCell<Option<(Rc<Vec<SkinMatrix>>, u32)>>,
 
@@ -79,6 +80,152 @@ fn exact_weighted_bounds(
     vertices: &[WeightedSkinVertex],
     palette: &[SkinMatrix],
 ) -> ([f32; 3], [f32; 3]) {
+    scan_alpha_bounds(vertices.iter(), palette)
+}
+
+fn scan_alpha_bounds<'a>(
+    vertices: impl Iterator<Item = &'a WeightedSkinVertex> + Clone,
+    palette: &[SkinMatrix],
+) -> ([f32; 3], [f32; 3]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Scalar,
+            Sse,
+            Verify,
+        }
+        static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+        let mode =
+            *MODE.get_or_init(
+                || match std::env::var("RADIANCE_EXACT_ALPHA_SSE").as_deref() {
+                    Ok("0") => Mode::Scalar,
+                    Ok("verify") => Mode::Verify,
+                    _ => Mode::Sse,
+                },
+            );
+        match mode {
+            Mode::Sse => return scan_weighted_bounds_sse(vertices, palette),
+            Mode::Verify => {
+                let scalar = scan_weighted_bounds(vertices.clone(), palette);
+                let sse = scan_weighted_bounds_sse(vertices, palette);
+                assert_eq!(bounds_bits(sse), bounds_bits(scalar));
+                crate::perf::count("mesh.skin_alpha_sse_verified", 1);
+                return sse;
+            }
+            Mode::Scalar => {}
+        }
+    }
+    scan_weighted_bounds(vertices, palette)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn bounds_bits((min, max): ([f32; 3], [f32; 3])) -> ([u32; 3], [u32; 3]) {
+    (min.map(f32::to_bits), max.map(f32::to_bits))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn scan_weighted_bounds_sse<'a>(
+    mut vertices: impl Iterator<Item = &'a WeightedSkinVertex>,
+    palette: &[SkinMatrix],
+) -> ([f32; 3], [f32; 3]) {
+    use std::arch::x86_64::*;
+
+    // SSE is baseline on x86-64. The fourth lane is unused.
+    unsafe {
+        let columns: Vec<_> = palette
+            .iter()
+            .map(|matrix| {
+                let [x, y, z, _] = matrix.shadow_gpu_rows();
+                std::array::from_fn::<_, 4, _>(|i| _mm_set_ps(0., z[i], y[i], x[i]))
+            })
+            .collect();
+        let posed = |vertex: &WeightedSkinVertex| {
+            let [x, y, z] = vertex.position.map(|v| _mm_set1_ps(v));
+            let mut sum = _mm_setzero_ps();
+            for (joint, weight) in vertex.joints.into_iter().zip(vertex.weights) {
+                if weight != 0.0 {
+                    let [a, b, c, d] = columns[joint as usize];
+                    let p = _mm_add_ps(
+                        _mm_add_ps(
+                            _mm_add_ps(_mm_mul_ps(x, a), _mm_mul_ps(y, b)),
+                            _mm_mul_ps(z, c),
+                        ),
+                        d,
+                    );
+                    sum = _mm_add_ps(sum, _mm_mul_ps(_mm_set1_ps(weight), p));
+                }
+            }
+            sum
+        };
+        let mut min = posed(vertices.next().expect("validated weighted vertices"));
+        let mut max = min;
+        for vertex in vertices {
+            let p = posed(vertex);
+            // SSE chooses its second operand on ties or unordered comparisons.
+            min = _mm_min_ps(p, min);
+            max = _mm_max_ps(p, max);
+        }
+        let mut lo = [0.; 4];
+        let mut hi = [0.; 4];
+        _mm_storeu_ps(lo.as_mut_ptr(), min);
+        _mm_storeu_ps(hi.as_mut_ptr(), max);
+        ([lo[0], lo[1], lo[2]], [hi[0], hi[1], hi[2]])
+    }
+}
+
+thread_local! {
+    static ALPHA_INDEX_VIEW_NS: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn dedup_alpha_bounds_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED
+        .get_or_init(|| std::env::var_os("RADIANCE_DEDUP_ALPHA_BOUNDS").is_some_and(|v| v == "1"))
+}
+
+pub(super) struct AlphaIndexViewBudget(Option<u64>);
+
+const ALPHA_INDEX_BUDGET_NS: u64 = 1_000_000;
+
+impl AlphaIndexViewBudget {
+    pub(super) fn begin() -> Option<Self> {
+        dedup_alpha_bounds_enabled()
+            .then(|| Self(ALPHA_INDEX_VIEW_NS.with(|time| time.replace(Some(0)))))
+    }
+}
+
+impl Drop for AlphaIndexViewBudget {
+    fn drop(&mut self) {
+        if let Some(ns) = ALPHA_INDEX_VIEW_NS.with(|time| time.replace(self.0)) {
+            crate::perf::gauge("mesh.skin_alpha_index_view_ns", ns);
+        }
+    }
+}
+
+fn unique_bound_indices(vertices: &[WeightedSkinVertex]) -> Option<Box<[u32]>> {
+    u32::try_from(vertices.len()).ok()?;
+    // Keep the first occurrence in scan order, including its float bit patterns.
+    let mut seen = std::collections::HashSet::with_capacity(vertices.len());
+    let indices: Vec<_> = vertices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            seen.insert((
+                v.position.map(f32::to_bits),
+                v.joints,
+                v.weights.map(f32::to_bits),
+            ))
+            .then_some(i as u32)
+        })
+        .collect();
+    (indices.len() < vertices.len()).then(|| indices.into_boxed_slice())
+}
+
+fn scan_weighted_bounds<'a>(
+    mut vertices: impl Iterator<Item = &'a WeightedSkinVertex>,
+    palette: &[SkinMatrix],
+) -> ([f32; 3], [f32; 3]) {
     let posed = |vertex: &WeightedSkinVertex| {
         let [x, y, z] = vertex.position;
         let bind = Vec3::new(x, y, z);
@@ -96,10 +243,9 @@ fn exact_weighted_bounds(
         }
         [position.x, position.y, position.z]
     };
-    let (first, rest) = vertices.split_first().expect("validated weighted vertices");
-    let mut min = posed(first);
+    let mut min = posed(vertices.next().expect("validated weighted vertices"));
     let mut max = min;
-    for vertex in rest {
+    for vertex in vertices {
         let point = posed(vertex);
         for axis in 0..3 {
             if point[axis] < min[axis] {
@@ -124,12 +270,18 @@ fn weighted_alpha_sort_bounds_preserve_sparse_and_near_unit_blends() {
     };
     let a = Vec3::new(-2., 3., 6.);
     let b = Vec3::new(7., -1., 2.);
-    let vertices = [
+    let first = || {
         vertex(
             [a.x, a.y, a.z],
             [1, u32::MAX, 0, 1],
             [0.5, 0., 0.375, 0.12495],
-        ),
+        )
+    };
+    let mut seam = first();
+    seam.uv = [0.25, 0.75];
+    let vertices = [
+        first(),
+        seam,
         vertex(
             [b.x, b.y, b.z],
             [1, u32::MAX, u32::MAX, u32::MAX],
@@ -145,6 +297,32 @@ fn weighted_alpha_sort_bounds_preserve_sparse_and_near_unit_blends() {
         SkinMatrix::new(second),
     ];
     let (min, max) = exact_weighted_bounds(&vertices, &palette);
+    let unique = unique_bound_indices(&vertices).unwrap();
+    assert_eq!(unique.as_ref(), [0, 2]);
+    let reduced = scan_weighted_bounds(unique.iter().map(|&i| &vertices[i as usize]), &palette);
+    assert_eq!(reduced.0.map(f32::to_bits), min.map(f32::to_bits));
+    assert_eq!(reduced.1.map(f32::to_bits), max.map(f32::to_bits));
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert_eq!(
+            bounds_bits(scan_weighted_bounds_sse(vertices.iter(), &palette)),
+            bounds_bits((min, max))
+        );
+        for v in &vertices {
+            assert_eq!(
+                bounds_bits(scan_weighted_bounds_sse(std::iter::once(v), &palette)),
+                bounds_bits(scan_weighted_bounds(std::iter::once(v), &palette))
+            );
+        }
+    }
+
+    let mut alternate_joint = first();
+    alternate_joint.joints[0] = 0;
+    let mut alternate_weight = first();
+    alternate_weight.weights[0] -= 0.125;
+    alternate_weight.weights[2] += 0.125;
+    assert!(unique_bound_indices(&[first(), alternate_joint, alternate_weight]).is_none());
+
     let mut blended = Vec3::new(0., 0., 0.);
     accumulate(&mut blended, 0.5, palette[1].position(&a));
     accumulate(&mut blended, 0.375, palette[0].position(&a));
@@ -425,6 +603,7 @@ impl VulkanRenderObject {
             shadow_pose: OnceCell::new(),
             first_joint_shadow: OnceCell::new(),
             weighted_skin: OnceCell::new(),
+            weighted_bound_indices: OnceCell::new(),
             weighted_skin_buffer: OnceCell::new(),
             weighted_pose: RefCell::new(None),
             dub_manager: dub_manager.clone(),
@@ -612,7 +791,43 @@ impl VulkanRenderObject {
         let exact = self.weighted_skin_needs_exact_bounds();
         let (min, max) = if exact {
             let _timer = crate::perf::timer("mesh.skin_alpha_sort_bounds_ns");
-            exact_weighted_bounds(vertices, palette)
+            let indices = if !dedup_alpha_bounds_enabled() {
+                None
+            } else if let Some(cached) = self.weighted_bound_indices.get() {
+                cached.as_deref()
+            } else if ALPHA_INDEX_VIEW_NS
+                .with(|time| time.get().is_some_and(|ns| ns < ALPHA_INDEX_BUDGET_NS))
+            {
+                self.weighted_bound_indices
+                    .get_or_init(|| {
+                        let _build = crate::perf::timer("mesh.skin_alpha_index_build_ns");
+                        let start = std::time::Instant::now();
+                        let indices = unique_bound_indices(vertices);
+                        if let Some(indices) = &indices {
+                            crate::perf::count(
+                                "mesh.skin_alpha_index_bytes_allocated",
+                                std::mem::size_of_val(indices.as_ref()) as u64,
+                            );
+                        }
+                        let ns = start.elapsed().as_nanos() as u64;
+                        ALPHA_INDEX_VIEW_NS.with(|time| {
+                            time.set(time.get().map(|total| total.saturating_add(ns)));
+                        });
+                        indices
+                    })
+                    .as_deref()
+            } else {
+                None
+            };
+            if let Some(indices) = indices {
+                crate::perf::count(
+                    "mesh.skin_alpha_duplicate_vertices",
+                    (vertices.len() - indices.len()) as u64,
+                );
+                scan_alpha_bounds(indices.iter().map(|&i| &vertices[i as usize]), palette)
+            } else {
+                exact_weighted_bounds(vertices, palette)
+            }
         } else {
             bounds
         };
