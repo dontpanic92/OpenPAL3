@@ -3,6 +3,7 @@ pub mod asset_loader;
 pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal5_comdef.rs"));
 }
+pub mod alpha_queue;
 pub mod grass;
 pub mod ground;
 mod lens_flare;
