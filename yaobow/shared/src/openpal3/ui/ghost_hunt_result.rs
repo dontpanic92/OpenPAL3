@@ -3,7 +3,14 @@ use crosscom::ComRc;
 use radiance::comdef::IUiHost;
 use radiance_scripting::comdef::services::ISprite;
 
-use super::canvas::{Canvas, Pointer, variant};
+use super::{
+    canvas::{Canvas, Pointer},
+    confirmation::{
+        ConfirmationArt, ConfirmationDialog, ConfirmationInput, ConfirmationLayout, PROMPT_ART,
+        shortcut,
+    },
+    save_font::SaveFont,
+};
 use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::IPal3UiAtlas,
@@ -12,7 +19,6 @@ use crate::openpal3::{
 };
 
 const VICTORY_BANNER: &str = "ui/subgame/zg/yxsl.tga";
-const DIALOG_ART: &str = "ui/GameMainUI/MUIDialog/Normal";
 const LANGUAGE: &str = "/basedata/basedata/AssisLang.lang";
 
 // Native PAL3A 0x51bb73–0x51c087 & MUIDialog 0x49b7d3–0x49bcd4 (800x600 virtual space).
@@ -30,6 +36,17 @@ const RETRY_TEXT_POS: [f64; 2] = [294., 226.];
 // UIStaticFlex (0x44bd54) opens/closes over 0.5s; MUIDialog (0x49be69) arms after > 600ms.
 const FLEX_ANIM_SEC: f32 = 0.5;
 const MODAL_ARM_SEC: f32 = 0.6;
+
+fn choice_layout([x, y]: [f64; 2]) -> ConfirmationLayout {
+    ConfirmationLayout {
+        panel: CHOICE_RECT,
+        answers: [YES_BUTTON, NO_BUTTON],
+        text_rect: [x, y, CHOICE_RECT[2] - 8., YES_BUTTON[1]],
+        text_color: [1.; 4],
+        center_text: false,
+        fallback_size: 16.,
+    }
+}
 
 pub(crate) struct ResultText {
     next: String,
@@ -181,31 +198,24 @@ pub(crate) enum ResultAction {
     Exit,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct ResultPanelState {
     kind: Option<ModalKind>,
     open_elapsed: f32,
     arm_elapsed: Option<f32>,
     close_elapsed: Option<f32>,
-    held: i32,
+    choice: ConfirmationDialog,
 }
 
 impl ResultPanelState {
     pub(crate) fn reset(&mut self) {
-        self.kind = None;
-        self.open_elapsed = 0.;
-        self.arm_elapsed = None;
-        self.close_elapsed = None;
-        self.held = -1;
+        *self = Self::default();
     }
 
     fn sync_kind(&mut self, kind: ModalKind) {
         if self.kind != Some(kind) {
+            self.reset();
             self.kind = Some(kind);
-            self.open_elapsed = 0.;
-            self.arm_elapsed = None;
-            self.close_elapsed = None;
-            self.held = -1;
         }
     }
 
@@ -230,13 +240,7 @@ impl ResultPanelState {
         }
     }
 
-    fn step(
-        &mut self,
-        kind: ModalKind,
-        dt: f32,
-        input: ResultInput,
-        pointer: Pointer,
-    ) -> ResultAction {
+    fn step(&mut self, kind: ModalKind, dt: f32, input: ResultInput) -> ResultAction {
         self.sync_kind(kind);
 
         if kind == ModalKind::Victory {
@@ -269,42 +273,15 @@ impl ResultPanelState {
             return ResultAction::Idle;
         }
 
-        // Choice modal (MUIDialog type 2, DLG_YESNO): 0x49beca–0x49bf68.
-        if !self.ready() {
-            if pointer.release {
-                self.held = -1;
-            }
-            return ResultAction::Idle;
-        }
+        ResultAction::Idle
+    }
 
-        let [yx0, yy0, yx1, yy1] = YES_BUTTON;
-        let [nx0, ny0, nx1, ny1] = NO_BUTTON;
-        let yes_click = pointer.button(
-            &mut self.held,
-            0,
-            pointer.over(yx0, yy0, yx1 - yx0, yy1 - yy0),
-        );
-        let no_click = pointer.button(
-            &mut self.held,
-            1,
-            pointer.over(nx0, ny0, nx1 - nx0, ny1 - ny0),
-        );
-        if pointer.release {
-            self.held = -1;
-        }
-
-        let accepted = match kind {
-            ModalKind::NextRound => ResultAction::Next,
-            ModalKind::Retry => ResultAction::Retry,
-            _ => ResultAction::Idle,
-        };
-        if yes_click || input.enter || input.space {
-            accepted
-        } else if no_click || input.escape {
-            ResultAction::Exit
-        } else {
-            ResultAction::Idle
-        }
+    fn choice_input(&self, advance: bool, input: ResultInput) -> ConfirmationInput {
+        ConfirmationInput::prefer(
+            advance && self.ready(),
+            shortcut(input.enter || input.space, input.escape),
+            true,
+        )
     }
 }
 
@@ -313,6 +290,7 @@ pub(crate) fn update_and_draw(
     atlas: &IPal3UiAtlas,
     dialog_background: Option<&ComRc<ISprite>>,
     note_sprites: &[Option<ComRc<ISprite>>; 9],
+    font: Option<&SaveFont>,
     arena: &mut GhostHuntArena,
     result: GhostHuntResult,
     input: ResultInput,
@@ -340,8 +318,8 @@ pub(crate) fn update_and_draw(
         down,
     };
 
-    let action = if advance {
-        arena.result_panel.step(kind, delta_sec, input, pointer)
+    let mut action = if advance {
+        arena.result_panel.step(kind, delta_sec, input)
     } else {
         arena.result_panel.sync_kind(kind);
         ResultAction::Idle
@@ -377,9 +355,7 @@ pub(crate) fn update_and_draw(
             }
         }
         ModalKind::NextRound | ModalKind::Retry => {
-            if let Some(bg) = dialog_background {
-                canvas.sprite(Some(bg), CHOICE_RECT);
-            } else {
+            if dialog_background.is_none() {
                 paint_flex_note(&canvas, note_sprites, CHOICE_RECT);
             }
             let (body, [tx, ty]) = if kind == ModalKind::NextRound {
@@ -387,25 +363,46 @@ pub(crate) fn update_and_draw(
             } else {
                 (&arena.result_text.retry, RETRY_TEXT_POS)
             };
-            canvas.text(tx, ty, 16., [1., 1., 1., 1.], body);
-            paint_choice_button(
+            let input = arena.result_panel.choice_input(advance, input);
+            let answer = arena.result_panel.choice.render(
                 &canvas,
-                atlas,
-                "Yes",
-                "是",
-                YES_BUTTON,
+                font,
+                choice_layout([tx, ty]),
+                body,
                 pointer,
-                arena.result_panel.held == 0,
+                input,
+                || {
+                    ConfirmationArt::load(|path| {
+                        if path.ends_with("/DlgBackground.tga") {
+                            dialog_background.cloned()
+                        } else {
+                            atlas.sprite(path)
+                        }
+                    })
+                },
             );
-            paint_choice_button(
-                &canvas,
-                atlas,
-                "No",
-                "否",
-                NO_BUTTON,
-                pointer,
-                arena.result_panel.held == 1,
-            );
+            for (name, label, [x, y, right, bottom]) in
+                [("Yes", "是", YES_BUTTON), ("No", "否", NO_BUTTON)]
+            {
+                if !atlas.has_sprite(&format!("{PROMPT_ART}/{name}0.tga")) {
+                    let over = pointer.over(x, y, right - x, bottom - y);
+                    canvas.fill(
+                        [x, y, right, bottom],
+                        if over {
+                            [0.28, 0.22, 0.14, 1.]
+                        } else {
+                            [0.18, 0.14, 0.08, 1.]
+                        },
+                    );
+                    canvas.text(x + 36., y + 4., 16., [1.; 4], label);
+                }
+            }
+            action = match answer {
+                Some(true) if kind == ModalKind::NextRound => ResultAction::Next,
+                Some(true) => ResultAction::Retry,
+                Some(false) => ResultAction::Exit,
+                None => ResultAction::Idle,
+            };
         }
     }
 
@@ -444,46 +441,9 @@ fn paint_flex_note(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], [x0, y0, x1,
     }
 }
 
-fn paint_choice_button(
-    c: &Canvas,
-    atlas: &IPal3UiAtlas,
-    stem: &str,
-    fallback_label: &str,
-    rect: [f64; 4],
-    pointer: Pointer,
-    held: bool,
-) {
-    let [x0, y0, x1, y1] = rect;
-    let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
-    let state = variant(over, held && pointer.down);
-    if let Some(sprite) = atlas.sprite(&format!("{DIALOG_ART}/{stem}{state}.tga")) {
-        c.sprite(Some(&sprite), rect);
-    } else {
-        c.fill(
-            rect,
-            if over {
-                [0.28, 0.22, 0.14, 1.]
-            } else {
-                [0.18, 0.14, 0.08, 1.]
-            },
-        );
-        c.text(x0 + 36., y0 + 4., 16., [1., 1., 1., 1.], fallback_label);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn idle_pointer() -> Pointer {
-        Pointer {
-            x: 0.,
-            y: 0.,
-            press: false,
-            release: false,
-            down: false,
-        }
-    }
 
     fn at_pointer(x: f64, y: f64, press: bool, release: bool, down: bool) -> Pointer {
         Pointer {
@@ -522,7 +482,7 @@ mod tests {
 
         // First frame seeds arm timer at 0; still opening (t = 0.25s).
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.25, any, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.25, any),
             ResultAction::Idle
         );
         assert!(!panel.flex_open());
@@ -531,7 +491,7 @@ mod tests {
 
         // Reaches 0.5s open (text now visible), but arm timer is only 0.25s <= 0.6s.
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.25, any, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.25, any),
             ResultAction::Idle
         );
         assert!(panel.flex_open());
@@ -539,14 +499,14 @@ mod tests {
 
         // Exactly 0.6s is still not armed (strictly > 600ms per 0x450a10 jbe).
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.35, any, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.35, any),
             ResultAction::Idle
         );
         assert!(panel.close_elapsed.is_none());
 
         // Past 0.6s: any key/click starts the 0.5s closing animation and hides text.
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.01, any, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.01, any),
             ResultAction::Idle
         );
         assert!(panel.close_elapsed.is_some());
@@ -554,7 +514,7 @@ mod tests {
 
         // Halfway through close animation: still Idle and shrinking toward center.
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.25, idle, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.25, idle),
             ResultAction::Idle
         );
         let closing = panel.animated_rect(EARNINGS_RECT);
@@ -562,7 +522,7 @@ mod tests {
 
         // Close finishes at 0.5s and emits Acknowledge.
         assert_eq!(
-            panel.step(ModalKind::Earnings, 0.25, idle, idle_pointer()),
+            panel.step(ModalKind::Earnings, 0.25, idle),
             ResultAction::Acknowledge
         );
     }
@@ -575,88 +535,63 @@ mod tests {
         let yes_release = at_pointer(320., 310., false, true, false);
         let no_press = at_pointer(435., 310., true, false, true);
         let no_release = at_pointer(435., 310., false, true, false);
-
-        // Unarmed: Enter, Escape, and clicks are ignored.
+        let (_, host) = radiance_scripting::services::ui_host_recording::RecordingUiHost::create();
+        let canvas = Canvas::screen(&host, None);
+        let mut frame = |kind, dt, input, pointer| {
+            panel.step(kind, dt, input);
+            let input = panel.choice_input(true, input);
+            panel.choice.render(
+                &canvas,
+                None,
+                choice_layout(NEXT_ROUND_TEXT_POS),
+                "Next?",
+                pointer,
+                input,
+                || ConfirmationArt::load(|_| None),
+            )
+        };
+        use ModalKind::{NextRound, Retry};
         assert_eq!(
-            panel.step(
-                ModalKind::NextRound,
-                0.5,
+            frame(
+                NextRound,
+                0.,
                 ResultInput {
                     enter: true,
                     ..idle
                 },
                 yes_press
             ),
-            ResultAction::Idle
+            None
         );
+        assert_eq!(frame(NextRound, 0.61, idle, yes_release), None);
+        assert_eq!(frame(NextRound, 0., idle, yes_press), None);
+        assert_eq!(frame(NextRound, 0., idle, no_release), None);
+        assert_eq!(frame(NextRound, 0., idle, yes_press), None);
+        assert_eq!(frame(NextRound, 0., idle, yes_release), Some(true));
+        assert_eq!(frame(Retry, 0., idle, no_press), None);
+        assert_eq!(frame(Retry, 0.61, idle, no_press), None);
+        assert_eq!(frame(Retry, 0., idle, no_release), Some(false));
+        assert_eq!(frame(Retry, 0., idle, no_press), None);
         assert_eq!(
-            panel.step(ModalKind::NextRound, 0.6, idle, yes_release),
-            ResultAction::Idle
-        );
-
-        // Armed (> 0.6s after seed): stray click outside buttons does nothing.
-        assert_eq!(
-            panel.step(
-                ModalKind::NextRound,
-                0.01,
-                ResultInput {
-                    any_key_or_click: true,
-                    ..idle
-                },
-                idle_pointer()
-            ),
-            ResultAction::Idle
-        );
-
-        // Press and release inside Yes -> Next.
-        assert_eq!(
-            panel.step(ModalKind::NextRound, 0.016, idle, yes_press),
-            ResultAction::Idle
-        );
-        assert_eq!(
-            panel.step(ModalKind::NextRound, 0.016, idle, yes_release),
-            ResultAction::Next
-        );
-
-        // Press and release inside No -> Exit.
-        assert_eq!(
-            panel.step(ModalKind::Retry, 0.0, idle, idle_pointer()),
-            ResultAction::Idle
-        );
-        assert_eq!(
-            panel.step(ModalKind::Retry, 0.61, idle, no_press),
-            ResultAction::Idle
-        );
-        assert_eq!(
-            panel.step(ModalKind::Retry, 0.016, idle, no_release),
-            ResultAction::Exit
-        );
-
-        // Keyboard shortcuts on armed Retry: Space/Enter -> Retry, Escape -> Exit.
-        assert_eq!(
-            panel.step(
-                ModalKind::Retry,
-                0.016,
+            frame(
+                Retry,
+                0.,
                 ResultInput {
                     space: true,
                     ..idle
                 },
-                idle_pointer()
+                no_release
             ),
-            ResultAction::Retry
+            Some(true)
         );
-        assert_eq!(
-            panel.step(
-                ModalKind::Retry,
-                0.016,
-                ResultInput {
-                    escape: true,
-                    ..idle
-                },
-                idle_pointer()
-            ),
-            ResultAction::Exit
-        );
+        assert_eq!(frame(Retry, 0., idle, no_release), None);
+        let escape = ResultInput {
+            escape: true,
+            ..idle
+        };
+        assert_eq!(frame(Retry, 0., idle, yes_press), None);
+        assert_eq!(frame(Retry, 0., escape, yes_release), Some(true));
+        assert_eq!(frame(Retry, 0., escape, no_release), Some(false));
     }
 
     #[test]
@@ -693,7 +628,7 @@ mod tests {
             "No1.tga",
             "No2.tga",
         ] {
-            let key = format!("{DIALOG_ART}/{name}");
+            let key = format!("{PROMPT_ART}/{name}");
             let in_atlas = atlas.get(&key).is_some();
             let raw_path = format!("/basedata/basedata/{key}");
             assert!(

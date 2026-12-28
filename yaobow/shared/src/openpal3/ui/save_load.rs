@@ -5,6 +5,7 @@ use radiance::input::Key;
 use radiance_scripting::comdef::services::IInputService;
 
 use super::canvas::{Canvas, Pointer, two, variant};
+use super::confirmation::{ConfirmationDialog, ConfirmationInput, shortcut};
 use super::save_font::SaveFont;
 use crate::openpal3::comdef::{IPal3MenuState, IPal3SaveSlots};
 
@@ -99,6 +100,7 @@ pub(super) struct Browser {
     pub confirmation_action: SlotAction,
     pub delete_requested: i32,
     pub font: Option<Rc<SaveFont>>,
+    confirmation_dialog: ConfirmationDialog,
     sounds: Vec<SaveBrowserSound>,
 }
 
@@ -130,11 +132,13 @@ impl Browser {
             confirmation_action: SlotAction::Load,
             delete_requested: 0,
             font: None,
+            confirmation_dialog: ConfirmationDialog::default(),
             sounds: Vec::new(),
         }
     }
 
     pub fn begin(&mut self, slots: ComRc<IPal3SaveSlots>, saving: bool) {
+        self.confirmation_dialog.reset();
         let selected = slots.selected_slot().clamp(1, slots.slot_count().max(1));
         self.slots = Some(slots);
         self.saving = saving;
@@ -227,6 +231,7 @@ impl Browser {
         self.feedback.clear();
         self.sounds.push(SaveBrowserSound::Dialog);
         self.confirmation_action = action;
+        self.confirmation_dialog.reset();
         if action == SlotAction::Load && slots.status(slot) != 1 {
             self.notice = true;
             self.feedback = if slots.status(slot) == 0 {
@@ -517,20 +522,14 @@ impl Browser {
         let mut consumed = false;
         if !blocked {
             if was_modal {
-                if confirm_modal || (keys.cancel && !self.notice) {
-                    if confirm_modal && !self.notice {
-                        if self.confirmation_action == SlotAction::Delete {
-                            self.delete_requested = self.confirmation;
-                        } else {
-                            action = self.confirmation;
-                        }
+                if self.notice {
+                    consumed = confirm_modal || keys.cancel;
+                    if confirm_modal {
+                        self.notice = false;
+                        self.feedback.clear();
+                        self.held = -1;
                     }
-                    self.confirmation = 0;
-                    self.notice = false;
-                    self.feedback.clear();
-                    self.held = -1;
                 }
-                consumed = confirm_modal || keys.cancel;
             } else if keys.cancel {
                 action = -1;
                 consumed = true;
@@ -807,8 +806,8 @@ impl Browser {
                 }
             }
         });
-        c.clip([0., 0., 800., 600.], |c| {
-            if self.notice {
+        if self.notice {
+            c.clip([0., 0., 800., 600.], |c| {
                 let over = p.over(359., 277., 90., 26.);
                 c.blit(
                     "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
@@ -838,38 +837,38 @@ impl Browser {
                     self.notice = false;
                     self.feedback.clear();
                 }
-            } else if self.confirmation > 0 {
-                let prompt = if self.confirmation_action == SlotAction::Delete {
-                    "删除存档"
-                } else if self.confirmation_action == SlotAction::Load {
-                    "读取存档"
-                } else if slots.status(self.confirmation) == 0 {
-                    "保存到存档"
-                } else {
-                    "覆盖存档"
-                };
-                paint_confirmation(c, p, &format!("{prompt} {}？", self.confirmation));
-                if was_modal
-                    && !blocked
-                    && !consumed
-                    && p.button(&mut self.held, 105, confirmation_yes(p))
-                {
-                    if self.confirmation_action == SlotAction::Delete {
-                        self.delete_requested = self.confirmation;
-                    } else {
-                        action = self.confirmation;
-                    }
-                    self.confirmation = 0;
+            });
+        } else if self.confirmation > 0 {
+            let prompt = if self.confirmation_action == SlotAction::Delete {
+                "删除存档"
+            } else if self.confirmation_action == SlotAction::Load {
+                "读取存档"
+            } else if slots.status(self.confirmation) == 0 {
+                "保存到存档"
+            } else {
+                "覆盖存档"
+            };
+            let key = shortcut(confirm_modal, keys.cancel);
+            if let Some(yes) = self.confirmation_dialog.standard(
+                c,
+                self.font.as_deref(),
+                &format!("\n        {prompt} {}？", self.confirmation),
+                p,
+                ConfirmationInput::gated(was_modal && !blocked && !consumed, key),
+            ) {
+                if yes && self.confirmation_action == SlotAction::Delete {
+                    self.delete_requested = self.confirmation;
+                } else if yes {
+                    action = self.confirmation;
                 }
-                if was_modal
-                    && !blocked
-                    && !consumed
-                    && p.button(&mut self.held, 106, confirmation_no(p))
-                {
-                    self.confirmation = 0;
+                self.confirmation = 0;
+                self.confirmation_dialog.reset();
+                if key.is_some() {
+                    self.feedback.clear();
+                    self.held = -1;
                 }
             }
-        });
+        }
         if !p.down {
             self.held = -1;
         }
@@ -879,37 +878,6 @@ impl Browser {
         }
         action
     }
-}
-
-pub(super) fn paint_confirmation(c: &Canvas, p: Pointer, message: &str) {
-    paint_confirmation_text(c, p, &format!("\n        {message}"));
-}
-
-pub(super) fn paint_confirmation_text(c: &Canvas, p: Pointer, text: &str) {
-    let root = "ui/GameMainUI/MUIDialog/Normal/";
-    c.blit(&format!("{root}DlgBackground.tga"), 250., 200., 308., 109.);
-    c.blit(
-        &format!("{root}Yes{}.tga", variant(confirmation_yes(p), p.down)),
-        276.,
-        277.,
-        90.,
-        26.,
-    );
-    c.blit(
-        &format!("{root}No{}.tga", variant(confirmation_no(p), p.down)),
-        442.,
-        277.,
-        90.,
-        26.,
-    );
-    c.text(256., 206., 18., [219. / 255., 219. / 255., 0., 1.], text);
-}
-
-pub(super) fn confirmation_yes(p: Pointer) -> bool {
-    p.over(276., 277., 90., 26.)
-}
-pub(super) fn confirmation_no(p: Pointer) -> bool {
-    p.over(442., 277., 90., 26.)
 }
 
 pub(super) struct AudioControls {

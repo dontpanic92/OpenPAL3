@@ -1,13 +1,15 @@
 use crosscom::ComRc;
 use radiance::ui::{
-    CaptionStyle, ControlKind, UiButtonCommand, UiButtonFocus, UiEvent, UiInputFrame, UiInputMode,
+    CaptionStyle, ControlKind, UiButtonCommand, UiButtonFocus, UiInputFrame, UiInputMode,
     UiInputRouter, UiNode, UiRect, UiSurface, UiTree,
 };
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
 use super::{
     canvas::{button_visuals, sprite_visual},
-    confirmation::{ConfirmationArt, ConfirmationLayout, NO, YES},
+    confirmation::{
+        ANSWERS, ConfirmationArt, ConfirmationLayout, NO, YES, answer_id, pick_button, shortcut,
+    },
     save_font::NATIVE_SIZE,
 };
 use crate::{GameType, openpal3::comdef::IPal3UiAtlas};
@@ -50,13 +52,10 @@ pub(crate) struct InnKeyboard {
 
 impl InnKeyboard {
     pub(crate) fn price_answer(self, game: GameType) -> Option<bool> {
-        if self.enter || (game == GameType::PAL3A && self.space) {
-            Some(true)
-        } else if self.escape {
-            Some(false)
-        } else {
-            None
-        }
+        shortcut(
+            self.enter || (game == GameType::PAL3A && self.space),
+            self.escape,
+        )
     }
 }
 
@@ -107,8 +106,7 @@ impl InnArt {
         view: InnView<'_>,
         state: &mut InnUiState,
     ) -> Option<InnAction> {
-        state.ensure_layout(game, &view, self);
-        let picked = state.update(frame, game, &view);
+        let picked = state.update(frame, game, &view, self);
         match view {
             InnView::Choice(_) => {
                 picked.map(|id| [InnAction::Chat, InnAction::Rest, InnAction::Leave][id as usize])
@@ -185,66 +183,67 @@ impl InnArt {
 }
 
 impl InnUiState {
-    fn ensure_layout(&mut self, game: GameType, view: &InnView<'_>, art: &InnArt) {
-        let price = matches!(view, InnView::Price { .. });
-        if self.layout == Some((game, price)) {
-            return;
-        }
-        self.layout = Some((game, price));
-        self.focus = UiButtonFocus::default();
-        let pal3a = game == GameType::PAL3A;
-        self.tree = match view {
-            InnView::Price { text, .. } => {
-                let layout = price_layout(pal3a);
-                if pal3a {
-                    art.confirmation.build(layout, text)
-                } else {
-                    // The retail PAL3 price formatter adds this before the localized message.
-                    art.confirmation
-                        .build(layout, &format!("\n          {text}"))
-                }
-            }
-            InnView::Choice(labels) => art.choice_tree(pal3a, labels),
-        };
-    }
-
-    fn update(&mut self, frame: InnFrame<'_>, game: GameType, view: &InnView<'_>) -> Option<u32> {
+    fn update(
+        &mut self,
+        frame: InnFrame<'_>,
+        game: GameType,
+        view: &InnView<'_>,
+        art: &InnArt,
+    ) -> Option<u32> {
         use UiButtonCommand::*;
 
         let price = matches!(view, InnView::Price { .. });
         let ready = !matches!(view, InnView::Price { ready: false, .. });
-        if price {
-            self.tree.set_visible(YES, ready);
-            self.tree.set_visible(NO, ready);
+        if self.layout != Some((game, price)) {
+            self.layout = Some((game, price));
+            self.focus = UiButtonFocus::default();
+            let pal3a = game == GameType::PAL3A;
+            self.tree = match view {
+                InnView::Price { text, .. } if pal3a => {
+                    art.confirmation.build(price_layout(true), text, true)
+                }
+                InnView::Price { text, .. } => art.confirmation.build(
+                    price_layout(false),
+                    &format!("\n          {text}"),
+                    true,
+                ),
+                InnView::Choice(labels) => art.choice_tree(pal3a, labels),
+            };
         }
+        let tree = &mut self.tree;
+        let order: &[u32] = if price {
+            for id in ANSWERS {
+                tree.set_visible(id, ready);
+            }
+            &ANSWERS
+        } else {
+            &[0, 1, 2]
+        };
 
-        let order: &[u32] = if price { &[YES, NO] } else { &[0, 1, 2] };
-        let routed = self.router.route(&mut self.tree, frame.input, ready);
+        let routed = self.router.route(tree, frame.input, ready);
         if let Some([x, y]) = routed.focus_pointer
-            && let Some(id) = self.tree.pointer_target(frame.origin, frame.scale, x, y)
+            && let Some(id) = tree.pointer_target(frame.origin, frame.scale, x, y)
         {
-            self.focus.select(&self.tree, order, id);
+            self.focus.select(tree, order, id);
         }
         let [horizontal, vertical] = routed.direction;
         let command = match routed.mode {
             Some(UiInputMode::Pad) if price => {
-                self.focus.apply(&self.tree, order, FocusDefault(NO));
+                self.focus.apply(tree, order, FocusDefault(NO));
                 if horizontal != 0 {
                     self.focus.apply(
-                        &self.tree,
+                        tree,
                         order,
                         MoveFocus {
-                            step: isize::from(horizontal),
+                            step: horizontal.into(),
                             wrap: false,
                         },
                     );
                 }
                 if routed.back {
                     Some(ActivateButton(NO))
-                } else if routed.confirm && routed.direction == [0, 0] {
-                    Some(ActivateFocused)
                 } else {
-                    None
+                    (routed.confirm && routed.direction == [0, 0]).then_some(ActivateFocused)
                 }
             }
             Some(UiInputMode::Pad) => Some({
@@ -264,7 +263,7 @@ impl InnUiState {
             Some(UiInputMode::Keyboard) if price => frame
                 .keys
                 .price_answer(game)
-                .map(|yes| ActivateButton(if yes { YES } else { NO })),
+                .map(|yes| ActivateButton(answer_id(yes))),
             Some(UiInputMode::Keyboard) => {
                 if frame.keys.tab {
                     Some(MoveFocus {
@@ -282,25 +281,20 @@ impl InnUiState {
             }
             _ => None,
         };
-        let activate = command.and_then(|command| self.focus.apply(&self.tree, order, command));
+        let activate = command.and_then(|command| self.focus.apply(tree, order, command));
         self.focus.sync(
-            &mut self.tree,
+            tree,
             order,
             matches!(routed.mode, Some(UiInputMode::Keyboard | UiInputMode::Pad)),
         );
-        self.tree
-            .render_with_button_activation(
-                frame.surface,
-                frame.origin,
-                frame.scale,
-                routed.pointer,
-                activate,
-            )
-            .into_iter()
-            .find_map(|event| match event {
-                UiEvent::Clicked { id, .. } => Some(id),
-                _ => None,
-            })
+        pick_button(
+            tree,
+            frame.surface,
+            frame.origin,
+            frame.scale,
+            routed.pointer,
+            activate,
+        )
     }
 }
 
@@ -330,6 +324,7 @@ fn price_layout(pal3a: bool) -> ConfirmationLayout {
             [1., 251. / 255., 31. / 255., 1.]
         },
         center_text: pal3a,
+        fallback_size: NATIVE_SIZE,
     }
 }
 

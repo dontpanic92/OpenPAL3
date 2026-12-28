@@ -1417,6 +1417,12 @@ declines. A stationary mouse cursor does not take focus back from the pad.
 The inn samples input in its game-thread frame adapter. Both retained panels
 use Radiance's opt-in device router, ordered button focus, and button commands;
 shortcut mappings and price readiness remain specific to the inn.
+The same retained confirmation controls are used for save/load/delete,
+return-to-title (including the PAL3A journal), PAL3A New Game+ carryover,
+synthesis, Magic Sword purification, and PAL3A Ghost Hunt retry/next round.
+Each prompt supplies its own message, bounds, and input guard. Where the
+shipped PAL3-family bitmap font is available, the prompt uses it rather than
+the host fallback. NPC dialogue and one-button notices are separate.
 Cancel closes without spending, restoring resources, or running a continuation.
 Confirm runs the configured enough/not-enough script. The
 paid transition waits for the enough-money script to finish, then fades to

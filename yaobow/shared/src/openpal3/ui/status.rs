@@ -250,6 +250,10 @@ impl Pal3StatusRenderer {
         &self.notes
     }
 
+    pub(crate) fn bitmap_font(&self) -> Option<&SaveFont> {
+        self.bitmap_font.as_deref()
+    }
+
     pub(crate) fn dialog_background(&self) -> Option<ComRc<ISprite>> {
         if let Some(sprite) = self
             .atlas

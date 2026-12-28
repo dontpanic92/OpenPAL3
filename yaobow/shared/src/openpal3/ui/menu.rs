@@ -5,8 +5,9 @@ use radiance_scripting::comdef::services::ISprite;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
+    confirmation::{ConfirmationDialog, ConfirmationInput, shortcut},
     save_font::SaveFont,
-    save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
+    save_load::{AudioControls, Browser, BrowserKeys, SlotAction},
 };
 use crate::openpal3::{
     appraisal_art::{note_animation_blend, opening_note_panel},
@@ -79,6 +80,7 @@ pub(super) struct Menu {
     native_targeting: bool,
     feedback: String,
     browser: Browser,
+    confirmation_dialog: ConfirmationDialog,
     audio: AudioControls,
     exit_confirmation: bool,
     journal_exit: Option<JournalExit>,
@@ -170,6 +172,7 @@ impl Default for Menu {
             native_targeting: false,
             feedback: String::new(),
             browser: Browser::default(),
+            confirmation_dialog: ConfirmationDialog::default(),
             audio: AudioControls::default(),
             exit_confirmation: false,
             journal_exit: None,
@@ -789,6 +792,7 @@ impl Menu {
         }
         if !modal && keys.quit_shortcut && self.tab == 5 && game.is_pal3a() {
             self.journal_exit = Some(JournalExit::Waiting(self.now));
+            self.confirmation_dialog.reset();
             self.held = -1;
             game.play_save_browser_sound(super::SaveBrowserSound::Dialog as i32);
             modal = true;
@@ -991,6 +995,7 @@ impl Menu {
             if !modal && !self.browser.is_modal() && self.button(21, quit, p) {
                 game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.exit_confirmation = true;
+                self.confirmation_dialog.reset();
             }
             self.audio.paint(
                 c,
@@ -1106,57 +1111,51 @@ impl Menu {
         if self.tab != 7 {
             self.audio.finish(game);
         }
-        const EXIT_PROMPT: &str = "退出游戏并返回主菜单？\n未保存的进度将丢失。";
+        const EXIT_PROMPT: &str = "\n        退出游戏并返回主菜单？\n未保存的进度将丢失。";
         if self.exit_confirmation {
-            save_load::paint_confirmation(c, p, EXIT_PROMPT);
-            if exiting
-                && (keys.confirm
-                    || (!keys.cancel && self.button(22, save_load::confirmation_yes(p), p)))
-            {
+            let answer = self.confirmation_dialog.standard(
+                c,
+                self.browser.font.as_deref(),
+                EXIT_PROMPT,
+                p,
+                ConfirmationInput::gated(exiting, shortcut(keys.confirm, keys.cancel)),
+            );
+            if answer == Some(true) {
                 self.audio.finish(game);
                 if !game.request_return_to_menu() {
                     self.exit_confirmation = false;
                     self.browser.feedback = "无法返回主菜单".into();
                 }
             }
-            if exiting
-                && (keys.cancel
-                    || (!keys.confirm && self.button(23, save_load::confirmation_no(p), p)))
-            {
+            if answer == Some(false) || (exiting && keys.cancel) {
                 self.exit_confirmation = false;
             }
         }
         if let Some(journal_exit) = &mut self.journal_exit {
-            save_load::paint_confirmation(c, dialog_pointer, EXIT_PROMPT);
+            let answer = self.confirmation_dialog.standard(
+                c,
+                self.browser.font.as_deref(),
+                EXIT_PROMPT,
+                dialog_pointer,
+                ConfirmationInput::gated(
+                    matches!(journal_exit, JournalExit::Ready),
+                    shortcut(keys.confirm || keys.space, keys.cancel),
+                ),
+            );
             match journal_exit {
                 JournalExit::Waiting(started) if elapsed(self.now, *started) > 600 => {
                     *journal_exit = JournalExit::Ready;
                 }
                 JournalExit::Waiting(_) => {}
                 JournalExit::Ready => {
-                    let yes = keys.confirm
-                        || keys.space
-                        || (!keys.cancel
-                            && self.button(
-                                22,
-                                save_load::confirmation_yes(dialog_pointer),
-                                dialog_pointer,
-                            ));
-                    let no = !yes
-                        && (keys.cancel
-                            || self.button(
-                                23,
-                                save_load::confirmation_no(dialog_pointer),
-                                dialog_pointer,
-                            ));
-                    if yes || no {
+                    if let Some(yes) = answer {
                         self.journal_exit = None;
                         game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                         if yes && !game.request_return_to_menu() {
                             log::warn!("Cannot return to the PAL3A title from the task journal");
                         }
                     }
-                    if yes || no || dialog_pointer.release {
+                    if answer.is_some() || dialog_pointer.release {
                         self.held = -1;
                     }
                 }
@@ -2116,15 +2115,27 @@ impl Menu {
         match dialog {
             CompositionDialog::Confirm { role, product } => {
                 let (role, product) = (*role, *product);
-                let prompt = format!("{}：您确定吗？！", game.item_name(product));
+                let prompt = format!("\n        {}：您确定吗？！", game.item_name(product));
                 if !was_open {
-                    save_load::paint_confirmation(c, p, &prompt);
-                    return;
+                    self.confirmation_dialog.reset();
                 }
-                if keys.cancel || right_click || self.button(531, save_load::confirmation_no(p), p)
-                {
+                let answer = self.confirmation_dialog.standard(
+                    c,
+                    self.browser.font.as_deref(),
+                    &prompt,
+                    p,
+                    ConfirmationInput::prefer(
+                        was_open,
+                        shortcut(
+                            keys.confirm && !keys.cancel && !right_click,
+                            keys.cancel || right_click,
+                        ),
+                        false,
+                    ),
+                );
+                if answer == Some(false) {
                     self.composition_dialog = None;
-                } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
+                } else if answer == Some(true) {
                     match host.compose(role, product) {
                         Ok(outcome) => {
                             host.queue_menu_sound("wa025");
@@ -2145,8 +2156,6 @@ impl Menu {
                             }
                         }
                     }
-                } else {
-                    save_load::paint_confirmation(c, p, &prompt);
                 }
             }
             CompositionDialog::Resolving {
@@ -2735,16 +2744,21 @@ impl Menu {
         if self.sword_purifying {
             c.blit(&format!("{ROOT}Sword/PurgeTitle.tga"), 267., 51., 320., 49.);
             if self.sword_confirmation {
-                if let Some(preview) = game.inner::<Pal3MenuState>().sword_purification_preview() {
-                    save_load::paint_confirmation_text(c, p, &preview);
-                } else {
+                let preview = game.inner::<Pal3MenuState>().sword_purification_preview();
+                if preview.is_none() {
                     log::error!("Missing combat preview for pending Magic Sword purification");
-                    save_load::paint_confirmation(c, p, "净化");
                 }
-                if self.button(560, p.over(276., 277., 90., 26.), p) {
+                let answer = self.confirmation_dialog.standard(
+                    c,
+                    self.browser.font.as_deref(),
+                    preview.as_deref().unwrap_or("\n        净化"),
+                    p,
+                    ConfirmationInput::gated(true, None),
+                );
+                if answer == Some(true) {
                     game.sword_purify_result(self.sword_element as i32, self.sword_positive, 0);
                     self.sword_confirmation = false;
-                } else if self.button(561, p.over(442., 277., 90., 26.), p) {
+                } else if answer == Some(false) {
                     game.sword_purify_result(self.sword_element as i32, self.sword_positive, 1);
                     self.sword_confirmation = false;
                 }
@@ -2802,6 +2816,7 @@ impl Menu {
                 if self.button(id, over, p) {
                     if id == 550 {
                         self.sword_confirmation = game.sword_purify_confirm();
+                        self.confirmation_dialog.reset();
                     } else {
                         game.sword_purify_cancel();
                         self.sword_purifying = false;

@@ -1725,6 +1725,7 @@ impl AdventureDirectorProps {
                         status.atlas(),
                         dialog_bg.as_ref(),
                         status.note_sprites(),
+                        status.bitmap_font(),
                         arena,
                         result,
                         input,

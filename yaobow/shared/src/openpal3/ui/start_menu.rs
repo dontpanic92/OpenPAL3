@@ -10,14 +10,12 @@ use radiance_scripting::comdef::services::{IAudioSource, IInputService, IVideoHa
 
 use super::{
     canvas::{Canvas, Pointer},
+    confirmation::{ConfirmationDialog, ConfirmationInput, shortcut},
     cover::{Batch, Cloud, CoverArt, CoverInput, CreditsRoll, PAL3_BUTTON, TaijiMotion},
     field_cursor::FieldCursor,
     gallery::{Gallery, GalleryAction, Snapshot},
     save_font::SaveFont,
-    save_load::{
-        Browser, BrowserKeys, SaveBrowserSound, confirmation_no, confirmation_yes,
-        paint_confirmation_text,
-    },
+    save_load::{Browser, BrowserKeys, SaveBrowserSound},
 };
 use crate::openpal3::{
     asset_manager::AssetManager,
@@ -61,7 +59,7 @@ struct State {
     load_prev_down: bool,
     carryover_prompt: bool,
     carryover_failed: bool,
-    carryover_held: i32,
+    carryover_dialog: ConfirmationDialog,
     movies: Gallery,
     minigames: Gallery,
     batch: Batch,
@@ -307,7 +305,7 @@ impl IDirectorImpl for Pal3StartMenuDirector {
                     let mut s = self.state.borrow_mut();
                     s.carryover_prompt = true;
                     s.carryover_failed = false;
-                    s.carryover_held = 0;
+                    s.carryover_dialog.reset();
                     s.load_prev_down = false;
                     return None;
                 }
@@ -581,16 +579,18 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 } else {
                     text
                 };
-                paint_confirmation_text(&canvas, p, text);
-                let yes = p.button(&mut s.carryover_held, 1, confirmation_yes(p))
-                    || self.input.key_pressed(Key::Enter as i32);
-                let no = p.button(&mut s.carryover_held, 2, confirmation_no(p))
-                    || self.input.key_pressed(Key::Escape as i32);
-                if p.release {
-                    s.carryover_held = 0;
-                }
-                if yes || no {
-                    s.intent = Intent::StartGame(yes && !no);
+                let font = s.browser.font.clone();
+                let enter = self.input.key_pressed(Key::Enter as i32);
+                let escape = self.input.key_pressed(Key::Escape as i32);
+                if let Some(yes) = s.carryover_dialog.standard(
+                    &canvas,
+                    font.as_deref(),
+                    text,
+                    p,
+                    ConfirmationInput::prefer(true, shortcut(enter && !escape, escape), false),
+                ) {
+                    s.carryover_dialog.reset();
+                    s.intent = Intent::StartGame(yes);
                 }
             }
         }
