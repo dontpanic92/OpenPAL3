@@ -236,6 +236,86 @@ Compare the scene and actor data across runs, not the process-local
 `frame` value. This inventory does not include all scene effects,
 render options, or draw submissions.
 
+When available, an actor also includes `skin_clumps` (one entry per
+loaded source-clump instance). A draw node's `skin_source.clump_instance`
+indexes that array, and `atomic_index` indexes its serialized `atomics`
+array. Material splits share the same source indices. The clump records
+include separate `authored_flags` and `authored_secondary_flags`,
+geometry-skin presence, and material zero's
+authored MatFX type when present; they do not expose
+retail's live flags, packet placement, or replay membership.
+
+Each clump may also include `placement_inputs`: the model container's
+current local matrix and, if there is exactly one streamed root, its
+frame index, authored local matrix, and current local matrix. These
+are Yaobow inputs for placement comparisons, not retail packet
+matrices. Expired transform sources are reported as `null`.
+`container_is_actor` distinguishes the captured actor's own transform
+from a different model container even when both matrices match.
+
+On windowed Vulkan, `main_opaque_draws`, `main_cutout_draws`, and
+`main_transparent_draws` link an actor node to the corresponding bucket
+in the last paused main view. `bucket_index` is the zero-based
+position across that entire bucket (including non-actor draws), and
+`object_index` is local to the node. This is sorted bucket input,
+not final GPU submission order, mirror order, or a presentation fence.
+
+`mirror_deferred_skin_draws` uses the same index format for the last
+paused Vulkan deferred mirror-skin bucket, including mirror-only
+members. If a render object has multiple possible owners, its row
+is left unattributed and later bucket indices are not renumbered.
+This is not a complete reflection draw list.
+
+`in_other_mirror_bucket` and `in_shadow_bucket` indicate that a uniquely
+attributed render object for this node appears in another mirror bucket
+or a shadow cascade bucket in the same paused view. These are bucket
+memberships, not proof of device submission or of a pose read. A missing
+field is not evidence that the node has no consumers.
+
+`pose_structure` describes the captured actor's root armature: whether it
+is frame-driven, which compact paths are currently valid, and how many
+detached bones publish to scene-graph mirror frames. The dependent count
+includes mirror frames with a rendering component or a direct child
+outside the mirror set. It is structural, not a trace of socket or effect
+reads, and does not cover nested armatures independently.
+
+Set `RADIANCE_POSE_WORK_CENSUS=1` before launch to include `pose_work`:
+cumulative detached bone tick and publication calls and nanoseconds for
+the root armature, with a process-local `capture_id`. Publication includes
+scene-graph frame mirror updates. Compare counter deltas only for the same
+capture ID in one process. The counters time work performed, not pose reads
+or time that can safely be skipped.
+The `palette_*` counters cover the eager skin-palette refresh loop:
+calls, nanoseconds, joint visits (including revision hits), and
+matrix rebuilds. They exclude posed bounds and vertex deformation.
+`palette_all_hit_*` is the subset for nonempty scans where every joint
+revision was already current. This includes shared-palette hits and
+unchanged poses, without distinguishing the two.
+With perf metrics enabled, the pose census also reports
+`mesh.skin_authored_bounds_samples` and `mesh.skin_authored_bounds_escapes`:
+exact weighted alpha AABBs compared with the local AABB of the authored
+DFF sphere. `mesh.skin_authored_bounds_escape_milli` tracks the largest
+face excess in thousandths of a local unit. The diagnostic only samples
+already computed exact bounds and does not change culling.
+
+`projectile_socket_reads` and `light_anchor_reads` count two explicitly
+instrumented world-transform reads on registered mirrored frames.
+They exclude scene-graph propagation, fallback actor origins, and
+other consumers. Light reads can occur during paused rendering.
+
+`POST /v1/capture/producer_index` with `{"enabled":true}` or
+`{"enabled":false}` selects the experimental producer tree for a paused
+PAL5/PAL5Q scene under the same readiness requirements. It affects
+windowed Vulkan only and requires the render roster. Resuming clears
+the override. The reply is not a presentation fence: allow the renderer
+to present again before reading `/v1/screenshot`. With `RADIANCE_PERF=1`,
+the `vulkan.bucket.producer_rejections_last` gauge can confirm that the
+comparison view actually rejected producers with the tree enabled.
+The `vulkan.capture.main_draws`, `mirror_draws`, `shadow_draws`, and
+`instances` gauges provide signatures of the ordered draw buckets
+and their preparation inputs. Compare their `last` values within
+one paused process only; draw identities are process-local.
+
 ### Persistence
 
 | Method | Path                                | Body                          |

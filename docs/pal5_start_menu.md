@@ -137,7 +137,95 @@ A read-only audit of shipped `NpcP5`, `MonsterP5`, and `ArmsP5` DFFs found 1,265
 
 The Vulkan color path is enabled by default for PAL5/PAL5Q; set `RADIANCE_GPU_WEIGHTED_SKINNING=0` before launch to force CPU color skinning. It uses persistent bind vertices and the same submission-slot palette as first-joint shadows, without changing the lighting, UVs, or instance stride. It admits draw-gated plain opaque, cutout, and `x/X` two-pass alpha meshes with safe pose bounds, valid active indices, and finite nonnegative near-unit weights. If any draw in a mesh is unsupported, that mesh stays on the CPU; this includes bump skin and other blended passes. For the alpha pair, a position-only CPU loop computes the same exact posed bounds used for culling and transparent sorting before the GPU path. The GPU still draws the same adjacent inclusive alpha passes with their original depth and blend states. `mesh.skin_alpha_sort_bounds_ns` measures the retained CPU work separately. The shadow override is independent.
 
+The default x86-64 bounds scan computes XYZ in parallel while preserving
+each coordinate's arithmetic and influence order. It changes neither
+the transparent sort key nor the admission thresholds. Other architectures
+still use the scalar scan; set `RADIANCE_EXACT_ALPHA_SSE=0` to restore it
+on x86-64. `RADIANCE_EXACT_ALPHA_SSE=verify` computes both on the same
+live pose and checks all six bound coordinates bit-for-bit. All 134,185
+comparisons agreed in PAL5Q Shushan (`6112a677`); with exact vertex dedup
+enabled, all 791 in PAL5 Shenjiang (`b940bd35`) and 31,164 in PAL5Q
+Mingzhou (`c1887f40`) also agreed. Same-build
+scalar/SSE/SSE/scalar plaza runs (`12160658`, `39f2f0fc`, `9fdc48cc`,
+`6b9e99db`) measured **2.728 / 1.806 / 1.761 / 2.731 ms/frame** of exact
+bounds work including palette packing, with about 203 scans/frame and
+deduplication and the producer-tree experiment disabled. This saves
+about 0.9 ms in the scan; all four samples stayed near the 60 FPS cap and
+do not establish an uncapped frame-rate improvement.
+
+At the same Mingzhou arrival camera, a same-build scalar/SSE/SSE/scalar
+series (`e2a2447c`, `2f24b80a`, `733e35a9`, `f9b844e7`) measured
+**1.519 / 0.823 / 0.859 / 1.513 ms/frame** for that scan and
+**43.90 / 46.00 / 45.35 / 43.84 FPS**. All four ran about 60 scans/frame,
+with deduplication and the producer tree disabled. Animation phase was not
+synchronized. The FPS gain is specific to this CPU-bound fixture, not
+the capped Shushan views.
+
+A reused palette-packing buffer matched the exact scalar bounds in
+140,277 live comparisons (`54185de1`). In a same-build, uncapped
+Shushan plaza series (`46054e86`, `fc72fa9b`, `df2aa6dc`, `43c23448`),
+fresh/reused/reused/fresh buffers measured **1.476 / 1.422 / 1.444 /
+1.436 ms/frame** at about 203 scans/frame. Throughput was
+64.37 / 65.62 / 63.18 / 65.82 FPS. The ranges overlapped and the
+fastest fresh run beat both reused runs in throughput. The trial
+was removed; the existing exact SIMD scan is unchanged.
+
 The alpha bounds loop now reads the packed bind vertices already cached for Vulkan and skips the divide by one guaranteed by affine admission. It keeps the same vertex order, weighted accumulation order, and AABB midpoint; it does not approximate bounds or switch to the retail packet sort. In matched-camera PAL5Q release replays, bounds time fell from **1.72 to 1.44 ms/frame** at Mingzhou arrival and **3.10 to 2.61 ms/frame** at Shushan plaza. Bounds plus remaining CPU color deformation fell from **2.33 to 2.05** and **3.30 to 2.81 ms/frame**, respectively. GPU reflection intervals were nearly unchanged (Mingzhou **1.05 to 1.06 ms**, Shushan **1.83 to 1.85 ms**). FPS rose from **39.88 to 40.86** and **54.79 to 55.58** in these short pairs; the overall FPS differences are small relative to prior run-to-run spread.
+
+Manually unrolling the four influence slots kept the fixture bounds
+bit-identical but did not improve the Shushan plaza scan consistently.
+Same-build off/on/on/off runs (`5733f991`, `dbb8b94f`, `3f9140f8`,
+`bd37f587`) measured 2.724/2.681/2.771/2.726 ms/frame at about 203
+scans per frame. The experiment was removed; it did not reduce the
+number of vertices the renderer must visit.
+
+`RADIANCE_DEDUP_ALPHA_BOUNDS=1` skips repeated bind positions with
+bit-identical joint slots and weights in the exact alpha scan. The
+first occurrence stays in scan order, and draw vertices, bounds policy,
+and sort keys are unchanged. Shushan plaza off/on/on/off
+(`b1ce0b09`, `2cba55b9`, `f6060bf5`, `b170969d`) measured
+2.71–2.80 versus 2.49–2.53 ms/frame at about 203 scans/frame, skipping
+about 45,250 duplicate visits/frame. A Mingzhou arrival on/off pair
+(`86413594`, `9f593dda`) measured 1.37 versus 1.55 ms/frame, skipping
+about 23,830 visits/frame. This is a scan saving, not a demonstrated
+full-frame gain. The index is built on first use and remains opt-in.
+With fixed-size index allocations, an instrumented PAL5Q
+Mingzhou-to-Shushan run (`0e0d34ce`) measured about 56.8 ms of cumulative
+index construction across 265 first-use scans by Shushan arrival,
+and another 18.3 ms across 206 scans by the plaza. The slowest
+individual build was 0.63 ms. Index payload allocated over the whole
+run was 2.70 MiB, including prior maps and excluding scratch hashing,
+allocator overhead and the per-object cache field. These are cumulative
+CPU and allocation measurements, not a peak live-memory or frame-hitch
+measurement. The plaza steady-state scan was 2.50 ms/frame.
+
+Measuring cumulative construction within each Vulkan bucketing call
+(`9713e569`) found a peak of 18.96 ms in a single view. The opt-in path
+now stops starting new builds after spending 1 ms per view; the current
+build can finish, and uncached draws use the original exact scan until
+they next need bounds. In a repeat of the same route (`abcedf62`), peak
+construction was 1.41 ms per view while the plaza still skipped about
+45,237 duplicate visits/frame. The plaza exact scan measured 2.63 ms
+without the budget and 2.65 ms with it in these two runs. These are
+construction peaks, not whole-frame latency peaks or a hard time limit.
+
+A later budgeted off/on/on/off Shushan comparison (`80f95e81`,
+`b1c9c8d9`, `2f4bfa75`, `19f69fd1`) did not support a default change.
+Plaza throughput in run order was 29.36/33.41/34.02/35.89 FPS, and exact
+bounds time was 5.12/4.21/4.25/3.71 ms/frame. The off runs bracketed both
+on runs despite similar cascade draw counts, so this set cannot isolate a
+throughput gain. Peak construction during the two on routes was 1.94
+and 2.58 ms/view.
+
+With the shipping x86-64 SIMD scan active, a same-build Mingzhou arrival
+off/on/on/off series (`8e04238d`, `faa3fe9c`, `f8b07382`, `c321691b`)
+measured **0.870 / 0.811 / 0.804 / 0.864 ms/frame** of exact bounds work at
+about 60.2 scans/frame. Deduplication saved about 23,824 vertex visits per
+frame, but FPS was **45.26 / 45.30 / 45.31 / 45.51**: the off runs
+bracketed both on runs. Peak index construction was 1.43 and 1.40 ms per
+view, and cumulative allocated index payload was 0.89 and 0.86 MiB
+(not peak live memory). Deduplication remains opt-in: the incremental
+scan saving is about 0.06 ms/frame, without a demonstrated throughput gain.
 
 A fixed-pose Vulkan fixture compares the compiled color variants for opaque, cutout, and paired alpha draws, including a mirrored view with world-plane clipping and a switch back to CPU. To run it, point `PAL5_WEIGHTED_TEST_SPIRV` at the PAL5-enabled `shared` build's `out` directory and run `cargo test --release -p radiance --lib pal5_weighted_color_matches_cpu -- --ignored`.
 
@@ -154,6 +242,93 @@ The default-enabled release prepared about **64** and **198** GPU color objects 
 Both retail executables use the same RenderWare keyframe advance at `0x40c9e0`. The interpolator retains one cursor into the interleaved clip (`+0x08`) and a key pair per bone. When the next streamed key's **predecessor** time is at or before the sample time, it finds the bone whose current second key is that predecessor, shifts the pair, and advances the clip cursor (`0x40cb24`–`0x40cbd0`). It then evaluates all active pairs through the interpolation callback (`0x40cc1f`; type 1 is registered at `0x42a1f1`). Forward advance wraps only when time is strictly beyond clip duration: it subtracts the duration, reinitializes the pairs and cursor (`0x40c570`), and consumes keys up to the residual time. An absolute seek (`0x40ccb0`) dispatches by delta. In-range backward motion walks each pair's predecessor links and clears the forward cursor (`0x40c8f4`–`0x40c964`); the next positive advance reinitializes it. A backward wrap instead reinitializes and replays to the wrapped time. These are the RenderWare routines' rules, not a claim that all game wrappers pass through overshoot. The game wrappers call advance separately from hierarchy publication (PAL5 `0x54d793` and `0x54d7c5`, Prequel `0x54dee3` and `0x54df15`); hierarchy publication invokes the pose-to-matrix callback and composes the result with the parent matrix (`0x42b7e6`–`0x42b804`).
 
 Yaobow already stores separate bone tracks, so its default interpolator reuses the current or immediately following interval on finite sorted tracks, with binary lookup after a larger jump, wrap, or backward seek. Unordered and non-finite tracks, and custom interpolators, keep the existing lookup behavior. This changes interval lookup only; it does not copy the retail clip clock or change interpolation arithmetic, update cadence, or pose publication.
+
+A separate trial cached the default quaternion setup for the selected
+interval, but still sampled and published each pose. It matched the
+uncached local matrix bits in 764,877 PAL5 comparisons (`b52648a7`)
+and 2,905,904 PAL5Q comparisons (`7dd0bd0f`). Same-build Mingzhou
+arrival off/on/on/off (`f99e9b87`, `3616a113`, `11a5a681`, `754ce761`)
+measured **3.000 / 3.017 / 2.924 / 2.914 ms/frame** for bone ticks and
+**43.98 / 44.91 / 45.84 / 45.53 FPS** at the same camera. Workload
+was about 170–171 ticks/frame. The fastest baseline tick was faster
+than either enabled run. The trial was removed; the existing interval
+lookup cursor remains.
+
+Eligible PAL5/PAL5Q detached DFF skeletons use precomputed child-first
+ticks by default. The list calls the same native bone
+update without walking entity/component bags each frame. Only enabled
+trees with known native default-interpolator bones and no other updatable
+components qualify. Structure, component, enabled-state, and interpolator
+changes invalidate the list and restore the generic traversal. Pose
+publication, frame mirroring, blends, and animation cadence are unchanged.
+
+Same-executable PAL5Q Mingzhou off/on/on/off runs (`e33ffabd`, `61baac16`,
+`c115f7a2`, `06edde4e`) measured detached ticks at 4.88–4.94 → 2.86
+ms/frame at arrival and 4.43–4.74 → 2.79–2.80 ms looking up. Detached
+world propagation rose from 0.41–0.42 to 1.53–1.65 ms at arrival and
+from 0.38–0.41 to 1.45–1.56 ms looking up, offsetting part of the
+savings. Total armature advancement still fell from 5.89–5.95 to
+4.94–5.10 ms at arrival and from 5.33–5.70 to 4.77–4.92 ms looking up.
+The camera matched, not the live animation phase; look-up throughput
+overlapped, and the cause of the publication cost shift is not yet
+verified.
+
+The default also publishes detached world matrices from the precomputed
+parent-first list. It uses the same matrix composition, parent snapshot, offset,
+and bitwise revision check as the generic path. The same invalidation
+rules apply; frame mirroring still follows world publication.
+Use `RADIANCE_COMPACT_BONE_TICKS=0` to restore both original paths, or
+`RADIANCE_COMPACT_BONE_PUBLISH=0` to isolate the original publisher.
+
+Holding compact ticks on in a same-executable off/on/on/off publisher
+comparison (`e471d57f`, `fb969a28`, `e9200856`, `0590caac`) lowered
+Mingzhou detached world propagation from 1.62–1.73 to 0.98–1.12
+ms/frame at arrival and 1.55–1.78 to 0.92–1.00 ms looking up. Total
+armature advancement was 5.06–5.39 vs. 4.47–5.01 ms at arrival and
+4.91–5.54 vs. 4.16–4.47 ms looking up. The fixed-input fixture matched
+matrix bits, world revisions and socket transforms across the three
+paths, including a held pose and a disabled subtree. Live throughput
+overlapped; this recovers part of the publication cost without
+establishing why compact ticks made recursive publication slower.
+
+With both switches toggled together, PAL5Q's same-build Mingzhou
+off/on/on/off runs (`d761079b`, `219b1ad0`, `5f778442`, `9fa68cde`) cut
+total armature time from 5.79–5.92 to 4.46–4.65 ms/frame at arrival and
+from 5.32–5.61 to 4.32–4.50 ms looking up. The Shushan on/off pair
+(`d7022d47`, `4e63a092`) measured 4.26 → 3.41 ms at arrival, 4.72 →
+3.58 ms in the plaza, and 4.21 → 3.26 ms looking up. Mingzhou FPS ranges
+still overlapped. Shushan plaza went from 56.70 to 59.57 FPS in that
+pair, while the other Shushan views were near 60 in both modes.
+Publication is still slower than the all-off path (Mingzhou arrival
+0.45–0.46 vs. 1.00–1.05 ms), but the lower tick cost more than offsets
+it. Camera and quality matched; these live samples do not establish
+identical animation phases or a general FPS uplift.
+
+With both switches enabled, capture-clock smoke runs in PAL5
+Kuangfeng Mountain Road (`551afdd2`) and PAL5Q Mingzhou (`261ae2ac`)
+showed identical repeated screenshots while paused and after six fixed
+steps settled, with changed pixels across the step and no armature
+ticks while paused. This checks the live clock path, not image
+equivalence between the original and compact traversal.
+
+`RADIANCE_VERIFY_COMPACT_ARMATURE=1` compares both paths in-process,
+restoring the same bone clocks, key intervals, and transforms between
+runs. It checks matrix bits and revisions before frame mirroring and
+event dispatch, which still run once. Do not benchmark with it enabled.
+The PAL5 Kuangfeng Mountain Road replay (`0a1a36e2`) passed 34,768
+live tick and publication comparisons; the PAL5Q Mingzhou replay
+(`8c412061`) passed 24,226 of each. The separate fixed-input fixture
+covers event timing, blends, and fallback. These checks compare the
+original and compact Yaobow paths, not Yaobow and retail images.
+
+With the verifier off and the render roster at its shipping default,
+the final Mingzhou opt-out/default/default/opt-out runs (`07657f08`,
+`9ff816cc`, `6ea2cfeb`, `1264938b`) measured 5.95–6.04 → 4.45 ms/frame
+of armature advancement at arrival and 5.58–5.80 → 4.16–4.20 ms
+looking up. FPS was 42.21–43.05 → 45.01–45.07 and 51.74–54.44 →
+58.36–58.66, respectively. Both defaults used flat publication;
+the opt-out restored both original paths. These are matched-camera
+throughput samples, not fixed-phase visual comparisons.
 
 In short PAL5Q release replays at matching cameras with GPU color skinning enabled, the interval change reduced detached bone ticks from **5.47 to 5.11 ms/frame** at Mingzhou arrival and **5.10 to 4.30 ms/frame** at Shushan plaza. FPS went from **38.56 to 40.92** and **46.62 to 48.36**, respectively. Looking up also reduced the tick cost (Mingzhou **5.37 to 4.88 ms/frame**; Shushan **4.62 to 3.93 ms/frame**). These runs measure the whole detached tick, not lookup latency in isolation, and do not lock the scene's animation phase.
 
@@ -1095,6 +1270,25 @@ immediate submission to the replay (`0x6add5d`, `0x6ae233`). In contrast,
 the port's story path sorts individual blended render objects by pass
 state and, for unordered draws that do not write depth, by distance with
 entity/object ties. It builds their index lists from serialized triangles.
+
+The Rust queue's skin submission runs the immediate callback before
+reading replay admission and updating the lead's distance. One packet
+can take both paths. In the PAL5 Shenjiang producer capture, the same
+player packet identity was observed in immediate and replay in all
+24 retained mirror frames.
+
+The common field main sequence draws props and scene effects before
+NPCs and players (PAL5 `0x82240d`, `0x822440`, `0x82246e`, `0x822484`;
+PAL5Q `0x857314`, `0x857347`, `0x857381`, `0x857397`). A separate
+effect producer follows both actor stages (`0x8224aa` / `0x8224c6`
+and `0x8573bd` / `0x8573d9`). When executed, the main water step is
+before the queue flush (`0x822508` → `0x822538`; `0x85741c` →
+`0x85744c`). The mirror sequence instead has props, scene effects,
+NPCs, and players before its flush (`0x827440`–`0x827485` /
+`0x85d41c`–`0x85d461`). These call sites establish relative producer
+stages, not membership or order inside each manager; reusing scene
+graph order or appending all effect draws at one common point would
+not model the observed sequence.
 The queue reads one XYZ point from the skin packet at `+0x84/+0x88/+0x8c`
 and uses Euclidean distance to the camera (PAL5 `0x538a15`–`0x538a64`;
 Prequel `0x539155`–`0x5391a4`, length helper `0x45ba80`). This point is
@@ -1111,6 +1305,40 @@ explicitly resets the packet matrix to identity (PAL5
 `0x50bcc0`–`0x50bdba`; Prequel `0x50c3b0`–`0x50c4aa`). The skin draw
 also consumes this matrix for geometry placement (PAL5 `0x6ac3e1`;
 Prequel `0x6ad971`), not as a freshly calculated pose bound.
+
+The distance helper stores the sum of squares as a single-precision
+value, then rounds its bit pattern by `0x800` before a 12-bit shift
+into the square-root table (`0x45bad0`). Both titles generate the table
+from normal inputs spaced `0x1000` bits apart (`0x45bef5`–`0x45bfa2`).
+For normal scene distances, the Rust reference takes the square root
+of that rounded input instead of copying the table. Using the capture
+eye and packet point reproduced all 168 stored keys in the PAL5
+Shushan and Shenjiang captures; an unrounded square root did not.
+Distinct points can round to the same key, so their replay order
+still depends on submission order.
+
+Paused port captures now expose the model container's local transform
+separately from the unique DFF root's authored and live modelling
+transforms. In PAL5 Kuangfeng (`f56ab7af`) and PAL5Q Mingzhou
+(`d27acb23`), all 9 and 148 source clumps respectively had unique
+roots with matching authored/live local matrices, even though every
+model container was translated. Some authored roots themselves have
+nonzero translations (5 and 11). This explains why applying the
+first-placement formula to Yaobow's DFF root alone would not recover
+field position. It does not establish which placement path every
+native packet or attachment uses.
+
+The matrix multiply's translation stores (`0x45961a`–`0x4596b6`,
+shared by both titles) confirm the first-placement order in
+column-vector notation: `current_modelling * inverse_saved_root`.
+The reference's typed packet point uses the translation of that
+product, rather than the actor world origin. Its field-position setter
+rounds `requested - current` to `f32` before adding the delta, matching
+the retail setter and mode-2 post-translate. The caller still has to
+identify the first-placement branch and supply its root snapshots.
+Replaying the 72 PAL5 flushes with all 168 skin keys recomputed from
+captured packet points (and recorded rigid keys) still matches all
+4,248 replay positions.
 
 The ordinary field position setter branches on the presence of a
 leading skin atomic. For skin, it subtracts the current packet translation
@@ -1140,7 +1368,16 @@ producer picks append versus sorted insertion with its record's
 `0x6626d5`–`0x662701`). The flush walks the resulting list in stored
 order, dispatches by kind, then clears it (PAL5 `0x538ba0`–`0x538c1b`;
 Prequel `0x5392e0`–`0x53935b`). A global sort of all recorded draws
-would not reproduce the append path. Both retail reflection passes
+would not reproduce the append path. Sorted skin insertion writes
+its distance to the lead atomic before scanning. Each comparison
+resolves the existing queue entry back to an atomic and rereads its
+priority and stored distance (PAL5 `0x538a7e`–`0x538b47`; PAL5Q
+`0x5391be`–`0x539287`). Updating a shared key does not move an existing
+slot; it only affects subsequent insertion comparisons. The Rust
+reference supports that shared state. The 72 PAL5 flushes still match
+with keys shared by captured atomic identity, but no flush in those
+samples contains aliasing key references; a separate control covers
+that case. Both retail reflection passes
 call the same flush as their respective main passes (PAL5
 `0x827485` through wrapper `0x53a8f0`; Prequel `0x85d461` through
 wrapper `0x53b030`). The queue sees the wrapper's return address
@@ -1240,6 +1477,286 @@ submissions in arrival order, appending direct entries at the tail and
 inserting sorted entries ahead of the first lower-priority or nearer
 slot, matched all 1,680 replay positions.
 
+The Rust `openpal5::alpha_queue` reference now implements lead-atomic
+admission, ordinary replay membership, and mixed sorted insertion/direct
+append. Fed the captured submission keys, it reproduced all 4,248
+recorded positions across the Shushan and Shenjiang PAL5 captures
+(48 main and 24 mirror flushes). It is not wired into Vulkan: the
+port still needs to supply packet membership, native placement points,
+and submission order. The check does not establish live PAL5Q queue
+parity, and exact posed bounds are unchanged.
+
+The PAL5/PAL5Q DFF loader now preserves source clump-instance and atomic
+identity on skinned draw entities. Material splits share one atomic
+record, and the record retains original frame and geometry indices even
+when the draw is reparented under a synthetic skin root. Clump identity
+is per load, not a filename or ordinal shared by all actors. This is
+provenance only: a source clump is not yet treated as a verified retail
+packet, and the loader does not guess the packet lead or placement point.
+
+In the ordinary skin rebuild branch, both executables scan the model's
+current atomic sequence at `+0x28`. The first atomic with a non-null
+geometry skin plugin becomes the lead **before** the first-material
+selector routes it to a skin draw list (PAL5 `0x509b63`–`0x509cb6`;
+PAL5Q `0x50a253`–`0x50a3a6`). A rebuild with an existing lead clears
+the lead and lists (`0x50a030` / `0x50a720`) and can pick a new lead;
+it does not take the first-placement matrix write described above.
+Both the skinned and rigid branches reach the `0x20000` promotion check,
+but it only sets the lead's replay admission bit when a lead has
+already been selected. Thus a rigid `x/X` atomic **after** the lead
+can enqueue the skin packet; the same atomic **before** it cannot.
+The Rust lead classifier models that distinction and takes live lead
+opacity separately. It also models the pre-scan guards
+(`0x509abf`–`0x509b44`, `0x50a1af`–`0x50a234`): the first collected
+atomic must have a non-null **atomic** skin binding, and any bound
+atomic with flag `0x800` bypasses the ordinary skin rebuild. These
+checks use a separate getter from the **geometry** skin plugin used
+to select the lead (`0x4a55f0` vs `0x4a5610`). The native hierarchy
+setup walks the whole clump and supplies the binding pointer to the
+atomic setter, including rigid atomics (`0x54d463`–`0x54d475` /
+`0x54dbb3`–`0x54dbc5`). A DFF with skin geometry alone does not express
+the live binding state.
+
+The baseline model list at `+0x28` is populated by the clump iterator
+`0x42e430` (PAL5 `0x507b78`–`0x507b90` → `0x50f870`; PAL5Q
+`0x508118`–`0x508130` → `0x50ff60`). The callback appends accepted
+atomics in traversal order. It always rejects `0x00100000`; in ordinary
+mode it also rejects any of `0xc00c803f`, while the alternate global
+mode requires `0x80000000` instead (`0x697300` / `0x698550`). This is
+the `+0x28` list. The separately collected `+0x44` list applies the
+same base filter but **requires** `0x00100000` (`l/L`) instead of
+rejecting it (PAL5 `0x50f8d0`, PAL5Q `0x50ffc0`). After the primary
+skin loop, the rebuild puts skinned `+0x44` members into packet list
+`+0x40` (model `+0xb4`) and builds their joint list separately
+(`0x509e35`–`0x509faf` / `0x50a525`–`0x50a69f`). These members
+do not pick or promote the primary lead. One submission path enables
+that secondary list when it is nonempty (`0x509681`–`0x5096bd` /
+`0x509d71`–`0x509dad`); it is not an ordinary collector fallback for
+`m`.
+
+Collection itself invokes the skin rebuild if model `+0x124` is
+nonzero or a collected primary member has bit `0x2000` in its
+**second** flag word (PAL5 `0x507bce`–`0x507c3d`; PAL5Q
+`0x50816e`–`0x5081dd`). The atomic parser initializes both the
+words independently, but the collector reads the first and
+the rebuild trigger reads the second. The packet reference's
+collector accepts active flags; these trigger fields must not be
+inferred from them.
+
+The shared stream reader consumes serialized atomics forward
+(`0x430066`–`0x430123`), but `0x42ee20` links each at the clump head.
+So collection from a fresh stream sees **reverse serialized order**.
+The clump clone walks the source list forward (`0x42ea59`) and inserts
+its copies at the head again (`0x42eb45`), reversing the list a second
+time. Both titles have model paths that call this clone (for example,
+`0x5396f4` / `0x539e3b`). The Rust reference now accepts either a fresh
+stream or a single clone of it, applies the collection filter, and
+returns the lead's original serialized ordinal for the loader to join.
+It does not assume which path created a particular live actor, nor does
+it derive the full native flags from Yaobow materials.
+
+In the cached-model constructor traced in both games, both clone
+branches take the resource clump at `+0x100`, call the same clump
+clone, and install the returned instance at model `+0x1c` (PAL5
+`0x53968a`–`0x53969f`, `0x5396ed`–`0x539702`; PAL5Q
+`0x539dd1`–`0x539de6`, `0x539e34`–`0x539e49`). This establishes the
+clone for that constructor's cached branches, not that every runtime
+model uses them or that none modifies membership afterward.
+
+The DFF loader now retains authored atomic flags and geometry-skin
+presence for the complete source clump, including rigid atomics and
+members omitted from Yaobow's draw graph. Both native tag parsers
+(`0x55e000` / `0x55e750`) read the leading bracket, consume the byte
+after `@` as a slot, and OR the recognized flags. The aggregator
+reads item zero of each frame User Data array and item zero of array
+zero on each material (PAL5Q `0x55ee60`–`0x55f057`). Frame array order
+and duplicate names survive decoding for this purpose. The source
+flags do not include runtime overrides or live skin bindings. The
+`m` token writes `0x4` **only** to the second word (PAL5
+`0x55e528`–`0x55e533`, PAL5Q `0x55ec78`–`0x55ec83`); it is not the
+first-word `0x4` slot (`@4`) tested by the collector. Likewise `A`
+writes first-word `0x2000`, while `+` writes the same bit in the
+second word. The loader and capture now preserve both channels.
+
+The saved Shushan and Shenjiang PAL5 queue logs contain 168 skin-lead
+submissions, and the older PAL5Q logs contain 263 with recorded flags.
+None of these lead flags has a low-six-bit slot flag. This supports
+keeping the ordinary collector filter, but these captures log the
+lead, not every atomic rendered by a packet. They cannot establish
+how every `m`-tagged material is submitted.
+
+Yaobow's paused actor capture now includes clump-instance and atomic
+source references. In Kuangfeng (`f8ea5961`), 50 draw nodes resolve
+to 47 source atomics across 9 clumps; in Mingzhou (`147679aa`), 414
+draw nodes resolve to 311 source atomics across 148 clumps. The
+original collector eligibility counts from those captures used a
+merged flag word and are superseded.
+
+The actor capture also joins sorted Vulkan main transparency entries
+to those source nodes. Kuangfeng (`a8617e53`) had 40 skinned-source
+entries across 7 contributing clumps; Mingzhou (`828f1af8`) had 9
+across 2. Two contributing clumps in each sample had noncontiguous
+bucket indices. This is evidence that the current bucket interleaves
+some source clumps, not proof of a visible mismatch or a count of
+native packet submissions. Water/effect rows outside the actor
+inventory still occupy bucket positions.
+
+The paused capture also attributes the deferred mirror-skin bucket.
+Mingzhou (`1a37a881`) reported 69 actor-linked entries with skinned
+source records in 34 clumps at arrival and none looking up. Shared
+render objects without a unique source remain unattributed rather
+than being assigned to a guessed actor. The capture does not cover
+other mirror lanes or prove native replay membership.
+
+The source audit now also records material zero's authored MatFX
+type, which the native rebuild uses for lane selection. The earlier
+457-row audit's apparent `0x4` rejection was a merged-word artifact,
+not a runtime collector rule.
+
+With the two words separated, all 458 actor-linked skinned rows in
+Mingzhou arrival (`9ec2af5c`) and Shushan plaza (`17713dbf`) pass the
+authored ordinary base mask and carry `m` in the second word. These
+rows represent 36 and 57 contributing clumps. Only 2 and 0 of those
+clumps, respectively, contain a primary member with authored
+second-word `0x2000`. The stock field-role wrapper supplies a
+model-level rebuild request separately: PAL5 `0x7357c4` / PAL5Q
+`0x737214` push third argument `1`, which the loader stores at model
+`+0x124` immediately before collection (`0x539d2f` / `0x53a476`).
+The stock NPC role-load vtable slot `+0x54` reaches that wrapper via
+`0x7a7360` / `0x7ab000`; the traced player role methods use the same
+wrapper (`0x7f464c` / `0x8224ac`). This explains why those roles do
+not need the authored request bit. It is not evidence that every
+attached clump follows the stock field-role path.
+
+Applying that request as a hypothesis to the captured source clumps,
+and assuming ordinary collection and bound primary members, gives a
+skinned lead candidate in all 36 Mingzhou and 57 Shushan clumps.
+Stream-vs-clone order changes the candidate in 26 and 49 clumps
+respectively. Live membership, binding and placement must still be
+verified before selecting those candidates for replay.
+
+The normal role asset path resolves the role DFF into a resource
+template before either clone branch (PAL5 `0x5395b5`–`0x53969f`,
+PAL5Q `0x539cfc`–`0x539de6`). The resource helper installs the result
+of the DFF stream reader at resource `+0x100` (`0x5509cb`–`0x5509d6`
+/ `0x55111b`–`0x551126`, through `0x5595e2` / `0x559d32`).
+The installed model clones that template once, even when loading
+had to populate the resource first, yielding serialized order
+before model filtering. The loader also has early paths that reuse
+an existing model or create other model types; do not apply the
+once-cloned assumption to them.
+
+Under the stock clone hypothesis, with ordinary collection,
+full binding and full opacity, 32/36 Mingzhou clumps and 57/57
+Shushan clumps in the corrected capture would queue; 29 and 57
+respectively would have lead priority. These are source-model
+predictions, not a capture of native actor membership. In
+particular, runtime flags, current opacity and any attachments still
+need validation before activating the replay queue.
+
+The same frozen source records were run through the Rust lane builder
+with the stock single-clone order, full bindings and opacity, ready
+members and the ordinary selector. For Shushan plaza (`17713dbf`),
+all 196 linked main rows and 183 mirror rows belong to predicted
+replay atomics. Among clump/pass pairs with at least two matched
+replay atomics, every sampled within-clump order differs from the
+current bucket's first occurrence of each atomic (49 main, 45 mirror).
+Only 17 in each pass are exact reversals. At Mingzhou arrival
+(`9ec2af5c`), 6/10 main and 50/69 mirror rows are predicted replay;
+the rest are predicted immediate. This compares the existing port
+buckets to a **source-only hypothesis**, not live native draw order.
+It does not compare order between clumps, submesh order within an
+atomic, or the resulting pixels.
+
+Paused PAL5Q follow-up captures (`mingzhou-skin-d32721a2` and
+`shushan-skin-584e7f42`) included opaque and cutout as well as
+transparency. All contributing clumps joined directly to the actor
+container and had a unique modelling root whose live local matrix
+matched the authored one. This confirms source provenance, not native
+phase eligibility. Under the same stock packet assumptions:
+
+| View | Main bucket rows: predicted immediate / replay | Deferred mirror rows: predicted immediate / replay |
+| --- | --- | --- |
+| Mingzhou arrival | Transparent `4 / 6` | `19 / 49` |
+| Shushan arrival | Transparent `3 / 3` | None |
+| Shushan plaza | Opaque `2 / 0`, transparent `0 / 196` | `0 / 183` |
+
+Both look-up views had no linked rows. No contributing view contained a
+linked main cutout row. Shushan plaza represented every predicted replay
+atomic in 57/57 contributing main clumps and 53/54 mirror clumps.
+Within comparable replay clumps the orders still differed in 49/49 main
+and 45/45 mirror; at Mingzhou arrival the corresponding counts were 0/2
+and 3/16. Shushan plaza is a useful replay-order control, but Mingzhou
+also needs explicit immediate-phase handling. Neither fixture justifies
+restoring an atomic omitted by a pass, or establishes live retail PAL5Q
+admission, opacity, or producer order.
+
+The original PAL5 Shushan slot 27 probe (`6155d1f9`) now records
+ordinary plain-skin atomic callback order, not just queue entries.
+All 24 retained main flushes executed two packets with live clump
+ordinals `[0, 2]` and `[4, 6, 8, 9, 11, 13, 15, 16, 25]`, respectively.
+All nine atomics in the second packet had the second-word ambient
+bit `0x4`, and none had first-word bit `0x4`. This is direct evidence
+that ordinary replay draws `m` atomics. The sampled view did not
+activate water reflection. The callback probe excludes other shader paths.
+
+A second capture of the same view (`retail-alpha-pal5-shushan-layout.jsonl`)
+matched all 264 replay callbacks across 24 flushes and joined the complete
+live clump lists to their `role_00.bin` assets using the model ID at `+0x134`:
+
+| Role ID and DFF | Atomics | Lead ordinal | Immediate, first seen | Main replay, every flush |
+| --- | ---: | ---: | --- | --- |
+| 592, `NpcP5\shushan\092.dff` | 5 | 0 | `3, 1` | `0, 2` |
+| 3858, `BuildingP5\ZhuangShi\zs_baoxiangnew.dff` | 4 | 1 | `3, 2, 1` | Not queued |
+| 2, `NpcP5\tangyoyo\tangyurou.dff` | 27 | 0 | `17, 14, 12, 10, 7, 5, 3, 2, 1, 0` | `4, 6, 8, 9, 11, 13, 15, 16, 25` |
+
+All 36 second-word values agreed in serialized order. The only first-word
+difference was the added `0x10000000` on the two queued leads. The stock-clone
+Rust reference predicted the observed plain-skin sequences and queue admission
+from the source DFFs with full binding, readiness and opacity and the ordinary
+selector. The immediate column is the order of first observations, not a
+per-frame immediate trace. This comparison does not establish mirror,
+PAL5Q, other callback-path, or matched Yaobow draw parity.
+
+The ordinary skin loops separately reject atomics with `0x80000000`
+or opacity below `0.1`, then select immediate vs replay using
+`0x04020000` and opacity below `0.99` (PAL5 `0x6ac777`–`0x6ac81f`;
+PAL5Q `0x6add2a`–`0x6addaf`, with corresponding multi-influence loops).
+Neither cutoff replaces the lead's queue-admission test. The packet's
+rigid companion list at `+0x2c` is visited before the phase check in
+both calls, skipping `0x80000000` and temporarily composing the packet
+matrix into each companion's frame (`0x6ac367`–`0x6ac422` /
+`0x6ad8f7`–`0x6ad9b2`). It is not a list that should be deduplicated
+across immediate and replay submission. These rules cover the ordinary
+path, not the alternate callback selected by packet `+0x94`.
+That selector replaces the ordinary lanes (including rigid companions)
+with a traversal of the secondary list at packet `+0x40`. Both retail
+callbacks first check readiness for the entire secondary list, then
+visit its members without the ordinary immediate/replay flag and
+opacity split (`0x6b17c0` / `0x6b2d50`). Queue replay calls the same
+packet dispatcher (`0x538cc2` / `0x539402`), so it reads the selector at
+replay time. The Rust reference now emits callback candidates in stored
+list order from these lanes; it does not model shader-specific rejection
+or infer readiness or the selector from authored DFF metadata.
+
+Packet rebuild list order is distinct from the collected model order.
+A primary skinned atomic whose first material has MatFX type 2 or 3
+appends to packet `+0x18`. Other skin uses `+0x04`: `0x04020000` members
+append and the rest prepend. Rigid companions use `+0x2c`: `0x04000000`
+or a non-null atomic particle binding appends; the rest prepend
+(PAL5 `0x509c2f`–`0x509cb6`, `0x509d87`–`0x509dc7`; PAL5Q
+`0x50a31f`–`0x50a3a6`, `0x50a477`–`0x50a4b7`). The helpers append at
+head plus length or prepend at head minus one. The Rust reference now
+constructs those lists explicitly before applying the draw phases.
+The particle test requires the live binding, not just a serialized tag.
+
+The replay checker also matches 2,520 main and 48 mirror positions in
+the PAL5 Shenjiang slot 01 capture. A global sort happens to agree on
+these PAL5 samples; a separate mixed-order control distinguishes it
+from native insertion when a far direct append follows a near entry.
+The older PAL5Q JSONL replay capture has membership but lacks comparison
+keys, so it cannot validate the sort rule by itself.
+
 The same capture locates the earlier PAL5 water gate. The water update
 at `0x73c1a0` latches byte `[this+0xbc]` on a nonzero second argument.
 The scene setup path (`0x78fa40` -> `0x820cf0`) sets a one-shot byte
@@ -1299,6 +1816,531 @@ deciding whether to enqueue (`0x53a812`–`0x53a86c`). Thus replay alone
 misses the immediate submission, and deduplicating helper calls by
 packet address would hide one of the two phases. These are attributed
 helper calls, not a count of D3D submissions or visible fragments.
+
+A separate per-atomic capture (`retail-alpha-pal5-shenjiang-slot01-atoms.jsonl`)
+joined the reflected player packet to role 2 (`NpcP5\tangyoyo\tangyurou.dff`).
+Its 27-atomic layout, lead 0, and both flag words matched the Shushan
+capture and the serialized asset (with the same runtime lead promotion).
+In all 24 retained mirror flushes, the same packet first issued the ten
+plain-skin immediate callbacks and later the nine replay callbacks in the
+orders listed for role 2 above. The two lists are disjoint. The paired main
+flushes also replayed those same nine player atomics in order, plus a
+separate effect packet. This checks the phase split in a live reflection,
+not equality of hardware draws or visible fragments, and does not cover
+other callback paths or live PAL5Q.
+
+A paused Yaobow fixture (`port-shenjiang-0146eeec`) staged this map and
+role using the same PAL5 asset installation and the recorded main camera
+eye and look direction. All 27 source atomics joined by ordinal and both
+authored flag words, accounting for native lead promotion. The current
+main transparency bucket contained 15 player atomics: six from the
+retail immediate list and all nine from replay. The replay subset was
+`[15, 11, 6, 13, 9, 25, 8, 16, 4]`, versus retail's
+`[4, 6, 8, 9, 11, 13, 15, 16, 25]`. Replacing the sort point alone would
+not model the split into immediate and replay phases. This was a staged
+fixture, not a native save import or a match for player facing, animation
+phase, world state, or final device draw order.
+
+The follow-up capture (`port-shenjiang-0dd3fa93`) adds the main opaque and
+cutout buckets. The four immediate atomics absent from the transparency
+bucket (`1, 2, 5, 14`) were all cutouts. Across those three buckets,
+Yaobow had exactly one row for each of the 19 callbacks predicted by the
+stock packet reference and none for other player atomics. The sampled gap
+is therefore phase assignment and order, not missing player atomics.
+This comparison does not establish equivalent blend or depth state.
+
+Retail device-state capture (`retail-alpha-pal5-shenjiang-slot01-states.jsonl`)
+sampled 304 `DrawIndexedPrimitive` calls for role 2, eight per atomic and
+phase. The probe associates the draw with the caller's atomic loop after
+shader setup (`0x6ac844`/`0x6acd19`), not merely with the shader setup
+callback's lifetime. All sampled draws used straight `SRCALPHA` /
+`INVSRCALPHA`, `LESSEQUAL` depth testing, and no separate alpha blending.
+
+| Retail phase | Serialized atomics | Ordered alpha/depth state |
+| --- | --- | --- |
+| Immediate, main and mirror | `1, 2, 5, 14` | One draw: alpha test off, depth writes on |
+| Immediate, main and mirror | `0, 3, 7, 10, 12, 17` | One draw: alpha `>= 200`, depth writes on |
+| Replay, main and mirror | `4, 9, 16, 25` | First: alpha `>= 250`, depth writes on. Second: alpha `<= 250`, depth writes off |
+| Replay, main and mirror | `6, 8, 13` | Same two depth modes, but alpha testing is **off** on the first draw; second still tests `<= 250` |
+| Replay, main and mirror | `11` | One draw: alpha test off, depth writes off |
+| Replay, main and mirror | `15` | One draw: alpha `>= 200`, depth writes on |
+
+The one-sided immediate draws reversed the D3D cull mode in the mirror.
+The retained samples do not establish fragment coverage or prove the
+first-draw rule for arbitrary materials, opacity, or PAL5Q. Yaobow's
+current `two_pass_alpha_split` always tests the first draw at 250, so
+moving bucket rows alone would not reproduce this device sequence.
+
+Paired static reads explain why `x/X` is not sufficient to select two
+device draws. Both ordinary dispatchers clamp the live influence count
+against packet `+0x98` (PAL5 `0x6acd73`, PAL5Q `0x6ae303`). The dedicated
+single-influence list does not use this pair, and first-material MatFX
+type 1 selects the bump helpers instead. The ordinary plain multi-influence
+helpers (PAL5 `0x6b0670`, PAL5Q `0x6b1c00`) pair on `x/X` without another
+opacity check. Their directional-shadow variants (`0x6b0330` /
+`0x6b18c0`) also require live atomic opacity **strictly greater than 0.99**.
+That is a draw-helper test, not the queue's replay threshold.
+
+The paired loop sets the reference to 250 and enables depth writes
+without setting the first comparison. The ordinary atomic setup had
+selected `GREATEREQUAL` for `(` or `ALWAYS` otherwise. The second draw
+sets `LESSEQUAL` and disables writes, then the loop sets `GREATEREQUAL`
+unconditionally and restores the old depth-write state before advancing
+to the next mesh (PAL5 `0x6b08de`–`0x6b09e9`, `0x6b0502`–`0x6b05fd`;
+PAL5Q `0x6b1e6e`–`0x6b1f79`, `0x6b1a92`–`0x6b1b8d`).
+Thus an untested first draw on one mesh does not imply an untested first
+draw on subsequent meshes of the same atomic. The shared D3D9 state
+manager enables the actual alpha test only when its raster/vertex alpha
+state is active and the comparison is not `ALWAYS` (both titles
+`0x46e410`, `0x46e980`, `0x46efb2`). The Rust reference now models this
+ordinary paired state given the already resolved helper and live alpha
+inputs. It does not model extra material-specific overlays or change
+the Vulkan path.
+
+The attributed rerun (`retail-alpha-pal5-shenjiang-slot01-helpers.jsonl`)
+confirmed live opacity `1.0` and active RenderWare alpha in all 38
+sampled atomic/phase groups. The plain observations used `0x6b0670`;
+the five bump atomics, including replay atomic 15, used `0x6afbe0`.
+The Rust reference matched the 14 paired groups and their 112 sampled
+draw states and did not predict a pair for the remaining groups.
+The opacity-gated helper and multi-mesh state carryover were established
+by code inspection, not observed in this rerun.
+
+The fixture produced no deferred mirror-skin rows for the player. The
+port only supplies `FullWaterPass` to PAL5Q; original PAL5 water uses
+the fallback quad and material mode `0`, below the full-water eligibility
+test (`> 2.5`). Mode `2.5` is for an authored Prequel mesh without a full pass.
+Its renderer therefore does not take the same deferred skin path as the
+retail quality-4 reflection. Do not treat the empty bucket as a replay
+admission result or simply enable the PAL5Q water path for PAL5 without
+checking the original game's reflection and refraction behavior.
+
+Original PAL5 shares the broad retail reflection quality ladder, not
+the entire Prequel water pipeline. Its mirror draws the sky before the
+quality gates (`0x8270a5`), uses the original far distance at quality
+4+ and scales it by `0.75` or `0.50` at qualities 3 or 2
+(`0x8270bb`–`0x827139`). Quality below 2 exits before reflected terrain
+(`0x827213`); quality 2 exits after terrain but before props, scene
+effects, NPCs, players, sun and the model queue flush (`0x827333`,
+`0x827440`–`0x827485`). The visible-water callback selects its low pixel
+shader at quality 1 or lower, independently of those producer branches
+(`0x73e108`–`0x73e12d`). These lower tiers are static branch findings,
+not captured device draws.
+
+The original callback binds bump, refraction and reflection textures to
+stages 0, 1 and 2, respectively (`0x73e212`–`0x73e25b`). Its high shader
+uses only those three samplers; the Prequel high shader uses a fourth
+coverage sampler. The installed low shader files are identical. In
+original PAL5 the refraction flag is a byte: it gates the water-clump
+mask traversal, not the subsequent raster transfer
+(`0x73af80`–`0x73aff9`). The two sampled-water rasters are created at
+half the camera raster width and height (`0x73cb29`–`0x73cbce`). A
+shared quality policy does not by itself establish the mask, blend,
+or refraction behavior needed for an original PAL5 Vulkan port.
+
+In the live quality-4 Shenjiang capture
+(`retail-pal5-shenjiang-water-device.jsonl`), all 24 visible-water draws
+bound a 256×256 bump raster and the two identified 640×400 scene
+rasters, with no stage-3 texture. A distinct mask mode issued another
+24 sampled draws with alpha-only writes, separate alpha blending
+(`ZERO` / `ZERO`), and a 1024×1024 texture on stage 1. Visible water
+instead wrote RGBA with `SRCALPHA` / `INVSRCALPHA` and separate alpha
+blending disabled. Both modes used alpha testing and `LESSEQUAL`
+without depth writes. State was read at the actual D3D9 indexed draw,
+after the deferred state cache flushed. The water-clump traversal and
+raster transfer were both observed with the refraction flag set. This
+does not identify the mask texture's content, alpha comparison, or
+refraction-off pixels.
+
+A same-process follow-up toggled only the runtime refraction byte and
+restored it (`retail-pal5-shenjiang-refract-{on,off,restored}.jsonl`).
+Mask-clump traversals were 302 / 0 / 308, but raster transfers were
+302 / 308 / 308. The alpha-only mask draw disappeared when the flag
+was off and returned when it was restored. Visible water
+continued to bind both half-resolution rasters and used identical
+device state in all three windows. With the flag on, the mask and
+visible draws both had alpha test `GREATEREQUAL 200`; the visible draw
+retained that state with refraction off. This is measured device state
+at Shenjiang, not a map-independent cutoff rule.
+
+The installed `refractiveMask` shader pair is position-only and emits
+constant alpha 1 without a texture fetch. The stage-1 raster seen at
+the mask draw is therefore not a coverage input to that shader.
+The native mode-1 traversal is inside the refraction stage, before
+the raster transfer; mode 2 draws visible water afterward
+(`0x73c360`–`0x73c463`). A Vulkan port should not replace this with
+PAL5Q's sampled shoreline mask. No pixel or target-content comparison
+was made in the on/off follow-up.
+
+A separate same-process readback (`retail-pal5-shenjiang-raster-{on,off,restored}.jsonl`)
+locked the 640×400 refraction raster for reading immediately after the
+native transfer and before visible water. Each setting yielded two
+32-bit samples. Across 72 main-view queue samples the camera was fixed;
+animation was not synchronized. With refraction on, 73,522 pixels had
+zero alpha; with it off, only 32 did. Restoring it brought the zero-alpha
+count back to 76,264 in both samples. The on/off comparison also changed
+RGB at 101,342 of 256,000 pixels and alpha at 158,486. The two samples
+within the on and off windows matched exactly; restored samples did not
+reproduce the original on pixels. This confirms that the transfer with
+refraction off still supplies scene color and nonconstant alpha, not a
+blank or opaque substitute. The unsynchronized comparison does not
+establish final water-pixel parity.
+
+The blend operation was measured separately at the indexed draw
+(`retail-pal5-shenjiang-mask-blend-{4,1,off,restored}.jsonl`).
+All 72 sampled mode-1 draws used separate alpha `ADD` with `ZERO`/`ZERO`,
+alpha-only writes, and `LESSEQUAL` without depth writes. The D3D9
+blend-factor value `1` denotes `ZERO`, not `ONE` (`2`). The installed
+mask shader outputs alpha one, but both blend factors zero it out and
+clear covered destination alpha. This permits distortion in the
+original water shaders and agrees with the higher zero-alpha count in
+the refraction-on raster.
+
+The optional call at `0x73af96` passes the selected water record's
+first pointer to `0x42e3b0`. The callee walks the clump's atomic list
+and dispatches only entries with render flag `0x04`. The visible-water
+stage uses the same call and record pointer (`0x73af34`); the manager's
+mode is the difference. The former trace label `refraction-world`
+therefore denotes the water-clump traversal, not a second traversal of
+the terrain, static props, or actors.
+
+In both original PAL5 water shaders the distorted refraction sample's
+alpha is the weight of the **undistorted** scene color: zero chooses
+distorted RGB and one chooses undistorted RGB. Both shaders output
+alpha one. The high shader then applies depth attenuation, reflection,
+and glint; the low shader mixes the refraction result with tinted
+reflection at equal weight. Neither uses the Prequel shoreline texture
+to set output alpha. The current original PAL5 Vulkan shader instead
+uses procedural body tint and partial output alpha, so adding a
+refraction texture binding alone would not bring it into parity.
+
+At quality 4, 72 Shenjiang device samples
+(`retail-pal5-shenjiang-constants-{on,off,restored}.jsonl`) had identical
+pixel registers and sampler state across all three refraction settings.
+Used register components were:
+
+| Register | Shenjiang value | Role in the high shader |
+| --- | --- | --- |
+| `c0.x` | `0.01` | Refraction UV perturbation scale |
+| `c1.x` | `0.025` | Reflection slope and UV perturbation scale |
+| `c2.x` | `150` | Depth attenuation scale |
+| `c3.rgb` | `(0.7, 1.1, 0.8)` | Glint tint |
+| `c4.rgb` | `(0.8, 1.1, 0.8)` | Tint of the transmitted contribution |
+| `c5.xyz` | `(0.2, 5, 0.03)` | Fresnel bias, exponent, and glint tuning |
+
+The first two values match the environment record's wave UV scale and
+wave speed, not its authored `RefrBump=0.0026` and `ReflBump=0.016`.
+The original callback uploads overlapping four-float reads from the
+water record (`0x73e33a`–`0x73e3be`); the extra uploaded components are
+not additional authored pixel parameters. All three live samplers were
+linear min/mag with no mip filtering; the bump sampler repeated and
+both scene samplers clamped. These are captured inputs for a separate
+original PAL5 port, not a match for the final rendered water.
+
+A fixed-camera Shenjiang capture at quality 4, forced 1, then restored 4
+(`retail-pal5-shenjiang-water-vertex-{4,1,restored}.jsonl`) verified 24
+visible-water indexed draws per setting. Vertex projection rows `c0..c3`
+were identical across all 72 draws. Vertex `c5` was
+`(0.0026, 0.016, clock, 0)`: the authored `RefrBump` drives scroll and
+`ReflBump` scales **local** XZ for the first bump tap
+(`0x73e1af`–`0x73e20f`). The vertex program takes the signed fractional
+part of `clock * 0.01` before applying scroll speed; for a positive
+clock it wraps every 100 clock units. The original Vulkan fallback uses
+world XZ and different coefficients, so it cannot supply this tap.
+
+The retail low pixel program is byte-identical to Prequel's, and the
+quality-1 visible draw uploaded `WaterColor = (0.7, 1.1, 0.8)` in pixel
+`c0.rgb`. The vertex program produces projective numerators equivalent
+to `((clip.x + clip.w) / 2, (clip.w - clip.y) / 2)` with `clip.w` as the
+divisor. The low shader adds the same normalized offset to the
+refraction and reflection lookups in retail. Any vertical flip for the
+Vulkan mirror must account for the different target orientation, not
+change the native refraction offset. With the refraction flag on,
+quality 1 still emitted mode-1 mask draws and bound both half-size scene
+rasters for visible water. Reusing the low pixel math therefore does
+not justify using Prequel's low-tier resource policy or skipping the
+original mask. This capture checks device inputs, not target contents
+or final pixel parity at quality 1.
+
+The original PAL5 Shenjiang mask and visible-water callbacks use the
+same authored grid (`retail-pal5-shenjiang-water-geometry.jsonl`).
+Both reported 441 vertices, 800 triangles, prelight and one UV set.
+Their ordered position-word checksum and local extrema matched the
+installed `Model\BuildingP5\water.dff`. The sampled atomic had identity
+local placement and a world basis scaled `(60, 1, 60)`, with origin
+approximately `(2501.7024, 1.26, 2730.5027)`. The authored environment
+position is `(2494.5044, 1.26, 2729.1096)`. The shared DFF's root frame
+already carries the offset `(7.19804, 0, 1.393158)` above its identity
+atomic child; that unscaled offset accounts for the live grid center
+within 0.001 world units. The agreement with the stored X/Z bounds
+midpoint in this view is not evidence that retail centers the grid
+from those bounds. The fallback quad is close in exterior extent but
+does not reproduce the native subdivision or local coordinate origin.
+This attribution does not compare index bytes.
+
+The original environment loader sends the water placement through
+the normal model frame setup (`0x73d19f`–`0x73d283`, `0x757510`).
+That setup scales the existing basis without scaling the DFF root
+translation (`0x757596` with combine mode 1), then applies world Y,
+X and Z rotations in that order (`0x75760d`, `0x75762d`, `0x75764d`
+with mode 2) and finally adds the authored position (`0x757662`).
+The world rotations also rotate the unscaled DFF offset. For the shared
+grid's identity root basis this means scaling the vertex, adding the
+DFF offset, rotating the result, then translating it by the map record.
+The loader stores the serialized min/max separately; do not use their
+midpoint as a transform input.
+
+An offline corpus check decoded 142 installed map environments with
+57 water records. The transformed shared grid matched all six stored
+bound faces within 0.01 map units for 50 records, including
+6 of the 13 rotated records. In each of the other seven rotated records,
+five faces still matched but one stored face was inside the transformed
+grid, by up to 38.64 units. This supports keeping the stored bounds
+separate from mesh placement, and rules out using them as conservative
+replacement mesh bounds. This is a static transform/corpus check; it
+does not establish live rotated draw coverage or final water pixels.
+
+Loading the existing Kuangfeng slot 26 captured the rotated water's
+root transform immediately after native model setup
+(`retail-pal5-kuangfeng-water-placement.jsonl`). The live model is
+role 29001, which `role_05.bin` resolves to `BuildingP5\water.dff`.
+The constructor receives the authored position, scale `(7, 5, 9)`,
+and rotation `(0, -100, 0)`. Its root origin is approximately
+`(2183.7761, 576.6146, 4543.6182)`. Rotating the unscaled DFF offset
+before adding the position reproduces that origin within 0.0001 map
+units; the scaled, rotated basis matches within 0.000001 per component.
+This confirms placement for a live nonuniform, yaw-rotated plane,
+without requiring a water draw. It does not validate multi-axis
+rotation live, mask coverage, or the final water pass.
+
+`YAOBOW_PAL5_AUTHORED_WATER_GRID=1` enables the original PAL5 geometry
+prototype. It resolves role 29001, requires the verified root/atomic
+frame layout, and uses the grid's authored positions, prelight and UVs.
+The entity transform applies the native placement above. If the asset
+is missing or its layout differs, Yaobow logs the failure and keeps the
+fallback quad. This switch changes only the original PAL5 geometry
+and transform: shader mode, depth/blend state, reflection/refraction
+scheduling, and PAL5Q remain unchanged. Mesh attribution alone does
+not make the current water compositing retail-accurate.
+Staged Shenjiang runs with the same asset installation and camera
+confirmed the default quad (`11244e71`) and the opt-in 441-vertex,
+800-triangle grid (`2acb7df5`). The rotated placement regression uses
+the captured Kuangfeng basis and origin. These are geometry checks,
+not matched retail images.
+
+The original main frame requests reflection before directional shadow
+rendering (`0x82213c`, `0x82216b`). It processes refraction and visible
+water at `0x822508`, before the ordinary model queue flush at `0x822538`.
+The original PAL5 target trace
+(`retail-pal5-shenjiang-targets-{on,off,restored}.jsonl`) captured two
+instances of each water stage per setting at quality 4:
+
+- The refraction helper did not clear or set either D3D9 target. It
+  issued one successful **linear** full-rect stretch from 1280×800 to
+  640×400 after the optional redraw. The earlier occupancy pass is
+  outside this helper and was not instrumented by this trace.
+- The mirror helper issued a full color/depth/stencil clear with
+  RGBA `(0, 128, 200, 255)`, bound a 640×400 color target, and issued
+  two successful point-filtered 640×400 full-rect transfers. The
+  trace did not identify the surfaces in those two transfers or prove
+  which surface was bound at the clear.
+
+The target sequences were identical with refraction off and restored,
+though the refraction mask traversal was absent when off.
+The existing Vulkan main-color snapshot is a candidate for the
+downsample step; it is not evidence that the whole PAL5Q preparation
+pass or full-resolution mirror target can be reused unchanged.
+
+The Vulkan linear downsample now belongs to the sampled destination
+target rather than the Prequel water-pass owner. It still restores the
+source color attachment layout and preserves the depth synchronization
+needed to resume the main pass. PAL5Q Mingzhou (`cc761aec`) exercised
+348 snapshots through the extracted operation without using the replay
+fallback. Original PAL5 does not yet request this copy.
+
+The Vulkan full-resolution mirror and half-resolution refraction
+resources are allocated independently from the compiled frame plan.
+The refraction owner retains the snapshot, mask, and replay fallback
+resources; the mirror owner keeps its sky and sun descriptors. This
+lets a future original PAL5 pass request a scene-color snapshot without
+allocating a Prequel-sized mirror. PAL5Q Mingzhou (`ac755667`) allocated
+each resource once and executed 352 snapshots.
+
+`YAOBOW_PAL5_REFRACTION_SNAPSHOT=1` enables an original-only diagnostic
+copy of the existing scene color before the first water draw. In staged
+Shenjiang (`4e065ea6`) it executed 111 snapshots with one refraction
+allocation and no extended mirror allocation. The flag-off control
+(`36bf1f5a`) allocated neither resource. PAL5Q Mingzhou (`7267b7c2`)
+still allocated both and ran 365 snapshots with the flag set.
+The copy by itself does not add a mask.
+`YAOBOW_PAL5_REFRACTION_MASK=1` additionally enables the original
+alpha-zero mask on this snapshot path when `YAOBOW_PAL5_AUTHORED_WATER_GRID=1`
+loads the retail grid and `[video] Refraction` is enabled. The mask
+writes only alpha and tests depth with `LESSEQUAL` without updating
+depth. PAL5Q's existing alpha-zero mask and all defaults are unchanged.
+In a same-build Shenjiang control, flag-off (`f2b4e0ec`) copied 157
+snapshots with no planar mask draw; flag-on (`a099da90`) copied 111
+snapshots and submitted 111 planar mask draws. Neither run allocated
+the extended reflection target. These counters establish submission,
+not an FPS comparison. A capture of the corrected alpha-zero build
+(`639f49e5`, event 3767) then verified the actual draw on the
+1258×909 `B8G8R8A8_UNORM` source attachment: RGB was bit-identical
+across the draw and 384,416 alpha bytes went to zero. Pixel history
+showed a passing sample going from 255 to zero and a depth-rejected
+sample retaining 255. These counts describe the full-size Vulkan
+attachment before downsampling, not a comparison to the half-size
+retail raster.
+
+A second paused Vulkan capture (`dc65c2f4`, mask 4045, blit 4048)
+matched the retail Shenjiang extent of 1280×800 and its 640×400
+refraction texture. Compared with a CPU 2×2 average of the actual
+Vulkan source, the GPU output differed by at most one byte in any
+BGRA channel. Projecting 59 visible grid probes using the captured
+Vulkan matrices and retail vertex constants moved them by less than
+0.05 full-size pixels in either axis. This checks the transfer and
+water projection, not equality of the source image.
+
+The 640×400 Vulkan texture had 81,460 zero-alpha texels versus 73,522
+and 76,264 in the retail on/restored windows. The zero-alpha sets
+overlapped at 69% and 70% intersection over union, versus 91% between
+the retail windows. Mean absolute channel differences for Vulkan
+versus retail were about 23 blue, 20–21 green, 16 red, and 35 alpha
+levels. The camera and extent matched, but cast and animation were
+not synchronized. The measured blit and water projection do not
+explain this difference; isolate the pre-copy scene and depth inputs
+before attributing it to any particular producer.
+
+`YAOBOW_PAL5_WATER_LOW=1` enables an experimental original PAL5 consumer
+at authored reflection quality 0–1, with the authored grid, reflection
+scope, and snapshot enabled. It uses the local grid's first bump tap
+with the original wrapped clock, the copied refraction image, and the
+sky-only reflection. It does not classify the water as Prequel harbor
+water. The low consumer follows `[video] Refraction` for mask
+submission, and falls back to the original color shader math if either
+scene texture is unavailable. It does not select a lower quality than
+the map requested, change PAL5Q's quality policy, or enable itself
+by default.
+
+At quality 1 with `[video] Refraction=1`, the flag-off Shenjiang
+control (`cf1ebfe7`) ran 254 snapshots and submitted no mask; the
+flag-on run (`cfb88d1f`) ran 225 snapshots and submitted 225 masks
+without allocating the extended mirror. These are activation controls,
+not final water-pixel parity or an FPS comparison.
+In the paused quality-1 capture (`96772e58`, visible draw 3714),
+RenderDoc confirmed both 640×400 scene textures and a 256×256 bump
+texture were bound. For pixel `(655,473)`, an independent CPU
+evaluation using the captured matrices and texture data matched the
+GPU RGB within `0.000008` and the shader output alpha was one. The
+capture clock was zero and the distorted refraction sample's alpha
+was one; this does not exercise scrolling or the fully distorted
+case.
+
+The surface-identity follow-up
+(`retail-pal5-shenjiang-target-identities.jsonl`) attributed the
+quality-4 clear to the **1280×800 scene target**, before the
+640×400 mirror scratch surface was bound. Sky, props and the
+model replay all drew into the scratch surface. Both point-filtered
+copies transfer the same scratch surface into the same sampled
+reflection texture: one after sky and before props, and one after
+the replay. In the retained samples the refraction downsample
+instead copied the scene target to the separate texture sampled
+by water. These identities were stable in both traced stage
+instances and all 24 visible-water binding samples. The second
+mirror copy overwrites the first for visible water, but this
+trace does not exclude other readers between the copies or cover
+the lower-quality branches. Do not copy the scene-target clear
+onto the Vulkan mirror target based on dimensions alone.
+
+The follow-up quality sweep
+(`retail-pal5-shenjiang-mirror-quality-{4,3,2,1,0,restored}.jsonl`)
+temporarily changed the runtime reflection quality at the same camera
+with refraction enabled. Both traced mirror instances at every setting
+still copied scratch into the eventual sampled reflection texture
+twice, including at the sky-only settings 0 and 1. Props and model
+replay appeared only at qualities 3 and 4. In all 12 traced instances
+the sampled reflection texture was absent from the pixel,
+displacement and vertex sampler slots after the first copy, and
+there were no bindings of that texture before the second copy.
+The second copy is therefore sufficient for the observed shader
+consumers in this fixture. A single final resolve or direct rendering
+into the sampled Vulkan image is a candidate; this is not a full
+non-shader resource-usage audit, a retail copy-suppression experiment,
+or a measured speedup.
+
+`YAOBOW_PAL5_HALF_REFLECTION=1` enables the original PAL5 planar
+target prototype independently of the authored grid. It uses half
+the active Vulkan scene width and height instead of the default
+512×512 extent, and renders directly into the sampled image.
+The swapchain retains both planar allocations when switching views
+so an earlier frame can finish using the other extent. The flag
+does not change PAL5Q's full-water resources, or the reflector's
+draw lists, shaders, clear color, and pass order. It does not
+implement original PAL5 refraction or establish final water parity.
+The staged Shenjiang run (`e9383e9a`) selected 629×454 for a
+1258×909 active scene; the paired flag-off run (`7e770cb5`) did not
+allocate the experimental target. PAL5Q Mingzhou (`ecaa455f`) also
+did not select it with the flag set.
+
+`YAOBOW_PAL5_REFLECT_BEFORE_SHADOWS=1` enables the original PAL5
+pass-order prototype. It moves the contiguous mirror pass group before
+the main shadow cascades, drops only the mirror's shadow-map dependency,
+and disables shadow-atlas sampling in that reflection. Main-scene
+shadow reads, mirror draw buckets, and water/refraction compositing
+are unchanged. Custom plans without the standard prefix are not moved.
+Staged Shenjiang flag-off/on runs (`7f5c280e`, `2453bdac`) confirmed the
+compiled order changed only when enabled while the main shadow draws
+remained active. PAL5Q Mingzhou (`c7dda014`) kept the existing order with
+the flag set. This checks execution order, not image parity.
+
+`YAOBOW_PAL5_REFLECTION_SCOPE=1` applies the retail quality ladder
+to the existing original PAL5 planar buckets. Qualities 0–1 keep only
+sky, quality 2 keeps sky and opaque terrain, and quality 3 and above
+keep sky plus the existing opaque and cutout candidates. The planar
+world projection uses the quality scale (0.50 at quality 2, 0.75 at 3,
+and 1.0 otherwise). Reflected sky draws use a separate camera with a
+50,000-unit far plane, matching original PAL5's temporary distance
+at `0x827057`–`0x827068`. The planar path allocates only the sky
+uniforms and descriptors it needs, not the Prequel water targets.
+At quality 2 or above, the planar pass also collects supported opaque
+and cutout objects outside the main frustum but inside the mirrored
+frustum, subject to the tier's terrain/world filter. It appends them
+to the regular reflection buckets without admitting them to the main
+view. Transparent skin replay and original refraction/shading remain
+unimplemented. Defaults and PAL5Q behavior are unchanged.
+The staged Shenjiang flag-on capture (`32288e79`) reported nonzero
+mirror-only staging; the flag-off control (`fcce943b`) reported none.
+A Vulkan fixture checks that a cutout rejected by the main view reaches
+the planar reflection bucket with its original transform.
+The same scope flag truncates the planar mirror height toward zero,
+matching the signed integer height the original mirror camera reads
+at `0x826f4b` and `0x826f66`. Early reflection admission, final mirror
+culling and the rendered mirror camera use that same plane. The water
+mesh itself stays at its authored elevation (1.26 in Shenjiang; its
+mirror plane is at 1). At quality 2 and above, the planar world camera
+supplies this height to clip-capable shaders. The CPU rejects an
+entirely submerged draw only when its base and any follow-up shaders
+honor the plane. Sky uses its separate, unclipped camera. This follows
+the native world-plane setup before terrain (`0x82723b`–`0x8272ff`)
+without reproducing the D3D9 plane transform and every retail callback.
+Final water-pixel parity is unverified.
+At full reflection quality only (3 and above), the original planar
+prototype also submits the existing sun background list with its own
+reflected camera, after reflected world draws. Retail calls its sun
+producer after players and before the model replay (`0x827468`–`0x827485`);
+the callback still checks whether a sun is enabled and loaded, and
+whether particle quality is at least 3 (`0x60bff0`–`0x60c038`).
+The Vulkan sun list does not require allocating Prequel water targets.
+In a staged quality-4 Kuangfeng view with water and authored sun
+model 3663, the compiled planar sun draw activated its separate
+camera with the scope flag (`ca25b1b0`), but not in the flag-off
+control (`b0941b67`). Shenjiang has no authored sun model in its
+environment record, so it is not a positive control for this draw.
+This does not add the missing transparent packet replay or establish
+matched sun pixels.
+The opted-in path also retains authored blended skybox materials in the
+sky bucket. Staged Shenjiang (`28db3f4f`) activated the separate sky
+camera; the flag-off control (`7aeb2eb9`) did not. This checks camera
+selection, not the reflected pixels.
 
 There is no identified attachment transition in the PAL5 slot 01
 capture. The Prequel title harbor's timed switch between wake effects
@@ -1466,8 +2508,8 @@ admitted set; keep node visibility, transform, and attachment updates
 independent of render admission. Do not assume the collision/grass
 `.ctr` tree is this retail render tree.
 
-`RADIANCE_RENDER_ROSTER=1` tests the first step in windowed Vulkan: reuse
-an ordered list of visible render producers until a structural, visibility,
+PAL5/PAL5Q windowed Vulkan scenes using the PAL5 scene preparer reuse
+an ordered list of visible render producers by default until a structural, visibility,
 or component-presence change. Transform-only nodes still contribute to
 the original depth-first ordinals, but are not visited on cache hits.
 Transforms, components, and pass admission are read live; offscreen and
@@ -1483,7 +2525,13 @@ and the rigid-group prefilter off. Collection plus discovery went from
 windows. FPS went from 38.80–41.29 to 42.06–43.92 at arrival and
 46.98–51.94 to 56.81–57.29 looking up. Live starts differed by up to
 76 visible nodes and two rendering components; these are throughput
-samples, not fixed-phase image parity. The roster remains opt-in. It
+samples, not fixed-phase image parity. A fixed-input Vulkan fixture
+compares ordered draws and preparation transforms after visibility,
+component, and attachment changes. Shushan on/off/off/on
+(`c3eb6860`, `e57933c2`, `e318e366`, `1b7910ab`) reproduced the lower
+collection cost at arrival, plaza, and look-up, though plaza FPS
+overlapped and the other views were near 60 FPS. To diagnose a regression,
+set `RADIANCE_RENDER_ROSTER=0` to restore the original walk. The roster
 removes repeated discovery but still sends every producer to bucketing;
 retail's independent spatial queries before candidate emission are not
 yet implemented.
@@ -1516,8 +2564,8 @@ the tree. Main, mirror and cascade queries share the new bounds; leaf
 membership and the original per-object tests remain unchanged. This
 does not make the existing tagged path eligible for Mingzhou or Shushan.
 
-The experimental `RADIANCE_PRODUCER_INDEX=1` uses that tree with
-`RADIANCE_RENDER_ROSTER=1` in windowed PAL5/PAL5Q Vulkan. Published
+The experimental `RADIANCE_PRODUCER_INDEX=1` uses that tree with the
+render roster in windowed PAL5/PAL5Q Vulkan. Published
 world changes, rendering replacements, and changed presentation state
 queue producer slots for refresh. Roster changes or invalidated rigid
 geometry rebuild membership. It unions the results of separate main,
@@ -1539,6 +2587,287 @@ went from 6.63–6.69 to 6.05–6.47 ms at arrival and 3.73–3.87 to
 matching camera did not fix the live animation phase. Keep the
 experiment opt-in. Component discovery still walks the compact roster;
 the tree bypasses the heavier candidate work, not the discovery walk.
+
+The same-state Vulkan fixture now compares the original walk, the cached
+roster, and the roster with the producer tree enabled. It checks ordered
+main and reflection draw identities, each cascade, and color and shadow
+instance matrices through movement, visibility, component changes, and
+child detach and reparenting. The indexed scratch state persists across comparisons, so
+moving a child exercises the existing tree's refit path. The fixture also
+checks a nonempty mirror-only draw list and switches between scenes
+with equal producer counts but different geometry before switching
+back, reusing the same renderer scratch state. This covers fixture draw output,
+not full-scene image parity.
+
+The opt-in tree now retains separate color and shadow admission bits.
+A producer admitted by the main or reflected view but missed by every
+cascade no longer stages shadow candidates. Unindexed producers keep
+both bits, and admitted casters still use the original per-object
+cascade tests. A Vulkan fixture verifies the color-only case with
+the separate early-shadow option disabled.
+
+The updated tree matched live ordered signatures, preparation inputs,
+and final pixels in both paused Mingzhou views (`b9359f94`). A separate
+live off/on pair (`e120e16b`, `7dd2f6fb`) staged about 4,730/3,673
+shadow candidates at arrival and 4,590/3,220 looking up; those counts
+measure the whole tree, not the incremental bit split. Bucketing
+was 7.52/7.09 and 5.01/4.32 ms/frame, with 38.90/39.08 and
+44.18/46.39 FPS respectively. The Shushan repeat (`64f56b6c`) stopped
+during map loading after a memory allocation failure. The single live
+pair is not enough to promote the tree.
+
+The opt-in tree also keeps mirror admission separate from main color
+admission. A producer admitted for another pass but outside all possible
+mirror frusta skips reflection-only staging. The final mirror frustum
+and water-plane tests still run for staged objects, and an unknown
+mirror set still bypasses the tree. Paused Mingzhou arrival and look-up
+matched ordered draw signatures, instance inputs, and final pixels
+(`5c10469a`). With the current defaults, tree-off/on/on/off runs
+(`5e7afe76`, `ef6c1c84`, `ddfcd970`, `84baa865`) cut arrival
+mirror staging from about 2,232 to 381 per frame while admitting about
+236. Arrival bucketing was 6.55–6.74 versus 5.84–6.01 ms/frame,
+and FPS was 44.62–45.40 versus 46.27–48.14. Look-up bucketing was
+3.78–3.88 versus 3.34–3.41 ms/frame, with both on runs near 60 FPS.
+This comparison measures the whole tree and does not isolate the
+incremental mirror bit.
+
+The updated tree also matched paused Shushan arrival, plaza and look-up
+draw signatures, instance inputs, and final pixels (`52901764`). With
+the same defaults, Shushan off/on/on/off runs (`3618ba6a`, `2893d912`,
+`b4f9cece`, `d16a6f8b`) reduced bucketing from 1.93–1.99 to 1.64 ms
+at arrival, 5.09–5.29 to 5.02–5.03 ms in the plaza, and 1.70–1.71 to
+1.44–1.49 ms looking up. Plaza mirror staging dropped from about 286
+to 126 entries/frame. All runs presented near 60 FPS, and total plaza
+render time did not improve consistently. The agent's request-to-ready
+transition took 1.84–3.53 s with the tree off and 1.85–1.87 s with it
+on; the two enabled transitions each rebuilt once and spent about
+0.9–1.0 ms in total tree update/query work during that window. The
+coarse readiness polling and first baseline's longer load preclude a
+load-speed claim. Keep the tree opt-in: Shushan confirms the bucketing
+savings, but not a repeatable end-to-end improvement.
+
+With the default SIMD bounds scan active, a new same-build Mingzhou
+arrival off/on/on/off series (`36fef648`, `d92ee540`, `ea7e817d`,
+`39331c3e`) measured **6.173 / 5.591 / 5.546 / 6.318 ms/frame** in
+bucketing and **45.68 / 46.57 / 46.86 / 45.14 FPS** at the same camera.
+The tree rejected 570–571 producers in the enabled samples' final
+frames, cost 0.057–0.059 ms/frame to update and query, and had no
+steady-state rebuilds. Exact alpha scan counts stayed near 60.2/frame
+and GPU frame time stayed within 3.69–3.78 ms. This confirms the benefit
+at CPU-bound Mingzhou independently of the scalar bounds scan. It does
+not replace the capped Shushan evidence or qualify a global default
+across both titles.
+
+`RADIANCE_BENCHMARK_IMMEDIATE_PRESENT=1` explicitly selects Vulkan
+`IMMEDIATE` presentation for throughput experiments. It can tear and
+fails at startup if the surface does not support it; without the flag,
+normal mailbox/FIFO selection is unchanged. With immediate presentation
+confirmed, Shushan plaza tree off/on/on/off (`7250adb5`, `907c76af`,
+`740bb89c`, `2015fead`) measured **62.39 / 64.02 / 65.64 / 65.61 FPS**
+and **4.263 / 4.097 / 3.994 / 4.086 ms/frame** in bucketing. Both enabled
+runs rejected 94 producers in the final frame and had no steady-state
+rebuilds. Each enabled transition rebuilt once, and all four
+request-to-ready times were within 1.81–1.86 s. The final baseline was
+effectively tied with the faster enabled sample despite clearing 60 FPS.
+Keep the producer tree opt-in; removing the presentation cap did not
+isolate an end-to-end gain at this plaza camera.
+
+Original PAL5 also showed no repeatable end-to-end gain in two
+same-build immediate-present series at fixed cameras. Kuangfeng's
+mountain path (`ddeb40d6`, `f7cad78c`, `6507426e`, `92d9c219`) measured
+**54.93 / 59.37 / 58.26 / 58.73 FPS** off/on/on/off; bucketing was
+8.488 / 8.215 / 8.148 / 8.273 ms/frame. The staged Shenjiang view
+(`31c640a7`, `648963cc`, `42bd1f48`, `d7d8bbd0`) measured
+**225.07 / 261.77 / 267.02 / 272.91 FPS** with bucketing at
+1.574 / 1.232 / 1.239 / 1.279 ms/frame. Enabled runs rejected 353 and
+410 producers respectively in their final frames, with no steady-state
+rebuilds. The faster baseline in each series overlaps or beats an
+enabled run. Neither series synchronizes animation phase, and the
+Shenjiang fixture is not a native save import. The tree remains opt-in
+in both games; Mingzhou's result does not justify a global default.
+
+The paused pose-demand census now joins actor nodes to the main buckets,
+all mirror buckets and shadow cascade buckets. Counting captured actors
+with a playing armature and a nonempty palette, PAL5 Kuangfeng (`7a24ce0c`)
+had 10: eight linked to main and shadow, one to shadow only, and one
+without a linked bucket. PAL5Q Mingzhou arrival (`f05f8dde`) had 164:
+81 linked to shadow only, 33 to mirror and shadow but not main, and
+47 without a linked bucket. Looking up removed main and mirror links
+but still left 81 shadow-only actors. PAL5Q Shushan plaza (`319edc03`)
+had 87: 25 without a linked bucket and four linked to shadow only.
+Shushan arrival and look-up had 86/87 and 85/86 without a linked bucket,
+respectively.
+
+These are actor-level bucket observations, not a count of independent
+rigs, final device submissions, or actual bone reads. A missing link
+does not rule out shared render ownership, sockets, effects, gameplay
+or a future view. In particular, main-view visibility alone would miss
+114 of the linked Mingzhou arrival actors. No pose work is skipped by
+this diagnostic.
+
+The structural follow-up counted valid compact tick and publication
+plans among actors with no linked bucket. PAL5 Kuangfeng (`bfcb5d29`)
+had none; PAL5Q Mingzhou (`37a2a416`) had 40 at arrival and 70 looking up;
+PAL5Q Shushan (`2af2e457`) had 77 at arrival, 17 at the plaza, and 76
+looking up. Shushan arrival also had one unlinked playing actor with an
+observable structural dependent (a mirrored frame with a render
+component or non-mirrored child, or a child of a detached palette bone).
+These counts describe the captured root armatures only.
+
+The DFF loader binds detached bones to scene-graph mirror frames, and
+the armature copies their local matrices separately from detached world
+publication. PAL5/PAL5Q field weapons and ref-items attach to socket
+frames; point lights can retain a socket as their anchor; projectile
+effects can resolve and read a socket's world transform directly. These
+paths are not gated by the actor's main bucket. No child or render
+component on a mirrored frame does not exclude these direct reads.
+Separate live timing captures measured bone sampling, detached world
+propagation, and frame mirrors at about 2.94/0.99/0.49 ms/frame in
+Mingzhou (`bdd81233`) and 2.51/0.85/0.48 ms/frame in Shushan plaza
+(`7250adb5`). These are whole-view totals, not the cost attributable to
+the unlinked actors or a forecast of savings from deferral.
+
+An opt-in per-armature timing census counted work over 60 fixed animation
+steps at each frozen camera. The table counts only root armatures with
+valid compact tick and publication plans, no linked main/mirror/shadow
+bucket at either endpoint, and no observed structural dependents at
+either endpoint. Publication time includes the frame-mirror copies.
+
+| View | Matching armatures | Tick / publication (ms per step) |
+| --- | ---: | ---: |
+| PAL5 Kuangfeng (`20eacc6f`) | 0 | — |
+| PAL5Q Mingzhou arrival (`d26faaa8`) | 40 | 0.996 / 0.632 |
+| PAL5Q Mingzhou look-up (`d26faaa8`) | 70 | 1.328 / 0.709 |
+| PAL5Q Shushan arrival (`b45ccb50`) | 76 | 2.055 / 1.103 |
+| PAL5Q Shushan plaza (`b45ccb50`) | 17 | 0.419 / 0.212 |
+| PAL5Q Shushan look-up (`b45ccb50`) | 76 | 1.965 / 0.994 |
+
+Every timed root in these captures ran exactly 60 ticks and 60
+publications. The bucket memberships were sampled at the endpoints,
+not at every intermediate frame; the results include timer overhead
+and do not check direct socket/transform reads or nested armatures.
+These are measured CPU costs for a candidate group, not demonstrated
+savings or proof that the group can defer its pose.
+
+A follow-up captured bucket membership after each of 60 individual
+animation steps at fixed cameras. None of the endpoint candidates
+acquired a main, mirror, or shadow link at an intermediate sample:
+40 at Mingzhou arrival (`eb19c5d6`), 76 at Shushan arrival (`736b9497`),
+and 17 at Shushan plaza (`2dbb3cde`). Their compact eligibility and
+observed structural-dependent flags were also unchanged. Per-armature
+tick and publication counters confirmed one update per step; the
+presentation counter can advance on paused frames and was not used
+to count animation steps. These remain bucket observations for the
+sampled views, not coverage of direct bone reads or moving cameras.
+
+The opt-in pose census also counts projectile endpoint and anchored-light
+world-transform reads on registered mirrored bone frames. Both counters
+were zero for the captured roots over 60 steps at Mingzhou arrival
+(`dda01952`, 172 roots with counters) and Shushan arrival (`d5a7bed8`,
+88 roots). These idle field fixtures did not exercise those paths.
+Other readers and writes are not counted: for example, NPC head rotation
+can resolve the mirrored head frame and retain its HAnim component.
+The zero counts do not establish that the candidate poses can be deferred.
+
+Controlled fixtures exercised the actual projectile endpoint resolver and
+scene light resolver with registered mirror frames and no draw buckets.
+With the census enabled, each attributed one read to the correct
+armature; falling back to the actor origin did not increment either
+counter. World positions were unchanged with counting disabled. These
+are positive checks of the instrumentation, not observations from a
+retail or live scripted effect scene.
+
+The renderer also has an earlier pose consumer: `CoreEntity::update_tree`
+advances the detached armature before visiting child meshes and dispatches
+its events after the child update. `SkinnedMeshComponent::on_updating`
+reads published bone world transforms and refreshes the skin palette
+before submitting a pending pose. Vulkan uses that pending palette for
+its conservative posed bounds *before* deciding main, mirror, and shadow
+admission. Moving publication after the final bucket decision would
+therefore be circular with the current bounds path. A deferral experiment
+needs either admission independent of the current palette or a separate
+pose-preparation boundary that still supplies it before culling; it must
+also preserve the scene-graph mirror updates and event order.
+
+Per-armature instrumentation separated eager palette refresh from bone
+ticks and publication over 60 fixed animation steps. For compact roots
+with no linked bucket or structural dependent at either endpoint, the
+palette loop alone measured:
+
+| PAL5Q view | Roots | ms/step | Joint visits/step | Matrix rebuilds/step |
+| --- | ---: | ---: | ---: | ---: |
+| Mingzhou arrival (`c8c35970`) | 40 | 0.179 | 6,302 | 4,770 |
+| Shushan arrival (`5574f5d5`) | 76 | 0.408 | 28,628 | 10,620 |
+| Shushan plaza (`647ed333`) | 17 | 0.109 | 6,589 | 2,631 |
+
+PAL5 Kuangfeng (`c127ed4c`) had no compact roots in that group. Joint
+visits include revision hits across mesh consumers, while a rebuild
+does not necessarily change the resulting matrix. The timings exclude
+posed bounds and vertex deformation. They show eager work even with
+no linked bucket, but not how much could be removed without changing
+pass admission.
+
+The same census now separates nonempty refresh calls where every joint
+revision hits. Across all timed roots, these scans cost only about
+**0.050 ms/step** at Mingzhou arrival (`032b64ca`), **0.071 ms/step**
+at Shushan arrival (`70707d0e`), and **0.063 ms/step** at Shushan plaza
+(`0f86da79`). The compact, unlinked groups accounted for 0.006, 0.067,
+and 0.013 ms/step, respectively. Shushan arrival's unlinked group
+made about 17,798 joint visits per step in all-hit scans, but those
+visits were cheap relative to palette refreshes that rebuilt matrices.
+The measurement includes timer overhead, and all-hit scans are not
+necessarily duplicate reads of a shared palette. It does not justify
+adding a pose-generation cache solely to bypass those scans.
+
+A lane-parallel x86-64 palette matrix multiply matched the scalar
+matrix bits in 1,709,591 live comparisons in PAL5 (`0689a8ef`) and
+3,628,442 in PAL5Q (`8a5fada0`). It did not materially reduce palette
+refresh time. For Shushan arrival's 76 unlinked compact roots, scalar /
+SIMD / SIMD / scalar (`48039578`, `3266f66c`, `69fbbda8`, `22b880de`)
+measured **0.503 / 0.488 / 0.505 / 0.508 ms/step**, with 28,628 joint
+visits and about 10,620 rebuilds per step. The trial was removed; it
+neither avoids matrix rebuilds nor changes pose timing.
+
+The authored DFF morph sphere is not a drop-in pre-pose bound. A
+diagnostic compared its local AABB with already computed exact weighted
+alpha AABBs over 60 animation steps. Escapes occurred in **540/540**
+samples in PAL5 Kuangfeng (`084acfba`), **3,221/3,221** in PAL5Q Mingzhou
+arrival (`65d9ed9e`), and **12,060/12,300** in Shushan plaza (`e1839c17`).
+Process-wide peak face excess was about 37, 146, and 167 local units,
+respectively, including frames outside the step interval. These are
+updated draw samples, not distinct meshes or observed false culls.
+The comparison rejects direct reuse of the stored sphere in the current
+pose space; it does not qualify a different coordinate mapping or a
+clip-wide conservative bound.
+
+Paused, same-process off/on/off captures now cover three exterior maps.
+All captures matched pixel for pixel with unchanged actor-pose inventories.
+The tree actually rejected producers while enabled: 355 in PAL5 Kuangfeng
+(`46ab631c`), 570/875 in PAL5Q Mingzhou arrival/look-up (`42e563f9`),
+and 460/91/418 in PAL5Q Shushan arrival/plaza/look-up (`3654bae8`).
+The off/off control also matched in each view. These are final presented
+images from the sampled views; they do not expose every individual pass's
+live draw order or prove parity for all locations or animation phases.
+Follow-up off/on/off captures in PAL5 Kuangfeng (`20050315`) and
+PAL5Q Shushan (`20849c77`, arrival/plaza/look-up) also matched live
+ordered main, reflection, and per-cascade shadow bucket signatures
+and per-instance preparation inputs. The tree rejected 353, 460, 91,
+and 418 producers respectively; the final images still matched exactly.
+
+A current-default Mingzhou timing comparison (`93ed5514`, `5255a1ac`,
+`6e944e34`, `72722400`; off/on/on/off) yielded lower bucketing ranges
+at both cameras, but no repeatable throughput lift: arrival was
+22.54/22.51/24.72/24.87 FPS and look-up 30.13/28.48/33.29/32.43 FPS.
+These runs were slower than the earlier live samples with substantial
+variation in scene update cost. The companion Shushan series stopped
+after one baseline when a game-thread command timed out; it supplies
+no paired performance result. Keep the tree opt-in.
+
+The out-of-view fixture also checks staging itself with the separate
+early shadow filter disabled: the tree must suppress the ordinary caster
+before staging, while the deferred fallback must still stage it for the
+final cascade tests. This prevents passing the draw comparison merely
+by silently bypassing the tree.
 
 The Shushan on/off pair (`970817a6`, `94c81461`) refreshed about 12
 producers per frame and did not rebuild during sampling. The tree
@@ -2815,6 +4144,16 @@ The port applies those offsets after NPC motion, before updating the player
 carrier and camera. It clears links when their carrier is removed or
 replaced. Native attachment serialization and exact per-actor tick timing
 for chained attachments are outside this route.
+
+Carried field actors still publish skin-packet translation through
+the ordinary actor setter: PAL5 player `0x7fb399` → `0x7a8670`,
+PAL5Q player `0x82aa1a` and NPC `0x810208` → `0x7ac6e0`.
+When a skin lead exists, these setters update the packet matrix;
+the carry link does not replace their placement matrix with the
+carrier's clump or socket matrix. This is separate from a mounted
+model or effect's own placement. The paused source capture records
+`container_is_actor` by transform identity to distinguish such a
+separate model container even when its matrix matches the actor.
 
 Outside cutscene skip, `npc.RunTo` and `npc.DashTo` both truncate X/Z, ground
 the target, and select the same run task (PAL5 `0x8765b0`/`0x876850`;
