@@ -93,17 +93,20 @@ impl PipelineManager {
         material: &VulkanMaterial,
         split_tail: bool,
         weighted: bool,
+        alpha_override: Option<SkinAlphaPass>,
     ) -> (MaterialKey, bool, bool, SkinAlphaPass, bool) {
-        let alpha = match (
-            self.strict_alpha_coverage(material),
-            self.skin_alpha_split(material),
-        ) {
-            (Some(reference), _) if split_tail => SkinAlphaPass::StrictBlend(reference),
-            (Some(reference), _) => SkinAlphaPass::StrictCoverage(reference),
-            (None, Some(reference)) if split_tail => SkinAlphaPass::DepthRead(reference),
-            (None, Some(reference)) => SkinAlphaPass::DepthWrite(reference),
-            (None, None) => SkinAlphaPass::Unsplit,
-        };
+        let alpha = alpha_override.unwrap_or_else(|| {
+            match (
+                self.strict_alpha_coverage(material),
+                self.skin_alpha_split(material),
+            ) {
+                (Some(reference), _) if split_tail => SkinAlphaPass::StrictBlend(reference),
+                (Some(reference), _) => SkinAlphaPass::StrictCoverage(reference),
+                (None, Some(reference)) if split_tail => SkinAlphaPass::DepthRead(reference),
+                (None, Some(reference)) => SkinAlphaPass::DepthWrite(reference),
+                (None, None) => SkinAlphaPass::Unsplit,
+            }
+        });
         (
             *material.key(),
             self.scatter_source,
@@ -118,7 +121,7 @@ impl PipelineManager {
     }
 
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
-        self.pipeline_for_draw(material, false, false)
+        self.pipeline_for_draw(material, false, false, None)
     }
 
     pub(super) fn pipeline_for_draw(
@@ -126,8 +129,9 @@ impl PipelineManager {
         material: &VulkanMaterial,
         split_tail: bool,
         weighted: bool,
+        alpha_override: Option<SkinAlphaPass>,
     ) -> &Pipeline {
-        let key = self.pipeline_key(material, split_tail, weighted);
+        let key = self.pipeline_key(material, split_tail, weighted, alpha_override);
         let (_, scatter_source, _, skin_alpha_pass, _) = key;
         if !self.pipelines.contains_key(&key) {
             self.pipelines.insert(
@@ -158,7 +162,7 @@ impl PipelineManager {
         program: &'static ProgramDesc,
         layout: vk::DescriptorSetLayout,
     ) -> &Pipeline {
-        let alpha = self.pipeline_key(material, split_tail, weighted).3;
+        let alpha = self.pipeline_key(material, split_tail, weighted, None).3;
         self.projected_pipelines
             .entry((*material.key(), program.key(), alpha, weighted))
             .or_insert_with(|| {

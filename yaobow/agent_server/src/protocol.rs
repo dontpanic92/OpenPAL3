@@ -617,10 +617,30 @@ pub struct SkinDrawSource {
     pub geometry_index: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CapturedBucketDraw {
     pub bucket_index: usize,
     pub object_index: usize,
+    /// Camera-distance input before sort policy, not the complete sort key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_distance_sq: Option<f32>,
+    /// Candidate AABB for this bucket, when available. Not a packet sort point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_bounds: Option<([f32; 3], [f32; 3])>,
+    /// Whether a deferred mirror row came from the mirror-only staging list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapturedPlanarDraw {
+    pub draw_index: usize,
+    pub object_index: usize,
+    pub list: String,
+    pub index_count: u32,
+    pub material_blend: String,
+    pub material_depth: String,
+    pub split_tail: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -639,6 +659,8 @@ pub struct PoseNode {
     pub main_transparent_draws: Vec<CapturedBucketDraw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirror_deferred_skin_draws: Vec<CapturedBucketDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planar_mirror_draws: Vec<CapturedPlanarDraw>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_other_mirror_bucket: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

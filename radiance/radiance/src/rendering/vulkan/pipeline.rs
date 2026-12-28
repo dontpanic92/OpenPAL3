@@ -19,6 +19,10 @@ pub struct Pipeline {
 pub(super) enum SkinAlphaPass {
     Unsplit,
     DepthWrite(u8),
+    UntestedDepthWrite,
+    Immediate(Option<u8>),
+    ImmediateLegacyAlpha,
+    ImmediateUntestedLegacyBlend,
     DepthRead(u8),
     StrictCoverage(u8),
     StrictBlend(u8),
@@ -62,13 +66,19 @@ impl Pipeline {
         let mut key = *material.key();
         key.depth = match skin_alpha_pass {
             SkinAlphaPass::Unsplit => key.depth,
-            SkinAlphaPass::DepthWrite(_) => DepthMode::TestWriteLessEqual,
+            SkinAlphaPass::DepthWrite(_)
+            | SkinAlphaPass::UntestedDepthWrite
+            | SkinAlphaPass::Immediate(_)
+            | SkinAlphaPass::ImmediateLegacyAlpha
+            | SkinAlphaPass::ImmediateUntestedLegacyBlend => DepthMode::TestWriteLessEqual,
             SkinAlphaPass::DepthRead(_) => DepthMode::TestOnlyLessEqual,
             SkinAlphaPass::StrictCoverage(_) => DepthMode::TestWrite,
             SkinAlphaPass::StrictBlend(_) => DepthMode::TestOnly,
         };
         if matches!(skin_alpha_pass, SkinAlphaPass::StrictCoverage(_)) {
             key.blend = BlendMode::Opaque;
+        } else if matches!(skin_alpha_pass, SkinAlphaPass::Immediate(_)) {
+            key.blend = BlendMode::AlphaBlend;
         }
         let pipeline = Self::create_pipeline(
             &device,
@@ -137,10 +147,23 @@ impl Pipeline {
         // appended dynamically so game programs may use arbitrary non-reserved IDs.
         let alpha_blend = key.blend == BlendMode::AlphaBlend;
         let depth_writing_blend = alpha_blend && key.depth == DepthMode::TestWriteLessEqual;
-        let alpha_test_value = u32::from(key.blend == BlendMode::AlphaTest || depth_writing_blend);
+        let alpha_test_value = u32::from(
+            (key.blend == BlendMode::AlphaTest || depth_writing_blend)
+                && !matches!(
+                    skin_alpha_pass,
+                    SkinAlphaPass::UntestedDepthWrite
+                        | SkinAlphaPass::Immediate(None)
+                        | SkinAlphaPass::ImmediateUntestedLegacyBlend
+                ),
+        );
         let alpha_blend_value = u32::from(alpha_blend);
         let skin_alpha_ref = match skin_alpha_pass {
-            SkinAlphaPass::Unsplit => 0,
+            SkinAlphaPass::Unsplit | SkinAlphaPass::ImmediateLegacyAlpha => 0,
+            SkinAlphaPass::UntestedDepthWrite => 256,
+            // Separate immediate overrides from the split references: the
+            // bump shader does not participate in split alpha testing.
+            SkinAlphaPass::Immediate(reference) => 512 + reference.map_or(256, i32::from),
+            SkinAlphaPass::ImmediateUntestedLegacyBlend => 768,
             SkinAlphaPass::DepthWrite(reference) | SkinAlphaPass::StrictCoverage(reference) => {
                 i32::from(reference)
             }

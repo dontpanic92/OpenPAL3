@@ -7,7 +7,18 @@
 //! - Slot 3 (`1072`): `pal5PrelitSun` — `[r, g, b, 0.0]` when active, `[0; 4]` otherwise
 //! - Slot 4 (`1088`): `[gloss_specular, unshadowed_skin_ambient_scale, 0.0, unshadowed_override_enabled]`
 
-use radiance::scene::SceneLighting;
+use crosscom::ComRc;
+use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
+use radiance::components::mesh::StaticMeshComponent;
+use radiance::rendering::{
+    ImmediatePacketMember, MainImmediateProbe, ReflectionImmediateProbe,
+    ReflectionImmediateSectionsProbe, ReflectionPacketProbe, ReflectionSectionRaster,
+    TransparentPacketMember, TransparentPacketNeighborProbe, TransparentPacketProbe,
+};
+use radiance::scene::{Camera, CoreEntity, SceneLighting};
+
+use super::alpha_queue::{AlphaQueue, LiveSortKey, SortKey, rigid_sort_point};
+use crate::loaders::dff::{Pal5SkinAtomicSource, Pal5SkinSectionSource};
 
 /// Lighting overrides for PAL5 scenes without sun shadows (e.g. retail PAL5).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -94,6 +105,314 @@ pub struct Pal5ScenePreparer {
     reflect_before_shadows: bool,
     scoped_planar_reflection: bool,
     planar_refraction_snapshot: bool,
+    shenjiang_replay_probe: bool,
+    shenjiang_mirror_probe: bool,
+    shenjiang_immediate_probe: bool,
+    shenjiang_main_immediate_probe: bool,
+    harbor_hull_immediate_probe: bool,
+    harbor_hull_probe_control: Option<std::ffi::OsString>,
+    shushan_mixed_probe: Option<ShushanMixedKey>,
+}
+
+struct AlphaReplayPlayer;
+struct ShushanMixedMarker([f32; 3]);
+
+#[derive(Clone, Copy)]
+enum ShushanMixedKey {
+    Packet,
+    ClosedPacket,
+    Centroid,
+}
+
+const SHENJIANG_REPLAY: [usize; 9] = [4, 6, 8, 9, 11, 13, 15, 16, 25];
+const SHENJIANG_IMMEDIATE: [usize; 10] = [17, 14, 12, 10, 7, 5, 3, 2, 1, 0];
+
+fn shenjiang_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHENJIANG_REPLAY_PROBE").is_some_and(|v| v == "1")
+}
+
+fn shenjiang_mirror_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHENJIANG_MIRROR_PROBE").is_some_and(|v| v == "1")
+}
+
+fn shenjiang_immediate_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHENJIANG_IMMEDIATE_PROBE").is_some_and(|v| v == "1")
+}
+
+fn shenjiang_main_immediate_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHENJIANG_MAIN_IMMEDIATE_PROBE").is_some_and(|v| v == "1")
+}
+
+fn shushan_mixed_probe() -> Option<ShushanMixedKey> {
+    let mode = std::env::var_os("YAOBOW_PAL5_SHUSHAN_MIXED_PROBE")?;
+    if mode == "packet" {
+        Some(ShushanMixedKey::Packet)
+    } else if mode == "closed-packet" {
+        Some(ShushanMixedKey::ClosedPacket)
+    } else if mode == "centroid" {
+        Some(ShushanMixedKey::Centroid)
+    } else {
+        None
+    }
+}
+
+/// Mark the traced player clump before attachments are mounted.
+pub fn mark_alpha_replay_player(player: &ComRc<IEntity>) {
+    if (!shenjiang_probe_enabled()
+        && !shenjiang_mirror_probe_enabled()
+        && !shenjiang_immediate_probe_enabled()
+        && !shenjiang_main_immediate_probe_enabled()
+        && shushan_mixed_probe().is_none())
+        || !player
+            .name()
+            .eq_ignore_ascii_case("/Model/NpcP5/tangyoyo/tangyurou.dff")
+    {
+        return;
+    }
+    let container = player.transform();
+    let marker = std::rc::Rc::new(AlphaReplayPlayer);
+    let mut pending = player.children();
+    while let Some(node) = pending.pop() {
+        pending.extend(node.children());
+        let entity = node.inner::<CoreEntity>();
+        if entity
+            .user_data::<Pal5SkinAtomicSource>()
+            .is_some_and(|source| {
+                source.clump.clump_index == 0
+                    && source.clump.atomics.len() == 27
+                    && source.clump.placement.as_ref().is_some_and(|placement| {
+                        placement.container.as_ptr() == std::rc::Rc::as_ptr(&container)
+                    })
+            })
+        {
+            entity.set_user_data(Some(marker.clone()));
+        }
+    }
+}
+
+pub(super) fn mark_shushan_mixed_marker(model: &ComRc<IEntity>) {
+    if shushan_mixed_probe().is_some() {
+        let mut tagged = false;
+        let mut pending = vec![model.clone()];
+        while let Some(node) = pending.pop() {
+            pending.extend(node.children());
+            let Some(mesh) = node.get_component(IStaticMeshComponent::uuid()) else {
+                continue;
+            };
+            let Some(sphere) = mesh.inner::<StaticMeshComponent>().model_sphere() else {
+                continue;
+            };
+            if !sphere.center.into_iter().all(f32::is_finite) {
+                continue;
+            }
+            node.inner::<CoreEntity>()
+                .set_user_data(Some(std::rc::Rc::new(ShushanMixedMarker(sphere.center))));
+            tagged = true;
+        }
+        if !tagged {
+            log::warn!("PAL5 Shushan mixed queue probe: marker has no valid rigid mesh sphere");
+        }
+    }
+}
+
+fn shenjiang_replay_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<TransparentPacketMember> {
+    shenjiang_replay_member_for_view(entity, camera, None)
+}
+
+fn shenjiang_mirror_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+    water_y: Option<f32>,
+) -> Option<TransparentPacketMember> {
+    water_y.is_none_or(|y| y == 1.0).then_some(())?;
+    shenjiang_replay_member_for_view(entity, camera, water_y)
+}
+
+fn shenjiang_replay_member_for_view(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+    mirror_y: Option<f32>,
+) -> Option<TransparentPacketMember> {
+    let (packet, atomic, point, eye) = shenjiang_packet_fixture(entity, camera)?;
+    let rank = SHENJIANG_REPLAY.iter().position(|&i| i == atomic)?;
+    let distance = SortKey::from_point(
+        0,
+        point,
+        mirror_y.map_or(eye, |y| [eye[0], 2.0 * y - eye[1], eye[2]]),
+    )
+    .distance();
+    Some(TransparentPacketMember {
+        packet,
+        count: SHENJIANG_REPLAY.len(),
+        rank,
+        distance,
+        untested_alpha_head: matches!(atomic, 6 | 8 | 13),
+    })
+}
+
+fn shenjiang_immediate_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+    water_y: Option<f32>,
+) -> Option<ImmediatePacketMember> {
+    water_y.is_none_or(|y| y == 1.0).then_some(())?;
+    shenjiang_main_immediate_member(entity, camera)
+}
+
+fn shenjiang_main_immediate_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ImmediatePacketMember> {
+    let (packet, atomic, _, _) = shenjiang_packet_fixture(entity, camera)?;
+    Some(ImmediatePacketMember {
+        packet,
+        count: SHENJIANG_IMMEDIATE.len(),
+        rank: SHENJIANG_IMMEDIATE.iter().position(|&i| i == atomic)?,
+        alpha_ref: (!matches!(atomic, 1 | 2 | 5 | 14)).then_some(200),
+    })
+}
+
+fn harbor_hull_immediate_section(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+    water_y: Option<f32>,
+) -> Option<ImmediatePacketMember> {
+    let eye = camera.transform().position();
+    if water_y.is_some_and(|y| y != 10.0)
+        || !near([eye.x, eye.y, eye.z], [7754.7124, 258.57623, 2848.5762])
+    {
+        return None;
+    }
+    let entity = entity.inner::<CoreEntity>();
+    let source = entity.user_data::<Pal5SkinAtomicSource>()?;
+    let section = usize::from(entity.user_data::<Pal5SkinSectionSource>()?.0);
+    let placement = source.clump.placement.as_ref()?;
+    let point = placement.container.upgrade()?.borrow().position();
+    if source.clump.clump_index != 0
+        || source.clump.atomics.len() != 8
+        || source.atomic_index as u32 != source.geometry_index
+        || !near([point.x, point.y, point.z], [7180.0, -40.0, 4245.0])
+    {
+        return None;
+    }
+    let (first_rank, sections) = match source.atomic_index {
+        1 => (0, 67),
+        0 => (67, 5),
+        _ => return None,
+    };
+    if section >= sections {
+        return None;
+    }
+    Some(ImmediatePacketMember {
+        packet: std::rc::Rc::as_ptr(&source.clump) as usize,
+        count: 72,
+        rank: first_rank + section,
+        alpha_ref: None,
+    })
+}
+
+type ShenjiangPacketFixture = (usize, usize, [f32; 3], [f32; 3]);
+
+fn shenjiang_packet_fixture(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ShenjiangPacketFixture> {
+    let fixture @ (_, _, point, eye) = player_packet_fixture(entity, camera)?;
+    if !near(point, [2218.5393, 0.14829, 4487.0225])
+        || !near(eye, [2406.0056, 114.18489, 4577.5234])
+    {
+        return None;
+    }
+    Some(fixture)
+}
+
+fn near(point: [f32; 3], expected: [f32; 3]) -> bool {
+    point
+        .into_iter()
+        .zip(expected)
+        .all(|(a, b)| (a - b).abs() < 0.1)
+}
+
+fn player_packet_fixture(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ShenjiangPacketFixture> {
+    let entity = entity.inner::<CoreEntity>();
+    let marker = entity.user_data::<AlphaReplayPlayer>()?;
+    let source = entity.user_data::<Pal5SkinAtomicSource>()?;
+    let placement = source.clump.placement.as_ref()?;
+    let root = placement.root.as_ref()?;
+    // The attributed control has zero saved/current root translation and a
+    // top-level actor. Do not extrapolate its point to mounted or moved roots.
+    let current_root = root.current_local.upgrade()?;
+    let current_root = current_root.borrow();
+    if (0..3)
+        .any(|axis| root.authored_local[axis][3] != 0.0 || current_root.matrix()[axis][3] != 0.0)
+    {
+        return None;
+    }
+    let container = placement.container.upgrade()?;
+    let point = container.borrow().position();
+    let point = [point.x, point.y, point.z];
+    let eye = camera.transform().matrix();
+    let eye = [eye[0][3], eye[1][3], eye[2][3]];
+    Some((
+        std::rc::Rc::as_ptr(&marker) as usize,
+        source.atomic_index,
+        point,
+        eye,
+    ))
+}
+
+fn shushan_packet_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<TransparentPacketMember> {
+    let (packet, atomic, point, eye) = player_packet_fixture(entity, camera)?;
+    if !near(point, [4527.2524, 0.0, 2541.656]) || !near(eye, [4403.0, 86.0, 2654.0]) {
+        return None;
+    }
+    // Both traces expanded the same role-2 clump in this callback order.
+    let rank = SHENJIANG_REPLAY.iter().position(|&i| i == atomic)?;
+    let distance = SortKey::from_point(0, point, eye).distance();
+    Some(TransparentPacketMember {
+        packet,
+        count: SHENJIANG_REPLAY.len(),
+        rank,
+        distance,
+        untested_alpha_head: false,
+    })
+}
+
+fn shushan_marker_distance(entity: &ComRc<IEntity>, camera: &Camera) -> Option<f32> {
+    let marker = entity
+        .inner::<CoreEntity>()
+        .user_data::<ShushanMixedMarker>()?;
+    let transform = entity.world_transform();
+    let mat = transform.matrix();
+    let columns = std::array::from_fn(|i| [mat[0][i], mat[1][i], mat[2][i]]);
+    let point = rigid_sort_point(marker.0, columns);
+    let eye = camera.transform().position();
+    Some(SortKey::from_point(0, point, [eye.x, eye.y, eye.z]).distance())
+}
+
+fn shushan_packet_precedes_marker(packet_distance: f32, neighbor_distance: f32) -> bool {
+    #[derive(PartialEq)]
+    enum Producer {
+        Rigid,
+        Skin,
+    }
+
+    let rigid_key = SortKey::new(0, neighbor_distance);
+    let packet_key = SortKey::new(0, packet_distance);
+    let mut queue = AlphaQueue::default();
+    // The attributed rigid marker arrived before the admitted skin packet.
+    queue.submit_sorted(&LiveSortKey::new(rigid_key), rigid_key, Producer::Rigid);
+    queue.submit_sorted(&LiveSortKey::new(packet_key), packet_key, Producer::Skin);
+    queue.drain().next() == Some(Producer::Skin)
 }
 
 // Only the map loader assigns this tag; install records whether any were assigned.
@@ -105,6 +424,7 @@ impl Pal5ScenePreparer {
         scene: &crosscom::ComRc<radiance::comdef::IScene>,
         has_static_map_props: bool,
         game: crate::GameType,
+        exterior_name: Option<&str>,
     ) {
         use radiance::scene::CoreScene;
         let core = scene.inner::<CoreScene>();
@@ -120,11 +440,97 @@ impl Pal5ScenePreparer {
                 && std::env::var_os("YAOBOW_PAL5_REFLECTION_SCOPE").is_some_and(|v| v == "1"),
             planar_refraction_snapshot: game == crate::GameType::PAL5
                 && std::env::var_os("YAOBOW_PAL5_REFRACTION_SNAPSHOT").is_some_and(|v| v == "1"),
+            shenjiang_replay_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("shenjiangmijing4")
+                && shenjiang_probe_enabled(),
+            shenjiang_mirror_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("shenjiangmijing4")
+                && shenjiang_mirror_probe_enabled(),
+            shenjiang_immediate_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("shenjiangmijing4")
+                && shenjiang_immediate_probe_enabled(),
+            shenjiang_main_immediate_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("shenjiangmijing4")
+                && shenjiang_main_immediate_probe_enabled(),
+            harbor_hull_immediate_probe: game == crate::GameType::PAL5Q
+                && exterior_name == Some("jiemian")
+                && std::env::var_os("YAOBOW_PAL5Q_HARBOR_HULL_CAPTURE").is_some_and(|v| v == "1")
+                && std::env::var_os("YAOBOW_PAL5Q_HARBOR_HULL_IMMEDIATE_PROBE")
+                    .is_some_and(|v| v == "1"),
+            harbor_hull_probe_control: std::env::var_os("YAOBOW_PAL5Q_HARBOR_HULL_PROBE_CONTROL"),
+            shushan_mixed_probe: (game == crate::GameType::PAL5
+                && exterior_name == Some("sn_shushan"))
+            .then(shushan_mixed_probe)
+            .flatten(),
         }));
     }
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
+    fn main_immediate_probe(&self) -> Option<MainImmediateProbe> {
+        self.shenjiang_main_immediate_probe
+            .then_some(shenjiang_main_immediate_member)
+    }
+
+    fn reflection_immediate_probe(&self) -> Option<ReflectionImmediateProbe> {
+        self.shenjiang_immediate_probe
+            .then_some(shenjiang_immediate_member)
+    }
+
+    fn reflection_immediate_sections_probe(&self) -> Option<ReflectionImmediateSectionsProbe> {
+        if !self.harbor_hull_immediate_probe {
+            return None;
+        }
+        let raster = if let Some(path) = &self.harbor_hull_probe_control {
+            let mode = std::fs::read_to_string(std::path::Path::new(path));
+            match mode.as_deref().map(str::trim) {
+                Ok("off") => return None,
+                Ok("order") => ReflectionSectionRaster::Legacy,
+                Ok("depth") => ReflectionSectionRaster::LessEqual,
+                Ok("untested") => ReflectionSectionRaster::Untested,
+                Ok("full") => ReflectionSectionRaster::Immediate,
+                invalid => {
+                    static WARN: std::sync::Once = std::sync::Once::new();
+                    WARN.call_once(|| log::warn!("Invalid harbor hull probe control: {invalid:?}"));
+                    return None;
+                }
+            }
+        } else {
+            ReflectionSectionRaster::Immediate
+        };
+        Some(ReflectionImmediateSectionsProbe {
+            section: harbor_hull_immediate_section,
+            raster,
+        })
+    }
+
+    fn reflection_packet_probe(&self) -> Option<ReflectionPacketProbe> {
+        self.shenjiang_mirror_probe
+            .then_some(shenjiang_mirror_member)
+    }
+
+    fn transparent_packet_probe(&self) -> Option<TransparentPacketProbe> {
+        if self.shushan_mixed_probe.is_some() {
+            return Some(shushan_packet_member);
+        }
+        self.shenjiang_replay_probe
+            .then_some(shenjiang_replay_member)
+    }
+
+    fn transparent_packet_neighbor_probe(&self) -> Option<TransparentPacketNeighborProbe> {
+        let mode = self.shushan_mixed_probe?;
+        let centroid_rank = match mode {
+            ShushanMixedKey::Packet | ShushanMixedKey::ClosedPacket => None,
+            ShushanMixedKey::Centroid => Some(SHENJIANG_REPLAY.iter().position(|&i| i == 16)?),
+        };
+        Some(TransparentPacketNeighborProbe {
+            neighbor_distance: shushan_marker_distance,
+            centroid_rank,
+            packet_precedes_neighbor: shushan_packet_precedes_marker,
+            require_closed_span: matches!(mode, ShushanMixedKey::ClosedPacket),
+        })
+    }
+
     fn wants_planar_refraction_snapshot(&self) -> bool {
         self.planar_refraction_snapshot
     }
@@ -316,6 +722,13 @@ mod tests {
             reflect_before_shadows: false,
             scoped_planar_reflection: false,
             planar_refraction_snapshot: false,
+            shenjiang_replay_probe: false,
+            shenjiang_mirror_probe: false,
+            shenjiang_immediate_probe: false,
+            shenjiang_main_immediate_probe: false,
+            harbor_hull_immediate_probe: false,
+            harbor_hull_probe_control: None,
+            shushan_mixed_probe: None,
         }
     }
 

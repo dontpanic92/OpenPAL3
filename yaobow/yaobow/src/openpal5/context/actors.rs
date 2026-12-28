@@ -1407,6 +1407,9 @@ impl Pal5ScriptContext {
 
     fn spawn_player_at(&self, role_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
         let player = self.spawn_model(role_id, position)?;
+        if self.game == GameType::PAL5 && role_id == 2 {
+            shared::openpal5::presentation::mark_alpha_replay_player(&player);
+        }
         self.refresh_field_weapons(role_id, &player);
         Some(player)
     }
@@ -2865,6 +2868,27 @@ impl Pal5ScriptContext {
 
     pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
         self.play_npc_anim_with_repeat(handle as i32, animation_id as i32, None);
+    }
+
+    pub(in crate::openpal5) fn seek_harbor_hull_capture(&mut self, time: f32) -> bool {
+        const SHIP: i32 = 527;
+        if !self
+            .npcs
+            .get(&SHIP)
+            .is_some_and(|npc| npc.source_id == 3149 && npc.model_id == 13581)
+        {
+            return false;
+        }
+        if !self.play_npc_anim_with_repeat(SHIP, 0, None) {
+            return false;
+        }
+        let Some(armature) = npc_armature(&self.npcs[&SHIP].entity) else {
+            return false;
+        };
+        armature
+            .inner::<ArmatureComponent>()
+            .seek_sampled_animation(time);
+        true
     }
 
     fn play_npc_anim(&mut self, handle: i32, animation_id: i32, looping: bool) {

@@ -609,6 +609,13 @@ impl Pal5Scene {
                     node.asset_id
                 );
             }
+            if asset_loader.game == crate::GameType::PAL5
+                && scene_name == "sn_shushan"
+                && node.id == 43
+                && node.asset_id == 10132
+            {
+                super::presentation::mark_shushan_mixed_marker(&model);
+            }
             if !asset.attachments.is_empty() {
                 static_attachment_exclusions += 1;
             } else if asset_loader.animation_path(asset.id as i32, 0).is_some() {
@@ -640,6 +647,7 @@ impl Pal5Scene {
             &scene,
             static_tagged_roots != 0,
             asset_loader.game,
+            Some(scene_name),
         );
         log::info!(
             "Pal5Scene '{}': {} models loaded, {} skipped (non-model/unindexed), {} failed of {} nodes, {} sprite emitters",
@@ -731,7 +739,7 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
-        super::presentation::Pal5ScenePreparer::install(&scene, false, asset_loader.game);
+        super::presentation::Pal5ScenePreparer::install(&scene, false, asset_loader.game, None);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let far = map_lighting
             .as_ref()

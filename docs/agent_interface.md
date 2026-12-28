@@ -259,12 +259,31 @@ in the last paused main view. `bucket_index` is the zero-based
 position across that entire bucket (including non-actor draws), and
 `object_index` is local to the node. This is sorted bucket input,
 not final GPU submission order, mirror order, or a presentation fence.
+Main rows also expose `world_bounds` (the candidate AABB, when
+available) and `camera_distance_sq` (the candidate's view-distance
+input). Ordinary non-depth-writing transparency can sort by this
+centroid distance after other pass priorities; depth-writing and
+explicitly ordered draws can use different rules. Neither value is
+the retail packet point.
 
 `mirror_deferred_skin_draws` uses the same index format for the last
 paused Vulkan deferred mirror-skin bucket, including mirror-only
-members. If a render object has multiple possible owners, its row
+members. Rows expose `world_bounds` when available: the candidate AABB
+carried from a main bucket or from the separate mirror admission test.
+`mirror_only` distinguishes the latter path. Mirror rows omit
+`camera_distance_sq`; the bucket does not independently distance-sort.
+If a render object has multiple possible owners, its row
 is left unattributed and later bucket indices are not renumbered.
 This is not a complete reflection draw list.
+
+`planar_mirror_draws` instead attributes indexed commands in the last
+submitted paused Vulkan planar reflection pass (not the PAL5Q harbor
+pass). `draw_index` is zero-based across the pass, so commands with no
+unique captured actor owner leave gaps. One object can appear multiple
+times. `list` identifies the compiled bucket, `index_count` is the
+recorded command's index count, and `split_tail` identifies its alpha
+split tail. The material blend and depth fields describe the material
+rather than final Vulkan pipeline state or fragment coverage.
 
 `in_other_mirror_bucket` and `in_shadow_bucket` indicate that a uniquely
 attributed render object for this node appears in another mirror bucket
@@ -297,6 +316,74 @@ exact weighted alpha AABBs compared with the local AABB of the authored
 DFF sphere. `mesh.skin_authored_bounds_escape_milli` tracks the largest
 face excess in thousandths of a local unit. The diagnostic only samples
 already computed exact bounds and does not change culling.
+`mesh.skin_coarse_bounds_samples`, `mesh.skin_coarse_bounds_escapes`, and
+`mesh.skin_coarse_bounds_invalid` compare those exact bounds against the
+live per-joint envelope already computed for coarse admission.
+`mesh.skin_coarse_bounds_slack_milli` records the largest outward face
+slack per comparison. Containment is not evidence that substituting
+the envelope preserves per-pass admission decisions.
+`mesh.skin_bound_proof_*` checks newly scanned weighted-alpha objects
+against the current main view, the selected mirror when its bounds
+test applies, and any shadow cascades still using the color AABB.
+`decisive` counts objects for which the enclosing box proves
+acceptance or rejection for every such test and agrees with the exact
+box. `ambiguous_*` counts boundary cases; `invalid` and
+`disagreements` are separate from those. A separate caster bound needs
+no color-bound proof. These counters do not bypass the scan,
+predict final draw order, or validate other uses of the exact bounds.
+`vertices` and `decisive_vertices` weight those samples by the original
+weighted vertex count, before optional deduplication. They count
+potential work, not vertex visits avoided or elapsed time saved.
+
+`YAOBOW_PAL5_SHENJIANG_REPLAY_PROBE=1` enables the fixed original PAL5
+Shenjiang role-2 main-view packet experiment during paused capture.
+`vulkan.probe.transparent_packet_candidates` counts matched transparent
+draws; `transparent_packet_draws` reports how many were reordered (zero
+on fallback). `transparent_packet_distance_mm` is the rounded packet
+distance in thousandths of a world unit, not a posed bound or a
+replacement for `camera_distance_sq` in the capture.
+The probe also disables alpha testing on the first split draw for
+the three traced role-2 members whose native heads write depth without
+an alpha test. It leaves their split tails and the mirror untouched.
+
+`YAOBOW_PAL5_SHUSHAN_MIXED_PROBE=packet` (or `centroid`) enables a
+paused original-PAL5 indoor Shushan control. It replays the nine admitted
+role-2 members as a block against authored marker 43. The packet mode
+uses the player's placement point; the centroid control uses the
+legacy posed key from source atomic 16. The marker's key uses the
+authored rigid sphere center transformed by its current world matrix.
+The probe preserves admission, material state,
+and the relative order of unrelated draws. It is not a full mixed
+queue reconstruction. `transparent_packet_distance_mm` reports the
+selected key and `transparent_packet_neighbor_distance_mm` reports the
+marker key; `transparent_packet_draws` is zero if validation falls back.
+
+`YAOBOW_PAL5_SHENJIANG_MIRROR_PROBE=1` is a separate paused-capture
+gate for the same fixture's original-PAL5 planar mirror. It requires the
+scoped full reflection and the traced water plane. It stages the identified
+packet before main-view rejection and tests the existing posed bounds
+against the mirrored frustum and clip plane. `vulkan.probe.mirror_packet_*`
+reports candidate count, admitted atomic count, and the distance in
+thousandths of a world unit computed from the mirrored eye. The main probe
+does not have to be enabled.
+
+`YAOBOW_PAL5_SHENJIANG_IMMEDIATE_PROBE=1` independently stages the
+traced role-2 immediate block in the same paused original-PAL5 mirror.
+It replaces the packet's legacy mirror cutouts only after validating the
+full ten-member set, then uses the existing mirrored bounds tests.
+The mirror world cutout slot submits the admitted block in callback order
+before deferred replay, using `LESS_EQUAL` depth writes and either no
+alpha test or the traced `>=200` test. This does not change the main view
+or reconstruct the native mixed replay queue.
+
+`YAOBOW_PAL5_SHENJIANG_MAIN_IMMEDIATE_PROBE=1` stages the role-2 main
+immediate block independently at the traced camera and actor position.
+It moves only a complete, uniquely ranked set of ten already-admitted
+draws into the main cutout slot before transparent replay. Matching
+draws retain their posed bounds and per-instance data, but use the
+traced order and immediate depth, alpha-test, and blend state. Incomplete
+or unsupported sets keep the legacy buckets. The
+`vulkan.probe.main_immediate_draws` gauge reports the staged count.
 
 `projectile_socket_reads` and `light_anchor_reads` count two explicitly
 instrumented world-transform reads on registered mirrored frames.

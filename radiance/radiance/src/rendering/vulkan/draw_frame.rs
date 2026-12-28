@@ -2,6 +2,7 @@ use super::buffer::{Buffer, BufferType};
 use super::descriptor_managers::DescriptorManager;
 use super::descriptor_pool::DescriptorPool;
 use super::material::VulkanMaterial;
+use super::pipeline::SkinAlphaPass;
 use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::uniform_buffers::{
@@ -108,6 +109,10 @@ pub(super) struct DrawFrame {
     used_materials: HashSet<usize>,
     instances: Vec<(usize, PerInstanceUniformBuffer)>,
     elapsed_ms: u64,
+    pub(super) untested_alpha_heads: Vec<*const VulkanRenderObject>,
+    pub(super) main_immediate_alpha: Vec<(*const VulkanRenderObject, Option<u8>)>,
+    pub(super) mirror_untested_alpha_heads: Vec<*const VulkanRenderObject>,
+    pub(super) mirror_immediate_alpha: Vec<(*const VulkanRenderObject, SkinAlphaPass)>,
     #[cfg(test)]
     pub(super) quad_failure: Option<QuadPrepareFailure>,
 }
@@ -152,6 +157,10 @@ impl DrawFrame {
             used_materials: HashSet::new(),
             instances: Vec::new(),
             elapsed_ms: 0,
+            untested_alpha_heads: Vec::new(),
+            main_immediate_alpha: Vec::new(),
+            mirror_untested_alpha_heads: Vec::new(),
+            mirror_immediate_alpha: Vec::new(),
             #[cfg(test)]
             quad_failure: None,
         }
@@ -185,6 +194,10 @@ impl DrawFrame {
         preparer: &dyn ScenePreparer,
     ) -> u64 {
         self.used_objects.clear();
+        self.untested_alpha_heads.clear();
+        self.main_immediate_alpha.clear();
+        self.mirror_untested_alpha_heads.clear();
+        self.mirror_immediate_alpha.clear();
         self.used_materials.clear();
         self.instances.clear();
         self.shadow_palette_rows.clear();

@@ -53,11 +53,35 @@ enum ScenePendingChange {
 
 type DrawOwners = Vec<(ComRc<IEntity>, usize)>;
 
+pub struct MainDrawCapture {
+    pub entity: ComRc<IEntity>,
+    pub object_index: usize,
+    pub world_bounds: Option<([f32; 3], [f32; 3])>,
+    pub camera_distance_sq: f32,
+}
+
+pub struct MirrorSkinDrawCapture {
+    pub entity: ComRc<IEntity>,
+    pub object_index: usize,
+    pub world_bounds: Option<([f32; 3], [f32; 3])>,
+    pub mirror_only: bool,
+}
+
+pub struct PlanarDrawCapture {
+    pub entity: ComRc<IEntity>,
+    pub object_index: usize,
+    pub list: &'static str,
+    pub index_count: u32,
+    pub material_blend: crate::rendering::BlendMode,
+    pub material_depth: crate::rendering::DepthMode,
+    pub split_tail: bool,
+}
+
 #[derive(Default)]
 pub struct MainDrawOwners {
-    pub opaque: DrawOwners,
-    pub cutout: DrawOwners,
-    pub transparent: DrawOwners,
+    pub opaque: Vec<MainDrawCapture>,
+    pub cutout: Vec<MainDrawCapture>,
+    pub transparent: Vec<MainDrawCapture>,
 }
 
 pub struct CoreScene {
@@ -66,7 +90,8 @@ pub struct CoreScene {
     capture_clock: Cell<Option<SceneCaptureClock>>,
     capture_producer_index: Cell<Option<bool>>,
     capture_main_draws: RefCell<MainDrawOwners>,
-    capture_mirror_skin_draws: RefCell<Vec<Option<(ComRc<IEntity>, usize)>>>,
+    capture_mirror_skin_draws: RefCell<Vec<Option<MirrorSkinDrawCapture>>>,
+    capture_planar_draws: RefCell<Vec<Option<PlanarDrawCapture>>>,
     capture_other_mirror_draws: RefCell<DrawOwners>,
     capture_shadow_draws: RefCell<DrawOwners>,
     visible: Cell<bool>,
@@ -96,6 +121,7 @@ impl CoreScene {
             capture_producer_index: Cell::new(None),
             capture_main_draws: RefCell::new(MainDrawOwners::default()),
             capture_mirror_skin_draws: RefCell::new(Vec::new()),
+            capture_planar_draws: RefCell::new(Vec::new()),
             capture_other_mirror_draws: RefCell::new(Vec::new()),
             capture_shadow_draws: RefCell::new(Vec::new()),
             visible: Cell::new(true),
@@ -139,6 +165,7 @@ impl CoreScene {
                 main.cutout.clear();
                 main.transparent.clear();
                 self.capture_mirror_skin_draws.borrow_mut().clear();
+                self.capture_planar_draws.borrow_mut().clear();
                 self.capture_other_mirror_draws.borrow_mut().clear();
                 self.capture_shadow_draws.borrow_mut().clear();
             }
@@ -166,9 +193,9 @@ impl CoreScene {
     #[cfg(vulkan)]
     pub(crate) fn set_capture_main_draws(
         &self,
-        opaque: impl Iterator<Item = (ComRc<IEntity>, usize)>,
-        cutout: impl Iterator<Item = (ComRc<IEntity>, usize)>,
-        transparent: impl Iterator<Item = (ComRc<IEntity>, usize)>,
+        opaque: impl Iterator<Item = MainDrawCapture>,
+        cutout: impl Iterator<Item = MainDrawCapture>,
+        transparent: impl Iterator<Item = MainDrawCapture>,
     ) {
         let mut captured = self.capture_main_draws.borrow_mut();
         captured.opaque.clear();
@@ -180,18 +207,20 @@ impl CoreScene {
     }
 
     /// Ordered deferred mirror skin bucket. `None` preserves an unattributed row's index.
-    pub fn capture_mirror_skin_draws(&self) -> Ref<'_, [Option<(ComRc<IEntity>, usize)>]> {
+    pub fn capture_mirror_skin_draws(&self) -> Ref<'_, [Option<MirrorSkinDrawCapture>]> {
         Ref::map(self.capture_mirror_skin_draws.borrow(), Vec::as_slice)
     }
 
     #[cfg(vulkan)]
     pub(crate) fn set_capture_secondary_draws(
         &self,
-        mirror_skin: Vec<Option<(ComRc<IEntity>, usize)>>,
+        mirror_skin: impl Iterator<Item = Option<MirrorSkinDrawCapture>>,
         other_mirror: impl Iterator<Item = (ComRc<IEntity>, usize)>,
         shadow: impl Iterator<Item = (ComRc<IEntity>, usize)>,
     ) {
-        *self.capture_mirror_skin_draws.borrow_mut() = mirror_skin;
+        let mut captured_skin = self.capture_mirror_skin_draws.borrow_mut();
+        captured_skin.clear();
+        captured_skin.extend(mirror_skin);
         let mut captured_mirror = self.capture_other_mirror_draws.borrow_mut();
         captured_mirror.clear();
         captured_mirror.extend(other_mirror);
@@ -202,6 +231,20 @@ impl CoreScene {
 
     pub fn capture_other_mirror_draws(&self) -> Ref<'_, [(ComRc<IEntity>, usize)]> {
         Ref::map(self.capture_other_mirror_draws.borrow(), Vec::as_slice)
+    }
+
+    pub fn capture_planar_draws(&self) -> Ref<'_, [Option<PlanarDrawCapture>]> {
+        Ref::map(self.capture_planar_draws.borrow(), Vec::as_slice)
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn set_capture_planar_draws(
+        &self,
+        draws: impl Iterator<Item = Option<PlanarDrawCapture>>,
+    ) {
+        let mut captured = self.capture_planar_draws.borrow_mut();
+        captured.clear();
+        captured.extend(draws);
     }
 
     pub fn capture_shadow_draws(&self) -> Ref<'_, [(ComRc<IEntity>, usize)]> {

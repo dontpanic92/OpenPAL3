@@ -38,8 +38,8 @@ pub use material::{
     StageZeroAddressing, TextureAnimation, decode_texture_data,
 };
 pub use pal4_shadow::{
-    PAL4_SHADOW_MASK_SIZE, Pal4ProjectedShadow, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex, Pal4ShadowReceiverVertex,
-    Pal4WorldShadow, Pal4WorldShadowSource,
+    PAL4_SHADOW_MASK_SIZE, Pal4ProjectedShadow, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex,
+    Pal4ShadowReceiverVertex, Pal4WorldShadow, Pal4WorldShadowSource,
 };
 pub use platform::Window;
 pub use program::{
@@ -55,10 +55,14 @@ pub use render_target::RenderTarget;
 pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};
 pub use scene_preparer::{
-    BucketedDraws, DefaultScenePreparer, DeferredEntityDecision, FrameClocks, PreparedDraw,
-    PreparedView, ReflectionRole, RenderCandidate, ScenePrepareContext, ScenePreparer,
-    SecondaryViewKind, SecondaryViewRequest, ViewPurpose, WaterReflectionCameraPolicy,
-    bucketize_candidates, build_default_frame_plan, frustum_cull_candidates, plan_shadow_cascades,
+    BucketedDraws, DefaultScenePreparer, DeferredEntityDecision, FrameClocks,
+    ImmediatePacketMember, MainImmediateProbe, PreparedDraw, PreparedView,
+    ReflectionImmediateProbe, ReflectionImmediateSectionsProbe, ReflectionPacketProbe,
+    ReflectionRole, ReflectionSectionRaster, RenderCandidate, ScenePrepareContext, ScenePreparer,
+    SecondaryViewKind, SecondaryViewRequest, TransparentPacketMember,
+    TransparentPacketNeighborProbe, TransparentPacketProbe, ViewPurpose,
+    WaterReflectionCameraPolicy, bucketize_candidates, build_default_frame_plan,
+    frustum_cull_candidates, plan_shadow_cascades,
 };
 pub use shader::{
     GRADIENT_Y_PROGRAM, Shader, TEXTURED_DUAL_UV_PROGRAM, TEXTURED_DYNAMIC_LIT_PROGRAM,

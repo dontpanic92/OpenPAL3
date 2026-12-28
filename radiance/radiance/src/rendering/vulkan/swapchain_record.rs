@@ -5,6 +5,7 @@ use ash::vk;
 use super::draw_frame::DrawFrame;
 use super::material::StageZeroAddressState;
 use super::pal4_shadow_receiver::ProjectedBindings;
+use super::pipeline::SkinAlphaPass;
 use super::render_object::VulkanRenderObject;
 use super::swapchain::SwapChain;
 
@@ -240,6 +241,41 @@ impl SwapChain {
             true,
             None,
             None,
+            |_| None,
+            |_, _, _, _| {},
+        );
+    }
+
+    pub(super) fn draw_reflection_bucket<'a>(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
+        dub_manager: &DrawFrame,
+        on_draw: impl FnMut(&'a Rc<VulkanRenderObject>, &super::material::VulkanMaterial, bool, u32),
+    ) {
+        Self::draw_bucket_impl(
+            device,
+            pipelines,
+            command_buffer,
+            objects,
+            dub_manager,
+            true,
+            None,
+            None,
+            |ptr| {
+                dub_manager
+                    .mirror_immediate_alpha
+                    .iter()
+                    .find_map(|&(object, pass)| (object == ptr).then_some(pass))
+                    .or_else(|| {
+                        dub_manager
+                            .mirror_untested_alpha_heads
+                            .contains(&ptr)
+                            .then_some(SkinAlphaPass::UntestedDepthWrite)
+                    })
+            },
+            on_draw,
         );
     }
 
@@ -261,6 +297,21 @@ impl SwapChain {
             true,
             Some(addressing),
             projected,
+            |ptr| {
+                dub_manager
+                    .main_immediate_alpha
+                    .iter()
+                    .find_map(|&(object, reference)| {
+                        (object == ptr).then_some(SkinAlphaPass::Immediate(reference))
+                    })
+                    .or_else(|| {
+                        dub_manager
+                            .untested_alpha_heads
+                            .contains(&ptr)
+                            .then_some(SkinAlphaPass::UntestedDepthWrite)
+                    })
+            },
+            |_, _, _, _| {},
         );
     }
 
@@ -280,6 +331,8 @@ impl SwapChain {
             false,
             None,
             None,
+            |_| None,
+            |_, _, _, _| {},
         );
     }
 
@@ -292,6 +345,8 @@ impl SwapChain {
         color: bool,
         mut addressing: Option<&mut StageZeroAddressState>,
         projected: Option<&ProjectedBindings<'_>>,
+        alpha_override: impl Fn(*const VulkanRenderObject) -> Option<SkinAlphaPass>,
+        mut on_draw: impl FnMut(&'a Rc<VulkanRenderObject>, &super::material::VulkanMaterial, bool, u32),
     ) {
         let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
@@ -315,8 +370,11 @@ impl SwapChain {
                     .map(|program| (binding, program))
             });
             let (vb, models, weighted) = dub_manager.color_draw_buffers(object);
+            let alpha_override = (!split_tail && replacement.is_none())
+                .then(|| alpha_override(Rc::as_ptr(object)))
+                .flatten();
             let key = (
-                pipelines.pipeline_key(object_material, split_tail, weighted),
+                pipelines.pipeline_key(object_material, split_tail, weighted, alpha_override),
                 replacement.map(|(_, program)| program.key()),
             );
             if Some(key) != last_key {
@@ -329,7 +387,12 @@ impl SwapChain {
                         binding.layout,
                     )
                 } else {
-                    pipelines.pipeline_for_draw(object_material, split_tail, weighted)
+                    pipelines.pipeline_for_draw(
+                        object_material,
+                        split_tail,
+                        weighted,
+                        alpha_override,
+                    )
                 };
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
                 device.cmd_bind_pipeline(
@@ -383,7 +446,9 @@ impl SwapChain {
                     &[],
                 );
             }
-            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+            let index_count = index_buffer.element_count();
+            device.cmd_draw_indexed(command_buffer, index_count, 1, 0, 0, 0);
+            on_draw(object, object_material, split_tail, index_count);
         };
 
         use super::material::VulkanMaterial;

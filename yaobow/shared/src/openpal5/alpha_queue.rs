@@ -366,7 +366,16 @@ impl SkinPacketPoint {
     }
 }
 
+/// RenderWare's SSE point transform used for the rigid atomic's sort sphere.
+pub fn rigid_sort_point([x, y, z]: [f32; 3], [right, up, at, origin]: [[f32; 3]; 4]) -> [f32; 3] {
+    std::array::from_fn(|i| (z * at[i] + y * up[i]) + (x * right[i] + origin[i]))
+}
+
 impl SortKey {
+    pub fn distance(&self) -> f32 {
+        self.distance
+    }
+
     pub fn new(flags: u32, stored_distance: f32) -> Self {
         Self {
             priority: flags & PRIORITY != 0,
@@ -404,39 +413,13 @@ impl LiveSortKey {
         Self(Rc::new(Cell::new(key)))
     }
 
-    pub fn set(&self, key: SortKey) {
+    fn set(&self, key: SortKey) {
         self.0.set(key);
     }
 }
 
-pub enum QueueSortKey {
-    Recorded(SortKey),
-    Live(LiveSortKey),
-}
-
-impl QueueSortKey {
-    fn current(&self) -> SortKey {
-        match self {
-            Self::Recorded(key) => *key,
-            Self::Live(key) => key.0.get(),
-        }
-    }
-}
-
-impl From<SortKey> for QueueSortKey {
-    fn from(key: SortKey) -> Self {
-        Self::Recorded(key)
-    }
-}
-
-impl From<&LiveSortKey> for QueueSortKey {
-    fn from(key: &LiveSortKey) -> Self {
-        Self::Live(key.clone())
-    }
-}
-
 pub struct AlphaQueue<T> {
-    entries: Vec<(QueueSortKey, T)>,
+    entries: Vec<(LiveSortKey, T)>,
 }
 
 impl<T> Default for AlphaQueue<T> {
@@ -458,26 +441,25 @@ impl<T> AlphaQueue<T> {
     ) {
         draw_immediate(&packet);
         if let Some((lead_key, current)) = replay_admission(&packet) {
-            lead_key.set(current);
-            self.insert(&lead_key, packet);
+            self.submit_sorted(&lead_key, current, packet);
         }
     }
 
-    pub fn insert(&mut self, key: impl Into<QueueSortKey>, entry: T) {
-        let key = key.into();
-        let incoming = key.current();
+    /// Publish before comparing: older slots may already share this key.
+    pub fn submit_sorted(&mut self, atomic_key: &LiveSortKey, incoming: SortKey, entry: T) {
+        atomic_key.set(incoming);
         let index = self
             .entries
             .iter()
-            .position(|(queued, _)| incoming.precedes(queued.current()))
+            .position(|(queued, _)| incoming.precedes(queued.0.get()))
             .unwrap_or(self.entries.len());
-        self.entries.insert(index, (key, entry));
+        self.entries.insert(index, (atomic_key.clone(), entry));
     }
 
     /// Direct rigid append preserves the atomic's existing comparison key:
     /// later sorted submissions still inspect it.
-    pub fn append(&mut self, stored_key: impl Into<QueueSortKey>, entry: T) {
-        self.entries.push((stored_key.into(), entry));
+    pub fn append(&mut self, atomic_key: &LiveSortKey, entry: T) {
+        self.entries.push((atomic_key.clone(), entry));
     }
 
     pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
@@ -488,6 +470,42 @@ impl<T> AlphaQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn submit_unique<T>(queue: &mut AlphaQueue<T>, key: SortKey, entry: T) {
+        queue.submit_sorted(&LiveSortKey::new(key), key, entry);
+    }
+
+    #[test]
+    fn rigid_sort_point_preserves_native_pairwise_rounding() {
+        let basis = [[1., 0., 0.], [1e8, 1., 0.], [-1e8, 0., 0.5], [1., 2., 3.]];
+        assert_eq!(rigid_sort_point([1., 1., 1.], basis), [2., 3., 3.5]);
+    }
+
+    #[test]
+    fn mingzhou_rigid_sphere_sorts_ahead_of_neighbor_but_frame_origin_does_not() {
+        let basis = [
+            [0.43251032, 0., -0.55041504],
+            [0., 0.7, 0.],
+            [0.55041504, 0., 0.43251032],
+            [10223.881, -19.832314, 8782.759],
+        ];
+        let point = rigid_sort_point([-1217.1775, 0.00026466468, -303.54874], basis);
+        let eye = [6396., 346., 4310.];
+        let sphere = SortKey::from_point(0x25000800, point, eye);
+        let origin = SortKey::from_point(0x25000800, basis[3], eye);
+        let neighbor = SortKey::from_point(0, [10084.388, -16.332314, 8913.864], eye);
+        assert_eq!(sphere.distance(), 5922.6807);
+        assert_eq!(neighbor.distance(), 5910.21875);
+
+        let replay = |key| {
+            let mut queue = AlphaQueue::default();
+            submit_unique(&mut queue, key, "offset sphere");
+            submit_unique(&mut queue, neighbor, "neighbor");
+            queue.drain().collect::<Vec<_>>()
+        };
+        assert_eq!(replay(sphere), ["offset sphere", "neighbor"]);
+        assert_eq!(replay(origin), ["neighbor", "offset sphere"]);
+    }
 
     #[test]
     fn immediate_skin_dispatch_precedes_admission_and_may_also_replay() {
@@ -534,11 +552,10 @@ mod tests {
         let shared = LiveSortKey::new(SortKey::new(0, 2.));
         let mut queue = AlphaQueue::default();
         queue.append(&shared, "first shared submission");
-        queue.append(SortKey::new(0, 20.), "direct far append");
-        shared.set(SortKey::new(0, 30.));
-        queue.insert(&shared, "second shared submission");
+        queue.append(&LiveSortKey::new(SortKey::new(0, 20.)), "direct far append");
+        queue.submit_sorted(&shared, SortKey::new(0, 30.), "second shared submission");
         shared.set(SortKey::new(PRIORITY, 30.));
-        queue.insert(SortKey::new(PRIORITY, 2.), "priority");
+        submit_unique(&mut queue, SortKey::new(PRIORITY, 2.), "priority");
         assert_eq!(
             queue.drain().collect::<Vec<_>>(),
             [
@@ -548,6 +565,62 @@ mod tests {
                 "direct far append"
             ],
         );
+    }
+
+    #[test]
+    fn draw_admission_must_not_remove_a_sort_key_publication() {
+        let replay = |publish_hidden| {
+            let lead = LiveSortKey::new(SortKey::new(0, 2.));
+            let mut queue = AlphaQueue::default();
+            queue.append(&lead, Some("visible append"));
+            if publish_hidden {
+                queue.submit_skin(None, |_| {}, |_| Some((lead.clone(), SortKey::new(0, 30.))));
+            }
+            submit_unique(&mut queue, SortKey::new(0, 20.), Some("visible rigid"));
+            queue.drain().flatten().collect::<Vec<_>>()
+        };
+        assert_eq!(replay(true), ["visible append", "visible rigid"]);
+        assert_eq!(replay(false), ["visible rigid", "visible append"]);
+    }
+
+    #[test]
+    fn draining_a_view_preserves_the_atomic_key_for_a_later_append() {
+        let atomic_key = LiveSortKey::new(SortKey::new(0, 0.));
+        let mut queue = AlphaQueue::default();
+        queue.submit_sorted(&atomic_key, SortKey::new(0, 12.), "main");
+        assert_eq!(queue.drain().collect::<Vec<_>>(), ["main"]);
+
+        queue.append(&atomic_key, "mirror append");
+        submit_unique(&mut queue, SortKey::new(0, 4.), "near");
+        submit_unique(&mut queue, SortKey::new(0, 20.), "far");
+        assert_eq!(
+            queue.drain().collect::<Vec<_>>(),
+            ["far", "mirror append", "near"]
+        );
+    }
+
+    #[test]
+    fn shenjiang_republishes_identical_sort_points_from_each_view_eye() {
+        let mirror = [2406.0056, -112.18489, 4577.5234];
+        let main = [2406.0056, 114.18489, 4577.5234];
+        let rigid = [1944.7417, 2.0665083, 4640.2583];
+        let skin = [2218.5393, 0.14829063, 4487.0225];
+        let rigid_keys = [mirror, main].map(|eye| SortKey::from_point(0, rigid, eye));
+        let skin_keys = [mirror, main].map(|eye| SortKey::from_point(0, skin, eye));
+        assert_eq!(rigid_keys.map(|key| key.distance()), [479.33286, 478.7985]);
+        assert_eq!(skin_keys.map(|key| key.distance()), [236.54175, 237.35207]);
+
+        let shared = LiveSortKey::new(SortKey::new(0, 0.));
+        let mut queue = AlphaQueue::default();
+        let between = SortKey::new(0, 479.1);
+        for (key, expected) in rigid_keys.into_iter().zip([
+            ["shared rigid", "synthetic competitor"],
+            ["synthetic competitor", "shared rigid"],
+        ]) {
+            queue.submit_sorted(&shared, key, "shared rigid");
+            submit_unique(&mut queue, between, "synthetic competitor");
+            assert_eq!(queue.drain().collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test]
@@ -627,11 +700,55 @@ mod tests {
     #[test]
     fn native_distance_rounding_keeps_arrival_order_for_distinct_points() {
         let mut queue = AlphaQueue::default();
-        queue.insert(SortKey::from_point(0, [1., 0., 0.], [0.; 3]), "first");
-        queue.insert(SortKey::from_point(0, [1.00001, 0., 0.], [0.; 3]), "second");
+        submit_unique(
+            &mut queue,
+            SortKey::from_point(0, [1., 0., 0.], [0.; 3]),
+            "first",
+        );
+        submit_unique(
+            &mut queue,
+            SortKey::from_point(0, [1.00001, 0., 0.], [0.; 3]),
+            "second",
+        );
         assert_eq!(queue.drain().collect::<Vec<_>>(), ["first", "second"]);
         let captured = SortKey::from_point(0, [4531., 5.208984375, 2492.], [4403., 86., 2654.]);
         assert_eq!(captured.distance, 221.70249938964844_f32);
+    }
+
+    #[test]
+    fn mingzhou_mixed_tie_preserves_rigid_before_skin_arrival() {
+        let sphere = [6123.122, 311.91708, 4372.];
+        let packet = [5845., 300.00098, 4080.];
+        let replay = |eye, skin_first| {
+            let rigid = SortKey::from_point(0, sphere, eye);
+            let skin = SortKey::from_point(0, packet, eye);
+            let mut queue = AlphaQueue::default();
+            let submit_skin = |queue: &mut AlphaQueue<_>| {
+                queue.submit_skin("skin", |_| {}, |_| Some((LiveSortKey::new(skin), skin)));
+            };
+            if skin_first {
+                submit_skin(&mut queue);
+            }
+            submit_unique(&mut queue, rigid, "rigid");
+            if !skin_first {
+                submit_skin(&mut queue);
+            }
+            (
+                rigid.distance(),
+                skin.distance(),
+                queue.drain().collect::<Vec<_>>(),
+            )
+        };
+        let above = [6158.8726, 335.8403, 4061.0405];
+        let tie = [6157.494, 335.78125, 4059.5928];
+        let below = [6156.115, 335.72217, 4058.1453];
+        assert_eq!(replay(above, false).2, ["skin", "rigid"]);
+        assert_eq!(replay(below, false).2, ["rigid", "skin"]);
+        assert_eq!(
+            replay(tie, false),
+            (315.2142, 315.2142, vec!["rigid", "skin"])
+        );
+        assert_eq!(replay(tie, true).2, ["skin", "rigid"]);
     }
 
     #[test]
@@ -820,11 +937,11 @@ mod tests {
     #[test]
     fn mixed_queue_preserves_append_and_passes_equal_keys() {
         let mut queue = AlphaQueue::default();
-        queue.insert(SortKey::new(0, 2.), 'a');
-        queue.append(SortKey::new(0, 9.), 'b');
-        queue.insert(SortKey::new(0, 5.), 'c');
-        queue.insert(SortKey::new(0, 5.), 'd');
-        queue.insert(SortKey::new(PRIORITY, 1.), 'e');
+        submit_unique(&mut queue, SortKey::new(0, 2.), 'a');
+        queue.append(&LiveSortKey::new(SortKey::new(0, 9.)), 'b');
+        submit_unique(&mut queue, SortKey::new(0, 5.), 'c');
+        submit_unique(&mut queue, SortKey::new(0, 5.), 'd');
+        submit_unique(&mut queue, SortKey::new(PRIORITY, 1.), 'e');
         assert_eq!(queue.drain().collect::<String>(), "ecdab");
         assert_eq!(queue.drain().next(), None);
     }
@@ -858,9 +975,9 @@ mod tests {
         let lead = SkinPacketLead::from_model_atomics(&[opaque, rigid_split]).unwrap();
         let key = lead.replay_key(opaque.opacity, point, eye).unwrap();
         let mut queue = AlphaQueue::default();
-        queue.insert(SortKey::new(PRIORITY, 1.), "priority");
-        queue.insert(SortKey::new(0, 4.), "near");
-        queue.insert(key, "packet");
+        submit_unique(&mut queue, SortKey::new(PRIORITY, 1.), "priority");
+        submit_unique(&mut queue, SortKey::new(0, 4.), "near");
+        submit_unique(&mut queue, key, "packet");
         assert_eq!(
             queue.drain().collect::<Vec<_>>(),
             ["priority", "packet", "near"]

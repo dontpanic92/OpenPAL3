@@ -1110,6 +1110,8 @@ impl VulkanRenderingEngine {
         let water_reflection_scope = scene
             .map(|s| s.lighting().water_reflection_scope)
             .unwrap_or_default();
+        let capture_scene = scene.filter(|scene| scene.capture_elapsed().is_some());
+        self.scratch.capture_reflection_inputs = capture_scene.is_some();
         if let Some(cam) = camera {
             let _timer = crate::perf::timer("vulkan.render.bucketize_ns");
             let preparer = scene.map(CoreScene::scene_preparer);
@@ -1127,6 +1129,22 @@ impl VulkanRenderingEngine {
                 water_reflection_scope,
                 Some(shadow_volumes),
             );
+            if capture_scene.is_some()
+                && let Some(preparer) = preparer.as_deref()
+            {
+                if let Some(probe) = preparer.main_immediate_probe() {
+                    self.scratch
+                        .probe_main_immediate_packet(entities, cam, probe);
+                }
+                if let Some(probe) = preparer.transparent_packet_probe() {
+                    self.scratch.probe_main_transparent_packet(
+                        entities,
+                        cam,
+                        probe,
+                        preparer.transparent_packet_neighbor_probe(),
+                    );
+                }
+            }
             self.scratch.producer_admission = default_admission;
         } else {
             self.scratch.clear_scene();
@@ -1139,7 +1157,7 @@ impl VulkanRenderingEngine {
             self.scratch.clear_shadow_casters();
         }
         let shadow_data = shadow_fit.map(|(matrices, splits, _, _)| (matrices, splits));
-        if let Some(scene) = scene.filter(|scene| scene.capture_elapsed().is_some()) {
+        if let Some(scene) = capture_scene {
             let mirror_skin = &self.scratch.reflection_deferred_skin;
             let mirror = [
                 &self.scratch.reflection_sky,
@@ -1158,7 +1176,17 @@ impl VulkanRenderingEngine {
                 .split_off(mirror_skin.len() + mirror.iter().map(|b| b.len()).sum::<usize>());
             let other_mirror = secondary.split_off(mirror_skin.len());
             scene.set_capture_secondary_draws(
-                secondary,
+                secondary.into_iter().zip(mirror_skin).map(|(owner, obj)| {
+                    owner.map(|(entity, object_index)| {
+                        let inputs = &self.scratch.reflection_draw_inputs[&Rc::as_ptr(obj)];
+                        crate::scene::MirrorSkinDrawCapture {
+                            entity,
+                            object_index,
+                            world_bounds: inputs.world_bounds,
+                            mirror_only: inputs.mirror_only,
+                        }
+                    })
+                }),
                 other_mirror.into_iter().flatten(),
                 shadow.into_iter().flatten(),
             );
@@ -1166,7 +1194,12 @@ impl VulkanRenderingEngine {
                 let entity = entities
                     .entity(meta.entity_index)
                     .expect("main bucket source ordinal");
-                (entity.clone(), meta.object_index)
+                crate::scene::MainDrawCapture {
+                    entity: entity.clone(),
+                    object_index: meta.object_index,
+                    world_bounds: meta.world_bounds,
+                    camera_distance_sq: meta.camera_distance_sq,
+                }
             };
             scene.set_capture_main_draws(
                 self.scratch.opaque_meta.iter().map(owner),
@@ -1204,6 +1237,18 @@ impl VulkanRenderingEngine {
             )
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
+        self.draw_frames[frame]
+            .untested_alpha_heads
+            .extend_from_slice(&self.scratch.untested_alpha_heads);
+        self.draw_frames[frame]
+            .main_immediate_alpha
+            .extend_from_slice(&self.scratch.main_immediate_alpha);
+        self.draw_frames[frame]
+            .mirror_untested_alpha_heads
+            .extend_from_slice(&self.scratch.mirror_untested_alpha_heads);
+        self.draw_frames[frame]
+            .mirror_immediate_alpha
+            .extend_from_slice(&self.scratch.mirror_immediate_alpha);
         self.draw_frames[frame].prepare_visibility_query(&self.device);
 
         let acquired = crate::perf::time("vulkan.render.acquire_ns", || {
@@ -1424,6 +1469,7 @@ impl VulkanRenderingEngine {
                 )
             });
         let record_timer = crate::perf::timer("vulkan.render.record_ns");
+        let mut planar_draw_capture = capture_scene.map(|_| Vec::new());
         let (command_buffer, color_visibility_recorded) = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -1448,6 +1494,7 @@ impl VulkanRenderingEngine {
                     .map(Vec::as_slice)
                     .zip(pal4_world_to_clip.as_ref()),
                 self.frame_timestamps[frame].as_mut(),
+                planar_draw_capture.as_mut(),
             )
             .unwrap();
         drop(record_timer);
@@ -1494,6 +1541,21 @@ impl VulkanRenderingEngine {
             if color_visibility_recorded && let Some(probe) = color_visibility {
                 self.draw_frames[frame].mark_color_visibility_submitted(probe.result);
             }
+        }
+
+        if let Some((scene, draws)) = capture_scene.zip(planar_draw_capture) {
+            let owners = entities.capture_draw_sources(draws.iter().map(|draw| &draw.object));
+            scene.set_capture_planar_draws(draws.into_iter().zip(owners).map(|(draw, owner)| {
+                owner.map(|(entity, object_index)| crate::scene::PlanarDrawCapture {
+                    entity,
+                    object_index,
+                    list: draw.list,
+                    index_count: draw.index_count,
+                    material_blend: draw.blend,
+                    material_depth: draw.depth,
+                    split_tail: draw.split_tail,
+                })
+            }));
         }
 
         // Present

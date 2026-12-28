@@ -4,6 +4,7 @@
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 2) const bool PAL5_RIGID_BUMP = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
+layout(constant_id = 9) const int SKIN_ALPHA_REF = 0;
 layout(constant_id = 10) const int SKIN_BUMP_VARIANT = 0;
 
 // Both retail skin callbacks upload these coefficients for normalmap*_b.
@@ -146,8 +147,14 @@ void main() {
             : min(raisedAlpha * mat.tint.a, 1.0);
         specMask = max(diffuseSample.a - BUMP_B_SPEC_THRESHOLD, 0.0) * BUMP_B_SPEC_GAIN;
     }
-    if ((PAL5_SKIN && outAlpha < mat.misc.x) ||
-            (!PAL5_SKIN && ALPHA_TEST && diffuseSample.a < mat.misc.x)) {
+    const int immediateRef = SKIN_ALPHA_REF - 512;
+    if (immediateRef > 0 && immediateRef < 256) {
+        int alpha8 = int(clamp(outAlpha, 0.0, 1.0) * 255.0 + 0.5);
+        if (alpha8 < immediateRef) {
+            discard;
+        }
+    } else if (immediateRef != 256 && ((PAL5_SKIN && outAlpha < mat.misc.x) ||
+            (!PAL5_SKIN && ALPHA_TEST && diffuseSample.a < mat.misc.x))) {
         discard;
     }
 

@@ -33,6 +33,15 @@ use ash::vk;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub(super) struct RecordedPlanarDraw {
+    pub(super) object: Rc<VulkanRenderObject>,
+    pub(super) list: &'static str,
+    pub(super) index_count: u32,
+    pub(super) blend: crate::rendering::BlendMode,
+    pub(super) depth: crate::rendering::DepthMode,
+    pub(super) split_tail: bool,
+}
+
 pub struct SwapChain {
     fullscreen_ui: Option<FullscreenUi>,
     // Drop the scatter framebuffers before the scene depth views they borrow.
@@ -519,6 +528,7 @@ impl SwapChain {
         scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
         pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
         mut timestamps: Option<&mut super::frame_timestamps::FrameTimestamps>,
+        mut planar_draw_capture: Option<&mut Vec<RecordedPlanarDraw>>,
     ) -> Result<(vk::CommandBuffer, bool), vk::Result> {
         let has_shadow = compiled
             .pre_scene_ops
@@ -899,132 +909,88 @@ impl SwapChain {
                             };
 
                             for draw in &refl_pass.draws {
-                                match draw.list {
+                                let (list, source, set, binding) = match draw.list {
                                     ReflectionListKind::ReflectionSky => {
-                                        let slice = &reflection_lists.sky[draw.range.clone()];
-                                        if !slice.is_empty() {
-                                            Self::bind_scene_set(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                sky_ds.unwrap_or(refl_ds),
-                                                [slice, &[], &[]],
-                                            );
-                                            Self::draw_bucket(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                slice.iter(),
-                                                dub_manager,
-                                            );
-                                        }
+                                        ("sky", reflection_lists.sky, sky_ds.unwrap_or(refl_ds), 0)
                                     }
                                     ReflectionListKind::Reflection => {
-                                        let slice = &reflection_lists.opaque[draw.range.clone()];
-                                        if !slice.is_empty() {
-                                            Self::bind_scene_set(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                refl_ds,
-                                                [slice, &[], &[]],
-                                            );
-                                            Self::draw_bucket(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                slice.iter(),
-                                                dub_manager,
-                                            );
-                                        }
+                                        ("opaque", reflection_lists.opaque, refl_ds, 0)
                                     }
                                     ReflectionListKind::ReflectionCutout => {
-                                        let slice = &reflection_lists.cutout[draw.range.clone()];
-                                        if !slice.is_empty() {
-                                            Self::bind_scene_set(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                refl_ds,
-                                                [&[], slice, &[]],
-                                            );
-                                            Self::draw_bucket(
-                                                &self.device,
-                                                pipelines,
-                                                command_buffer,
-                                                slice.iter(),
-                                                dub_manager,
-                                            );
-                                        }
+                                        ("cutout", reflection_lists.cutout, refl_ds, 1)
                                     }
-                                    ReflectionListKind::ReflectionOnly => {
-                                        if harbor_reflection_active {
-                                            let slice = &reflection_lists.only[draw.range.clone()];
-                                            if !slice.is_empty() {
-                                                Self::bind_scene_set(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    refl_ds,
-                                                    [&[], &[], slice],
-                                                );
-                                                Self::draw_bucket(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    slice.iter(),
-                                                    dub_manager,
-                                                );
-                                            }
-                                        }
+                                    ReflectionListKind::ReflectionOnly
+                                        if harbor_reflection_active =>
+                                    {
+                                        ("mirror_only", reflection_lists.only, refl_ds, 2)
                                     }
                                     ReflectionListKind::ReflectionSun => {
-                                        if let Some(sun_ds) = sun_ds {
-                                            let slice = &reflection_lists.sun[draw.range.clone()];
-                                            if !slice.is_empty() {
-                                                Self::bind_scene_set(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    sun_ds,
-                                                    [&[], &[], slice],
-                                                );
-                                                Self::draw_bucket(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    slice.iter(),
-                                                    dub_manager,
-                                                );
-                                            }
-                                        }
+                                        let Some(sun_ds) = sun_ds else { continue };
+                                        ("sun", reflection_lists.sun, sun_ds, 2)
                                     }
-                                    ReflectionListKind::ReflectionDeferredSkin => {
-                                        if harbor_reflection_active {
-                                            let slice =
-                                                &reflection_lists.deferred_skin[draw.range.clone()];
-                                            if !slice.is_empty() {
-                                                Self::bind_scene_set(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    refl_ds,
-                                                    [&[], &[], slice],
-                                                );
-                                                Self::draw_bucket(
-                                                    &self.device,
-                                                    pipelines,
-                                                    command_buffer,
-                                                    slice.iter(),
-                                                    dub_manager,
-                                                );
-                                                crate::perf::count(
-                                                    "vulkan.harbor_reflection_blended_skin",
-                                                    1,
-                                                );
+                                    ReflectionListKind::ReflectionDeferredSkin => (
+                                        "deferred_skin",
+                                        reflection_lists.deferred_skin,
+                                        refl_ds,
+                                        2,
+                                    ),
+                                    _ => continue,
+                                };
+                                let slice = &source[draw.range.clone()];
+                                if slice.is_empty() {
+                                    continue;
+                                }
+                                let mut bindings: [&[Rc<VulkanRenderObject>]; 3] = [&[]; 3];
+                                bindings[binding] = slice;
+                                Self::bind_scene_set(
+                                    &self.device,
+                                    pipelines,
+                                    command_buffer,
+                                    set,
+                                    bindings,
+                                );
+                                let mut captured = planar_draw_capture
+                                    .as_deref_mut()
+                                    .filter(|_| !cameras.harbor);
+                                if captured.is_some()
+                                    || (!cameras.harbor
+                                        && draw.list == ReflectionListKind::ReflectionDeferredSkin)
+                                    || (cameras.harbor
+                                        && draw.list == ReflectionListKind::ReflectionOnly
+                                        && !dub_manager.mirror_immediate_alpha.is_empty())
+                                {
+                                    Self::draw_reflection_bucket(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        slice.iter(),
+                                        dub_manager,
+                                        |object, material, split_tail, index_count| {
+                                            if let Some(captured) = captured.as_deref_mut() {
+                                                captured.push(RecordedPlanarDraw {
+                                                    object: object.clone(),
+                                                    list,
+                                                    index_count,
+                                                    blend: material.key().blend,
+                                                    depth: material.key().depth,
+                                                    split_tail,
+                                                });
                                             }
-                                        }
-                                    }
+                                        },
+                                    );
+                                } else {
+                                    Self::draw_bucket(
+                                        &self.device,
+                                        pipelines,
+                                        command_buffer,
+                                        slice.iter(),
+                                        dub_manager,
+                                    );
+                                }
+                                if harbor_reflection_active
+                                    && draw.list == ReflectionListKind::ReflectionDeferredSkin
+                                {
+                                    crate::perf::count("vulkan.harbor_reflection_blended_skin", 1);
                                 }
                             }
                             self.device.cmd_end_render_pass(command_buffer);

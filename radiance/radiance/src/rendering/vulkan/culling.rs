@@ -1,8 +1,13 @@
-use std::{ops::Range, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 
 use super::{
+    pipeline::SkinAlphaPass,
     producer_index::ProducerIndex,
     render_object::VulkanRenderObject,
     rigid_group::BoundsSample,
@@ -16,11 +21,11 @@ use super::{
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt, ISkinnedMeshComponent},
     components::billboard::{BillboardComponent, TreeWind},
-    components::mesh::skinned_mesh::SkinnedMeshComponent,
+    components::mesh::skinned_mesh::{SkinnedMeshComponent, skin_bounds_census_enabled},
     math::{Mat44, Vec3},
     rendering::{
-        BillboardMode, BlendMode, DepthMode, RenderObject, RenderingComponent, ScenePreparer,
-        SurfaceRole,
+        BillboardMode, BlendMode, DepthMode, ReflectionSectionRaster, RenderObject,
+        RenderingComponent, ScenePreparer, SurfaceRole,
     },
     scene::{Camera, Frustum},
 };
@@ -31,9 +36,52 @@ type CasterCandidate = (
     PerInstanceUniformBuffer,
 );
 
+fn supports_immediate_alpha(object: &VulkanRenderObject, alpha_ref: Option<u8>) -> bool {
+    let material = object.material();
+    let params = material.params();
+    let blend = if alpha_ref.is_some() {
+        BlendMode::AlphaBlend
+    } else {
+        BlendMode::AlphaTest
+    };
+    material.key().blend == blend
+        && object.follow_up().is_none()
+        && params.strict_alpha_coverage.is_none()
+        && params.two_pass_alpha_split.is_none()
+        && params.custom_opacity.is_none_or(|opacity| opacity >= 0.99)
+}
+
 enum ShadowAdmission {
     Pending(Option<WorldAabb>, Option<usize>),
     Mask(usize),
+}
+
+#[derive(Clone, Copy)]
+enum ShadowBounds {
+    Color(WorldAabb),
+    Separate(WorldAabb),
+    Unknown,
+}
+
+impl ShadowBounds {
+    fn select(
+        separate_local: Option<Option<WorldAabb>>,
+        color_world: Option<WorldAabb>,
+        transform: impl FnOnce(WorldAabb) -> WorldAabb,
+    ) -> Self {
+        match separate_local {
+            Some(Some(bounds)) => Self::Separate(transform(bounds)),
+            Some(None) => Self::Unknown,
+            None => color_world.map_or(Self::Unknown, Self::Color),
+        }
+    }
+
+    fn world(self) -> Option<WorldAabb> {
+        match self {
+            Self::Color(bounds) | Self::Separate(bounds) => Some(bounds),
+            Self::Unknown => None,
+        }
+    }
 }
 
 fn shadow_intersects(bounds: Option<WorldAabb>, volume: &CascadeVolume) -> bool {
@@ -56,6 +104,11 @@ struct ReflectionCandidate {
     bounds: WorldAabb,
     world: Mat44,
     static_slot: Option<usize>,
+}
+
+pub(super) struct ReflectionDrawInputs {
+    pub(super) world_bounds: Option<WorldAabb>,
+    pub(super) mirror_only: bool,
 }
 
 pub(super) struct CullEntity<'a> {
@@ -155,8 +208,182 @@ fn reflection_bounds_visible(
     world_clip_y: Option<f32>,
     (min, max): WorldAabb,
 ) -> bool {
-    world_clip_y.is_none_or(|y| max[1] + y.abs().max(1.0) * (8.0 * f32::EPSILON) >= y)
-        && crate::math::aabb_visible(min, max, frustum)
+    reflection_height_visible(world_clip_y, max[1]) && crate::math::aabb_visible(min, max, frustum)
+}
+
+fn reflection_height_visible(world_clip_y: Option<f32>, upper: f32) -> bool {
+    world_clip_y.is_none_or(|y| upper + y.abs().max(1.0) * (8.0 * f32::EPSILON) >= y)
+}
+
+fn aabb_fully_inside((min, max): WorldAabb, frustum: &Frustum) -> bool {
+    frustum.planes.iter().all(|&[nx, ny, nz, d]| {
+        let x = if nx >= 0. { min[0] } else { max[0] };
+        let y = if ny >= 0. { min[1] } else { max[1] };
+        let z = if nz >= 0. { min[2] } else { max[2] };
+        let distance = nx * x + ny * y + nz * z + d;
+        distance.is_finite() && distance >= 0.
+    })
+}
+
+fn bounds_verdict(outside: bool, inside: impl FnOnce() -> bool) -> Option<bool> {
+    if outside {
+        Some(false)
+    } else {
+        inside().then_some(true)
+    }
+}
+
+fn view_bounds_verdict(frustum: &Frustum, clip_y: Option<f32>, bounds: WorldAabb) -> Option<bool> {
+    bounds_verdict(!reflection_bounds_visible(frustum, clip_y, bounds), || {
+        reflection_height_visible(clip_y, bounds.0[1]) && aabb_fully_inside(bounds, frustum)
+    })
+}
+
+fn bounds_enclose((lo, hi): WorldAabb, (min, max): WorldAabb) -> bool {
+    (0..3).all(|axis| {
+        lo[axis].is_finite()
+            && hi[axis].is_finite()
+            && lo[axis] <= min[axis]
+            && min[axis] <= max[axis]
+            && max[axis] <= hi[axis]
+    })
+}
+
+fn shadow_bounds_verdict(volume: &CascadeVolume, (lo, hi): WorldAabb) -> Option<bool> {
+    bounds_verdict(!volume.intersects_world_aabb(lo, hi), || {
+        let (light_min, light_max) = crate::math::transform_aabb(lo, hi, &volume.view);
+        light_min.iter().chain(&light_max).all(|x| x.is_finite())
+            && light_min[0] >= -volume.radius
+            && light_max[0] <= volume.radius
+            && light_min[1] >= -volume.radius
+            && light_max[1] <= volume.radius
+            && light_min[2] >= -volume.far
+    })
+}
+
+struct BoundsAdmissionSample {
+    object: Rc<VulkanRenderObject>,
+    coarse: WorldAabb,
+    exact: WorldAabb,
+    vertices: u64,
+    shadow_bounds: Option<ShadowBounds>,
+}
+
+fn record_bounds_admission_census(
+    samples: &[BoundsAdmissionSample],
+    frustum: &Frustum,
+    shadow_volumes: Option<&[CascadeVolume]>,
+    mirror: Option<(&Frustum, Option<f32>, bool)>,
+    preparer: &dyn ScenePreparer,
+    scope: crate::scene::WaterReflectionScope,
+) {
+    let mut invalid = 0;
+    let mut decisive = 0;
+    let mut disagreements = 0;
+    let mut ambiguous_main = 0;
+    let mut ambiguous_mirror = 0;
+    let mut ambiguous_shadow = 0;
+    let mut mirror_tests = 0;
+    let mut shadow_tests = 0;
+    let mut shadow_color = 0;
+    let mut shadow_separate = 0;
+    let mut shadow_unknown = 0;
+    let mut shadow_no_candidate = 0;
+    let mut total_vertices = 0;
+    let mut decisive_vertices = 0;
+    for sample in samples {
+        match sample.shadow_bounds {
+            Some(ShadowBounds::Color(_)) => shadow_color += 1,
+            Some(ShadowBounds::Separate(_)) => shadow_separate += 1,
+            Some(ShadowBounds::Unknown) => shadow_unknown += 1,
+            None => shadow_no_candidate += 1,
+        }
+        total_vertices += sample.vertices;
+        let (min, max) = sample.exact;
+        if !bounds_enclose(sample.coarse, sample.exact) {
+            invalid += 1;
+            continue;
+        }
+        let mut disagrees = false;
+        let mut agrees = |proof: Option<bool>, exact: bool| match proof {
+            Some(predicted) => {
+                disagrees |= predicted != exact;
+                true
+            }
+            None => false,
+        };
+        let main_visible = crate::math::aabb_visible(min, max, frustum);
+        let main_decided = agrees(
+            view_bounds_verdict(frustum, None, sample.coarse),
+            main_visible,
+        );
+        let material = sample.object.material();
+        let mirror_decided = mirror.is_none_or(|(frustum, clip_y, harbor)| {
+            use crate::rendering::ReflectionRole;
+            let role = preparer.classify_reflection_object(
+                material.program_spec().surface_role(),
+                material.key().blend,
+                material.key().depth,
+                harbor,
+                scope,
+            );
+            if role != ReflectionRole::DeferredAfterSun
+                && (role != ReflectionRole::World || main_visible)
+            {
+                return true;
+            }
+            mirror_tests += 1;
+            let clip = reflection_clip_for_object(preparer, &sample.object, clip_y);
+            agrees(
+                view_bounds_verdict(frustum, clip, sample.coarse),
+                reflection_bounds_visible(frustum, clip, sample.exact),
+            )
+        });
+        let shadow_decided = match sample.shadow_bounds {
+            Some(ShadowBounds::Color(exact)) => shadow_volumes.is_some_and(|volumes| {
+                shadow_tests += 1;
+                let mut all = true;
+                for volume in volumes.iter().take(CASCADE_COUNT) {
+                    all &= agrees(
+                        shadow_bounds_verdict(volume, sample.coarse),
+                        shadow_intersects(Some(exact), volume),
+                    );
+                }
+                all
+            }),
+            _ => true,
+        };
+        ambiguous_main += u64::from(!main_decided);
+        ambiguous_mirror += u64::from(!mirror_decided);
+        ambiguous_shadow += u64::from(!shadow_decided);
+        disagreements += u64::from(disagrees);
+        if main_decided && mirror_decided && shadow_decided && !disagrees {
+            decisive += 1;
+            decisive_vertices += sample.vertices;
+        }
+    }
+    for (name, n) in [
+        ("mesh.skin_bound_proof_samples", samples.len() as u64),
+        ("mesh.skin_bound_proof_invalid", invalid),
+        ("mesh.skin_bound_proof_decisive", decisive),
+        ("mesh.skin_bound_proof_vertices", total_vertices),
+        ("mesh.skin_bound_proof_decisive_vertices", decisive_vertices),
+        ("mesh.skin_bound_proof_disagreements", disagreements),
+        ("mesh.skin_bound_proof_ambiguous_main", ambiguous_main),
+        ("mesh.skin_bound_proof_mirror_tests", mirror_tests),
+        ("mesh.skin_bound_proof_ambiguous_mirror", ambiguous_mirror),
+        ("mesh.skin_bound_proof_shadow_tests", shadow_tests),
+        ("mesh.skin_bound_proof_shadow_color", shadow_color),
+        ("mesh.skin_bound_proof_shadow_separate", shadow_separate),
+        ("mesh.skin_bound_proof_shadow_unknown", shadow_unknown),
+        (
+            "mesh.skin_bound_proof_shadow_no_candidate",
+            shadow_no_candidate,
+        ),
+        ("mesh.skin_bound_proof_ambiguous_shadow", ambiguous_shadow),
+    ] {
+        crate::perf::count(name, n);
+    }
 }
 
 fn reflection_clip_for_object(
@@ -431,6 +658,18 @@ fn order_transparent<T: Clone>(
     }
 }
 
+fn closed_replay_span(
+    order: &[usize],
+    in_replay_lane: impl FnMut(usize) -> bool,
+) -> Option<RangeInclusive<usize>> {
+    let mut membership = order.to_vec();
+    membership.sort_unstable();
+    let span = *membership.first()?..=*membership.last()?;
+    // Unknown draws are barriers: preserving only their relative order with
+    // one another would still let the attributed packet cross them.
+    (membership.into_iter().eq(span.clone()) && span.clone().all(in_replay_lane)).then_some(span)
+}
+
 fn world_point(world: &Mat44, local: [f32; 3]) -> [f32; 3] {
     let m = world.floats();
     [0, 1, 2].map(|i| m[i][0] * local[0] + m[i][1] * local[1] + m[i][2] * local[2] + m[i][3])
@@ -473,6 +712,10 @@ pub(super) struct FrameScratch {
     deferred_atomic_meta: Vec<CandidateMeta>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
     pub(super) transparent_meta: Vec<CandidateMeta>,
+    pub(super) untested_alpha_heads: Vec<*const VulkanRenderObject>,
+    pub(super) main_immediate_alpha: Vec<(*const VulkanRenderObject, Option<u8>)>,
+    pub(super) mirror_untested_alpha_heads: Vec<*const VulkanRenderObject>,
+    pub(super) mirror_immediate_alpha: Vec<(*const VulkanRenderObject, SkinAlphaPass)>,
     pub(super) reflection_sky: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_opaque: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_cutout: Vec<Rc<VulkanRenderObject>>,
@@ -480,12 +723,15 @@ pub(super) struct FrameScratch {
     reflection_candidates: Vec<ReflectionCandidate>,
     pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_deferred_skin: Vec<Rc<VulkanRenderObject>>,
+    pub(super) capture_reflection_inputs: bool,
+    pub(super) reflection_draw_inputs: HashMap<*const VulkanRenderObject, ReflectionDrawInputs>,
     pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
     pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     pub(super) primary_water: Option<(f32, bool)>,
+    bounds_bracket_planes: Option<[[f32; 4]; 6]>,
 }
 
 #[derive(Default)]
@@ -586,6 +832,10 @@ impl FrameScratch {
             deferred_atomic_meta: Vec::new(),
             transparent_ordered: Vec::new(),
             transparent_meta: Vec::new(),
+            untested_alpha_heads: Vec::new(),
+            main_immediate_alpha: Vec::new(),
+            mirror_untested_alpha_heads: Vec::new(),
+            mirror_immediate_alpha: Vec::new(),
             reflection_sky: Vec::new(),
             reflection_opaque: Vec::new(),
             reflection_cutout: Vec::new(),
@@ -593,12 +843,15 @@ impl FrameScratch {
             reflection_candidates: Vec::new(),
             reflection_only: Vec::new(),
             reflection_deferred_skin: Vec::new(),
+            capture_reflection_inputs: false,
+            reflection_draw_inputs: HashMap::new(),
             visible_for_prepare: Vec::new(),
             caster_candidates_opaque: Vec::new(),
             caster_candidates_cutout: Vec::new(),
             shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
             shadow_for_prepare: Vec::new(),
             primary_water: None,
+            bounds_bracket_planes: None,
         }
     }
 
@@ -614,6 +867,10 @@ impl FrameScratch {
         self.deferred_atomic_meta.clear();
         self.transparent_ordered.clear();
         self.transparent_meta.clear();
+        self.untested_alpha_heads.clear();
+        self.main_immediate_alpha.clear();
+        self.mirror_untested_alpha_heads.clear();
+        self.mirror_immediate_alpha.clear();
         self.reflection_sky.clear();
         self.reflection_opaque.clear();
         self.reflection_cutout.clear();
@@ -621,6 +878,7 @@ impl FrameScratch {
         self.reflection_candidates.clear();
         self.reflection_only.clear();
         self.reflection_deferred_skin.clear();
+        self.reflection_draw_inputs.clear();
         self.visible_for_prepare.clear();
         self.caster_candidates_opaque.clear();
         self.caster_candidates_cutout.clear();
@@ -731,8 +989,33 @@ impl FrameScratch {
         ];
         let mut nearest_water_dist_sq = f32::INFINITY;
         let frustum = camera.frustum();
+        static BOUNDS_BRACKET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let bounds_bracket = *BOUNDS_BRACKET.get_or_init(|| {
+            std::env::var_os("RADIANCE_SKIN_BOUNDS_BRACKET").is_some_and(|v| v == "1")
+        }) && self.bounds_bracket_planes != Some(frustum.planes);
+        let mut bracket_samples = Vec::new();
+        if bounds_bracket {
+            self.bounds_bracket_planes = Some(frustum.planes);
+            log::info!(
+                "skin bounds bracket view: camera={:?}",
+                camera_matrix.floats()
+            );
+        }
         let default_preparer = crate::rendering::DefaultScenePreparer;
         let effective_preparer: &dyn ScenePreparer = preparer.unwrap_or(&default_preparer);
+        let capture_full_mirror = self.capture_reflection_inputs
+            && water_reflection_scope == crate::scene::WaterReflectionScope::Full;
+        let mirror_probe = capture_full_mirror
+            .then(|| effective_preparer.reflection_packet_probe())
+            .flatten();
+        let immediate_probe = capture_full_mirror
+            .then(|| effective_preparer.reflection_immediate_probe())
+            .flatten();
+        let sections_probe = capture_full_mirror
+            .then(|| effective_preparer.reflection_immediate_sections_probe())
+            .flatten();
+        let mut section_candidates = Vec::new();
+        let mut mirror_packet = Vec::new();
         let mut reflections = None;
         let mut skins_skipped = 0;
         let mut shadow_only_skins = 0;
@@ -795,6 +1078,8 @@ impl FrameScratch {
             None
         };
         let candidate_timer = crate::perf::timer("vulkan.bucket.candidates_ns");
+        let mut bounds_admission_samples =
+            (crate::perf::enabled() && skin_bounds_census_enabled()).then(Vec::new);
         let early_shadow_volumes = shadow_volumes.filter(|_| self.early_shadow_admission);
         let mut shadow_rejected_early = 0;
         let mut rigid_groups_rejected = 0;
@@ -890,11 +1175,26 @@ impl FrameScratch {
                 continue;
             }
             let mut allow_color = true;
+            if sections_probe
+                .as_ref()
+                .is_some_and(|probe| (probe.section)(entity, camera, None).is_some())
+                && let [object] = rendering.vulkan_render_objects()
+            {
+                section_candidates.push((entity, object.clone()));
+            }
+            let mirror_member = mirror_probe
+                .is_some_and(|probe| probe(entity, camera, None).is_some())
+                || immediate_probe.is_some_and(|probe| probe(entity, camera, None).is_some());
             let mut allow_shadow = producer_passes.is_none_or(|passes| passes.shadow());
+            let mut scanned_coarse_bounds = None;
+            let mut bracket_skin = None;
             if rendering.draw_gated_skinning
                 && let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid())
             {
                 let skin = component.inner::<SkinnedMeshComponent>();
+                if bounds_bracket && deferred.is_none() && !billboard_caster {
+                    bracket_skin = Some(component.clone());
+                }
                 let objects = rendering.vulkan_render_objects();
                 let gpu_bounds = if (shadow_volumes.is_some()
                     || (skin.has_separate_shadow_pose()
@@ -939,6 +1239,7 @@ impl FrameScratch {
                                     })
                                 })
                         });
+                    allow_color |= mirror_member;
                     allow_shadow &= objects.iter().any(|obj| shadow_cutout(obj).is_some());
                     if !allow_color && !allow_shadow {
                         skins_skipped += 1;
@@ -948,13 +1249,17 @@ impl FrameScratch {
                 if !allow_color && skin.has_separate_shadow_pose() {
                     shadow_only_skins += 1;
                 }
-                skin.finish_pending_pose(
+                let wrote_weighted_pose = skin.finish_pending_pose(
                     rendering,
                     allow_color,
                     allow_shadow,
                     shadow_volumes.is_some(),
                     gpu_bounds,
                 );
+                if wrote_weighted_pose && bounds_admission_samples.is_some() {
+                    scanned_coarse_bounds =
+                        gpu_bounds.map(|(min, max)| crate::math::transform_aabb(min, max, &world));
+                }
             }
             let first_atomic_draw = self.deferred_atomic_draws.len();
             let atomic_visible = deferred.map(|d| d.visible);
@@ -1036,6 +1341,46 @@ impl FrameScratch {
                             crate::math::aabb_visible(wmin, wmax, &frustum)
                         })
                 });
+                if let Some(component) = &bracket_skin
+                    && static_slot.is_none()
+                    && vro.weighted_skin_needs_exact_bounds()
+                    && let Some(exact) = world_aabb
+                    && let Some((palette, _)) = vro.weighted_skin_palette()
+                    && let Some((lo, hi)) = component
+                        .inner::<SkinnedMeshComponent>()
+                        .draw_bounds_for_palette(&palette)
+                {
+                    let coarse = crate::math::transform_aabb(lo, hi, &world);
+                    if bounds_enclose(coarse, exact) {
+                        log::info!(
+                            "skin bounds bracket sample: object={:p} palette={:p} proof={:?} exact={} coarse={coarse:?} bounds={exact:?}",
+                            Rc::as_ptr(vro),
+                            Rc::as_ptr(&palette),
+                            view_bounds_verdict(&frustum, None, coarse),
+                            crate::math::aabb_visible(exact.0, exact.1, &frustum),
+                        );
+                        bracket_samples.push((vro.clone(), Rc::as_ptr(&palette), coarse, exact));
+                    }
+                }
+                if mirror_member && let Some(bounds) = world_aabb {
+                    mirror_packet.push((entity, vro.clone(), bounds, world, visible));
+                }
+                let admission_sample = if let Some(samples) = &mut bounds_admission_samples
+                    && let (Some(coarse), Some(exact)) = (scanned_coarse_bounds, world_aabb)
+                    && vro.weighted_skin_needs_exact_bounds()
+                    && let Some(vertices) = vro.weighted_skin_vertex_count()
+                {
+                    samples.push(BoundsAdmissionSample {
+                        object: vro.clone(),
+                        coarse,
+                        exact,
+                        vertices: vertices as u64,
+                        shadow_bounds: None,
+                    });
+                    samples.last_mut()
+                } else {
+                    None
+                };
                 if static_slot.is_some() && coarse_visible && allow_color {
                     static_object_tests += 1;
                     static_object_misses += u64::from(!visible);
@@ -1125,14 +1470,16 @@ impl FrameScratch {
                     } else {
                         &mut self.caster_candidates_opaque
                     };
-                    let caster_aabb = vro
-                        .shadow_local_aabb()
-                        .or_else(|| billboard_caster.then_some(local_bounds))
-                        .map_or(world_aabb, |bounds| {
-                            bounds.map(|(min, max)| {
-                                wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind)
-                            })
-                        });
+                    let caster_bounds = ShadowBounds::select(
+                        vro.shadow_local_aabb()
+                            .or_else(|| billboard_caster.then_some(local_bounds)),
+                        world_aabb,
+                        |(min, max)| wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind),
+                    );
+                    if let Some(sample) = admission_sample {
+                        sample.shadow_bounds = Some(caster_bounds);
+                    }
+                    let caster_aabb = caster_bounds.world();
                     let admission = if let Some(volumes) = early_shadow_volumes
                         && static_slot.is_none()
                     {
@@ -1316,6 +1663,17 @@ impl FrameScratch {
                     let clip_y =
                         reflection_clip_for_object(effective_preparer, obj, policy.world_clip_y);
                     if reflection_bounds_visible(&frustum, clip_y, candidate.bounds) {
+                        if self.capture_reflection_inputs
+                            && role == crate::rendering::ReflectionRole::DeferredAfterSun
+                        {
+                            self.reflection_draw_inputs.insert(
+                                Rc::as_ptr(obj),
+                                ReflectionDrawInputs {
+                                    world_bounds: Some(candidate.bounds),
+                                    mirror_only: true,
+                                },
+                            );
+                        }
                         // Billboard casters never enter the mirror-only staging list.
                         let instance = PerInstanceUniformBuffer::_new(&candidate.world);
                         self.visible_for_prepare.push((obj.clone(), instance));
@@ -1347,6 +1705,19 @@ impl FrameScratch {
             total_count,
             culled_count,
         );
+
+        if let Some(samples) = bounds_admission_samples.filter(|samples| !samples.is_empty()) {
+            record_bounds_admission_census(
+                &samples,
+                &frustum,
+                shadow_volumes,
+                reflection_cull.as_ref().zip(self.primary_water).map(
+                    |((mirror_frustum, clip_y), (_, harbor))| (mirror_frustum, *clip_y, harbor),
+                ),
+                effective_preparer,
+                water_reflection_scope,
+            );
+        }
 
         let ordering_timer = crate::perf::timer("vulkan.bucket.order_and_flatten_ns");
         // Sort opaque and cutout buckets by (MaterialKey, material_ptr) in
@@ -1407,6 +1778,18 @@ impl FrameScratch {
                     })
                 })
             };
+            let mut push_deferred = |obj: &Rc<VulkanRenderObject>, meta: &CandidateMeta| {
+                if self.capture_reflection_inputs {
+                    self.reflection_draw_inputs.insert(
+                        Rc::as_ptr(obj),
+                        ReflectionDrawInputs {
+                            world_bounds: meta.world_bounds,
+                            mirror_only: false,
+                        },
+                    );
+                }
+                self.reflection_deferred_skin.push(obj.clone());
+            };
             for (obj, meta) in self.opaque.iter().zip(&self.opaque_meta) {
                 match effective_preparer.classify_reflection_object(
                     obj.material().program_spec().surface_role(),
@@ -1420,7 +1803,7 @@ impl FrameScratch {
                         self.reflection_opaque.push(obj.clone())
                     }
                     ReflectionRole::DeferredAfterSun if reflected(obj, meta) => {
-                        self.reflection_deferred_skin.push(obj.clone());
+                        push_deferred(obj, meta);
                     }
                     _ => {}
                 }
@@ -1438,7 +1821,7 @@ impl FrameScratch {
                         self.reflection_cutout.push(obj.clone())
                     }
                     ReflectionRole::DeferredAfterSun if reflected(obj, meta) => {
-                        self.reflection_deferred_skin.push(obj.clone());
+                        push_deferred(obj, meta);
                     }
                     _ => {}
                 }
@@ -1453,7 +1836,7 @@ impl FrameScratch {
                 ) == ReflectionRole::DeferredAfterSun
                     && reflected(obj, meta)
                 {
-                    self.reflection_deferred_skin.push(obj.clone());
+                    push_deferred(obj, meta);
                 }
             }
             let mut non_deferred = Vec::with_capacity(self.reflection_only.len());
@@ -1482,6 +1865,531 @@ impl FrameScratch {
             }
             self.reflection_only = non_deferred;
         }
+        if let Some(probe) = mirror_probe
+            && let Some((water_y, false)) = self.primary_water
+            && let Some((frustum, clip_y)) = reflection_cull.as_ref()
+        {
+            let mut admitted = Vec::new();
+            let mut identity = None;
+            let mut ranks = Vec::new();
+            let mut valid = true;
+            crate::perf::gauge("vulkan.probe.mirror_packet_distance_mm", 0);
+            for (entity, object, bounds, world, main_visible) in &mirror_packet {
+                let Some(member) = probe(entity, camera, Some(water_y)) else {
+                    continue;
+                };
+                ranks.push(member.rank);
+                let params = object.material().params();
+                let key = (member.packet, member.count, member.distance.to_bits());
+                valid &= identity.get_or_insert(key) == &key
+                    && object.material().key().blend == BlendMode::AlphaBlend
+                    && object.follow_up().is_none()
+                    && params.strict_alpha_coverage.is_none()
+                    && params.custom_opacity.is_none_or(|opacity| opacity >= 0.99)
+                    && (!member.untested_alpha_head || params.two_pass_alpha_split == Some(250));
+                if reflection_bounds_visible(
+                    frustum,
+                    reflection_clip_for_object(effective_preparer, &object, *clip_y),
+                    *bounds,
+                ) {
+                    admitted.push((member, object.clone(), *bounds, *world, *main_visible));
+                }
+            }
+            ranks.sort_unstable();
+            admitted.sort_unstable_by_key(|(member, ..)| member.rank);
+            valid &= identity.is_some_and(|(_, count, _)| ranks.iter().copied().eq(0..count));
+            crate::perf::gauge("vulkan.probe.mirror_packet_candidates", ranks.len() as u64);
+            crate::perf::gauge(
+                "vulkan.probe.mirror_packet_draws",
+                if valid { admitted.len() as u64 } else { 0 },
+            );
+            if valid {
+                for (member, object, bounds, world, main_visible) in admitted {
+                    crate::perf::gauge(
+                        "vulkan.probe.mirror_packet_distance_mm",
+                        (member.distance * 1000.0).round() as u64,
+                    );
+                    if !main_visible {
+                        self.visible_for_prepare
+                            .push((object.clone(), PerInstanceUniformBuffer::_new(&world)));
+                    }
+                    let ptr = Rc::as_ptr(&object);
+                    if member.untested_alpha_head {
+                        self.mirror_untested_alpha_heads.push(ptr);
+                    }
+                    self.reflection_draw_inputs.insert(
+                        ptr,
+                        ReflectionDrawInputs {
+                            world_bounds: Some(bounds),
+                            mirror_only: !main_visible,
+                        },
+                    );
+                    self.reflection_deferred_skin.push(object);
+                }
+            }
+        }
+        if let Some(probe) = immediate_probe
+            && let Some((water_y, false)) = self.primary_water
+            && let Some((frustum, clip_y)) = reflection_cull.as_ref()
+        {
+            let mut candidates = Vec::new();
+            let mut identity = None;
+            let mut valid = true;
+            for (entity, object, bounds, world, main_visible) in mirror_packet {
+                let Some(member) = probe(entity, camera, Some(water_y)) else {
+                    continue;
+                };
+                let key = (member.packet, member.count);
+                valid &= identity.get_or_insert(key) == &key
+                    && supports_immediate_alpha(&object, member.alpha_ref);
+                candidates.push((member, object, bounds, world, main_visible));
+            }
+            candidates.sort_unstable_by_key(|(member, ..)| member.rank);
+            valid &= identity.is_some_and(|(_, count)| {
+                candidates
+                    .iter()
+                    .map(|(member, ..)| member.rank)
+                    .eq(0..count)
+            });
+            if valid {
+                // Replace legacy cutouts for this packet only. The mirrored
+                // world cutout slot executes before the separate replay list.
+                self.reflection_cutout.retain(|object| {
+                    !candidates
+                        .iter()
+                        .any(|(_, candidate, ..)| Rc::ptr_eq(object, candidate))
+                });
+                for (member, object, bounds, world, main_visible) in candidates {
+                    if !reflection_bounds_visible(
+                        frustum,
+                        reflection_clip_for_object(effective_preparer, &object, *clip_y),
+                        bounds,
+                    ) {
+                        continue;
+                    }
+                    if !main_visible {
+                        self.visible_for_prepare
+                            .push((object.clone(), PerInstanceUniformBuffer::_new(&world)));
+                    }
+                    self.mirror_immediate_alpha.push((
+                        Rc::as_ptr(&object),
+                        SkinAlphaPass::Immediate(member.alpha_ref),
+                    ));
+                    self.reflection_cutout.push(object);
+                }
+            }
+        }
+        if let Some(probe) = sections_probe
+            && let Some((water_y, true)) = self.primary_water
+        {
+            self.probe_reflection_immediate_sections(
+                section_candidates
+                    .into_iter()
+                    .filter_map(|(entity, object)| {
+                        (probe.section)(entity, camera, Some(water_y))
+                            .map(|member| (member, object))
+                    })
+                    .collect(),
+                probe.raster,
+            );
+        }
+        if !bracket_samples.is_empty()
+            && let Some(((mirror, clip_y), (water_y, harbor))) =
+                reflection_cull.as_ref().zip(self.primary_water)
+        {
+            use crate::rendering::ReflectionRole;
+            let admitted: HashSet<_> = self
+                .reflection_deferred_skin
+                .iter()
+                .map(Rc::as_ptr)
+                .collect();
+            for (object, palette, coarse, exact) in bracket_samples {
+                let material = object.material();
+                if effective_preparer.classify_reflection_object(
+                    material.program_spec().surface_role(),
+                    material.key().blend,
+                    material.key().depth,
+                    harbor,
+                    water_reflection_scope,
+                ) != ReflectionRole::DeferredAfterSun
+                {
+                    continue;
+                }
+                let clip = reflection_clip_for_object(effective_preparer, &object, *clip_y);
+                let ptr = Rc::as_ptr(&object);
+                log::info!(
+                    "skin bounds bracket mirror: object={ptr:p} palette={palette:p} proof={:?} exact={} admitted={} water={water_y:?} clip={clip:?} coarse={coarse:?} bounds={exact:?}",
+                    view_bounds_verdict(mirror, clip, coarse),
+                    reflection_bounds_visible(mirror, clip, exact),
+                    admitted.contains(&ptr),
+                );
+            }
+        }
+    }
+
+    fn probe_reflection_immediate_sections(
+        &mut self,
+        mut candidates: Vec<(
+            crate::rendering::ImmediatePacketMember,
+            Rc<VulkanRenderObject>,
+        )>,
+        raster: ReflectionSectionRaster,
+    ) {
+        candidates.sort_unstable_by_key(|(member, _)| member.rank);
+        let valid = candidates.first().is_some_and(|(lead, _)| {
+            lead.count == candidates.len()
+                && candidates
+                    .iter()
+                    .enumerate()
+                    .all(|(index, (member, object))| {
+                        let material = object.material();
+                        let params = material.params();
+                        member.packet == lead.packet
+                            && member.count == lead.count
+                            && member.rank == index
+                            && member.alpha_ref.is_none()
+                            && matches!(
+                                material.key().blend,
+                                BlendMode::Opaque | BlendMode::AlphaTest
+                            )
+                            && material.key().depth == DepthMode::TestWrite
+                            && object.follow_up().is_none()
+                            && params.strict_alpha_coverage.is_none()
+                            && params.two_pass_alpha_split.is_none()
+                            && params.custom_opacity.is_none_or(|opacity| opacity >= 0.99)
+                    })
+        });
+        if !valid {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                log::warn!("Incomplete or unsupported reflection immediate section probe")
+            });
+            return;
+        }
+
+        // Intersect with the existing mirror buckets instead of recomputing admission.
+        // The harbor-only world bucket still runs before sun and queued skin replay.
+        let alpha_pass = match raster {
+            ReflectionSectionRaster::Legacy => None,
+            ReflectionSectionRaster::LessEqual => Some(SkinAlphaPass::ImmediateLegacyAlpha),
+            ReflectionSectionRaster::Untested => Some(SkinAlphaPass::ImmediateUntestedLegacyBlend),
+            ReflectionSectionRaster::Immediate => Some(SkinAlphaPass::Immediate(None)),
+        };
+        let mut admitted = Vec::new();
+        for (_, object) in candidates {
+            let mut found = false;
+            for bucket in [
+                &mut self.reflection_opaque,
+                &mut self.reflection_cutout,
+                &mut self.reflection_only,
+            ] {
+                bucket.retain(|candidate| {
+                    let matches = Rc::ptr_eq(&object, candidate);
+                    found |= matches;
+                    !matches
+                });
+            }
+            if found {
+                if let Some(alpha_pass) = alpha_pass {
+                    self.mirror_immediate_alpha
+                        .push((Rc::as_ptr(&object), alpha_pass));
+                }
+                admitted.push(object);
+            }
+        }
+        self.reflection_only.extend(admitted);
+    }
+
+    pub(super) fn probe_main_immediate_packet(
+        &mut self,
+        source: CullSource<'_>,
+        camera: &Camera,
+        probe: crate::rendering::MainImmediateProbe,
+    ) {
+        crate::perf::gauge("vulkan.probe.main_immediate_draws", 0);
+        let mut candidates = Vec::new();
+        let mut identity = None;
+        for (transparent, draws, metadata) in [
+            (false, &self.cutout, &self.cutout_meta),
+            (true, &self.transparent_ordered, &self.transparent_meta),
+        ] {
+            for (index, (object, meta)) in draws.iter().zip(metadata).enumerate() {
+                let Some(member) = source
+                    .entity(meta.entity_index)
+                    .and_then(|entity| probe(entity, camera))
+                else {
+                    continue;
+                };
+                let key = (member.packet, member.count);
+                if identity.get_or_insert(key) != &key
+                    || !supports_immediate_alpha(object, member.alpha_ref)
+                    || object.material().params().after_water
+                    || candidates
+                        .iter()
+                        .any(|&(_, _, _, ptr)| ptr == Rc::as_ptr(object))
+                {
+                    return;
+                }
+                candidates.push((transparent, index, member, Rc::as_ptr(object)));
+            }
+        }
+        candidates.sort_unstable_by_key(|&(_, _, member, _)| member.rank);
+        if !identity.is_some_and(|(_, count)| {
+            candidates
+                .iter()
+                .map(|&(_, _, member, _)| member.rank)
+                .eq(0..count)
+        }) {
+            return;
+        }
+
+        candidates.sort_unstable_by_key(|&(transparent, index, ..)| {
+            std::cmp::Reverse((transparent, index))
+        });
+        let mut ordered = Vec::with_capacity(candidates.len());
+        for (transparent, index, member, ptr) in candidates {
+            let (draws, metadata) = if transparent {
+                (&mut self.transparent_ordered, &mut self.transparent_meta)
+            } else {
+                (&mut self.cutout, &mut self.cutout_meta)
+            };
+            ordered.push((member, ptr, draws.remove(index), metadata.remove(index)));
+        }
+        ordered.sort_unstable_by_key(|(member, ..)| member.rank);
+        for (member, ptr, draw, meta) in ordered {
+            self.main_immediate_alpha.push((ptr, member.alpha_ref));
+            self.cutout.push(draw);
+            self.cutout_meta.push(meta);
+        }
+        crate::perf::gauge(
+            "vulkan.probe.main_immediate_draws",
+            self.main_immediate_alpha.len() as u64,
+        );
+    }
+
+    pub(super) fn probe_main_transparent_packet(
+        &mut self,
+        source: CullSource<'_>,
+        camera: &Camera,
+        member: crate::rendering::TransparentPacketProbe,
+        neighbor_probe: Option<crate::rendering::TransparentPacketNeighborProbe>,
+    ) {
+        let draws = &self.transparent_ordered;
+        let owners = source.capture_draw_sources(draws.iter());
+        let mut packet = Vec::new();
+        let mut identity = None;
+        let mut supported = true;
+        let mut neighbor = None;
+        crate::perf::gauge("vulkan.probe.transparent_packet_draws", 0);
+        crate::perf::gauge("vulkan.probe.transparent_packet_distance_mm", 0);
+        if neighbor_probe.is_some() {
+            crate::perf::gauge("vulkan.probe.transparent_packet_neighbor_distance_mm", 0);
+            crate::perf::gauge("vulkan.probe.transparent_replay_span_rejected", 0);
+        }
+        for (index, owner) in owners.iter().enumerate() {
+            let Some((entity, _)) = owner else { continue };
+            if let Some(probe) = &neighbor_probe
+                && let Some(distance) = (probe.neighbor_distance)(entity, camera)
+            {
+                supported &= neighbor.replace((index, distance)).is_none();
+                continue;
+            }
+            let Some(member) = member(entity, camera) else {
+                continue;
+            };
+            let draw = &draws[index];
+            let params = draw.material().params();
+            let key = (member.packet, member.count, member.distance.to_bits());
+            supported &= identity.get_or_insert(key) == &key
+                && params.custom_opacity.is_none_or(|opacity| opacity >= 0.99)
+                && (!member.untested_alpha_head
+                    || (params.two_pass_alpha_split == Some(250)
+                        && params.strict_alpha_coverage.is_none()
+                        && draw.follow_up().is_none()));
+            packet.push((index, member.rank, member.untested_alpha_head));
+        }
+        crate::perf::gauge(
+            "vulkan.probe.transparent_packet_candidates",
+            packet.len() as u64,
+        );
+        if !supported {
+            return;
+        }
+        let Some((_, count, distance)) = identity else {
+            return;
+        };
+        let (Some(&(first, ..)), Some(&(last, ..))) = (packet.first(), packet.last()) else {
+            return;
+        };
+        packet.sort_unstable_by_key(|&(_, rank, _)| rank);
+        if packet.len() != count
+            || !packet
+                .iter()
+                .enumerate()
+                .all(|(rank, &(_, r, _))| r == rank)
+        {
+            return;
+        }
+        let distance = f32::from_bits(distance);
+        if let Some(probe) = neighbor_probe {
+            let Some((rigid, rigid_distance)) = neighbor else {
+                return;
+            };
+            let packet_distance = match probe.centroid_rank {
+                Some(rank) => {
+                    let Some(&(draw, ..)) = packet.get(rank) else {
+                        return;
+                    };
+                    self.transparent_meta[draw].camera_distance_sq.sqrt()
+                }
+                None => distance,
+            };
+            if !packet_distance.is_finite() || !rigid_distance.is_finite() {
+                return;
+            }
+            let packet_first = (probe.packet_precedes_neighbor)(packet_distance, rigid_distance);
+            let in_replay_lane = |i: usize| {
+                draws.get(i).is_some_and(|draw| {
+                    let material = draw.material();
+                    !material.params().after_water
+                        && material.program_spec().surface_role()
+                            != crate::rendering::SurfaceRole::Water
+                })
+            };
+            let (span, order) = if probe.require_closed_span {
+                let mut order: Vec<_> = packet.into_iter().map(|(i, ..)| i).collect();
+                if packet_first {
+                    order.push(rigid);
+                } else {
+                    order.insert(0, rigid);
+                }
+                let Some(span) = closed_replay_span(&order, in_replay_lane) else {
+                    crate::perf::gauge("vulkan.probe.transparent_replay_span_rejected", 1);
+                    static REPORT: std::sync::Once = std::sync::Once::new();
+                    REPORT.call_once(|| {
+                        for i in first.min(rigid)..=last.max(rigid) {
+                            let draw = &draws[i];
+                            let meta = self.transparent_meta[i];
+                            let material = draw.material();
+                            let owner = owners[i].as_ref().map(|(entity, object)| {
+                                (entity.name(), *object, entity.world_transform().position())
+                            });
+                            log::info!(
+                                "Closed replay span: index={i} claimed={} eligible={} source={owner:?} \
+                                 entity={} program={} blend={:?} depth={:?} split={:?} \
+                                 follow_up={} textures={:?} bounds={:?}",
+                                order.contains(&i),
+                                in_replay_lane(i),
+                                meta.entity_index,
+                                material.program_spec().desc().id,
+                                material.key().blend,
+                                material.key().depth,
+                                material.params().two_pass_alpha_split,
+                                draw.follow_up().is_some(),
+                                material.texture_names(),
+                                meta.world_bounds,
+                            );
+                        }
+                    });
+                    return;
+                };
+                (span, order)
+            } else {
+                let span = first.min(rigid)..=last.max(rigid);
+                if !span.clone().all(in_replay_lane) {
+                    return;
+                }
+                let mut order: Vec<_> = span
+                    .clone()
+                    .filter(|&i| !packet.iter().any(|&(draw, ..)| draw == i))
+                    .collect();
+                let Some(slot) = order.iter().position(|&i| i == rigid) else {
+                    return;
+                };
+                let slot = slot + usize::from(!packet_first);
+                order.splice(slot..slot, packet.into_iter().map(|(i, ..)| i));
+                (span, order)
+            };
+            let reordered: Vec<_> = order
+                .into_iter()
+                .map(|i| (draws[i].clone(), self.transparent_meta[i]))
+                .collect();
+            for (i, (draw, meta)) in span.zip(reordered) {
+                self.transparent_ordered[i] = draw;
+                self.transparent_meta[i] = meta;
+            }
+            crate::perf::gauge("vulkan.probe.transparent_packet_draws", count as u64);
+            for (name, distance) in [
+                (
+                    "vulkan.probe.transparent_packet_distance_mm",
+                    packet_distance,
+                ),
+                (
+                    "vulkan.probe.transparent_packet_neighbor_distance_mm",
+                    rigid_distance,
+                ),
+            ] {
+                crate::perf::gauge(name, (distance * 1000.0).round() as u64);
+            }
+            return;
+        }
+        self.untested_alpha_heads.extend(
+            packet
+                .iter()
+                .filter(|&&(_, _, untested)| untested)
+                .map(|&(index, _, _)| Rc::as_ptr(&draws[index])),
+        );
+
+        // Anchor the experimental block in the lead draw's existing lane.
+        // The other packet members can leave their legacy per-material lanes.
+        let anchor = packet[0].0;
+        let lane = |index: usize| {
+            let material = draws[index].material();
+            let params = material.params();
+            (
+                material.key().depth == DepthMode::TestWriteLessEqual,
+                params.render_last,
+                params.after_water,
+            )
+        };
+        let anchor_lane = lane(anchor);
+        let barrier = |index: usize| {
+            lane(index) != anchor_lane
+                || draws[index].material().program_spec().surface_role()
+                    == crate::rendering::SurfaceRole::Water
+        };
+        let start = (first..anchor)
+            .rev()
+            .find(|&i| barrier(i))
+            .map_or(first, |i| i + 1);
+        let end = (anchor + 1..=last)
+            .find(|&i| barrier(i))
+            .unwrap_or(last + 1);
+        let mut others = (first..=last)
+            .filter(|&i| !packet.iter().any(|&(index, _, _)| index == i))
+            .collect::<Vec<_>>();
+        let distance_sq = distance * distance;
+        let slot = others
+            .iter()
+            .position(|&i| {
+                i >= end
+                    || (i >= start && self.transparent_meta[i].camera_distance_sq < distance_sq)
+            })
+            .unwrap_or(others.len());
+        others.splice(slot..slot, packet.into_iter().map(|(index, _, _)| index));
+        let ordered = others
+            .into_iter()
+            .map(|index| (draws[index].clone(), self.transparent_meta[index]))
+            .collect::<Vec<_>>();
+        for (index, (draw, meta)) in (first..=last).zip(ordered) {
+            self.transparent_ordered[index] = draw;
+            self.transparent_meta[index] = meta;
+        }
+        crate::perf::gauge("vulkan.probe.transparent_packet_draws", count as u64);
+        crate::perf::gauge(
+            "vulkan.probe.transparent_packet_distance_mm",
+            (distance * 1000.0).round() as u64,
+        );
     }
 
     /// Look up the [`VulkanRenderObject`] corresponding to a flat candidate index
@@ -1714,7 +2622,7 @@ impl FrameScratch {
             } else {
                 0
             },
-            reflection_deferred_skin_count: if harbor_water_enabled {
+            reflection_deferred_skin_count: if refl_policy.is_some() {
                 self.reflection_deferred_skin.len()
             } else {
                 0
@@ -1773,7 +2681,7 @@ impl FrameScratch {
                 }
             }
             DrawListKind::ReflectionDeferredSkin => {
-                if harbor_water_enabled {
+                if refl_policy.is_some() {
                     self.reflection_deferred_skin.len()
                 } else {
                     0
@@ -2042,6 +2950,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn closed_replay_span_accepts_out_of_order_members_in_one_lane() {
+        assert_eq!(closed_replay_span(&[9, 7, 8], |_| true), Some(7..=9));
+    }
+
+    #[test]
+    fn closed_replay_span_rejects_unattributed_draws_and_duplicate_claims() {
+        assert_eq!(closed_replay_span(&[9, 7], |_| true), None);
+        assert_eq!(closed_replay_span(&[9, 7, 9], |_| true), None);
+    }
+
+    #[test]
+    fn closed_replay_span_cannot_cross_a_replay_lane_boundary() {
+        assert_eq!(closed_replay_span(&[9, 7, 8], |i| i != 8), None);
+    }
+
+    #[test]
     fn bucketing_keeps_visible_ordinals_across_transform_only_nodes() {
         use crate::{
             comdef::ISceneExt,
@@ -2270,6 +3194,67 @@ mod tests {
         assert!(!reflection_bounds_visible(&frustum, Some(0.0), submerged));
         assert!(reflection_bounds_visible(&frustum, Some(0.0), touches));
         assert!(!reflection_bounds_visible(&frustum, Some(0.0), outside));
+    }
+
+    #[test]
+    fn coarse_bounds_verdict_requires_exact_fallback_at_clip_and_frustum_edges() {
+        let camera = Camera::new_with_params(0.7, 16.0 / 9.0, 1.0, 1_000.0);
+        let frustum = camera.frustum();
+        let below = ([-1., -3., -21.], [1., -2., -19.]);
+        let above = ([-1., 1., -21.], [1., 2., -19.]);
+        let straddles_clip = (below.0, above.1);
+        let straddles_near = ([-1., 1., -21.], [1., 2., 0.]);
+        assert_eq!(view_bounds_verdict(&frustum, Some(0.), below), Some(false));
+        assert_eq!(view_bounds_verdict(&frustum, Some(0.), above), Some(true));
+        assert_eq!(
+            view_bounds_verdict(&frustum, Some(0.), straddles_clip),
+            None
+        );
+        assert_eq!(view_bounds_verdict(&frustum, None, straddles_near), None);
+    }
+
+    #[test]
+    fn shadow_color_bound_fallback_distinguishes_casters_inside_one_coarse_box() {
+        let volume = CascadeVolume {
+            view: Mat44::new_identity(),
+            radius: 5.,
+            near: 1.,
+            far: 20.,
+        };
+        let inside = ([3., -1., 1.], [4., 1., 3.]);
+        let outside = ([6., -1., 1.], [7., 1., 3.]);
+        assert_eq!(shadow_bounds_verdict(&volume, inside), Some(true));
+        assert_eq!(shadow_bounds_verdict(&volume, outside), Some(false));
+        assert_eq!(shadow_bounds_verdict(&volume, (inside.0, outside.1)), None);
+        assert!(shadow_intersects(Some(inside), &volume));
+        assert!(!shadow_intersects(Some(outside), &volume));
+    }
+
+    #[test]
+    fn shadow_bound_selection_keeps_unknown_caster_bounds_conservative() {
+        let volume = CascadeVolume {
+            view: Mat44::new_identity(),
+            radius: 5.,
+            near: 1.,
+            far: 20.,
+        };
+        let outside = ([6., -1., 1.], [7., 1., 3.]);
+        let inside = ([3., -1., 1.], [4., 1., 3.]);
+        let color = ShadowBounds::select(None, Some(outside), |_| panic!("already in world space"));
+        let separate = ShadowBounds::select(Some(Some(outside)), Some(outside), |_| inside);
+        let unknown = ShadowBounds::select(Some(None), Some(outside), |_| panic!("no local bound"));
+        assert!(matches!(color, ShadowBounds::Color(bounds) if bounds == outside));
+        assert!(matches!(separate, ShadowBounds::Separate(bounds) if bounds == inside));
+        assert!(matches!(unknown, ShadowBounds::Unknown));
+        assert_eq!(
+            early_shadow_mask(color.world(), std::slice::from_ref(&volume)),
+            0
+        );
+        assert_eq!(
+            early_shadow_mask(separate.world(), std::slice::from_ref(&volume)),
+            1
+        );
+        assert_eq!(early_shadow_mask(unknown.world(), &[volume]), 1);
     }
 
     #[test]

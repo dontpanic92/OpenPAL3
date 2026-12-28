@@ -903,6 +903,10 @@ impl VulkanRenderObject {
         self.weighted_pose.borrow().clone()
     }
 
+    pub(super) fn weighted_skin_vertex_count(&self) -> Option<usize> {
+        self.weighted_skin.get().map(Vec::len)
+    }
+
     pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<vk_mem::Allocator>) -> vk::Buffer {
         self.weighted_skin_buffer
             .get_or_init(|| {

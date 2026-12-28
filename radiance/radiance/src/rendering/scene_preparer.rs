@@ -155,6 +155,54 @@ pub struct DeferredEntityDecision {
     pub sort_token: u64,
 }
 
+/// An already-admitted member of a transparent packet ordering probe.
+#[derive(Clone, Copy)]
+pub struct TransparentPacketMember {
+    pub packet: usize,
+    pub count: usize,
+    pub rank: usize,
+    /// The producer's stored distance, before any renderer key conversion.
+    pub distance: f32,
+    pub untested_alpha_head: bool,
+}
+
+pub type TransparentPacketProbe = fn(&ComRc<IEntity>, &Camera) -> Option<TransparentPacketMember>;
+pub struct TransparentPacketNeighborProbe {
+    pub neighbor_distance: fn(&ComRc<IEntity>, &Camera) -> Option<f32>,
+    pub centroid_rank: Option<usize>,
+    pub packet_precedes_neighbor: fn(packet_distance: f32, neighbor_distance: f32) -> bool,
+    /// False only for a fixture that intentionally relocates across unclaimed draws.
+    pub require_closed_span: bool,
+}
+/// `None` identifies candidates before water selection; `Some` supplies the resolved plane height.
+pub type ReflectionPacketProbe =
+    fn(&ComRc<IEntity>, &Camera, Option<f32>) -> Option<TransparentPacketMember>;
+
+#[derive(Clone, Copy)]
+pub struct ImmediatePacketMember {
+    pub packet: usize,
+    pub count: usize,
+    pub rank: usize,
+    pub alpha_ref: Option<u8>,
+}
+
+pub type MainImmediateProbe = fn(&ComRc<IEntity>, &Camera) -> Option<ImmediatePacketMember>;
+pub type ReflectionImmediateProbe =
+    fn(&ComRc<IEntity>, &Camera, Option<f32>) -> Option<ImmediatePacketMember>;
+
+pub struct ReflectionImmediateSectionsProbe {
+    pub section: ReflectionImmediateProbe,
+    pub raster: ReflectionSectionRaster,
+}
+
+#[derive(Clone, Copy)]
+pub enum ReflectionSectionRaster {
+    Legacy,
+    LessEqual,
+    Untested,
+    Immediate,
+}
+
 /// Classification of how a render object participates in planar water
 /// reflection passes. Determined by the scene's [`ScenePreparer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +300,35 @@ pub trait ScenePreparer {
     /// Return `true` when `entries` was reordered and should be applied.
     fn reorder_deferred_pass(&self, _pass: u8, _entries: &mut [(f32, u64, usize)]) -> bool {
         false
+    }
+
+    /// Optional paused-view probe. Admission and material state remain unchanged.
+    fn transparent_packet_probe(&self) -> Option<TransparentPacketProbe> {
+        None
+    }
+
+    /// Optional sorted rigid producer to replay with the paused packet. The
+    /// optional rank selects a posed centroid instead of the packet key.
+    fn transparent_packet_neighbor_probe(&self) -> Option<TransparentPacketNeighborProbe> {
+        None
+    }
+
+    fn reflection_packet_probe(&self) -> Option<ReflectionPacketProbe> {
+        None
+    }
+
+    /// Optional paused-view probe for a complete, already-admitted immediate packet.
+    fn main_immediate_probe(&self) -> Option<MainImmediateProbe> {
+        None
+    }
+
+    fn reflection_immediate_probe(&self) -> Option<ReflectionImmediateProbe> {
+        None
+    }
+
+    /// Optional immediate ordering and state override for admitted harbor sections.
+    fn reflection_immediate_sections_probe(&self) -> Option<ReflectionImmediateSectionsProbe> {
+        None
     }
 
     /// Optional per-instance local light selection (up to 2 lights) for

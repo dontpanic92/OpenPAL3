@@ -18,9 +18,10 @@ use radiance::comdef::{
 };
 use radiance::imgui::additive::{OverlayBlend, OverlayMask};
 use radiance::input::{InputEngine, Key};
+use radiance::math::Vec3;
 use radiance::radiance::UiManager;
 use radiance::rendering::{ComponentFactory, VideoPlayer};
-use radiance::scene::CoreScene;
+use radiance::scene::{CoreScene, SceneCaptureClock};
 use radiance::video::VideoStreamState;
 use radiance_scripting::comdef::services::ISprite;
 use radiance_scripting::services::{
@@ -198,6 +199,8 @@ pub struct Pal5StartMenuDirector {
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
     scene_frame_started: Cell<bool>,
+    harbor_hull_capture: Cell<bool>,
+    harbor_hull_frozen: Cell<bool>,
     logo: Option<SpriteFrame>,
     fade_overlay: Option<i32>,
     button_masks: HashMap<u32, ButtonHitMask>,
@@ -447,6 +450,12 @@ impl Pal5StartMenuDirector {
             texture_cache,
             scene_pushed: Cell::new(false),
             scene_frame_started: Cell::new(false),
+            harbor_hull_capture: Cell::new(
+                game == GameType::PAL5Q
+                    && !returning
+                    && std::env::var("YAOBOW_PAL5Q_HARBOR_HULL_CAPTURE").as_deref() == Ok("1"),
+            ),
+            harbor_hull_frozen: Cell::new(false),
             logo: if game == GameType::PAL5Q { None } else { logo },
             fade_overlay,
             button_masks,
@@ -1401,7 +1410,8 @@ impl IDirectorImpl for Pal5StartMenuDirector {
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         // The first update's delta includes asset loading, not visible animation time.
-        if self.game == GameType::PAL5Q
+        if !self.harbor_hull_frozen.get()
+            && self.game == GameType::PAL5Q
             && (!self.returning || self.scene_frame_started.get())
             && let Some(world) = &self.world
         {
@@ -1432,14 +1442,18 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         }
         let intro_elapsed = self.intro_elapsed.get();
         let reveal = self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal);
-        if let Some(elapsed) = intro_elapsed.or(self.returning.then_some(reveal))
+        if !self.harbor_hull_frozen.get()
+            && let Some(elapsed) = intro_elapsed.or(self.returning.then_some(reveal))
             && let Some(title_scene) = self.title_scene.borrow_mut().as_mut()
         {
             title_scene.update_effects(elapsed >= reveal, delta_sec);
         }
         let scene_ready =
             intro_elapsed.is_some_and(|elapsed| self.game != GameType::PAL5Q || elapsed >= reveal);
-        if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
+        if !self.harbor_hull_frozen.get()
+            && self.game == GameType::PAL5Q
+            && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0)
+        {
             if self.new_game_fade.get().is_none()
                 && let Some(world) = &self.world
             {
@@ -1462,9 +1476,48 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                 if self.game == GameType::PAL5 {
                     title_scene.advance_sky(delta_sec);
                 }
-                title_scene.update_camera(delta_sec);
+                if !self.harbor_hull_frozen.get() {
+                    title_scene.update_camera(delta_sec);
+                }
                 if let Some(world) = &self.world {
-                    world.sync_camera_view(delta_sec);
+                    if self.harbor_hull_capture.replace(false) {
+                        if world
+                            .context()
+                            .borrow_mut()
+                            .seek_harbor_hull_capture(2.597_354_4)
+                        {
+                            // Invert the reflection at water Y=10 to target the retained mirror eye.
+                            let eye = Vec3::new(7754.7124, 258.57623, 2848.5762);
+                            let look = Vec3::new(
+                                eye.x + 0.21191223,
+                                eye.y + 0.20348097,
+                                eye.z + 0.9558694,
+                            );
+                            {
+                                use radiance::comdef::ISceneExt;
+                                let mut camera = title_scene.scene.camera_mut();
+                                camera.transform_mut().set_position(&eye).look_at(&look);
+                                camera.set_perspective_half_tans(1.4333334, 0.80625004);
+                                camera.set_clip_planes(10.0, 5000.0);
+                            }
+                            title_scene
+                                .scene
+                                .inner::<CoreScene>()
+                                .set_capture_clock(Some(SceneCaptureClock {
+                                    // Publish the sought pose to the mesh palettes before freezing.
+                                    step: Some(0.0),
+                                    elapsed: std::time::Duration::ZERO,
+                                }));
+                            self.harbor_hull_frozen.set(true);
+                            world.sync_camera_view(0.0);
+                            log::info!("PAL5Q harbor hull capture frozen at retail idle sample");
+                        } else {
+                            log::warn!("PAL5Q harbor hull capture could not seek ship 527");
+                        }
+                    }
+                    if !self.harbor_hull_frozen.get() {
+                        world.sync_camera_view(delta_sec);
+                    }
                 }
             }
         }

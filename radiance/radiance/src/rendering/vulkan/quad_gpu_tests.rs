@@ -289,6 +289,7 @@ fn check_quad_gpu_with_weighted(
                     | VertexComponents::NORMAL
                     | VertexComponents::TEXCOORD,
                 custom_spec_constants: &[(6, 1)],
+                shadow_caster: crate::rendering::ShadowCasterPolicy::CutoutTransformUv,
                 vulkan: VulkanProgramArtifacts::SpirvWithWeightedSkin {
                     vert: load("pal5_actor_lit.vert.spv"),
                     frag: load("pal5_actor_lit.frag.spv"),
@@ -348,6 +349,7 @@ fn check_quad_gpu_with_weighted(
                             0.0
                         },
                         two_pass_alpha_split: split.then_some(250),
+                        casts_shadow: split,
                         ..Default::default()
                     })
                     .textures_with_samplers(
@@ -445,17 +447,12 @@ fn check_quad_gpu_with_weighted(
                     draw(&mut target, &frame, sets[1]),
                 ];
                 assert_ne!(cpu[0], cpu[1], "mirrored view must affect the draw");
-                object.set_weighted_skin(
-                    &vertices,
-                    &ids,
-                    &weights,
-                    &palette,
-                    3,
-                    ([-1.; 3], [1.; 3]),
-                );
+                let coarse = ([-1.2; 3], [1.2; 3]);
+                object.set_weighted_skin(&vertices, &ids, &weights, &palette, 3, coarse);
                 if split {
                     assert_eq!(object.local_aabb(), cpu_bounds);
                     assert_eq!(object.local_centroid(), cpu_centroid);
+                    check_weighted_color_bounds_shadow_admission(&object, coarse);
                 }
                 prep(&mut frame);
                 assert!(frame.color_draw_buffers(&object).2);
@@ -566,6 +563,59 @@ fn check_quad_gpu_with_weighted(
         device.destroy_framebuffer(framebuffer);
     }
     device.destroy_command_pool(pool);
+}
+
+fn check_weighted_color_bounds_shadow_admission(
+    object: &Rc<VulkanRenderObject>,
+    coarse: ([f32; 3], [f32; 3]),
+) {
+    use super::super::{
+        culling::{CullSource, FrameScratch},
+        shadow_map::CascadeVolume,
+    };
+    use crate::{comdef::IEntityExt, math::Mat44, math::Vec3, scene::CoreEntity};
+
+    assert!(object.shadow_local_aabb().is_none());
+    let (min, max) = object.local_aabb().unwrap();
+    assert!((0..3).all(|axis| coarse.0[axis] <= min[axis] && max[axis] <= coarse.1[axis]));
+    let inside = CascadeVolume {
+        view: Mat44::new_identity(),
+        radius: 1.,
+        near: 0.1,
+        far: 10.,
+    };
+    let mut edge_view = Mat44::new_identity();
+    edge_view[0][3] = -2.1;
+    let edge = CascadeVolume {
+        view: edge_view,
+        ..inside
+    };
+    assert!(edge.intersects_world_aabb(coarse.0, coarse.1));
+    assert!(!edge.intersects_world_aabb(min, max));
+
+    let entity = CoreEntity::create("weighted color bounds caster".into(), true);
+    let mut rendering = RenderingComponent::new();
+    rendering.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+    entity.set_rendering_component(Some(Rc::new(rendering)));
+    let mut scratch = FrameScratch::new();
+    for early in [false, true] {
+        let volumes = [inside, edge];
+        scratch.early_shadow_admission = early;
+        scratch.bucketize_with_skin_culling(
+            CullSource::Visible(std::slice::from_ref(&entity)),
+            &crate::scene::Camera::new(),
+            false,
+            Some(Vec3::new(0., -1., -1.)),
+            None,
+            1.0,
+            crate::scene::WaterReflectionScope::Full,
+            Some(&volumes),
+        );
+        scratch.cull_shadow_casters(&volumes);
+        assert_eq!(scratch.shadow_casters[0].len(), 1);
+        assert!(Rc::ptr_eq(&scratch.shadow_casters[0][0], object));
+        assert!(scratch.shadow_casters[1].is_empty());
+    }
 }
 
 #[test]

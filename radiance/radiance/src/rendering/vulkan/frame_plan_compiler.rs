@@ -213,11 +213,8 @@ impl CompiledFramePlan {
                             });
                         }
                     };
-                    if matches!(
-                        list_kind,
-                        ReflectionListKind::ReflectionOnly
-                            | ReflectionListKind::ReflectionDeferredSkin
-                    ) && !ctx.harbor_water_available
+                    if list_kind == ReflectionListKind::ReflectionOnly
+                        && !ctx.harbor_water_available
                     {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
@@ -961,12 +958,17 @@ mod tests {
     }
 
     #[test]
-    fn planar_reflection_accepts_sun_without_harbor_resources() {
+    fn planar_reflection_accepts_sun_and_deferred_skin_without_harbor_resources() {
         let mut plan = FramePlan::new();
         for (list, load_op, depth) in [
             (DrawListKind::Reflection, LoadOp::Clear, DepthPolicy::Clear),
             (
                 DrawListKind::ReflectionSun,
+                LoadOp::Load,
+                DepthPolicy::Preserve,
+            ),
+            (
+                DrawListKind::ReflectionDeferredSkin,
                 LoadOp::Load,
                 DepthPolicy::Preserve,
             ),
@@ -993,6 +995,10 @@ mod tests {
             panic!("expected a single reflection pass");
         };
         assert_eq!(pass.draws[1].list, ReflectionListKind::ReflectionSun);
+        assert_eq!(
+            pass.draws[2].list,
+            ReflectionListKind::ReflectionDeferredSkin
+        );
         assert!(!compiled.has_refraction_copy);
     }
 

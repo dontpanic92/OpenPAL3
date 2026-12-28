@@ -14,7 +14,7 @@ layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 1) const bool ALPHA_BLEND = false;
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
-layout(constant_id = 9) const int SKIN_ALPHA_REF = 0; // positive: >=, negative: <=
+layout(constant_id = 9) const int SKIN_ALPHA_REF = 0; // >=, <=, 256: disabled; immediate adds 512
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -78,12 +78,13 @@ void main() {
     }
     vec4 sampled = texture(texSampler, fragTexCoord);
     float outAlpha = sampled.a * mat.tint.a;
-    if (SKIN_ALPHA_REF != 0) {
+    const int alphaRef = SKIN_ALPHA_REF >= 512 ? SKIN_ALPHA_REF - 512 : SKIN_ALPHA_REF;
+    if (alphaRef != 0 && alphaRef != 256) {
         int alpha8 = int(clamp(outAlpha, 0.0, 1.0) * 255.0 + 0.5);
-        if (SKIN_ALPHA_REF > 0 ? alpha8 < SKIN_ALPHA_REF : alpha8 > -SKIN_ALPHA_REF) {
+        if (alphaRef > 0 ? alpha8 < alphaRef : alpha8 > -alphaRef) {
             discard;
         }
-    } else if ((ALPHA_TEST || (PAL5_SKIN && mat.misc.x > 0.0)) &&
+    } else if (alphaRef != 256 && (ALPHA_TEST || (PAL5_SKIN && mat.misc.x > 0.0)) &&
             (ALPHA_BLEND ? outAlpha : sampled.a) < mat.misc.x) {
         discard;
     }

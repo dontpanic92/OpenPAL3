@@ -6,7 +6,8 @@ use std::{
 
 use agent_server::protocol::{
     ActorPose, ActorPoseStructure, ActorPoseWork, ActorSkinAtomic, ActorSkinClump,
-    CapturedBucketDraw, PoseNode, SkinClumpPlacementInputs, SkinClumpRootInputs, SkinDrawSource,
+    CapturedBucketDraw, CapturedPlanarDraw, PoseNode, SkinClumpPlacementInputs,
+    SkinClumpRootInputs, SkinDrawSource,
 };
 use crosscom::ComRc;
 use radiance::{
@@ -16,6 +17,11 @@ use radiance::{
 use shared::loaders::dff::{Pal5SkinAtomicSource, Pal5SkinClumpSource};
 
 type Bucket = HashMap<*const c_void, Vec<CapturedBucketDraw>>;
+type CaptureBounds = ([f32; 3], [f32; 3]);
+
+fn finite_bounds(bounds: Option<CaptureBounds>) -> Option<CaptureBounds> {
+    bounds.filter(|(min, max)| min.iter().chain(max).all(|value| value.is_finite()))
+}
 
 #[derive(Default)]
 pub(super) struct PoseBuckets {
@@ -23,6 +29,7 @@ pub(super) struct PoseBuckets {
     cutout: Bucket,
     transparent: Bucket,
     mirror: Bucket,
+    planar: HashMap<*const c_void, Vec<CapturedPlanarDraw>>,
     other_mirror: HashSet<*const c_void>,
     shadow: HashSet<*const c_void>,
 }
@@ -31,10 +38,11 @@ impl PoseBuckets {
     pub(super) fn from_scene(scene: &radiance::scene::CoreScene) -> Self {
         let main = scene.capture_main_draws();
         Self {
-            opaque: index_draws(main.opaque.iter().map(Some)),
-            cutout: index_draws(main.cutout.iter().map(Some)),
-            transparent: index_draws(main.transparent.iter().map(Some)),
-            mirror: index_draws(scene.capture_mirror_skin_draws().iter().map(Option::as_ref)),
+            opaque: index_main_draws(&main.opaque),
+            cutout: index_main_draws(&main.cutout),
+            transparent: index_main_draws(&main.transparent),
+            mirror: index_mirror_draws(&scene.capture_mirror_skin_draws()),
+            planar: index_planar_draws(&scene.capture_planar_draws()),
             other_mirror: scene
                 .capture_other_mirror_draws()
                 .iter()
@@ -49,21 +57,71 @@ impl PoseBuckets {
     }
 }
 
-fn index_draws<'a>(draws: impl Iterator<Item = Option<&'a (ComRc<IEntity>, usize)>>) -> Bucket {
-    let mut indexed = Bucket::new();
-    for (bucket_index, owner) in draws.enumerate() {
-        let Some((entity, object_index)) = owner else {
-            continue;
-        };
-        indexed
-            .entry(entity.ptr_value())
-            .or_default()
-            .push(CapturedBucketDraw {
-                bucket_index,
-                object_index: *object_index,
-            });
+fn index_planar_draws(
+    draws: &[Option<radiance::scene::PlanarDrawCapture>],
+) -> HashMap<*const c_void, Vec<CapturedPlanarDraw>> {
+    let mut indexed = HashMap::<_, Vec<_>>::new();
+    for (draw_index, draw) in draws.iter().enumerate() {
+        if let Some(draw) = draw {
+            indexed
+                .entry(draw.entity.ptr_value())
+                .or_default()
+                .push(CapturedPlanarDraw {
+                    draw_index,
+                    object_index: draw.object_index,
+                    list: draw.list.into(),
+                    index_count: draw.index_count,
+                    material_blend: format!("{:?}", draw.material_blend),
+                    material_depth: format!("{:?}", draw.material_depth),
+                    split_tail: draw.split_tail,
+                });
+        }
     }
     indexed
+}
+
+fn index_draws<'a>(
+    draws: impl Iterator<Item = (&'a ComRc<IEntity>, CapturedBucketDraw)>,
+) -> Bucket {
+    let mut indexed = Bucket::new();
+    for (entity, draw) in draws {
+        indexed.entry(entity.ptr_value()).or_default().push(draw);
+    }
+    indexed
+}
+
+fn index_main_draws(draws: &[radiance::scene::MainDrawCapture]) -> Bucket {
+    index_draws(draws.iter().enumerate().map(|(bucket_index, draw)| {
+        (
+            &draw.entity,
+            CapturedBucketDraw {
+                bucket_index,
+                object_index: draw.object_index,
+                camera_distance_sq: draw
+                    .camera_distance_sq
+                    .is_finite()
+                    .then_some(draw.camera_distance_sq),
+                world_bounds: finite_bounds(draw.world_bounds),
+                mirror_only: None,
+            },
+        )
+    }))
+}
+
+fn index_mirror_draws(draws: &[Option<radiance::scene::MirrorSkinDrawCapture>]) -> Bucket {
+    index_draws(draws.iter().enumerate().filter_map(|(bucket_index, draw)| {
+        let draw = draw.as_ref()?;
+        Some((
+            &draw.entity,
+            CapturedBucketDraw {
+                bucket_index,
+                object_index: draw.object_index,
+                camera_distance_sq: None,
+                world_bounds: finite_bounds(draw.world_bounds),
+                mirror_only: Some(draw.mirror_only),
+            },
+        ))
+    }))
 }
 
 struct SkinSources {
@@ -209,6 +267,11 @@ fn capture_node(
         main_cutout_draws: draws(&buckets.cutout),
         main_transparent_draws: draws(&buckets.transparent),
         mirror_deferred_skin_draws: draws(&buckets.mirror),
+        planar_mirror_draws: buckets
+            .planar
+            .get(&entity.ptr_value())
+            .cloned()
+            .unwrap_or_default(),
         in_other_mirror_bucket: buckets.other_mirror.contains(&entity.ptr_value()),
         in_shadow_bucket: buckets.shadow.contains(&entity.ptr_value()),
         children: entity
@@ -288,24 +351,70 @@ mod tests {
             }
         }
         let children = actor.children();
+        let bounds = Some(([1., 2., 3.], [4., 5., 6.]));
+        let capture = |entity: &ComRc<IEntity>, object_index, camera_distance_sq, world_bounds| {
+            radiance::scene::MainDrawCapture {
+                entity: entity.clone(),
+                object_index,
+                world_bounds,
+                camera_distance_sq,
+            }
+        };
         let main = [
-            (children[1].clone(), 0),
-            (children[3].clone(), 2),
-            (children[1].clone(), 1),
+            capture(&children[1], 0, 100., bounds),
+            capture(&children[3], 2, 60., None),
+            capture(&children[1], 1, 25., None),
         ];
-        let mirror = [None, Some((children[3].clone(), 2))];
-        let opaque = [(actor.clone(), 0), (children[0].clone(), 3)];
-        let cutout = [(children[0].clone(), 4)];
+        let mirror_bounds = Some(([-4., -3., -2.], [1., 2., 3.]));
+        let mirror = [
+            None,
+            Some(radiance::scene::MirrorSkinDrawCapture {
+                entity: children[3].clone(),
+                object_index: 2,
+                world_bounds: None,
+                mirror_only: false,
+            }),
+            Some(radiance::scene::MirrorSkinDrawCapture {
+                entity: children[3].clone(),
+                object_index: 4,
+                world_bounds: mirror_bounds,
+                mirror_only: true,
+            }),
+        ];
+        let opaque = [
+            capture(&actor, 0, 4., None),
+            capture(&children[0], 3, 5., None),
+        ];
+        let cutout = [capture(&children[0], 4, 6., bounds)];
+        let planar_draw = |split_tail| radiance::scene::PlanarDrawCapture {
+            entity: children[0].clone(),
+            object_index: 4,
+            list: "cutout",
+            index_count: 9,
+            material_blend: radiance::rendering::BlendMode::AlphaTest,
+            material_depth: radiance::rendering::DepthMode::TestWrite,
+            split_tail,
+        };
+        let planar = [None, Some(planar_draw(false)), Some(planar_draw(true))];
         let bucket = PoseBuckets {
-            opaque: index_draws(opaque.iter().map(Some)),
-            cutout: index_draws(cutout.iter().map(Some)),
-            transparent: index_draws(main.iter().map(Some)),
-            mirror: index_draws(mirror.iter().map(Option::as_ref)),
+            opaque: index_main_draws(&opaque),
+            cutout: index_main_draws(&cutout),
+            transparent: index_main_draws(&main),
+            mirror: index_mirror_draws(&mirror),
+            planar: index_planar_draws(&planar),
             other_mirror: HashSet::from([children[0].ptr_value()]),
             shadow: HashSet::from([children[2].ptr_value()]),
         };
         let pose = capture_actor("npc", 1, Some(2), None, &actor, &bucket);
         assert!(pose.root.children[0].in_other_mirror_bucket);
+        assert_eq!(
+            pose.root.children[0]
+                .planar_mirror_draws
+                .iter()
+                .map(|draw| (draw.draw_index, draw.object_index, draw.split_tail))
+                .collect::<Vec<_>>(),
+            [(1, 4, false), (2, 4, true)]
+        );
         assert!(!pose.root.children[0].in_shadow_bucket);
         assert!(pose.root.children[2].in_shadow_bucket);
         assert!(!pose.root.children[2].in_other_mirror_bucket);
@@ -314,6 +423,9 @@ mod tests {
             [CapturedBucketDraw {
                 bucket_index: 1,
                 object_index: 3,
+                camera_distance_sq: Some(5.),
+                world_bounds: None,
+                mirror_only: None,
             }]
         );
         assert_eq!(
@@ -321,6 +433,9 @@ mod tests {
             [CapturedBucketDraw {
                 bucket_index: 0,
                 object_index: 4,
+                camera_distance_sq: Some(6.),
+                world_bounds: bounds,
+                mirror_only: None,
             }]
         );
         assert_eq!(
@@ -328,21 +443,39 @@ mod tests {
             [
                 CapturedBucketDraw {
                     bucket_index: 0,
-                    object_index: 0
+                    object_index: 0,
+                    camera_distance_sq: Some(100.),
+                    world_bounds: bounds,
+                    mirror_only: None,
                 },
                 CapturedBucketDraw {
                     bucket_index: 2,
-                    object_index: 1
+                    object_index: 1,
+                    camera_distance_sq: Some(25.),
+                    world_bounds: None,
+                    mirror_only: None,
                 }
             ]
         );
         assert!(pose.root.children[0].main_transparent_draws.is_empty());
         assert_eq!(
             pose.root.children[3].mirror_deferred_skin_draws,
-            [CapturedBucketDraw {
-                bucket_index: 1,
-                object_index: 2
-            }]
+            [
+                CapturedBucketDraw {
+                    bucket_index: 1,
+                    object_index: 2,
+                    camera_distance_sq: None,
+                    world_bounds: None,
+                    mirror_only: Some(false),
+                },
+                CapturedBucketDraw {
+                    bucket_index: 2,
+                    object_index: 4,
+                    camera_distance_sq: None,
+                    world_bounds: mirror_bounds,
+                    mirror_only: Some(true),
+                }
+            ]
         );
         assert_eq!(pose.skin_clumps.len(), 2);
         let placement = pose.skin_clumps[0].placement_inputs.as_ref().unwrap();

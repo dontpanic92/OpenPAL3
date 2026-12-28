@@ -676,6 +676,8 @@ pub struct Pal5SkinAtomicSource {
     pub geometry_index: u32,
 }
 
+pub struct Pal5SkinSectionSource(pub u16);
+
 pub(crate) struct SkinnedMeshInfo {
     pal5_source: Option<Rc<Pal5SkinAtomicSource>>,
     armature: ComRc<IArmatureComponent>,
@@ -2864,6 +2866,22 @@ pub(crate) fn create_geometry_internal(
             .iter()
             .position(|(index, batch)| *index == 0 && !batch.material.textures().is_empty())
     });
+    let section_materials = skin_info
+        .as_ref()
+        .and_then(|skin| skin.pal5_source.as_ref())
+        .filter(|_| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("EXW_BTHM_chuan03.dff"))
+                && std::env::var_os("YAOBOW_PAL5Q_HARBOR_HULL_IMMEDIATE_PROBE")
+                    .is_some_and(|v| v == "1")
+        })
+        .map(|_| {
+            material_to_indices
+                .iter()
+                .map(|&(material, _)| material)
+                .collect::<Vec<_>>()
+        });
     let r_geometries: Vec<_> = material_to_indices
         .into_iter()
         .map(|(_, v)| {
@@ -3017,47 +3035,54 @@ pub(crate) fn create_geometry_internal(
                 })
                 .collect();
 
-            let attach_mesh = |mut geometries: Vec<_>, face_slot: Option<usize>| {
-                let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
-                if let Some(source) = &skin_info.pal5_source {
-                    child
-                        .inner::<CoreEntity>()
-                        .set_user_data(Some(source.clone()));
-                }
-                let (indices, weights) = if skin_info.keep_atomic {
-                    (bone_id.clone(), skin_info.v_weights.clone())
-                } else {
-                    compact_skin_geometry(&mut geometries[0], &bone_id, &skin_info.v_weights)
+            let attach_mesh =
+                |mut geometries: Vec<_>, face_slot: Option<usize>, material: Option<u16>| {
+                    let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
+                    if let Some(source) = &skin_info.pal5_source {
+                        let core = child.inner::<CoreEntity>();
+                        core.set_user_data(Some(source.clone()));
+                        if let Some(material) = material {
+                            core.set_user_data(Some(Rc::new(Pal5SkinSectionSource(material))));
+                        }
+                    }
+                    let (indices, weights) = if skin_info.keep_atomic {
+                        (bone_id.clone(), skin_info.v_weights.clone())
+                    } else {
+                        compact_skin_geometry(&mut geometries[0], &bone_id, &skin_info.v_weights)
+                    };
+
+                    let mesh_component = SkinnedMeshComponent::new_atomic(
+                        child.clone(),
+                        component_factory.clone(),
+                        geometries,
+                        skin_info.armature.clone(),
+                        indices,
+                        weights,
+                        skin_info.bond_poses.clone(),
+                    )
+                    .with_first_joint_shadows(skin_info.pal5_lighting)
+                    .with_draw_gated_skinning(skin_info.pal5_lighting);
+
+                    let component = ComRc::<IComponent>::from_object(mesh_component);
+                    if let Some(index) = face_slot {
+                        let geometries = component.inner::<SkinnedMeshComponent>().get_geometries();
+                        bind_draw(&component, index, &geometries[index].material, true);
+                    }
+                    child.add_component(ISkinnedMeshComponent::uuid(), component);
+
+                    entity.attach(child);
                 };
-
-                let mesh_component = SkinnedMeshComponent::new_atomic(
-                    child.clone(),
-                    component_factory.clone(),
-                    geometries,
-                    skin_info.armature.clone(),
-                    indices,
-                    weights,
-                    skin_info.bond_poses.clone(),
-                )
-                .with_first_joint_shadows(skin_info.pal5_lighting)
-                .with_draw_gated_skinning(skin_info.pal5_lighting);
-
-                let component = ComRc::<IComponent>::from_object(mesh_component);
-                if let Some(index) = face_slot {
-                    let geometries = component.inner::<SkinnedMeshComponent>().get_geometries();
-                    bind_draw(&component, index, &geometries[index].material, true);
-                }
-                child.add_component(ISkinnedMeshComponent::uuid(), component);
-
-                entity.attach(child);
-            };
             if skin_info.keep_atomic {
                 if !r_geometries.is_empty() {
-                    attach_mesh(r_geometries, face_slot);
+                    attach_mesh(r_geometries, face_slot, None);
                 }
             } else {
                 for (index, geometry) in r_geometries.into_iter().enumerate() {
-                    attach_mesh(vec![geometry], (face_slot == Some(index)).then_some(0));
+                    attach_mesh(
+                        vec![geometry],
+                        (face_slot == Some(index)).then_some(0),
+                        section_materials.as_ref().map(|materials| materials[index]),
+                    );
                 }
             }
         }

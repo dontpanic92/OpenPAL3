@@ -13,7 +13,10 @@ pub use light::{
     Bloom, DirectionalLight, Fog, FogFalloff, ProjectedSunShadows, SceneLight, SceneLightShading,
     SceneLighting, WaterReflectionScope, sun_billboard_frame,
 };
-pub use scene::{CoreScene, ISceneExt, SceneCaptureClock};
+pub use scene::{
+    CoreScene, ISceneExt, MainDrawCapture, MirrorSkinDrawCapture, PlanarDrawCapture,
+    SceneCaptureClock,
+};
 #[cfg(vulkan)]
 pub(crate) use scene::{VisibleRenderRoster, invalidate_render_roster};
 pub use scene_camera_control::{SceneCameraControl, wrap_scene_camera};
