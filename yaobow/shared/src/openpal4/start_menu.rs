@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use anyhow::Context;
 use crosscom::ComRc;
 use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
@@ -13,30 +14,27 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
 
-use crate::loaders::cegui::{
-    layout::parse_image_ref,
-    ui_tree::{build_ui_tree, layout_visual},
-};
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
-    native_ui::{NativeLayout, Rect, SaveRows},
+    common_dialog::{self, CommonDialog, DialogButtons, DialogResult},
+    native_ui::{NativeLayout, Rect, SaveRows, build_title_tree},
     save_slots::Pal4SaveSlots,
     service::Pal4Service,
     ui_action::ui_action,
 };
 
-mod load_confirmation;
 mod movie_gallery;
 mod picture_gallery;
 mod title_quiz;
-use load_confirmation::{Answer, LoadConfirmation};
 use movie_gallery::MovieGallery;
 use picture_gallery::PictureGallery;
 use title_quiz::TitleQuiz;
 
 const MAIN_LAYOUT: &str = "/gamedata/ui/layouts/MainWindow.xml";
 const LOAD_LAYOUT: &str = "/gamedata/ui/layouts/loadWindow.xml";
+const LOAD_MESSAGE: i32 = 229;
 const BGM: &str = "p01-1";
 const LOAD_SCROLL: u32 = 1_000_000;
 const LOAD_UP: u32 = LOAD_SCROLL + 1;
@@ -232,7 +230,7 @@ impl Pal4StartMenuDirector {
                 None
             }
         };
-        let load_browser = load_layout.and_then(|layout| match LoadConfirmation::load(&service) {
+        let load_browser = load_layout.and_then(|layout| match load_confirmation(&service) {
             Ok(confirmation) => Some(LoadBrowser::new(layout, confirmation)),
             Err(error) => {
                 log::warn!("PAL4 title load confirmation: {error:#}");
@@ -486,66 +484,18 @@ fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
     tree
 }
 
-fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
-    let tree = build_ui_tree(layout);
-    let mut nodes = tree.roots().to_vec();
-    for id in 0..layout.window_count() {
-        let name = layout.window_name(id);
-        if tree.node(id as u32).is_some() {
-            continue;
-        }
-        let background = ["olBackgroundImage", "BackgroundImage"]
-            .iter()
-            .find_map(|prop| parse_image_ref(layout.window_property(id, prop)));
-        if name != dynamic && background.is_none() {
-            continue;
-        }
-        let mut parent = id;
-        let mut hidden = false;
-        while parent >= 0 {
-            hidden |= layout
-                .window_property(parent, "Visible")
-                .eq_ignore_ascii_case("false");
-            parent = layout.window_parent(parent);
-        }
-        if hidden && name != dynamic {
-            continue;
-        }
-        let mut node = UiNode::new(
-            id as u32,
-            name,
-            UiRect::new(
-                layout.window_rect(id, 0),
-                layout.window_rect(id, 1),
-                layout.window_rect(id, 2),
-                layout.window_rect(id, 3),
-            ),
-            ControlKind::Static,
-        );
-        node.visible = !hidden;
-        if let Some(reference) = background {
-            node.visual = layout_visual(layout, &reference.set, &reference.image);
-        }
-        node.caption_style.color = std::array::from_fn(|i| layout.window_text_color(id, i as i32));
-        nodes.push(node);
-    }
-    // The draw list omits empty placeholders; place them back at their XML depth and z-order.
-    nodes.sort_by_cached_key(|node| {
-        let mut order = Vec::new();
-        let mut id = node.id as i32;
-        while id >= 0 {
-            order.push((
-                layout
-                    .window_property(id, "AlwaysOnTop")
-                    .eq_ignore_ascii_case("true"),
-                id,
-            ));
-            id = layout.window_parent(id);
-        }
-        order.reverse();
-        order
-    });
-    UiTree::from_roots(nodes)
+fn load_confirmation(service: &ComRc<IPal4Service>) -> anyhow::Result<CommonDialog> {
+    let catalog = service.inner::<Pal4Service>().title_gameplay_catalog()?;
+    let message = catalog
+        .game_strings
+        .get(&LOAD_MESSAGE)
+        .context("missing GameString 229")?;
+    let layout = service
+        .open_layout(common_dialog::LAYOUT)
+        .context(common_dialog::LAYOUT)?;
+    let mut dialog = CommonDialog::from_layout(layout, DialogButtons::YesNo)?;
+    dialog.set_message(message, false);
+    Ok(dialog)
 }
 
 fn play_button_click(layout: &ComRc<IUiLayoutHandle>, id: u32, service: &ComRc<IPal4Service>) {
@@ -604,7 +554,7 @@ struct LoadBrowser {
     rows: SaveRows,
     navigation: UiOrderedNavigation,
     page_labels: [Rect; PAGES.len()],
-    confirmation: LoadConfirmation,
+    confirmation: CommonDialog,
     modal: UiModal<LoadRequest>,
 }
 
@@ -625,7 +575,7 @@ enum LoadAction {
 }
 
 impl LoadBrowser {
-    fn new(layout: ComRc<IUiLayoutHandle>, confirmation: LoadConfirmation) -> Self {
+    fn new(layout: ComRc<IUiLayoutHandle>, confirmation: CommonDialog) -> Self {
         let mut tree = build_load_tree(&layout);
         for hidden in ["ImgSelectMask", "StaticSelectMask"] {
             if let Some(node) = tree.find_mut(hidden) {
@@ -751,9 +701,12 @@ impl LoadBrowser {
                         .update_frame(ui, origin, [scale; 2], UiPointer::disabled(), None);
                 self.paint(ui, state, origin, scale, &background);
                 let pointer = input.frame.pointer;
-                if let Some(answer) = self.confirmation.run_frame(ui, fitted, scale, input) {
+                if let Some(answer) =
+                    self.confirmation
+                        .run_frame(ui, fitted, scale, input.frame, input.keys)
+                {
                     if let Some(request) = self.modal.close(pointer, &mut self.navigation)
-                        && matches!(answer, Answer::Yes)
+                        && answer == DialogResult::Yes
                     {
                         state.load = false;
                         state.intent = Intent::Load {
@@ -764,7 +717,7 @@ impl LoadBrowser {
                     if !state.load {
                         self.reset();
                     }
-                    if !matches!(answer, Answer::Cancel) {
+                    if answer != DialogResult::Cancel {
                         play_cue("WA01");
                     }
                 }
@@ -942,7 +895,7 @@ mod tests {
                 .borrow_mut()
                 .open_load(Pal4SaveSlots::with_readable_slot(7));
             let mut browser =
-                LoadBrowser::new(layout.clone(), LoadConfirmation::fixture(layout.clone()));
+                LoadBrowser::new(layout.clone(), CommonDialog::fixture(layout.clone()));
             let mut frame = |x, y, down, wheel| {
                 *recorder.mouse_pos.borrow_mut() = (origin + x * scale, y * scale);
                 recorder.mouse_clicked_buttons.borrow_mut()[0] =
@@ -1034,7 +987,7 @@ mod tests {
             ..State::default()
         });
         state.borrow_mut().open_load(Pal4SaveSlots::empty());
-        let confirmation = LoadConfirmation::fixture(layout.clone());
+        let confirmation = CommonDialog::fixture(layout.clone());
         let mut browser = LoadBrowser::new(layout, confirmation);
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
@@ -1109,7 +1062,7 @@ mod tests {
 
     #[test]
     fn title_load_confirmation_defaults_to_no_under_a_parked_cursor() {
-        let mut confirmation = LoadConfirmation::fixture(load_browser_layout());
+        let mut confirmation = CommonDialog::fixture(load_browser_layout());
         let (_, ui) = RecordingUiHost::create();
         let viewport = Rect {
             x: 0.,
@@ -1121,24 +1074,32 @@ mod tests {
         confirmation.open(cursor);
         let mut input = LoadInput::default();
         input.frame.pointer = cursor;
-        assert!(confirmation.run_frame(&ui, viewport, 1., input).is_none());
+        assert!(
+            confirmation
+                .run_frame(&ui, viewport, 1., input.frame, input.keys)
+                .is_none()
+        );
         input.frame.keyboard_pressed = true;
         input.keys.confirm = true;
         assert!(matches!(
-            confirmation.run_frame(&ui, viewport, 1., input),
-            Some(Answer::No)
+            confirmation.run_frame(&ui, viewport, 1., input.frame, input.keys),
+            Some(DialogResult::No)
         ));
 
         confirmation.open(cursor);
         input.frame.keyboard_pressed = false;
         input.keys.confirm = false;
         input.frame.pointer.x += 2.;
-        assert!(confirmation.run_frame(&ui, viewport, 1., input).is_none());
+        assert!(
+            confirmation
+                .run_frame(&ui, viewport, 1., input.frame, input.keys)
+                .is_none()
+        );
         input.frame.keyboard_pressed = true;
         input.keys.confirm = true;
         assert!(matches!(
-            confirmation.run_frame(&ui, viewport, 1., input),
-            Some(Answer::Yes)
+            confirmation.run_frame(&ui, viewport, 1., input.frame, input.keys),
+            Some(DialogResult::Yes)
         ));
     }
 
@@ -1150,7 +1111,7 @@ mod tests {
         };
         state.open_load(Pal4SaveSlots::with_readable_slot(2));
         let layout = load_browser_layout();
-        let confirmation = LoadConfirmation::fixture(layout.clone());
+        let confirmation = CommonDialog::fixture(layout.clone());
         let mut browser = LoadBrowser::new(layout, confirmation);
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
@@ -1202,12 +1163,19 @@ mod tests {
 
         // A click and wheel over the browser are consumed by the modal.
         frame(&mut browser, &mut state, mouse(40., 55., true, true, -1.));
-        frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.));
         let cursor = UiPointer::new([40., 55.], false, false);
         assert_eq!((state.first, state.selected), (0, 1));
         assert!(browser.modal.is_open());
-        assert!(frame(&mut browser, &mut state, key(cursor, false, true)).is_empty());
+        // Escape while the button is still held; its release is not a browser click.
+        let held = UiPointer {
+            down: true,
+            ..cursor
+        };
+        assert!(frame(&mut browser, &mut state, key(held, false, true)).is_empty());
+        assert!(frame(&mut browser, &mut state, mouse(40., 55., true, false, 0.)).is_empty());
+        assert!(frame(&mut browser, &mut state, mouse(40., 55., false, false, 0.)).is_empty());
         assert!(state.load && !browser.modal.is_open());
+        assert_eq!((state.first, state.selected), (0, 1));
         assert!(matches!(state.intent, Intent::None));
 
         // The modal left the cursor over a different row. Enter restores the old focus.

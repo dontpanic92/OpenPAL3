@@ -420,7 +420,11 @@ impl UiOrderedNavigation {
             .then(|| self.focus.selected(tree, &self.order))
             .flatten();
         UiNavigationFrame {
-            pointer: routed.pointer,
+            pointer: if self.restore_focus && matches!(self.entry, UiFocusEntry::Default(_)) {
+                UiPointer::disabled()
+            } else {
+                routed.pointer
+            },
             activate: if routed.confirm || (keyboard && keys.confirm) {
                 focused
             } else {

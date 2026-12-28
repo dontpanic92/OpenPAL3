@@ -1,13 +1,78 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiRect, UiSurface, surface::draw_visual},
+    ui::{ControlKind, UiNode, UiRect, UiSurface, UiTree, surface::draw_visual},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use crate::loaders::cegui::layout::parse_image_ref;
+use crate::loaders::cegui::{
+    layout::parse_image_ref,
+    ui_tree::{build_ui_tree, layout_visual},
+};
 
 use super::{comdef::IPal4SaveSlots, ui_action::ui_action};
+
+pub(super) fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
+    let tree = build_ui_tree(layout);
+    let mut nodes = tree.roots().to_vec();
+    for id in 0..layout.window_count() {
+        let name = layout.window_name(id);
+        if tree.node(id as u32).is_some() {
+            continue;
+        }
+        let background = ["olBackgroundImage", "BackgroundImage"]
+            .iter()
+            .find_map(|prop| parse_image_ref(layout.window_property(id, prop)));
+        if name != dynamic && background.is_none() {
+            continue;
+        }
+        let mut parent = id;
+        let mut hidden = false;
+        while parent >= 0 {
+            hidden |= layout
+                .window_property(parent, "Visible")
+                .eq_ignore_ascii_case("false");
+            parent = layout.window_parent(parent);
+        }
+        if hidden && name != dynamic {
+            continue;
+        }
+        let mut node = UiNode::new(
+            id as u32,
+            name,
+            UiRect::new(
+                layout.window_rect(id, 0),
+                layout.window_rect(id, 1),
+                layout.window_rect(id, 2),
+                layout.window_rect(id, 3),
+            ),
+            ControlKind::Static,
+        );
+        node.visible = !hidden;
+        if let Some(reference) = background {
+            node.visual = layout_visual(layout, &reference.set, &reference.image);
+        }
+        node.caption_style.color = std::array::from_fn(|i| layout.window_text_color(id, i as i32));
+        nodes.push(node);
+    }
+    // The draw list omits empty placeholders; place them back at their XML depth and z-order.
+    nodes.sort_by_cached_key(|node| {
+        let mut order = Vec::new();
+        let mut id = node.id as i32;
+        while id >= 0 {
+            order.push((
+                layout
+                    .window_property(id, "AlwaysOnTop")
+                    .eq_ignore_ascii_case("true"),
+                id,
+            ));
+            id = layout.window_parent(id);
+        }
+        order.reverse();
+        order
+    });
+    UiTree::from_roots(nodes)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rect {

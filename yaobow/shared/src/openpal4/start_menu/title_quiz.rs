@@ -4,11 +4,12 @@ use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiTree},
+    ui::{UiEvent, UiInputFrame, UiModalInput, UiModalRoute, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use crate::openpal4::{
+    common_dialog::{self, CommonDialog, DialogButtons, DialogResult},
     gameplay::{GameplayCatalog, QuizQuestion},
     session::Pal4Session,
 };
@@ -16,7 +17,6 @@ use crate::openpal4::{
 use super::{IPal4Service, Pal4Service, build_title_tree, fit, play_button_click};
 
 const QUIZ_LAYOUT: &str = "/gamedata/ui/layouts/PalTestWindow.xml";
-const RESULT_LAYOUT: &str = "/gamedata/ui/layouts/CommonDialog.xml";
 const CATEGORIES: [&str; 3] = ["BtnHistory", "BtnStory", "BtnWorld"];
 const ANSWERS: [&str; 3] = ["StaticAnswer1", "StaticAnswer2", "StaticAnswer3"];
 const PASSED_MESSAGE: i32 = 215;
@@ -60,8 +60,8 @@ pub(super) struct TitleQuiz {
     catalog: Rc<GameplayCatalog>,
     layout: ComRc<IUiLayoutHandle>,
     tree: UiTree,
-    result_layout: ComRc<IUiLayoutHandle>,
-    result_tree: UiTree,
+    result: CommonDialog,
+    result_input: UiModalInput,
     screen: Screen,
 }
 
@@ -76,8 +76,11 @@ impl TitleQuiz {
             "no PAL4 title quiz questions"
         );
         let layout = service.open_layout(QUIZ_LAYOUT).context(QUIZ_LAYOUT)?;
-        let result_layout = service.open_layout(RESULT_LAYOUT).context(RESULT_LAYOUT)?;
-        let (tree, result_tree) = build_quiz_trees(&layout, &result_layout)?;
+        let result_layout = service
+            .open_layout(common_dialog::LAYOUT)
+            .context(common_dialog::LAYOUT)?;
+        let tree = build_quiz_tree(&layout)?;
+        let result = CommonDialog::from_layout(result_layout, DialogButtons::Ok)?;
         for id in [PASSED_MESSAGE, FAILED_MESSAGE] {
             ensure!(
                 catalog.game_strings.contains_key(&id),
@@ -88,8 +91,8 @@ impl TitleQuiz {
             catalog,
             tree,
             layout,
-            result_layout,
-            result_tree,
+            result,
+            result_input: UiModalInput::default(),
             screen: Screen::Closed,
         })
     }
@@ -100,6 +103,7 @@ impl TitleQuiz {
 
     pub(super) fn open(&mut self) {
         self.screen = Screen::Categories;
+        self.result_input = UiModalInput::default();
         self.sync_controls();
     }
 
@@ -133,7 +137,7 @@ impl TitleQuiz {
         }
     }
 
-    fn click(&mut self, name: &str, service: &ComRc<IPal4Service>) {
+    fn click(&mut self, name: &str, service: &ComRc<IPal4Service>, pointer: UiPointer) {
         if name == "BtnClose" {
             self.screen = Screen::Closed;
         } else if let Some(category) = CATEGORIES.iter().position(|category| *category == name) {
@@ -146,14 +150,20 @@ impl TitleQuiz {
             } else if name == "BtnOk" {
                 let category = run.category;
                 if let Some(passed) = run.confirm(&self.catalog.quiz_questions[category]) {
-                    self.finish(category, passed, service);
+                    self.finish(category, passed, service, pointer);
                 }
             }
         }
         self.sync_controls();
     }
 
-    fn finish(&mut self, category: usize, passed: bool, service: &ComRc<IPal4Service>) {
+    fn finish(
+        &mut self,
+        category: usize,
+        passed: bool,
+        service: &ComRc<IPal4Service>,
+        pointer: UiPointer,
+    ) {
         let native = service.inner::<Pal4Service>();
         if passed {
             if let Err(error) = Pal4Session::record_title_quiz_pass(category) {
@@ -168,10 +178,9 @@ impl TitleQuiz {
         } else {
             FAILED_MESSAGE
         };
-        if let Some(node) = self.result_tree.find_mut("Message") {
-            node.caption = Some(self.catalog.game_strings[&id].clone());
-            node.caption_style.centered = true;
-        }
+        self.result
+            .set_message(&self.catalog.game_strings[&id], true);
+        self.result.open(pointer);
         native.play_title_cue("WA04");
         self.screen = Screen::Result;
     }
@@ -181,50 +190,47 @@ impl TitleQuiz {
         if scale <= 0. {
             return;
         }
-        let pointer = UiPointer::sample_host(ui);
-        let modal = matches!(self.screen, Screen::Result);
+        let route = self.result_input.route(
+            matches!(self.screen, Screen::Result),
+            UiInputFrame {
+                pointer: UiPointer::sample_host(ui),
+                ..Default::default()
+            },
+        );
         let events = self.tree.render(
             ui,
             [fitted.x, fitted.y],
             scale,
-            if modal {
-                UiPointer::disabled()
-            } else {
-                pointer
+            match &route {
+                UiModalRoute::Background(input) => input.pointer,
+                UiModalRoute::Modal(_) => UiPointer::disabled(),
             },
         );
-        if modal {
-            let frame = self.result_tree.find("FrameButton").unwrap().rect;
-            let events = self.result_tree.render(
-                ui,
-                [
-                    fitted.x + (fitted.w - frame.width * scale) * 0.5,
-                    fitted.y + (fitted.h - (frame.y + frame.height) * scale) * 0.5,
-                ],
-                scale,
-                pointer,
-            );
-            if let Some(id) = events.into_iter().find_map(|event| match event {
-                UiEvent::Clicked { id, name } if name == "BtOk" => Some(id),
-                _ => None,
-            }) {
-                self.screen = Screen::Categories;
-                play_button_click(&self.result_layout, id, service);
+        match route {
+            UiModalRoute::Modal(input) => {
+                if self
+                    .result
+                    .run_frame(ui, fitted, scale, input, Default::default())
+                    == Some(DialogResult::Ok)
+                {
+                    self.screen = Screen::Categories;
+                    service.inner::<Pal4Service>().play_title_cue("WA01");
+                }
             }
-        } else if let Some((id, name)) = events.into_iter().find_map(|event| match event {
-            UiEvent::Clicked { id, name } => Some((id, name)),
-            _ => None,
-        }) {
-            self.click(&name, service);
-            play_button_click(&self.layout, id, service);
+            UiModalRoute::Background(input) => {
+                if let Some((id, name)) = events.into_iter().find_map(|event| match event {
+                    UiEvent::Clicked { id, name } => Some((id, name)),
+                    _ => None,
+                }) {
+                    self.click(&name, service, input.pointer);
+                    play_button_click(&self.layout, id, service);
+                }
+            }
         }
     }
 }
 
-fn build_quiz_trees(
-    layout: &ComRc<IUiLayoutHandle>,
-    result_layout: &ComRc<IUiLayoutHandle>,
-) -> Result<(UiTree, UiTree)> {
+fn build_quiz_tree(layout: &ComRc<IUiLayoutHandle>) -> Result<UiTree> {
     let tree = build_title_tree(layout, "EditQuestion");
     for name in CATEGORIES.into_iter().chain(ANSWERS).chain([
         "PanelQuestion",
@@ -234,19 +240,7 @@ fn build_quiz_trees(
     ]) {
         ensure!(tree.find(name).is_some(), "missing PAL4 quiz widget {name}");
     }
-    let mut result = build_title_tree(result_layout, "Message");
-    for name in ["FrameButton", "Message", "BtOk"] {
-        ensure!(
-            result.find(name).is_some(),
-            "missing PAL4 quiz result widget {name}"
-        );
-    }
-    for name in ["BtYes", "BtNo"] {
-        if let Some(node) = result.find_mut(name) {
-            node.visible = false;
-        }
-    }
-    Ok((tree, result))
+    Ok(tree)
 }
 
 #[cfg(test)]
@@ -369,10 +363,7 @@ mod tests {
                 .is_some()
         );
         let layout = UiLayoutHandle::try_create(loader.vfs(), QUIZ_LAYOUT, cache.clone()).unwrap();
-        let result = UiLayoutHandle::try_create(loader.vfs(), RESULT_LAYOUT, cache).unwrap();
-        let (tree, result) = build_quiz_trees(&layout, &result).unwrap();
+        let tree = build_quiz_tree(&layout).unwrap();
         assert!(tree.find("EditQuestion").unwrap().rect.width > 0.0);
-        assert!(!result.find("BtYes").unwrap().visible);
-        assert!(!result.find("BtNo").unwrap().visible);
     }
 }

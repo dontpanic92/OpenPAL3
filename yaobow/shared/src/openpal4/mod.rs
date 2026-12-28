@@ -23,6 +23,7 @@ mod camera_collision;
 mod camera_quake;
 mod cg_effect;
 pub mod combat;
+mod common_dialog;
 pub mod director;
 mod effect_cache;
 pub mod effect_cylinder;

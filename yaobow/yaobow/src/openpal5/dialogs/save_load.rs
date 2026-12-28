@@ -345,7 +345,8 @@ fn play_time_label(seconds: Option<f32>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openpal5::ui::UiVisual;
+    use crate::openpal5::ui::{UiNode, UiVisual};
+    use radiance::ui::UiLayeredPointer;
     use radiance_scripting::services::ui_host_recording::RecordingUiHost;
 
     const SAMPLE_SL_XML: &str = r#"
@@ -371,6 +372,55 @@ mod tests {
       </PlaneSLContent>
     </Plane></Head>
     "#;
+
+    #[test]
+    fn embedded_picker_and_overlapping_panel_do_not_share_a_click() {
+        let (_, surface) = RecordingUiHost::create();
+        let mut picker = SaveLoadDialog::parse(SAMPLE_SL_XML.as_bytes()).unwrap();
+        let mut panel = UiTree::from_roots(vec![UiNode::new(
+            1,
+            "PanelButton",
+            Rect::new(0., 0., 800., 400.),
+            ControlKind::Button {
+                selected: false,
+                hover_sound: None,
+                click_sound: None,
+            },
+        )]);
+        let entries = [SaveCardEntry {
+            slot: 0,
+            summary: "Occupied",
+            play_time_seconds: None,
+            portraits: [None; 4],
+            thumbnail_com_id: None,
+        }];
+        let rect = Rect::new(100., 0., 635., 356.);
+        let mut ownership = UiLayeredPointer::default();
+        let mut frame = |pointer: UiPointer| {
+            let (background, foreground) = ownership.route(pointer, pointer.over(rect));
+            let clicked = panel
+                .render(&surface, [0., 0.], 1., background)
+                .into_iter()
+                .any(|event| matches!(event, UiEvent::Clicked { id: 1, .. }));
+            let slot = picker.render(&surface, rect, &entries, 1., foreground, 0);
+            (clicked, slot)
+        };
+        let card = [110., 30.];
+        let panel_only = [50., 30.];
+
+        assert_eq!(frame(UiPointer::new(card, true, true)), (false, None));
+        assert_eq!(frame(UiPointer::new(card, false, false)), (false, Some(0)));
+
+        assert_eq!(frame(UiPointer::new(panel_only, true, true)), (false, None));
+        assert_eq!(frame(UiPointer::new(card, true, false)), (false, None));
+        assert_eq!(frame(UiPointer::new(card, false, false)), (true, None));
+
+        assert_eq!(frame(UiPointer::new(card, true, true)), (false, None));
+        assert_eq!(
+            frame(UiPointer::new(panel_only, false, false)),
+            (false, None)
+        );
+    }
 
     #[test]
     fn card_release_cannot_activate_a_slot_rebound_by_scrolling() {

@@ -4039,8 +4039,8 @@ OpenPAL4's title browser selects a row on pointer-down. Activating a
 readable preview opens the authored Yes/No `CommonDialog` with
 GameString 229; only Yes queues the captured slot. No and Escape
 return to the browser and restore its previous focus. Keyboard and
-controller confirmation start on No; a parked cursor cannot move focus
-to Yes without a fresh click or pointer motion. The retained UI sends
+controller confirmation start on No; a parked cursor neither highlights
+Yes nor moves focus to it without a fresh click or pointer motion. The retained UI sends
 input only to the dialog while it is open and discards a pointer gesture
 crossing that boundary. Rows retain the port's same-slot press/release
 safety rule: scrolling cannot make a release activate a replacement row.
@@ -4625,6 +4625,10 @@ category and answer-key records, adapting widget and file endpoints.
 OpenPAL4 uses the shipped title/quiz layouts and the `GameQuestion`
 rows, writes only the successful category to `title_quiz_results.json`
 in its per-game save directory, and reads that profile through slot 219.
+The quiz result and title-load prompt share a retained `CommonDialog`
+presenter. The quiz still shows only OK, accepts a pointer click, and
+returns to category choice; the title-load prompt keeps its separate
+Yes/No handling and No default.
 Story slots do not import or overwrite these results, and the port does
 not write retail `pal4.set`. Live title input, relaunch, and Q01 reward
 delivery were not exercised.
