@@ -431,6 +431,12 @@ impl ArmatureComponent {
         self.animation_length.replace(length);
     }
 
+    /// Seek an externally sampled clip without changing its playback state.
+    pub fn seek_sampled_animation(&self, time: f32) {
+        self.animation_tick.replace(time);
+        self.sample_bones_at(time);
+    }
+
     /// Sample every bone in this armature at `time`.
     pub fn sample_bones_at(&self, time: f32) {
         for bone in &self.bones {
@@ -440,6 +446,9 @@ impl ArmatureComponent {
                 .unwrap()
                 .inner::<HAnimBoneComponent>()
                 .sample_at(time);
+        }
+        if !self.frame_driven {
+            self.publish_detached_pose();
         }
     }
 

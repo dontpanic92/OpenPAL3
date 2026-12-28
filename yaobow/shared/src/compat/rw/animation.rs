@@ -1,4 +1,8 @@
-use std::{any::Any, cell::Cell, rc::Rc};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use radiance::{
     comdef::IArmatureComponentImpl,
@@ -128,8 +132,12 @@ pub struct RenderWarePlaybackPolicy {
     actor_cycle_completed: Cell<bool>,
     script_action: Cell<bool>,
     frame_clock: Cell<bool>,
-    gob_cycles: Cell<u32>,
+    gob_clip_alias: RefCell<Option<String>>,
+    gob_cycles: Cell<i32>,
     gob_paused: Cell<bool>,
+    gob_script_completed: Cell<bool>,
+    gob_model_cycle: Cell<bool>,
+    gob_retained_cycle_task: Cell<Option<i32>>,
 }
 
 impl RenderWarePlaybackPolicy {
@@ -151,16 +159,24 @@ impl PlaybackPolicy for RenderWarePlaybackPolicy {
     }
 
     fn on_set_animation(&self) {
+        self.gob_clip_alias.borrow_mut().take();
         self.actor_cycle_completed.set(false);
         self.script_action.set(false);
         self.gob_paused.set(false);
+        self.gob_script_completed.set(false);
+        self.gob_model_cycle.set(false);
+        self.gob_retained_cycle_task.set(None);
         self.frame_clock.set(false);
     }
 
     fn on_clear_animation(&self) {
+        self.gob_clip_alias.borrow_mut().take();
         self.actor_cycle_completed.set(false);
         self.script_action.set(false);
         self.gob_paused.set(false);
+        self.gob_script_completed.set(false);
+        self.gob_model_cycle.set(false);
+        self.gob_retained_cycle_task.set(None);
         self.frame_clock.set(false);
     }
 
@@ -183,9 +199,11 @@ impl PlaybackPolicy for RenderWarePlaybackPolicy {
         self.actor_cycle_completed
             .set(self.actor_playback.get() && ctx.length > 0. && new_tick >= ctx.length);
         if self.frame_clock.get() {
+            let pending_handoff = self.gob_retained_cycle_task.get() == Some(0);
             if self.script_action.get() && !ctx.looping && *repeat_count == 0 {
                 // The positive-count task finishes one poll after it counts
                 // the final wrap, without advancing the clip again.
+                self.gob_script_completed.set(true);
                 return PlaybackStep::Hold { pause: true };
             }
             if self.gob_paused.get() {
@@ -193,23 +211,34 @@ impl PlaybackPolicy for RenderWarePlaybackPolicy {
                 *repeat_count = repeat_count.saturating_sub(1);
                 return PlaybackStep::Hold { pause: false };
             }
+            if !pending_handoff {
+                self.gob_retained_cycle_task.set(None);
+            }
+            self.gob_model_cycle.set(new_tick >= ctx.length);
             let mut pause = false;
             let time = if new_tick >= ctx.length {
                 let gob_cycles = self.gob_cycles.get();
                 let gob_stops = gob_cycles == 1;
-                self.gob_cycles.set(gob_cycles.saturating_sub(1));
-                let hold_end = if !ctx.looping {
+                if gob_cycles > 0 {
+                    self.gob_cycles.set(gob_cycles - 1);
+                }
+                let hold_end = if !ctx.looping && !pending_handoff {
                     let remaining = repeat_count.saturating_sub(1);
                     *repeat_count = remaining;
                     if remaining == 0 && (ctx.hold_end || !self.script_action.get()) {
                         pause = true;
+                        self.gob_script_completed.set(self.script_action.get());
                     } else if gob_stops {
                         self.gob_paused.set(true);
                     }
                     ctx.hold_end
                 } else {
                     if gob_stops {
-                        pause = true;
+                        if pending_handoff {
+                            self.gob_paused.set(true);
+                        } else {
+                            pause = true;
+                        }
                     }
                     false
                 };
@@ -296,6 +325,14 @@ pub trait RenderWareArmatureExt {
         duration: f32,
         play_times: i32,
     );
+
+    fn resume_renderware_object_script_action(&self, play_times: i32) -> bool;
+    fn set_renderware_object_clip_alias(&self, alias: &str);
+    fn restart_renderware_object_script_action(&self, alias: &str, play_times: i32) -> bool;
+    fn renderware_object_script_completed(&self) -> Option<bool>;
+    fn reactivate_renderware_object_action(&self, autoplay: bool, hold_end: bool);
+    fn has_renderware_retained_cycle_task(&self) -> bool;
+    fn poll_renderware_retained_cycle_task(&self) -> bool;
 }
 
 impl RenderWareArmatureExt for ArmatureComponent {
@@ -343,7 +380,8 @@ impl RenderWareArmatureExt for ArmatureComponent {
 
     fn set_renderware_gob_cycles(&self, play_times: i32) {
         with_rw_policy(self, |policy| {
-            policy.gob_cycles.set(play_times.max(0) as u32);
+            policy.gob_cycles.set(play_times);
+            policy.gob_paused.set(false);
         });
     }
 
@@ -360,6 +398,125 @@ impl RenderWareArmatureExt for ArmatureComponent {
         if play_times == -1 {
             self.set_looping(false);
             self.set_hold_end(true);
+        }
+    }
+
+    fn resume_renderware_object_script_action(&self, play_times: i32) -> bool {
+        let Some(policy) = self.playback_policy() else {
+            return false;
+        };
+        let Some(policy) = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>() else {
+            return false;
+        };
+        if !policy.frame_clock.get() {
+            return false;
+        }
+        self.set_looping(play_times <= 0 && play_times != -1);
+        self.set_repeat_count(play_times.max(1) as u32);
+        self.set_hold_end(play_times == -1);
+        policy.gob_paused.set(false);
+        policy.gob_script_completed.set(false);
+        policy.gob_retained_cycle_task.set(
+            (policy.gob_model_cycle.get() && (play_times > 0 || play_times == -1))
+                .then_some(play_times),
+        );
+        policy.script_action.set(true);
+        self.play();
+        true
+    }
+
+    fn set_renderware_object_clip_alias(&self, alias: &str) {
+        with_rw_policy(self, |policy| {
+            policy.gob_clip_alias.replace(Some(alias.to_owned()));
+        });
+    }
+
+    fn restart_renderware_object_script_action(&self, alias: &str, play_times: i32) -> bool {
+        let Some(policy) = self.playback_policy() else {
+            return false;
+        };
+        let Some(policy) = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>() else {
+            return false;
+        };
+        if !policy.frame_clock.get()
+            || !policy
+                .gob_clip_alias
+                .borrow()
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(alias))
+        {
+            return false;
+        }
+        self.stop();
+        self.resume_renderware_object_script_action(play_times)
+    }
+
+    fn renderware_object_script_completed(&self) -> Option<bool> {
+        let policy = self.playback_policy()?;
+        let rw = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>()?;
+        (rw.frame_clock.get() && rw.script_action.get()).then(|| rw.gob_script_completed.get())
+    }
+
+    fn reactivate_renderware_object_action(&self, autoplay: bool, hold_end: bool) {
+        let Some(policy) = self.playback_policy() else {
+            return;
+        };
+        let Some(rw) = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>() else {
+            return;
+        };
+        if !rw.frame_clock.get() {
+            return;
+        }
+        if rw.gob_cycles.get() == 0 {
+            self.pause();
+            self.seek_sampled_animation(if hold_end {
+                self.animation_length()
+            } else {
+                0.
+            });
+        } else if autoplay {
+            self.play();
+        } else {
+            self.pause();
+        }
+    }
+
+    fn has_renderware_retained_cycle_task(&self) -> bool {
+        self.playback_policy().is_some_and(|policy| {
+            policy
+                .as_any()
+                .downcast_ref::<RenderWarePlaybackPolicy>()
+                .is_some_and(|rw| rw.gob_retained_cycle_task.get().is_some())
+        })
+    }
+
+    fn poll_renderware_retained_cycle_task(&self) -> bool {
+        let Some(policy) = self.playback_policy() else {
+            return false;
+        };
+        let Some(rw) = policy.as_any().downcast_ref::<RenderWarePlaybackPolicy>() else {
+            return false;
+        };
+        match rw.gob_retained_cycle_task.get() {
+            None => false,
+            Some(count @ (-1 | 0)) => {
+                self.pause();
+                self.seek_sampled_animation(if count == -1 {
+                    self.animation_length()
+                } else {
+                    0.
+                });
+                rw.gob_script_completed.set(true);
+                rw.gob_retained_cycle_task.set(None);
+                false
+            }
+            Some(count) => {
+                rw.gob_retained_cycle_task.set(Some(count - 1));
+                if count > 1 {
+                    self.set_repeat_count((count - 1) as u32);
+                }
+                true
+            }
         }
     }
 }

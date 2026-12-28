@@ -17,6 +17,23 @@ pub(super) fn linear_interpolate(start: Vec3, target: Vec3, fraction: f32) -> Ve
     )
 }
 
+pub(super) fn acos_approx(dot: f32) -> f64 {
+    if !(-1. ..=1.).contains(&dot) {
+        return 0.;
+    }
+    let x = f64::from(dot.abs());
+    let angle = (((f64::from(-0.018_729_3_f32) * x + f64::from(0.074_261_f32)) * x
+        - f64::from(0.212_114_4_f32))
+        * x
+        + f64::from(1.570_728_8_f32))
+        * (1. - x).sqrt();
+    if dot < 0. {
+        f64::from(std::f32::consts::PI) - angle
+    } else {
+        angle
+    }
+}
+
 pub(super) fn vector_length(vector: Vec3) -> f32 {
     let (x, y, z) = (
         f64::from(vector.x),

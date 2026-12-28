@@ -66,6 +66,7 @@ impl CameraCollision {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn has_npc_bsp(&self) -> bool {
         !self.incomplete_bsp && self.meshes.iter().any(|mesh| mesh.front_only)
     }

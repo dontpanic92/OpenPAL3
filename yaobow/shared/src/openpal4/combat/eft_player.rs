@@ -415,7 +415,7 @@ pub(super) enum EftRootPlacement {
         entity: ComRc<IEntity>,
         distance_clip: bool,
     },
-    GobPosition {
+    BoundPosition {
         entity: ComRc<IEntity>,
         distance_clip: bool,
     },
@@ -445,7 +445,7 @@ enum EftRootOrientation {
     Fixed(Mat44),
     Camera(Rc<Cell<Mat44>>),
     GobFrame(ComRc<IEntity>),
-    GobPosition(ComRc<IEntity>),
+    BoundPosition(ComRc<IEntity>),
     ActorHook { hook: ComRc<IEntity>, bottom: bool },
 }
 
@@ -2227,6 +2227,27 @@ impl EftCombatPlayer {
         true
     }
 
+    pub(in crate::openpal4) fn play_field_skill_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        position: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            Some(tag),
+            name,
+            position,
+            position,
+            true,
+            EftLifetime::Script(-1),
+            EftRootPlacement::FacingUnclipped,
+            scene,
+            loader,
+        )
+    }
+
     pub(in crate::openpal4) fn play_script_weather(
         &mut self,
         tag: &str,
@@ -2319,7 +2340,7 @@ impl EftCombatPlayer {
         )
     }
 
-    pub(in crate::openpal4) fn play_position_bound_gob_effect(
+    pub(in crate::openpal4) fn play_position_bound_effect(
         &mut self,
         tag: &str,
         name: &str,
@@ -2329,7 +2350,7 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
-        let position = owner.transform().borrow().position();
+        let position = owner.world_transform().position();
         self.play_internal(
             Some(tag),
             name,
@@ -2337,7 +2358,7 @@ impl EftCombatPlayer {
             position,
             true,
             EftLifetime::Script(repeats),
-            EftRootPlacement::GobPosition {
+            EftRootPlacement::BoundPosition {
                 entity: owner.clone(),
                 distance_clip,
             },
@@ -2366,7 +2387,7 @@ impl EftCombatPlayer {
         let clip_override = match &placement {
             EftRootPlacement::FacingUnclipped => Some(false),
             EftRootPlacement::GobFrame { distance_clip, .. }
-            | EftRootPlacement::GobPosition { distance_clip, .. } => Some(*distance_clip),
+            | EftRootPlacement::BoundPosition { distance_clip, .. } => Some(*distance_clip),
             EftRootPlacement::ActorHook { bottom, .. } => Some(*bottom),
             _ => None,
         };
@@ -2432,8 +2453,8 @@ impl EftCombatPlayer {
             EftRootPlacement::GobFrame { entity, .. } => {
                 bind_gob_frame(&mut instance, &entity, scene);
             }
-            EftRootPlacement::GobPosition { entity, .. } => {
-                instance.root_orientation = Some(EftRootOrientation::GobPosition(entity));
+            EftRootPlacement::BoundPosition { entity, .. } => {
+                instance.root_orientation = Some(EftRootOrientation::BoundPosition(entity));
             }
             EftRootPlacement::ActorHook { hook, bottom } => {
                 instance.root_orientation = Some(EftRootOrientation::ActorHook { hook, bottom });
@@ -4086,7 +4107,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         inst.root_orientation,
         Some(
             EftRootOrientation::GobFrame(_)
-                | EftRootOrientation::GobPosition(_)
+                | EftRootOrientation::BoundPosition(_)
                 | EftRootOrientation::ActorHook { .. }
         )
     ) {
@@ -4311,7 +4332,7 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
                 .translate_local(&GOB_EFFECT_LOCAL_OFFSET)
                 .matrix();
         }
-        Some(EftRootOrientation::GobPosition(_)) | None => {
+        Some(EftRootOrientation::BoundPosition(_)) | None => {
             let mut frame = Transform::new();
             frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
             frame
@@ -4424,8 +4445,8 @@ fn poll_attached_root(
         Some((next_task, cue)) => RootTaskPoll::Message(next_task, cue),
         None => {
             // The position-only binding publishes after the root's task pass.
-            if let Some(EftRootOrientation::GobPosition(owner)) = &inst.root_orientation {
-                let position = owner.transform().borrow().position();
+            if let Some(EftRootOrientation::BoundPosition(owner)) = &inst.root_orientation {
+                let position = owner.world_transform().position();
                 write_root_anchor(inst, position);
             }
             RootTaskPoll::Objects {
@@ -4613,7 +4634,7 @@ fn update_instance_tasks(
     // GOB Clumps use the field distance wrapper even when procedural clipping is disabled.
     let clump_clip_distance = matches!(
         inst.root_orientation,
-        Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::GobPosition(_))
+        Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::BoundPosition(_))
     )
     .then_some(out.clip_distance);
     let socket_modeling = match &inst.attachment_socket {
@@ -17336,7 +17357,7 @@ mod tests {
         assert_eq!(*b.transform().borrow().matrix().floats(), frame);
 
         let owner = CoreEntity::create("fixed-position-gob".into(), false);
-        player.active[0].root_orientation = Some(EftRootOrientation::GobPosition(owner));
+        player.active[0].root_orientation = Some(EftRootOrientation::BoundPosition(owner));
         player.update(0.125);
         core.sync_deferred_frames();
         assert_eq!(first_atomic(&b), Some((initial_sync.0 + 3, 0, 16)));

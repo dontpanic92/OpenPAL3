@@ -1864,7 +1864,7 @@ impl ObjectTimer {
                                             | "giFlashOutBlack"
                                             | "giFlashInBlack"
                                             | "giPlayerCurrentRandomPosition"
-                                            | "giSetTempGameState"
+                                            | "giGetRandnum"
                                             | "giPlayerCurrentSetAng"
                                             | "giSetMinimapExpmode"
                                             | "giCameraSetMode"

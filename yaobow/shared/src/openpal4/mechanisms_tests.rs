@@ -596,7 +596,8 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         assert_eq!(
             timer.action_ready,
             matches!(scene, "M10" | "M11"),
-            "unfinished callbacks or missing targets remain gated"
+            "{scene}/{block}/{name}: unfinished callbacks or missing targets remain gated: {:?}",
+            timer.tasks
         );
         if !timer.action_ready {
             timer.render_ready = true;

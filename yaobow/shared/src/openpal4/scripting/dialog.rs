@@ -13,7 +13,13 @@ use crate::openpal4::{
 
 pub(super) fn set_portrait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, file_str: i32, left: i32);
-    let file_name = get_str(vm, file_str as usize).unwrap();
+    if vm.vm_context.dialog_box.is_active() {
+        return Pal4FunctionState::Completed;
+    }
+    let file_name = get_str(vm, file_str as usize).unwrap_or_else(|| {
+        log::debug!("PAL4 giSetPortrait: missing portrait string at {file_str:#x}");
+        String::new()
+    });
     vm.vm_context.set_portrait(&file_name, left != 0);
 
     Pal4FunctionState::Completed
@@ -187,6 +193,7 @@ pub(super) fn ui_timer_get_save_data(
 
 pub(super) fn talk(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, str: i32);
+    let dialog_active = vm.vm_context.dialog_box.is_active();
 
     // Voice support is distribution-dependent: voiced PAL4 builds push an extra
     // string-handle argument (the voice file name) after the dialog text, while
@@ -196,20 +203,30 @@ pub(super) fn talk(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSta
     // heuristically: peek the next value and only consume it when it is a live
     // string handle on the heap. This keeps the stack balanced on voiced builds
     // (no leak) without over-popping the caller's data on voice-less builds.
-    if let Some(voice) = vm.stack_peek::<i32>() {
-        let voice_name = vm.heap.get(voice as usize).cloned().flatten();
-        if let Some(voice_name) = voice_name {
-            if voice_name.len() == 5 && voice_name.starts_with("4") {
-                vm.stack_pop::<i32>();
-                if let Err(e) = vm.vm_context.play_voice(&voice_name) {
-                    log::debug!("Play voice failed: {}", e);
-                }
-            }
+    if let Some(voice) = vm.stack_peek::<i32>()
+        && let Some(voice_name) = vm.heap.get(voice as usize).cloned().flatten()
+        && voice_name.len() == 5
+        && voice_name.starts_with("4")
+    {
+        vm.stack_pop::<i32>();
+        if !dialog_active && let Err(e) = vm.vm_context.play_voice(&voice_name) {
+            log::debug!("Play voice failed: {}", e);
         }
     }
 
+    if dialog_active {
+        return Pal4FunctionState::Yield(Box::new(poll_active_dialog));
+    }
     let text = get_str(vm, str as usize).unwrap();
     begin_dialog(vm, &text, DialogKind::Talk, [0.5, 0.5])
+}
+
+fn poll_active_dialog(vm: &mut ScriptVm<Pal4VmContext>, _: f32) -> ContinuationState {
+    if vm.vm_context.dialog_box.is_active() {
+        ContinuationState::Loop
+    } else {
+        ContinuationState::Completed
+    }
 }
 
 fn begin_dialog(
@@ -342,13 +359,7 @@ pub(super) fn rand_talk(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
         return Pal4FunctionState::Completed;
     };
     if vm.vm_context.dialog_box.is_active() {
-        return Pal4FunctionState::WaitNextSlice(Box::new(|vm, _| {
-            if vm.vm_context.dialog_box.is_active() {
-                ContinuationState::Loop
-            } else {
-                ContinuationState::Completed
-            }
-        }));
+        return Pal4FunctionState::WaitNextSlice(Box::new(poll_active_dialog));
     }
     Pal4FunctionState::WaitNextSlice(open_dialog(vm, &text, DialogKind::Talk, [0.5, 0.5]))
 }
@@ -358,8 +369,8 @@ pub(super) fn rand_talk_release(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     Pal4FunctionState::Completed
 }
 
-pub(super) fn talk_wait(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    Pal4FunctionState::Completed
+pub(super) fn talk_wait(_: &str, _: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Yield(Box::new(poll_active_dialog))
 }
 
 pub(super) fn start_trade_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

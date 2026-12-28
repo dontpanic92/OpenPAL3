@@ -271,7 +271,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 let QueuedScriptKind::SceneEvent(key) = &task.kind else {
                     return None;
                 };
-                (key == scene).then(|| {
+                key.eq_ignore_ascii_case(scene).then(|| {
                     task.module.borrow().functions[task.function_index]
                         .name
                         .clone()
@@ -294,15 +294,17 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         else {
             return false;
         };
-        if self.task_scripts.iter().any(|task| {
-            task.kind == kind
-                && match kind {
-                    QueuedScriptKind::UiTimer => true,
-                    QueuedScriptKind::SceneEvent(_) => {
-                        task.module.borrow().functions[task.function_index].name == name
-                    }
-                    _ => Rc::ptr_eq(&module, &task.module) && task.function_index == function_index,
-                }
+        if self.task_scripts.iter().any(|task| match (&task.kind, &kind) {
+            (QueuedScriptKind::SceneEvent(active), QueuedScriptKind::SceneEvent(requested)) => {
+                active.eq_ignore_ascii_case(requested)
+                    && task.module.borrow().functions[task.function_index]
+                        .name
+                        .eq_ignore_ascii_case(name)
+            }
+            (QueuedScriptKind::UiTimer, QueuedScriptKind::UiTimer) => true,
+            _ => task.kind == kind
+                && Rc::ptr_eq(&module, &task.module)
+                && task.function_index == function_index,
         }) {
             return true;
         }

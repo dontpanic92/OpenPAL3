@@ -8911,10 +8911,11 @@ mod tests {
     #[test]
     fn formation_slots_center_solo_player_and_preserve_monster_slots() {
         use crate::openpal4::combat::catalog::MonsterDefinition;
+        use crate::openpal4::session::Pal4Session;
         use crate::openpal4::states::persistent_state::Pal4PersistentState;
 
         let mut catalog = CombatCatalog::default();
-        for id in [1001, 1002, 1003] {
+        for id in 1001..=1006 {
             catalog.monsters.insert(
                 id,
                 MonsterDefinition {
@@ -8930,12 +8931,26 @@ mod tests {
         // Solo party member -> center formation slot 1 (`0x574f92..0x574f9a`).
         let mut solo_state = Pal4PersistentState::new("PAL4".to_string());
         solo_state.player_mut(0).in_team = true;
-        let sim_solo = BattleSimulation::from_party_and_monster_slots(
+        let session = Pal4Session::new();
+        for (id, slot) in [
+            (1001, MAX_ENEMIES),
+            (1002, MAX_ENEMIES),
+            (1003, 5),
+            (1004, 2),
+            (1005, 5),
+            (1006, 99),
+        ] {
+            session.add_staged_combat_monster(id, slot);
+        }
+        session.start_staged_combat("m01".into());
+        let staged = session.take_pending_battle().unwrap();
+        let sim_solo = BattleSimulation::from_party_and_encounter_monsters_with_rng(
             gp.clone(),
             catalog.clone(),
             &solo_state,
-            &[(1001, 4), (1002, 1), (1003, 6)],
-            BattleConfig::default(),
+            &staged.monsters,
+            staged.config,
+            CombatRng::new(0),
         )
         .expect("solo sim should construct");
 
@@ -8957,8 +8972,8 @@ mod tests {
             .collect();
         assert_eq!(
             enemy_slots,
-            vec![(1001, 4), (1002, 1), (1003, 0)],
-            "explicit slots (4, 1) must be preserved and auto slot (>=6) must fill first free slot (0)"
+            vec![(1003, 5), (1004, 2), (1001, 0), (1002, 1), (1005, 3), (1006, 4)],
+            "explicit slots must take precedence; deferred entries fill free slots in input order"
         );
 
         // Multi-member party -> sequential formation slots 0, 1.

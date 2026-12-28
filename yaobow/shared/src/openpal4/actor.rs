@@ -45,7 +45,15 @@ pub enum Pal4ActorAnimation {
 #[derive(Clone, Copy)]
 enum FiniteScriptAction {
     Playing,
+    LatchedLastCycle,
     Counted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptActionHold {
+    None,
+    Armed,
+    Disarmed,
 }
 
 pub struct Pal4ActorAnimationController {
@@ -54,9 +62,12 @@ pub struct Pal4ActorAnimationController {
     armature: ComRc<IArmatureComponent>,
     animation_config: RefCell<Pal4ActorAnimationConfig>,
     finite_script_action: Cell<Option<FiniteScriptAction>>,
+    script_action_hold: Cell<ScriptActionHold>,
+    action_hold_marker_seen: Cell<bool>,
 
     current: RefCell<Pal4ActorAnimation>,
     field_monster_clip: Cell<Option<&'static str>>,
+    default_clip: Cell<Option<&'static str>>,
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
@@ -82,8 +93,11 @@ impl Pal4ActorAnimationController {
             armature: armature.clone(),
             animation_config: RefCell::new(Pal4ActorAnimationConfig::OneTime),
             finite_script_action: Cell::new(None),
+            script_action_hold: Cell::new(ScriptActionHold::None),
+            action_hold_marker_seen: Cell::new(false),
             current: RefCell::new(Pal4ActorAnimation::Unknown),
             field_monster_clip: Cell::new(None),
+            default_clip: Cell::new(None),
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
             weapon_entities: RefCell::new(Vec::new()),
@@ -158,7 +172,7 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
         if self.finite_script_action.get().is_some() {
             return;
         }
-        // Legacy repeat and NPC paths finish the released tail as a one-shot.
+        // Finish the released tail as a one-shot.
         self.animation_config
             .replace(Pal4ActorAnimationConfig::OneTime);
         self.armature.set_looping(false);
@@ -198,6 +212,7 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
         );
 
         self.current.replace(Pal4ActorAnimation::Idle);
+        self.field_monster_clip.set(self.default_clip.get());
     }
 
     fn play_by_id(&self, anim: i32, config: i32) {
@@ -236,6 +251,8 @@ impl Pal4ActorAnimationController {
         blend_duration: Option<f32>,
     ) {
         self.finite_script_action.set(None);
+        self.script_action_hold.set(ScriptActionHold::None);
+        self.action_hold_marker_seen.set(false);
         if self.combat_events.take().is_some() {
             self.armature.set_hold_end(false);
             self.armature.stop();
@@ -266,14 +283,19 @@ impl Pal4ActorAnimationController {
     }
 
     pub(super) fn play_script_action(&self, action: &str, flag: i32) -> anyhow::Result<()> {
-        let clip = self.asset_loader.load_animation(&self.actor_name, action)?;
+        let clip = self
+            .asset_loader
+            .load_actor_animation_alias(&self.actor_name, action)?;
         self.play_animation(
             clip.keyframes,
             clip.events,
             Pal4ActorAnimationConfig::from_script_flag(flag),
         );
         self.field_monster_clip.set(field_monster_clip(action));
-        if flag > 0 {
+        if flag == -1 {
+            self.armature.set_looping(true);
+            self.script_action_hold.set(ScriptActionHold::Armed);
+        } else if flag > 0 {
             self.armature
                 .inner::<ArmatureComponent>()
                 .set_renderware_script_cycles(flag as u32);
@@ -281,6 +303,45 @@ impl Pal4ActorAnimationController {
                 .set(Some(FiniteScriptAction::Playing));
         }
         Ok(())
+    }
+
+    pub(super) fn play_script_repeat_action(&self, action: &str) -> anyhow::Result<()> {
+        let result = self.play_script_action(action, 1);
+        if result.is_err() {
+            self.rearm_retained_script_action(1);
+        }
+        result
+    }
+
+    pub(super) fn rearm_retained_script_action(&self, flag: i32) -> bool {
+        if !matches!(
+            self.armature.animation_state(),
+            AnimationState::Playing | AnimationState::Paused
+        ) {
+            return false;
+        }
+        if flag <= 0 {
+            self.armature.set_looping(true);
+            self.finite_script_action.set(None);
+            if flag == -1 {
+                self.script_action_hold.set(ScriptActionHold::Armed);
+            }
+            return true;
+        }
+        let armature = self.armature.inner::<ArmatureComponent>();
+        let completed = armature.renderware_actor_cycle_completed();
+        armature.set_renderware_script_cycles(flag as u32);
+        if completed && flag == 1 {
+            self.finite_script_action
+                .set(Some(FiniteScriptAction::LatchedLastCycle));
+        } else {
+            if completed {
+                self.armature.set_repeat_count(flag as u32 - 1);
+            }
+            self.finite_script_action
+                .set(Some(FiniteScriptAction::Playing));
+        }
+        true
     }
 
     pub(super) fn play_npc_pause_idle(&self) -> anyhow::Result<()> {
@@ -294,22 +355,19 @@ impl Pal4ActorAnimationController {
         request("C01").or_else(|_| request("Z01"))
     }
 
-    pub(super) fn release_script_action_hold(&self) {
-        if matches!(
-            self.armature.animation_state(),
-            AnimationState::Playing | AnimationState::Paused
-        ) {
-            self.unhold();
-        }
-    }
-
     pub(super) fn finish_script_action(&self) {
         self.field_monster_clip.set(None);
         self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, false);
     }
 
     pub(super) fn unhold_standalone_script_action(&self) {
-        if *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold {
+        let script_hold = self.script_action_hold.get();
+        if script_hold == ScriptActionHold::Armed {
+            self.script_action_hold.set(ScriptActionHold::Disarmed);
+        }
+        if script_hold != ScriptActionHold::None
+            || *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold
+        {
             // Drop the hold listener without disabling this clip's native rewind.
             self.release_action_hold_with_rewind();
         }
@@ -329,7 +387,7 @@ impl Pal4ActorAnimationController {
         }
     }
 
-    pub(super) fn finish_player_action_at_model_end(&self) -> bool {
+    pub(super) fn finish_script_action_at_model_end(&self) -> bool {
         // EndAction polls the model's cycle, not the DoAction task's budget.
         let ended = self
             .armature
@@ -380,6 +438,19 @@ impl Pal4ActorAnimationController {
         Ok(())
     }
 
+    pub(super) fn prepare_timed_player_move(&self) -> anyhow::Result<()> {
+        if self.field_monster_clip.get() != Some("C01") {
+            self.play_script_position_idle()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn play_script_position_idle(&self) -> anyhow::Result<()> {
+        self.play_script_action("C01", 0)?;
+        self.current.replace(Pal4ActorAnimation::Idle);
+        Ok(())
+    }
+
     pub(super) fn play_script_facing_turn(&self) -> anyhow::Result<()> {
         self.play_script_action("C02", 0)
             .or_else(|_| self.play_script_action("Z02", 0))?;
@@ -390,8 +461,11 @@ impl Pal4ActorAnimationController {
     pub(super) fn blend_script_turn_to_idle(&self) -> anyhow::Result<()> {
         let animation = self
             .asset_loader
-            .load_animation(&self.actor_name, "C01")
-            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, "Z01"))?;
+            .load_actor_animation_alias(&self.actor_name, "C01")
+            .or_else(|_| {
+                self.asset_loader
+                    .load_actor_animation_alias(&self.actor_name, "Z01")
+            })?;
         self.play_animation_with_blend(
             animation.keyframes,
             animation.events,
@@ -433,13 +507,12 @@ impl Pal4ActorAnimationController {
 
     /// Completion check for a synchronous `giPlayerDoAction` / `giNpcDoAction`
     /// call. Mirrors native `ActorDoAction::update` (`0x5df5f0`):
-    /// - `flag == -1` (`PauseOnHold`): completes when `"hold"` pauses the
-    ///   armature (or if the clip stops without a `"hold"` event).
+    /// - `flag == -1`: completes when the script hold marker is recorded.
     /// - `flag > 0`: completes after the finite task's default action handoff.
     /// Nonterminating actions are handled by the host's waiter.
     pub fn do_action_sync_completed(&self, flag: i32) -> bool {
         if flag == -1 {
-            self.armature.animation_state() != AnimationState::Playing
+            self.action_hold_marker_seen.get()
         } else if flag > 0 {
             self.finite_script_action.get().is_none()
         } else {
@@ -451,6 +524,22 @@ impl Pal4ActorAnimationController {
     pub fn set_default(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
         self.default_keyframes.replace(keyframes);
         self.default_events.replace(events);
+        self.default_clip.set(None);
+    }
+
+    pub(super) fn set_named_default(
+        &self,
+        name: &str,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        events: Vec<AnimationEvent>,
+    ) {
+        let clip = if keyframes.is_empty() {
+            None
+        } else {
+            field_monster_clip(name)
+        };
+        self.set_default(keyframes, events);
+        self.default_clip.set(clip);
     }
 
     /// Registers attached weapon entities so `.amf` `wphide`/`wpshow` events
@@ -530,9 +619,11 @@ impl Pal4ActorAnimationController {
         };
         match self
             .asset_loader
-            .load_animation(&self.actor_name, primary)
-            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, fallback))
-        {
+            .load_actor_animation_alias(&self.actor_name, primary)
+            .or_else(|_| {
+                self.asset_loader
+                    .load_actor_animation_alias(&self.actor_name, fallback)
+            }) {
             Ok(clip) => {
                 self.play_animation_with_blend(
                     clip.keyframes,
@@ -567,7 +658,10 @@ impl Pal4ActorAnimationController {
             if current == Some(clip) {
                 return;
             }
-            match self.asset_loader.load_animation(&self.actor_name, clip) {
+            match self
+                .asset_loader
+                .load_actor_animation_alias(&self.actor_name, clip)
+            {
                 Ok(animation) => {
                     self.play_animation_with_blend(
                         animation.keyframes,
@@ -626,10 +720,10 @@ impl Pal4ActorAnimationController {
     }
 
     pub(super) fn initialize_authored_default_animation(&self) -> anyhow::Result<()> {
-        let (_, animation) = self
+        let (name, animation) = self
             .asset_loader
             .load_actor_start_animation(&self.actor_name)?;
-        self.set_default(animation.keyframes, animation.events);
+        self.set_named_default(&name, animation.keyframes, animation.events);
         self.play_default();
         self.armature
             .inner::<ArmatureComponent>()
@@ -738,9 +832,15 @@ impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
         {
             markers.borrow_mut().push(event_name.to_owned());
         }
-        if *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold
-            && lower == "hold"
-        {
+        let hold_armed = match self.script_action_hold.get() {
+            ScriptActionHold::None => {
+                *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold
+            }
+            ScriptActionHold::Armed => true,
+            ScriptActionHold::Disarmed => false,
+        };
+        if lower == "hold" && hold_armed {
+            self.action_hold_marker_seen.set(true);
             self.armature.pause();
         } else if lower == "wphide" {
             // Original PAL4 `cbProcMsgTask` (`0x5565fe`): hide attached weapon models.
@@ -756,10 +856,19 @@ impl IComponentImpl for Pal4ActorAnimationController {
     fn on_loading(&self) {}
 
     fn on_updating(&self, _: f32) {
+        if self.script_action_hold.get() == ScriptActionHold::Armed
+            && self.action_hold_marker_seen.get()
+        {
+            self.script_action_hold.set(ScriptActionHold::Disarmed);
+        }
         if let Some(footsteps) = self.field_footsteps.borrow_mut().as_mut() {
             footsteps.update();
         }
         match self.finite_script_action.get() {
+            Some(FiniteScriptAction::LatchedLastCycle) => {
+                self.finite_script_action
+                    .set(Some(FiniteScriptAction::Counted));
+            }
             Some(FiniteScriptAction::Playing)
                 if self
                     .armature
@@ -812,6 +921,8 @@ impl IComponentImpl for Pal4ActorAnimationController {
         self.emotion.borrow_mut().take();
         self.leg_material.borrow_mut().take();
         self.finite_script_action.set(None);
+        self.script_action_hold.set(ScriptActionHold::None);
+        self.action_hold_marker_seen.set(false);
     }
 }
 
@@ -936,14 +1047,14 @@ mod tests {
         for count in [1, 2] {
             actor.play_script_action("z03", count).unwrap();
             actor.release_action_hold_with_rewind();
-            assert!(!actor.finish_player_action_at_model_end());
+            assert!(!actor.finish_script_action_at_model_end());
             let end = armature.animation_length();
             assert!(end > 0.);
             field.update(end * 0.5);
-            assert!(!actor.finish_player_action_at_model_end());
+            assert!(!actor.finish_script_action_at_model_end());
             field.update(end * 0.5);
             assert!(!actor.do_action_sync_completed(count));
-            assert!(actor.finish_player_action_at_model_end());
+            assert!(actor.finish_script_action_at_model_end());
             assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
             assert_eq!(armature.animation_state(), AnimationState::Playing);
             assert_eq!(armature.animation_tick(), 0.);
@@ -980,10 +1091,124 @@ mod tests {
         assert_eq!(armature.animation_state(), AnimationState::Paused);
         actor.release_action_hold_with_rewind();
         assert_eq!(armature.animation_state(), AnimationState::Playing);
-        assert!(!actor.finish_player_action_at_model_end());
+        assert!(!actor.finish_script_action_at_model_end());
         field.update(armature.animation_length() - hold + 0.01);
-        assert!(actor.finish_player_action_at_model_end());
+        assert!(actor.finish_script_action_at_model_end());
         assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor 201; set PAL4_ASSET_ROOT"]
+    fn scripted_actor_action_rejects_unlisted_animation_files() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let entity = loader.load_actor("actor", "201", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        assert!(loader.load_animation("201", "C03").is_ok());
+        actor.play_script_action("c02", 0).unwrap();
+        let armature = actor.armature.inner::<ArmatureComponent>();
+        let length = armature.animation_length();
+        assert!(length > 0.);
+        assert!(actor.play_script_action("C03", 0).is_err());
+        assert_eq!(armature.animation_length(), length);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor 201; set PAL4_ASSET_ROOT"]
+    fn field_monster_move_keeps_current_phase_when_tab_has_neither_clip() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let entity = loader.load_actor("monster", "201", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+        actor.start_field_monster_idle(false);
+        field.update(0.125);
+        let armature = actor.armature.inner::<ArmatureComponent>();
+        let phase = armature.animation_tick();
+        assert!(phase > 0.);
+        assert!(loader.load_animation("201", "C03").is_ok());
+
+        actor.start_field_monster_run();
+        assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+        assert_eq!(armature.animation_tick(), phase);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor B08; set PAL4_ASSET_ROOT"]
+    fn scripted_turn_rejects_unlisted_fallback_but_blends_to_authored_idle() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let entity = loader.load_actor("turner", "B08", None).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+        actor.play_script_action("Z01", 0).unwrap();
+        field.update(0.125);
+        let clock = actor.armature.inner::<ArmatureComponent>();
+        let phase = clock.animation_tick();
+        assert!(phase > 0.);
+        assert!(loader.load_animation("B08", "Z02").is_ok());
+
+        actor.play_yaw_arc_animation(true);
+        assert_eq!(clock.animation_tick(), phase);
+        assert_ne!(actor.current(), Pal4ActorAnimation::Walk);
+        actor.play_yaw_arc_animation(false);
+        assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+        actor.blend_script_turn_to_idle().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn timed_player_move_keeps_c01_phase_but_replaces_z01() {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene};
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let entity = loader.load_actor("player", "101", Some("C01")).unwrap();
+        let controller = scene::actor_animation_controller(&entity).unwrap();
+        let actor = controller.inner::<Pal4ActorAnimationController>();
+        let armature = actor.armature.inner::<ArmatureComponent>();
+        let field = radiance::scene::CoreScene::create();
+        field.add_entity(entity);
+        field.load();
+        field.update(0.125);
+        let phase = armature.animation_tick();
+        assert!(phase > 0.);
+        actor.prepare_timed_player_move().unwrap();
+        assert_eq!(armature.animation_tick(), phase);
+
+        actor.play_script_action("Z01", 0).unwrap();
+        field.update(0.125);
+        actor.prepare_timed_player_move().unwrap();
+        assert_eq!(actor.field_monster_clip.get(), Some("C01"));
+        assert_eq!(armature.animation_tick(), 0.);
     }
 
     #[test]
@@ -1017,11 +1242,11 @@ mod tests {
         assert_eq!(armature.animation_state(), AnimationState::Paused);
         actor.unhold_standalone_script_action();
         actor.release_action_hold_with_rewind();
-        assert!(!actor.finish_player_action_at_model_end());
+        assert!(!actor.finish_script_action_at_model_end());
         field.update(tail * 0.5);
-        assert!(!actor.finish_player_action_at_model_end());
+        assert!(!actor.finish_script_action_at_model_end());
         field.update(tail * 0.5 + 0.01);
-        assert!(actor.finish_player_action_at_model_end());
+        assert!(actor.finish_script_action_at_model_end());
         assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
         assert_eq!(armature.animation_state(), AnimationState::Playing);
         assert_eq!(armature.animation_tick(), 0.);

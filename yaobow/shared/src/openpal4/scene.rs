@@ -118,7 +118,7 @@ impl Player {
 /// Field monster AI state (`[soMonster + 0x6e0]` in `pal4_dump.exe`):
 /// - `Idle` (`0`): not pursuing or returning
 /// - `Chasing` (`1`): actively pursuing the party leader (eligible for chain battles, `0x43406f`)
-/// - `Returning` (`2`): walking back to `home_position` after losing leash/sight (`0x433bff`)
+/// - `Returning` (`2`): walking back to the pursuit anchor (`0x433bff`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldMonsterAiState {
     Idle,
@@ -128,82 +128,93 @@ pub enum FieldMonsterAiState {
 
 /// Checks whether a nearby field monster joins a triggered encounter's chain
 /// battle (`连战`), matching `pal4_dump.exe` `0x434020..0x4341e0`:
-/// - must be visible, alive, non-scripted (`has_script_func == false`),
-///   un-suppressed, off flee cooldown, and have at least one combat monster ID;
+/// - must be script-visible, alive, non-scripted, off flee cooldown, and
+///   have at least one combat monster ID;
 /// - must currently be in `FieldMonsterAiState::Chasing` (`[soMonster + 0x6e0] == 1`
 ///   at `0x43406f..0x434078`; idle and returning monsters are excluded);
-/// - must be within `FIELD_MONSTER_HEIGHT_TOLERANCE` vertically and within
+/// - must be within the pursued party member's diameter vertically and within
 ///   `chain_radius` horizontally of `primary_pos`.
 #[allow(clippy::too_many_arguments)]
-pub fn can_join_chain_battle(
+fn can_join_chain_battle(
     ai_state: FieldMonsterAiState,
     visible: bool,
     defeated: bool,
-    pursuit_suppressed: bool,
     has_script_func: bool,
     flee_cooldown_sec: f32,
     has_monsters: bool,
     primary_pos: Vec3,
     other_pos: Vec3,
     chain_radius: f32,
+    target_diameter: f32,
 ) -> bool {
     if ai_state != FieldMonsterAiState::Chasing
         || !visible
         || defeated
-        || pursuit_suppressed
         || has_script_func
         || flee_cooldown_sec > 0.0
         || !has_monsters
     {
         return false;
     }
-    if (other_pos.y - primary_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
-        return false;
-    }
-    let dx = other_pos.x - primary_pos.x;
-    let dz = other_pos.z - primary_pos.z;
-    (dx * dx + dz * dz).sqrt() <= chain_radius
+    (other_pos.y - primary_pos.y).abs() <= target_diameter
+        && super::native_math::vector_length(Vec3::new(
+            other_pos.x - primary_pos.x,
+            0.,
+            other_pos.z - primary_pos.z,
+        )) <= chain_radius
 }
 
-/// Checks whether an `Idle` field monster is alerted when a nearby ally spots
-/// the player and enters `Chasing`, matching `pal4_dump.exe`
-/// `0x4333fe -> 0x433df0 -> 0x433e10..0x433f22 -> 0x432e90`:
-/// - `other` must currently be `FieldMonsterAiState::Idle` (`0x432e99..0x432ea5`
-///   early-returns if `Chasing (1)` or `Returning (2)`);
-/// - `other` must be visible, alive, un-suppressed, and off flee cooldown;
-/// - `other` must be within `FIELD_MONSTER_HEIGHT_TOLERANCE` vertically and
-///   within the source's MST alert propagation radius (`+0x38`) horizontally.
-#[allow(clippy::too_many_arguments)]
-pub fn can_propagate_alert(
-    other_ai_state: FieldMonsterAiState,
-    visible: bool,
-    defeated: bool,
-    pursuit_suppressed: bool,
-    flee_cooldown_sec: f32,
+fn pack_alert_in_range(
     source_pos: Vec3,
     other_pos: Vec3,
     propagation_radius: f32,
+    leader_diameter: f32,
 ) -> bool {
-    if other_ai_state != FieldMonsterAiState::Idle
-        || !visible
-        || defeated
-        || pursuit_suppressed
-        || flee_cooldown_sec > 0.0
+    let offset = Vec3::sub(&other_pos, &source_pos);
+    offset.y.abs() < 2. * leader_diameter
+        && super::native_math::vector_length(Vec3::new(offset.x, 0., offset.z)) <= propagation_radius
+}
+
+fn alert_wall_clear(collision: &CollisionWorldComponent, source: Vec3, target: Vec3) -> bool {
+    !collision
+        .static_colliders()
+        .cast_ray(&source, &Vec3::sub(&target, &source))
+        .is_some_and(|fraction| fraction <= 1.)
+}
+
+fn attach_monster_movement_collision(game: &Pal4GameContext, monster: &FieldMonster) {
+    // Mixed callback/battle records need the native callback/battle handoff.
+    let supported = match (&monster.contact_script, monster.monster_ids.is_empty()) {
+        (Some(_), true) | (None, false) => true,
+        _ => false,
+    };
+    if !monster.script_visible
+        || monster.defeated
+        || !supported
+        || game.has_monster_collision(&monster.entity)
     {
-        return false;
+        return;
     }
-    if (other_pos.y - source_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
-        return false;
+    let Some(controller) = actor_animation_controller(&monster.entity) else {
+        return;
+    };
+    let (model, loader) = controller
+        .inner::<Pal4ActorAnimationController>()
+        .model_asset();
+    match loader.load_actor_collision_atomics(&monster.entity, model) {
+        Ok(atomics) => {
+            game.attach_monster_collision(&monster.entity, atomics, !monster.monster_ids.is_empty())
+        }
+        Err(error) => log::warn!("PAL4 monster {:?} collision: {error:#}", monster.name),
     }
-    let dx = other_pos.x - source_pos.x;
-    let dz = other_pos.z - source_pos.z;
-    (dx * dx + dz * dz).sqrt() <= propagation_radius
 }
 
 /// Runtime state for one PAL4 field monster spawned from `mstInfo.mst`.
 pub struct FieldMonster {
     pub name: String,
     pub entity: ComRc<IEntity>,
+    /// Retail's named actor admission flag, independent of render visibility.
+    pub(super) script_visible: bool,
     pub home_position: Vec3,
     pub alert_radius: f32,
     pub alert_propagation_radius: f32,
@@ -212,7 +223,7 @@ pub struct FieldMonster {
     pub chain_radius: f32,
     /// True when `AAB_MST_ESSBEH_script_func` is non-empty; native `0x43408f`
     /// excludes scripted monsters from being pulled into chain battles.
-    pub has_script_func: bool,
+    pub(super) contact_script: Option<String>,
     pub max_pursuit_speed: f32,
     pub monster_ids: Vec<i32>,
     /// Authored 0-based formation slots (`AAB_MST_ESSBEH_combat_pos_i`).
@@ -243,8 +254,63 @@ struct FieldSkillRecord {
     origin: Vec3,
     elapsed: f32,
     consumed: bool,
+    effect_tag: Option<String>,
+    snare_model: Option<ComRc<IEntity>>,
 }
 
+const SNARE_MODEL_FOLDER: &str = "gamedata/PALObject/OM05/";
+const SNARE_MODEL_STEM: &str = "OM05";
+const SNARE_FADE_SECONDS: f32 = 1.;
+
+struct RetiringSnare {
+    entity: ComRc<IEntity>,
+    color: Option<super::object_blend::Model>,
+    elapsed: f32,
+}
+
+impl RetiringSnare {
+    fn new(entity: ComRc<IEntity>) -> Self {
+        if let Some(armature) = object_armature(&entity) {
+            armature.pause();
+        }
+        let color = super::object_blend::Model::new_clump(&entity);
+        if color.is_none() {
+            log::warn!("PAL4 field snare: model does not support clump color overrides");
+        }
+        Self {
+            entity,
+            color,
+            elapsed: 0.,
+        }
+    }
+
+    fn advance(&mut self, delta: f32, scene: &ComRc<IScene>) -> bool {
+        let elapsed = f64::from(self.elapsed) + f64::from(delta);
+        let finished = elapsed >= f64::from(SNARE_FADE_SECONDS);
+        self.elapsed = (elapsed as f32).min(SNARE_FADE_SECONDS);
+        let ratio = self.elapsed / SNARE_FADE_SECONDS;
+        let value = ((1. - f64::from(ratio)) * 255. + 0.5) as u8;
+        if let Some(color) = &self.color
+            && !color.set_color(Some([value; 4]))
+        {
+            log::warn!("PAL4 field snare: failed to set retirement color");
+            self.color = None;
+        }
+        if finished {
+            scene.remove_entity(&self.entity);
+            return false;
+        }
+        true
+    }
+}
+
+impl FieldSkillRecord {
+    fn drain_effect(&self, player: Option<&mut EftCombatPlayer>) {
+        if let (Some(tag), Some(player)) = (&self.effect_tag, player) {
+            player.drain_tag(tag);
+        }
+    }
+}
 #[derive(Debug, Default, PartialEq)]
 pub(super) enum FieldMonsterSkillState {
     #[default]
@@ -262,14 +328,15 @@ fn scan_field_skill_contact(
 ) {
     // Native 0x5215b0 scans active records in insertion order.
     for record in records.iter_mut().filter(|record| !record.consumed) {
+        let distance = || super::native_math::vector_length(Vec3::sub(&record.origin, &position));
         match record.role {
-            SNARE_ROLE if Vec3::sub(&record.origin, &position).norm() <= SNARE_RADIUS => {
+            SNARE_ROLE if distance() <= SNARE_RADIUS => {
                 record.consumed = true;
                 monster.skill_state = FieldMonsterSkillState::Snared { elapsed: 0. };
                 monster.navigation.route = None;
-                monster.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
+                Pal4Scene::start_monster_idle(&monster.entity, false);
             }
-            ENTHRALL_ROLE if Vec3::sub(&record.origin, &position).norm() <= ENTHRALL_RADIUS => {
+            ENTHRALL_ROLE if distance() <= ENTHRALL_RADIUS => {
                 monster.skill_state = FieldMonsterSkillState::Enthralled;
             }
             TREASURE_ROLE | ORE_ROLE => monster.skill_state = FieldMonsterSkillState::Normal,
@@ -312,17 +379,77 @@ type FieldMinimapIcons = BTreeMap<u32, BTreeMap<Vec<u8>, (f32, f32)>>;
 
 const FIELD_MONSTER_REPATH_SEC: f32 = 1.;
 const FIELD_MONSTER_RETURN_DISTANCE: f32 = 0.05;
+const FIELD_MONSTER_PURSUIT_LIMIT: f32 = 1000.;
+
+fn pursuit_distance_xz(position: Vec3, anchor: Vec3) -> f32 {
+    super::native_math::vector_length(Vec3::new(
+        position.x - anchor.x,
+        0.,
+        position.z - anchor.z,
+    ))
+}
 
 #[derive(Default)]
 pub(super) struct FieldMonsterNavigation {
     radius: Option<f32>,
+    local_center: Option<Vec3>,
+    target_slot: Option<usize>,
     anchor: Option<Vec3>,
     route: Option<NpcRoute>,
     repath_elapsed: f32,
+    chase_elapsed: f32,
+    return_elapsed: f32,
+    return_route_attempted: bool,
     authored_pose: Option<(Mat44, f32)>,
+    contact_fade: Option<MonsterContactFade>,
+}
+
+struct MonsterContactFade {
+    color: Option<super::object_blend::Model>,
+    elapsed: f32,
+}
+
+impl MonsterContactFade {
+    fn advance(&mut self, delta_sec: f32) -> bool {
+        const DURATION: f32 = 2.;
+        let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
+        self.elapsed = (elapsed as f32).min(DURATION);
+        let ratio = self.elapsed / DURATION;
+        let value = ((1. - f64::from(ratio)) * 255. + 0.5) as u8;
+        if let Some(color) = &self.color
+            && !color.set_color(Some([value; 4]))
+        {
+            log::warn!("PAL4 monster: failed to set contact retirement color");
+            self.color = None;
+        }
+        elapsed > f64::from(DURATION)
+    }
 }
 
 impl FieldMonster {
+    fn retire_on_script_contact(&mut self, game: &Pal4GameContext) -> bool {
+        let Some(function) = self.contact_script.as_deref() else {
+            return false;
+        };
+        if self.navigation.contact_fade.is_some() {
+            return false;
+        }
+        game.queue_movement_event(function);
+        game.detach_monster_collision(&self.entity);
+        self.script_visible = false;
+        self.navigation.contact_fade = Some(MonsterContactFade {
+            color: super::object_blend::Model::new_clump(&self.entity),
+            elapsed: 0.,
+        });
+        true
+    }
+
+    fn alert_center(&self, position: Vec3) -> Vec3 {
+        self.navigation.local_center.map_or(position, |center| {
+            super::effect_particles::transform_point(self.entity.transform().borrow().matrix(), center)
+        })
+    }
+
     fn is_snared(&self) -> bool {
         matches!(self.skill_state, FieldMonsterSkillState::Snared { .. })
     }
@@ -333,11 +460,61 @@ impl FieldMonster {
                 self.navigation.anchor = Some(self.entity.transform().borrow().position());
             } else if state == FieldMonsterAiState::Idle {
                 self.navigation.anchor = None;
+                self.navigation.chase_elapsed = 0.;
+                self.navigation.return_elapsed = 0.;
+            }
+            if state != FieldMonsterAiState::Chasing {
+                self.navigation.target_slot = None;
             }
             self.navigation.route = None;
             self.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
+            self.navigation.return_route_attempted = false;
             self.ai_state = state;
         }
+    }
+
+    fn restore_authored_pose(&mut self) {
+        if let Some((matrix, facing)) = self.navigation.authored_pose {
+            self.entity.transform().borrow_mut().set_matrix(matrix);
+            self.facing_rad = facing;
+        }
+    }
+
+    fn advance_pursuit_clock(&mut self, delta_sec: f32) -> bool {
+        match self.ai_state {
+            FieldMonsterAiState::Idle => {}
+            FieldMonsterAiState::Chasing => self.navigation.chase_elapsed += delta_sec,
+            FieldMonsterAiState::Returning => {
+                let elapsed = f64::from(self.navigation.return_elapsed) + f64::from(delta_sec);
+                self.navigation.return_elapsed = elapsed as f32;
+                if elapsed > 3. * f64::from(self.navigation.chase_elapsed) {
+                    self.reset_failed_return();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn reset_failed_return(&mut self) {
+        self.restore_authored_pose();
+        self.set_ai_state(FieldMonsterAiState::Idle);
+        Pal4Scene::start_monster_idle(&self.entity, false);
+    }
+
+    fn settle_pursuit_return(&mut self) -> bool {
+        if self.ai_state != FieldMonsterAiState::Returning {
+            return false;
+        }
+        let anchor = self.navigation.anchor.unwrap_or(self.home_position);
+        let current = self.entity.transform().borrow().position();
+        if pursuit_distance_xz(current, anchor) <= FIELD_MONSTER_RETURN_DISTANCE {
+            self.entity.transform().borrow_mut().set_position(&anchor);
+            self.set_ai_state(FieldMonsterAiState::Idle);
+            Pal4Scene::start_monster_idle(&self.entity, false);
+            return true;
+        }
+        false
     }
 
     fn prepare_floor_route(
@@ -345,44 +522,43 @@ impl FieldMonster {
         floor: &NpcFloor,
         radius: f32,
         delta_sec: f32,
-        leader_pos: Vec3,
+        target_pos: Option<Vec3>,
     ) {
-        let current = self.entity.transform().borrow().position();
-        let anchor = self.navigation.anchor.unwrap_or(self.home_position);
         if self.ai_state == FieldMonsterAiState::Chasing {
             if self.navigation.repath_elapsed >= FIELD_MONSTER_REPATH_SEC {
                 self.navigation.repath_elapsed = 0.;
-                self.navigation.route = floor.route(current, leader_pos, radius);
-                if self.navigation.route.is_none() {
-                    self.set_ai_state(FieldMonsterAiState::Returning);
-                }
+                self.request_chase_route(floor, radius, target_pos);
             } else {
                 self.navigation.repath_elapsed += delta_sec;
             }
         }
-        if self.ai_state == FieldMonsterAiState::Returning {
-            let offset = Vec3::sub(&current, &anchor);
-            if offset.x.hypot(offset.z) <= FIELD_MONSTER_RETURN_DISTANCE {
-                self.entity.transform().borrow_mut().set_position(&anchor);
-                self.set_ai_state(FieldMonsterAiState::Idle);
-                Pal4Scene::start_monster_idle(&self.entity, false);
+        self.prepare_return_route(floor, radius);
+    }
+
+    fn request_chase_route(&mut self, floor: &NpcFloor, radius: f32, target_pos: Option<Vec3>) {
+        let current = self.entity.transform().borrow().position();
+        self.navigation.route = target_pos.and_then(|target| floor.route(current, target, radius));
+        if self.navigation.route.is_none() {
+            self.set_ai_state(FieldMonsterAiState::Returning);
+        }
+    }
+
+    fn prepare_return_route(&mut self, floor: &NpcFloor, radius: f32) {
+        if self.ai_state == FieldMonsterAiState::Returning && !self.navigation.return_route_attempted
+        {
+            self.navigation.return_route_attempted = true;
+            let anchor = self.navigation.anchor.unwrap_or(self.home_position);
+            if !floor.can_project(anchor) {
                 return;
             }
+            let current = self.entity.transform().borrow().position();
+            self.navigation.route = floor.route(current, anchor, radius);
             if self.navigation.route.is_none() {
-                self.navigation.route = floor.route(current, anchor, radius);
-                if self.navigation.route.is_none() {
-                    log::debug!(
-                        "PAL4 monster {:?}: no floor route back to {anchor:?}",
-                        self.name
-                    );
-                    if let Some((matrix, facing)) = self.navigation.authored_pose {
-                        self.entity.transform().borrow_mut().set_matrix(matrix);
-                        self.facing_rad = facing;
-                    }
-                    self.set_ai_state(FieldMonsterAiState::Idle);
-                    Pal4Scene::start_monster_idle(&self.entity, false);
-                    return;
-                }
+                log::debug!(
+                    "PAL4 monster {:?}: no floor route back to {anchor:?}",
+                    self.name
+                );
+                self.reset_failed_return();
             }
         }
     }
@@ -391,11 +567,8 @@ impl FieldMonster {
         &mut self,
         floor: &NpcFloor,
         game: Option<&Pal4GameContext>,
-        radius: f32,
         delta_sec: f32,
-        leader_pos: Vec3,
     ) {
-        self.prepare_floor_route(floor, radius, delta_sec, leader_pos);
         let Some(route) = &mut self.navigation.route else {
             return;
         };
@@ -412,20 +585,13 @@ impl FieldMonster {
                     .set_position(&position)
                     .look_at(&target);
             }
-            RouteUpdate::Finished => {
-                self.navigation.route = None;
-                if self.ai_state == FieldMonsterAiState::Returning {
-                    self.set_ai_state(FieldMonsterAiState::Idle);
-                    Pal4Scene::start_monster_idle(&self.entity, false);
-                }
-            }
+            RouteUpdate::Finished => self.navigation.route = None,
         }
     }
 }
 
-/// Horizontal contact radius between player and field monster collision
-/// cylinders (distinct from `mstInfo.mst` `+0x3c` chain-battle radius).
-const FIELD_MONSTER_CONTACT_RADIUS: f32 = 30.0;
+/// Party contact padding (`party+0x24`), added to the monster's clump sphere radius.
+const FIELD_MONSTER_CONTACT_PADDING: f32 = 18.;
 const FAST_MODE_EFFECT_TAG: &str = "field-locomotion:flash";
 const SCRIPT_WEATHER_TAG: &str = "field-weather";
 const SCRIPT_WEATHER_EFFECTS: [&str; 10] = [
@@ -441,48 +607,49 @@ const SCRIPT_WEATHER_EFFECTS: [&str; 10] = [
     "w_fog_L3",
 ];
 
-/// Vertical height tolerance (`2 * actor_half_height` in `pal4_dump.exe`
-/// `0x434101..0x43414f`, `0x443790`).
-const FIELD_MONSTER_HEIGHT_TOLERANCE: f32 = 160.0;
+pub(super) fn actor_forward(matrix: &Mat44) -> Vec3 {
+    Vec3::new(matrix[0][2], matrix[1][2], matrix[2][2])
+}
 
-/// Classifies PAL4 field encounter advantage (`偷袭` / `被偷袭` / `Normal`)
-/// using the exact geometry from `pal4_dump.exe` `0x5a8791..0x5a8961`:
-///
-/// 1. Measure the heading angle between `leader_fwd` and `monster_fwd`.
-///    Only when both face the same direction within ±45°
-///    (`angle < 45° || angle > 315°`, i.e. `dot(leader_fwd, monster_fwd) > cos(45°)`)
-///    can a sneak attack or ambush occur; head-on or side-on contact is `Normal`.
-/// 2. Check the sign of `dot(leader_fwd, monster_pos - leader_pos)`:
-///    - `> 0.0` (monster is in front of leader, facing away) → `PlayerSneak` (`1`)
-///    - `<= 0.0` (monster is behind leader, facing same way) → `EnemyAmbush` (`2`)
-pub fn classify_field_encounter_advantage(
-    leader_pos: Vec3,
-    leader_facing_rad: Option<f32>,
-    monster_pos: Vec3,
-    monster_facing_rad: f32,
+/// Both movement contact handlers classify in the initiating actor's frame.
+fn classify_field_encounter_advantage(
+    other_pos: Vec3,
+    other_forward: Option<Vec3>,
+    initiator_pos: Vec3,
+    initiator_forward: Vec3,
 ) -> super::combat::EncounterAdvantage {
-    let Some(l_yaw) = leader_facing_rad else {
-        return super::combat::EncounterAdvantage::Normal;
+    use super::combat::EncounterAdvantage;
+    let Some(other_forward) = other_forward else {
+        return EncounterAdvantage::Normal;
     };
-    let l_fwd_x = l_yaw.sin();
-    let l_fwd_z = l_yaw.cos();
-    let m_fwd_x = monster_facing_rad.sin();
-    let m_fwd_z = monster_facing_rad.cos();
-
-    // `0x5a887f..0x5a88a0`: angle < 45° || angle > 315° <=> dot > cos(45°).
-    let facing_dot = l_fwd_x * m_fwd_x + l_fwd_z * m_fwd_z;
-    if facing_dot <= std::f32::consts::FRAC_1_SQRT_2 {
-        return super::combat::EncounterAdvantage::Normal;
-    }
-
-    // `0x5a87c9..0x5a8889`: sign of dot(leader_fwd, monster_pos - leader_pos).
-    let to_monster_x = monster_pos.x - leader_pos.x;
-    let to_monster_z = monster_pos.z - leader_pos.z;
-    let pos_dot = l_fwd_x * to_monster_x + l_fwd_z * to_monster_z;
-    if pos_dot > 0.0 {
-        super::combat::EncounterAdvantage::PlayerSneak
+    let dot = |a: Vec3, b: Vec3| {
+        (f64::from(a.x) * f64::from(b.x)
+            + f64::from(a.y) * f64::from(b.y)
+            + f64::from(a.z) * f64::from(b.z)) as f32
+    };
+    let angle = super::native_math::acos_approx(dot(initiator_forward, other_forward));
+    let angle = if initiator_forward.x < other_forward.x {
+        f64::from(std::f32::consts::TAU) - angle
     } else {
-        super::combat::EncounterAdvantage::EnemyAmbush
+        angle
+    } * f64::from(57.295_78_f32);
+    if !(angle < 45. || angle > 315.) {
+        return EncounterAdvantage::Normal;
+    }
+    let offset = Vec3::sub(&other_pos, &initiator_pos);
+    let length = super::native_math::vector_length(offset);
+    let normalized = |axis| {
+        ((f64::from(axis) / (f64::from(length) + f64::from(f32::EPSILON))) as f32).clamp(-1., 1.)
+    };
+    let toward_other = Vec3::new(
+        normalized(offset.x),
+        normalized(offset.y),
+        normalized(offset.z),
+    );
+    if dot(initiator_forward, toward_other) > 0. {
+        EncounterAdvantage::EnemyAmbush
+    } else {
+        EncounterAdvantage::PlayerSneak
     }
 }
 
@@ -533,6 +700,8 @@ pub struct Pal4Scene {
     npc_pedestrians: Vec<(ComRc<IEntity>, Pedestrian, f32)>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     field_skill_records: Vec<FieldSkillRecord>,
+    retiring_snares: Vec<RetiringSnare>,
+    next_field_skill_effect: u64,
     signpost_layer: RefCell<Option<Rc<FieldSignpostLayer>>>,
     field_minimap_icons: FieldMinimapIcons,
     field_pet: Option<super::field_pet::FieldPet>,
@@ -541,6 +710,7 @@ pub struct Pal4Scene {
     pub(super) waiting_for_arena_ready: bool,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
     field_weapons: RefCell<[Vec<FieldWeapon>; 4]>,
+    gob_hands: RefCell<HashMap<(usize, bool), GobHand>>,
     effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
 }
@@ -572,6 +742,15 @@ impl FieldCameraClip {
 struct FieldWeapon {
     socket: ComRc<IEntity>,
     model: ComRc<IEntity>,
+}
+
+struct GobHand {
+    prop: Option<ComRc<IEntity>>,
+    socket: Option<ComRc<IEntity>>,
+}
+
+fn gob_hand_tag((actor, left): (usize, bool)) -> String {
+    format!("gob-hand:{actor:x}:{left}")
 }
 
 const SIGNPOST_LIMIT: usize = 10;
@@ -1152,6 +1331,8 @@ impl Pal4Scene {
             npc_pedestrians: Vec::new(),
             field_monsters: Vec::new(),
             field_skill_records: Vec::new(),
+            retiring_snares: Vec::new(),
+            next_field_skill_effect: 0,
             field_minimap_icons: FieldMinimapIcons::new(),
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
@@ -1160,6 +1341,7 @@ impl Pal4Scene {
             field_effects: RefCell::new(None),
             signpost_layer: RefCell::new(None),
             field_weapons: RefCell::default(),
+            gob_hands: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
             applied_clip_distance: Cell::new(1200.),
             sky_radius: None,
@@ -1942,10 +2124,18 @@ impl Pal4SceneLoader {
         }
 
         // Load field monsters from `mstInfo.mst` (optional; towns have none).
-        let mst_info = self
+        let mut mst_info = self
             .asset_loader
             .load_monster_info(&self.scene_name, self.data_block_for("mstInfo.mst"))
             .unwrap_or_default();
+        // Retail ticks the exact-name tree in byte order, not the placement stream.
+        mst_info.data.sort_by(|left, right| {
+            let left = left.name.data();
+            let right = right.name.data();
+            left.strip_suffix(&[0])
+                .unwrap_or(left)
+                .cmp(right.strip_suffix(&[0]).unwrap_or(right))
+        });
         for mst in &mst_info.data {
             let Ok(actor_name) = mst.model_name.to_string() else {
                 continue;
@@ -1975,7 +2165,10 @@ impl Pal4SceneLoader {
                     .set_position(&home);
                 scene.add_entity(entity.clone());
                 let init_yaw = mst.rotation[1].to_radians();
-                let has_script_func = mst.script_func().is_some_and(|s| !s.trim().is_empty());
+                let contact_script = mst
+                    .script_func()
+                    .filter(|name| !name.is_empty())
+                    .map(|name| name.into_owned());
                 let monster_slots: Vec<Option<usize>> = (0..mst.monster_ids.len())
                     .map(|i| {
                         mst.combat_pos(i)
@@ -1983,25 +2176,24 @@ impl Pal4SceneLoader {
                             .filter(|&s| s < 6)
                     })
                     .collect();
-                let route_radius = self
-                    .asset_loader
-                    .actor_local_sphere(&actor_name)
-                    .map(|(_, r)| r);
+                let sphere = self.asset_loader.actor_local_sphere(&actor_name);
                 let authored_pose = (*entity.transform().borrow().matrix(), init_yaw);
                 self.field_monsters.push(FieldMonster {
                     name: mst_name,
                     entity,
+                    script_visible: visible,
                     home_position: home,
                     alert_radius: mst.alert_radius.max(0.0),
                     alert_propagation_radius: mst.alert_propagation_radius,
                     chain_radius: mst.chain_radius.max(0.0),
-                    has_script_func,
+                    contact_script,
                     max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(50.),
                     monster_ids: mst.monster_ids.clone(),
                     monster_slots,
                     facing_rad: init_yaw,
                     navigation: FieldMonsterNavigation {
-                        radius: route_radius,
+                        radius: sphere.map(|(_, radius)| radius),
+                        local_center: sphere.map(|(center, _)| center),
                         authored_pose: Some(authored_pose),
                         ..Default::default()
                     },
@@ -2011,6 +2203,12 @@ impl Pal4SceneLoader {
                     flee_cooldown_sec: 0.0,
                     skill_state: Default::default(),
                 });
+                if let Some(game) = &self.game_context {
+                    attach_monster_movement_collision(
+                        game.inner::<Pal4GameContext>(),
+                        self.field_monsters.last().unwrap(),
+                    );
+                }
             }
         }
         Ok(())
@@ -2217,16 +2415,15 @@ impl Pal4SceneLoader {
                                 .inner::<radiance::components::mesh::armature::ArmatureComponent>()
                                 .set_renderware_gob_cycles(play_times);
                         }
-                        if entry.action_default_play() {
-                            play_object_default_animation(
-                                &entity,
-                                &self.asset_loader,
-                                &folder,
-                                &file_name,
-                                play_times,
-                                entry.action_holding_end(),
-                            );
-                        }
+                        initialize_object_action_animation(
+                            &entity,
+                            &self.asset_loader,
+                            &folder,
+                            &file_name,
+                            play_times,
+                            entry.action_holding_end(),
+                            entry.action_default_play(),
+                        );
                     }
 
                     objects.push(entity.clone());
@@ -2521,6 +2718,8 @@ impl Pal4SceneLoader {
             npc_pedestrians: std::mem::take(&mut self.npc_pedestrians),
             field_monsters: std::mem::take(&mut self.field_monsters),
             field_skill_records: Vec::new(),
+            retiring_snares: Vec::new(),
+            next_field_skill_effect: 0,
             field_minimap_icons: FieldMinimapIcons::new(),
             field_pet: None,
             platform_rider,
@@ -2529,6 +2728,7 @@ impl Pal4SceneLoader {
             field_effects: RefCell::new(self.field_effects.take()),
             signpost_layer: RefCell::new(None),
             field_weapons: RefCell::default(),
+            gob_hands: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
             sky_radius: self.sky_radius,
@@ -2544,6 +2744,10 @@ fn script_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
 
 fn actor_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
     format!("actor-bottom:{:p}", actor.ptr_value())
+}
+
+fn script_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
+    format!("script-bottom:{:p}", actor.ptr_value())
 }
 
 fn bind_field_player(game: &Pal4GameContext, slot: usize, player: &ComRc<IEntity>) {
@@ -2912,18 +3116,48 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn begin_player_end_action(
+        &self,
+        slot: usize,
+    ) -> Option<impl Fn(&Pal4Scene) -> bool + use<>> {
+        let actor = self.try_get_player(slot)?;
+        actor_animation_controller(&actor)?
+            .inner::<Pal4ActorAnimationController>()
+            .release_action_hold_with_rewind();
+
+        Some(move |scene: &Pal4Scene| {
+            // Disabled or unloaded actors no longer advance their armature clocks.
+            if actor.enabled()
+                && let Some(controller) = actor_animation_controller(&actor)
+                && !controller
+                    .inner::<Pal4ActorAnimationController>()
+                    .finish_script_action_at_model_end()
+            {
+                return false;
+            }
+            if scene
+                .try_get_player(slot)
+                .is_some_and(|current| current.ptr_value() == actor.ptr_value())
+            {
+                scene.clear_field_weapons(slot);
+            }
+            true
+        })
+    }
+
     pub(super) fn start_script_player_motion(&self, slot: usize, animation: Pal4ActorAnimation) {
         self.clear_field_weapons(slot);
         if let Some(controller) = self.get_player_controller(slot) {
-            if matches!(animation, Pal4ActorAnimation::Run) {
-                let actor = controller.inner::<Pal4ActorAnimationController>();
-                if let Err(error) = actor.play_script_ground_move("C03", animation) {
-                    log::warn!(
-                        "giPlayerRunTo: party slot {slot} has no usable C03 or Z02: {error:#}"
-                    );
-                }
+            let primary = if matches!(animation, Pal4ActorAnimation::Run) {
+                "C03"
             } else {
-                controller.play(animation, Pal4ActorAnimationConfig::Looping);
+                "C02"
+            };
+            let actor = controller.inner::<Pal4ActorAnimationController>();
+            if let Err(error) = actor.play_script_ground_move(primary, animation) {
+                log::warn!(
+                    "PAL4 scripted party move: slot {slot} has no usable {primary} or Z02: {error:#}"
+                );
             }
         }
     }
@@ -3031,6 +3265,126 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn attach_gob_hand(
+        &self,
+        loader: &Rc<AssetLoader>,
+        actor: &ComRc<IEntity>,
+        object: &str,
+        effect: &str,
+        left: bool,
+    ) {
+        if object.is_empty() && effect.is_empty() {
+            return;
+        }
+        let prop = if object.is_empty() {
+            None
+        } else if let Some(prop) = self.enable_object(object, false) {
+            Some(prop)
+        } else {
+            log::debug!("PAL4 hand attachment: unknown GOB {object:?}");
+            return;
+        };
+        let key = (actor.ptr_value() as usize, left);
+        if let Some(prop) = &prop {
+            let previous = self.gob_hands.borrow().iter().find_map(|(&owner, hand)| {
+                hand.prop
+                    .as_ref()
+                    .filter(|p| p.ptr_value() == prop.ptr_value())?;
+                Some(owner)
+            });
+            if let Some(previous) = previous.filter(|previous| *previous != key) {
+                self.clear_gob_hand(previous);
+            }
+        }
+        self.clear_gob_hand(key);
+
+        let weapon = if left {
+            "hook_LHWeapon"
+        } else {
+            "hook_RHWeapon"
+        };
+        let socket = find_eft_socket(actor, weapon);
+        let mut mounted = None;
+        let hook = if let Some(prop) = &prop {
+            if let (Some(socket), Some(marker)) = (&socket, find_eft_socket(prop, "hook_hand")) {
+                let basis = prop.transform();
+                let basis = basis.borrow();
+                let scale = |i| {
+                    let m = basis.matrix();
+                    Vec3::new(m[0][i], m[1][i], m[2][i]).norm()
+                };
+                let mut mount =
+                    Transform::from_matrix(Mat44::inversed(marker.transform().borrow().matrix()));
+                mount.scale(&Vec3::new(scale(0), scale(1), scale(2)));
+                mount.rotate_axis_angle(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
+                if !left {
+                    mount.rotate_axis_angle(&Vec3::BACK, std::f32::consts::PI);
+                }
+                drop(basis);
+                prop.transform().borrow_mut().set_matrix(*mount.matrix());
+                self.scene.inner::<CoreScene>().unlink_root(prop);
+                socket.attach(prop.clone());
+                prop.set_visible(true);
+                prop.update_world_transform(&socket.world_transform());
+                mounted = Some(socket.clone());
+                Some(find_eft_socket(prop, "hook_effect").unwrap_or_else(|| prop.clone()))
+            } else {
+                log::warn!("PAL4 hand attachment: missing {weapon} or hook_hand for {object:?}");
+                None
+            }
+        } else {
+            socket
+        };
+        self.gob_hands.borrow_mut().insert(
+            key,
+            GobHand {
+                prop,
+                socket: mounted,
+            },
+        );
+        if let Some(hook) = hook.filter(|_| !effect.is_empty()) {
+            let mut effects = self.field_effects.borrow_mut();
+            let effects = effects
+                .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+            if !effects.player.borrow_mut().play_actor_hook_effect(
+                &gob_hand_tag(key),
+                effect,
+                hook,
+                &self.scene,
+                loader,
+            ) {
+                log::warn!(
+                    "Could not attach PAL4 GOB hand EFT {effect:?} to {}",
+                    actor.name()
+                );
+            }
+        }
+    }
+
+    fn clear_gob_hand(&self, key: (usize, bool)) {
+        let Some(hand) = self.gob_hands.borrow_mut().remove(&key) else {
+            return;
+        };
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            effects.player.borrow_mut().drain_tag(&gob_hand_tag(key));
+        }
+        if let Some(prop) = hand.prop {
+            if let Some(socket) = hand.socket {
+                socket.inner::<CoreEntity>().detach_first(&prop.name());
+                // Keep the named object available to Hide/Show and Reset without restoring its pose.
+                self.scene.add_entity(prop.clone());
+            }
+            prop.set_visible(false);
+            prop.set_enabled(false);
+        }
+    }
+
+    pub(super) fn detach_gob_hands(&self, actor: &ComRc<IEntity>) {
+        for left in [false, true] {
+            self.clear_gob_hand((actor.ptr_value() as usize, left));
+        }
+    }
+
     pub(super) fn attach_script_hand_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -3076,6 +3430,52 @@ impl Pal4Scene {
             for left in [false, true] {
                 player.drain_tag(&script_hand_effect_tag(actor, left));
             }
+        }
+    }
+
+    pub(super) fn attach_script_bottom_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        actor: &ComRc<IEntity>,
+        name: &str,
+        repeats: i32,
+    ) {
+        if !actor.enabled() {
+            return;
+        }
+        let Some(hook) = super::combat::presentation::find_eft_socket(actor, "hook_ef_bottom")
+        else {
+            return;
+        };
+        self.detach_script_bottom_effect(actor);
+        if name.is_empty() {
+            return;
+        }
+        let mut effects = self.field_effects.borrow_mut();
+        let effects = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if !effects.player.borrow_mut().play_position_bound_effect(
+            &script_bottom_effect_tag(actor),
+            name,
+            repeats,
+            true,
+            &hook,
+            &self.scene,
+            loader,
+        ) {
+            log::warn!(
+                "Could not attach PAL4 field EFT {name:?} to {} (hook_ef_bottom)",
+                actor.name()
+            );
+        }
+    }
+
+    pub(super) fn detach_script_bottom_effect(&self, actor: &ComRc<IEntity>) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            effects
+                .player
+                .borrow_mut()
+                .drain_tag(&script_bottom_effect_tag(actor));
         }
     }
 
@@ -3130,7 +3530,11 @@ impl Pal4Scene {
     }
 
     pub(super) fn set_script_actor_visible(&self, actor: &ComRc<IEntity>, visible: bool) {
+        self.detach_gob_hands(actor);
         self.detach_script_hand_effects(actor);
+        if actor.has_tag(TAG_NPC) {
+            self.detach_script_bottom_effect(actor);
+        }
         actor.set_visible(visible);
         actor.set_enabled(visible);
         if actor.has_tag(TAG_MONSTER) || actor.has_tag(TAG_NPC) {
@@ -3144,6 +3548,7 @@ impl Pal4Scene {
 
     pub(super) fn set_script_player_visible(&self, slot: usize, visible: bool) {
         if let Some(actor) = self.try_get_player(slot) {
+            self.detach_gob_hands(&actor);
             self.clear_field_weapons(slot);
             if visible {
                 actor
@@ -3161,7 +3566,13 @@ impl Pal4Scene {
             .iter_mut()
             .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
         {
+            monster.script_visible = visible;
             monster.set_ai_state(FieldMonsterAiState::Idle);
+            if let Some(game) = &self.game_context {
+                let game = game.inner::<Pal4GameContext>();
+                game.detach_monster_collision(actor);
+                attach_monster_movement_collision(game, monster);
+            }
         }
     }
 
@@ -3297,6 +3708,42 @@ impl Pal4Scene {
         }
         self.applied_clip_distance.set(distance);
     }
+
+    pub(super) fn set_party_collision(&self, slot: usize, attach: bool) {
+        let Some(game) = &self.game_context else {
+            return;
+        };
+        let game = game.inner::<Pal4GameContext>();
+        if !attach {
+            game.detach_party_collision(slot);
+            return;
+        }
+        if game.has_party_collision(slot) {
+            return;
+        }
+        let Some(actor) = self.try_get_player(slot) else {
+            return;
+        };
+        let Some(controller) = actor_animation_controller(&actor) else {
+            return;
+        };
+        let (model, loader) = controller
+            .inner::<Pal4ActorAnimationController>()
+            .model_asset();
+        match loader.load_actor_collision_atomics(&actor, model) {
+            Ok(atomics) => game.attach_party_collision(slot, &actor, atomics),
+            Err(error) => {
+                log::warn!("PAL4 party collision for slot {slot}, model {model}: {error:#}")
+            }
+        }
+    }
+
+    pub(super) fn publish_party_collision_gates(&self) {
+        if let Some(game) = &self.game_context {
+            game.inner::<Pal4GameContext>()
+                .publish_party_collision_gates(self.applied_clip_distance.get());
+        }
+    }
 }
 
 impl Pal4Scene {
@@ -3331,6 +3778,11 @@ impl Pal4Scene {
 
     pub(super) fn try_get_player(&self, player_id: usize) -> Option<ComRc<IEntity>> {
         self.players.borrow().get(player_id).cloned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_player_for_test(&self, slot: usize, actor: ComRc<IEntity>) {
+        self.players.borrow_mut()[slot] = actor;
     }
 
     pub(super) fn random_placement_blocked(&self, point: Vec3) -> bool {
@@ -3375,8 +3827,11 @@ impl Pal4Scene {
             incoming.add_tag(&tag);
         }
 
+        self.set_party_collision(slot, false);
+        self.detach_gob_hands(&outgoing);
         self.clear_field_weapons(slot);
         self.detach_script_hand_effects(&outgoing);
+        self.detach_script_bottom_effect(&outgoing);
         if let Some(parent) = &self.party_root {
             incoming.update_world_transform(&parent.world_transform());
             parent
@@ -3433,18 +3888,26 @@ impl Pal4Scene {
         self.scene.inner::<CoreScene>().set_visible(!waiting);
     }
 
-    pub(super) fn set_active_leader(&self, previous: usize, player_id: usize, in_team: bool) {
+    pub(super) fn set_active_leader(&mut self, previous: usize, player_id: usize, in_team: bool) {
         // The native leader swap removes only the outgoing actor, and only if
         // the destination is in the party. Insertion does not clear its hands.
         if in_team
             && previous != player_id
             && let Some(actor) = self.players.borrow().get(previous)
         {
+            self.detach_gob_hands(actor);
             self.clear_field_weapons(previous);
             self.detach_script_hand_effects(actor);
         }
         if let Some(ctx) = &self.game_context {
             ctx.inner::<Pal4GameContext>().set_current_leader(player_id);
+        }
+        if self.try_get_player(player_id).is_some() {
+            for monster in &mut self.field_monsters {
+                if monster.script_visible && monster.ai_state == FieldMonsterAiState::Chasing {
+                    monster.navigation.target_slot = Some(player_id);
+                }
+            }
         }
     }
 
@@ -3580,41 +4043,97 @@ impl Pal4Scene {
             .or_else(|| self.scene.find_entity_by_tag_and_name(TAG_MONSTER, name))
     }
 
+    fn script_monster(&self, name: &str) -> Option<&FieldMonster> {
+        self.field_monsters
+            .iter()
+            .find(|monster| monster.name == name)
+    }
+
+    pub(super) fn script_monster_visible(&self, name: &str) -> bool {
+        self.script_monster(name)
+            .is_some_and(|monster| monster.script_visible)
+    }
+
+    pub(super) fn script_monster_actor(&self, name: &str) -> Option<ComRc<IEntity>> {
+        self.script_monster(name).map(|monster| monster.entity.clone())
+    }
+
     pub(super) fn set_script_monster_visible(&mut self, name: &str, visible: bool, reinsert: bool) {
-        let Some(actor) = self.get_monster(name) else {
+        let Some(actor) = self.script_monster_actor(name) else {
+            log::debug!("PAL4 monster visibility setter: no field monster named {name:?}");
             return;
         };
+        self.set_monster_entity_visible(&actor, visible, reinsert);
+    }
+
+    fn set_monster_entity_visible(&mut self, actor: &ComRc<IEntity>, visible: bool, reinsert: bool) {
+        // Slot 120 unbinds behavior on hide; slot 145 only removes the actor.
+        if !visible
+            && !reinsert
+            && let Some(monster) = self
+                .field_monsters
+                .iter_mut()
+                .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
+        {
+            if monster.navigation.authored_pose.is_some() {
+                monster
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&monster.home_position);
+            }
+            monster.skill_state = FieldMonsterSkillState::Normal;
+        }
         if !visible || reinsert {
-            self.set_actor_visible_with_removal(&actor, visible);
+            self.set_actor_visible_with_removal(actor, visible);
         } else {
+            if let Some(monster) = self
+                .field_monsters
+                .iter_mut()
+                .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
+            {
+                monster.script_visible = true;
+                if let Some(game) = &self.game_context {
+                    attach_monster_movement_collision(game.inner::<Pal4GameContext>(), monster);
+                }
+            }
             actor.set_visible(true);
             actor.set_enabled(true);
-            self.start_actor_bottom_effect(&actor);
+            self.start_actor_bottom_effect(actor);
         }
-        // The script hide syscall unbinds behavior, and both show syscalls
-        // rebind it. A visibility-only removal leaves the pursuit state alone.
+        // Only giMonsterSetHide on removal, or either setter on show, clears suppression.
         if (visible || !reinsert)
             && let Some(monster) = self
                 .field_monsters
                 .iter_mut()
-                .find(|m| m.name.eq_ignore_ascii_case(name))
+                .find(|m| m.entity.ptr_value() == actor.ptr_value())
         {
             monster.set_ai_state(FieldMonsterAiState::Idle);
             monster.pursuit_suppressed = false;
         }
         if visible {
-            Self::start_monster_idle(&actor, false);
+            Self::start_monster_idle(actor, false);
+            self.rebind_monster_placement(actor);
+        }
+    }
+
+    pub(super) fn rebind_monster_placement(&mut self, actor: &ComRc<IEntity>) {
+        if let Some(monster) = self.field_monsters.iter_mut().find(|monster| {
+            monster.entity.ptr_value() == actor.ptr_value()
+                && monster.navigation.authored_pose.is_some()
+        }) {
+            monster.restore_authored_pose();
+            monster.set_ai_state(FieldMonsterAiState::Idle);
+            monster.pursuit_suppressed = false;
+            monster.skill_state = FieldMonsterSkillState::Normal;
         }
     }
 
     pub fn stop_monster_pursuit(&mut self) {
         for m in &mut self.field_monsters {
-            if m.ai_state != FieldMonsterAiState::Idle {
-                Self::start_monster_idle(&m.entity, false);
-            }
-            m.set_ai_state(FieldMonsterAiState::Idle);
             m.pursuit_suppressed = true;
         }
+        self.interrupt_field_monster_pursuit();
     }
 
     pub fn apply_encounter_result(
@@ -3633,9 +4152,13 @@ impl Pal4Scene {
         match outcome {
             super::combat::BattleOutcome::Victory => {
                 m.defeated = true;
+                m.script_visible = false;
                 m.entity.set_visible(false);
                 m.entity.set_enabled(false);
                 let entity = m.entity.clone();
+                if let Some(game) = &self.game_context {
+                    game.inner::<Pal4GameContext>().detach_monster_collision(&entity);
+                }
                 self.stop_actor_bottom_effect(&entity);
             }
             super::combat::BattleOutcome::Fled => {
@@ -3697,7 +4220,20 @@ impl Pal4Scene {
 
     pub(super) fn hide_ga_skill_objects(&mut self, session: &Pal4Session) {
         // Slot 179 destroys timed sources without running their expiry sweeps.
-        self.field_skill_records.clear();
+        if let Some(effects) = self.field_effects.get_mut() {
+            let mut player = effects.player.borrow_mut();
+            for record in &self.field_skill_records {
+                record.drain_effect(Some(&mut player));
+            }
+        }
+        for record in self.field_skill_records.drain(..) {
+            if let Some(model) = record.snare_model {
+                self.scene.remove_entity(&model);
+            }
+        }
+        for snare in self.retiring_snares.drain(..) {
+            self.scene.remove_entity(&snare.entity);
+        }
         for signpost in session.field_signposts().iter_mut() {
             signpost.detach();
         }
@@ -3716,21 +4252,74 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn use_field_skill(
+    pub(super) fn use_field_skill_with_presentation(
+        &mut self,
+        session: &mut Pal4Session,
+        loader: &Rc<AssetLoader>,
+        origin: Vec3,
+    ) -> Option<&'static str> {
+        let role = self.use_field_skill(session, origin)?;
+        if role == SNARE_ROLE {
+            if let Some(model) =
+                loader.load_object("Field snare", SNARE_MODEL_FOLDER, SNARE_MODEL_STEM)
+            {
+                model.transform().borrow_mut().set_position(&origin);
+                if let Some(armature) = object_armature(&model) {
+                    match loader.load_object_start_action(SNARE_MODEL_FOLDER, SNARE_MODEL_STEM) {
+                        Ok((alias, action)) => {
+                            play_object_animation_clip(
+                                &model, &armature, &alias, &action, 1, true, true,
+                            );
+                        }
+                        Err(error) => {
+                            log::warn!("PAL4 field snare: could not load initial action: {error:#}");
+                        }
+                    }
+                }
+                self.scene.add_entity(model.clone());
+                self.field_skill_records.last_mut().unwrap().snare_model = Some(model);
+            }
+            return Some("WF032");
+        }
+        match role {
+            TREASURE_ROLE => return Some("WF033"),
+            ORE_ROLE => return Some("WF035"),
+            ENTHRALL_ROLE => {}
+            _ => unreachable!("admitted PAL4 field skill has no presentation for role {role}"),
+        }
+        let tag = format!("field-skill:enthrall:{}", self.next_field_skill_effect);
+        self.next_field_skill_effect += 1;
+        let effects = self
+            .field_effects
+            .get_mut()
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if effects
+            .player
+            .borrow_mut()
+            .play_field_skill_effect(&tag, "Enthrall", origin, &self.scene, loader)
+        {
+            self.field_skill_records.last_mut().unwrap().effect_tag = Some(tag);
+        } else {
+            log::warn!("PAL4 field skill: could not start Enthrall EFT");
+        }
+        Some("WF034")
+    }
+
+    fn use_field_skill(
         &mut self,
         session: &mut super::session::Pal4Session,
         origin: Vec3,
-    ) {
+    ) -> Option<usize> {
         let role = session.state().leader();
         let cost = match role {
             SNARE_ROLE => SNARE_COST,
             TREASURE_ROLE | ORE_ROLE => REVEAL_COST,
             ENTHRALL_ROLE => ENTHRALL_COST,
-            _ => return,
+            _ => return None,
         };
         let Some(player) = session.state().player(role) else {
             log::warn!("PAL4 field skill: active role {role} has no player state");
-            return;
+            return None;
         };
         if player.rage < cost {
             if let Some(text) = session.catalog().game_strings.get(&108) {
@@ -3738,7 +4327,7 @@ impl Pal4Scene {
             } else {
                 log::warn!("PAL4 field skill: missing GameString 108");
             }
-            return;
+            return None;
         }
         let rage = (player.rage - cost).clamp(0, 100);
         session.state_mut().player_mut(role).rage = rage;
@@ -3750,7 +4339,10 @@ impl Pal4Scene {
             origin,
             elapsed: 0.,
             consumed: false,
+            effect_tag: None,
+            snare_model: None,
         });
+        Some(role)
     }
 
     pub(super) fn field_minimap_icons(&self, group: u32) -> impl Iterator<Item = (f32, f32)> + '_ {
@@ -3804,7 +4396,7 @@ impl Pal4Scene {
         &mut self,
         delta_sec: f32,
         leader_pos: Vec3,
-        leader_facing_rad: Option<f32>,
+        leader_forward: Option<Vec3>,
         can_trigger_encounter: bool,
         combat_catalog: Option<&super::combat::catalog::CombatCatalog>,
     ) -> Option<super::session::PendingBattleRequest> {
@@ -3813,18 +4405,87 @@ impl Pal4Scene {
         }
 
         let mut encounter = None;
-        let mut newly_alerted: Vec<(usize, Vec3, f32)> = Vec::new();
         let game = self
             .game_context
             .as_ref()
             .map(|g| g.inner::<Pal4GameContext>());
+        let leader_slot = game.map(|game| game.leader_index().get());
+        let leap_owns_movement = game.is_some_and(Pal4GameContext::leap_owns_movement);
+        let players = self.players.borrow();
+        let leader = game.zip(leader_slot).and_then(|(game, slot)| {
+            let actor = players.get(slot)?;
+            let center = game.player_local_center(slot).map_or(leader_pos, |center| {
+                super::effect_particles::transform_point(
+                    actor.transform().borrow().matrix(),
+                    center,
+                )
+            });
+            Some((actor.visible(), game.player_diameters()[slot], center))
+        });
+        let collision = self.scene.collision_world();
+        let collision = collision.inner::<CollisionWorldComponent>();
+
+        for contact in game.into_iter().flat_map(Pal4GameContext::take_monster_contacts) {
+            let Some(game) = game.filter(|game| game.admits_monster_movement_contact()) else {
+                break;
+            };
+            let Some(idx) = self.field_monsters.iter().position(|monster| {
+                monster.entity.ptr_value() == contact.actor.ptr_value()
+                    && monster.script_visible
+                    && !monster.defeated
+                    && monster.flee_cooldown_sec <= 0.
+            }) else {
+                continue;
+            };
+            if self.field_monsters[idx].monster_ids.is_empty() {
+                self.field_monsters[idx].retire_on_script_contact(game);
+            } else if self.field_monsters[idx].contact_script.is_none() {
+                use super::combat::EncounterAdvantage;
+                let advantage = contact.player_forward.or(leader_forward).map_or(
+                    EncounterAdvantage::Normal,
+                    |leader_forward| {
+                        // Retail reverses the camera styles, not the StartType values.
+                        classify_field_encounter_advantage(
+                            contact.monster_pos,
+                            Some(contact.monster_forward),
+                            contact.player_pos,
+                            leader_forward,
+                        )
+                    },
+                );
+                encounter = Some(self.collect_field_encounter(idx, advantage, combat_catalog));
+                self.field_monsters[idx].set_ai_state(FieldMonsterAiState::Idle);
+                break;
+            }
+        }
 
         for idx in 0..self.field_monsters.len() {
             let m = &mut self.field_monsters[idx];
-            if m.defeated || !m.entity.visible() {
+            if m.defeated || !m.script_visible {
                 continue;
             }
             let navigation = self.npc_floor.as_deref().zip(m.navigation.radius);
+            let (target_pos, target_forward, target_visible) = m
+                .navigation
+                .target_slot
+                .filter(|slot| Some(*slot) != leader_slot)
+                .and_then(|slot| players.get(slot))
+                .map_or(
+                    (
+                        leader_pos,
+                        leader_forward,
+                        leader.is_none_or(|(visible, _, _)| visible),
+                    ),
+                    |actor| {
+                        let transform = actor.transform();
+                        let transform = transform.borrow();
+                        (
+                            transform.position(),
+                            Some(actor_forward(transform.matrix())),
+                            actor.visible(),
+                        )
+                    },
+                );
             if let FieldMonsterSkillState::Snared { elapsed } = &mut m.skill_state {
                 let total = f64::from(*elapsed) + f64::from(delta_sec);
                 if total > SNARE_DURATION {
@@ -3832,9 +4493,15 @@ impl Pal4Scene {
                     if m.ai_state != FieldMonsterAiState::Idle
                         && let Some((floor, radius)) = navigation
                     {
-                        m.navigation.route = None;
-                        m.navigation.repath_elapsed = FIELD_MONSTER_REPATH_SEC;
-                        m.prepare_floor_route(floor, radius, 0., leader_pos);
+                        if m.ai_state == FieldMonsterAiState::Chasing {
+                            m.request_chase_route(
+                                floor,
+                                radius,
+                                target_visible.then_some(target_pos),
+                            );
+                        }
+                        m.navigation.return_route_attempted = false;
+                        m.prepare_return_route(floor, radius);
                     }
                 } else {
                     *elapsed = total as f32;
@@ -3849,77 +4516,134 @@ impl Pal4Scene {
                 continue;
             }
 
-            let dx = leader_pos.x - cur_pos.x;
-            let dz = leader_pos.z - cur_pos.z;
-            let dist = (dx * dx + dz * dz).sqrt();
-            let (to_leader_x, to_leader_z) = if dist > 1e-3 {
-                (dx / dist, dz / dist)
-            } else {
-                (0.0, 1.0)
-            };
-            let monster_fwd_x = m.facing_rad.sin();
-            let monster_fwd_z = m.facing_rad.cos();
-            let monster_dot = monster_fwd_x * to_leader_x + monster_fwd_z * to_leader_z;
+            if m.advance_pursuit_clock(delta_sec) {
+                let pos = m.entity.transform().borrow().position();
+                scan_field_skill_contact(&mut self.field_skill_records, pos, m);
+                continue;
+            }
+            if m.ai_state != FieldMonsterAiState::Idle {
+                Self::start_monster_run(&m.entity);
+            }
+            if m.settle_pursuit_return() {
+                let pos = m.entity.transform().borrow().position();
+                scan_field_skill_contact(&mut self.field_skill_records, pos, m);
+                continue;
+            }
+            let dx = target_pos.x - cur_pos.x;
+            let dz = target_pos.z - cur_pos.z;
+            let dist = super::native_math::vector_length(Vec3::new(dx, 0., dz));
+            let reached_pursuit_limit = m.ai_state == FieldMonsterAiState::Chasing
+                && m.navigation.anchor.is_some_and(|anchor| {
+                    pursuit_distance_xz(cur_pos, anchor) >= FIELD_MONSTER_PURSUIT_LIMIT
+                });
+            let chase_admitted = m.ai_state == FieldMonsterAiState::Chasing
+                && can_trigger_encounter
+                && !m.pursuit_suppressed
+                && !reached_pursuit_limit;
+            let mut route_prepared = false;
+            if chase_admitted && let Some((floor, radius)) = navigation {
+                // A failed native refresh clears the target before the contact test.
+                m.prepare_floor_route(
+                    floor,
+                    radius,
+                    delta_sec,
+                    target_visible.then_some(target_pos),
+                );
+                route_prepared = true;
+            }
 
-            if !m.pursuit_suppressed
-                && (can_trigger_encounter || m.ai_state != FieldMonsterAiState::Returning)
-                && dist <= FIELD_MONSTER_CONTACT_RADIUS
-                && (leader_pos.y - cur_pos.y).abs() <= FIELD_MONSTER_HEIGHT_TOLERANCE
+            if m.ai_state == FieldMonsterAiState::Chasing
+                && chase_admitted
+                && !leap_owns_movement
+                && (f64::from(dist)
+                    <= f64::from(m.navigation.radius.unwrap_or(0.))
+                        + f64::from(FIELD_MONSTER_CONTACT_PADDING))
             {
-                if can_trigger_encounter && encounter.is_none() && !m.monster_ids.is_empty() {
+                if m.monster_ids.is_empty() {
+                    if game.is_some_and(|game| m.retire_on_script_contact(game)) {
+                        scan_field_skill_contact(&mut self.field_skill_records, cur_pos, m);
+                        continue;
+                    }
+                } else if encounter.is_none() {
                     let advantage = classify_field_encounter_advantage(
-                        leader_pos,
-                        leader_facing_rad,
+                        target_pos,
+                        target_forward,
                         cur_pos,
-                        m.facing_rad,
+                        actor_forward(m.entity.transform().borrow().matrix()),
                     );
-                    m.set_ai_state(FieldMonsterAiState::Idle);
                     // 0x43331d collects the primary and chained rows before the
                     // triggering monster's tail scan at 0x43343f.
                     encounter = Some(self.collect_field_encounter(idx, advantage, combat_catalog));
+                    self.field_monsters[idx].set_ai_state(FieldMonsterAiState::Idle);
+                    scan_field_skill_contact(
+                        &mut self.field_skill_records,
+                        cur_pos,
+                        &mut self.field_monsters[idx],
+                    );
+                    continue;
                 }
-                scan_field_skill_contact(
-                    &mut self.field_skill_records,
-                    cur_pos,
-                    &mut self.field_monsters[idx],
-                );
-                continue;
             }
 
-            let leash = m.alert_radius.max(m.alert_propagation_radius).max(150.0) * 1.5;
-            let home_dx = cur_pos.x - m.home_position.x;
-            let home_dz = cur_pos.z - m.home_position.z;
-            let dist_from_home = (home_dx * home_dx + home_dz * home_dz).sqrt();
-
-            // Forward sight cone (~195°) + close 360° awareness ring.
-            let in_sight = dist <= m.alert_radius * 0.45
-                || (dist <= m.alert_radius && monster_dot >= -0.15)
-                || (m.ai_state == FieldMonsterAiState::Chasing && dist <= m.alert_radius * 1.15);
-
-            let chase = !m.pursuit_suppressed
+            if !route_prepared
+                && m.ai_state == FieldMonsterAiState::Idle
+                && !m.pursuit_suppressed
                 && can_trigger_encounter
-                && m.alert_radius > 0.0
-                && in_sight
-                && dist_from_home <= leash;
-            if chase && (navigation.is_none() || m.ai_state != FieldMonsterAiState::Returning) {
-                if m.ai_state == FieldMonsterAiState::Idle {
-                    newly_alerted.push((idx, cur_pos, m.alert_propagation_radius));
+                && dist <= m.alert_radius
+                && leader.is_none_or(|(visible, diameter, _)| {
+                    visible && (leader_pos.y - cur_pos.y).abs() < diameter
+                })
+            {
+                let monster_center = m.alert_center(cur_pos);
+                let target = leader.map_or(leader_pos, |(_, _, center)| center);
+                if alert_wall_clear(collision, monster_center, target) {
                     Self::start_monster_run(&m.entity);
+                    m.set_ai_state(FieldMonsterAiState::Chasing);
+                    m.navigation.target_slot = leader_slot;
+                    let propagation_radius = m.alert_propagation_radius;
+                    let leader_diameter = leader.map_or(f32::INFINITY, |(_, diameter, _)| diameter);
+                    // Recipients enter pursuit immediately without emitting another alert.
+                    for (other_idx, other) in self.field_monsters.iter_mut().enumerate() {
+                        if other_idx == idx
+                            || other.defeated
+                            || other.ai_state != FieldMonsterAiState::Idle
+                        {
+                            continue;
+                        }
+                        let other_pos = other.entity.transform().borrow().position();
+                        if pack_alert_in_range(
+                            cur_pos,
+                            other_pos,
+                            propagation_radius,
+                            leader_diameter,
+                        ) && alert_wall_clear(
+                            collision,
+                            monster_center,
+                            other.alert_center(other_pos),
+                        ) {
+                            other.set_ai_state(FieldMonsterAiState::Chasing);
+                            other.navigation.target_slot = leader_slot;
+                            Self::start_monster_run(&other.entity);
+                        }
+                    }
                 }
-                m.set_ai_state(FieldMonsterAiState::Chasing);
-            } else if matches!(
-                m.ai_state,
-                FieldMonsterAiState::Chasing | FieldMonsterAiState::Returning
-            ) {
-                // Lost sight or exceeded leash: transition to `Returning` (`state == 2` in
-                // `pal4_dump.exe` `0x433bff`) so it no longer joins chain battles while walking
-                // back to the pursuit anchor.
+            } else if m.ai_state == FieldMonsterAiState::Chasing
+                && (m.pursuit_suppressed || !can_trigger_encounter || reached_pursuit_limit)
+            {
                 m.set_ai_state(FieldMonsterAiState::Returning);
             }
+            let m = &mut self.field_monsters[idx];
             if m.ai_state != FieldMonsterAiState::Idle
                 && let Some((floor, radius)) = navigation
             {
-                m.advance_floor_route(floor, game, radius, delta_sec, leader_pos);
+                if !route_prepared {
+                    m.prepare_floor_route(
+                        floor,
+                        radius,
+                        delta_sec,
+                        target_visible.then_some(target_pos),
+                    );
+                }
+                m.advance_floor_route(floor, game, delta_sec);
             }
             if !self.field_skill_records.is_empty() {
                 let pos = m.entity.transform().borrow().position();
@@ -3927,48 +4651,49 @@ impl Pal4Scene {
             }
         }
 
+        drop(players);
         // Retail ticks the skill manager after the monster update (0x519963 -> 0x519992).
         let mut expired_reveals = Vec::new();
+        let mut effect_player = self
+            .field_effects
+            .get_mut()
+            .as_ref()
+            .map(|effects| effects.player.borrow_mut());
         self.field_skill_records.retain_mut(|record| {
-            if record.consumed {
-                return false;
-            }
-            record.elapsed += delta_sec;
-            let active = record.elapsed <= FIELD_SKILL_LIFETIME;
-            if !active && let Some(reveal) = FieldReveal::for_role(record.role) {
+            let elapsed = f64::from(record.elapsed) + f64::from(delta_sec);
+            record.elapsed = elapsed as f32;
+            let active = !record.consumed && elapsed <= f64::from(FIELD_SKILL_LIFETIME);
+            if !active
+                && !record.consumed
+                && let Some(reveal) = FieldReveal::for_role(record.role)
+            {
                 expired_reveals.push(reveal);
+            }
+            if !active {
+                record.drain_effect(effect_player.as_deref_mut());
+                if let Some(model) = record.snare_model.take() {
+                    self.retiring_snares.push(RetiringSnare::new(model));
+                }
             }
             active
         });
+        drop(effect_player);
+        self.retiring_snares
+            .retain_mut(|snare| snare.advance(delta_sec, &self.scene));
         for reveal in expired_reveals {
             self.sweep_field_reveal(reveal, false);
         }
-
-        // One-hop alert propagation (`pal4_dump.exe` `0x4333fe -> 0x433df0 -> 0x432e90`):
-        // when a monster transitions `Idle -> Chasing`, alert nearby `Idle` monsters
-        // within its propagation radius (`mst+0x38`) so packs chase together and join
-        // chain battles.
-        if encounter.is_none() && !newly_alerted.is_empty() {
-            for (src_idx, src_pos, propagation_radius) in newly_alerted {
-                for (other_idx, other) in self.field_monsters.iter_mut().enumerate() {
-                    if other_idx == src_idx {
-                        continue;
-                    }
-                    let other_pos = other.entity.transform().borrow().position();
-                    if can_propagate_alert(
-                        other.ai_state,
-                        other.entity.visible(),
-                        other.defeated,
-                        other.pursuit_suppressed,
-                        other.flee_cooldown_sec,
-                        src_pos,
-                        other_pos,
-                        propagation_radius,
-                    ) {
-                        other.set_ai_state(FieldMonsterAiState::Chasing);
-                        Self::start_monster_run(&other.entity);
-                    }
-                }
+        for idx in 0..self.field_monsters.len() {
+            let monster = &mut self.field_monsters[idx];
+            if monster
+                .navigation
+                .contact_fade
+                .as_mut()
+                .is_some_and(|fade| fade.advance(delta_sec))
+            {
+                monster.navigation.contact_fade = None;
+                let entity = monster.entity.clone();
+                self.set_actor_visible_with_removal(&entity, false);
             }
         }
 
@@ -3991,6 +4716,16 @@ impl Pal4Scene {
         let mut source_monster_names = vec![primary.name.clone()];
         let mut monsters: Vec<_> = encounter_monsters(primary).collect();
         let mut chained = Vec::new();
+        let target_diameter = self.game_context.as_ref().and_then(|context| {
+            let slot = primary.navigation.target_slot?;
+            context
+                .inner::<Pal4GameContext>()
+                .player_diameters()
+                .get(slot)
+                .copied()
+        });
+        let world = self.scene.collision_world();
+        let collision = world.inner::<CollisionWorldComponent>();
 
         // Pull nearby chasing non-scripted field monster groups within
         // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
@@ -3999,21 +4734,28 @@ impl Pal4Scene {
         // The first 6 occupy active slots `0..5`; monsters #7+ sit in reserve and
         // immediately enter freed slots as active monsters die (`0x57a690`).
         for (idx, other) in self.field_monsters.iter().enumerate() {
+            let Some(target_diameter) = target_diameter else {
+                break;
+            };
             if idx == primary_idx {
                 continue;
             }
             let pos = other.entity.transform().borrow().position();
             if can_join_chain_battle(
                 other.ai_state,
-                other.entity.visible(),
+                other.script_visible,
                 other.defeated,
-                other.pursuit_suppressed,
-                other.has_script_func,
+                other.contact_script.is_some(),
                 other.flee_cooldown_sec,
                 !other.monster_ids.is_empty(),
                 primary_pos,
                 pos,
                 chain_radius,
+                target_diameter,
+            ) && alert_wall_clear(
+                collision,
+                primary.alert_center(primary_pos),
+                other.alert_center(pos),
             ) {
                 chained.push(idx);
                 source_monster_names.push(other.name.clone());
@@ -4638,18 +5380,6 @@ impl Pal4Scene {
         }
     }
 
-    /// Resolve the raw GOB `folder` (e.g. `gamedata\PALObject\OM01\`)
-    /// that authored the loaded object `name`, so callers can locate
-    /// its sibling `.anm`/`.dff`. Returns `None` for unknown objects.
-    pub fn get_object_folder(&self, name: &str) -> Option<String> {
-        let entity = self.get_object(name)?;
-        Some(
-            object_component(&entity)?
-                .inner::<Pal4ObjectComponent>()
-                .folder(),
-        )
-    }
-
     /// All loaded GOB object entities (those tagged `TAG_OBJECT`, each
     /// carrying a [`Pal4ObjectComponent`]). Unsupported EFFECT entries
     /// and independently managed SOUND emitters are not represented —
@@ -4699,6 +5429,17 @@ impl Pal4Scene {
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
+            if enable
+                && component.object_type() == GobObjectType::ACTION
+                && let Some(armature) = object_armature(&entity)
+            {
+                armature
+                    .inner::<radiance::components::mesh::armature::ArmatureComponent>()
+                    .reactivate_renderware_object_action(
+                        component.entry().action_default_play(),
+                        component.entry().action_holding_end(),
+                    );
+            }
             if let Some(effect) = component.effect.borrow_mut().as_mut() {
                 effect.set_scene_active(&self.scene, &entity, enable, &self.effect_playback_seq);
             }
@@ -4854,6 +5595,27 @@ impl Pal4Scene {
             .mark_deferred_frame();
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
+            let object = component.inner::<Pal4ObjectComponent>();
+            if object.object_type() == GobObjectType::ACTION
+                && let Some(armature) = object_armature(&entity)
+            {
+                use radiance::components::mesh::{
+                    armature::ArmatureComponent, skinned_mesh::AnimationState,
+                };
+                armature
+                    .inner::<ArmatureComponent>()
+                    .set_renderware_gob_cycles(object.entry().action_play_times().unwrap_or(0));
+                if matches!(
+                    armature.animation_state(),
+                    AnimationState::Playing | AnimationState::Paused
+                ) {
+                    if object.entry().action_default_play() {
+                        armature.play();
+                    } else {
+                        armature.pause();
+                    }
+                }
+            }
             if let Some(quake) = &component.inner::<Pal4ObjectComponent>().quake {
                 quake.borrow_mut().cancel();
             }
@@ -4950,30 +5712,40 @@ fn play_object_animation_repeated(
     };
 
     armature.set_animation(keyframes, events);
+    configure_object_animation(&armature, looping, repeat_count, hold_end);
+    true
+}
+
+fn configure_object_animation(
+    armature: &ComRc<IArmatureComponent>,
+    looping: bool,
+    repeat_count: u32,
+    hold_end: bool,
+) {
     armature.set_looping(looping);
     armature.set_repeat_count(repeat_count);
     armature.set_hold_end(hold_end);
     armature.play();
-    true
+}
+
+pub(super) fn script_object_action_source(entity: &ComRc<IEntity>) -> Option<(String, String)> {
+    let component = object_component(entity)?;
+    let object = component.inner::<Pal4ObjectComponent>();
+    // The native script wrapper admits only GOB type 6.
+    if object.object_type() != GobObjectType::ACTION {
+        return None;
+    }
+    Some((object.folder(), object.entry().file_name.to_string().ok()?))
 }
 
 pub(crate) fn play_object_script_action(
     entity: &ComRc<IEntity>,
     loader: &AssetLoader,
     folder: &str,
+    model: &str,
     name: &str,
     play_times: i32,
 ) -> bool {
-    let action = match loader.load_object_action(folder, name) {
-        Ok(action) => action,
-        Err(e) => {
-            log::warn!(
-                "giObjectDoAction: failed to load '{folder}{name}.anm' for object '{}': {e:#}",
-                entity.name()
-            );
-            return false;
-        }
-    };
     let Some(armature) = object_armature(entity) else {
         log::warn!(
             "giObjectDoAction: object '{}' has no armature",
@@ -4981,9 +5753,47 @@ pub(crate) fn play_object_script_action(
         );
         return false;
     };
-    let keyframes = crate::loaders::anm::load_anm_action(&action);
     let inner = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
-    if inner.is_frame_driven() && action.kf_type == 1 {
+    if inner.restart_renderware_object_script_action(name, play_times) {
+        return true;
+    }
+    let action = match loader.load_script_object_action(folder, model, name) {
+        Ok(action) => action,
+        Err(e) => {
+            log::warn!(
+                "giObjectDoAction: failed to load {name:?} for object '{}': {e:#}",
+                entity.name()
+            );
+            if !e
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return false;
+            }
+            if inner.resume_renderware_object_script_action(play_times) {
+                return true;
+            }
+            use radiance::components::mesh::skinned_mesh::AnimationState;
+            if !inner.is_frame_driven()
+                && inner.animation_length() > 0.
+                && matches!(
+                    armature.animation_state(),
+                    AnimationState::Playing | AnimationState::Paused
+                )
+            {
+                configure_object_animation(
+                    &armature,
+                    play_times <= 0 && play_times != -1,
+                    play_times.max(1) as u32,
+                    play_times == -1,
+                );
+                return true;
+            }
+            return false;
+        }
+    };
+    let keyframes = crate::loaders::anm::load_anm_action(&action);
+    if action.kf_type == 1 {
         if !action.duration.is_finite() || action.duration <= 0. {
             log::warn!(
                 "giObjectDoAction: invalid duration for '{folder}{name}.anm': {}",
@@ -4992,6 +5802,7 @@ pub(crate) fn play_object_script_action(
             return false;
         }
         inner.play_renderware_object_script_action(keyframes, action.duration, play_times);
+        inner.set_renderware_object_clip_alias(name);
         true
     } else {
         play_object_animation_repeated(
@@ -5005,15 +5816,15 @@ pub(crate) fn play_object_script_action(
     }
 }
 
-/// Load and start an ACTION prop's default animation
-/// (`<folder>/<file_name>.anm`). Nonpositive counts repeat indefinitely.
-fn play_object_default_animation(
+/// Bind the first animation in the ACTION prop's model table.
+fn initialize_object_action_animation(
     entity: &ComRc<IEntity>,
     asset_loader: &Rc<AssetLoader>,
     folder: &str,
     file_name: &str,
     play_times: i32,
     hold_end: bool,
+    autoplay: bool,
 ) {
     let Some(armature) = object_armature(entity) else {
         // Some ACTION entries (e.g. DHA) carry the action params but
@@ -5021,39 +5832,59 @@ fn play_object_default_animation(
         return;
     };
 
-    match asset_loader.load_object_action(folder, file_name) {
-        Ok(action) => {
-            use radiance::components::mesh::armature::ArmatureComponent;
-
-            let keyframes = crate::loaders::anm::load_anm_action(&action);
-            let inner = armature.inner::<ArmatureComponent>();
-            if inner.is_frame_driven() && action.kf_type == 1 {
-                if !action.duration.is_finite() || action.duration <= 0. {
-                    log::warn!(
-                        "Invalid ACTION duration for '{}': {}",
-                        entity.name(),
-                        action.duration
-                    );
-                    return;
-                }
-                inner.play_renderware_action(keyframes, action.duration, play_times);
-            } else {
-                armature.set_animation(keyframes, Vec::new());
-                armature.set_looping(play_times <= 0);
-                armature.set_repeat_count(play_times.max(1) as u32);
-                armature.set_hold_end(play_times > 0 && hold_end);
-                armature.play();
-            }
+    match asset_loader.load_object_start_action(folder, file_name) {
+        Ok((alias, action)) => {
+            play_object_animation_clip(
+                entity, &armature, &alias, &action, play_times, hold_end, autoplay,
+            );
         }
         Err(e) => {
             log::warn!(
-                "play_object_default_animation: no animation for object '{}' ({}{}.anm): {:#}",
+                "PAL4 ACTION: no initial animation for object '{}' ({}{}.tab): {:#}",
                 entity.name(),
                 folder,
                 file_name,
                 e
             );
         }
+    }
+}
+
+fn play_object_animation_clip(
+    entity: &ComRc<IEntity>,
+    armature: &ComRc<IArmatureComponent>,
+    alias: &str,
+    action: &fileformats::rwbs::anm::AnmAction,
+    play_times: i32,
+    hold_end: bool,
+    autoplay: bool,
+) {
+    use radiance::components::mesh::armature::ArmatureComponent;
+
+    let keyframes = crate::loaders::anm::load_anm_action(action);
+    let inner = armature.inner::<ArmatureComponent>();
+    if action.kf_type == 1 {
+        if !action.duration.is_finite() || action.duration <= 0. {
+            log::warn!(
+                "Invalid ACTION duration for '{}': {}",
+                entity.name(),
+                action.duration
+            );
+            return;
+        }
+        inner.play_renderware_action(keyframes, action.duration, play_times);
+        inner.set_renderware_object_clip_alias(alias);
+    } else {
+        armature.set_animation(keyframes, Vec::new());
+        configure_object_animation(
+            armature,
+            play_times <= 0,
+            play_times.max(1) as u32,
+            play_times > 0 && hold_end,
+        );
+    }
+    if !autoplay {
+        armature.pause();
     }
 }
 
@@ -5149,7 +5980,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
-    fn indexed_run_to_uses_c03_or_z02_and_keeps_the_active_clip() {
+    fn scripted_player_motion_selects_named_clips_and_keeps_the_active_clip() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::components::mesh::armature::ArmatureComponent;
 
@@ -5159,7 +5990,14 @@ mod tests {
             mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
         );
         assert!(loader.load_animation("401", "C03").is_err());
-        for (slot, (model, clip)) in [("101", "C03"), ("401", "Z02")].into_iter().enumerate() {
+        assert!(loader.load_animation("401", "C02").is_err());
+        for (animation, model, clip) in [
+            (Pal4ActorAnimation::Run, "101", "C03"),
+            (Pal4ActorAnimation::Run, "401", "Z02"),
+            (Pal4ActorAnimation::Walk, "101", "C02"),
+            (Pal4ActorAnimation::Walk, "401", "Z02"),
+        ] {
+            let slot = 0;
             let scene = Pal4Scene::new_empty();
             let entity = loader.load_actor("test runner", model, None).unwrap();
             scene.players.borrow_mut()[slot] = entity.clone();
@@ -5172,8 +6010,8 @@ mod tests {
             actor.play_script_action(clip, 0).unwrap();
             let duration = armature.animation_length();
             controller.play_default();
-            scene.start_script_player_motion(slot, Pal4ActorAnimation::Run);
-            assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+            scene.start_script_player_motion(slot, animation);
+            assert_eq!(controller.current(), animation);
             assert_eq!(armature.animation_length(), duration);
             if clip == "C03" {
                 // The generic run path must report the actual clip it loaded, too.
@@ -5182,8 +6020,13 @@ mod tests {
             scene.scene.update(duration * 0.25);
             let tick = armature.animation_tick();
             assert!(tick > 0.);
-            scene.start_script_player_motion(slot, Pal4ActorAnimation::Run);
+            scene.start_script_player_motion(slot, animation);
             assert_eq!(armature.animation_tick(), tick);
+            let idle = if model == "101" { "C01" } else { "Z01" };
+            actor.play_script_ground_idle().unwrap();
+            let idle_length = armature.animation_length();
+            actor.play_script_action(idle, 0).unwrap();
+            assert_eq!(armature.animation_length(), idle_length);
         }
     }
 
@@ -6278,12 +7121,25 @@ mod tests {
         let interior = [0xbf7ffffe, 0x33800000, 0xc0a06143, 0xbd53876e];
         let duration = f32::from_bits(0x40155556);
         let step = f32::from_bits(0x3c4a11c1);
+        initialize_object_action_animation(&entity, &loader, folder, "OT03", -1, false, true);
+        scene.update(step);
+        assert_ne!(pose(), start);
+        assert!(play_object_script_action(
+            &entity,
+            &loader,
+            "no-animation-source/",
+            "OT03",
+            "ot03",
+            -1,
+        ));
+        assert_eq!(inner.animation_tick(), 0.);
+        assert_eq!(pose(), start);
         for overshoot in [0., 0.125] {
-            play_object_default_animation(&entity, &loader, folder, "OT03", -1, false);
+            initialize_object_action_animation(&entity, &loader, folder, "OT03", -1, false, true);
             assert_eq!(inner.animation_length(), duration);
             scene.update(step);
             assert_eq!(pose(), interior);
-            play_object_default_animation(&entity, &loader, folder, "OT03", -1, false);
+            initialize_object_action_animation(&entity, &loader, folder, "OT03", -1, false, true);
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_tick(), 0.);
             assert_eq!(pose(), start);
@@ -6291,7 +7147,9 @@ mod tests {
             assert_eq!(pose(), interior);
 
             for hold_end in [false, true] {
-                play_object_default_animation(&entity, &loader, folder, "OT03", 2, hold_end);
+                initialize_object_action_animation(
+                    &entity, &loader, folder, "OT03", 2, hold_end, true,
+                );
                 scene.update(duration + overshoot);
                 assert_eq!(inner.animation_repeat_count(), 1);
                 assert_eq!(inner.animation_state(), AnimationState::Playing);
@@ -6347,6 +7205,19 @@ mod tests {
         assert_eq!(authored_count, 1);
         let folder = "gamedata\\PALObject\\OM08\\";
         let entity = loader.load_object("treasure01", folder, "OM08").unwrap();
+        for kind in [GobObjectType::ACTION, GobObjectType::MACHINE] {
+            let candidate = CoreEntity::create("candidate".into(), true);
+            candidate.add_component(
+                IPal4ObjectComponent::uuid(),
+                Pal4ObjectComponent::create(chest.clone(), kind, Mat44::new_identity())
+                    .query_interface::<IComponent>()
+                    .unwrap(),
+            );
+            assert_eq!(
+                script_object_action_source(&candidate),
+                (kind == GobObjectType::ACTION).then(|| (folder.into(), "OM08".into()))
+            );
+        }
         let armature = object_armature(&entity).unwrap();
         let inner = armature.inner::<ArmatureComponent>();
         assert!(inner.is_frame_driven());
@@ -6366,18 +7237,36 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        assert!(play_object_script_action(
+            &entity, &loader, folder, "OM08", "OM08", 0
+        ));
+        let duration = inner.animation_length();
+        scene.update(duration);
+        assert_eq!(inner.animation_tick(), 0.);
+        assert!(play_object_script_action(
+            &entity, &loader, folder, "OM08", "om08", -1
+        ));
+        scene.update(0.125);
+        assert_eq!(inner.animation_tick(), 0.125);
+        assert!(!super::super::vm_context::Pal4VmContext::object_act_completed(&entity));
+        scene.update(duration - 0.125);
+        assert!(super::super::vm_context::Pal4VmContext::object_act_completed(&entity));
+        assert_eq!(inner.animation_tick(), duration);
+
         for overshoot in [0., 0.125] {
             // M10::func7013 requests exactly this hold-at-end action.
             inner.set_renderware_gob_cycles(authored_count);
             assert!(play_object_script_action(
-                &entity, &loader, folder, "OM08", -1
+                &entity, &loader, folder, "OM08", "om08", -1
             ));
+            assert!(!super::super::vm_context::Pal4VmContext::object_act_completed(&entity));
             let start = pose();
             let duration = inner.animation_length();
             assert_eq!(duration, 1.);
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_tick(), duration);
             assert_eq!(inner.animation_state(), AnimationState::Paused);
+            assert!(super::super::vm_context::Pal4VmContext::object_act_completed(&entity));
             let end = pose();
             assert_ne!(end, start);
             scene.update(0.125);
@@ -6385,7 +7274,7 @@ mod tests {
 
             for count in [1, 2] {
                 assert!(play_object_script_action(
-                    &entity, &loader, folder, "OM08", count
+                    &entity, &loader, folder, "OM08", "OM08", count
                 ));
                 for remaining in (0..count as u32).rev() {
                     scene.update(duration + overshoot);
@@ -6399,7 +7288,7 @@ mod tests {
             }
 
             assert!(play_object_script_action(
-                &entity, &loader, folder, "OM08", 0
+                &entity, &loader, folder, "OM08", "OM08", 0
             ));
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_tick(), 0.);
@@ -6408,7 +7297,7 @@ mod tests {
 
             inner.set_renderware_gob_cycles(authored_count);
             assert!(play_object_script_action(
-                &entity, &loader, folder, "OM08", 2
+                &entity, &loader, folder, "OM08", "OM08", 2
             ));
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_repeat_count(), 1);
@@ -6422,11 +7311,153 @@ mod tests {
 
             inner.set_renderware_gob_cycles(authored_count);
             assert!(play_object_script_action(
-                &entity, &loader, folder, "OM08", 0
+                &entity, &loader, folder, "OM08", "OM08", 0
             ));
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_state(), AnimationState::Paused);
             assert_eq!(pose(), start);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original Q06 GOB and JQU animation; set PAL4_ASSET_ROOT"]
+    fn q06_action_without_autoplay_retains_first_clip_for_a_rejected_alias() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::{
+            armature::ArmatureComponent, skinned_mesh::AnimationState,
+        };
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let pack = |name| packfs::cpk::CpkFs::new(root.join("gamedata").join(name)).unwrap();
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/palobject", pack("palobject.cpk"))
+                .mount("/gamedata/scenedata", pack("scenedata.cpk")),
+        );
+        let gob = loader.load_gob("Q06", "QN03").unwrap();
+        let (entry, kind) = gob
+            .entries
+            .iter()
+            .zip(gob.header.object_types)
+            .find(|(entry, _)| entry.name.to_string().is_ok_and(|name| name == "SO001"))
+            .unwrap();
+        assert_eq!(kind, GobObjectType::ACTION);
+        assert!(!entry.action_default_play());
+        let folder = entry.folder.to_string().unwrap();
+        let model = entry.file_name.to_string().unwrap();
+        let object = loader.load_object("SO001", &folder, &model).unwrap();
+        object.add_tag(TAG_OBJECT);
+        object.add_component(
+            IPal4ObjectComponent::uuid(),
+            Pal4ObjectComponent::create(entry.clone(), kind, Mat44::new_identity())
+                .query_interface::<IComponent>()
+                .unwrap(),
+        );
+        let mut field = Pal4Scene::new_empty();
+        let scene = field.scene.clone();
+        scene.add_entity(object.clone());
+        scene.load();
+        initialize_object_action_animation(
+            &object,
+            &loader,
+            &folder,
+            &model,
+            entry.action_play_times().unwrap_or(0),
+            entry.action_holding_end(),
+            entry.action_default_play(),
+        );
+        let armature = object_armature(&object).unwrap();
+        let clock = armature.inner::<ArmatureComponent>();
+        let duration = clock.animation_length();
+        assert!(!clock.is_frame_driven());
+        assert_eq!(duration.to_bits(), 0x3fd5_5556);
+        scene.update(duration);
+        assert_eq!(clock.animation_tick(), 0.);
+        assert_eq!(clock.animation_state(), AnimationState::Paused);
+        let bone_world_poses = || {
+            armature
+                .bones()
+                .iter()
+                .map(|bone| *bone.world_transform().matrix().floats())
+                .collect::<Vec<_>>()
+        };
+        let initial_pose = bone_world_poses();
+        assert!(
+            loader
+                .load_script_object_action(&folder, &model, "OM07")
+                .is_err()
+        );
+        for (index, delta) in [
+            f32::from_bits(duration.to_bits() - 1),
+            duration,
+            f32::from_bits(duration.to_bits() + 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index != 0 {
+                assert!(play_object_script_action(
+                    &object, &loader, &folder, &model, "JQU", 0,
+                ));
+            }
+            assert!(play_object_script_action(
+                &object, &loader, &folder, &model, "OM07", -1,
+            ));
+            assert!(!super::super::vm_context::Pal4VmContext::object_act_completed(&object));
+            scene.update(delta);
+            assert_eq!(clock.animation_tick(), delta.min(duration));
+            assert_eq!(
+                super::super::vm_context::Pal4VmContext::object_act_completed(&object),
+                delta >= duration
+            );
+            assert_ne!(bone_world_poses(), initial_pose);
+        }
+
+        assert!(play_object_script_action(
+            &object, &loader, &folder, &model, "JQU", 2
+        ));
+        scene.update(0.125);
+        assert!(field.reset_object("SO001"));
+        scene.update(duration);
+        assert_eq!(clock.animation_tick(), 0.125);
+        assert_eq!(clock.animation_repeat_count(), 2);
+        assert_eq!(clock.animation_state(), AnimationState::Paused);
+        assert!(object.enabled());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 object archive; set PAL4_ASSET_ROOT"]
+    fn shipped_object_action_table_resolves_secondary_aliases() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/palobject.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALObject",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
+        let folder = "gamedata\\PALObject\\OJ16\\";
+        let second = loader
+            .load_script_object_action(folder, "OJ16", "oj17")
+            .unwrap();
+        let authored = loader.load_object_action(folder, "OJ17").unwrap();
+        assert_eq!(second.duration, authored.duration);
+        let first = loader.load_object_action(folder, "OJ16").unwrap();
+        assert_eq!(
+            loader
+                .load_object_start_action(folder, "OJ16")
+                .unwrap()
+                .1
+                .duration,
+            first.duration,
+        );
+        assert!(loader.load_object_start_action(folder, "OJ17").is_err());
+        for invalid in ["OJ", "OJ17.anm", "OJ17 "] {
+            assert!(
+                loader
+                    .load_script_object_action(folder, "OJ16", invalid)
+                    .is_err()
+            );
         }
     }
 
@@ -7167,222 +8198,80 @@ mod tests {
     }
 
     #[test]
-    fn field_encounter_advantage_matches_pal4_45deg_geometry() {
+    fn field_encounter_advantage_uses_monster_forward_and_native_angle() {
         use super::super::combat::EncounterAdvantage;
-        // Both facing +Z (yaw = 0): monster in front of leader -> PlayerSneak.
+        let origin = Vec3::new_zeros();
+        let forward = Vec3::BACK;
+        let classify = |offset, monster, leader| {
+            classify_field_encounter_advantage(offset, Some(leader), origin, monster)
+        };
         assert_eq!(
-            classify_field_encounter_advantage(
-                Vec3::new(0.0, 0.0, 0.0),
-                Some(0.0),
-                Vec3::new(0.0, 0.0, 20.0),
-                0.0,
-            ),
+            classify(origin, forward, forward),
             EncounterAdvantage::PlayerSneak
         );
-        // Same heading within ±45° (30° diff), monster in front -> PlayerSneak.
         assert_eq!(
-            classify_field_encounter_advantage(
-                Vec3::new(0.0, 0.0, 0.0),
-                Some(0.0),
-                Vec3::new(0.0, 0.0, 20.0),
-                30.0_f32.to_radians(),
-            ),
-            EncounterAdvantage::PlayerSneak
-        );
-        // Same heading within ±45°, monster behind leader -> EnemyAmbush.
-        assert_eq!(
-            classify_field_encounter_advantage(
-                Vec3::new(0.0, 0.0, 20.0),
-                Some(0.0),
-                Vec3::new(0.0, 0.0, 0.0),
-                -20.0_f32.to_radians(),
-            ),
+            classify(Vec3::new(0., 20., -5.), Vec3::new(0., 0.6, 0.8), forward),
             EncounterAdvantage::EnemyAmbush
         );
-        // Head-on (180° opposite) -> Normal.
         assert_eq!(
-            classify_field_encounter_advantage(
-                Vec3::new(0.0, 0.0, 0.0),
-                Some(0.0),
-                Vec3::new(0.0, 0.0, 20.0),
-                std::f32::consts::PI,
-            ),
-            EncounterAdvantage::Normal
+            classify(Vec3::new(5., 0., 1.), forward, Vec3::new(-0.6, 0., 0.8)),
+            EncounterAdvantage::EnemyAmbush
         );
-        // Outside ±45° (60° side-on) -> Normal.
-        assert_eq!(
-            classify_field_encounter_advantage(
-                Vec3::new(0.0, 0.0, 0.0),
-                Some(0.0),
-                Vec3::new(0.0, 0.0, 20.0),
-                60.0_f32.to_radians(),
-            ),
-            EncounterAdvantage::Normal
-        );
+        for (yaw, expected) in [
+            (44.99_f32, EncounterAdvantage::EnemyAmbush),
+            (-44.99, EncounterAdvantage::EnemyAmbush),
+            (45., EncounterAdvantage::Normal),
+            (-45., EncounterAdvantage::Normal),
+            (180., EncounterAdvantage::Normal),
+        ] {
+            let (x, z) = yaw.to_radians().sin_cos();
+            assert_eq!(
+                classify(Vec3::new(0., 0., 10.), forward, Vec3::new(x, 0., z)),
+                expected
+            );
+        }
     }
 
     #[test]
     fn chain_battle_requires_chasing_state_and_bounds() {
         let primary = Vec3::new(0.0, 0.0, 0.0);
-        let near = Vec3::new(100.0, 0.0, 0.0);
-
-        // Native `0x43406f..0x434078`: only Chasing (1) monsters join; Idle (0)
-        // and Returning (2) are excluded even inside `chain_radius`.
-        assert!(can_join_chain_battle(
-            FieldMonsterAiState::Chasing,
-            true,
-            false,
-            false,
-            false,
-            0.0,
-            true,
-            primary,
-            near,
-            200.0,
-        ));
-        assert!(!can_join_chain_battle(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            false,
-            false,
-            0.0,
-            true,
-            primary,
-            near,
-            200.0,
-        ));
-        assert!(!can_join_chain_battle(
-            FieldMonsterAiState::Returning,
-            true,
-            false,
-            false,
-            false,
-            0.0,
-            true,
-            primary,
-            near,
-            200.0,
-        ));
-        // Scripted monsters (`0x43408f`), vertical elevation gap (>160), and
-        // monsters outside `chain_radius` are also excluded.
-        assert!(!can_join_chain_battle(
-            FieldMonsterAiState::Chasing,
-            true,
-            false,
-            false,
-            true,
-            0.0,
-            true,
-            primary,
-            near,
-            200.0,
-        ));
-        assert!(!can_join_chain_battle(
-            FieldMonsterAiState::Chasing,
-            true,
-            false,
-            false,
-            false,
-            0.0,
-            true,
-            primary,
-            Vec3::new(100.0, 200.0, 0.0),
-            200.0,
-        ));
-        assert!(!can_join_chain_battle(
-            FieldMonsterAiState::Chasing,
-            true,
-            false,
-            false,
-            false,
-            0.0,
-            true,
-            primary,
-            Vec3::new(250.0, 0.0, 0.0),
-            200.0,
-        ));
+        use FieldMonsterAiState::{Chasing, Idle, Returning};
+        for (state, visible, scripted, x, y, expected) in [
+            (Chasing, true, false, 64., 40., true),
+            (Chasing, true, false, 64.125, 0., false),
+            (Chasing, true, false, 10., 40.125, false),
+            (Chasing, false, false, 10., 0., false),
+            (Chasing, true, true, 10., 0., false),
+            (Idle, true, false, 10., 0., false),
+            (Returning, true, false, 10., 0., false),
+        ] {
+            assert_eq!(
+                can_join_chain_battle(
+                    state,
+                    visible,
+                    false,
+                    scripted,
+                    0.,
+                    true,
+                    primary,
+                    Vec3::new(x, y, 0.),
+                    64.,
+                    40.,
+                ),
+                expected
+            );
+        }
     }
 
     #[test]
     fn alert_propagation_matches_pal4_dump() {
-        let src = Vec3::new(0.0, 0.0, 0.0);
-        let near = Vec3::new(150.0, 0.0, 0.0);
-
-        // Native `0x433df0 -> 0x432e90`: Idle allies within the propagation radius
-        // and vertical tolerance transition to Chasing.
-        assert!(can_propagate_alert(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            false,
-            0.0,
-            src,
-            near,
-            200.0,
-        ));
-        // Already Chasing (1) or Returning (2) allies are untouched (`0x432e99..0x432ea5`).
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Chasing,
-            true,
-            false,
-            false,
-            0.0,
-            src,
-            near,
-            200.0,
-        ));
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Returning,
-            true,
-            false,
-            false,
-            0.0,
-            src,
-            near,
-            200.0,
-        ));
-        // Outside the propagation radius or height tolerance, suppressed, or on flee cooldown.
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            false,
-            0.0,
-            src,
-            Vec3::new(250.0, 0.0, 0.0),
-            200.0,
-        ));
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            false,
-            0.0,
-            src,
-            Vec3::new(50.0, 200.0, 0.0),
-            200.0,
-        ));
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            true,
-            0.0,
-            src,
-            near,
-            200.0,
-        ));
-        assert!(!can_propagate_alert(
-            FieldMonsterAiState::Idle,
-            true,
-            false,
-            false,
-            1.5,
-            src,
-            near,
-            200.0,
-        ));
+        let src = Vec3::new_zeros();
+        for (x, y, expected) in [(64., 79.875, true), (64., 80., false), (64.125, 0., false)] {
+            assert_eq!(
+                pack_alert_in_range(src, Vec3::new(x, y, 0.), 64., 40.),
+                expected
+            );
+        }
     }
 
     fn add_enthrall_test_monster(scene: &mut Pal4Scene, name: &str, pos: Vec3, slots: &[usize]) {
@@ -7391,11 +8280,12 @@ mod tests {
         scene.field_monsters.push(FieldMonster {
             name: name.into(),
             entity,
+            script_visible: true,
             home_position: pos,
             alert_radius: 250.,
             alert_propagation_radius: 0.,
             chain_radius: 200.,
-            has_script_func: false,
+            contact_script: None,
             max_pursuit_speed: 0.,
             monster_ids: vec![2501; slots.len()],
             monster_slots: slots.iter().copied().map(Some).collect(),
@@ -7407,6 +8297,40 @@ mod tests {
             flee_cooldown_sec: 0.,
             skill_state: Default::default(),
         });
+    }
+
+    #[test]
+    fn monster_hide_unbind_clears_field_skill_state_but_visibility_only_does_not() {
+        for snared in [true, false] {
+            let state = || {
+                if snared {
+                    FieldMonsterSkillState::Snared { elapsed: 2. }
+                } else {
+                    FieldMonsterSkillState::Enthralled
+                }
+            };
+            let mut scene = Pal4Scene::new_empty();
+            add_enthrall_test_monster(&mut scene, "target", Vec3::new_zeros(), &[]);
+            add_enthrall_test_monster(&mut scene, "other", Vec3::new_zeros(), &[]);
+            scene.field_monsters[0].skill_state = state();
+            scene.field_monsters[1].skill_state = FieldMonsterSkillState::Enthralled;
+            scene.set_script_monster_visible("target", false, true);
+            assert!(!scene.script_monster_visible("target"));
+            assert_eq!(scene.field_monsters[0].skill_state, state());
+            scene.set_script_monster_visible("target", true, true);
+            assert_eq!(scene.field_monsters[0].skill_state, state());
+            scene.set_script_monster_visible("target", false, true);
+            // Unbind also runs for an already hidden actor.
+            scene.set_script_monster_visible("target", false, false);
+            assert_eq!(
+                scene.field_monsters[0].skill_state,
+                FieldMonsterSkillState::Normal
+            );
+            assert_eq!(
+                scene.field_monsters[1].skill_state,
+                FieldMonsterSkillState::Enthralled
+            );
+        }
     }
 
     fn field_skill_test_session(role: usize, rage: i32) -> super::super::session::Pal4Session {
@@ -7443,6 +8367,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(1., 2.)]
         );
+    }
+
+    #[test]
+    fn reveal_sound_cues_require_admission_and_do_not_depend_on_finding_an_object() {
+        let loader = super::super::object_blend::tests::eft_fixture_loader(
+            mini_fs::MiniFs::new(false),
+        );
+        for (role, sound) in [(TREASURE_ROLE, "WF033"), (ORE_ROLE, "WF035")] {
+            let mut scene = Pal4Scene::new_empty();
+            let mut session = field_skill_test_session(role, REVEAL_COST - 1);
+            let origin = Vec3::new_zeros();
+            assert_eq!(
+                scene.use_field_skill_with_presentation(&mut session, &loader, origin),
+                None
+            );
+            assert_eq!(session.state().player(role).unwrap().rage, REVEAL_COST - 1);
+
+            session.state_mut().player_mut(role).rage = REVEAL_COST;
+            assert_eq!(
+                scene.use_field_skill_with_presentation(&mut session, &loader, origin),
+                Some(sound)
+            );
+            assert_eq!(session.state().player(role).unwrap().rage, 0);
+            assert_eq!(scene.field_skill_records.len(), 1);
+            assert!(scene.field_effects.borrow().is_none());
+        }
     }
 
     #[test]
@@ -7554,12 +8504,191 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 effect and sound assets; set PAL4_ASSET_ROOT"]
+    fn stock_enthrall_presentation_is_owned_by_each_field_skill_source() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            &std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = field_skill_test_session(ENTHRALL_ROLE, ENTHRALL_COST - 1);
+        let origin = Vec3::new(12., 34., -56.);
+        assert_eq!(
+            scene.use_field_skill_with_presentation(&mut session, &loader, origin),
+            None
+        );
+        assert!(scene.field_effects.borrow().is_none());
+        assert!(scene.field_skill_records.is_empty());
+
+        session.state_mut().player_mut(ENTHRALL_ROLE).rage = 2 * ENTHRALL_COST;
+        let sound = scene.use_field_skill_with_presentation(&mut session, &loader, origin);
+        assert_eq!(sound, Some("WF034"));
+        assert_eq!(&loader.load_sound(sound.unwrap(), "wav").unwrap()[..4], b"RIFF");
+        let first = scene.field_skill_records[0].effect_tag.clone().unwrap();
+        scene.update_field_monsters(0.5, origin, None, false, None);
+        let next_origin = Vec3::new(90., 20., 10.);
+        assert_eq!(
+            scene.use_field_skill_with_presentation(&mut session, &loader, next_origin),
+            sound
+        );
+        let second = scene.field_skill_records[1].effect_tag.clone().unwrap();
+        assert_ne!(first, second);
+
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        for (tag, position) in [(&first, origin), (&second, next_origin)] {
+            let frame = effects.player.borrow().tag_root_frame(tag).unwrap();
+            assert_eq!(
+                Vec3::sub(&Transform::from_matrix(frame).position(), &position).norm2(),
+                0.
+            );
+        }
+        scene.update_field_monsters(9.5, origin, None, false, None);
+        assert!(effects.player.borrow().has_tag(&first));
+        scene.update_field_monsters(0.25, origin, None, false, None);
+        assert!(!effects.player.borrow().has_tag(&first));
+        assert!(effects.player.borrow().has_tag(&second));
+        scene.hide_ga_skill_objects(&session);
+        assert!(scene.field_skill_records.is_empty());
+        assert!(!effects.player.borrow().has_tag(&second));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 model, action table and sound; set PAL4_ASSET_ROOT"]
+    fn stock_snare_model_retires_with_a_separate_rgba_fade() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimationState};
+
+        let loader = eft_fixture_loader(packfs::init_virtual_fs(
+            &std::env::var("PAL4_ASSET_ROOT").unwrap(),
+            None,
+        ));
+        let mut scene = Pal4Scene::new_empty();
+        let mut session = field_skill_test_session(SNARE_ROLE, SNARE_COST - 1);
+        let origin = Vec3::new(11., 22., -33.);
+        let root_count = scene.scene.root_entities().len();
+        assert_eq!(
+            scene.use_field_skill_with_presentation(&mut session, &loader, origin),
+            None
+        );
+        assert_eq!(scene.scene.root_entities().len(), root_count);
+
+        session.state_mut().player_mut(SNARE_ROLE).rage = 3 * SNARE_COST;
+        let publish = |scene: &mut Pal4Scene, session: &mut Pal4Session| {
+            assert_eq!(
+                scene.use_field_skill_with_presentation(session, &loader, origin),
+                Some("WF032")
+            );
+            scene
+                .field_skill_records
+                .last()
+                .unwrap()
+                .snare_model
+                .as_ref()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(&loader.load_sound("WF032", "wav").unwrap()[..4], b"RIFF");
+        let first = publish(&mut scene, &mut session);
+        let armature = object_armature(&first).unwrap();
+        let state = armature.inner::<ArmatureComponent>();
+        assert_eq!(armature.animation_state(), AnimationState::Playing);
+        assert!(!state.animation_looping());
+        assert_eq!(
+            Vec3::sub(&first.transform().borrow().position(), &origin).norm2(),
+            0.
+        );
+        assert!(!first.has_tag(TAG_OBJECT));
+        scene.scene.load();
+        scene.update_field_monsters(10., origin, None, false, None);
+        assert_eq!(scene.field_skill_records.len(), 1);
+        scene.update_field_monsters(0.25, origin, None, false, None);
+        assert!(scene.field_skill_records.is_empty());
+        assert_eq!(armature.animation_state(), AnimationState::Paused);
+        for (delta, color) in [(0., 191), (0.25, 128), (0.25, 64)] {
+            scene.update_field_monsters(delta, origin, None, false, None);
+            assert!(
+                scene.retiring_snares[0]
+                    .color
+                    .as_ref()
+                    .unwrap()
+                    .has_color(Some([color; 4]))
+            );
+            assert_eq!(scene.scene.root_entities().len(), root_count + 1);
+        }
+        scene.update_field_monsters(0.25_f32.next_down(), origin, None, false, None);
+        assert!(
+            scene.retiring_snares[0]
+                .color
+                .as_ref()
+                .unwrap()
+                .has_color(Some([0; 4]))
+        );
+        assert_eq!(scene.scene.root_entities().len(), root_count + 1);
+        scene.update_field_monsters(1. / 60., origin, None, false, None);
+        assert!(scene.retiring_snares.is_empty());
+        assert_eq!(scene.scene.root_entities().len(), root_count);
+
+        let retired = publish(&mut scene, &mut session);
+        scene.field_skill_records[0].consumed = true;
+        scene.update_field_monsters(0.25, origin, None, false, None);
+        assert_eq!(scene.retiring_snares[0].entity.ptr_value(), retired.ptr_value());
+        publish(&mut scene, &mut session);
+        scene.hide_ga_skill_objects(&session);
+        assert_eq!(scene.scene.root_entities().len(), root_count);
+        assert!(scene.field_skill_records.is_empty() && scene.retiring_snares.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original M09 monster assets; set PAL4_ASSET_ROOT"]
+    fn stock_snare_contact_selects_idle_without_restarting_an_idle_clip() {
+        use super::super::actor::Pal4ActorAnimation;
+        use radiance::components::mesh::armature::ArmatureComponent;
+
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader, "M09", "1");
+        let idx = scene
+            .field_monsters
+            .iter()
+            .position(|m| m.name == "cloud01")
+            .unwrap();
+        let actor = scene.field_monsters[idx].entity.clone();
+        let origin = actor.transform().borrow().position();
+        let controller = actor_animation_controller(&actor).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        let handle = object_armature(&actor).unwrap();
+        let armature = handle.inner::<ArmatureComponent>();
+        let component = handle.query_interface::<IComponent>().unwrap();
+        scene.field_monsters[idx].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.field_monsters[idx].navigation.target_slot = Some(0);
+        controller.start_field_monster_run();
+        assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+
+        for tick in [0., 0.125] {
+            scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, SNARE_COST), origin);
+            let monster = &mut scene.field_monsters[idx];
+            scan_field_skill_contact(&mut scene.field_skill_records, origin, monster);
+            assert!(monster.is_snared());
+            assert_eq!(monster.ai_state, FieldMonsterAiState::Chasing);
+            assert_eq!(monster.navigation.target_slot, Some(0));
+            assert_eq!(armature.animation_tick(), tick);
+            assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+            component.on_updating(0.125);
+        }
+    }
+
+    #[test]
     fn snare_pauses_contact_and_tail_until_after_the_clearing_tick() {
         let mut scene = Pal4Scene::new_empty();
         let origin = Vec3::new(0., 0., 0.);
         add_enthrall_test_monster(&mut scene, "target", origin, &[0]);
         scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), origin);
-        scene.update_field_monsters(0.125, origin, None, false, None);
+        scene.update_field_monsters(0.125, origin, None, true, None);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
         scene.use_field_skill(&mut field_skill_test_session(ENTHRALL_ROLE, 20), origin);
         for (delta, state) in [
             (4.75, FieldMonsterSkillState::Snared { elapsed: 4.75 }),
@@ -7586,6 +8715,7 @@ mod tests {
     #[test]
     fn snared_chaser_stays_chain_eligible_without_disorder() {
         let mut scene = Pal4Scene::new_empty();
+        install_test_monster_party_context(&mut scene);
         let chaser = Vec3::new(80., 0., 0.);
         let leader = Vec3::new(0., 0., 0.);
         add_enthrall_test_monster(&mut scene, "chaser", chaser, &[1]);
@@ -7595,11 +8725,54 @@ mod tests {
         scene.interrupt_field_monster_pursuit();
         assert!(scene.field_monsters[0].is_snared());
         add_enthrall_test_monster(&mut scene, "primary", leader, &[0]);
+        scene.field_monsters[1].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.field_monsters[1].navigation.target_slot = Some(0);
         let request = scene
             .update_field_monsters(0.125, leader, None, true, None)
             .unwrap();
         assert_eq!(request.source_monster_names, ["primary", "chaser"]);
         assert!(request.monsters.iter().all(|row| row.monster_ab_state == 0));
+    }
+
+    fn install_test_monster_party_context(scene: &mut Pal4Scene) {
+        scene.get_player(0).set_visible(true);
+        let context = Pal4GameContext::create(scene.scene.clone());
+        context
+            .inner::<Pal4GameContext>()
+            .set_player_diameters([40., 30., 20., 10.]);
+        scene.game_context = Some(context);
+    }
+
+    #[test]
+    fn field_skill_contact_uses_retail_length_at_both_radius_boundaries() {
+        let origin = Vec3::new_zeros();
+        for (role, cost, outside, edge, expected) in [
+            (
+                SNARE_ROLE,
+                SNARE_COST,
+                Vec3::new(31.956146, 1.6747507, 24.),
+                Vec3::new(24., 32., 0.),
+                FieldMonsterSkillState::Snared { elapsed: 0. },
+            ),
+            (
+                ENTHRALL_ROLE,
+                ENTHRALL_COST,
+                Vec3::new(119.98173, 2.0942888, 90.),
+                Vec3::new(90., 120., 0.),
+                FieldMonsterSkillState::Enthralled,
+            ),
+        ] {
+            let mut scene = Pal4Scene::new_empty();
+            add_enthrall_test_monster(&mut scene, "outside", outside, &[]);
+            add_enthrall_test_monster(&mut scene, "edge", edge, &[]);
+            scene.use_field_skill(&mut field_skill_test_session(role, cost), origin);
+            scene.update_field_monsters(0.125, origin, None, false, None);
+            assert_eq!(
+                scene.field_monsters[0].skill_state,
+                FieldMonsterSkillState::Normal
+            );
+            assert_eq!(scene.field_monsters[1].skill_state, expected);
+        }
     }
 
     #[test]
@@ -7647,6 +8820,8 @@ mod tests {
             origin: Vec3::new(900., 0., 0.),
             elapsed: 0.,
             consumed: false,
+            effect_tag: None,
+            snare_model: None,
         };
         for role in [1, 3] {
             scene.field_skill_records.push(clear(role));
@@ -7687,10 +8862,13 @@ mod tests {
     #[test]
     fn enthrall_encounter_snapshots_primary_and_chained_sources_before_tail_scans() {
         let mut scene = Pal4Scene::new_empty();
+        install_test_monster_party_context(&mut scene);
         let mut session = field_skill_test_session(ENTHRALL_ROLE, 40);
         let origin = Vec3::new(0., 0., 0.);
         add_enthrall_test_monster(&mut scene, "earlier", Vec3::new(80., 0., 0.), &[3]);
         add_enthrall_test_monster(&mut scene, "primary", origin, &[0, 3]);
+        scene.field_monsters[1].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.field_monsters[1].navigation.target_slot = Some(0);
         add_enthrall_test_monster(&mut scene, "later", Vec3::new(-80., 0., 0.), &[2]);
         scene.field_monsters[2].set_ai_state(FieldMonsterAiState::Chasing);
         add_enthrall_test_monster(&mut scene, "new chase", Vec3::new(100., 0., 0.), &[1]);
@@ -7721,6 +8899,8 @@ mod tests {
             scene.field_monsters[3].ai_state,
             FieldMonsterAiState::Chasing
         );
+        scene.field_monsters[1].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.field_monsters[1].navigation.target_slot = Some(0);
         let next = scene
             .update_field_monsters(0.25, origin, None, true, None)
             .unwrap();
@@ -7736,6 +8916,86 @@ mod tests {
     }
 
     #[test]
+    fn field_monster_leader_handoff_retargets_only_script_visible_chasers() {
+        let mut scene = sloped_field_monster_scene();
+        let old_position = Vec3::new(90., 45., 35.);
+        let new_position = Vec3::new(460., 30., 35.);
+        for (slot, pos) in [(0, old_position), (1, new_position)] {
+            let actor = scene.get_player(slot);
+            actor.set_visible(true);
+            actor.set_position(pos.x, pos.y, pos.z);
+        }
+        let context = Pal4GameContext::create(scene.scene.clone());
+        context
+            .inner::<Pal4GameContext>()
+            .set_player_diameters([100.; 4]);
+        scene.game_context = Some(context);
+        add_enthrall_test_monster(&mut scene, "hidden chaser", old_position, &[0]);
+        scene.field_monsters[1].script_visible = false;
+        {
+            let hidden = &mut scene.field_monsters[1];
+            hidden.set_ai_state(FieldMonsterAiState::Chasing);
+            hidden.navigation.target_slot = Some(0);
+        }
+        scene.update_field_monsters(0.125, old_position, None, true, None);
+        let nav = &scene.field_monsters[0].navigation;
+        assert_eq!(nav.target_slot, Some(0));
+        assert!(nav.route.is_some());
+        let anchor = nav.anchor.unwrap();
+        let elapsed = nav.repath_elapsed;
+
+        scene.set_active_leader(0, 1, false);
+        let nav = &scene.field_monsters[0].navigation;
+        assert_eq!(nav.target_slot, Some(1));
+        assert!(nav.route.is_some());
+        assert_eq!(nav.repath_elapsed, elapsed);
+        assert_eq!(Vec3::sub(&nav.anchor.unwrap(), &anchor).norm(), 0.);
+        assert_eq!(scene.field_monsters[1].navigation.target_slot, Some(0));
+
+        scene.field_monsters[1].script_visible = true;
+        let contact = scene
+            .update_field_monsters(0.125, new_position, None, true, None)
+            .unwrap();
+        assert_eq!(contact.source_monster_names, ["hidden chaser"]);
+        assert_eq!(scene.field_monsters[1].navigation.target_slot, None);
+    }
+
+    #[test]
+    fn field_monster_tick_uses_the_script_flag_not_render_visibility() {
+        let mut scene = Pal4Scene::new_empty();
+        let origin = Vec3::new_zeros();
+        add_enthrall_test_monster(&mut scene, "script-hidden", origin, &[0]);
+        add_enthrall_test_monster(&mut scene, "render-hidden", origin, &[0]);
+        scene.field_monsters[0].script_visible = false;
+        scene.field_monsters[0].contact_script = Some("func7001".into());
+        scene.field_monsters[1].entity.set_visible(false);
+        for monster in &mut scene.field_monsters {
+            monster.set_ai_state(FieldMonsterAiState::Chasing);
+        }
+        let encounter = scene
+            .update_field_monsters(0.125, origin, None, true, None)
+            .unwrap();
+        assert_eq!(encounter.source_monster_names, ["render-hidden"]);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
+    }
+
+    #[test]
+    fn later_monster_can_make_contact_on_the_same_tick_as_pack_alert() {
+        let mut scene = Pal4Scene::new_empty();
+        let leader = Vec3::new(64., 0., 0.);
+        add_enthrall_test_monster(&mut scene, "source", Vec3::new_zeros(), &[]);
+        add_enthrall_test_monster(&mut scene, "recipient", leader, &[0]);
+        scene.field_monsters[0].alert_propagation_radius = 64.;
+        let encounter = scene
+            .update_field_monsters(0.125, leader, None, true, None)
+            .unwrap();
+        assert_eq!(encounter.source_monster_names, ["recipient"]);
+    }
+
+    #[test]
     fn field_monster_alert_uses_the_mst_pack_radius_not_the_detection_radius() {
         let mut scene = Pal4Scene::new_empty();
         let mut add_monster = |name: &str, x: f32, alert_radius, alert_propagation_radius| {
@@ -7745,11 +9005,12 @@ mod tests {
             scene.field_monsters.push(FieldMonster {
                 name: name.into(),
                 entity,
+                script_visible: true,
                 home_position,
                 alert_radius,
                 alert_propagation_radius,
                 chain_radius: 30.,
-                has_script_func: false,
+                contact_script: None,
                 max_pursuit_speed: 150.,
                 monster_ids: vec![],
                 monster_slots: vec![],
@@ -7802,11 +9063,12 @@ mod tests {
         scene.field_monsters.push(FieldMonster {
             name: "monster".into(),
             entity,
+            script_visible: true,
             home_position: Vec3::new(5., 2.5, 35.),
             alert_radius: 500.,
             alert_propagation_radius: 0.,
             chain_radius: 0.,
-            has_script_func: false,
+            contact_script: None,
             max_pursuit_speed: 150.,
             monster_ids: vec![],
             monster_slots: vec![],
@@ -7822,6 +9084,419 @@ mod tests {
             skill_state: Default::default(),
         });
         scene
+    }
+
+    #[test]
+    fn player_movement_monster_contact_is_non_solid_and_uses_player_advantage() {
+        use super::super::combat::EncounterAdvantage;
+        use radiance::utils::ray_casting::RayCaster;
+
+        let mut scene = Pal4Scene::new_empty();
+        let context = Pal4GameContext::create(scene.scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+        session.borrow_mut().state_mut().set_player_locked(false);
+        game.set_session(Rc::downgrade(&session));
+        game.set_player_diameters([40.; 4]);
+        scene.game_context = Some(context.clone());
+        let origin = Vec3::new(0., 0., -100.);
+        add_enthrall_test_monster(&mut scene, "target", origin, &[0]);
+        let actor = scene.get_monster("target").unwrap();
+        actor.update_world_transform(&Transform::new());
+        let mut mesh = RayCaster::new();
+        mesh.add_mesh(
+            vec![
+                Vec3::new(-20., 0., 0.),
+                Vec3::new(20., 0., 0.),
+                Vec3::new(0., 50., 0.),
+            ],
+            vec![0, 1, 2],
+        );
+        game.attach_monster_collision(
+            &actor,
+            vec![super::super::game_context::ActorCollisionAtomic::new(
+                mesh,
+                actor.clone(),
+                Vec3::new(0., 20., 0.),
+                50.,
+            )],
+            true,
+        );
+        game.publish_party_collision_gates(1000.);
+        let from = Vec3::new(0., 0., -130.);
+        let step = Vec3::new(0., 0., 35.);
+        let airborne_center = Vec3::new(from.x, 20., from.z);
+        assert_eq!(
+            game.resolve_flight_step(0, Some(airborne_center), step, true, false)
+                .z,
+            step.z
+        );
+        assert!(game.take_monster_contacts().is_empty());
+        game.resolve_movement_step(0, from, step);
+        assert!(game.take_monster_contacts().is_empty());
+        game.resolve_movement_step(0, from, Vec3::new(0., 0., -1.));
+        assert_eq!(
+            game.resolve_walk_step(0, from, step, false, Some(Vec3::BACK)).z,
+            step.z
+        );
+        let pose = *actor.transform().borrow().matrix();
+        actor
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2);
+        let player = Vec3::add(&from, &step);
+        let encounter = scene
+            .update_field_monsters(0.125, player, Some(Vec3::EAST), false, None)
+            .unwrap();
+        assert_eq!(encounter.source_monster_names, ["target"]);
+        assert_eq!(encounter.config.advantage, EncounterAdvantage::EnemyAmbush);
+        actor.transform().borrow_mut().set_matrix(pose);
+        game.resolve_movement_step(0, from, step);
+        assert!(game.take_monster_contacts().is_empty());
+        game.resolve_movement_step(0, from, Vec3::new(0., 0., -1.));
+        let from = Vec3::new(0., 0., -70.);
+        let step = Vec3::new(0., 0., -35.);
+        let displaced_player = scene.get_player(0);
+        displaced_player.transform().borrow_mut().set_position(&from);
+        game.submit_obstacle_force(0, &displaced_player, step, 0.125);
+        let player = Vec3::add(&from, &step);
+        let encounter = scene
+            .update_field_monsters(0.125, player, Some(Vec3::EAST), true, None)
+            .unwrap();
+        assert_eq!(encounter.config.advantage, EncounterAdvantage::PlayerSneak);
+        scene.set_actor_visible_with_removal(&actor, false);
+        assert!(!game.has_monster_collision(&actor));
+    }
+
+    #[test]
+    fn field_monster_contact_waits_for_leap_owner_without_ending_chase() {
+        use super::super::leap::{GroundLeap, LeapFrame, LeapStep};
+
+        let mut scene = sloped_field_monster_scene();
+        install_test_monster_party_context(&mut scene);
+        let context = scene.game_context.as_ref().unwrap().clone();
+        let game = context.inner::<Pal4GameContext>();
+        let player_pos = Vec3::new(25., 12.5, 35.);
+        let player = scene.get_player(0);
+        player.transform().borrow_mut().set_position(&player_pos);
+        let monster = &mut scene.field_monsters[0];
+        monster.monster_ids.push(2501);
+        monster.set_ai_state(FieldMonsterAiState::Chasing);
+        monster.navigation.target_slot = Some(0);
+
+        assert!(matches!(
+            game.leaps[0].borrow_mut().advance_frame(
+                game,
+                0,
+                player_pos,
+                Vec3::EAST,
+                None,
+                1. / 60.,
+                LeapFrame::Grounded(GroundLeap::Takeoff(0.5)),
+            ),
+            LeapStep::Takeoff
+        ));
+        assert!(
+            scene
+                .update_field_monsters(1. / 60., player_pos, None, true, None)
+                .is_none()
+        );
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Chasing);
+        assert!(scene.field_monsters[0].navigation.route.is_some());
+
+        assert!(game.reset_bound_leap().is_some());
+        assert!(
+            scene
+                .update_field_monsters(1. / 60., player_pos, None, true, None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn field_monster_contact_requires_pursuit_and_uses_model_radius_without_a_y_gate() {
+        for (radius, x, state, expected) in [
+            (14., 32., FieldMonsterAiState::Chasing, true),
+            (14., 32.125, FieldMonsterAiState::Chasing, false),
+            (10., 31., FieldMonsterAiState::Chasing, false),
+            (14., 32., FieldMonsterAiState::Returning, false),
+        ] {
+            let mut scene = Pal4Scene::new_empty();
+            let origin = Vec3::new_zeros();
+            add_enthrall_test_monster(&mut scene, "target", origin, &[0]);
+            scene.field_monsters[0].navigation.radius = Some(radius);
+            let near = Vec3::new(10., 0., 0.);
+            assert!(
+                scene
+                    .update_field_monsters(0.125, near, None, true, None)
+                    .is_none(),
+                "idle contact must alert first"
+            );
+            assert_eq!(
+                scene.field_monsters[0].ai_state,
+                FieldMonsterAiState::Chasing
+            );
+            scene.field_monsters[0].set_ai_state(state);
+            assert_eq!(
+                scene
+                    .update_field_monsters(0.125, Vec3::new(x, 400., 0.), None, true, None)
+                    .is_some(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn field_monster_alert_uses_leader_diameter_and_authored_wall_at_clump_height() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance::{
+            comdef::IStaticMeshComponent,
+            components::mesh::{Geometry, StaticMeshComponent},
+            rendering::SimpleMaterialDef,
+        };
+
+        let mut scene = sloped_field_monster_scene();
+        scene.npc_floor = None;
+        let monster = &mut scene.field_monsters[0];
+        monster.alert_radius = 64.;
+        monster.navigation.local_center = Some(Vec3::new(0., 30., 0.));
+        monster.entity.set_position(0., 0., 0.);
+        let leader = scene.get_player(0);
+        leader.set_visible(true);
+        let context = Pal4GameContext::create(scene.scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([40.; 4]);
+        game.set_player_local_centers([Some(Vec3::new(0., 30., 0.)); 4]);
+        scene.game_context = Some(context);
+        let mut tick = |scene: &mut Pal4Scene, position: Vec3| {
+            leader.set_position(position.x, position.y, position.z);
+            scene.update_field_monsters(0.125, position, None, true, None);
+            let state = scene.field_monsters[0].ai_state;
+            scene.field_monsters[0].set_ai_state(FieldMonsterAiState::Idle);
+            state
+        };
+        let edge = Vec3::new(-64., 39.875, 0.);
+        assert_eq!(tick(&mut scene, edge), FieldMonsterAiState::Chasing);
+        assert_eq!(
+            tick(&mut scene, Vec3::new(-64., 40., 0.)),
+            FieldMonsterAiState::Idle
+        );
+        assert_eq!(
+            tick(&mut scene, Vec3::new(-64.125, 0., 0.)),
+            FieldMonsterAiState::Idle
+        );
+        leader.set_visible(false);
+        assert_eq!(tick(&mut scene, edge), FieldMonsterAiState::Idle);
+        leader.set_visible(true);
+
+        let wall = CoreEntity::create("wall".into(), true);
+        let mesh = Geometry::new(
+            &[
+                Vec3::new(-32., 45., -10.),
+                Vec3::new(-32., 55., 0.),
+                Vec3::new(-32., 45., 10.),
+            ],
+            None,
+            &[],
+            vec![0, 1, 2],
+            SimpleMaterialDef::create2("wall", None),
+        );
+        wall.add_component(
+            IStaticMeshComponent::uuid(),
+            ComRc::from_object(StaticMeshComponent::new(
+                wall.clone(),
+                vec![mesh],
+                Rc::new(UnrenderedFactory(false)),
+            )),
+        );
+        let collision = scene.scene.collision_world();
+        let collision = collision.inner::<CollisionWorldComponent>();
+        collision.attach_static_floor(&wall);
+        assert_eq!(tick(&mut scene, edge), FieldMonsterAiState::Chasing);
+        collision.attach_collider(&wall);
+        assert_eq!(tick(&mut scene, edge), FieldMonsterAiState::Idle);
+
+        add_enthrall_test_monster(&mut scene, "behind wall", edge, &[]);
+        add_enthrall_test_monster(&mut scene, "same side", Vec3::new(20., 0., 0.), &[]);
+        scene.field_monsters[0].alert_propagation_radius = 64.;
+        for other in &mut scene.field_monsters[1..] {
+            other.navigation.local_center = Some(Vec3::new(0., 30., 0.));
+            other.entity.set_visible(false);
+            other.script_visible = false;
+        }
+        assert_eq!(
+            tick(&mut scene, Vec3::new(64., 0., 0.)),
+            FieldMonsterAiState::Chasing
+        );
+        assert_eq!(scene.field_monsters[1].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            scene.field_monsters[2].ai_state,
+            FieldMonsterAiState::Chasing
+        );
+
+        scene.field_monsters[0].chain_radius = 64.;
+        scene.field_monsters[0].navigation.target_slot = Some(0);
+        scene.field_monsters[1].set_ai_state(FieldMonsterAiState::Chasing);
+        for other in &mut scene.field_monsters[1..] {
+            other.script_visible = true;
+            other.monster_ids.push(2501);
+        }
+        let chain = |scene: &Pal4Scene| {
+            scene
+                .collect_field_encounter(0, super::super::combat::EncounterAdvantage::Normal, None)
+                .0
+                .source_monster_names
+        };
+        assert_eq!(chain(&scene), ["monster", "same side"]);
+        scene.field_monsters[0].navigation.target_slot = None;
+        assert_eq!(chain(&scene), ["monster"]);
+    }
+
+    #[test]
+    fn field_monster_pursuit_limit_uses_alert_anchor_and_ignores_sight_after_alert() {
+        for (offset, expected) in [
+            (999., FieldMonsterAiState::Chasing),
+            (1000., FieldMonsterAiState::Returning),
+            (1001., FieldMonsterAiState::Returning),
+        ] {
+            let mut scene = sloped_field_monster_scene();
+            scene.npc_floor = None;
+            let monster = &mut scene.field_monsters[0];
+            let start = Vec3::new(1600., 2., 700.);
+            let actor = monster.entity.clone();
+            actor.transform().borrow_mut().set_position(&start);
+            scene.update_field_monsters(0.125, Vec3::new(1640., 2., 700.), None, true, None);
+            assert_eq!(
+                scene.field_monsters[0].ai_state,
+                FieldMonsterAiState::Chasing
+            );
+            let position = Vec3::new(start.x, 3000., start.z + offset);
+            actor.transform().borrow_mut().set_position(&position);
+            let leader = if offset == 1000. {
+                position // The leash is evaluated before contact.
+            } else {
+                Vec3::new(-1000., 3000., -1000.)
+            };
+            assert!(
+                scene
+                    .update_field_monsters(0.125, leader, None, true, None)
+                    .is_none()
+            );
+            assert_eq!(scene.field_monsters[0].ai_state, expected);
+        }
+    }
+
+    #[test]
+    fn field_monster_return_timeout_uses_chase_age_and_restores_authored_pose() {
+        let mut scene = sloped_field_monster_scene();
+        scene.npc_floor = None;
+        let actor = scene.field_monsters[0].entity.clone();
+        let mut authored = Transform::new();
+        authored
+            .set_position(&Vec3::new(10., 5., 35.))
+            .rotate_axis_angle_local(&Vec3::UP, 0.5);
+        scene.field_monsters[0].navigation.authored_pose = Some((*authored.matrix(), 0.5));
+        scene.field_monsters[0].set_ai_state(FieldMonsterAiState::Chasing);
+        let leader = Vec3::new(900., 0., 0.);
+        scene.update_field_monsters(0.5, leader, None, true, None);
+        actor.set_position(60., 30., 35.);
+        scene.interrupt_field_monster_pursuit();
+
+        scene.update_field_monsters(1.5, leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+        assert_eq!(actor.position_x(), 60.);
+        // The wider sum exceeds the deadline even though it rounds back to 1.5f32.
+        scene.update_field_monsters(f32::EPSILON / 4., leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            actor.transform().borrow().matrix().floats(),
+            authored.matrix().floats()
+        );
+    }
+
+    #[test]
+    fn field_monster_diagonal_leash_and_return_use_retail_distance() {
+        let mut scene = sloped_field_monster_scene();
+        let anchor = Vec3::new(0., 5., 0.);
+        let leader = Vec3::new(-1000., 0., -1000.);
+        let actor = scene.field_monsters[0].entity.clone();
+        scene.npc_floor = None;
+        let place = |x, z| actor.set_position(x, 987., z);
+        place(999.3908, 34.899498);
+        let monster = &mut scene.field_monsters[0];
+        monster.set_ai_state(FieldMonsterAiState::Chasing);
+        monster.navigation.anchor = Some(anchor);
+
+        scene.update_field_monsters(0.125, leader, None, true, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Chasing);
+        place(600., 800.);
+        scene.update_field_monsters(0.125, leader, None, true, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+
+        place(0.049992435, 0.0008726212);
+        scene.update_field_monsters(0.125, leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(Vec3::sub(&actor.transform().borrow().position(), &anchor).norm(), 0.);
+    }
+
+    #[test]
+    fn field_monster_return_projection_miss_leaves_it_pending_until_timeout() {
+        let mut scene = sloped_field_monster_scene();
+        let actor = scene.field_monsters[0].entity.clone();
+        let anchor = Vec3::new(f32::MAX, 5., f32::MAX);
+        assert!(!scene.npc_floor.as_ref().unwrap().can_project(anchor));
+        let authored = *actor.transform().borrow().matrix();
+        scene.field_monsters[0].navigation.authored_pose = Some((authored, 0.));
+        scene.field_monsters[0].set_ai_state(FieldMonsterAiState::Chasing);
+        scene.field_monsters[0].navigation.anchor = Some(anchor);
+        scene.field_monsters[0].navigation.chase_elapsed = 0.5;
+        actor.set_position(60., 30., 35.);
+        scene.interrupt_field_monster_pursuit();
+
+        let leader = Vec3::new(900., 0., 0.);
+        scene.update_field_monsters(0.25, leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+        assert!(scene.field_monsters[0].navigation.route.is_none());
+        assert_eq!(actor.position_x(), 60.);
+        scene.update_field_monsters(1.5, leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(actor.transform().borrow().matrix().floats(), authored.floats());
+    }
+
+    #[test]
+    fn field_monster_finished_route_does_not_settle_outside_anchor_radius() {
+        let mut scene = sloped_field_monster_scene();
+        let actor = scene.field_monsters[0].entity.clone();
+        let anchor = Vec3::new(110., 55., 35.);
+        assert!(scene.npc_floor.as_ref().unwrap().can_project(anchor));
+        let monster = &mut scene.field_monsters[0];
+        monster.set_ai_state(FieldMonsterAiState::Chasing);
+        monster.navigation.anchor = Some(anchor);
+        monster.navigation.chase_elapsed = 2.;
+        actor.set_position(80., 40., 35.);
+        scene.interrupt_field_monster_pursuit();
+
+        let leader = Vec3::new(900., 0., 0.);
+        for _ in 0..60 {
+            scene.update_field_monsters(1. / 60., leader, None, false, None);
+        }
+        let monster = &scene.field_monsters[0];
+        assert_eq!(monster.ai_state, FieldMonsterAiState::Returning);
+        assert!(monster.navigation.route.is_none());
+        assert!(actor.position_x() > 80.);
+        let stopped = actor.transform().borrow().position();
+        assert!(pursuit_distance_xz(stopped, anchor) > FIELD_MONSTER_RETURN_DISTANCE);
+
+        actor.set_position(90., 45., 35.);
+        scene.update_field_monsters(0.125, leader, None, false, None);
+        assert!(scene.field_monsters[0].navigation.route.is_none());
+        assert_eq!(actor.position_x(), 90.);
+        actor.set_position(109.98, 50., 35.);
+        scene.update_field_monsters(0.125, leader, None, false, None);
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            Vec3::sub(&actor.transform().borrow().position(), &anchor).norm(),
+            0.
+        );
     }
 
     #[test]
@@ -7855,12 +9530,65 @@ mod tests {
     }
 
     #[test]
+    fn script_stop_pursuit_returns_chasers_but_does_not_reset_snared_monsters() {
+        let leader = Vec3::new(90., 45., 35.);
+        let xyz = |p: Vec3| [p.x, p.y, p.z];
+        for snared in [false, true] {
+            let mut scene = sloped_field_monster_scene();
+            let actor = scene.field_monsters[0].entity.clone();
+            let anchor = actor.transform().borrow().position();
+            for _ in 0..15 {
+                scene.update_field_monsters(1. / 60., leader, None, true, None);
+            }
+            let mut before = actor.transform().borrow().position();
+            assert!(before.x > anchor.x);
+            if snared {
+                scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), before);
+                scene.update_field_monsters(0.01, leader, None, true, None);
+                assert!(scene.field_monsters[0].is_snared());
+                before = actor.transform().borrow().position();
+            }
+
+            scene.stop_monster_pursuit();
+            let monster = &scene.field_monsters[0];
+            assert!(monster.pursuit_suppressed);
+            assert_eq!(monster.navigation.anchor.map(xyz), Some(xyz(anchor)));
+            assert_eq!(
+                monster.ai_state,
+                if snared {
+                    FieldMonsterAiState::Chasing
+                } else {
+                    FieldMonsterAiState::Returning
+                }
+            );
+            if snared {
+                scene.update_field_monsters(1. / 60., leader, None, true, None);
+                assert_eq!(xyz(actor.transform().borrow().position()), xyz(before));
+            } else {
+                for _ in 0..4 {
+                    scene.update_field_monsters(1. / 60., leader, None, true, None);
+                }
+                assert!(actor.transform().borrow().position().x < before.x);
+                assert!(scene.field_monsters[0].navigation.route.is_some());
+                scene.stop_monster_pursuit();
+                assert!(scene.field_monsters[0].navigation.route.is_some());
+                for _ in 0..60 {
+                    scene.update_field_monsters(1. / 60., leader, None, true, None);
+                }
+                assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+                assert_eq!(xyz(actor.transform().borrow().position()), xyz(anchor));
+            }
+        }
+    }
+
+    #[test]
     fn snare_stops_the_route_before_ordered_overwrites_and_rebuilds_without_moving() {
         let leader = Vec3::new(90., 45., 35.);
         for overwrite in [None, Some(TREASURE_ROLE), Some(ENTHRALL_ROLE)] {
             let mut scene = sloped_field_monster_scene();
             scene.update_field_monsters(0.125, leader, None, true, None);
             assert!(scene.field_monsters[0].navigation.route.is_some());
+            scene.field_monsters[0].navigation.repath_elapsed = 0.375;
             let entity = scene.field_monsters[0].entity.clone();
             let origin = entity.transform().borrow().position();
             scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, 15), origin);
@@ -7868,6 +9596,8 @@ mod tests {
                 scene.use_field_skill(&mut field_skill_test_session(role, ENTHRALL_COST), origin);
             }
             scene.update_field_monsters(0.01, leader, None, true, None);
+            let refresh_age = 0.375_f32 + 0.01;
+            assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age);
             assert_eq!(
                 scene.field_monsters[0].ai_state,
                 FieldMonsterAiState::Chasing
@@ -7890,10 +9620,42 @@ mod tests {
                     FieldMonsterSkillState::Normal
                 );
                 assert!(scene.field_monsters[0].navigation.route.is_some());
+                assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age);
                 for _ in 0..2 {
                     scene.update_field_monsters(0.01, leader, None, true, None);
                 }
                 assert!(entity.transform().borrow().position().x > stopped.x);
+            } else {
+                scene.update_field_monsters(0.01, leader, None, true, None);
+                assert!(scene.field_monsters[0].navigation.route.is_none());
+                assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age + 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn field_monster_failed_refresh_preempts_contact_only_when_due() {
+        let player_pos = Vec3::new(25., 12.5, 35.);
+        for (visible, elapsed, contact) in [
+            (false, FIELD_MONSTER_REPATH_SEC, false),
+            (false, FIELD_MONSTER_REPATH_SEC - 0.125, true),
+            (true, FIELD_MONSTER_REPATH_SEC, true),
+        ] {
+            let mut scene = sloped_field_monster_scene();
+            install_test_monster_party_context(&mut scene);
+            let player = scene.get_player(0);
+            player.set_visible(visible);
+            player.transform().borrow_mut().set_position(&player_pos);
+            let m = &mut scene.field_monsters[0];
+            m.monster_ids.push(2501);
+            m.set_ai_state(FieldMonsterAiState::Chasing);
+            m.navigation.target_slot = Some(0);
+            m.navigation.repath_elapsed = elapsed;
+            let request = scene.update_field_monsters(0.125, player_pos, None, true, None);
+            assert_eq!(request.is_some(), contact);
+            if !contact {
+                assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+                assert!(scene.field_monsters[0].navigation.target_slot.is_none());
             }
         }
     }
@@ -7905,6 +9667,8 @@ mod tests {
         let anchor = monster.transform().borrow().position();
         let island = Vec3::new(475., 5., 35.);
         for _ in 0..3 {
+            scene.update_field_monsters(1. / 60., island, None, true, None);
+            assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
             scene.update_field_monsters(1. / 60., island, None, true, None);
             assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
             assert_eq!(monster.transform().borrow().position().x, anchor.x);
@@ -7983,7 +9747,7 @@ mod tests {
         }
         assert_eq!(
             scene.field_monsters[0].ai_state,
-            FieldMonsterAiState::Returning
+            FieldMonsterAiState::Idle
         );
         assert_eq!(
             entity.transform().borrow().matrix().floats(),
@@ -8041,6 +9805,208 @@ mod tests {
                 .unwrap(),
         );
         s.scene.add_entity(entity);
+    }
+
+    #[test]
+    fn gob_hand_mount_preserves_loaded_prop_and_separates_activation_from_visibility() {
+        let loader =
+            super::super::object_blend::tests::eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let mut scene = Pal4Scene::new_empty();
+        let actor = CoreEntity::create("actor".into(), true);
+        let socket = CoreEntity::create("hook_LHWeapon".into(), true);
+        let right_socket = CoreEntity::create("hook_RHWeapon".into(), true);
+        socket.set_position(80., 50., -60.);
+        actor.attach(socket.clone());
+        actor.attach(right_socket.clone());
+        scene.scene.add_entity(actor.clone());
+
+        let prop = CoreEntity::create("MO005".into(), true);
+        let marker = CoreEntity::create("hook_handShape".into(), true);
+        marker.set_position(0.22496918, -12.265782, 0.10464919);
+        prop.attach(marker.clone());
+        let mut authored = Transform::new();
+        authored.scale_local(&Vec3::new(0.7, 0.7, 0.7));
+        authored.set_position(&Vec3::new(45., -30., 20.));
+        prop.transform().borrow_mut().set_matrix(*authored.matrix());
+        add_test_gob(
+            &scene,
+            prop.clone(),
+            test_gob_entry(),
+            GobObjectType::GENERIC,
+            *authored.matrix(),
+        );
+        scene.scene.load();
+        scene.scene.update(0.);
+
+        scene.attach_gob_hand(&loader, &actor, "MO005", "", true);
+        let mount = *prop.transform().borrow().matrix();
+        let position = prop.transform().borrow().position();
+        assert!(
+            Vec3::sub(&position, &Vec3::new(-0.15747842, 0.07325444, 8.586047)).norm() < 0.00001
+        );
+        assert!(!scene.object_active("MO005") && prop.visible() && !prop.enabled());
+        assert_eq!(prop.children()[0].ptr_value(), marker.ptr_value());
+        assert_eq!(
+            scene.get_object("MO005").unwrap().ptr_value(),
+            prop.ptr_value()
+        );
+        assert_eq!(socket.children()[0].ptr_value(), prop.ptr_value());
+        assert!(
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .all(|root| root.ptr_value() != prop.ptr_value())
+        );
+        actor.set_position(25., 0., 0.);
+        scene.scene.update(0.);
+        let world = prop.world_transform().position();
+        assert!((world.x - (105. + position.x)).abs() < 0.00001);
+
+        scene.attach_gob_hand(&loader, &actor, "missing", "", true);
+        scene.attach_gob_hand(&loader, &actor, "MO005", "", true);
+        assert_eq!(socket.children().len(), 1);
+        assert!(
+            prop.transform()
+                .borrow()
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(mount.floats().iter().flatten())
+                .all(|(a, b)| (a - b).abs() < 0.00001)
+        );
+        scene.enable_object("MO005", false).unwrap();
+        assert!(!prop.visible());
+        scene.enable_object("MO005", true).unwrap();
+        assert!(prop.visible() && scene.object_active("MO005"));
+        scene.reset_object("MO005");
+        assert_eq!(socket.children()[0].ptr_value(), prop.ptr_value());
+        assert_eq!(
+            prop.transform().borrow().matrix().floats(),
+            authored.matrix().floats()
+        );
+
+        scene.detach_gob_hands(&actor);
+        assert!(socket.children().is_empty());
+        assert!(scene.object_active("MO005") && !prop.visible() && !prop.enabled());
+        assert_eq!(
+            prop.transform().borrow().matrix().floats(),
+            authored.matrix().floats()
+        );
+        assert_eq!(prop.children()[0].ptr_value(), marker.ptr_value());
+        scene.enable_object("MO005", true).unwrap();
+        assert!(prop.visible() && prop.enabled());
+
+        scene.attach_gob_hand(&loader, &actor, "MO005", "", false);
+        assert_eq!(right_socket.children()[0].ptr_value(), prop.ptr_value());
+        let right_position = prop.transform().borrow().position();
+        assert!(
+            Vec3::sub(
+                &right_position,
+                &Vec3::new(-position.x, -position.y, position.z)
+            )
+            .norm()
+                < 0.00001
+        );
+        scene.set_script_actor_visible(&actor, false);
+        assert!(right_socket.children().is_empty() && !prop.visible());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 packs; set PAL4_ASSET_ROOT"]
+    fn stock_m20_gob_hand_mount_and_effect_survive_same_prop_rebind() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let pack = |name| packfs::cpk::CpkFs::new(data.join(name)).unwrap();
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/palobject", pack("palobject.cpk"))
+                .mount("/gamedata/scenedata", pack("scenedata.cpk"))
+                .mount(
+                    "/gamedata/PALActor",
+                    mini_fs::LocalFs::new(&data.join("PALActor")),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
+                ),
+        );
+        let scene = Pal4Scene::new_empty();
+        let actor = loader.load_actor("YunTianhe", "101", None).unwrap();
+        let socket = find_eft_socket(&actor, "hook_LHWeapon").unwrap();
+        scene.scene.add_entity(actor.clone());
+        let gob = loader.load_gob("M20", "1Y").unwrap();
+        let entry = gob
+            .entries
+            .into_iter()
+            .find(|entry| entry.name.to_string().unwrap() == "MO005")
+            .unwrap();
+        let prop = loader
+            .load_object(
+                "MO005",
+                &entry.folder.to_string().unwrap(),
+                &entry.file_name.to_string().unwrap(),
+            )
+            .unwrap();
+        let scale = entry
+            .get_common_property(GobCommonProperties::Scale)
+            .unwrap()
+            .value_f32()
+            .unwrap();
+        prop.transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(scale, scale, scale));
+        add_test_gob(
+            &scene,
+            prop.clone(),
+            entry,
+            GobObjectType::GENERIC,
+            *prop.transform().borrow().matrix(),
+        );
+        scene.scene.load();
+        scene.scene.update(0.);
+
+        scene.attach_gob_hand(&loader, &actor, "MO005", "H_080", true);
+        assert_eq!(
+            socket.children().last().unwrap().ptr_value(),
+            prop.ptr_value()
+        );
+        let expected = *find_eft_socket(&prop, "hook_effect")
+            .unwrap()
+            .world_transform()
+            .translate_local(&Vec3::new(0., 1., 1.))
+            .matrix();
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let tag = gob_hand_tag((actor.ptr_value() as usize, true));
+        assert_eq!(
+            effects
+                .player
+                .borrow()
+                .tag_root_frame(&tag)
+                .unwrap()
+                .floats(),
+            expected.floats()
+        );
+        scene.attach_gob_hand(&loader, &actor, "MO005", "", true);
+        assert!(!effects.player.borrow().has_tag(&tag));
+        assert_eq!(
+            effects
+                .player
+                .borrow()
+                .effect_root_frame("H_080")
+                .unwrap()
+                .floats(),
+            expected.floats()
+        );
+        scene.detach_gob_hands(&actor);
+        assert!(!prop.visible() && !scene.object_active("MO005"));
+        assert_eq!(
+            scene.get_object("MO005").unwrap().ptr_value(),
+            prop.ptr_value()
+        );
     }
 
     fn add_reveal_test_object(
@@ -8135,7 +10101,8 @@ mod tests {
         assert_eq!(icons(&scene), [(320., -80.)]);
         tick(&mut scene, 5.);
         assert_eq!(icons(&scene), [(320., -80.)]);
-        tick(&mut scene, 0.25);
+        // A strict overrun expires the first reveal even if the stored age rounds to 10.
+        tick(&mut scene, f32::EPSILON * 2.);
         assert!(icons(&scene).is_empty());
         assert_eq!(scene.field_skill_records.len(), 1);
 
@@ -9856,6 +11823,188 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn player_end_action_waits_for_submitted_actor_after_slot_replacement() {
+        let loader = stock_field_actor_loader();
+        let scene = Pal4Scene::new_empty();
+        let original = loader.load_actor("player", "103", None).unwrap();
+        let replacement = loader.load_actor("player", "103", None).unwrap();
+        let controller = actor_animation_controller(&original).unwrap();
+        let original_actor = controller.inner::<Pal4ActorAnimationController>();
+        scene.scene.add_entity(original.clone());
+        scene.scene.add_entity(replacement.clone());
+        scene.scene.load();
+        scene.players.borrow_mut()[1] = original.clone();
+        original_actor.play_script_action("J02", 1).unwrap();
+        let poll = scene.begin_player_end_action(1).unwrap();
+
+        scene.players.borrow_mut()[1] = replacement.clone();
+        assert!(actor_animation_controller(&replacement).unwrap().animation_completed());
+        assert!(!poll(&scene));
+        scene.scene.update(10.);
+        assert!(poll(&scene));
+        assert_eq!(
+            original_actor.current(),
+            super::super::actor::Pal4ActorAnimation::Idle
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original M09 field assets; set PAL4_ASSET_ROOT"]
+    fn stock_m09_player_movement_queues_callback_without_battle_or_idle_vm() {
+        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
+        let context = Pal4GameContext::create(scene.scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+        session.borrow_mut().state_mut().set_player_locked(false);
+        game.set_session(Rc::downgrade(&session));
+        game.set_player_diameters([40.; 4]);
+        scene.game_context = Some(context.clone());
+        let origin = Vec3::new(0., 0., -100.);
+        let names = ["cloud01", "cloud02"];
+        for name in names {
+            let monster = scene.script_monster(name).unwrap();
+            monster.entity.set_position(origin.x, origin.y, origin.z);
+            monster.entity.update_world_transform(&Transform::new());
+            attach_monster_movement_collision(game, monster);
+            assert!(game.has_monster_collision(&monster.entity));
+        }
+        game.publish_party_collision_gates(1000.);
+        let center = scene.script_monster(names[0]).unwrap().alert_center(origin);
+        let step = Vec3::new(1., 0., 0.);
+        let from = Vec3::new(center.x - 1., center.y - 15., center.z);
+        for _ in names {
+            assert_eq!(game.resolve_movement_step(0, from, step).x, 1.);
+        }
+        assert!(
+            scene
+                .update_field_monsters(0.5, from, None, false, None)
+                .is_none()
+        );
+        assert_eq!(game.take_pending_events(), ["func7001"]);
+        for name in names {
+            let actor = scene.get_monster(name).unwrap();
+            assert!(!game.has_monster_collision(&actor));
+            assert!(!scene.script_monster_visible(name));
+            assert!(actor.visible());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original M09 field assets; set PAL4_ASSET_ROOT"]
+    fn stock_script_only_monster_contact_queues_callback_and_retires() {
+        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
+        let context = Pal4GameContext::create(scene.scene.clone());
+        scene.game_context = Some(context.clone());
+        let game = context.inner::<Pal4GameContext>();
+        let monster = scene
+            .field_monsters
+            .iter_mut()
+            .find(|monster| monster.name == "cloud01")
+            .unwrap();
+        assert_eq!(monster.contact_script.as_deref(), Some("func7001"));
+        assert!(monster.monster_ids.is_empty());
+        monster.set_ai_state(FieldMonsterAiState::Chasing);
+        let actor = monster.entity.clone();
+        let contact = actor.transform().borrow().position();
+        assert!(
+            scene
+                .update_field_monsters(0.5, contact, None, true, None)
+                .is_none()
+        );
+        assert_eq!(game.take_pending_events(), ["func7001"]);
+        assert!(!scene.script_monster_visible("cloud01"));
+        assert!(actor.visible());
+        scene.update_field_monsters(1.25, contact, None, false, None);
+        assert!(actor.visible());
+        scene.update_field_monsters(0.25, contact, None, false, None);
+        assert!(actor.visible(), "fully transparent at the exact deadline");
+        scene.update_field_monsters(0.125, contact, None, false, None);
+        assert!(!actor.visible());
+        assert!(game.take_pending_events().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original M13 field assets; set PAL4_ASSET_ROOT"]
+    fn stock_m13_script_monster_visibility_uses_exact_roster_and_admission() {
+        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M13", "1");
+        for index in 1..=4 {
+            assert!(!scene.script_monster_visible(&format!("key{index:02}")));
+            assert!(scene.script_monster_visible(&format!("m13-09-{index:02}")));
+        }
+        assert!(scene.get_npc("MN006").is_some_and(|npc| npc.visible()));
+        assert!(!scene.script_monster_visible("MN006"));
+        let unregistered = CoreEntity::create("unregistered".into(), true);
+        unregistered.add_tag(TAG_MONSTER);
+        scene.scene.add_entity(unregistered.clone());
+        assert!(scene.script_monster_actor("key01").is_some());
+        for miss in ["KEY01", "MN006", "unregistered"] {
+            assert!(scene.script_monster_actor(miss).is_none());
+        }
+        for reinsert in [false, true] {
+            for miss in ["KEY01", "key0", "key01 ", ""] {
+                scene.set_script_monster_visible(miss, true, reinsert);
+                assert!(!scene.script_monster_visible("key01"));
+            }
+            scene.set_script_monster_visible("MN006", false, reinsert);
+            scene.set_script_monster_visible("unregistered", false, reinsert);
+            assert!(scene.get_npc("MN006").unwrap().visible());
+            assert!(unregistered.visible());
+        }
+        scene.set_script_monster_visible("key01", true, true);
+        assert!(scene.script_monster_visible("key01"));
+        for miss in ["KEY01", "key0", "key01 ", ""] {
+            assert!(!scene.script_monster_visible(miss));
+        }
+        let actor = scene.get_monster("key01").unwrap();
+        actor.set_visible(false);
+        assert!(scene.script_monster_visible("key01"));
+        scene.set_script_monster_visible("key01", false, true);
+        assert!(!scene.script_monster_visible("key01"));
+        scene.set_script_monster_visible("key01", true, false);
+        assert!(scene.script_monster_visible("key01"));
+        let pose = || {
+            let matrix = *actor.transform().borrow().matrix();
+            [matrix[0], matrix[1], matrix[2], matrix[3]]
+        };
+        let authored = pose();
+        let spawn = actor.transform().borrow().position();
+        let relocated = Vec3::add(&spawn, &Vec3::new(20., 10., -30.));
+        let index = scene
+            .field_monsters
+            .iter()
+            .position(|monster| monster.name == "key01")
+            .unwrap();
+        for reinsert in [true, false] {
+            npc_behavior::publish_pose(&actor, relocated, Vec3::EAST);
+            let moved_pose = pose();
+            scene.field_monsters[index].skill_state = FieldMonsterSkillState::Enthralled;
+            scene.set_script_monster_visible("key01", false, reinsert);
+            if reinsert {
+                assert_eq!(pose(), moved_pose);
+                assert_eq!(
+                    scene.field_monsters[index].skill_state,
+                    FieldMonsterSkillState::Enthralled
+                );
+            } else {
+                assert!(Vec3::sub(&actor.transform().borrow().position(), &spawn).norm() < 0.001);
+                actor.transform().borrow_mut().set_position(&relocated);
+                assert_eq!(pose(), moved_pose);
+            }
+            scene.field_monsters[index].skill_state =
+                FieldMonsterSkillState::Snared { elapsed: 2. };
+            scene.set_script_monster_visible("key01", true, reinsert);
+            assert_eq!(pose(), authored);
+            assert_eq!(
+                scene.field_monsters[index].skill_state,
+                FieldMonsterSkillState::Normal
+            );
+        }
+        scene.apply_encounter_result("key01", super::super::combat::BattleOutcome::Victory);
+        assert!(!scene.script_monster_visible("key01"));
+    }
+
+    #[test]
     #[ignore = "requires original M09 NPC assets; set PAL4_ASSET_ROOT"]
     fn npc_reset_dir_requires_both_live_actor_and_authored_yaw() {
         let loader = stock_field_actor_loader();
@@ -10141,6 +12290,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original Q10 NPCs and EFTs; set PAL4_ASSET_ROOT"]
+    fn stock_npc_script_bottom_effect_follows_only_socket_position() {
+        use super::super::combat::presentation::find_eft_socket;
+
+        let loader = stock_field_actor_loader();
+        let mut scene = stage_stock_field_actors_with_loader(loader.clone(), "Q10", "Q10");
+        scene.start_initial_field_effects();
+        let npc = scene.get_npc("4002").unwrap();
+        let hook = find_eft_socket(&npc, "hook_ef_bottom").unwrap();
+        let tag = script_bottom_effect_tag(&npc);
+        let automatic = actor_bottom_effect_tag(&npc);
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let root = || effects.player.borrow().tag_root_frame(&tag);
+        let position_frame = || {
+            *Transform::new()
+                .set_position(&hook.world_transform().position())
+                .matrix()
+        };
+
+        npc.update_world_transform(&Transform::new());
+        scene.attach_script_bottom_effect(&loader, &npc, "H_TL03.2", 257);
+        assert_eq!(root().unwrap().floats(), position_frame().floats());
+        npc.transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 0.6)
+            .set_position(&Vec3::new(40., 20., -17.));
+        npc.update_world_transform(&Transform::new());
+        effects.player.borrow_mut().update(0.016);
+        assert_eq!(root().unwrap().floats(), position_frame().floats());
+
+        scene.attach_script_bottom_effect(&loader, &npc, "H_138_1", -1);
+        assert_eq!(effects.player.borrow().tag_root_frames(&tag).len(), 1);
+        scene.detach_script_bottom_effect(&npc);
+        assert!(root().is_none());
+        assert!(effects.player.borrow().has_tag(&automatic));
+
+        scene.attach_script_bottom_effect(&loader, &npc, "H_TL03.2", -1);
+        scene.set_script_actor_visible(&npc, false);
+        assert!(root().is_none());
+        scene.attach_script_bottom_effect(&loader, &npc, "H_TL03.2", -1);
+        assert!(root().is_none());
+
+        scene.set_script_actor_visible(&npc, true);
+        scene.attach_script_bottom_effect(&loader, &npc, "H_TL03.2", -1);
+        assert!(root().is_some());
+        assert!(scene.delete_script_npc("4002").is_some());
+        assert!(root().is_none());
+    }
+
+    #[test]
     #[ignore = "requires original Q10 NPCs and model-named EFTs; set PAL4_ASSET_ROOT"]
     fn stock_field_npc_bottom_effect_respects_initial_and_scripted_visibility() {
         let scene = stage_stock_field_actors("Q10", "Q10");
@@ -10253,6 +12452,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
+    fn stock_monster_script_bottom_effect_survives_hide_until_explicit_detach() {
+        use super::super::combat::presentation::find_eft_socket;
+
+        let mut scene = stage_stock_field_actors("M09", "1");
+        let monster = scene.script_monster_actor("cloud01").unwrap();
+        assert!(scene.script_monster_actor("CLOUD01").is_none());
+        let hook = find_eft_socket(&monster, "hook_ef_bottom").unwrap();
+        let scripted = script_bottom_effect_tag(&monster);
+        let automatic = actor_bottom_effect_tag(&monster);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+
+        scene.attach_script_bottom_effect(&group.loader, &monster, "H_TL03.2", -1);
+        assert!(group.player.borrow().has_tag(&scripted));
+        scene.set_script_monster_visible("cloud01", false, true);
+        assert!(!group.player.borrow().has_tag(&automatic));
+        scene.attach_script_bottom_effect(&group.loader, &monster, "H_138_1", -1);
+        assert!(group.player.borrow().effect_root_frame("H_138_1").is_none());
+
+        monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(17., 32., -40.));
+        monster.update_world_transform(&Transform::new());
+        scene.tick_field_effects(0.016, &mut |_| {});
+        let expected = Transform::new()
+            .set_position(&hook.world_transform().position())
+            .clone();
+        let root = group.player.borrow().tag_root_frame(&scripted).unwrap();
+        assert_eq!(root.floats(), expected.matrix().floats());
+
+        let hidden = scene.script_monster_actor("cloud01").unwrap();
+        scene.detach_script_bottom_effect(&hidden);
+        assert!(!group.player.borrow().has_tag(&scripted));
+        let neighbor = actor_bottom_effect_tag(&scene.get_monster("cloud02").unwrap());
+        assert!(group.player.borrow().has_tag(&neighbor));
+    }
+
+    #[test]
+    #[ignore = "requires original M09 actors and model-named EFTs; set PAL4_ASSET_ROOT"]
     fn stock_field_monster_bottom_effect_starts_on_insert_and_retires_per_owner() {
         use super::super::combat::presentation::find_eft_socket;
         use radiance::components::mesh::skinned_mesh::ArmatureComponent;
@@ -10439,6 +12677,13 @@ mod tests {
         );
         assert_eq!(armature.animation_tick(), 0.125);
 
+        controller.start_field_monster_idle(false);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+        scene.update_field_monsters(0.125, nearby, None, true, None);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+        assert_eq!(armature.animation_tick(), 0.);
+        component.on_updating(0.125);
+
         let contact = monster.transform().borrow().position();
         scene.interrupt_field_monster_pursuit();
         assert_eq!(
@@ -10460,6 +12705,10 @@ mod tests {
         assert_eq!(controller.current(), Pal4ActorAnimation::Run);
         assert_eq!(armature.animation_tick(), 0.125);
         assert_hook_frame();
+        controller.start_field_monster_idle(false);
+        scene.update_field_monsters(1. / 60., contact, None, false, None);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+        assert_eq!(armature.animation_tick(), 0.);
         scene.update_field_monsters(1., contact, None, false, None);
         scene.update_field_monsters(0.125, contact, None, false, None);
         assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
@@ -10828,7 +13077,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original actors 101/102 and H_TL03.2; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original actors 101/102 and EFTs; set PAL4_ASSET_ROOT"]
     fn stock_player_costume_reload_drains_only_on_model_change() {
         use super::super::object_blend::tests::eft_fixture_loader;
 
@@ -10861,9 +13110,21 @@ mod tests {
             .rotate_axis_angle_local(&Vec3::UP, 0.6);
         party_root.update_world_transform(&Transform::new());
 
+        scene.set_script_player_visible(0, true);
+        scene.attach_script_bottom_effect(&loader, &original, "H_138_1", -1);
+        let bottom_tag = script_bottom_effect_tag(&original);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        assert!(group.player.borrow().has_tag(&bottom_tag));
+        scene.set_script_player_visible(0, false);
+        assert!(group.player.borrow().has_tag(&bottom_tag));
+        scene.detach_script_bottom_effect(&original);
+        assert!(!group.player.borrow().has_tag(&bottom_tag));
+        scene.set_script_player_visible(0, true);
+        scene.attach_script_bottom_effect(&loader, &original, "H_138_1", -1);
+        scene.set_script_player_visible(0, false);
+
         scene.attach_script_hand_effect(&loader, &original, "H_TL03.2", true);
         let tag = script_hand_effect_tag(&original, true);
-        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
         let frame = *group.player.borrow().tag_root_frame(&tag).unwrap().floats();
         assert!(
             scene
@@ -10872,6 +13133,7 @@ mod tests {
                 .is_none()
         );
         assert!(group.player.borrow().has_tag(&tag));
+        assert!(group.player.borrow().has_tag(&bottom_tag));
         assert_eq!(scene.get_player(0).ptr_value(), original.ptr_value());
 
         scene
@@ -10902,6 +13164,13 @@ mod tests {
             replacement.ptr_value()
         );
         assert!(!group.player.borrow().has_tag(&tag));
+        assert!(!group.player.borrow().has_tag(&bottom_tag));
+        assert!(
+            !group
+                .player
+                .borrow()
+                .has_tag(&script_bottom_effect_tag(&replacement))
+        );
         assert_eq!(
             group
                 .player
@@ -11095,7 +13364,7 @@ mod tests {
             (false, false, false),
         ] {
             scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
-            scene.set_script_monster_visible(&actor.name(), visible, reinsert);
+            scene.set_monster_entity_visible(&actor, visible, reinsert);
             assert_eq!(actor.visible(), visible);
             assert_eq!(actor.enabled(), visible);
             assert_eq!(group.player.borrow().has_tag(&left_tag), retains_slot);

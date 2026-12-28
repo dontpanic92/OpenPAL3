@@ -388,11 +388,13 @@ impl IComponentImpl for Pal4PartyController {
                 anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
             }
         }
+        let forward = super::scene::actor_forward(entity.transform().borrow().matrix());
         let resolved = game.resolve_walk_step(
             leader,
             from,
             Vec3::new(step * fx, 0., step * fz),
             selected_zero_delta,
+            Some(forward),
         );
         if game.take_leap_preview_hide(leader) {
             game.leaps[leader].borrow_mut().hide_preview();

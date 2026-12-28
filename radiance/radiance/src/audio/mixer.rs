@@ -449,7 +449,9 @@ impl SoftwareSourceInner {
 
     fn pause(&self) {
         let mut pb = self.playback.lock().unwrap();
-        pb.state = AudioSourceState::Paused;
+        if pb.state == AudioSourceState::Playing {
+            pb.state = AudioSourceState::Paused;
+        }
     }
 
     fn resume(&self) {
@@ -566,7 +568,7 @@ impl SoftwareMixer {
             for weak in sources.iter() {
                 if let Some(src) = weak.upgrade() {
                     if let Ok(mut pb) = src.playback.try_lock() {
-                        let channel_gain = self.channel_volume(pb.channel);
+                        let channel_gain = self.mix.output_gain(pb.channel);
                         pb.mix_into(out, self.sample_rate, &listener, channel_gain);
                     }
                 }
@@ -1136,10 +1138,15 @@ mod tests {
         engine.mixer().render_stereo_f32(&mut out);
         assert!((out[0] - 0.375).abs() < 1e-3, "got {}", out[0]);
 
-        // Live update without calling source.update(): mute music, sound -> 1.0 => 0.5
-        assert!(engine.set_channel_volume(AudioChannel::Music, 0.0));
-        assert!(engine.set_channel_volume(AudioChannel::Sound, 1.0));
+        let mix = engine.audio_mix().unwrap();
+        mix.set_music_muted(true);
+        mix.set_music_muted(true);
         engine.mixer().render_stereo_f32(&mut out);
-        assert!((out[0] - 0.5).abs() < 1e-3, "got {}", out[0]);
+        assert!((out[0] - 0.25).abs() < 1e-3, "got {}", out[0]);
+        assert_eq!(engine.channel_volume(AudioChannel::Music), 0.25);
+
+        mix.set_music_muted(false);
+        engine.mixer().render_stereo_f32(&mut out);
+        assert!((out[0] - 0.375).abs() < 1e-3, "got {}", out[0]);
     }
 }

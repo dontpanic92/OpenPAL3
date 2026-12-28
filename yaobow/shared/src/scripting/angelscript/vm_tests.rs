@@ -785,9 +785,10 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
         function("main", 0),
         function("entry", 1),
     ])));
-    let second_module = Rc::new(RefCell::new(ScriptModule::test_module(vec![function(
-        "entry", 2,
-    )])));
+    let second_module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+        function("entry", 2),
+        function("ENTRY", 99),
+    ])));
     let mut vm = ScriptVm::new(
         Rc::new(RefCell::new(globals)),
         first_module.clone(),
@@ -797,10 +798,11 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
     vm.execute_script_tick(0.1);
     assert!(vm.queue_scene_event("Q05", first_module, "entry"));
     assert!(vm.queue_scene_event("Q05", second_module.clone(), "entry"));
+    assert!(vm.queue_scene_event("q05", second_module.clone(), "ENTRY"));
     assert!(vm.queue_scene_event("Q06", second_module.clone(), "entry"));
     assert!(vm.start_task_script(second_module.clone(), "entry"));
     vm.clear_world_task_scripts();
-    assert_eq!(vm.active_scene_events("Q05"), ["entry"]);
+    assert_eq!(vm.active_scene_events("q05"), ["entry"]);
     assert_eq!(vm.active_scene_events("Q06"), ["entry"]);
     assert_eq!(vm.vm_context(), &[0]);
     vm.execute_script_tick(0.1);

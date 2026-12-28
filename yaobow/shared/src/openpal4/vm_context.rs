@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
@@ -16,7 +16,7 @@ use radiance::{
     utils::{act_drop::ActDrop, interp_value::InterpValue},
 };
 
-use crate::compat::rw::deferred::RwDeferredEntityExt;
+use crate::compat::rw::{animation::RenderWareArmatureExt, deferred::RwDeferredEntityExt};
 use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 use crate::ui::dialog_box::{AvatarPosition, DialogBox};
 
@@ -119,15 +119,16 @@ impl ScriptSounds {
     }
 }
 
-struct BgmVoice {
+pub(super) struct BgmVoice {
     source: Box<dyn AudioMemorySource>,
     gain: f32,
     gain_per_second: f32,
+    has_script_handoff_callback: bool,
     handoff: Option<(std::time::Duration, f32)>,
 }
 
 impl BgmVoice {
-    fn new(mut source: Box<dyn AudioMemorySource>, looping: bool, fade_in: f32) -> Self {
+    pub(super) fn new(mut source: Box<dyn AudioMemorySource>, looping: bool, fade_in: f32) -> Self {
         let fading = bgm_fade_enabled(fade_in);
         let gain = if fading { 0. } else { 1. };
         source.set_gain(gain);
@@ -136,15 +137,16 @@ impl BgmVoice {
             source,
             gain,
             gain_per_second: if fading { fade_in.recip() } else { 0. },
+            has_script_handoff_callback: false,
             handoff: None,
         }
     }
 
     fn handoff_due(&self) -> bool {
-        // Retail polls the cursor in its steady playback state, after its
-        // terminal-status check, not while updating either fade.
+        // Retail polls even when the cursor is paused, but not during a fade
+        // or after the stream reaches its terminal status.
         self.gain_per_second == 0.
-            && self.source.state() == AudioSourceState::Playing
+            && self.source.state() != AudioSourceState::Stopped
             && self.handoff.is_some_and(|(duration, lead)| {
                 self.source
                     .mixed_pass_position()
@@ -152,9 +154,9 @@ impl BgmVoice {
             })
     }
 
-    fn fade_out(&mut self, seconds: f32) -> bool {
+    pub(super) fn fade_out(&mut self, seconds: f32) -> bool {
         if !bgm_fade_enabled(seconds) || self.gain == 0. {
-            self.source.stop();
+            self.stop();
             return false;
         }
         self.gain_per_second = -self.gain / seconds;
@@ -172,7 +174,11 @@ impl BgmVoice {
         (remaining_ms as f64 * f64::from(0.001_f32)) < f64::from(lead)
     }
 
-    fn update(&mut self, delta_sec: f32) -> bool {
+    pub(super) fn stop(&mut self) {
+        self.source.stop();
+    }
+
+    pub(super) fn update(&mut self, delta_sec: f32) -> bool {
         self.source.update();
         if self.source.state() == AudioSourceState::Stopped {
             return false;
@@ -324,6 +330,9 @@ pub struct Pal4VmContext {
     current_player_movements: Vec<CurrentPlayerMovement>,
     npc_flights: HashMap<String, NpcFlight>,
     end_move_waiters: Vec<EndMoveWaiter>,
+    object_action_waits: HashMap<String, Weak<Cell<bool>>>,
+    retained_object_cycle_tasks: HashMap<String, ComRc<IEntity>>,
+    actor_action_waits: HashMap<(bool, String), Weak<Cell<bool>>>,
     npc_floor_diameter: Option<f32>,
     /// Shared per-actor yaw-rotation targets. Same ownership model as
     /// [`moving_entities`].
@@ -487,7 +496,7 @@ impl ActorBlend {
         let mut blend = Self::new(entity, duration, visible);
         let completed = blend.completed.clone();
         blend.start(scene);
-        if !duration.is_finite() || duration <= 0. || fast_forward {
+        if !duration.is_finite() || fast_forward {
             blend.finish(scene);
         } else {
             // These native tasks have no replacement key, even on the same actor.
@@ -519,6 +528,7 @@ impl ActorBlend {
         if self.visible {
             scene.set_actor_visible_with_removal(&self.entity, true);
             Pal4Scene::start_monster_idle(&self.entity, true);
+            scene.rebind_monster_placement(&self.entity);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
@@ -562,7 +572,7 @@ struct GobScaleTask {
     from: Vec3,
     target: f32,
     duration: f32,
-    elapsed: f64,
+    elapsed: f32,
     completed: Rc<Cell<bool>>,
 }
 
@@ -582,10 +592,16 @@ impl GobScaleTask {
             .all(|s| s.is_finite() && s > 0.)
     }
 
-    fn advance(&mut self, dt: f32) -> bool {
-        self.elapsed = (self.elapsed + f64::from(dt)).min(f64::from(self.duration));
-        let progress = (self.elapsed / f64::from(self.duration)) as f32;
-        let scale = |start| start * (1. - progress) + self.target * progress;
+    fn advance(&mut self, dt: f32, publish: bool) -> bool {
+        let done = super::native_math::advance_linear_clock(&mut self.elapsed, self.duration, dt);
+        if !publish {
+            return done;
+        }
+        let scale = super::native_math::linear_interpolate(
+            self.from,
+            Vec3::new(self.target, self.target, self.target),
+            self.elapsed / self.duration,
+        );
         let transform = self.object.transform();
         let mut transform = transform.borrow_mut();
         let current = Self::basis_lengths(transform.matrix());
@@ -594,15 +610,15 @@ impl GobScaleTask {
             return true;
         }
         transform.scale_local(&Vec3::new(
-            scale(self.from.x) / current.x,
-            scale(self.from.y) / current.y,
-            scale(self.from.z) / current.z,
+            scale.x / current.x,
+            scale.y / current.y,
+            scale.z / current.z,
         ));
         drop(transform);
         self.object
             .inner::<radiance::scene::CoreEntity>()
             .mark_deferred_frame();
-        self.elapsed == f64::from(self.duration)
+        done
     }
 }
 
@@ -705,6 +721,7 @@ impl ScriptVm<Pal4VmContext> {
             .set_audio_listener_position(Some(listener_target));
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
+        app.scene.borrow().publish_party_collision_gates();
         // The native GUI pulse follows the field update, including the EFT
         // manager. A timeout hides the window now but settles on the next poll.
         app.session.borrow_mut().advance_poetry(delta_sec);
@@ -804,6 +821,9 @@ impl Pal4VmContext {
             current_player_movements: Vec::new(),
             npc_flights: HashMap::new(),
             end_move_waiters: Vec::new(),
+            object_action_waits: HashMap::new(),
+            retained_object_cycle_tasks: HashMap::new(),
+            actor_action_waits: HashMap::new(),
             npc_floor_diameter: None,
             rotating_entities,
             session,
@@ -851,10 +871,14 @@ impl Pal4VmContext {
             return None;
         }
         let scene = self.scene.borrow();
-        let Some(object) = scene.get_object(name).filter(gob_scale_model_loaded) else {
-            log::warn!("giGOBScale: missing or unloaded object '{name}'");
+        let Some(object) = scene.get_object(name) else {
+            log::warn!("giGOBScale: missing object '{name}'");
             return None;
         };
+        if !scene.object_active(name) {
+            log::debug!("giGOBScale: object '{name}' is not registered");
+            return None;
+        }
         let from = GobScaleTask::basis_lengths(object.transform().borrow().matrix());
         if !GobScaleTask::usable_basis(&from) {
             log::warn!("giGOBScale: '{name}' has no usable scale basis");
@@ -879,7 +903,7 @@ impl Pal4VmContext {
                 scene
                     .get_object(&task.object.name())
                     .is_some_and(|object| object.ptr_value() == task.object.ptr_value())
-                    && !task.advance(dt)
+                    && !task.advance(dt, gob_scale_model_loaded(&task.object))
             });
         }
     }
@@ -1179,15 +1203,23 @@ impl Pal4VmContext {
         &mut self,
         player: i32,
         target_deg: f32,
-    ) -> Option<usize> {
-        let scene = self.scene.borrow();
-        let (slot, entity) = indexed_facing_player(&scene, player)?;
-        let (turn, active) = RotatingEntity::indexed_set_dir(entity, target_deg);
+    ) -> Option<Rc<Cell<bool>>> {
+        let (slot, entity) = indexed_facing_player(&self.scene.borrow(), player)?;
+        self.submit_indexed_player_turn(slot, entity, target_deg)
+    }
+
+    fn submit_indexed_player_turn(
+        &mut self,
+        slot: usize,
+        entity: ComRc<IEntity>,
+        target_deg: f32,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (turn, active) = RotatingEntity::explicit_yaw_turn(entity, target_deg);
+        let done = turn.yaw_arc.as_ref()?.done.clone();
         if active {
             turn.play_yaw_arc_animation(true);
-            scene.clear_field_weapons(slot);
+            self.scene.borrow().clear_field_weapons(slot);
         }
-        drop(scene);
         let previous = self.rotating_entities.borrow_mut().insert(
             RotationKey::Player(slot),
             turn,
@@ -1197,10 +1229,10 @@ impl Pal4VmContext {
         {
             previous.blend_turn_to_idle();
         }
-        Some(slot)
+        Some(done)
     }
 
-    pub(super) fn turn_current_player_to_gob(&mut self, name: &str) -> Option<usize> {
+    pub(super) fn turn_current_player_to_gob(&mut self, name: &str) -> Option<Rc<Cell<bool>>> {
         let player = self.map_player(-1);
         let scene = self.scene.borrow();
         let Some(entity) = scene.try_get_player(player) else {
@@ -1216,7 +1248,9 @@ impl Pal4VmContext {
             &entity.transform().borrow().position(),
         );
         let turn = RotatingEntity::toward_gob(entity, offset);
-        if turn.yaw_arc.as_ref().is_some_and(|arc| arc.span > 0.) {
+        let task = turn.yaw_arc.as_ref()?;
+        let done = task.done.clone();
+        if task.arc.span > 0. {
             turn.play_yaw_arc_animation(true);
             scene.clear_field_weapons(player);
         }
@@ -1230,24 +1264,29 @@ impl Pal4VmContext {
         {
             previous.blend_turn_to_idle();
         }
-        Some(player)
+        Some(done)
     }
 
-    pub fn player_rotating(&self, player: i32) -> bool {
-        let mapped = self.map_player(player);
-        self.rotating_entities
-            .borrow()
-            .contains_key(&RotationKey::Player(mapped))
+    pub(super) fn npc_rotate_to(&mut self, name: &str, target_deg: f32) -> Option<Rc<Cell<bool>>> {
+        let entity = self.scene.borrow().get_npc(name)?;
+        self.submit_npc_yaw_turn(name, entity, target_deg)
     }
 
-    pub(super) fn npc_rotate_to(&mut self, name: &str, target_deg: f32) -> bool {
-        let Some(entity) = self.scene.borrow().get_npc(name) else {
-            return false;
-        };
-
+    fn submit_npc_yaw_turn(
+        &mut self,
+        name: &str,
+        entity: ComRc<IEntity>,
+        target_deg: f32,
+    ) -> Option<Rc<Cell<bool>>> {
         let turn = RotatingEntity::npc_set_dir(entity, target_deg);
-        if !turn.aligned_npc_turn {
-            self.npc_play_animation(name, Pal4ActorAnimation::Walk);
+        let done = turn.yaw_arc.as_ref()?.done.clone();
+        if turn.has_active_npc_turn()
+            && let Some(controller) = actor_animation_controller(&turn.entity)
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_script_facing_turn()
+        {
+            log::warn!("PAL4 NPC turn: {name:?} could not select C02 or Z02: {error:#}");
         }
         if let Some(previous) = self.npc_flights.remove(name) {
             previous.interrupt();
@@ -1257,17 +1296,11 @@ impl Pal4VmContext {
             turn,
         );
         if let Some(previous) = previous
-            && previous.facing.is_some()
+            && (previous.facing.is_some() || previous.has_active_npc_turn())
         {
             previous.blend_turn_to_idle();
         }
-        true
-    }
-
-    pub fn npc_rotating(&self, name: &str) -> bool {
-        self.rotating_entities
-            .borrow()
-            .contains_key(&RotationKey::Npc(name.to_string()))
+        Some(done)
     }
 
     pub(super) fn run_gob_to_party_field_claim(
@@ -1479,10 +1512,15 @@ impl Pal4VmContext {
         player: i32,
         duration: f32,
         visible: bool,
-    ) -> Rc<Cell<bool>> {
-        let player = self.map_player(player);
-        let entity = self.scene.borrow().get_player(player);
-        self.blend_actor(entity, duration, visible)
+    ) -> Option<Rc<Cell<bool>>> {
+        let entity = usize::try_from(player)
+            .ok()
+            .and_then(|slot| self.scene.borrow().try_get_player(slot));
+        let Some(entity) = entity else {
+            log::warn!("PAL4 player blend: invalid party slot {player}");
+            return None;
+        };
+        Some(self.blend_actor(entity, duration, visible))
     }
 
     pub(crate) fn blend_npc(
@@ -1501,7 +1539,7 @@ impl Pal4VmContext {
         duration: f32,
         visible: bool,
     ) -> Option<Rc<Cell<bool>>> {
-        let entity = self.scene.borrow().get_monster(name)?;
+        let entity = self.scene.borrow().script_monster_actor(name)?;
         Some(self.blend_actor(entity, duration, visible))
     }
 
@@ -1543,7 +1581,7 @@ impl Pal4VmContext {
         // its own (now hidden) entity — manifesting as "invisible
         // walls" or "phasing through walls" after a leader switch.
         self.scene
-            .borrow()
+            .borrow_mut()
             .set_active_leader(previous, leader, in_team);
         if let Some(game) = self.scene.borrow().game_context.as_ref() {
             game.inner::<super::game_context::Pal4GameContext>()
@@ -1681,11 +1719,40 @@ impl Pal4VmContext {
             .set_position(&pos);
     }
 
-    pub(super) fn set_script_player_pos(&mut self, player: i32, pos: &Vec3) {
-        self.set_player_pos(player, pos);
-        if let Some(game) = &self.scene.borrow().game_context {
+    pub(super) fn set_script_player_pos(&mut self, player: Option<usize>, pos: &Vec3) {
+        let slot = player.unwrap_or_else(|| self.leader());
+        let scene = self.scene.borrow();
+        let Some(entity) = scene.try_get_player(slot) else {
+            log::warn!("PAL4 scripted player position: invalid party slot {slot}");
+            return;
+        };
+        let controller = actor_animation_controller(&entity);
+        let published_pos = {
+            let transform = entity.transform();
+            let mut transform = transform.borrow_mut();
+            if controller.is_some() {
+                transform.set_position(pos);
+            }
+            transform.position()
+        };
+        if let Some(game) = &scene.game_context {
             game.inner::<super::game_context::Pal4GameContext>()
-                .refresh_script_position_surface(self.map_player(player), *pos);
+                .refresh_script_position_surface(slot, published_pos);
+        }
+        if let Some(controller) = controller
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_script_position_idle()
+        {
+            log::warn!("PAL4 scripted player position: slot {slot} has no usable C01: {error:#}");
+        }
+        let key = ActorId::Player(slot);
+        let mut moving = self.moving_entities.borrow_mut();
+        if moving.get_mut(&key).is_some_and(|movement| {
+            movement.entity.ptr_value() == entity.ptr_value()
+                && movement.interrupt_player_route_key(player.is_none())
+        }) {
+            moving.remove(&key);
         }
     }
 
@@ -1790,19 +1857,75 @@ impl Pal4VmContext {
             .position()
     }
 
-    pub fn player_to(&mut self, player: i32, target: &Vec3, run: bool) {
-        self.start_player_tween(player, target, run, false);
+    pub(super) fn player_to(
+        &mut self,
+        player: usize,
+        target: &Vec3,
+        run: bool,
+    ) -> Option<Rc<Cell<bool>>> {
+        self.start_player_tween(player, target, run, false, false)
     }
 
-    pub(super) fn player_back_to(&mut self, player: i32, target: &Vec3) {
-        self.start_player_tween(player, target, false, true);
+    pub(super) fn player_back_to(
+        &mut self,
+        player: usize,
+        target: &Vec3,
+    ) -> Option<Rc<Cell<bool>>> {
+        self.start_player_tween(player, target, false, true, false)
     }
 
-    fn start_player_tween(&mut self, player: i32, target: &Vec3, run: bool, reverse_facing: bool) {
-        let mapped_player = self.map_player(player);
-        let entity = self.scene.borrow().get_player(mapped_player);
+    pub(super) fn current_player_walk_to(&mut self, target: &Vec3) -> Option<Rc<Cell<bool>>> {
+        self.start_player_tween(self.leader(), target, false, false, true)
+    }
 
-        let moving_entity = MovingEntity::player_tween(entity, *target, run, reverse_facing);
+    fn start_player_tween(
+        &mut self,
+        player: usize,
+        target: &Vec3,
+        run: bool,
+        reverse_facing: bool,
+        current_player_key: bool,
+    ) -> Option<Rc<Cell<bool>>> {
+        let scene = self.scene.borrow();
+        let entity = scene.try_get_player(player)?;
+        if scene.game_context.is_some() && scene.npc_floor.is_none() {
+            log::warn!("PAL4 scripted party move: no floor navigation for slot {player}");
+            return None;
+        }
+
+        let mut moving_entity =
+            MovingEntity::player_tween(entity.clone(), *target, run, reverse_facing);
+        let done = Rc::new(Cell::new(false));
+        if let Some(floor) = &scene.npc_floor {
+            let Some(radius) = scene
+                .game_context
+                .as_ref()
+                .map(|game| game.inner::<Pal4GameContext>().player_diameters()[player] * 0.5)
+                .filter(|radius| radius.is_finite() && *radius > 0.)
+            else {
+                log::warn!("PAL4 scripted party move: missing navigation radius for slot {player}");
+                return None;
+            };
+            let start = entity.transform().borrow().position();
+            if !moving_entity.route_player(floor, start, radius, run) {
+                retire_player_route_after_rejection(
+                    &mut self.moving_entities.borrow_mut(),
+                    player,
+                    &entity,
+                    floor,
+                    *target,
+                );
+                log::warn!(
+                    "PAL4 scripted party move: no floor route for slot {player} to {target:?}"
+                );
+                return None;
+            }
+            if let Some(route) = &mut moving_entity.player_route {
+                route.waits[usize::from(current_player_key)] = Some(ActorTaskWait(done.clone()));
+            }
+        } else {
+            moving_entity.move_wait = Some(ActorTaskWait(done.clone()));
+        }
 
         let animation = if run {
             Pal4ActorAnimation::Run
@@ -1810,20 +1933,13 @@ impl Pal4VmContext {
             Pal4ActorAnimation::Walk
         };
 
-        self.scene
-            .borrow()
-            .start_script_player_motion(mapped_player, animation);
-        self.moving_entities
-            .borrow_mut()
-            .insert(ActorId::Player(mapped_player), moving_entity);
-    }
-
-    pub fn player_moving(&mut self, player: i32) -> bool {
-        let player = self.map_player(player);
-        self.moving_entities
-            .borrow()
-            .get(&ActorId::Player(player))
-            .is_some_and(|movement| !movement.cancelled)
+        scene.start_script_player_motion(player, animation);
+        install_player_movement(
+            &mut self.moving_entities.borrow_mut(),
+            player,
+            moving_entity,
+        );
+        Some(done)
     }
 
     pub(super) fn start_current_player_movement(
@@ -1833,12 +1949,19 @@ impl Pal4VmContext {
     ) -> Option<Rc<Cell<bool>>> {
         let player = self.map_player(-1);
         let scene = self.scene.borrow();
-        let Some(controller) = scene.get_player_controller(player) else {
+        let actor = scene.try_get_player(player)?;
+        if !actor.visible() {
+            return None;
+        }
+        let Some(controller) = actor_animation_controller(&actor) else {
             log::debug!("giPlayerCurrentMovement: party slot {player} has no actor controller");
             return None;
         };
-        if controller.current() != Pal4ActorAnimation::Idle {
-            controller.play_default();
+        if let Err(error) = controller
+            .inner::<Pal4ActorAnimationController>()
+            .prepare_timed_player_move()
+        {
+            log::warn!("giPlayerCurrentMovement: could not select C01 for slot {player}: {error:#}");
         }
         if !duration.is_finite() || duration <= 0.0 {
             log::warn!("giPlayerCurrentMovement: invalid duration {duration}");
@@ -1848,30 +1971,17 @@ impl Pal4VmContext {
             log::warn!("giPlayerCurrentMovement: non-finite target {target:?}");
             return None;
         }
-        let position = TimedActorPosition::new(
-            scene.get_player(player).transform().borrow().position(),
-            target,
-            duration,
-        );
+        let start = actor.transform().borrow().position();
+        let position = TimedActorPosition::new(start, target, duration);
         let done = position.done.clone();
-        self.current_player_movements.push(CurrentPlayerMovement {
-            player,
-            position,
-        });
+        self.current_player_movements
+            .push(CurrentPlayerMovement { actor, position });
         Some(done)
     }
 
     pub(super) fn tick_timed_actor_positions(&mut self, delta_sec: f32) {
-        let scene = self.scene.borrow();
-        self.current_player_movements.retain_mut(|movement| {
-            let position = movement.position.advance(delta_sec);
-            scene
-                .get_player(movement.player)
-                .transform()
-                .borrow_mut()
-                .set_position(&position);
-            !movement.position.done.get()
-        });
+        self.current_player_movements
+            .retain_mut(|movement| movement.tick(delta_sec));
         self.npc_flights.retain(|_, flight| flight.tick(delta_sec));
     }
 
@@ -1912,53 +2022,54 @@ impl Pal4VmContext {
     pub(super) fn start_player_end_move(&mut self, player: Option<i32>) -> Option<Rc<Cell<bool>>> {
         let slot = player.map_or_else(|| self.map_player(-1), |id| id as usize);
         let scene = self.scene.borrow();
-        if scene.try_get_player(slot).is_none() {
+        let Some(entity) = scene.try_get_player(slot) else {
             log::warn!("PAL4 EndMove: invalid party slot {slot}");
             return None;
-        }
+        };
         scene.clear_field_weapons(slot);
         drop(scene);
-        Some(self.start_end_move(ActorId::Player(slot), player.is_none()))
+        Some(self.start_end_move(ActorId::Player(slot), entity, player.is_none()))
     }
 
     pub(super) fn start_npc_end_move(&mut self, name: String) -> Option<Rc<Cell<bool>>> {
-        if self.scene.borrow().get_npc(&name).is_none() {
+        let Some(entity) = self.scene.borrow().get_npc(&name) else {
             log::debug!("giNpcEndMove: no NPC named {name:?}");
             return None;
-        }
-        Some(self.start_end_move(ActorId::Npc(name), false))
+        };
+        Some(self.start_end_move(ActorId::Npc(name), entity, false))
     }
 
-    fn start_end_move(&mut self, actor: ActorId, current_player: bool) -> Rc<Cell<bool>> {
+    fn start_end_move(
+        &mut self,
+        actor: ActorId,
+        entity: ComRc<IEntity>,
+        current_player: bool,
+    ) -> Rc<Cell<bool>> {
         EndMoveWaiter::schedule(
             &mut self.end_move_waiters,
             &mut self.moving_entities.borrow_mut(),
             actor,
+            entity,
             current_player,
         )
     }
 
-    pub(super) fn has_end_move_waiter(&self, actor: &ActorId) -> bool {
+    pub(super) fn has_end_move_waiter(&self, actor: &ActorId, entity: &ComRc<IEntity>) -> bool {
         self.end_move_waiters
             .iter()
-            .any(|waiter| &waiter.actor == actor)
+            .any(|waiter| &waiter.actor == actor && waiter.entity.ptr_value() == entity.ptr_value())
     }
 
     pub(super) fn tick_end_move_waiters(&mut self) {
-        let scene = self.scene.borrow();
         let moving = self.moving_entities.borrow();
         self.end_move_waiters.retain(|waiter| {
-            waiter.poll(&moving, |actor| {
-                let controller = match actor {
-                    ActorId::Player(slot) => scene.get_player_controller(*slot),
-                    ActorId::Npc(name) => scene.get_npc_controller(name),
-                };
-                if let Some(controller) = controller
+            waiter.poll(&moving, |entity| {
+                if let Some(controller) = actor_animation_controller(entity)
                     && let Err(error) = controller
                         .inner::<Pal4ActorAnimationController>()
                         .play_end_move_idle()
                 {
-                    log::warn!("PAL4 EndMove: {actor:?} could not select C01 or Z01: {error:#}");
+                    log::warn!("PAL4 EndMove: {:?} could not select C01 or Z01: {error:#}", waiter.actor);
                 }
             })
         });
@@ -2069,18 +2180,14 @@ impl Pal4VmContext {
         let mut moving = self.moving_entities.borrow_mut();
         let Some(route) = floor.route(start, target, radius) else {
             log::warn!("{host}: NPC {name:?} has no floor route to {target:?}");
-            if (matches!(motion, ScriptNpcGroundMotion::Run) || floor.can_project(target))
-                && let Some(previous) = moving
-                    .get_mut(&key)
-                    .filter(|m| m.entity.ptr_value() == entity.ptr_value())
-            {
-                previous.npc_walk = Some(NpcWalkPhase::Arrived);
-            }
+            retire_npc_ground_move_after_rejection(&mut moving, &key, &entity, floor, target);
             return None;
         };
         let (primary, animation) = match motion {
             ScriptNpcGroundMotion::Run => ("C03", Pal4ActorAnimation::Run),
-            ScriptNpcGroundMotion::Back => ("C02", Pal4ActorAnimation::Walk),
+            ScriptNpcGroundMotion::Walk | ScriptNpcGroundMotion::Back => {
+                ("C02", Pal4ActorAnimation::Walk)
+            }
         };
         if let Err(error) = controller.play_script_ground_move(primary, animation) {
             log::warn!("{host}: NPC {name:?} could not select {primary} or Z02: {error:#}");
@@ -2096,21 +2203,24 @@ impl Pal4VmContext {
         ))
     }
 
-    pub(super) fn npc_walk_to(&mut self, name: &str, target: &Vec3) {
+    pub(super) fn npc_walk_to(&mut self, name: &str, target: &Vec3) -> Option<Rc<Cell<bool>>> {
         let scene = self.scene.borrow();
         let Some(entity) = scene.get_npc(name) else {
-            return;
+            log::debug!("giNpcWalkTo: no NPC named {name:?}");
+            return None;
         };
+        if scene.game_context.is_some() && scene.npc_floor.is_none() {
+            log::warn!("giNpcWalkTo: no floor navigation for NPC {name:?}");
+            return None;
+        }
+        let controller = actor_animation_controller(&entity);
         let actor = ActorId::Npc(name.to_string());
         let start = entity.transform().borrow().position();
         let authored = scene.has_npc_pedestrian(&entity);
         let mut npc_walk = Some(NpcWalkPhase::Queued(authored.then_some(start)));
         if let Some(floor) = &scene.npc_floor
-            && scene
-                .game_context
-                .as_ref()
-                .is_some_and(|game| game.inner::<Pal4GameContext>().has_npc_bsp())
-            && let Some(controller) = actor_animation_controller(&entity)
+            && scene.game_context.is_some()
+            && let Some(controller) = &controller
         {
             let (model, loader) = controller
                 .inner::<Pal4ActorAnimationController>()
@@ -2118,16 +2228,45 @@ impl Pal4VmContext {
             if let Some((_, radius)) = loader.actor_local_sphere(model) {
                 let Some(route) = floor.route(start, *target, radius) else {
                     log::warn!("PAL4 NPC WalkTo: no floor route for {name:?} to {target:?}");
-                    drop(scene);
-                    self.moving_entities.borrow_mut().remove(&actor);
-                    self.npc_play_animation(name, Pal4ActorAnimation::Idle);
-                    return;
+                    retire_npc_ground_move_after_rejection(
+                        &mut self.moving_entities.borrow_mut(),
+                        &actor,
+                        &entity,
+                        floor,
+                        *target,
+                    );
+                    return None;
                 };
                 npc_walk = Some(NpcWalkPhase::Routed(floor.clone(), route));
             }
         }
+        if let Some(controller) = controller
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_script_ground_move("C02", Pal4ActorAnimation::Walk)
+        {
+            log::warn!("giNpcWalkTo: NPC {name:?} could not select C02 or Z02: {error:#}");
+        }
         drop(scene);
 
+        let mut moving = self.moving_entities.borrow_mut();
+        if moving
+            .get(&actor)
+            .is_some_and(|previous| previous.entity.ptr_value() == entity.ptr_value())
+            && let Some(NpcWalkPhase::Routed(floor, route)) = npc_walk
+        {
+            return Some(schedule_npc_ground_move(
+                &mut moving,
+                actor,
+                entity,
+                *target,
+                floor,
+                route,
+                ScriptNpcGroundMotion::Walk,
+            ));
+        }
+
+        let done = Rc::new(Cell::new(false));
         let moving_entity = MovingEntity {
             entity,
             target: target.clone(),
@@ -2136,25 +2275,18 @@ impl Pal4VmContext {
             npc_walk,
             npc_ground: None,
             cancelled: false,
+            move_wait: Some(ActorTaskWait(done.clone())),
+            player_route: None,
         };
 
-        self.npc_play_animation(name, Pal4ActorAnimation::Walk);
-        self.moving_entities
-            .borrow_mut()
-            .insert(actor, moving_entity);
+        moving.insert(actor, moving_entity);
+        Some(done)
     }
 
     pub(super) fn poll_npc_ground_moves(&mut self) {
-        self.moving_entities.borrow_mut().retain(|_, movement| {
-            if let Some(task) = &movement.npc_ground
-                && matches!(movement.npc_walk, Some(NpcWalkPhase::Arrived))
-            {
-                finish_npc_ground_move(&movement.entity, task.motion);
-                false
-            } else {
-                true
-            }
-        });
+        self.moving_entities
+            .borrow_mut()
+            .retain(|_, movement| movement.poll_npc_ground_move());
     }
 
     fn tick_scripted_npc_walks(&mut self, dt: f32) {
@@ -2192,6 +2324,7 @@ impl Pal4VmContext {
                     }
                 }
                 NpcWalkPhase::Moving(position) => NpcWalkPhase::Moving(position),
+                NpcWalkPhase::Interrupted => NpcWalkPhase::Interrupted,
                 NpcWalkPhase::Routed(floor, mut route) => {
                     let Some(game) = &scene.game_context else {
                         let host = movement
@@ -2216,23 +2349,28 @@ impl Pal4VmContext {
                             NpcWalkPhase::Arrived
                         }
                         RouteUpdate::Finished => {
-                            finished.push(name.clone());
+                            finished.push((name.clone(), movement.entity.clone()));
                             return false;
                         }
                     }
                 }
                 NpcWalkPhase::Arrived if movement.npc_ground.is_some() => NpcWalkPhase::Arrived,
                 NpcWalkPhase::Arrived => {
-                    finished.push(name.clone());
+                    finished.push((name.clone(), movement.entity.clone()));
                     return false;
                 }
             });
             true
         });
         drop(scene);
-        for npc in finished {
-            if !self.has_end_move_waiter(&ActorId::Npc(npc.clone())) {
-                self.npc_play_animation(&npc, Pal4ActorAnimation::Idle);
+        for (name, entity) in finished {
+            if !self.has_end_move_waiter(&ActorId::Npc(name.clone()), &entity)
+                && let Some(controller) = actor_animation_controller(&entity)
+                && let Err(error) = controller
+                    .inner::<Pal4ActorAnimationController>()
+                    .play_script_ground_idle()
+            {
+                log::warn!("giNpcWalkTo: NPC {name:?} could not select C01 or Z01: {error:#}");
             }
         }
     }
@@ -2263,6 +2401,22 @@ impl Pal4VmContext {
         Some(self.start_facing_turn(RotationKey::Player(slot), actor, target, Some(slot)))
     }
 
+    pub(super) fn start_player_facing_current_player(
+        &mut self,
+        source: i32,
+    ) -> Option<Rc<Cell<bool>>> {
+        let (slot, actor, target) = {
+            let scene = self.scene.borrow();
+            let (slot, actor) = indexed_facing_player(&scene, source)?;
+            (slot, actor, scene.try_get_player(self.leader())?)
+        };
+        let offset = Vec3::sub(
+            &target.transform().borrow().position(),
+            &actor.transform().borrow().position(),
+        );
+        self.submit_indexed_player_turn(slot, actor, gob_facing_yaw(offset))
+    }
+
     pub(super) fn start_player_facing_npc(
         &mut self,
         player: i32,
@@ -2288,7 +2442,7 @@ impl Pal4VmContext {
             (scene.try_get_player(player)?, scene.get_npc(name)?)
         };
         Some(self.start_facing_turn(
-            RotationKey::PlayerFacingNpc(name.to_string()),
+            RotationKey::NamedPlayer(name.to_string()),
             actor,
             target,
             Some(player),
@@ -2337,9 +2491,7 @@ impl Pal4VmContext {
             log::debug!("giNpcResetDir: no live NPC and authored facing pair for {name:?}");
             return None;
         };
-        let (turn, done) = RotatingEntity::reset_facing(actor, yaw);
-        self.submit_facing_turn(RotationKey::Npc(name.to_string()), turn, None);
-        Some(done)
+        self.submit_npc_yaw_turn(name, actor, yaw)
     }
 
     fn submit_facing_turn(
@@ -2368,17 +2520,6 @@ impl Pal4VmContext {
         if let Some(previous) = self.rotating_entities.borrow_mut().insert(key, turn) {
             previous.blend_turn_to_idle();
         }
-    }
-
-    /// Immediate yaw-only look-at used by the unaudited facing hosts.
-    pub fn face_player_to_pos(&mut self, player: i32, target: &Vec3) {
-        let player = self.map_player(player);
-        let scene = self.scene.borrow();
-        let entity = scene.get_player(player);
-        let pos = entity.transform().borrow().position();
-        let look_at = Vec3::new(target.x, pos.y, target.z);
-        entity.transform().borrow_mut().look_at(&look_at);
-        scene.clear_field_weapons(player);
     }
 
     pub fn npc_pos(&self, name: &str) -> Option<Vec3> {
@@ -2417,7 +2558,9 @@ impl Pal4VmContext {
             log::warn!("giNpcSetAng: nonfinite yaw for NPC {name:?}");
             return;
         }
-        publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+        if actor_animation_controller(&entity).is_some() {
+            publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+        }
         if let Some(flight) = self.npc_flights.remove(name) {
             flight.interrupt();
         }
@@ -2761,45 +2904,41 @@ impl Pal4VmContext {
         set_script_indexed_player_angle(&self.scene.borrow(), &self.rotating_entities, player, yaw);
     }
 
-    pub fn set_player_ang(&mut self, player: i32, ang: f32) {
-        let player = self.map_player(player);
-
-        self.scene
-            .borrow()
-            .get_player(player)
-            .transform()
-            .borrow_mut()
-            .clear_rotation()
-            .rotate_axis_angle_local(&Vec3::UP, ang.to_radians());
+    pub(super) fn set_current_player_ang(&mut self, yaw: f32) {
+        let leader = self.leader();
+        let Some(entity) = self.scene.borrow().try_get_player(leader) else {
+            log::debug!("giPlayerCurrentSetAng: invalid leader slot {leader}");
+            return;
+        };
+        let key = RotationKey::NamedPlayer(entity.name());
+        set_script_player_angle(&entity, &self.rotating_entities, key, yaw);
     }
 
-    pub fn player_do_action(&mut self, player: i32, action: &str, flag: i32) -> bool {
+    pub(super) fn player_do_action(
+        &mut self,
+        player: i32,
+        action: &str,
+        flag: i32,
+    ) -> Option<ComRc<IEntity>> {
         let player = self.map_player(player);
         let scene = self.scene.borrow();
-        let Some(controller) = scene.get_player_controller(player) else {
-            return false;
-        };
+        let actor = scene.try_get_player(player)?;
+        let controller = actor_animation_controller(&actor)?;
         let inner = controller.inner::<Pal4ActorAnimationController>();
         let result = inner.play_script_action(action, flag);
         scene.update_action_weapons(&self.loader, &self.session.borrow(), player, action);
         if let Err(error) = result {
             let (model, _) = inner.model_asset();
             log::warn!("player_do_action: cannot load action '{action}' for '{model}': {error:#}");
-            return false;
+            if !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                || !inner.rearm_retained_script_action(flag)
+            {
+                return None;
+            }
         }
-        true
-    }
-
-    pub fn player_do_action_sync_completed(&mut self, player: i32, flag: i32) -> bool {
-        let player = self.map_player(player);
-        if !self.scene.borrow().get_player(player).enabled() {
-            return true;
-        }
-        self.scene
-            .borrow()
-            .get_player_controller(player)
-            .map(|c| c.do_action_sync_completed(flag))
-            .unwrap_or(true)
+        Some(actor)
     }
 
     pub fn player_play_animation(&mut self, player: i32, animation: Pal4ActorAnimation) {
@@ -2829,8 +2968,14 @@ impl Pal4VmContext {
         if let Err(error) = inner.play_script_action(action, flag) {
             let (model, _) = inner.model_asset();
             log::error!("npc_do_action: cannot load action '{action}' for '{model}': {error:#}");
-            controller.play_default();
-            return None;
+            if !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                || !inner.rearm_retained_script_action(flag)
+            {
+                controller.play_default();
+                return None;
+            }
         }
         Some((npc, controller))
     }
@@ -2843,40 +2988,107 @@ impl Pal4VmContext {
     /// - `play_times == -1`: play 1 cycle and hold on the final keyframe.
     /// - `play_times == 0` (or `< -1`): loop indefinitely.
     ///
-    /// Returns `true` when the clip loaded and started on an armature.
-    pub fn object_do_action(&mut self, object: &str, action_file: &str, play_times: i32) -> bool {
+    /// Returns the submitted object when the clip started on an armature.
+    pub(super) fn object_do_action(
+        &mut self,
+        object: &str,
+        action_file: &str,
+        play_times: i32,
+    ) -> Option<ComRc<IEntity>> {
         let entity = self.scene.borrow().get_object(object);
         let Some(entity) = entity else {
             log::warn!("giObjectDoAction: unknown object '{}'", object);
-            return false;
+            return None;
         };
 
-        let Some(folder) = self.scene.borrow().get_object_folder(object) else {
-            log::warn!("giObjectDoAction: no GOB folder for object '{}'", object);
-            return false;
+        let Some((folder, model)) = super::scene::script_object_action_source(&entity) else {
+            log::debug!("giObjectDoAction: object '{object}' is not an ACTION GOB");
+            return None;
         };
 
-        play_object_script_action(&entity, &self.loader, &folder, action_file, play_times)
+        if !play_object_script_action(
+            &entity,
+            &self.loader,
+            &folder,
+            &model,
+            action_file,
+            play_times,
+        ) {
+            return None;
+        }
+        if object_armature(&entity).is_some_and(|armature| {
+            armature
+                .inner::<radiance::components::mesh::armature::ArmatureComponent>()
+                .has_renderware_retained_cycle_task()
+        }) {
+            self.retained_object_cycle_tasks
+                .insert(object.to_string(), entity.clone());
+        } else {
+            self.retained_object_cycle_tasks.remove(object);
+        }
+        Some(entity)
     }
 
-    pub fn object_act_completed(&self, object: &str) -> bool {
-        let Some(entity) = self.scene.borrow().get_object(object) else {
-            return true;
-        };
-        if !entity.enabled() {
-            return true;
+    pub(super) fn poll_retained_object_cycle_tasks(&mut self) {
+        if self.retained_object_cycle_tasks.is_empty() {
+            return;
         }
-        let Some(armature) = object_armature(&entity) else {
+        let scene = self.scene.borrow();
+        self.retained_object_cycle_tasks.retain(|name, entity| {
+            scene
+                .get_object(name)
+                .is_some_and(|current| current.ptr_value() == entity.ptr_value())
+                && object_armature(entity).is_some_and(|armature| {
+                    armature
+                        .inner::<radiance::components::mesh::armature::ArmatureComponent>()
+                        .poll_renderware_retained_cycle_task()
+                })
+        });
+    }
+
+    pub(super) fn object_act_completed(entity: &ComRc<IEntity>) -> bool {
+        let Some(armature) = object_armature(entity) else {
             return true;
         };
-        if armature
-            .inner::<radiance::components::mesh::skinned_mesh::ArmatureComponent>()
-            .animation_looping()
-        {
+        let clock = armature.inner::<radiance::components::mesh::skinned_mesh::ArmatureComponent>();
+        if let Some(completed) = clock.renderware_object_script_completed() {
+            return completed;
+        }
+        if !entity.enabled() || clock.animation_looping() {
             return true;
         }
         armature.animation_state()
             != radiance::components::mesh::skinned_mesh::AnimationState::Playing
+    }
+
+    pub(super) fn object_action_owner_removed(&self, entity: &ComRc<IEntity>) -> bool {
+        !entity.enabled()
+            && self
+                .scene
+                .borrow()
+                .get_object(&entity.name())
+                .is_none_or(|current| current.ptr_value() != entity.ptr_value())
+    }
+
+    pub(super) fn replace_object_action_wait(
+        &mut self,
+        object: String,
+        sync: bool,
+    ) -> Option<Rc<Cell<bool>>> {
+        replace_script_action_wait(&mut self.object_action_waits, object, sync)
+    }
+
+    pub(super) fn replace_actor_action_wait(
+        &mut self,
+        actor: &ComRc<IEntity>,
+        npc: bool,
+        sync: i32,
+    ) -> Option<Rc<Cell<bool>>> {
+        replace_script_action_wait(
+            &mut self.actor_action_waits,
+            (npc, actor.name()),
+            sync as u8 != 0,
+        )
     }
 
     pub(super) fn npc_unhold_script_action(&self, name: &str) {
@@ -2891,31 +3103,6 @@ impl Pal4VmContext {
         if let Some(controller) = self.scene.borrow().get_npc_controller(name) {
             controller.unhold();
         }
-    }
-
-    pub(super) fn begin_player_end_action(&self, player: usize) -> bool {
-        let Some(controller) = self.scene.borrow().get_player_controller(player) else {
-            return false;
-        };
-        controller
-            .inner::<Pal4ActorAnimationController>()
-            .release_action_hold_with_rewind();
-        true
-    }
-
-    pub(super) fn player_end_action_completed(&self, player: usize) -> bool {
-        let scene = self.scene.borrow();
-        // Disabled actors don't advance their armature clock.
-        if scene.get_player(player).enabled()
-            && let Some(controller) = scene.get_player_controller(player)
-            && !controller
-                .inner::<Pal4ActorAnimationController>()
-                .finish_player_action_at_model_end()
-        {
-            return false;
-        }
-        scene.clear_field_weapons(player);
-        true
     }
 
     pub(super) fn player_unhold_script_action(&self, player: i32) {
@@ -3245,19 +3432,36 @@ impl Pal4VmContext {
 
     pub fn play_bgm(&mut self, name: &str) -> anyhow::Result<()> {
         self.stop_bgm();
-        self.start_bgm(name, true, 0.)
+        self.start_bgm(name, true, 0., false)
     }
 
-    fn start_bgm(&mut self, name: &str, looping: bool, fade_in: f32) -> anyhow::Result<()> {
+    fn start_bgm(
+        &mut self,
+        name: &str,
+        looping: bool,
+        fade_in: f32,
+        has_script_handoff_callback: bool,
+    ) -> anyhow::Result<()> {
         let normalized = normalize_track_name(name);
-        let data = self.loader.load_music(&normalized)?;
+        let data = match self.loader.load_music(&normalized) {
+            Ok(data) => data,
+            Err(error) => {
+                // Retain the request for scripted Resume if no other voice owns the name.
+                if self.bgm_source.is_none() {
+                    self.bgm_current = Some(normalized);
+                }
+                return Err(error);
+            }
+        };
         let mut source = radiance::audio::create_mixed_source(
             self.audio_engine.as_ref(),
             &self.loader.audio_mix(),
             radiance::audio::AudioChannel::Music,
         );
         source.set_data(data, radiance::audio::Codec::Mp3);
-        self.bgm_source = Some(BgmVoice::new(source, looping, fade_in));
+        let mut voice = BgmVoice::new(source, looping, fade_in);
+        voice.has_script_handoff_callback = has_script_handoff_callback;
+        self.bgm_source = Some(voice);
         self.bgm_current = Some(normalized);
         Ok(())
     }
@@ -3296,7 +3500,7 @@ impl Pal4VmContext {
         self.script_music_active = true;
         self.script_music_stop_policy = mode;
         self.fade_out_bgm(1.);
-        self.start_bgm(name, mode != 1, fade_in)
+        self.start_bgm(name, mode != 1, fade_in, true)
     }
 
     pub fn stop_script_bgm(&mut self, flag: i32, fade: f32) {
@@ -3327,7 +3531,7 @@ impl Pal4VmContext {
         let (Some(track), Some(voice)) = (&self.bgm_current, &mut self.bgm_source) else {
             return;
         };
-        if voice.source.state() == AudioSourceState::Stopped {
+        if !voice.has_script_handoff_callback || voice.source.state() == AudioSourceState::Stopped {
             return;
         }
         if let Some((_, armed_lead)) = voice.handoff.as_mut() {
@@ -3366,18 +3570,18 @@ impl Pal4VmContext {
     }
 
     fn start_baseline_bgm(&mut self, baseline: &str) {
-        if let Err(error) = self.start_bgm(baseline, true, 3.) {
+        if let Err(error) = self.start_bgm(baseline, true, 3., false) {
             log::error!("Failed to resume baseline bgm '{baseline}': {error:#}");
         }
     }
 
     /// Stop arena/baseline BGM (`giArenaMusicStop`, `pal4_dump.exe`
     /// `0x513f80`). No-op while script music owns the channel.
-    pub fn stop_arena_bgm(&mut self) {
+    pub fn stop_arena_bgm(&mut self, fade_out: f32) {
         if self.script_music_active {
             return;
         }
-        self.fade_out_bgm(0.);
+        self.fade_out_bgm(fade_out);
     }
 
     /// Reset script-music ownership when starting a new game or loading a
@@ -3391,30 +3595,8 @@ impl Pal4VmContext {
         self.bgm_baseline_track = None;
     }
 
-    /// Apply the scene's default ("baseline") background track, as
-    /// chosen by a `<SCENE>_MUSIC` config function through
-    /// `giBGMConfigSetMusic`. Honors the baseline-vs-override
-    /// precedence: while a script track is active it only records the
-    /// baseline without interrupting; otherwise it starts the baseline,
-    /// keeping playback seamless if the same track is already playing.
-    pub fn set_default_bgm(&mut self, name: &str) {
-        let normalized = normalize_track_name(name);
-        self.bgm_baseline_track = Some(normalized.clone());
-
-        if self.script_music_active {
-            // An explicit script track owns the channel; don't disturb it.
-            return;
-        }
-
-        if self.bgm_current.as_deref() == Some(normalized.as_str()) {
-            // Same track already playing — keep it seamless.
-            return;
-        }
-
-        log::debug!("[bgm] starting default track '{}'", normalized);
-        if let Err(e) = self.play_bgm(&normalized) {
-            log::error!("Failed to play default bgm '{}': {:#}", normalized, e);
-        }
+    pub(super) fn configure_bgm_baseline(&mut self, name: &str) {
+        self.bgm_baseline_track = (!name.is_empty()).then(|| normalize_track_name(name));
     }
 
     /// Answer `giBGMConfigIsInArea`: is the named area the currently
@@ -3558,29 +3740,35 @@ impl Pal4VmContext {
         // `bgm_baseline_track` is populated even while an opening cutscene
         // script is running, and preserves active script music when
         // `stop_policy == 0`.
-        let retiring_script_music = self.script_music_active && self.script_music_stop_policy != 0;
-        if retiring_script_music {
+        let baseline = self.evaluate_scene_music(scene_name);
+        self.apply_scene_music_selection(baseline);
+    }
+
+    fn apply_scene_music_selection(&mut self, baseline: Option<String>) {
+        let baseline = baseline.map(|track| normalize_track_name(&track));
+        self.bgm_baseline_track = baseline.clone();
+        let fade = if self.script_music_active {
+            if self.script_music_stop_policy == 0 {
+                return;
+            }
             self.script_music_active = false;
             self.script_music_stop_policy = 0;
-        }
-        self.bgm_baseline_track = None;
-        let baseline = self.evaluate_scene_music(scene_name);
-        if retiring_script_music {
             // With a fade already scheduled, native block selection retimes
-            // that same current stream to one second before starting baseline.
-            let fade = if bgm_fade_enabled(self.script_music_deferred_fade) {
+            // that same current stream to one second even if no baseline is selected.
+            if bgm_fade_enabled(self.script_music_deferred_fade) {
                 1.
             } else {
                 self.script_music_deferred_fade
-            };
-            self.fade_out_bgm(fade);
-            if let Some(track) = baseline {
-                let track = normalize_track_name(&track);
-                self.start_baseline_bgm(&track);
-                self.bgm_baseline_track = Some(track);
             }
-        } else if let Some(track) = baseline {
-            self.set_default_bgm(&track);
+        } else {
+            if baseline.is_some() && baseline == self.bgm_current {
+                return;
+            }
+            1.
+        };
+        self.fade_out_bgm(fade);
+        if let Some(track) = baseline {
+            self.start_baseline_bgm(&track);
         }
     }
 
@@ -3619,6 +3807,20 @@ impl Pal4VmContext {
     pub fn resume_bgm(&mut self) {
         if let Some(voice) = self.bgm_source.as_mut() {
             voice.source.resume();
+        }
+    }
+
+    pub(super) fn resume_script_bgm(&mut self) {
+        if self
+            .bgm_source
+            .as_ref()
+            .is_some_and(|voice| voice.source.state() != AudioSourceState::Stopped)
+        {
+            self.resume_bgm();
+        } else if let Some(track) = self.bgm_current.clone()
+            && let Err(error) = self.start_bgm(&track, true, 0., false)
+        {
+            log::error!("Failed to restart PAL4 music '{track}': {error:#}");
         }
     }
 
@@ -4532,6 +4734,23 @@ impl Pal4VmContext {
     }
 }
 
+fn replace_script_action_wait<K: Eq + std::hash::Hash>(
+    waits: &mut HashMap<K, Weak<Cell<bool>>>,
+    key: K,
+    sync: bool,
+) -> Option<Rc<Cell<bool>>> {
+    if let Some(previous) = waits.remove(&key).and_then(|wait| wait.upgrade()) {
+        previous.set(true);
+    }
+    if !sync {
+        return None;
+    }
+    waits.retain(|_, wait| wait.strong_count() != 0);
+    let interrupted = Rc::new(Cell::new(false));
+    waits.insert(key, Rc::downgrade(&interrupted));
+    Some(interrupted)
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum ActorId {
     Player(usize),
@@ -4540,6 +4759,7 @@ pub enum ActorId {
 
 struct EndMoveWaiter {
     actor: ActorId,
+    entity: ComRc<IEntity>,
     current_player: bool,
     done: Rc<Cell<bool>>,
 }
@@ -4549,19 +4769,31 @@ impl EndMoveWaiter {
         waiters: &mut Vec<Self>,
         moving: &mut HashMap<ActorId, MovingEntity>,
         actor: ActorId,
+        entity: ComRc<IEntity>,
         current_player: bool,
     ) -> Rc<Cell<bool>> {
-        if let Some(index) = waiters
-            .iter()
-            .position(|waiter| waiter.actor == actor && waiter.current_player == current_player)
+        if let Some(index) = waiters.iter().position(|waiter| {
+            waiter.current_player == current_player
+                && if current_player {
+                    waiter.entity.name() == entity.name()
+                } else {
+                    waiter.actor == actor
+                }
+        })
         {
             // Only replacement of the same native key resets the ground controller.
-            waiters.remove(index).done.set(true);
-            moving.remove(&actor);
+            let previous = waiters.remove(index);
+            previous.done.set(true);
+            if moving.get(&previous.actor).is_some_and(|movement| {
+                movement.entity.ptr_value() == previous.entity.ptr_value()
+            }) {
+                moving.remove(&previous.actor);
+            }
         }
         let done = Rc::new(Cell::new(false));
         waiters.push(Self {
             actor,
+            entity,
             current_player,
             done: done.clone(),
         });
@@ -4571,15 +4803,17 @@ impl EndMoveWaiter {
     fn poll(
         &self,
         moving: &HashMap<ActorId, MovingEntity>,
-        select_idle: impl FnOnce(&ActorId),
+        select_idle: impl FnOnce(&ComRc<IEntity>),
     ) -> bool {
         if moving
             .get(&self.actor)
-            .is_some_and(|movement| !movement.cancelled)
+            .is_some_and(|movement| {
+                !movement.cancelled && movement.entity.ptr_value() == self.entity.ptr_value()
+            })
         {
             return true;
         }
-        select_idle(&self.actor);
+        select_idle(&self.entity);
         self.done.set(true);
         false
     }
@@ -4611,16 +4845,25 @@ fn set_script_indexed_player_angle(
     let Some((slot, entity)) = indexed_facing_player(scene, player) else {
         return;
     };
+    set_script_player_angle(&entity, rotating, RotationKey::Player(slot), yaw);
+}
+
+fn set_script_player_angle(
+    entity: &ComRc<IEntity>,
+    rotating: &RefCell<HashMap<RotationKey, RotatingEntity>>,
+    key: RotationKey,
+    yaw: f32,
+) {
     if !yaw.is_finite() {
-        log::warn!("giPlayerSetAng: nonfinite yaw for party slot {slot}");
+        log::warn!("PAL4 player angle: nonfinite yaw for {key:?}");
         return;
     }
-    if actor_animation_controller(&entity).is_some() {
+    if actor_animation_controller(entity).is_some() {
         publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
     }
 
     // The already-completed native task replaces this key even without a model.
-    let previous = rotating.borrow_mut().remove(&RotationKey::Player(slot));
+    let previous = rotating.borrow_mut().remove(&key);
     if let Some(previous) = previous {
         previous.blend_turn_to_idle();
     }
@@ -4636,19 +4879,21 @@ fn set_script_npc_position(
         log::debug!("giNpcSetPos: no NPC named {name:?}");
         return;
     };
-    entity.transform().borrow_mut().set_position(position);
-    if let Some(controller) = actor_animation_controller(&entity)
-        && let Err(error) = controller
+    if let Some(controller) = actor_animation_controller(&entity) {
+        entity.transform().borrow_mut().set_position(position);
+        if let Err(error) = controller
             .inner::<Pal4ActorAnimationController>()
             .play_script_ground_idle()
-    {
-        log::warn!("giNpcSetPos: NPC {name:?} could not select C01 or Z01: {error:#}");
+        {
+            log::warn!("giNpcSetPos: NPC {name:?} could not select C01 or Z01: {error:#}");
+        }
     }
     moving.borrow_mut().remove(&ActorId::Npc(name.to_string()));
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum ScriptNpcGroundMotion {
+    Walk,
     Run,
     Back,
 }
@@ -4656,6 +4901,7 @@ pub(super) enum ScriptNpcGroundMotion {
 impl ScriptNpcGroundMotion {
     fn host(self) -> &'static str {
         match self {
+            Self::Walk => "giNpcWalkTo",
             Self::Run => "giNpcRunTo",
             Self::Back => "giNpcBackTo",
         }
@@ -4664,7 +4910,7 @@ impl ScriptNpcGroundMotion {
     fn speed(self) -> f32 {
         match self {
             Self::Run => 140.,
-            Self::Back => 45.,
+            Self::Walk | Self::Back => 45.,
         }
     }
 }
@@ -4706,6 +4952,8 @@ fn schedule_npc_ground_move(
                 done: done.clone(),
             }),
             cancelled: false,
+            move_wait: None,
+            player_route: None,
         },
     );
     done
@@ -4740,12 +4988,36 @@ enum NpcWalkPhase {
     Queued(Option<Vec3>),
     Moving(Option<Vec3>),
     Arrived,
+    Interrupted,
     Routed(Rc<NpcFloor>, NpcRoute),
 }
 
+fn retire_npc_ground_move_after_rejection(
+    moving: &mut HashMap<ActorId, MovingEntity>,
+    key: &ActorId,
+    actor: &ComRc<IEntity>,
+    floor: &NpcFloor,
+    goal: Vec3,
+) {
+    if floor.can_project(goal)
+        && let Some(previous) = moving.get_mut(key)
+        && previous.entity.ptr_value() == actor.ptr_value()
+    {
+        previous.npc_walk = Some(NpcWalkPhase::Interrupted);
+    }
+}
+
 struct CurrentPlayerMovement {
-    player: usize,
+    actor: ComRc<IEntity>,
     position: TimedActorPosition,
+}
+
+impl CurrentPlayerMovement {
+    fn tick(&mut self, delta_sec: f32) -> bool {
+        let position = self.position.advance(delta_sec);
+        self.actor.transform().borrow_mut().set_position(&position);
+        !self.position.done.get()
+    }
 }
 
 struct TimedActorPosition {
@@ -4775,10 +5047,13 @@ impl TimedActorPosition {
             return self.target;
         }
         self.elapsed = elapsed as f32;
-        let t = self.elapsed / self.duration;
-        Vec3::add(
-            &Vec3::scalar_mul(1.0 - t, &self.start),
-            &Vec3::scalar_mul(t, &self.target),
+        // Retail stores the fraction as f32, but rounds each weighted sum only on publication.
+        let t = f64::from(self.elapsed / self.duration);
+        let interpolate = |start, target| ((1. - t) * f64::from(start) + t * f64::from(target)) as f32;
+        Vec3::new(
+            interpolate(self.start.x, self.target.x),
+            interpolate(self.start.y, self.target.y),
+            interpolate(self.start.z, self.target.z),
         )
     }
 }
@@ -4844,9 +5119,149 @@ pub struct MovingEntity {
     npc_walk: Option<NpcWalkPhase>,
     npc_ground: Option<NpcGroundTask>,
     cancelled: bool,
+    move_wait: Option<ActorTaskWait>,
+    player_route: Option<PlayerFloorRoute>,
+}
+
+struct PlayerFloorRoute {
+    floor: Rc<NpcFloor>,
+    route: NpcRoute,
+    arrived: bool,
+    // Indexed and current-player tasks poll the same actor route.
+    waits: [Option<ActorTaskWait>; 2],
+}
+
+fn retire_player_route_after_rejection(
+    moving: &mut HashMap<ActorId, MovingEntity>,
+    player: usize,
+    actor: &ComRc<IEntity>,
+    floor: &NpcFloor,
+    goal: Vec3,
+) {
+    // A projection miss never reaches the actor's route controller.
+    if floor.can_project(goal)
+        && let Some(previous) = moving.get_mut(&ActorId::Player(player))
+        && previous.entity.ptr_value() == actor.ptr_value()
+        && let Some(route) = &mut previous.player_route
+    {
+        route.arrived = true;
+    }
+}
+
+fn install_player_movement(
+    moving: &mut HashMap<ActorId, MovingEntity>,
+    player: usize,
+    mut next: MovingEntity,
+) {
+    let key = ActorId::Player(player);
+    if let Some(route) = &mut next.player_route
+        && let Some(previous) = moving.get_mut(&key)
+        && previous.entity.ptr_value() == next.entity.ptr_value()
+        && let Some(old_route) = &mut previous.player_route
+    {
+        for (incoming, old) in route.waits.iter_mut().zip(&mut old_route.waits) {
+            if incoming.is_none() {
+                *incoming = old.take();
+            } else if old.is_some() {
+                // The old task with this key interrupts the newly installed route.
+                route.arrived = true;
+            }
+        }
+    }
+    moving.insert(key, next);
+}
+
+struct ActorTaskWait(Rc<Cell<bool>>);
+
+impl Drop for ActorTaskWait {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
 }
 
 impl MovingEntity {
+    fn interrupt_player_route_key(&mut self, current_player_key: bool) -> bool {
+        if let Some(route) = &mut self.player_route
+            && route.waits[usize::from(current_player_key)].take().is_some()
+        {
+            route.arrived = true;
+            return route.waits.iter().all(Option::is_none);
+        }
+        false
+    }
+
+    fn poll_npc_ground_move(&self) -> bool {
+        let motion = self.npc_ground.as_ref().map(|task| task.motion);
+        if matches!(self.npc_walk, Some(NpcWalkPhase::Interrupted))
+            || (motion.is_some() && matches!(self.npc_walk, Some(NpcWalkPhase::Arrived)))
+        {
+            finish_npc_ground_move(&self.entity, motion.unwrap_or(ScriptNpcGroundMotion::Walk));
+            false
+        } else {
+            true
+        }
+    }
+
+    fn route_player(&mut self, floor: &Rc<NpcFloor>, start: Vec3, radius: f32, run: bool) -> bool {
+        let Some(route) = floor.route(start, self.target, radius) else {
+            return false;
+        };
+        self.player_route = Some(PlayerFloorRoute {
+            floor: floor.clone(),
+            route,
+            arrived: false,
+            waits: [None, None],
+        });
+        self.tween_speed = if run { 140. } else { 45. };
+        true
+    }
+
+    pub(super) fn advance_director_move(&mut self, dt: f32, scene: &Pal4Scene) -> bool {
+        if self.cancelled {
+            return true;
+        }
+        let Some(PlayerFloorRoute {
+            floor,
+            route,
+            arrived,
+            ..
+        }) = &mut self.player_route
+        else {
+            return self.step(self.tween_speed * dt);
+        };
+        if *arrived
+            || scene
+                .npc_floor
+                .as_ref()
+                .is_none_or(|current| !Rc::ptr_eq(current, floor))
+        {
+            return true;
+        }
+        let game = scene
+            .game_context
+            .as_ref()
+            .map(|game| game.inner::<Pal4GameContext>());
+        match route.update(floor, self.tween_speed * dt, |from, to| {
+            game.is_none_or(|game| game.npc_bsp_clear(from, to))
+        }) {
+            RouteUpdate::Active => false,
+            RouteUpdate::Moved { position, heading } => {
+                let heading = if self.reverse_facing {
+                    Vec3::new(-heading.x, 0., -heading.z)
+                } else {
+                    heading
+                };
+                super::npc_behavior::publish_pose(&self.entity, position, heading);
+                false
+            }
+            RouteUpdate::Finished => {
+                // Native task polling sees the inactive route on the following tick.
+                *arrived = true;
+                false
+            }
+        }
+    }
+
     fn player_tween(entity: ComRc<IEntity>, target: Vec3, run: bool, reverse_facing: bool) -> Self {
         Self {
             entity,
@@ -4856,6 +5271,8 @@ impl MovingEntity {
             npc_walk: None,
             npc_ground: None,
             cancelled: false,
+            move_wait: None,
+            player_route: None,
         }
     }
 
@@ -4917,7 +5334,7 @@ impl MovingEntity {
 pub enum RotationKey {
     Player(usize),
     Npc(String),
-    PlayerFacingNpc(String),
+    NamedPlayer(String),
 }
 
 fn indexed_facing_actors(
@@ -4982,6 +5399,10 @@ impl FacingArc {
         } else {
             raw_delta as f32
         };
+        Self::with_delta(start_deg, delta_deg, aligned)
+    }
+
+    fn with_delta(start_deg: f32, delta_deg: f32, aligned: bool) -> Self {
         let span = if aligned {
             0.
         } else {
@@ -4998,10 +5419,16 @@ impl FacingArc {
     fn from_explicit_yaw(start_deg: f32, target_deg: f32) -> (Self, bool) {
         let raw_delta = f64::from(target_deg) - f64::from(start_deg);
         let aligned = raw_delta.abs() < f64::from(0.005_f32);
-        (
-            Self::with_alignment(start_deg, raw_delta, aligned),
-            !aligned,
-        )
+        // Only endpoints on opposite sides of 180 can wrap. The descending
+        // branch compares the displacement after storing it as f32.
+        let delta = if start_deg < 180. && target_deg > 180. && raw_delta > 180. {
+            raw_delta - 360.
+        } else if start_deg > 180. && target_deg < 180. && -(raw_delta as f32) > 180. {
+            raw_delta + 360.
+        } else {
+            raw_delta
+        };
+        (Self::with_delta(start_deg, delta as f32, aligned), !aligned)
     }
 
     fn step(&mut self, delta_sec: f32) -> Option<(f32, bool)> {
@@ -5027,50 +5454,42 @@ impl Drop for FacingTurn {
 pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
-    pub(crate) target_deg: f32,
-    yaw_arc: Option<FacingArc>,
-    speed_deg_per_sec: f32,
-    pub(super) aligned_npc_turn: bool,
+    yaw_arc: Option<FacingTurn>,
+    active_npc_turn: bool,
+    yaw_basis: ScriptYawBasis,
     facing: Option<FacingTurn>,
 }
 
 impl RotatingEntity {
-    fn indexed_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> (Self, bool) {
-        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
-        let (arc, active) = FacingArc::from_explicit_yaw(current_deg, target_deg);
-        (Self::with_yaw_arc(entity, target_deg, arc), active)
+    fn explicit_yaw_turn(entity: ComRc<IEntity>, target_deg: f32) -> (Self, bool) {
+        let basis = ScriptYawBasis::from_transform(&entity.transform().borrow());
+        let (arc, active) = FacingArc::from_explicit_yaw(basis.yaw.rem_euclid(360.), target_deg);
+        (Self::with_yaw_arc(entity, arc, basis), active)
     }
 
     fn npc_set_dir(entity: ComRc<IEntity>, target_deg: f32) -> Self {
-        let current_deg = yaw_from_transform(&entity);
-        Self {
-            entity,
-            current_deg,
-            target_deg,
-            yaw_arc: None,
-            // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
-            speed_deg_per_sec: 441.0,
-            aligned_npc_turn: (f64::from(target_deg) - f64::from(current_deg.rem_euclid(360.)))
-                .abs()
-                < f64::from(0.005_f32),
-            facing: None,
-        }
+        let (mut turn, active) = Self::explicit_yaw_turn(entity, target_deg);
+        turn.active_npc_turn = active;
+        turn
     }
 
     fn toward_gob(entity: ComRc<IEntity>, offset: Vec3) -> Self {
-        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
+        let basis = ScriptYawBasis::from_transform(&entity.transform().borrow());
         let target_deg = gob_facing_yaw(offset);
-        Self::with_yaw_arc(entity, target_deg, FacingArc::new(current_deg, target_deg))
+        let arc = FacingArc::new(basis.yaw.rem_euclid(360.), target_deg);
+        Self::with_yaw_arc(entity, arc, basis)
     }
 
-    fn with_yaw_arc(entity: ComRc<IEntity>, target_deg: f32, arc: FacingArc) -> Self {
+    fn with_yaw_arc(entity: ComRc<IEntity>, arc: FacingArc, yaw_basis: ScriptYawBasis) -> Self {
         Self {
             entity,
             current_deg: arc.start_deg,
-            target_deg,
-            yaw_arc: Some(arc),
-            speed_deg_per_sec: 0.,
-            aligned_npc_turn: false,
+            yaw_arc: Some(FacingTurn {
+                arc,
+                done: Rc::new(Cell::new(false)),
+            }),
+            active_npc_turn: false,
+            yaw_basis,
             facing: None,
         }
     }
@@ -5084,46 +5503,32 @@ impl RotatingEntity {
     }
 
     pub(super) fn tick_yaw_arc(&mut self, delta_sec: f32) -> Option<bool> {
-        let arc = self.yaw_arc.as_mut()?;
-        let Some((yaw, finished)) = arc.step(delta_sec) else {
+        let turn = self.yaw_arc.as_mut()?;
+        let Some((yaw, finished)) = turn.arc.step(delta_sec) else {
             return Some(true);
         };
         if finished {
-            self.play_yaw_arc_animation(false);
+            if self.has_active_npc_turn() {
+                self.blend_turn_to_idle();
+            } else {
+                self.play_yaw_arc_animation(false);
+            }
         }
         self.current_deg = yaw;
-        self.entity
-            .transform()
-            .borrow_mut()
-            .clear_rotation()
-            .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+        self.publish_yaw();
         Some(finished)
     }
 
     fn facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Rc<Cell<bool>>) {
-        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
-        Self::with_facing(entity, target_deg, FacingArc::new(current_deg, target_deg))
-    }
-
-    fn reset_facing(entity: ComRc<IEntity>, target_deg: f32) -> (Self, Rc<Cell<bool>>) {
-        let current_deg = yaw_from_transform(&entity).rem_euclid(360.);
-        let (arc, _) = FacingArc::from_explicit_yaw(current_deg, target_deg);
-        Self::with_facing(entity, target_deg, arc)
-    }
-
-    fn with_facing(
-        entity: ComRc<IEntity>,
-        target_deg: f32,
-        arc: FacingArc,
-    ) -> (Self, Rc<Cell<bool>>) {
+        let yaw_basis = ScriptYawBasis::from_transform(&entity.transform().borrow());
+        let arc = FacingArc::new(yaw_basis.yaw.rem_euclid(360.), target_deg);
         let done = Rc::new(Cell::new(false));
         let turn = Self {
             entity,
             current_deg: arc.start_deg,
-            target_deg,
             yaw_arc: None,
-            speed_deg_per_sec: 441.,
-            aligned_npc_turn: false,
+            active_npc_turn: false,
+            yaw_basis,
             facing: Some(FacingTurn {
                 arc,
                 done: done.clone(),
@@ -5134,6 +5539,10 @@ impl RotatingEntity {
 
     fn will_turn(&self) -> bool {
         self.facing.as_ref().is_some_and(|turn| turn.arc.span != 0.)
+    }
+
+    fn has_active_npc_turn(&self) -> bool {
+        self.active_npc_turn
     }
 
     fn blend_turn_to_idle(&self) {
@@ -5155,36 +5564,13 @@ impl RotatingEntity {
         if finished {
             self.blend_turn_to_idle();
         }
-        self.entity
-            .transform()
-            .borrow_mut()
-            .clear_rotation()
-            .rotate_axis_angle_local(&Vec3::UP, self.current_deg.to_radians());
+        self.publish_yaw();
         Some(finished)
     }
 
-    pub(super) fn publish_yaw(&self) {
-        let pos = self.entity.transform().borrow().position();
-        let yaw = self.current_deg.to_radians();
-        // Transform::look_at points the forward column away from its target.
-        let target = Vec3::new(pos.x - yaw.sin(), pos.y, pos.z - yaw.cos());
-        self.entity
-            .transform()
-            .borrow_mut()
-            .set_position(&pos)
-            .look_at(&target);
-    }
-
-    pub(super) fn advance(&mut self, delta_sec: f32) -> bool {
-        let step = delta_sec * self.speed_deg_per_sec;
-        let delta = wrap_deg(self.target_deg - self.current_deg);
-        if delta.abs() <= step.max(0.0001) {
-            self.current_deg = self.target_deg;
-            true
-        } else {
-            self.current_deg += step.copysign(delta);
-            false
-        }
+    fn publish_yaw(&self) {
+        self.yaw_basis
+            .publish(&mut self.entity.transform().borrow_mut(), self.current_deg);
     }
 }
 
@@ -5882,38 +6268,66 @@ pub(crate) fn wrap_deg(mut d: f32) -> f32 {
     d
 }
 
-fn publish_script_absolute_yaw(transform: &mut Transform, yaw: f32) {
-    let mat = transform.matrix();
-    let right = Vec3::new(mat[0][0], mat[1][0], mat[2][0]);
-    let up = Vec3::new(mat[0][1], mat[1][1], mat[2][1]);
-    let forward = Vec3::new(mat[0][2], mat[1][2], mat[2][2]);
-    let scale = Vec3::new(right.norm(), up.norm(), forward.norm());
-    let up = Vec3::normalized(&up);
-    let forward = Vec3::normalized(&forward);
-    // Recover X and Z from Rz * Ry * Rx, choosing the upright branch
-    // because a matrix alone cannot distinguish the two Euler triples.
-    let (pitch, roll) = if up.z.hypot(forward.z) < Transform::EPS {
-        ((-forward.y).atan2(up.y), 0.)
-    } else {
+pub(super) fn publish_script_absolute_yaw(transform: &mut Transform, yaw: f32) {
+    ScriptYawBasis::from_transform(transform).publish(transform, yaw);
+}
+
+struct ScriptYawBasis {
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    scale: Vec3,
+}
+
+impl ScriptYawBasis {
+    fn from_transform(transform: &Transform) -> Self {
+        let mat = transform.matrix();
+        let right = Vec3::new(mat[0][0], mat[1][0], mat[2][0]);
+        let up = Vec3::new(mat[0][1], mat[1][1], mat[2][1]);
+        let forward = Vec3::new(mat[0][2], mat[1][2], mat[2][2]);
+        let scale = Vec3::new(right.norm(), up.norm(), forward.norm());
+        let up = Vec3::normalized(&up);
+        let forward = Vec3::normalized(&forward);
+        // Recover X and Z from Rz * Ry * Rx, choosing the upright branch
+        // because a matrix alone cannot distinguish the two Euler triples.
         let branch = if forward.z < 0. { -1. } else { 1. };
-        (
-            (up.z * branch).atan2(forward.z * branch),
-            (right.y * branch).atan2(right.x * branch),
-        )
-    };
-    let yaw = if yaw < 0. {
-        yaw % 360. + 360.
-    } else if yaw > 360. {
-        yaw % 360.
-    } else {
-        yaw
-    };
-    transform
-        .clear_rotation()
-        .rotate_axis_angle_local(&Vec3::BACK, roll)
-        .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
-        .rotate_axis_angle_local(&Vec3::EAST, pitch)
-        .scale_local(&scale);
+        let yaw = if scale.x > Transform::EPS {
+            (-right.z).atan2(branch * right.x.hypot(right.y))
+        } else {
+            forward.x.atan2(forward.z)
+        }
+        .to_degrees();
+        let (pitch, roll) = if up.z.hypot(forward.z) < Transform::EPS {
+            ((-forward.y).atan2(up.y), 0.)
+        } else {
+            (
+                (up.z * branch).atan2(forward.z * branch),
+                (right.y * branch).atan2(right.x * branch),
+            )
+        };
+        Self {
+            yaw,
+            pitch,
+            roll,
+            scale,
+        }
+    }
+
+    fn publish(&self, transform: &mut Transform, yaw: f32) {
+        let yaw = if yaw < 0. {
+            yaw % 360. + 360.
+        } else if yaw > 360. {
+            yaw % 360.
+        } else {
+            yaw
+        };
+        transform
+            .clear_rotation()
+            .rotate_axis_angle_local(&Vec3::BACK, self.roll)
+            .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+            .rotate_axis_angle_local(&Vec3::EAST, self.pitch)
+            .scale_local(&self.scale);
+    }
 }
 
 /// Recover the yaw (degrees) that `look_at(pos + (sin yaw, 0, cos yaw))`
@@ -5943,7 +6357,7 @@ fn evaluate_scene_music_from_module(
         .iter()
         .any(|f| f.name.as_str() == fn_name);
     if !exists {
-        log::debug!("no '{}' in Music.csb; leaving BGM untouched", fn_name);
+        log::debug!("no '{fn_name}' in Music.csb");
         return None;
     }
 
@@ -5967,12 +6381,11 @@ fn evaluate_scene_music_from_module(
                 match name {
                     "giBGMConfigSetMusic" => {
                         crate::as_params!(vm, file_str: i32);
-                        if let Some(obj) = vm.resolve_object_index(file_str as u32) {
-                            if let Some(track) = vm.get_object(obj) {
-                                if !track.is_empty() {
-                                    *chosen_set.borrow_mut() = Some(track.clone());
-                                }
-                            }
+                        if let Some(track) = vm
+                            .resolve_object_index(file_str as u32)
+                            .and_then(|obj| vm.get_object(obj))
+                        {
+                            *chosen_set.borrow_mut() = (!track.is_empty()).then(|| track.clone());
                         }
                     }
                     "giBGMConfigIsInArea" => {
@@ -6013,7 +6426,10 @@ fn evaluate_scene_music_from_module(
 
 #[cfg(test)]
 mod tests {
-    use super::{IEntityExt, TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+    use super::{
+        IEntityExt, InputEngine, Rc, RefCell, TimeScript, UiManager, Vec3, gob_facing_yaw,
+        normalize_track_name,
+    };
 
     #[test]
     fn npc_ground_waiter_tracks_its_task_across_run_and_back_replacement() {
@@ -6196,17 +6612,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
     fn npc_set_pos_publishes_xyz_and_only_replaces_resolved_npc_ground_motion() {
         use super::{ActorId, MovingEntity, Pal4Scene, set_script_npc_position};
-        use crate::openpal4::scene::TAG_NPC;
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene::TAG_NPC};
         use radiance::scene::CoreEntity;
         use std::{cell::RefCell, collections::HashMap};
 
+        let archive = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor.cpk");
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(archive).unwrap(),
+        ));
         let scene = Pal4Scene::new_empty();
-        let actor = CoreEntity::create("MN001".into(), true);
+        let actor = loader.load_actor("MN001", "101", None).unwrap();
+        let model_less = CoreEntity::create("model-less".into(), true);
         actor.add_tag(TAG_NPC);
+        model_less.add_tag(TAG_NPC);
         scene.scene.add_entity(actor.clone());
+        scene.scene.add_entity(model_less.clone());
         let active = ActorId::Npc("MN001".into());
+        let no_model = ActorId::Npc("model-less".into());
         let absent = ActorId::Npc("missing".into());
         let party = ActorId::Player(0);
         let motion = |entity| MovingEntity {
@@ -6217,9 +6644,12 @@ mod tests {
             npc_walk: None,
             npc_ground: None,
             cancelled: false,
+            move_wait: None,
+            player_route: None,
         };
         let moving = RefCell::new(HashMap::from([
             (active.clone(), motion(actor.clone())),
+            (no_model.clone(), motion(model_less.clone())),
             (
                 absent.clone(),
                 motion(CoreEntity::create("missing".into(), true)),
@@ -6229,6 +6659,9 @@ mod tests {
         let target = Vec3::new(-1465.3842, -401.6392, 97.5191);
         set_script_npc_position(&scene, &moving, "missing", &target);
         assert!(moving.borrow().contains_key(&absent));
+        set_script_npc_position(&scene, &moving, "model-less", &target);
+        assert_eq!(model_less.transform().borrow().position().norm(), 0.);
+        assert!(!moving.borrow().contains_key(&no_model));
         set_script_npc_position(&scene, &moving, "MN001", &target);
         let actual = actor.transform().borrow().position();
         assert_eq!(
@@ -6238,6 +6671,97 @@ mod tests {
         assert!(!moving.borrow().contains_key(&active));
         assert!(moving.borrow().contains_key(&absent));
         assert!(moving.borrow().contains_key(&party));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn npc_set_ang_skips_model_less_pose_but_retires_the_turn() {
+        use super::*;
+        use crate::openpal4::scene::TAG_NPC;
+
+        let mut vm = headless_stock_test_vm();
+        let context = vm.vm_context_mut();
+        let actor = radiance::scene::CoreEntity::create("MN001".into(), true);
+        actor.add_tag(TAG_NPC);
+        context.scene.borrow().scene.add_entity(actor.clone());
+        let key = RotationKey::Npc(actor.name());
+        let (turn, active) = RotatingEntity::explicit_yaw_turn(actor.clone(), 120.);
+        assert!(active);
+        context
+            .rotating_entities
+            .borrow_mut()
+            .insert(key.clone(), turn);
+        let pose = *actor.transform().borrow().matrix();
+
+        context.set_script_npc_angle("MN001", 90.);
+        assert_eq!(actor.transform().borrow().matrix().floats(), pose.floats());
+        assert!(!context.rotating_entities.borrow().contains_key(&key));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors and gameplay database; set PAL4_ASSET_ROOT"]
+    fn npc_set_rot_uses_exact_npc_compass_tokens_and_retires_the_turn() {
+        use super::*;
+        use crate::{
+            openpal4::{scene::TAG_NPC, scripting},
+            scripting::angelscript::GlobalFunctionState,
+        };
+
+        let mut vm = headless_stock_test_vm();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("MN001", "101", None)
+            .unwrap();
+        actor.add_tag(TAG_NPC);
+        vm.vm_context.scene.borrow().scene.add_entity(actor.clone());
+        let key = RotationKey::Npc(actor.name());
+        let bindings = scripting::create_context();
+        let host = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giNpcSetRot")
+            .unwrap();
+        let name = vm.push_object(actor.name().into());
+        for (token, expected) in [
+            ("N", 0_f32),
+            ("WN", 45.),
+            ("W", 90.),
+            ("WS", 135.),
+            ("S", 180.),
+            ("ES", 225.),
+            ("E", 270.),
+            ("EN", 315.),
+            ("NW", 0.),
+            ("wn", 0.),
+            ("WN ", 0.),
+            ("135", 0.),
+        ] {
+            actor
+                .transform()
+                .borrow_mut()
+                .clear_rotation()
+                .rotate_axis_angle_local(&Vec3::UP, 27_f32.to_radians());
+            let (turn, active) = RotatingEntity::explicit_yaw_turn(actor.clone(), 120.);
+            assert!(active);
+            vm.vm_context
+                .rotating_entities
+                .borrow_mut()
+                .insert(key.clone(), turn);
+            let direction = vm.push_object(token.into());
+            vm.stack_push(direction as u32);
+            vm.stack_push(name as u32);
+            assert!(matches!(
+                bindings.call_function(&mut vm, host),
+                GlobalFunctionState::Completed
+            ));
+            let transform = actor.transform();
+            let transform = transform.borrow();
+            let (sin, cos) = expected.to_radians().sin_cos();
+            assert!((transform.matrix()[0][2] - sin).abs() < 0.00001, "{token}");
+            assert!((transform.matrix()[2][2] - cos).abs() < 0.00001, "{token}");
+            assert!(!vm.vm_context.rotating_entities.borrow().contains_key(&key));
+        }
     }
 
     #[test]
@@ -6298,7 +6822,7 @@ mod tests {
         let rotations = RefCell::new(HashMap::from([
             (RotationKey::Player(1), matching),
             (RotationKey::Player(0), other_slot),
-            (RotationKey::PlayerFacingNpc("other".into()), unrelated),
+            (RotationKey::NamedPlayer("other".into()), unrelated),
         ]));
         for invalid in [-1, 4] {
             set_script_indexed_player_angle(&scene, &rotations, invalid, 24.);
@@ -6344,6 +6868,118 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 gameplay database and actor assets; set PAL4_ASSET_ROOT"]
+    fn current_set_ang_preserves_pose_and_retires_the_named_turn_only() {
+        use super::*;
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        vm.vm_context.session.borrow_mut().state_mut().set_leader(2);
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giPlayerCurrentSetAng")
+            .unwrap();
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle_local(&Vec3::BACK, 21_f32.to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 13_f32.to_radians())
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&Vec3::new(11., 22., 33.));
+            transform
+        };
+        for modeled in [false, true] {
+            let actor = if modeled {
+                vm.vm_context.loader.load_actor("member2", "103", None).unwrap()
+            } else {
+                radiance::scene::CoreEntity::create("member2".into(), false)
+            };
+            actor.set_visible(false);
+            *actor.transform().borrow_mut() = pose(7.);
+            vm.vm_context
+                .scene
+                .borrow()
+                .replace_player_for_test(2, actor.clone());
+            let indexed = vm.vm_context.start_indexed_player_turn(2, 90.).unwrap();
+            let (turn, named) = RotatingEntity::facing(actor.clone(), 180.);
+            vm.vm_context
+                .rotating_entities
+                .borrow_mut()
+                .insert(RotationKey::NamedPlayer("member2".into()), turn);
+
+            vm.stack_push(92_f32);
+            assert!(matches!(
+                bindings.call_function(&mut vm, slot),
+                GlobalFunctionState::Completed
+            ));
+            assert!(named.get());
+            assert!(!indexed.get());
+            assert!(!actor.visible());
+            let expected = pose(if modeled { 92. } else { 7. });
+            for (actual, expected) in actor
+                .transform()
+                .borrow()
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(expected.matrix().floats().iter().flatten())
+            {
+                assert!((actual - expected).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and actor assets; set PAL4_ASSET_ROOT"]
+    fn player_set_rot_uses_exact_compass_tokens_and_retires_only_the_source_turn() {
+        use super::*;
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        let actor = vm.vm_context.loader.load_actor("player", "103", None).unwrap();
+        vm.vm_context
+            .scene
+            .borrow()
+            .replace_player_for_test(2, actor.clone());
+        let other = vm.vm_context.start_indexed_player_turn(0, 90.).unwrap();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giPlayerSetRot")
+            .unwrap();
+        for (direction, yaw) in [
+            ("N", 0.),
+            ("NW", 45.),
+            ("W", 90.),
+            ("SW", 135.),
+            ("S", 180.),
+            ("SE", 225.),
+            ("E", 270.),
+            ("NE", 315.),
+            ("ne", 0.),
+            ("NE ", 0.),
+            ("", 0.),
+        ] {
+            let turn = vm.vm_context.start_indexed_player_turn(2, 123.).unwrap();
+            let direction = vm.push_object(direction.into());
+            vm.stack_push(direction as i32);
+            vm.stack_push(2_i32);
+            assert!(matches!(
+                bindings.call_function(&mut vm, slot),
+                GlobalFunctionState::Completed
+            ));
+            assert!(turn.get());
+            assert!(!other.get());
+            assert!((yaw_from_transform(&actor).rem_euclid(360.) - yaw).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn indexed_set_dir_follows_m09_turn_samples_and_preserves_aligned_pose() {
         use super::{Pal4Scene, RotatingEntity, indexed_facing_player};
 
@@ -6353,7 +6989,7 @@ mod tests {
         }
         let (slot, player) = indexed_facing_player(&scene, 0).unwrap();
         assert_eq!(slot, 0);
-        let (mut turn, active) = RotatingEntity::indexed_set_dir(player.clone(), 157.);
+        let (mut turn, active) = RotatingEntity::explicit_yaw_turn(player.clone(), 157.);
         assert!(active);
         for (yaw, done) in [(44.1, false), (88.2, false), (132.3, false), (157., true)] {
             assert_eq!(turn.tick_yaw_arc(0.1), Some(done));
@@ -6361,13 +6997,177 @@ mod tests {
         }
 
         let before = *player.transform().borrow().matrix();
-        let (mut aligned, active) = RotatingEntity::indexed_set_dir(player.clone(), 157.004);
+        let (mut aligned, active) = RotatingEntity::explicit_yaw_turn(player.clone(), 157.004);
         assert!(!active);
         assert_eq!(aligned.tick_yaw_arc(0.1), Some(true));
         assert_eq!(
             player.transform().borrow().matrix().floats(),
             before.floats()
         );
+    }
+
+    #[test]
+    fn indexed_set_dir_preserves_tilt_during_a_full_turn_from_the_180_boundary() {
+        use super::*;
+
+        let scene = Pal4Scene::new_empty();
+        let (slot, player) = indexed_facing_player(&scene, 2).unwrap();
+        assert_eq!(slot, 2);
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle_local(&Vec3::BACK, (-18_f32).to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.rem_euclid(360.).to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 12_f32.to_radians())
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&Vec3::new(10., 20., 30.));
+            transform
+        };
+        player.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+
+        let (mut turn, active) = RotatingEntity::explicit_yaw_turn(player.clone(), 540.);
+        assert!(active);
+        for poll in 1..=9 {
+            assert_eq!(turn.tick_yaw_arc(0.1), Some(poll == 9));
+            let yaw = (180. + 44.1 * poll as f32).min(540.);
+            assert!((turn.current_deg - yaw).abs() < 0.001);
+            let transform = player.transform();
+            for (actual, expected) in transform
+                .borrow()
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(pose(yaw).matrix().floats().iter().flatten())
+            {
+                assert!((actual - expected).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn npc_set_dir_uses_native_arc_selection_and_timing() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        for (start, target, first, last, polls) in [
+            (0_f32, 180., 44.1, 180., 5),
+            (180., 0., 135.9, 0., 5),
+            (350., 10., 370., 370., 1),
+            (10., 350., -10., -10., 1),
+            (0., 181., -44.1, -179., 5),
+            (0., -360., -44.1, -360., 9),
+            (0., 540., 44.1, 180., 5),
+            (180., 540., 224.1, 540., 9),
+            (180., 269., 224.1, 269., 3),
+        ] {
+            let actor = CoreEntity::create("NPC".into(), true);
+            actor
+                .transform()
+                .borrow_mut()
+                .rotate_axis_angle_local(&Vec3::UP, start.to_radians());
+            let mut turn = RotatingEntity::npc_set_dir(actor, target);
+            for poll in 1..=polls {
+                assert_eq!(turn.tick_yaw_arc(0.1), Some(poll == polls));
+                if poll == 1 {
+                    assert!((turn.current_deg - first).abs() < 0.001);
+                }
+            }
+            assert!((turn.current_deg - last).abs() < 0.001);
+        }
+
+        let actor = CoreEntity::create("NPC".into(), true);
+        let mut equivalent = RotatingEntity::npc_set_dir(actor.clone(), 360.);
+        assert!(equivalent.has_active_npc_turn());
+        let done = equivalent.yaw_arc.as_ref().unwrap().done.clone();
+        let before = *actor.transform().borrow().matrix();
+        assert_eq!(equivalent.tick_yaw_arc(0.1), Some(true));
+        assert_eq!(actor.transform().borrow().matrix().floats(), before.floats());
+        assert!(!done.get());
+        drop(equivalent);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn npc_set_dir_preserves_tilt_and_scale_across_an_upright_yaw_singularity() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let actor = CoreEntity::create("tilted NPC".into(), true);
+        let translation = Vec3::new(10., 20., 30.);
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle_local(&Vec3::BACK, (-18_f32).to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 12_f32.to_radians())
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&translation);
+            transform
+        };
+        actor.transform().borrow_mut().set_matrix(*pose(15.).matrix());
+        let mut turn = RotatingEntity::npc_set_dir(actor.clone(), 120.);
+        for yaw in [60., 90., 120.] {
+            turn.current_deg = yaw;
+            turn.publish_yaw();
+            let transform = actor.transform();
+            for (actual, expected) in transform
+                .borrow()
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .zip(pose(yaw).matrix().floats().iter().flatten())
+            {
+                assert!((actual - expected).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor animations; set PAL4_ASSET_ROOT"]
+    fn npc_set_dir_completion_blends_captured_actor_to_named_idle() {
+        use super::*;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount(
+                "/gamedata/PALActor",
+                packfs::cpk::CpkFs::new(root.join("gamedata/PALActor.cpk")).unwrap(),
+            ),
+        );
+        let actor = loader.load_actor("turner", "401", None).unwrap();
+        let controller = actor_animation_controller(&actor).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        controller.play_script_facing_turn().unwrap(); // This model only has Z02.
+        let mut turn = RotatingEntity::npc_set_dir(actor.clone(), 90.);
+        let done = turn.yaw_arc.as_ref().unwrap().done.clone();
+        assert_eq!(turn.tick_yaw_arc(1.), Some(true));
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+        assert!(!done.get());
+        assert!((yaw_from_transform(&actor) - 90.).abs() < 0.001);
+        drop(turn);
+        assert!(done.get());
+    }
+
+    #[test]
+    fn npc_set_dir_replacement_releases_only_the_original_wait() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let actor = CoreEntity::create("MN001".into(), true);
+        let first = RotatingEntity::npc_set_dir(actor.clone(), 90.);
+        let second = RotatingEntity::npc_set_dir(actor, 180.);
+        let first_done = first.yaw_arc.as_ref().unwrap().done.clone();
+        let second_done = second.yaw_arc.as_ref().unwrap().done.clone();
+        let key = RotationKey::Npc("MN001".into());
+        let mut turns = HashMap::from([(key.clone(), first)]);
+        assert!(!first_done.get());
+        drop(turns.insert(key.clone(), second));
+        assert!(first_done.get() && !second_done.get());
+        drop(turns.remove(&key));
+        assert!(second_done.get());
     }
 
     #[test]
@@ -6378,15 +7178,15 @@ mod tests {
         let npc = CoreEntity::create("MN001".into(), true);
         for (target, aligned) in [(0., true), (-0.004, true), (0.005, false), (360., false)] {
             assert_eq!(
-                RotatingEntity::npc_set_dir(npc.clone(), target).aligned_npc_turn,
+                !RotatingEntity::npc_set_dir(npc.clone(), target).has_active_npc_turn(),
                 aligned
             );
         }
         npc.transform()
             .borrow_mut()
             .rotate_axis_angle_local(&Vec3::UP, 267_f32.to_radians());
-        assert!(RotatingEntity::npc_set_dir(npc.clone(), 267.004).aligned_npc_turn);
-        assert!(!RotatingEntity::npc_set_dir(npc, 267.006).aligned_npc_turn);
+        assert!(!RotatingEntity::npc_set_dir(npc.clone(), 267.004).has_active_npc_turn());
+        assert!(RotatingEntity::npc_set_dir(npc, 267.006).has_active_npc_turn());
     }
 
     fn script_sound_source(
@@ -6535,8 +7335,8 @@ mod tests {
     #[test]
     fn script_music_handoff_uses_the_retail_millisecond_gate_after_fade_in() {
         use super::BgmVoice;
-        use radiance::audio::{AudioEngine, Codec, SoftwareAudioEngine};
-        use std::time::Duration;
+        use radiance::audio::{AudioChannel, AudioEngine, Codec, SoftwareAudioEngine, mixed_source};
+        use std::{sync::Arc, time::Duration};
 
         let audio = SoftwareAudioEngine::new_headless(8000);
         let mut source = audio.create_source();
@@ -6545,14 +7345,17 @@ mod tests {
         wav[40..44].copy_from_slice(&48_000_u32.to_le_bytes());
         wav.resize(48_044, 0);
         source.set_data(wav, Codec::Wav);
+        let source = mixed_source(source, Arc::default(), AudioChannel::Music);
         let mut voice = BgmVoice::new(source, true, 1.);
         voice.handoff = Some((Duration::from_secs(3), 2.5));
         audio.mixer().render_stereo_f32(&mut [0.; 4000 * 2]);
         assert!(voice.update(1.));
+        voice.source.pause();
         assert!(!voice.handoff_due(), "2,500 ms remaining");
+        voice.source.resume();
         audio.mixer().render_stereo_f32(&mut [0.; 8 * 2]);
         voice.source.pause();
-        assert!(!voice.handoff_due());
+        assert!(voice.handoff_due(), "paused with 2,499 ms remaining");
         voice.source.resume();
         assert!(voice.handoff_due(), "2,499 ms remaining");
         assert!(voice.fade_out(2.5));
@@ -6613,6 +7416,23 @@ mod tests {
         let end = movement.advance(2.0);
         assert_eq!([end.x, end.y, end.z], [40.0, 50.0, 60.0]);
         assert!(done.get());
+    }
+
+    #[test]
+    fn timed_actor_position_matches_retail_coordinate_rounding() {
+        use super::TimedActorPosition;
+
+        let mut movement = TimedActorPosition::new(
+            Vec3::new(1234.5678, -99.1234, 730.125),
+            Vec3::new(-789.125, 211.2468, -731.625),
+            1.,
+        );
+        let sample = movement.advance(0.13);
+        assert_eq!(
+            [sample.x.to_bits(), sample.y.to_bits(), sample.z.to_bits()],
+            [0x4472df36, 0xc26b19e1, 0x4407063e]
+        );
+        assert!(!movement.done.get());
     }
 
     #[test]
@@ -6695,6 +7515,42 @@ mod tests {
     }
 
     #[test]
+    fn rejected_npc_walk_only_interrupts_the_old_wait_after_goal_projection() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let floor = NpcFloor::from_triangles(vec![[
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 0., 100.),
+            Vec3::new(100., 0., 0.),
+        ]])
+        .unwrap();
+        let actor = CoreEntity::create("walker".into(), true);
+        let key = ActorId::Npc("walker".into());
+        let done = Rc::new(Cell::new(false));
+        let goal = Vec3::new(20., 0., 20.);
+        let mut entry = MovingEntity::player_tween(actor.clone(), goal, false, false);
+        entry.npc_walk = Some(NpcWalkPhase::Moving(None));
+        entry.move_wait = Some(ActorTaskWait(done.clone()));
+        let mut moving = HashMap::from([(key.clone(), entry)]);
+
+        let missing = Vec3::new(f32::NAN, 0., 0.);
+        retire_npc_ground_move_after_rejection(&mut moving, &key, &actor, &floor, missing);
+        moving.retain(|_, entry| entry.poll_npc_ground_move());
+        assert!(!done.get());
+
+        let replacement = CoreEntity::create("walker".into(), true);
+        retire_npc_ground_move_after_rejection(&mut moving, &key, &replacement, &floor, goal);
+        moving.retain(|_, entry| entry.poll_npc_ground_move());
+        assert!(!done.get());
+
+        retire_npc_ground_move_after_rejection(&mut moving, &key, &actor, &floor, goal);
+        assert!(!done.get());
+        moving.retain(|_, entry| entry.poll_npc_ground_move());
+        assert!(done.get() && moving.is_empty());
+    }
+
+    #[test]
     fn end_move_waits_for_ground_controller_and_only_same_key_replaces_it() {
         use super::{ActorId, EndMoveWaiter, HashMap, MovingEntity};
         use radiance::scene::CoreEntity;
@@ -6709,21 +7565,28 @@ mod tests {
             npc_walk: None,
             npc_ground: None,
             cancelled: false,
+            move_wait: None,
+            player_route: None,
         };
         let mut moving = HashMap::from([(player.clone(), motion()), (other.clone(), motion())]);
+        let owner = moving[&player].entity.clone();
         let mut waiters = Vec::new();
-        let current = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), true);
-        let indexed = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), false);
+        let current =
+            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), true);
+        let indexed =
+            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), false);
         assert!(waiters[0].poll(&moving, |_| panic!("must not select idle while moving")));
         assert!(!current.get() && !indexed.get());
 
-        let replacement = EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), true);
+        let replacement =
+            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), true);
         assert!(current.get());
         assert!(!indexed.get() && !replacement.get());
         assert!(!moving.contains_key(&player) && moving.contains_key(&other));
         let mut idle = Vec::new();
-        waiters.retain(|task| task.poll(&moving, |actor| idle.push(actor.clone())));
-        assert_eq!(idle, [player.clone(), player]);
+        moving.insert(player, motion());
+        waiters.retain(|task| task.poll(&moving, |actor| idle.push(actor.ptr_value())));
+        assert_eq!(idle, [owner.ptr_value(); 2]);
         assert!(waiters.is_empty() && indexed.get() && replacement.get());
     }
 
@@ -6766,6 +7629,327 @@ mod tests {
         assert!((run.entity.transform().borrow().position().x - 70.).abs() < 1e-5);
         assert!(run.step(run.tween_speed()));
         assert_eq!(run.entity.transform().borrow().position().x, target.x);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn timed_current_player_move_rejects_hidden_actor_and_does_not_follow_slot_replacement() {
+        use super::*;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreEntity;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(root.join("gamedata/PALActor.cpk")).unwrap(),
+        ));
+        let actor = loader.load_actor("submitted", "101", None).unwrap();
+        let replacement = CoreEntity::create("replacement".into(), true);
+        let ctx = vm.vm_context_mut();
+        let slot = ctx.leader();
+        ctx.scene.borrow().replace_player_for_test(slot, actor.clone());
+        let target = Vec3::new(40., 50., 60.);
+        actor.set_visible(false);
+        assert!(ctx.start_current_player_movement(3., target).is_none());
+        actor.set_visible(true);
+        let done = ctx.start_current_player_movement(3., target).unwrap();
+        ctx.scene.borrow().replace_player_for_test(slot, replacement.clone());
+        ctx.tick_timed_actor_positions(1.5);
+        assert!(!done.get());
+        assert_eq!(actor.transform().borrow().position().x, 20.);
+        assert_eq!(replacement.transform().borrow().position().norm2(), 0.);
+        ctx.tick_timed_actor_positions(2.);
+        assert!(done.get());
+        assert_eq!(
+            Vec3::sub(&actor.transform().borrow().position(), &target).norm2(),
+            0.
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original Q06/QN05 floor; set PAL4_ASSET_ROOT"]
+    fn stock_q06_player_back_to_matches_native_floor_replay() {
+        use super::*;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreEntity;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/scenedata",
+            packfs::cpk::CpkFs::new(root.join("gamedata/scenedata.cpk")).unwrap(),
+        ));
+        let (_, floor) = loader.load_scene_floor_with_navigation("Q06", "QN05");
+        let floor = Rc::new(floor.unwrap());
+        let mut scene = Pal4Scene::new_empty();
+        scene.npc_floor = Some(floor.clone());
+        let start = Vec3::new(
+            f32::from_bits(0x426d_3c85),
+            f32::from_bits(0x3f2e_48e9),
+            f32::from_bits(0x418c_1412),
+        );
+        let target = Vec3::new(
+            f32::from_bits(0x4283_e1be),
+            f32::from_bits(0x3f2e_48e9),
+            f32::from_bits(0x413b_f27c),
+        );
+        let actor = CoreEntity::create("player".into(), true);
+        actor.set_position(start.x, start.y, start.z);
+        let mut walk = MovingEntity::player_tween(actor.clone(), target, false, true);
+        assert!(walk.route_player(&floor, start, 25., false));
+        let mut cancelled = MovingEntity::player_tween(actor.clone(), target, false, false);
+        assert!(cancelled.route_player(&floor, start, 25., false));
+        cancelled.cancelled = true;
+        assert!(cancelled.advance_director_move(1. / 60., &scene));
+        assert_eq!(actor.transform().borrow().position().x, start.x);
+        let mut first = None;
+        let completion = (1..60)
+            .find(|_| {
+                let done = walk.advance_director_move(1. / 60., &scene);
+                let pose = actor.transform().borrow().position();
+                if Vec3::sub(&pose, &start).norm() > 0. && first.is_none() {
+                    first = Some(pose);
+                }
+                done
+            })
+            .unwrap();
+        assert_eq!(completion, 15);
+        assert!(
+            Vec3::sub(&first.unwrap(), &Vec3::new(59.87521, 0.68081284, 17.017845)).norm() < 0.001
+        );
+        assert!(
+            Vec3::sub(
+                &actor.transform().borrow().position(),
+                &Vec3::new(65.9409, 0.68081284, 11.7467)
+            )
+            .norm()
+                < 0.001
+        );
+    }
+
+    #[test]
+    fn scripted_player_route_projects_goal_and_rejects_disconnected_floor() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let island = |x| {
+            let a = Vec3::new(x, 0., 0.);
+            let b = Vec3::new(x, 0., 100.);
+            let c = Vec3::new(x + 100., 50., 100.);
+            let d = Vec3::new(x + 100., 50., 0.);
+            [[a, b, c], [a, c, d]]
+        };
+        let mut scene = Pal4Scene::new_empty();
+        let floor = Rc::new(NpcFloor::from_triangles([island(0.), island(400.)].concat()).unwrap());
+        scene.npc_floor = Some(floor.clone());
+        let start = Vec3::new(10., 5., 35.);
+        let actor = CoreEntity::create("player".into(), true);
+        actor.set_position(start.x, start.y, start.z);
+        let target = Vec3::new(
+            f32::from_bits(0x4283_e1be),
+            f32::from_bits(0x3f2e_48e9),
+            f32::from_bits(0x413b_f27c),
+        );
+        let mut walk = MovingEntity::player_tween(actor.clone(), target, false, true);
+        assert!(walk.route_player(&floor, start, 25., false));
+        assert_eq!(walk.tween_speed(), 45.);
+        assert!(!walk.advance_director_move(1. / 60., &scene));
+        assert_eq!(actor.transform().borrow().position().x, start.x);
+        let completion = (2..180)
+            .find(|_| walk.advance_director_move(1. / 60., &scene))
+            .expect("route must complete");
+        assert_eq!(completion, 92);
+        let projected = Vec3::new(target.x, target.x * 0.5, target.z);
+        assert!(Vec3::sub(&actor.transform().borrow().position(), &projected).norm() < 0.001);
+        assert!(actor.transform().borrow().matrix()[0][2] < 0.);
+
+        let mut run = MovingEntity::player_tween(actor, Vec3::new(475., 5., 35.), true, false);
+        assert!(!run.route_player(&floor, projected, 25., true));
+
+        let owner = run.entity.clone();
+        let mut pending = HashMap::new();
+        let routed = |entity, current_player_key| {
+            let mut entry = MovingEntity::player_tween(entity, target, false, false);
+            assert!(entry.route_player(&floor, start, 25., false));
+            let done = Rc::new(Cell::new(false));
+            entry.player_route.as_mut().unwrap().waits[usize::from(current_player_key)] =
+                Some(ActorTaskWait(done.clone()));
+            (entry, done)
+        };
+        let (indexed, indexed_done) = routed(owner.clone(), false);
+        install_player_movement(&mut pending, 0, indexed);
+        retire_player_route_after_rejection(
+            &mut pending,
+            0,
+            &owner,
+            &floor,
+            Vec3::new(f32::NAN, 0., 0.),
+        );
+        assert!(
+            !pending[&ActorId::Player(0)]
+                .player_route
+                .as_ref()
+                .unwrap()
+                .arrived
+        );
+        let (current, current_done) = routed(owner.clone(), true);
+        install_player_movement(&mut pending, 0, current);
+        assert!(!indexed_done.get() && !current_done.get());
+        assert!(
+            !pending
+                .get_mut(&ActorId::Player(0))
+                .unwrap()
+                .advance_director_move(1. / 60., &scene)
+        );
+        let (same_key, same_key_done) = routed(owner, false);
+        install_player_movement(&mut pending, 0, same_key);
+        assert!(indexed_done.get() && !current_done.get() && !same_key_done.get());
+        assert!(
+            pending
+                .get_mut(&ActorId::Player(0))
+                .unwrap()
+                .advance_director_move(1. / 60., &scene)
+        );
+        drop(pending.remove(&ActorId::Player(0)));
+        assert!(current_done.get() && same_key_done.get());
+        let replacement = CoreEntity::create("new player".into(), true);
+        let replacement_owner = replacement.clone();
+        let (replacement, replacement_done) = routed(replacement, true);
+        install_player_movement(&mut pending, 0, replacement);
+        assert!(
+            !pending
+                .get_mut(&ActorId::Player(0))
+                .unwrap()
+                .advance_director_move(1. / 60., &scene)
+        );
+        retire_player_route_after_rejection(
+            &mut pending,
+            0,
+            &replacement_owner,
+            &floor,
+            Vec3::new(475., 5., 35.),
+        );
+        assert!(!replacement_done.get());
+        assert!(
+            pending
+                .get_mut(&ActorId::Player(0))
+                .unwrap()
+                .advance_director_move(1. / 60., &scene)
+        );
+        drop(pending.remove(&ActorId::Player(0)));
+        assert!(replacement_done.get());
+
+        let teleport_owner = CoreEntity::create("teleport".into(), true);
+        let (indexed, indexed_done) = routed(teleport_owner.clone(), false);
+        install_player_movement(&mut pending, 0, indexed);
+        assert!(
+            !pending
+                .get_mut(&ActorId::Player(0))
+                .unwrap()
+                .interrupt_player_route_key(true)
+        );
+        assert!(!indexed_done.get());
+        let (current, current_done) = routed(teleport_owner.clone(), true);
+        install_player_movement(&mut pending, 0, current);
+        teleport_owner.set_position(25., 12.5, 50.);
+        let movement = pending.get_mut(&ActorId::Player(0)).unwrap();
+        assert!(!movement.interrupt_player_route_key(true));
+        assert!(current_done.get() && !indexed_done.get());
+        assert!(movement.advance_director_move(1. / 60., &scene));
+        assert_eq!(teleport_owner.transform().borrow().position().x, 25.);
+        drop(pending.remove(&ActorId::Player(0)));
+        assert!(indexed_done.get());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors and gameplay database; set PAL4_ASSET_ROOT"]
+    fn player_position_only_model_gate_does_not_skip_movement_replacement() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let mut vm = headless_stock_test_vm();
+        let context = vm.vm_context_mut();
+        let slot = context.leader();
+        let start = Vec3::new(10., 0., 10.);
+        let target = Vec3::new(25., 0., 25.);
+        let requested = Vec3::new(30., 15., 40.);
+        let floor = Rc::new(
+            NpcFloor::from_triangles(vec![[
+                Vec3::new_zeros(),
+                Vec3::new(0., 0., 100.),
+                Vec3::new(100., 0., 0.),
+            ]])
+            .unwrap(),
+        );
+        for (loaded, who) in [
+            (false, Some(slot)),
+            (false, None),
+            (true, Some(slot)),
+            (true, None),
+        ] {
+            let actor = if loaded {
+                context.loader.load_actor("player", "101", None).unwrap()
+            } else {
+                CoreEntity::create("player placeholder".into(), true)
+            };
+            actor.transform().borrow_mut().set_position(&start);
+            context
+                .scene
+                .borrow()
+                .replace_player_for_test(slot, actor.clone());
+            let mut movement = MovingEntity::player_tween(actor.clone(), target, false, false);
+            assert!(movement.route_player(&floor, start, 25., false));
+            let done = Rc::new(Cell::new(false));
+            movement.player_route.as_mut().unwrap().waits[usize::from(who.is_none())] =
+                Some(ActorTaskWait(done.clone()));
+            context
+                .moving_entities
+                .borrow_mut()
+                .insert(ActorId::Player(slot), movement);
+
+            context.set_script_player_pos(who, &requested);
+            let expected = if loaded { requested } else { start };
+            assert_eq!(
+                Vec3::sub(&actor.transform().borrow().position(), &expected).norm(),
+                0.
+            );
+            assert!(done.get());
+            assert!(
+                !context
+                    .moving_entities
+                    .borrow()
+                    .contains_key(&ActorId::Player(slot))
+            );
+        }
+    }
+
+    #[test]
+    fn player_movement_wait_releases_on_replacement_not_on_another_slot_finishing() {
+        use std::cell::Cell;
+
+        let actor = radiance::scene::CoreEntity::create("player".into(), true);
+        let motion = || super::MovingEntity::player_tween(actor.clone(), Vec3::BACK, false, false);
+        let done = Rc::new(Cell::new(false));
+        let mut submitted = motion();
+        submitted.move_wait = Some(super::ActorTaskWait(done.clone()));
+        let mut motions = std::collections::HashMap::from([(0, submitted), (1, motion())]);
+        drop(motions.remove(&1));
+        assert!(!done.get());
+        drop(motions.insert(0, motion()));
+        assert!(done.get());
+        assert!(motions.contains_key(&0));
     }
 
     #[test]
@@ -6824,6 +8008,8 @@ mod tests {
             npc_walk,
             npc_ground: None,
             cancelled: false,
+            move_wait: None,
+            player_route: None,
         };
         let reentered_npc = ActorId::Npc("4104".into());
         let other_npc = ActorId::Npc("4102".into());
@@ -6865,6 +8051,8 @@ mod tests {
                             npc_walk: None,
                             npc_ground: None,
                             cancelled: false,
+                            move_wait: None,
+                            player_route: None,
                         },
                     )
                 })
@@ -7017,15 +8205,21 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     fn headless_npc_vm() -> super::ScriptVm<super::Pal4VmContext> {
-        use super::*;
-        use crate::openpal4::{object_blend::tests::Factory, scripting};
-        use radiance::{
-            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
-            scene::DefaultSceneManager,
-        };
+        use radiance::{application::Platform, input::CoreInputEngine};
 
         let mut platform = Platform::new();
         let input = CoreInputEngine::new(&mut platform);
+        stock_test_vm(Rc::new(UiManager::new(&mut platform)), input)
+    }
+
+    fn stock_test_vm(
+        ui: Rc<UiManager>,
+        input: Rc<RefCell<dyn InputEngine>>,
+    ) -> super::ScriptVm<super::Pal4VmContext> {
+        use super::*;
+        use crate::openpal4::{object_blend::tests::Factory, scripting};
+        use radiance::{audio::SoftwareAudioEngine, scene::DefaultSceneManager};
+
         let factory = Rc::new(Factory::default());
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let loader = AssetLoader::new(
@@ -7038,7 +8232,7 @@ mod tests {
             factory,
             loader,
             ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
-            Rc::new(UiManager::new(&mut platform)),
+            ui,
             input,
             audio,
             Rc::new(RefCell::new(Pal4Session::new())),
@@ -7049,7 +8243,688 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn player_blend_rejects_invalid_slots_without_fading_the_leader() {
+        use super::*;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
+        let ctx = vm.vm_context_mut();
+        let leader = ctx.scene.borrow().get_player(ctx.leader());
+        leader.set_visible(true);
+        for slot in [-1, 4, i32::MAX] {
+            assert!(ctx.blend_player(slot, 1., false).is_none());
+        }
+        assert!(ctx.actor_blends.is_empty());
+        assert!(leader.visible());
+        assert!(ctx.blend_player(ctx.leader() as i32, 1., false).is_some());
+        assert_eq!(ctx.actor_blends[0].entity.ptr_value(), leader.ptr_value());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn object_fade_out_does_not_hide_same_name_replacement() {
+        use super::*;
+        use crate::openpal4::scene::TAG_OBJECT;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
+        let ctx = vm.vm_context_mut();
+        let object = || {
+            let entity = radiance::debug::create_box_entity(ctx.loader.component_factory());
+            entity.set_name("prop");
+            entity.add_tag(TAG_OBJECT);
+            entity
+        };
+        let original = object();
+        let replacement = object();
+        let scene = ctx.scene.borrow().scene.clone();
+        scene.add_entity(original.clone());
+        let done = ctx.blend_object("prop", 1., true).unwrap();
+        scene.remove_entity(&original);
+        scene.add_entity(replacement.clone());
+        ctx.tick_object_blends(1.);
+        assert!(done.get());
+        assert!(!original.visible() && !original.enabled());
+        assert!(replacement.visible() && replacement.enabled());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 ACTION GOB and animation; set PAL4_ASSET_ROOT"]
+    fn object_action_loop_waits_for_a_same_key_replacement() {
+        use super::*;
+        use crate::{
+            openpal4::{
+                comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
+                scene::TAG_OBJECT, scripting,
+            },
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+        use fileformats::pal4::gob::GobObjectType;
+        use radiance::comdef::IComponent;
+
+        let mut vm = headless_stock_test_vm();
+        let loader = &vm.vm_context.loader;
+        let gob = loader.load_gob("M10", "10").unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .name
+                    .to_string()
+                    .is_ok_and(|name| name == "treasure01")
+            })
+            .unwrap();
+        let folder = "gamedata\\PALObject\\OM08\\";
+        let object = loader.load_object("treasure01", folder, "OM08").unwrap();
+        object.add_tag(TAG_OBJECT);
+        object.add_component(
+            IPal4ObjectComponent::uuid(),
+            Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::ACTION,
+                Mat44::new_identity(),
+            )
+            .query_interface::<IComponent>()
+            .unwrap(),
+        );
+        let scene = vm.vm_context.scene.borrow().scene.clone();
+        scene.add_entity(object.clone());
+        scene.load();
+
+        let bindings = scripting::create_context();
+        let visibility = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giSetObjectVisible")
+            .unwrap();
+        let host = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giObjectDoAction")
+            .unwrap();
+        let object_ref = vm.push_object("treasure01".into()) as u32;
+        for (value, active) in [(0x100_i32, false), (0x101, true), (-256, false), (-1, true)] {
+            vm.stack_push(value);
+            vm.stack_push(object_ref);
+            assert!(matches!(
+                bindings.call_function(&mut vm, visibility),
+                GlobalFunctionState::Completed
+            ));
+            assert_eq!(object.enabled(), active, "visibility word {value}");
+        }
+        let wrong_ref = vm.push_object("Treasure01".into()) as u32;
+        let clip = vm.push_object("OM08".into()) as u32;
+        let missing = vm.push_object("no-such-clip".into()) as u32;
+        let call = |vm: &mut ScriptVm<Pal4VmContext>, name, clip, count, sync| {
+            vm.stack_push(sync);
+            vm.stack_push(count);
+            vm.stack_push(clip);
+            vm.stack_push(name);
+            bindings.call_function(vm, host)
+        };
+        for count in [0_i32, -2] {
+            let GlobalFunctionState::Yield(mut end) =
+                call(&mut vm, object_ref, clip, count, 257_i32)
+            else {
+                panic!("a synchronous loop must install a waiter");
+            };
+            scene.update(2.);
+            assert!(matches!(end(&mut vm, 120.), ContinuationState::Loop));
+            assert!(matches!(
+                call(&mut vm, wrong_ref, clip, 1, 256),
+                GlobalFunctionState::Completed
+            ));
+            assert!(matches!(end(&mut vm, 0.), ContinuationState::Loop));
+            assert!(matches!(
+                call(&mut vm, object_ref, clip, 1, 256),
+                GlobalFunctionState::Completed
+            ));
+            assert!(matches!(end(&mut vm, 0.), ContinuationState::Completed));
+        }
+
+        let GlobalFunctionState::Yield(mut previous) = call(&mut vm, object_ref, clip, -1, 1)
+        else {
+            panic!("hold action must install a waiter");
+        };
+        scene.update(1.);
+        let armature = object_armature(&object).unwrap();
+        let clock = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+        let endpoint = clock.animation_tick();
+        assert_eq!(endpoint, 1.);
+        let GlobalFunctionState::Yield(mut resumed) = call(&mut vm, object_ref, missing, 2, 1)
+        else {
+            panic!("a missing clip must still install a waiter on the retained clock");
+        };
+        assert_eq!(clock.animation_tick(), endpoint);
+        assert!(matches!(
+            previous(&mut vm, 0.),
+            ContinuationState::Completed
+        ));
+        assert!(matches!(resumed(&mut vm, 0.), ContinuationState::Loop));
+        scene.update(0.125);
+        assert!(matches!(resumed(&mut vm, 0.), ContinuationState::Loop));
+        scene.update(1.);
+        assert!(matches!(resumed(&mut vm, 0.), ContinuationState::Loop));
+        scene.update(0.);
+        assert!(matches!(resumed(&mut vm, 0.), ContinuationState::Completed));
+        assert_eq!(clock.animation_tick(), 0.);
+
+        clock.set_renderware_gob_cycles(1);
+        let GlobalFunctionState::Yield(mut hidden) = call(&mut vm, object_ref, clip, -1, 1) else {
+            panic!("hold action must install a waiter");
+        };
+        scene.update(0.125);
+        for active in [false, true] {
+            vm.stack_push(i32::from(active));
+            vm.stack_push(object_ref);
+            bindings.call_function(&mut vm, visibility);
+            scene.update(120.);
+            assert_eq!(clock.animation_tick(), 0.125);
+            assert!(matches!(hidden(&mut vm, 120.), ContinuationState::Loop));
+        }
+        clock.set_renderware_gob_cycles(0);
+        vm.stack_push(1_i32);
+        vm.stack_push(object_ref);
+        bindings.call_function(&mut vm, visibility);
+        assert_eq!(clock.animation_tick(), 0.);
+        assert!(matches!(hidden(&mut vm, 0.), ContinuationState::Loop));
+
+        clock.set_renderware_gob_cycles(-1);
+        for (count, polls) in [(-1_i32, 1), (1, 2), (2, 3)] {
+            object.set_enabled(true);
+            assert!(matches!(
+                call(&mut vm, object_ref, clip, 0, 0),
+                GlobalFunctionState::Completed
+            ));
+            scene.update(1.);
+            assert_eq!(clock.animation_tick(), 0.);
+            let mut wait = match call(&mut vm, object_ref, clip, count, i32::from(count == 1)) {
+                GlobalFunctionState::Yield(wait) if count == 1 => Some(wait),
+                GlobalFunctionState::Completed if count != 1 => None,
+                _ => panic!("unexpected waiter for count {count}"),
+            };
+            object.set_enabled(false);
+            for poll in 1..=polls {
+                vm.vm_context.poll_retained_object_cycle_tasks();
+                assert_eq!(Pal4VmContext::object_act_completed(&object), poll == polls);
+                if let Some(wait) = &mut wait {
+                    assert_eq!(
+                        matches!(wait(&mut vm, 0.), ContinuationState::Completed),
+                        poll == polls
+                    );
+                }
+            }
+            assert_eq!(clock.animation_tick(), if count == -1 { 1. } else { 0. });
+        }
+
+        object.set_enabled(true);
+        call(&mut vm, object_ref, clip, 0, 0);
+        scene.update(1.);
+        call(&mut vm, object_ref, clip, -1, 0);
+        scene.update(0.125);
+        vm.vm_context.poll_retained_object_cycle_tasks();
+        assert_eq!(clock.animation_tick(), 0.125);
+        assert!(!Pal4VmContext::object_act_completed(&object));
+
+        let GlobalFunctionState::Yield(mut removed) = call(&mut vm, object_ref, clip, 1, 1)
+        else {
+            panic!("finite action must install a waiter");
+        };
+        assert!(matches!(hidden(&mut vm, 0.), ContinuationState::Completed));
+        object.set_enabled(false);
+        scene.remove_entity(&object);
+        assert!(matches!(removed(&mut vm, 0.), ContinuationState::Completed));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 world map script; set PAL4_ASSET_ROOT"]
+    fn world_map_click_runs_the_stock_m13_destination_tail_before_returning() {
+        use radiance::input::{Axis, AxisState, Key, KeyState};
+        use std::sync::Arc;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
+        vm.g.borrow_mut().restore_globals(&[141000]);
+        let fixture = vm.vm_context.loader.load_script_module("M13").unwrap();
+        let mut caller = fixture.borrow().module_loading.clone();
+        caller.name = "world_map_fixture".into();
+        caller.inst = [97u32, (-310i32) as u32, 108]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .chain([13u8, 0, 0, 0, 0, 0])
+            .collect();
+        let index = fixture.borrow().functions.len();
+        fixture.borrow_mut().functions.push(Arc::new(caller));
+        vm.set_function(fixture.clone(), index);
+        vm.execute(0.);
+        assert!(vm.vm_context.session().world_map_open());
+        assert_eq!(
+            vm.current_function_name().as_deref(),
+            Some("world_map_fixture")
+        );
+        vm.vm_context.session().buffer_world_map_callback("missing".into());
+        vm.execute(0.016);
+        assert!(vm.vm_context.session().world_map_open());
+        assert!(!vm.vm_context.session().has_pending_scene_load());
+        vm.vm_context.session().buffer_world_map_callback("M13".into());
+        let request = (0..128)
+            .find_map(|_| {
+                vm.execute(0.016);
+                vm.vm_context.session().take_pending_scene_load()
+            })
+            .expect("stock M13 callback should submit giArenaLoad");
+        assert!(!vm.vm_context.session().world_map_open());
+        assert_eq!(vm.current_function_name().as_deref(), Some("M13"));
+        assert_eq!(request.scene, "M13");
+        assert_eq!(request.block, "1");
+        assert!(request.sub_block.is_empty() && request.wait_for_arena_ready && !request.silent);
+        assert_eq!(vm.vm_context.get_player_pos(-1).norm2(), 0.);
+        let leader = vm.vm_context.leader();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("world-map fixture player", "101", None)
+            .unwrap();
+        {
+            let mut scene = vm.vm_context.scene.borrow_mut();
+            scene.module = Some(fixture);
+            scene.set_waiting_for_arena_ready(true);
+            scene.replace_player_for_test(leader, actor);
+        }
+        vm.vm_context.session_mut().state_mut().set_player_locked(true);
+        vm.vm_context.session().note_deferred_load_finished(true);
+        for _ in 0..128 {
+            vm.execute(0.016);
+            if vm.current_function_name().as_deref() == Some("world_map_fixture") || vm.is_idle() {
+                break;
+            }
+        }
+        let p = vm.vm_context.get_player_pos(-1);
+        assert_eq!([p.x, p.y, p.z], [-1995., -182., 4668.]);
+        assert!(!vm.vm_context.scene.borrow().waiting_for_arena_ready);
+        assert!(!vm.vm_context.session().state().player_locked());
+        assert_eq!(
+            vm.current_function_name().as_deref(),
+            Some("world_map_fixture")
+        );
+        for _ in 0..4 {
+            vm.execute(0.);
+        }
+        assert!(vm.is_idle());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 C07 animation; set PAL4_ASSET_ROOT"]
+    fn actor_hold_action_waits_for_a_marker_not_a_pause_or_cycle() {
+        use super::*;
+        use crate::{
+            openpal4::{scene::TAG_NPC, scripting},
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let mut vm = headless_stock_test_vm();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("MN001", "103", None)
+            .unwrap();
+        actor.add_tag(TAG_NPC);
+        let scene = vm.vm_context.scene.borrow().scene.clone();
+        scene.add_entity(actor.clone());
+        scene.load();
+        let controller = actor_animation_controller(&actor).unwrap();
+        let animation = controller.inner::<Pal4ActorAnimationController>();
+        let armature = object_armature(&actor).unwrap();
+        let hold = vm
+            .vm_context
+            .loader
+            .load_amf("103", "C07")
+            .into_iter()
+            .find(|event| event.name.eq_ignore_ascii_case("hold"))
+            .unwrap()
+            .tick;
+        let bindings = scripting::create_context();
+        let host = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giNpcDoAction")
+            .unwrap();
+        let name = vm.push_object("MN001".into()) as u32;
+        let missing = vm.push_object("no-such-clip".into()) as u32;
+        let no_hold_clip = vm.push_object("C02".into()) as u32;
+        let hold_clip = vm.push_object("C07".into()) as u32;
+        let request_hold = |vm: &mut ScriptVm<Pal4VmContext>, clip| {
+            for arg in [1, u32::MAX, clip, name] {
+                vm.stack_push(arg);
+            }
+            let GlobalFunctionState::Yield(wait) = bindings.call_function(vm, host) else {
+                panic!("a synchronous hold action must install a waiter");
+            };
+            wait
+        };
+
+        animation.play_script_action("C07", 0).unwrap();
+        armature.pause();
+        let mut wait = request_hold(&mut vm, missing);
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Loop));
+        animation.unhold_standalone_script_action();
+        scene.update(hold);
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Loop));
+        assert_eq!(
+            armature.animation_state(),
+            radiance::components::mesh::skinned_mesh::AnimationState::Playing
+        );
+
+        animation.play_script_action("C07", 0).unwrap();
+        let mut wait = request_hold(&mut vm, missing);
+        scene.update(hold);
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Completed));
+        assert_eq!(
+            armature.animation_state(),
+            radiance::components::mesh::skinned_mesh::AnimationState::Paused
+        );
+        animation.unhold_standalone_script_action();
+        let mut wait = request_hold(&mut vm, missing);
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Completed));
+
+        assert!(
+            !vm.vm_context
+                .loader
+                .load_amf("103", "C02")
+                .iter()
+                .any(|event| event.name.eq_ignore_ascii_case("hold"))
+        );
+        let mut without_marker = request_hold(&mut vm, no_hold_clip);
+        let clock = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+        for _ in 0..2 {
+            scene.update(clock.animation_length() + 0.01);
+            assert_eq!(clock.animation_tick(), 0.);
+            assert!(matches!(
+                without_marker(&mut vm, 120.),
+                ContinuationState::Loop
+            ));
+        }
+        armature.pause();
+        assert!(matches!(
+            without_marker(&mut vm, 0.),
+            ContinuationState::Loop
+        ));
+        let mut with_marker = request_hold(&mut vm, hold_clip);
+        assert!(matches!(
+            without_marker(&mut vm, 0.),
+            ContinuationState::Completed
+        ));
+        scene.update(hold);
+        assert!(matches!(
+            with_marker(&mut vm, 0.),
+            ContinuationState::Completed
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor 201 and gameplay database; set PAL4_ASSET_ROOT"]
+    fn actor_action_miss_uses_the_retained_clip_without_restarting() {
+        use super::*;
+        use crate::{
+            openpal4::{scene::TAG_NPC, scripting},
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let mut vm = headless_stock_test_vm();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("MN001", "201", None)
+            .unwrap();
+        actor.add_tag(TAG_NPC);
+        let scene = vm.vm_context.scene.borrow().scene.clone();
+        scene.add_entity(actor.clone());
+        scene.load();
+        let leader = vm.vm_context.leader();
+        vm.vm_context
+            .scene
+            .borrow()
+            .replace_player_for_test(leader, actor.clone());
+        let controller = actor_animation_controller(&actor).unwrap();
+        let animation = controller.inner::<Pal4ActorAnimationController>();
+        let armature = object_armature(&actor).unwrap();
+        let clock = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+        let bindings = scripting::create_context();
+        let missing = vm.push_object("C03".into()) as u32;
+        let valid = vm.push_object("C02".into()) as u32;
+        let name = vm.push_object("MN001".into()) as u32;
+        for (host, actor_arg) in [
+            ("giPlayerDoAction", Some(leader as u32)),
+            ("giPlayerCurrentDoAction", None),
+            ("giNpcDoAction", Some(name)),
+        ] {
+            animation.play_script_action("C02", 0).unwrap();
+            let duration = clock.animation_length();
+            scene.update(duration * 0.5);
+            let phase = clock.animation_tick();
+            let slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap();
+            let call = |vm: &mut ScriptVm<Pal4VmContext>, clip, count, sync| {
+                for arg in [sync, count, clip].into_iter().chain(actor_arg) {
+                    vm.stack_push(arg);
+                }
+                bindings.call_function(vm, slot)
+            };
+            let GlobalFunctionState::Yield(mut end) = call(&mut vm, missing, 2, 1) else {
+                panic!("{host} must wait on the retained clip");
+            };
+            assert_eq!(clock.animation_tick(), phase, "{host}");
+            for advance in [duration * 0.75, duration * 1.25] {
+                scene.update(advance);
+                assert!(
+                    matches!(end(&mut vm, 0.), ContinuationState::Loop),
+                    "{host}"
+                );
+            }
+            scene.update(0.);
+            scene.update(0.);
+            assert!(
+                matches!(end(&mut vm, 0.), ContinuationState::Completed),
+                "{host}"
+            );
+            assert_eq!(animation.current(), Pal4ActorAnimation::Idle, "{host}");
+
+            animation.play_script_action("C02", 0).unwrap();
+            scene.update(duration + 0.01);
+            assert_eq!(clock.animation_tick(), 0.);
+            let GlobalFunctionState::Yield(mut latched) = call(&mut vm, missing, 1, 1) else {
+                panic!("{host} must count the retained completion");
+            };
+            assert!(matches!(latched(&mut vm, 0.), ContinuationState::Loop));
+            scene.update(0.);
+            assert!(matches!(latched(&mut vm, 0.), ContinuationState::Loop));
+            scene.update(0.);
+            assert!(matches!(latched(&mut vm, 0.), ContinuationState::Completed));
+            assert_eq!(animation.current(), Pal4ActorAnimation::Idle, "{host}");
+
+            for flag in [0_i32, -2] {
+                animation.play_script_action("C02", 0).unwrap();
+                scene.update(duration * 0.5);
+                let phase = clock.animation_tick();
+                let GlobalFunctionState::Yield(mut loop_wait) =
+                    call(&mut vm, missing, flag as u32, 257)
+                else {
+                    panic!("{host} must keep waiting on a rejected loop");
+                };
+                assert_eq!(clock.animation_tick(), phase, "{host}");
+                scene.update(duration * 2.);
+                assert!(matches!(loop_wait(&mut vm, 120.), ContinuationState::Loop));
+                assert!(matches!(
+                    call(&mut vm, valid, 1, 256),
+                    GlobalFunctionState::Completed
+                ));
+                assert!(matches!(
+                    loop_wait(&mut vm, 0.),
+                    ContinuationState::Completed
+                ));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors and gameplay database; set PAL4_ASSET_ROOT"]
+    fn actor_repeat_hosts_start_one_cycle_and_wait_for_the_captured_model() {
+        use super::*;
+        use crate::{
+            openpal4::{scene::TAG_NPC, scripting},
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let mut vm = headless_stock_test_vm();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("MN001", "103", None)
+            .unwrap();
+        actor.add_tag(TAG_NPC);
+        let scene = vm.vm_context.scene.borrow().scene.clone();
+        scene.add_entity(actor.clone());
+        scene.load();
+        vm.vm_context
+            .scene
+            .borrow()
+            .replace_player_for_test(1, actor.clone());
+        let controller = actor_animation_controller(&actor).unwrap();
+        let animation = controller.inner::<Pal4ActorAnimationController>();
+        let armature = object_armature(&actor).unwrap();
+        let armature = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+        let hold = vm
+            .vm_context
+            .loader
+            .load_amf("103", "C07")
+            .into_iter()
+            .find(|event| event.name.eq_ignore_ascii_case("hold"))
+            .unwrap()
+            .tick;
+        let bindings = scripting::create_context();
+        let name = vm.push_object(actor.name().into()) as u32;
+        for (start_host, end_host, arg) in [
+            ("giPlayerDoActionRepeat", "giPlayerEndActionRepeat", 1),
+            ("giNpcDoActionRepeat", "giNpcEndActionRepeat", name),
+        ] {
+            let start_slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == start_host)
+                .unwrap();
+            let clip = vm.push_object("C07".into());
+            vm.stack_push(clip as u32);
+            vm.stack_push(arg);
+            assert!(matches!(
+                bindings.call_function(&mut vm, start_slot),
+                GlobalFunctionState::Completed
+            ));
+            scene.update(hold);
+            assert_ne!(animation.current(), Pal4ActorAnimation::Idle);
+            scene.update(1.);
+            assert_ne!(animation.current(), Pal4ActorAnimation::Idle);
+            scene.update(0.);
+            scene.update(0.);
+            assert_eq!(
+                animation.current(),
+                Pal4ActorAnimation::Idle,
+                "{start_host}"
+            );
+
+            let missing = vm.push_object("no-such-clip".into());
+            for held in [false, true] {
+                animation
+                    .play_script_action("C07", if held { -1 } else { 0 })
+                    .unwrap();
+                scene.update(if held { hold } else { hold * 0.5 });
+                let phase = armature.animation_tick();
+                let state = armature.animation_state();
+                vm.stack_push(missing as u32);
+                vm.stack_push(arg);
+                assert!(matches!(
+                    bindings.call_function(&mut vm, start_slot),
+                    GlobalFunctionState::Completed
+                ));
+                assert_eq!(armature.animation_tick(), phase, "{start_host}");
+                assert_eq!(armature.animation_state(), state, "{start_host}");
+                assert_ne!(animation.current(), Pal4ActorAnimation::Idle);
+                scene.update(3.);
+                scene.update(0.);
+                scene.update(0.);
+                if held {
+                    assert_eq!(armature.animation_tick(), phase);
+                    assert_ne!(animation.current(), Pal4ActorAnimation::Idle);
+                } else {
+                    assert_eq!(animation.current(), Pal4ActorAnimation::Idle);
+                }
+            }
+
+            animation.play_script_action("C07", -1).unwrap();
+            scene.update(hold);
+            let slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == end_host)
+                .unwrap();
+            vm.stack_push(arg);
+            let GlobalFunctionState::Yield(mut end) = bindings.call_function(&mut vm, slot) else {
+                panic!("{end_host} must wait for the submitted actor");
+            };
+            for _ in 0..2 {
+                assert!(
+                    matches!(end(&mut vm, 120.), ContinuationState::Loop),
+                    "{end_host}"
+                );
+            }
+            scene.update(1.);
+            assert!(
+                matches!(end(&mut vm, 0.), ContinuationState::Completed),
+                "{end_host}"
+            );
+            assert_eq!(animation.current(), Pal4ActorAnimation::Idle);
+        }
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
     fn trade_host_waits_through_child_close_and_submits_the_authored_callback() {
         use super::*;
@@ -7057,47 +8932,173 @@ mod tests {
             openpal4::{object_blend::tests::Factory, scripting},
             scripting::angelscript::{ContinuationState, GlobalFunctionState},
         };
+        use radiance::input::{Axis, AxisState, Key, KeyState};
         use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
-        let mut vm = headless_npc_vm();
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
         let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
             Factory::default(),
         ))));
         vm.vm_context.session().set_texture_cache(cache);
         let scene = vm.vm_context.loader.load_script_module("Q09").unwrap();
-        vm.vm_context.scene.borrow_mut().module = Some(scene);
+        vm.vm_context.scene.borrow_mut().module = Some(scene.clone());
         let bindings = scripting::create_context();
         let slot = bindings
             .functions()
             .iter()
             .position(|binding| binding.name == "giStartTradeSystem")
             .unwrap();
-        let task = vm.push_object("Buiness_Q09_5003".into());
-        let shop = vm.push_object("shop005".into());
-        vm.stack_push(task as u32);
-        vm.stack_push(shop as u32);
-        let GlobalFunctionState::WaitNextSlice(mut resume) = bindings.call_function(&mut vm, slot)
-        else {
-            panic!("giStartTradeSystem did not suspend");
+        for (button, dispatch_task) in [("BtnExit", false), ("BtnTask", true)] {
+            let task = vm.push_object("Buiness_Q09_5003".into());
+            let shop = vm.push_object("shop005".into());
+            vm.stack_push(task as u32);
+            vm.stack_push(shop as u32);
+            let GlobalFunctionState::WaitNextSlice(mut resume) =
+                bindings.call_function(&mut vm, slot)
+            else {
+                panic!("giStartTradeSystem did not suspend");
+            };
+            let trade = vm.vm_context.trade.as_mut().unwrap();
+            trade.selector_click("BtnBuyProp");
+            assert!(trade.selector_click("BtnExit").is_none());
+            assert!(matches!(resume(&mut vm, 0.01), ContinuationState::Loop));
+            vm.vm_context.trade.as_mut().unwrap().close_child();
+            assert!(matches!(resume(&mut vm, 0.01), ContinuationState::Loop));
+            let callback = vm.vm_context.trade.as_mut().unwrap().selector_click(button);
+            assert_eq!(callback.is_some(), dispatch_task);
+            if let Some((module, name)) = callback {
+                assert!(Rc::ptr_eq(&module, &scene));
+                assert_eq!(name, "Buiness_Q09_5003");
+                assert!(vm.start_task_script(module, &name));
+            }
+            assert_eq!(vm.has_task_scripts(), dispatch_task);
+            assert!(matches!(
+                resume(&mut vm, 0.01),
+                ContinuationState::Completed
+            ));
+            assert!(vm.vm_context.trade.is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn talk_does_not_replace_an_active_line() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
         };
-        let trade = vm.vm_context.trade.as_mut().unwrap();
-        trade.selector_click("BtnBuyProp");
-        trade.close_child();
-        assert!(matches!(resume(&mut vm, 0.01), ContinuationState::Loop));
-        let (module, name) = vm
-            .vm_context
-            .trade
-            .as_mut()
-            .unwrap()
-            .selector_click("BtnTask")
+
+        let mut vm = headless_stock_test_vm();
+        vm.vm_context.dialog_box.set_text("First line");
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giTalk")
             .unwrap();
-        assert!(vm.start_task_script(module, &name));
-        assert!(vm.has_task_scripts());
+        let voice = vm.push_object("40000".into());
+        let text = vm.push_object("Second line".into());
+        vm.stack_push(123_u32);
+        vm.stack_push(voice as u32);
+        vm.stack_push(text as u32);
+        let GlobalFunctionState::Yield(mut wait) = bindings.call_function(&mut vm, slot) else {
+            panic!("overlapping Talk should wait for the open line");
+        };
+        assert_eq!(vm.stack_pop::<u32>(), 123);
+        assert_eq!(vm.vm_context.dialog_box.text(), "First line");
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Loop));
+        vm.vm_context.dialog_box.close();
+        assert!(matches!(wait(&mut vm, 0.), ContinuationState::Completed));
+        assert!(vm.vm_context.dialog_box.text().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn talk_wait_only_polls_the_existing_dialog() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giTalkWait")
+            .unwrap();
+        let GlobalFunctionState::Yield(mut idle_wait) = bindings.call_function(&mut vm, slot)
+        else {
+            panic!("TalkWait should register a waiter even with no open line");
+        };
         assert!(matches!(
-            resume(&mut vm, 0.01),
+            idle_wait(&mut vm, 0.),
             ContinuationState::Completed
         ));
-        assert!(vm.vm_context.trade.is_none());
+        assert!(!vm.vm_context.dialog_box.is_active());
+
+        vm.vm_context.dialog_box.set_text("Line in progress");
+        let GlobalFunctionState::Yield(mut active_wait) = bindings.call_function(&mut vm, slot)
+        else {
+            panic!("TalkWait should wait for the open line");
+        };
+        assert!(matches!(active_wait(&mut vm, 0.), ContinuationState::Loop));
+        assert_eq!(vm.vm_context.dialog_box.text(), "Line in progress");
+        vm.vm_context.dialog_box.close();
+        assert!(matches!(
+            active_wait(&mut vm, 0.),
+            ContinuationState::Completed
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and portraits; set PAL4_ASSET_ROOT"]
+    fn set_portrait_preserves_the_active_line_and_accepts_changes_after_close() {
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giSetPortrait")
+            .unwrap();
+        let mut select = |name: &str, left: i32, active: bool| {
+            if active {
+                vm.vm_context.dialog_box.set_text("A line in progress");
+            } else {
+                vm.vm_context.dialog_box.close();
+            }
+            let handle = vm.push_object(name.into());
+            vm.stack_push(left);
+            vm.stack_push(handle as i32);
+            assert!(matches!(
+                bindings.call_function(&mut vm, slot),
+                GlobalFunctionState::Completed
+            ));
+            vm.vm_context
+                .dialog_box
+                .avatar()
+                .map(|image| image.name.clone())
+        };
+
+        assert_eq!(select("101A", 1, false).as_deref(), Some("101a"));
+        assert_eq!(select("101B", 0, true).as_deref(), Some("101a"));
+        assert_eq!(select("101B", 0, false).as_deref(), Some("101b"));
     }
 
     #[test]
@@ -7157,16 +9158,30 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
     fn script_npc_hide_cancels_walk_before_showing_again() {
         use super::*;
         use crate::openpal4::{scene::TAG_NPC, scripting};
         use radiance::scene::CoreEntity;
 
-        let mut vm = headless_npc_vm();
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+        let mut vm = stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        );
         let npc = CoreEntity::create("walker".into(), true);
-        let other = CoreEntity::create("other".into(), true);
+        let other = vm.vm_context.loader.load_actor("other", "101", None).unwrap();
+        let controller = actor_animation_controller(&other).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        controller.play_script_action("Z02", 0).unwrap();
         for entity in [&npc, &other] {
             entity.add_tag(TAG_NPC);
             vm.vm_context()
@@ -7183,8 +9198,18 @@ mod tests {
             .unwrap();
         let npc_name = vm.push_object("walker".into()) as u32;
         let target = Vec3::new(100., 10., 0.);
-        vm.vm_context_mut().npc_walk_to("walker", &target);
-        vm.vm_context_mut().npc_walk_to("other", &target);
+        let armature = object_armature(&other).unwrap();
+        let armature = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+        vm.vm_context.scene.borrow().scene.load();
+        vm.vm_context.scene.borrow().scene.update(0.125);
+        let phase = armature.animation_tick();
+        assert!(phase > 0.);
+        let replaced = vm.vm_context_mut().npc_walk_to("walker", &target).unwrap();
+        let walker_done = vm.vm_context_mut().npc_walk_to("walker", &target).unwrap();
+        let other_done = vm.vm_context_mut().npc_walk_to("other", &target).unwrap();
+        assert_eq!(armature.animation_tick(), phase);
+        assert!(replaced.get());
+        assert!(!walker_done.get() && !other_done.get());
         let dt = 1. / 60.;
         vm.vm_context_mut().tick_scripted_npc_walks(dt);
         assert_eq!(npc.transform().borrow().position().x, 0.);
@@ -7198,6 +9223,7 @@ mod tests {
         (visibility.func)("giSetNpcVisible", &mut vm);
         assert!(!npc.enabled() && !npc.visible());
         assert!(!vm.vm_context_mut().npc_moving("walker"));
+        assert!(walker_done.get() && !other_done.get());
 
         vm.stack_push(1u32);
         vm.stack_push(npc_name);
@@ -7216,8 +9242,40 @@ mod tests {
             0.
         );
         assert!(vm.vm_context_mut().npc_moving("other"));
+        assert!(!other_done.get());
         vm.vm_context_mut().tick_scripted_npc_walks(dt);
         assert!(!vm.vm_context_mut().npc_moving("other"));
+        assert!(other_done.get());
+
+        // The floor remains routable without any registered BSP collision meshes.
+        let start = Vec3::new(10., 5., 35.);
+        let goal = Vec3::new(75., 5., 35.);
+        other.set_position(start.x, start.y, start.z);
+        {
+            let mut scene = vm.vm_context().scene.borrow_mut();
+            scene.game_context = Some(Pal4GameContext::create(scene.scene.clone()));
+        }
+        assert!(vm.vm_context_mut().npc_walk_to("other", &goal).is_none());
+        assert!(!vm.vm_context_mut().npc_moving("other"));
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+        {
+            let mut scene = vm.vm_context().scene.borrow_mut();
+            let a = Vec3::new(0., 0., 0.);
+            let b = Vec3::new(0., 0., 100.);
+            let c = Vec3::new(100., 50., 100.);
+            let d = Vec3::new(100., 50., 0.);
+            scene.npc_floor = Some(Rc::new(
+                NpcFloor::from_triangles(vec![[a, b, c], [a, c, d]]).unwrap(),
+            ));
+        }
+        let routed = vm.vm_context_mut().npc_walk_to("other", &goal).unwrap();
+        assert!((0..180).any(|_| {
+            vm.vm_context_mut().tick_scripted_npc_walks(dt);
+            routed.get()
+        }));
+        let projected = Vec3::new(75., 37.5, 35.);
+        assert!(Vec3::sub(&other.transform().borrow().position(), &projected).norm() < 0.001);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
     }
 
     #[test]
@@ -7413,6 +9471,22 @@ mod tests {
     }
 
     #[test]
+    fn replaced_yaw_arc_releases_its_wait_without_waiting_for_new_turn() {
+        let actor = radiance::scene::CoreEntity::create("player".into(), true);
+        let (first, _) = super::RotatingEntity::explicit_yaw_turn(actor.clone(), 90.);
+        let second = super::RotatingEntity::toward_gob(actor, Vec3::new(10., 0., 0.));
+        let first_done = first.yaw_arc.as_ref().unwrap().done.clone();
+        let second_done = second.yaw_arc.as_ref().unwrap().done.clone();
+        let mut turns = std::collections::HashMap::from([(0, first)]);
+        assert!(!first_done.get());
+        drop(turns.insert(0, second));
+        assert!(first_done.get());
+        assert!(!second_done.get());
+        drop(turns.remove(&0));
+        assert!(second_done.get());
+    }
+
+    #[test]
     fn gob_turn_alignment_completes_without_publishing_yaw() {
         use super::RotatingEntity;
         let entity = radiance::scene::CoreEntity::create("player".into(), true);
@@ -7456,33 +9530,160 @@ mod tests {
     }
 
     #[test]
-    fn npc_reset_dir_queues_authored_yaw_and_preserves_aligned_pose() {
-        let actor = radiance::scene::CoreEntity::create("4001".into(), true);
-        actor
-            .transform()
+    #[ignore = "requires original M09 scene assets; set PAL4_ASSET_ROOT"]
+    fn npc_reset_dir_turns_to_stock_yaw_without_flattening_the_live_pose() {
+        use super::*;
+
+        let mut vm = headless_stock_test_vm();
+        let ctx = vm.vm_context_mut();
+        let scene = Pal4Scene::load(&ctx.loader, ctx.input.clone(), "M09", "2", "", None).unwrap();
+        let actor = scene.get_npc("4001").unwrap();
+        *ctx.scene.borrow_mut() = scene;
+
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle_local(&Vec3::BACK, (-18_f32).to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 12_f32.to_radians())
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&Vec3::new(10., 20., 30.));
+            transform
+        };
+        actor.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+        let done = ctx.npc_reset_dir("4001").unwrap();
+        let mut turn = ctx
+            .rotating_entities
             .borrow_mut()
-            .rotate_axis_angle_local(&Vec3::UP, 180_f32.to_radians());
-        let (mut turn, done) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
-        let yaw = || super::yaw_from_transform(&actor).rem_euclid(360.);
-        assert!((yaw() - 180.).abs() < 0.001);
+            .remove(&RotationKey::Npc("4001".into()))
+            .unwrap();
         for (finished, expected) in [(false, 224.1), (false, 268.2), (true, 269.)] {
-            assert_eq!(turn.tick_facing(0.1), Some(finished));
-            assert!((yaw() - expected).abs() < 0.001);
+            assert_eq!(turn.tick_yaw_arc(0.1), Some(finished));
+            assert!((turn.current_deg - expected).abs() < 0.001);
             assert!(!done.get());
         }
         drop(turn);
         assert!(done.get());
+        let matrix = actor.transform();
+        for (actual, expected) in matrix
+            .borrow()
+            .matrix()
+            .floats()
+            .iter()
+            .flatten()
+            .zip(pose(269.).matrix().floats().iter().flatten())
+        {
+            assert!((actual - expected).abs() < 0.001);
+        }
+    }
 
-        let before = *actor.transform().borrow().matrix();
-        let (mut aligned, done) = super::RotatingEntity::reset_facing(actor.clone(), 269.);
-        assert!(!done.get());
-        assert_eq!(aligned.tick_facing(0.1), Some(true));
-        assert_eq!(
-            actor.transform().borrow().matrix().floats(),
-            before.floats()
-        );
-        drop(aligned);
-        assert!(done.get());
+    #[test]
+    fn target_facing_turns_keep_pitch_roll_and_scale_on_every_poll() {
+        use super::*;
+        use radiance::scene::CoreEntity;
+
+        let pose = |yaw: f32| {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle_local(&Vec3::BACK, (-18_f32).to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, 12_f32.to_radians())
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&Vec3::new(10., 20., 30.));
+            transform
+        };
+        for (gob, final_yaw) in [(true, 54.733963), (false, 89.99613)] {
+            let actor = CoreEntity::create("actor".into(), true);
+            actor.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+            let mut turn = if gob {
+                RotatingEntity::toward_gob(actor.clone(), Vec3::new(1., 1., 1.))
+            } else {
+                RotatingEntity::facing(actor.clone(), gob_facing_yaw(Vec3::EAST)).0
+            };
+            for (finished, expected_yaw) in [(false, 135.9), (false, 91.8), (true, final_yaw)] {
+                let result = if gob {
+                    turn.tick_yaw_arc(0.1)
+                } else {
+                    turn.tick_facing(0.1)
+                };
+                assert_eq!(result, Some(finished));
+                assert!((turn.current_deg - expected_yaw).abs() < 0.001);
+                let transform = actor.transform();
+                for (actual, expected) in transform
+                    .borrow()
+                    .matrix()
+                    .floats()
+                    .iter()
+                    .flatten()
+                    .zip(pose(expected_yaw).matrix().floats().iter().flatten())
+                {
+                    assert!((actual - expected).abs() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn actor_facing_current_player_captures_leader_and_waits_on_source_slot() {
+        use super::*;
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let mut vm = headless_stock_test_vm();
+        vm.vm_context.session.borrow_mut().state_mut().set_leader(2);
+        let (actor, leader) = {
+            let scene = vm.vm_context.scene.borrow();
+            (scene.get_player(0), scene.get_player(2))
+        };
+        leader.set_position(1., 1., 1.);
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giPlayerFaceToCurrentPlayer")
+            .unwrap();
+        let call = |vm: &mut ScriptVm<Pal4VmContext>, source: i32, sync: i32| {
+            vm.stack_push(sync);
+            vm.stack_push(source);
+            bindings.call_function(vm, slot)
+        };
+
+        let GlobalFunctionState::Yield(mut wait) = call(&mut vm, 0, 2) else {
+            panic!("nonzero low sync byte should wait");
+        };
+        assert_eq!(yaw_from_transform(&actor), 0.);
+        leader.set_position(-1., 0., 0.);
+        let mut turn = vm
+            .vm_context
+            .rotating_entities
+            .borrow_mut()
+            .remove(&RotationKey::Player(0))
+            .unwrap();
+        assert_eq!(turn.tick_yaw_arc(0.1), Some(false));
+        assert!(matches!(wait(&mut vm, 0.1), ContinuationState::Loop));
+        assert_eq!(turn.tick_yaw_arc(0.1), Some(true));
+        assert!((yaw_from_transform(&actor) - 54.733963).abs() < 0.001);
+        drop(turn);
+        assert!(matches!(wait(&mut vm, 0.1), ContinuationState::Completed));
+
+        assert!(matches!(
+            call(&mut vm, 2, 256),
+            GlobalFunctionState::Completed
+        ));
+        let turns = vm.vm_context.rotating_entities.borrow();
+        let self_turn = turns.get(&RotationKey::Player(2)).unwrap();
+        let arc = &self_turn.yaw_arc.as_ref().unwrap().arc;
+        assert!((arc.start_deg + arc.delta_deg - 89.99613).abs() < 0.001);
+        drop(turns);
+
+        assert!(matches!(
+            call(&mut vm, 4, 1),
+            GlobalFunctionState::Completed
+        ));
+        assert_eq!(vm.vm_context.rotating_entities.borrow().len(), 1);
     }
 
     #[test]
@@ -9764,7 +11965,7 @@ mod tests {
             completed: completed.clone(),
         };
 
-        assert!(!task.advance(0.75));
+        assert!(!task.advance(0.75, true));
         assert!(!completed.get());
         let mid = transform.borrow();
         let axes = GobScaleTask::basis_lengths(mid.matrix());
@@ -9775,7 +11976,7 @@ mod tests {
         assert_eq!(Vec3::sub(&mid.position(), &position).norm(), 0.);
         drop(mid);
 
-        assert!(task.advance(1.));
+        assert!(task.advance(1., true));
         drop(task);
         assert!(completed.get());
         let end = transform.borrow();
@@ -9786,25 +11987,52 @@ mod tests {
     }
 
     #[test]
+    fn gob_scale_rounds_elapsed_between_polls_but_not_before_comparing() {
+        use super::{Cell, GobScaleTask, Rc};
+
+        let make_task = |elapsed| GobScaleTask {
+            object: radiance::scene::CoreEntity::create("surface01".into(), true),
+            from: Vec3::new(1., 1., 1.),
+            target: 1.12,
+            duration: 1.5,
+            elapsed,
+            completed: Rc::new(Cell::new(false)),
+        };
+        for (delta, completion) in [(1. / 60., 91), (0.05, 31)] {
+            let mut task = make_task(0.);
+            for poll in 1..=completion {
+                assert_eq!(task.advance(delta, true), poll == completion, "poll {poll}");
+            }
+        }
+
+        let previous = f32::from_bits(1.5_f32.to_bits() - 1);
+        let half_ulp = (1.5 - previous) * 0.5;
+        let mut task = make_task(previous);
+        assert!(!task.advance(half_ulp, true));
+        assert_eq!(task.elapsed, 1.5);
+        assert!(task.advance(half_ulp, true));
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn gob_scale_stock_surface_has_a_loaded_model() {
-        use common::store_ext::StoreExt2;
-        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+    fn gob_scale_stock_surface_uses_registration_not_render_availability() {
+        use super::{GobScaleTask, gob_scale_model_loaded};
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent, scene::TAG_OBJECT,
+        };
+        use radiance::{comdef::IComponent, math::Mat44, scene::CoreEntity};
 
-        use super::gob_scale_model_loaded;
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
-
-        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
-        let gob = vfs
-            .read_to_end("/gamedata/scenedata/M10/1/GameObjs.gob")
-            .unwrap();
-        let gob = GobFile::read(&mut std::io::Cursor::new(gob)).unwrap();
-        let entry = gob
+        let mut vm = headless_stock_test_vm();
+        let context = vm.vm_context_mut();
+        let gob = context.loader.load_gob("M10", "1").unwrap();
+        let (entry, kind) = gob
             .entries
             .iter()
-            .find(|entry| entry.name.to_string().ok().as_deref() == Some("surface01"))
+            .zip(gob.header.object_types)
+            .find(|(entry, _)| entry.name.to_string().ok().as_deref() == Some("surface01"))
             .unwrap();
-        let (model, _) = eft_fixture_loader(vfs)
+        let (model, _) = context
+            .loader
             .load_object_model(
                 "surface01",
                 &entry.folder.to_string().unwrap(),
@@ -9812,8 +12040,60 @@ mod tests {
                 false,
             )
             .expect("stock scripted object model");
-        model.load();
+        let scene = context.scene.borrow().scene.clone();
+        let placeholder = CoreEntity::create("missing_model".into(), true);
+        for object in [&model, &placeholder] {
+            object.add_tag(TAG_OBJECT);
+            object.add_component(
+                IPal4ObjectComponent::uuid(),
+                Pal4ObjectComponent::create(entry.clone(), kind, Mat44::new_identity())
+                    .query_interface::<IComponent>()
+                    .unwrap(),
+            );
+            scene.add_entity(object.clone());
+        }
+        scene.load();
         assert!(gob_scale_model_loaded(&model));
+        assert!(!gob_scale_model_loaded(&placeholder));
+
+        context.enable_object("surface01", false);
+        assert!(context.start_gob_scale("surface01", 2., 1.).is_none());
+        context.enable_object("surface01", true);
+        model.set_visible(false);
+        let done = context.start_gob_scale("surface01", 2., 1.).unwrap();
+        let model_less = context.start_gob_scale("missing_model", 2., 1.).unwrap();
+        context.tick_gob_scales(0.5);
+        assert!(!done.get() && !model_less.get());
+        context.enable_object("surface01", false);
+        context.tick_gob_scales(0.5);
+        assert!(done.get() && model_less.get());
+        let axes = GobScaleTask::basis_lengths;
+        assert!((axes(model.transform().borrow().matrix()).x - 2.).abs() < 0.00001);
+        assert_eq!(axes(placeholder.transform().borrow().matrix()).x, 1.);
+    }
+
+    #[test]
+    fn nonpositive_actor_fades_finish_on_the_first_poll_not_at_submission() {
+        use super::{ActorBlend, Pal4Scene};
+        use radiance::scene::CoreEntity;
+
+        for duration in [0., -1.] {
+            let mut scene = Pal4Scene::new_empty();
+            let actor = CoreEntity::create("actor".into(), true);
+            let mut queue = Vec::new();
+            let out =
+                ActorBlend::schedule(&mut queue, &mut scene, actor.clone(), duration, false, false);
+            assert!(actor.visible() && !out.get());
+            queue.retain_mut(|fade| !fade.advance(&mut scene, 0.));
+            assert!(!actor.visible() && out.get());
+
+            let fade_in =
+                ActorBlend::schedule(&mut queue, &mut scene, actor.clone(), duration, true, false);
+            assert!(actor.visible() && !fade_in.get());
+            queue.retain_mut(|fade| !fade.advance(&mut scene, 0.));
+            assert!(actor.visible() && fade_in.get());
+            assert!(queue.is_empty());
+        }
     }
 
     #[test]
@@ -9859,11 +12139,12 @@ mod tests {
         scene.field_monsters.push(FieldMonster {
             name: name.into(),
             entity: entity.clone(),
+            script_visible: true,
             home_position: Vec3::new(0., 0., 0.),
             alert_radius: 0.,
             alert_propagation_radius: 0.,
             chain_radius: 0.,
-            has_script_func: true,
+            contact_script: Some("func7001".into()),
             max_pursuit_speed: 0.,
             monster_ids: vec![],
             monster_slots: vec![],
@@ -9881,17 +12162,22 @@ mod tests {
         ActorBlend::schedule(&mut blends, &mut scene, monster, 1., false, false);
         blends.retain_mut(|blend| !blend.advance(&mut scene, 0.5));
         assert!(entity.visible() && entity.enabled());
+        assert!(scene.script_monster_visible(name));
         assert!(matches!(
             scene.field_monsters[0].ai_state,
             FieldMonsterAiState::Chasing
         ));
         blends.retain_mut(|blend| !blend.advance(&mut scene, 0.5));
         assert!(!entity.visible() && !entity.enabled());
+        assert!(!scene.script_monster_visible(name));
         assert!(matches!(
             scene.field_monsters[0].ai_state,
             FieldMonsterAiState::Idle
         ));
         assert!(blends.is_empty());
+        let fade_in = ActorBlend::schedule(&mut blends, &mut scene, entity, 1., true, false);
+        assert!(!fade_in.get());
+        assert!(scene.script_monster_visible(name));
     }
 
     #[test]
@@ -9948,7 +12234,8 @@ mod tests {
             .on_updating(0.125);
         let tick = armature.animation_tick();
         assert!(tick > 0.0);
-        scene.set_script_monster_visible("m14-08-01", true, true);
+        scene.set_actor_visible_with_removal(&monster, true);
+        Pal4Scene::start_monster_idle(&monster, false);
         assert_eq!(armature.animation_tick(), tick);
 
         let completion =
@@ -10059,6 +12346,250 @@ mod tests {
         assert_eq!(normalize_track_name("WA15"), "wa15");
     }
 
+    fn headless_stock_test_vm() -> super::ScriptVm<super::Pal4VmContext> {
+        use super::*;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+        stock_test_vm(
+            Rc::new(UiManager::new_headless()),
+            Rc::new(RefCell::new(NoInput)),
+        )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and music; set PAL4_ASSET_ROOT"]
+    fn bgm_config_records_or_clears_selection_without_playback() {
+        use super::*;
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giBGMConfigSetMusic")
+            .unwrap();
+        let configure = |vm: &mut ScriptVm<Pal4VmContext>, name: &str| {
+            let handle = vm.push_object(name.into());
+            vm.stack_push(handle as i32);
+            assert!(matches!(
+                bindings.call_function(vm, slot),
+                GlobalFunctionState::Completed
+            ));
+        };
+
+        configure(&mut vm, "P10.mp3");
+        assert_eq!(vm.vm_context.bgm_baseline_track.as_deref(), Some("p10"));
+        assert!(vm.vm_context.bgm_source.is_none());
+
+        vm.vm_context_mut().play_bgm("p56").unwrap();
+        for (name, expected) in [("P10.mp3", Some("p10")), ("", None)] {
+            configure(&mut vm, name);
+            assert_eq!(vm.vm_context.bgm_baseline_track.as_deref(), expected);
+            assert_eq!(vm.vm_context.bgm_current.as_deref(), Some("p56"));
+            assert!(vm.vm_context.bgm_fading_out.is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and music; set PAL4_ASSET_ROOT"]
+    fn field_music_transition_fades_baselines_and_preserves_protected_script_music() {
+        let mut vm = headless_stock_test_vm();
+        let ctx = vm.vm_context_mut();
+
+        ctx.play_bgm("p56").unwrap();
+        ctx.apply_scene_music_selection(Some("P56.mp3".into()));
+        assert!(ctx.bgm_fading_out.is_empty());
+        assert_eq!(ctx.bgm_source.as_ref().unwrap().gain, 1.);
+
+        ctx.apply_scene_music_selection(Some("P10.mp3".into()));
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p10"));
+        assert_eq!(ctx.bgm_source.as_ref().unwrap().gain, 0.);
+        assert_eq!(ctx.bgm_source.as_ref().unwrap().gain_per_second, 1. / 3.);
+        assert_eq!(ctx.bgm_fading_out[0].gain_per_second, -1.);
+
+        ctx.play_bgm("p56").unwrap();
+        ctx.apply_scene_music_selection(None);
+        assert!(ctx.bgm_current.is_none());
+        assert!(ctx.bgm_baseline_track.is_none());
+        assert_eq!(ctx.bgm_fading_out[0].gain_per_second, -1.);
+
+        ctx.play_script_bgm("p56", 0, 0., 0.).unwrap();
+        ctx.apply_scene_music_selection(Some("P10.mp3".into()));
+        assert!(ctx.script_music_active);
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p56"));
+        assert_eq!(ctx.bgm_baseline_track.as_deref(), Some("p10"));
+        ctx.stop_script_bgm(2, 2.5);
+        ctx.apply_scene_music_selection(None);
+        assert!(!ctx.script_music_active);
+        assert!(ctx.bgm_current.is_none());
+        assert_eq!(ctx.bgm_fading_out.last().unwrap().gain_per_second, -1.);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn scripted_combat_empty_launch_does_not_wait_or_discard_staged_parameters() {
+        use super::*;
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let call = |vm: &mut ScriptVm<Pal4VmContext>, name, args: &[i32]| {
+            let slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == name)
+                .unwrap();
+            for &arg in args.iter().rev() {
+                vm.stack_push(arg);
+            }
+            bindings.call_function(vm, slot)
+        };
+        let scene = vm.push_object("M01".into()) as i32;
+        call(&mut vm, "giConfigCombatParam", &[256, 3, 401, 2]);
+        assert!(matches!(
+            call(&mut vm, "giStartCombat", &[scene]),
+            GlobalFunctionState::Completed
+        ));
+        assert!(!vm.vm_context.session().has_pending_battle());
+
+        call(&mut vm, "giConfigCombatParam", &[256, 4, 402, 99]);
+        call(&mut vm, "giAddCombatMonster", &[402, -1]);
+        assert!(matches!(
+            call(&mut vm, "giStartCombat", &[scene]),
+            GlobalFunctionState::Yield(_)
+        ));
+        let request = vm.vm_context.session().take_pending_battle().unwrap();
+        assert!(request.config.force_manual_entry);
+        assert!(request.config.allow_defeat_continue);
+        assert_eq!(request.config.round_limit, 4);
+        assert_eq!(request.config.round_limit_monster_id, 402);
+        assert_eq!(request.config.round_limit_outcome, 2);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and p56.smp; set PAL4_ASSET_ROOT"]
+    fn script_music_resume_restores_live_voice_or_restarts_retained_track() {
+        use super::*;
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let call = |vm: &mut ScriptVm<Pal4VmContext>, name| {
+            let slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == name)
+                .unwrap();
+            bindings.call_function(vm, slot);
+        };
+
+        call(&mut vm, "giScriptMusicResume");
+        assert!(vm.vm_context.bgm_source.is_none());
+        let ctx = vm.vm_context_mut();
+        ctx.play_script_bgm("p56", 1, 2., 4.).unwrap();
+        let voice = ctx.bgm_source.as_mut().unwrap();
+        assert!(voice.update(0.5));
+        ctx.stop_script_bgm(1, 2.5);
+        call(&mut vm, "giScriptMusicPause");
+        let voice = vm.vm_context.bgm_source.as_ref().unwrap();
+        assert_eq!(voice.source.state(), AudioSourceState::Paused);
+
+        call(&mut vm, "giScriptMusicResume");
+        let voice = vm.vm_context.bgm_source.as_mut().unwrap();
+        assert_eq!(voice.source.state(), AudioSourceState::Playing);
+        assert_eq!(voice.gain, 0.25);
+        assert!(voice.handoff.is_some());
+
+        voice.source.stop();
+        call(&mut vm, "giScriptMusicPause");
+        let voice = vm.vm_context.bgm_source.as_ref().unwrap();
+        assert_eq!(voice.source.state(), AudioSourceState::Stopped);
+        call(&mut vm, "giScriptMusicResume");
+        let ctx = vm.vm_context_mut();
+        let voice = ctx.bgm_source.as_ref().unwrap();
+        assert_eq!(voice.source.state(), AudioSourceState::Playing);
+        assert_eq!(voice.gain, 1.);
+        assert!(voice.handoff.is_none());
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p56"));
+        assert!(ctx.script_music_active);
+        assert_eq!(ctx.script_music_stop_policy, 1);
+
+        ctx.stop_script_bgm(1, 2.);
+        assert_eq!(ctx.script_music_deferred_fade, 2.);
+        assert!(ctx.bgm_source.as_ref().unwrap().handoff.is_none());
+
+        ctx.stop_script_bgm(0, 0.);
+        call(&mut vm, "giScriptMusicResume");
+        assert!(vm.vm_context.bgm_source.is_none());
+
+        let ctx = vm.vm_context_mut();
+        let stock_loader = ctx.loader.clone();
+        ctx.loader = crate::openpal4::object_blend::tests::eft_fixture_loader(
+            mini_fs::MiniFs::new(false),
+        );
+        assert!(ctx.play_script_bgm("P56.mp3", 1, 2., 4.).is_err());
+        assert!(ctx.bgm_source.is_none());
+        assert_eq!(ctx.bgm_current.as_deref(), Some("p56"));
+        ctx.loader = stock_loader;
+        call(&mut vm, "giScriptMusicResume");
+        let ctx = vm.vm_context_mut();
+        let voice = ctx.bgm_source.as_ref().unwrap();
+        assert_eq!(voice.source.state(), AudioSourceState::Playing);
+        assert_eq!(voice.gain, 1.);
+        assert!(voice.handoff.is_none());
+        assert!(ctx.script_music_active);
+        assert_eq!(ctx.script_music_stop_policy, 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database and p56.smp; set PAL4_ASSET_ROOT"]
+    fn arena_music_stop_uses_script_fade_unless_script_owns_bgm() {
+        use super::*;
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giArenaMusicStop")
+            .unwrap();
+        let stop = |vm: &mut ScriptVm<Pal4VmContext>, seconds: f32| {
+            vm.stack_push(seconds);
+            bindings.call_function(vm, slot);
+        };
+
+        vm.vm_context_mut().play_bgm("p56").unwrap();
+        stop(&mut vm, 2.);
+        let ctx = vm.vm_context_mut();
+        assert!(ctx.bgm_current.is_none());
+        let [tail] = ctx.bgm_fading_out.as_mut_slice() else {
+            panic!("arena music should finish on its fade tail");
+        };
+        assert!(tail.update(1.));
+        assert_eq!(tail.gain, 0.5);
+        assert!(!tail.update(1.));
+
+        ctx.play_bgm("p56").unwrap();
+        stop(&mut vm, 0.1);
+        let ctx = vm.vm_context_mut();
+        assert!(ctx.bgm_current.is_none());
+        assert!(ctx.bgm_fading_out.is_empty(), "no new fade tail");
+
+        ctx.play_script_bgm("p56", 1, 0., 0.).unwrap();
+        stop(&mut vm, 2.);
+        assert_eq!(vm.vm_context.bgm_current.as_deref(), Some("p56"));
+    }
+
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
@@ -10091,8 +12622,9 @@ mod tests {
         // Verify `giScriptMusicStop(0, _)` resumes baseline, `giArenaMusicStop`
         // is a no-op during script music, and `flag == 2` defers until next block.
         let ctx = vm.vm_context_mut();
-        ctx.set_default_bgm(day_track.as_deref().unwrap());
-        let expected_baseline = normalize_track_name(day_track.as_deref().unwrap());
+        let day_track = day_track.unwrap();
+        let expected_baseline = normalize_track_name(&day_track);
+        ctx.apply_scene_music_selection(Some(day_track));
         assert_eq!(ctx.bgm_current.as_deref(), Some(expected_baseline.as_str()));
 
         ctx.play_script_bgm("p01-1", 1, 2.5, 4.).unwrap();
@@ -10101,7 +12633,7 @@ mod tests {
         assert_eq!(ctx.script_music_deferred_fade, 4.);
 
         // `giArenaMusicStop` must not interrupt active script music.
-        ctx.stop_arena_bgm();
+        ctx.stop_arena_bgm(2.5);
         assert_eq!(ctx.bgm_current.as_deref(), Some("p01-1"));
 
         // `giScriptMusicStop(0, _)` stops script music and resumes baseline.
@@ -10130,7 +12662,7 @@ mod tests {
 
         // `giArenaMusicStop` stops arena BGM once script music is inactive.
         ctx.stop_script_bgm(0, 0.0);
-        ctx.stop_arena_bgm();
+        ctx.stop_arena_bgm(0.);
         assert_eq!(ctx.bgm_current, None);
     }
 

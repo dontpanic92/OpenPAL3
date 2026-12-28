@@ -20,6 +20,7 @@ use std::{
 enum ScenePendingChange {
     AddEntity(ComRc<IEntity>),
     RemoveEntity(ComRc<IEntity>),
+    UnlinkRoot(ComRc<IEntity>),
     RemoveEntitiesByName(String),
     AddComponent(Uuid, ComRc<IComponent>),
     RemoveComponent(Uuid),
@@ -271,6 +272,7 @@ impl CoreScene {
             ScenePendingChange::RemoveEntity(entity) => {
                 self.remove_entities_immediate(|root| root.ptr_value() == entity.ptr_value());
             }
+            ScenePendingChange::UnlinkRoot(entity) => self.unlink_root_immediate(&entity),
             ScenePendingChange::RemoveEntitiesByName(name) => {
                 self.remove_entities_immediate(|entity| entity.name() == name);
             }
@@ -292,6 +294,22 @@ impl CoreScene {
         } else {
             self.remove_entities_immediate(|root| root.ptr_value() == entity.ptr_value());
         }
+    }
+
+    /// Unlink a root for reparenting within this scene without unloading its resources.
+    pub fn unlink_root(&self, entity: &ComRc<IEntity>) {
+        if self.mutations.is_iterating() {
+            self.mutations
+                .enqueue(ScenePendingChange::UnlinkRoot(entity.clone()));
+        } else {
+            self.unlink_root_immediate(entity);
+        }
+    }
+
+    fn unlink_root_immediate(&self, entity: &ComRc<IEntity>) {
+        self.entities
+            .borrow_mut()
+            .retain(|root| root.ptr_value() != entity.ptr_value());
     }
 
     pub fn remove_entities_by_name(&self, name: &str) -> Vec<ComRc<IEntity>> {

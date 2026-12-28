@@ -6,7 +6,7 @@ use crate::openpal4::vm_context::Pal4VmContext;
 pub(super) fn bgm_config_set_music(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, file_str: i32);
     if let Some(name) = get_str(vm, file_str as usize) {
-        vm.vm_context.set_default_bgm(&name);
+        vm.vm_context.configure_bgm_baseline(&name);
     }
     Pal4FunctionState::Completed
 }
@@ -24,7 +24,11 @@ pub(super) fn bgm_config_is_in_area(
 }
 
 pub(super) fn script_music_mute(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _mute: i32);
+    as_params!(vm, mute: i32);
+    vm.vm_context
+        .loader
+        .audio_mix()
+        .set_music_muted(mute & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -49,11 +53,8 @@ pub(super) fn script_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 }
 
 pub(super) fn arena_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    // Retail (`pal4_dump.exe` `0x513f80`) is a no-op while script music
-    // (`mode == 2`) owns the BGM channel; otherwise it stops arena BGM.
-    // _fade_out ignored (audio backend lacks per-source fade).
-    as_params!(vm, _fade_out: f32);
-    vm.vm_context.stop_arena_bgm();
+    as_params!(vm, fade_out: f32);
+    vm.vm_context.stop_arena_bgm(fade_out);
     Pal4FunctionState::Completed
 }
 
@@ -93,6 +94,6 @@ pub(super) fn script_music_pause(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 }
 
 pub(super) fn script_music_resume(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    vm.vm_context.resume_bgm();
+    vm.vm_context.resume_script_bgm();
     Pal4FunctionState::Completed
 }

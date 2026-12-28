@@ -29,7 +29,7 @@ use mini_fs::{MiniFs, StoreExt};
 use crate::compat::rw::animation::RenderWareArmatureExt;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IArmatureComponent, IComponent, IEntity, IScene},
+    comdef::{IArmatureComponent, IComponent, IEntity, IEntityExt, IScene},
     components::mesh::{
         armature::ArmatureComponent, event::AnimationEvent, skinned_mesh::AnimKeyFrame,
     },
@@ -645,7 +645,9 @@ impl AssetLoader {
         if let Some(default_act) = default_act {
             let anm = self.load_anm(actor_name, default_act).unwrap_or(vec![]);
             let events = self.load_amf(actor_name, default_act);
-            controller.set_default(anm, events);
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .set_named_default(default_act, anm, events);
             controller.play_default();
         }
 
@@ -713,6 +715,80 @@ impl AssetLoader {
             frame_index = frame.parent as usize;
         }
         transform
+    }
+
+    pub(super) fn load_actor_collision_atomics(
+        &self,
+        actor: &ComRc<IEntity>,
+        model: &str,
+    ) -> anyhow::Result<Vec<super::game_context::ActorCollisionAtomic>> {
+        use crate::loaders::dff::PAL4_COLLISION_FRAME_TAG;
+
+        fn collect_frames(entity: &ComRc<IEntity>, frames: &mut HashMap<String, ComRc<IEntity>>) {
+            for tag in entity.tags() {
+                if tag.starts_with(PAL4_COLLISION_FRAME_TAG) {
+                    frames.insert(tag, entity.clone());
+                }
+            }
+            for child in entity.children() {
+                collect_frames(&child, frames);
+            }
+        }
+
+        let path = format!("/gamedata/PALActor/{model}/{model}.dff");
+        let bytes = self
+            .vfs
+            .read_to_end(&path)
+            .with_context(|| format!("reading {path}"))?;
+        let clumps = read_dff(&bytes).with_context(|| format!("parsing {path}"))?;
+        let mut frames = HashMap::new();
+        collect_frames(actor, &mut frames);
+        let mut atomics = Vec::new();
+        for (index, clump) in clumps.iter().enumerate() {
+            // DFF streaming prepends atomics; attachment appends registry rows in that order.
+            for atomic in clump.atomics.iter().rev() {
+                let frame = frames
+                    .get(&format!(
+                        "{PAL4_COLLISION_FRAME_TAG}{index}:{}",
+                        atomic.frame
+                    ))
+                    .context("missing actor collision frame")?;
+                let geometry = &clump.geometries[atomic.geometry as usize];
+                let target = geometry
+                    .morph_targets
+                    .first()
+                    .context("missing actor collision morph target")?;
+                let vertices = target
+                    .vertices
+                    .as_ref()
+                    .context("missing actor collision vertices")?;
+                let indices: Vec<_> = geometry
+                    .triangles
+                    .iter()
+                    .flat_map(|t| t.index.map(u32::from))
+                    .collect();
+                anyhow::ensure!(
+                    indices.iter().all(|&i| (i as usize) < vertices.len()),
+                    "actor collision triangle references a missing vertex in {path}"
+                );
+                let mut mesh = RayCaster::new();
+                mesh.add_mesh(
+                    vertices.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect(),
+                    indices,
+                );
+                atomics.push(super::game_context::ActorCollisionAtomic::new(
+                    mesh,
+                    frame.clone(),
+                    Vec3::new(
+                        target.bounding_sphere_x,
+                        target.bounding_sphere_y,
+                        target.bounding_sphere_z,
+                    ),
+                    target.radius,
+                ));
+            }
+        }
+        Ok(atomics)
     }
 
     fn compute_actor_local_bounds(chunks: &[Clump]) -> Option<(Vec3, Vec3)> {
@@ -853,11 +929,43 @@ impl AssetLoader {
         actor_name: &str,
     ) -> anyhow::Result<(String, Animation)> {
         let folder = format!("/gamedata/PALActor/{actor_name}");
-        let table_path = format!("{folder}/{actor_name}.tab");
+        let (alias, file) = self.load_initial_animation_entry(&folder, actor_name)?;
+        let animation = self.load_actor_table_clip(actor_name, &folder, &file)?;
+        Ok((alias, animation))
+    }
+
+    pub(super) fn load_actor_animation_alias(
+        &self,
+        actor_name: &str,
+        alias: &str,
+    ) -> anyhow::Result<Animation> {
+        let folder = format!("/gamedata/PALActor/{actor_name}");
+        let file = self.load_animation_alias_file(&folder, actor_name, alias)?;
+        self.load_actor_table_clip(actor_name, &folder, &file)
+    }
+
+    fn load_actor_table_clip(
+        &self,
+        actor_name: &str,
+        folder: &str,
+        file: &str,
+    ) -> anyhow::Result<Animation> {
+        let keyframes = load_anm(&self.vfs, &format!("{folder}/{file}"))?;
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let events = self.load_amf(actor_name, stem);
+        Ok(Animation { keyframes, events })
+    }
+
+    fn load_initial_animation_entry(
+        &self,
+        folder: &str,
+        model: &str,
+    ) -> anyhow::Result<(String, String)> {
+        let table_path = format!("{}/{model}.tab", folder.trim_end_matches('/'));
         let table = self
             .vfs
             .read_to_end(&table_path)
-            .with_context(|| format!("opening actor animation table {table_path}"))?;
+            .with_context(|| format!("opening animation table {table_path}"))?;
         let table = String::from_utf8_lossy(&table);
         let (alias, file) = table
             .lines()
@@ -870,10 +978,7 @@ impl AssetLoader {
             !alias.is_empty() && !file.is_empty(),
             "empty actor animation table entry"
         );
-        let keyframes = load_anm(&self.vfs, &format!("{folder}/{file}"))?;
-        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-        let events = self.load_amf(actor_name, stem);
-        Ok((alias.to_owned(), Animation { keyframes, events }))
+        Ok((alias.to_owned(), file.to_owned()))
     }
 
     /// Load a game-object animation (`<folder>/<act>.anm`).
@@ -909,7 +1014,63 @@ impl AssetLoader {
         act_name: &str,
     ) -> anyhow::Result<fileformats::rwbs::anm::AnmAction> {
         let path = format!("/{}{}.anm", folder, act_name).replace("\\", "/");
-        let bytes = self.vfs.read_to_end(&path)?;
+        self.read_object_action(&path)
+    }
+
+    pub(super) fn load_script_object_action(
+        &self,
+        folder: &str,
+        model: &str,
+        alias: &str,
+    ) -> anyhow::Result<fileformats::rwbs::anm::AnmAction> {
+        let folder = folder.replace('\\', "/");
+        let folder = format!("/{}", folder.trim_matches('/'));
+        let file = self.load_animation_alias_file(&folder, model, alias)?;
+        self.read_object_action(&format!("{folder}/{file}"))
+    }
+
+    fn load_animation_alias_file(
+        &self,
+        folder: &str,
+        model: &str,
+        alias: &str,
+    ) -> anyhow::Result<String> {
+        let table_path = format!("{folder}/{model}.tab");
+        let table = self
+            .vfs
+            .read_to_end(&table_path)
+            .with_context(|| format!("opening animation table {table_path}"))?;
+        let table = String::from_utf8_lossy(&table);
+        let file = table
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('{'))
+            .filter_map(|line| line.split_once('}'))
+            .filter_map(|(entry, _)| entry.split_once('$'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case(alias))
+            .map(|(_, file)| file.trim())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("animation alias {alias:?} is absent from {table_path}"),
+                )
+            })?;
+        anyhow::ensure!(!file.is_empty(), "empty animation filename in {table_path}");
+        Ok(file.to_owned())
+    }
+
+    pub(super) fn load_object_start_action(
+        &self,
+        folder: &str,
+        model: &str,
+    ) -> anyhow::Result<(String, fileformats::rwbs::anm::AnmAction)> {
+        let folder = folder.replace('\\', "/");
+        let folder = format!("/{}", folder.trim_matches('/'));
+        let (alias, file) = self.load_initial_animation_entry(&folder, model)?;
+        Ok((alias, self.read_object_action(&format!("{folder}/{file}"))?))
+    }
+
+    fn read_object_action(&self, path: &str) -> anyhow::Result<fileformats::rwbs::anm::AnmAction> {
+        let bytes = self.vfs.read_to_end(path)?;
         read_anm(&bytes)?
             .into_iter()
             .next()

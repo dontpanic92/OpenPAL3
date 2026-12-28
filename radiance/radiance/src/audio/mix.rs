@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use super::{AudioEngine, AudioMemorySource, AudioSource, AudioSourceState, Codec};
@@ -18,6 +18,7 @@ pub enum AudioChannel {
 /// Thread-safe per-channel linear gain controls (`[0.0, 1.0]`).
 pub struct AudioMix {
     music: AtomicU32,
+    music_muted: AtomicBool,
     sound: AtomicU32,
 }
 
@@ -25,6 +26,7 @@ impl AudioMix {
     pub fn new(music: f32, sound: f32) -> Self {
         Self {
             music: AtomicU32::new(sanitize_volume(music, 1.0).to_bits()),
+            music_muted: AtomicBool::new(false),
             sound: AtomicU32::new(sanitize_volume(sound, 1.0).to_bits()),
         }
     }
@@ -35,6 +37,11 @@ impl AudioMix {
 
     pub fn sound(&self) -> f32 {
         f32::from_bits(self.sound.load(Ordering::Relaxed))
+    }
+
+    /// Silence the music bus without changing its configured volume.
+    pub fn set_music_muted(&self, muted: bool) {
+        self.music_muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn set_music(&self, volume: f32) -> bool {
@@ -61,6 +68,14 @@ impl AudioMix {
         }
     }
 
+    pub(super) fn output_gain(&self, channel: AudioChannel) -> f32 {
+        if channel == AudioChannel::Music && self.music_muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            self.volume(channel)
+        }
+    }
+
     pub fn set_volume(&self, channel: AudioChannel, volume: f32) -> bool {
         match channel {
             AudioChannel::Master => bounded_volume(volume).is_some(),
@@ -76,7 +91,7 @@ impl Default for AudioMix {
     }
 }
 
-/// Wraps an [`AudioMemorySource`] so its gain is multiplied by `mix.volume(channel)`
+/// Wraps an [`AudioMemorySource`] so its gain is multiplied by the bus output gain
 /// whenever the backend does not provide native channel mixing (e.g. stub/mock
 /// [`super::AudioEngine`] implementations in tests).
 pub fn mixed_source(
@@ -139,7 +154,7 @@ impl MixedAudioSource {
     }
 
     fn apply_gain(&mut self) {
-        let gain = self.source_gain * self.mix.volume(self.channel);
+        let gain = self.source_gain * self.mix.output_gain(self.channel);
         if gain != self.applied_gain {
             self.source.set_gain(gain);
             self.applied_gain = gain;
@@ -187,6 +202,10 @@ impl AudioSource for MixedAudioSource {
 
     fn state(&self) -> AudioSourceState {
         self.source.state()
+    }
+
+    fn mixed_pass_position(&self) -> Option<std::time::Duration> {
+        self.source.mixed_pass_position()
     }
 
     fn set_channel(&mut self, channel: AudioChannel) {
@@ -310,9 +329,15 @@ mod tests {
 
         source.set_gain(0.4);
         assert_eq!(state.lock().unwrap().gains.last(), Some(&0.2));
-        assert!(mix.set_music(0.25));
+        mix.set_music_muted(true);
         source.update();
-        assert_eq!(state.lock().unwrap().gains.last(), Some(&0.1));
+        assert_eq!(state.lock().unwrap().gains.last(), Some(&0.));
+        assert!(mix.set_music(0.25));
+        source.set_gain(0.8);
+        assert_eq!(state.lock().unwrap().gains.last(), Some(&0.));
+        mix.set_music_muted(false);
+        source.update();
+        assert_eq!(state.lock().unwrap().gains.last(), Some(&0.2));
     }
 
     #[test]

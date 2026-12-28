@@ -646,6 +646,8 @@ pub(crate) struct SkinnedMeshInfo {
 }
 
 pub(crate) const DFF_ATOMIC_TAG: &str = "rw_atomic:";
+#[cfg(feature = "pal4")]
+pub(crate) const PAL4_COLLISION_FRAME_TAG: &str = "pal4_collision_frame:";
 pub(crate) const PAL4_EFT_HOOK_MODEL_TAG: &str = "pal4_eft_hook_model";
 pub(crate) const PAL4_EFT_HOOK_TAG: &str = "pal4_eft_hook:";
 
@@ -911,6 +913,13 @@ fn load_clump(
         .unwrap_or_else(|| parent.clone());
 
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
+        #[cfg(feature = "pal4")]
+        if matches!(hooks, DffHooks::Pal4FieldActor) {
+            entities[atomic.frame as usize].0.add_tag(&format!(
+                "{PAL4_COLLISION_FRAME_TAG}{clump_index}:{}",
+                atomic.frame
+            ));
+        }
         if hooks.captures_hef_hooks()
             && let Some(geometry) = chunk.geometries.get(atomic.geometry as usize)
             && let Some((frame, _)) = entities.get(atomic.frame as usize)

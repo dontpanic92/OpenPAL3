@@ -5,6 +5,7 @@ use crate::{
 
 use super::{Pal4FunctionState, get_str, map_player_slot};
 use crate::openpal4::{
+    combat::battle::MAX_ENEMIES,
     gameplay::GameplayCatalog,
     rewards,
     session::Pal4Session,
@@ -22,13 +23,8 @@ pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
         monster_id,
         monster_slot
     );
-    let slot = if (0..6).contains(&monster_slot) {
-        monster_slot as usize
-    } else {
-        // `pal4_dump.exe` (`0x574dae..0x574db5`): `slot < 0 || slot >= 6` is deferred to
-        // auto-slot pass 2 (sentinel `6`).
-        6
-    };
+    // Retail defers negative slots and slots at or above MAX_ENEMIES.
+    let slot = usize::try_from(monster_slot).unwrap_or(MAX_ENEMIES);
     vm.vm_context
         .session()
         .add_staged_combat_monster(monster_id, slot);
@@ -49,7 +45,7 @@ pub(super) fn config_combat_param(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> 
         round_limit_outcome: i32
     );
     vm.vm_context.session().config_staged_combat_param(
-        must_win != 0,
+        must_win & 0xff != 0,
         round_limit,
         round_limit_monster_id,
         round_limit_outcome,
@@ -77,12 +73,11 @@ pub(super) fn start_combat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
     as_params!(vm, combat_scene_str: i32);
     let combat_scene = get_str(vm, combat_scene_str as usize).unwrap_or_default();
     let baseline = vm.vm_context.session().combat_generation();
-    log::info!(
-        "giStartCombat: combat_scene='{}' (baseline={})",
-        combat_scene,
-        baseline
-    );
-    vm.vm_context.session().start_staged_combat(combat_scene);
+    log::info!("giStartCombat: combat_scene='{combat_scene}' (baseline={baseline})");
+    if !vm.vm_context.session().start_staged_combat(combat_scene) {
+        log::debug!("giStartCombat: no staged monsters");
+        return Pal4FunctionState::Completed;
+    }
     Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
         if vm.vm_context.session().combat_generation() == baseline {
             return ContinuationState::Loop;

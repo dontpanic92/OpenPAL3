@@ -39,7 +39,7 @@ pub struct StagedCombatSetup {
     pub must_win: Option<bool>,
     pub round_limit: i32,
     pub round_limit_monster_id: i32,
-    pub round_limit_outcome: i32,
+    pub round_limit_outcome: Option<i32>,
     pub bgm: Option<String>,
     pub camera: Option<String>,
     pub ground_camera: Option<String>,
@@ -1235,7 +1235,7 @@ impl Pal4Session {
             .staged_combat
             .borrow_mut()
             .monsters
-            .push(EncounterMonster::new(monster_id, slot.min(5)));
+            .push(EncounterMonster::new(monster_id, slot));
     }
 
     pub fn config_staged_combat_param(
@@ -1249,25 +1249,22 @@ impl Pal4Session {
         s.must_win = Some(must_win);
         s.round_limit = round_limit;
         s.round_limit_monster_id = round_limit_monster_id;
-        s.round_limit_outcome = round_limit_outcome;
+        if (0..=2).contains(&round_limit_outcome) {
+            s.round_limit_outcome = Some(round_limit_outcome);
+        }
     }
 
     pub fn config_staged_combat_bgm(&self, bgm: String) {
-        if !bgm.is_empty() {
-            self.transient.staged_combat.borrow_mut().bgm = Some(bgm);
-        }
+        self.transient.staged_combat.borrow_mut().bgm = (!bgm.is_empty()).then_some(bgm);
     }
 
     pub fn config_staged_combat_camera(&self, camera: String) {
-        if !camera.is_empty() {
-            self.transient.staged_combat.borrow_mut().camera = Some(camera);
-        }
+        self.transient.staged_combat.borrow_mut().camera = (!camera.is_empty()).then_some(camera);
     }
 
     pub fn config_staged_combat_ground_camera(&self, camera: String) {
-        if !camera.is_empty() {
-            self.transient.staged_combat.borrow_mut().ground_camera = Some(camera);
-        }
+        self.transient.staged_combat.borrow_mut().ground_camera =
+            (!camera.is_empty()).then_some(camera);
     }
 
     pub fn config_staged_combat_vip_monster(&self, monster_id: i32) {
@@ -1276,8 +1273,15 @@ impl Pal4Session {
     }
 
     /// Consume the staged combat setup and arm a pending battle transition.
-    pub fn start_staged_combat(&self, combat_scene: String) {
-        let staged = std::mem::take(&mut *self.transient.staged_combat.borrow_mut());
+    pub fn start_staged_combat(&self, combat_scene: String) -> bool {
+        let staged = {
+            let mut staged = self.transient.staged_combat.borrow_mut();
+            if staged.monsters.is_empty() {
+                return false;
+            }
+            std::mem::take(&mut *staged)
+        };
+        let defaults = BattleConfig::default();
         let config = BattleConfig {
             combat_scene,
             bgm: staged.bgm,
@@ -1286,11 +1290,11 @@ impl Pal4Session {
             vip_monster_id: staged.vip_monster_id,
             round_limit: staged.round_limit,
             round_limit_monster_id: staged.round_limit_monster_id,
-            round_limit_outcome: staged.round_limit_outcome,
+            round_limit_outcome: staged.round_limit_outcome.unwrap_or(defaults.round_limit_outcome),
             force_manual_entry: staged.must_win.is_some(),
             allow_defeat_continue: staged.must_win == Some(false),
             forbidden_skills: self.state().forbidden_skills().clone(),
-            ..BattleConfig::default()
+            ..defaults
         };
         self.request_battle(PendingBattleRequest {
             config,
@@ -1298,6 +1302,7 @@ impl Pal4Session {
             source_monster_names: Vec::new(),
             seed: None,
         });
+        true
     }
 
     pub fn request_battle(&self, request: PendingBattleRequest) {

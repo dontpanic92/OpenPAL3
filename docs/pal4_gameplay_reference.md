@@ -113,6 +113,53 @@ it does not poll the visibility of an individual window. Closing a transaction
 list (`0x48d080`) returns to the selector by sending `show_trade_selector`;
 that is not an adventure return and does not complete the waiter.
 
+`giSystemExchange(int)` (`0x005d2ed0`) is a separate field-only host.
+Both retail builds replayed the actual host with seeded director kinds
+and adapted mode/UI endpoints. Input `0` requests `PALIV_TRADE` (4),
+then sends `set_shop_id` with the literal `"0"`, a null
+`set_trade_task_script`, and `show_trade_selector`, in that order.
+Input `1` requests `PALIV_FOUNDRY` (5) directly, without a shop or task
+payload. The host checks the full integer and requires a current
+director reporting scene mode (1); other values or modes do nothing.
+Neither branch explicitly registers the `giStartTradeSystem` waiter.
+
+The retail trade tick (`0x0058f5f0`) services the shared script task
+scheduler even on the selector, then updates UI and audio. It adds
+the EFT tick only when the trade state is nonzero. Direct foundry
+(`0x0058f240`) ticks foundry, UI, and EFTs without invoking that
+scheduler. Both builds reproduced this call order with the tick
+endpoints adapted. That does not establish which outgoing field
+contexts survive the switch: the scene exit and the trade/foundry
+entry and exit bodies (`0x00a309e0`, `0x00a30cc0`/`0x00a30ce0`,
+`0x00a30b00`/`0x00a30bb0`) are not mapped in either dump. No
+surveyed stock script calls `giSystemExchange`. OpenPAL4 still has
+the stub; reusing the ordinary shop continuation or the shop Smith
+button would assume unverified behavior.
+
+OpenPAL4's headless trade continuation test uses stock Q09 `shop005`
+and its authored `Buiness_Q09_5003` callback. The fixture requires no
+window or retail save: it checks that closing the child leaves the
+continuation waiting, selector Exit completes without queuing a task,
+and Task queues the authored callback before completing the continuation.
+It does not establish retail behavior.
+
+```sh
+PAL4_ASSET_ROOT=/path/to/PAL4 cargo test -p shared --lib --features pal4 \
+  trade_host_waits_through_child_close_and_submits_the_authored_callback -- --ignored
+```
+
+For stock Q09, the loose `Q09.csb` matches `script.cpk` byte for byte.
+`func5003` reads shared global 39 (`Rdga4 -40` at `0x0140`). Only
+value `0` reaches the Task-enabled `shop005` call at `0x01e4`.
+Answering Yes in `Buiness_Q09_5003` writes `1` (`0x00a0`).
+Value `1` opens trade with an empty task at `0x0440`; having property
+3254 also runs the reward branch first and writes `2` (`0x03ac`).
+Other nonzero values use the empty-task call at `0x04f8`.
+These are script predicates, not observations
+of a live transition. The local retail slot `0.dat` labels its
+current scene `石沉溪洞` and stores `MVar = 10600`; it is not a save
+already positioned at the Q09 shop.
+
 `TradeWindow.xml` binds both Cancel and Close to `0x48d070`; Escape takes the
 same return path from `0x48d140`. The child is hidden and the existing
 `TradeSelectWindow` is shown again. OK (`0x48cd90`) instead opens a
@@ -1032,6 +1079,24 @@ or closes it, following the native quick-page mouse behavior at `0x100b8b10`.
 The click indicator reads `SegImage`'s actual `.seqimage` file rather than
 guessing frames from a name prefix. The shipped `sanjiao.seqimage` specifies
 two images, 0.2 seconds each, looping indefinitely.
+
+`giSetPortrait` (slot 122, `0x005d48b0`) checks the same scenario-dialog
+busy status as `giTalk` (`0x004bae00`). Both retail builds skipped the
+portrait setter while the text state was nonzero, and passed the name
+to the setter while idle. OpenPAL4 preserves the current portrait
+while a line is active and accepts a new selection after dismissal.
+The replay intercepted portrait drawing; it does not verify layout.
+
+`giTalk` (`0x005deea0`) installs its waiter before checking that busy
+status. Both retail builds kept the first line on screen when a
+second call arrived and completed both waiters only after dismissal.
+OpenPAL4 likewise waits without replacing or replaying the line.
+
+`giTalkWait` (`0x005df2f0`) registers the same waiter without calling the
+presenter. Both retail builds registered it even with no open line: it
+completed on its first poll when idle and waited until dismissal when
+busy. OpenPAL4 uses the ordinary Talk polling path. The surveyed stock
+scripts contain no calls to this host.
 
 `giRandTalkPush` (`0x005defb0`) appends a copy of the supplied script
 string to the shared script manager's candidate vector at `+0x10`. Order
@@ -5211,9 +5276,22 @@ elapsed time to the duration, and calls the absolute model-scale
 setter without changing the stored position or rotation. The offline
 replay used the native task constructor and update with lookup,
 allocation, registration and scale-publication endpoints instrumented.
-Both dumps waited only for a nonzero low byte, did not start for a
-missing or unloaded object, and did not publish scale for the
-zero-duration control.
+Both dumps waited only for a nonzero low byte and did not publish
+scale for the zero-duration control. Admission checks the resolved
+GOB's registration (`+0x184`), not its model pointer or draw visibility.
+Both builds replayed the registration and model-pointer combinations:
+the task submits for a registered object, and an admitted task still
+calls the scale virtual after registration is cleared. OpenPAL4 checks
+registration at submission and keeps the clock independent from
+model publication; an object without a model has no new pose to draw.
+
+The update stores elapsed as f32 on each poll but compares the wider
+sum before deciding completion. It divides the stored value by the
+duration, rounds that fraction to f32, and rounds each weighted axis
+sum only at publication. Both retail builds replayed the stock
+1.5-second duration: 91 polls at a constant f32 `1/60` and 31 at
+`0.05`. OpenPAL4 uses the same clock rather than accumulating all
+frame deltas in f64.
 
 OpenPAL4 replaces the old XY snap with the positive-scale,
 positive-duration task. It preserves the object's pose, advances
@@ -5317,6 +5395,12 @@ Read-only native evidence from the local original executable:
   and uses `0x00661bf0` with mode 0 independently for X/Y/Z. It writes
   only the absolute position through the object vtable, not rotation.
   Nonpositive duration or a disabled object completes without snapping.
+  Like `giGOBScale`, it stores elapsed at f32 precision but compares the
+  wider sum, then rounds each weighted coordinate only at publication.
+  Both retail builds replayed the three-second M07 ladder operands at a
+  constant f32 `1/60`: the first published XYZ words were
+  `c4a1d512 42c28bd4 44daafaa`, and completion occurred on poll 181.
+  The position virtual was intercepted; this was not a live scene run.
 - `0x007dbc50` stores the trailing boolean as a wait flag. Task startup
   `0x007dbd00` suspends the owning script only when that flag is set;
   `0x007dbd20` marks completion.
@@ -5400,12 +5484,6 @@ settlement boundaries. They require automatic floating activation and
 touch type 1; the native constructor forces unlimited activation count
 for this type, including M17's authored count of 1. This does not imply
 automatic repetition or manual player interaction.
-  Like `giGOBScale`, it stores elapsed at f32 precision but compares the
-  wider sum, then rounds each weighted coordinate only at publication.
-  Both retail builds replayed the three-second M07 ladder operands at a
-  constant f32 `1/60`: the first published XYZ words were
-  `c4a1d512 42c28bd4 44daafaa`, and completion occurred on poll 181.
-  The position virtual was intercepted; this was not a live scene run.
 
 Eligible empty-task surfaces, including M08/2 `floor02`, also participate
 in collision and rider selection. M08/2 `floor01` remains excluded because
@@ -5762,8 +5840,73 @@ WalkTo's 112.574. The replay intercepted animation, pose publication,
 and VM execution endpoints; actual Q06 sequencing and animation were
 not exercised. OpenPAL4 now reverses facing for BackTo steps while
 sharing the existing scripted walk's travel, animation, and completion
-paths. This is a facing-only port, not a change to route admission,
-speed, or suspension semantics.
+paths. The indexed WalkTo, RunTo and BackTo hosts now reject
+invalid party slots and wait on their own movement entry. CurrentWalkTo
+captures the leader at submission, so switching leaders does not
+retarget its wait. All four use the low sync byte. On blocks with
+a loaded floor graph, the port now projects the destination and
+uses the shared route controller at 45 units/s for walk/back and
+140 for run. Disconnected goals do not start an animation or wait.
+Backward walking reverses the published heading only. Both retail
+builds reject the constructed empty-graph control before selecting
+a clip or submitting a wait. Loaded OpenPAL4 fields without a
+usable graph likewise reject movement rather than falling back to
+a straight-line tween. Context-free fixtures retain the old tween.
+On the same synthetic slope with the stock Q06 BackTo operands, the
+port now matches release on poll 92 and the projected endpoint by
+retiring the wait on the poll after the route becomes inactive.
+The stock path loads Q06/QN05 at `func2011@0x0686` and places
+slot 0 at `(59.309101, 0.6808, 17.509800)` at `0x078a` before
+BackTo. With those operands and QN05's 50 floor triangles, both
+retail images published first at `(59.875210, 0.680813, 17.017845)`
+and last at `(65.940903, 0.680813, 11.746700)`, releasing on poll
+15 at 60 Hz. The port reproduced the first and last XYZ within
+0.001 units and the same release poll using the packed floor.
+This was an offline floor-route comparison with native animation,
+pose publication and VM endpoints adapted, not a live replay of
+the full Q06 cutscene. OpenPAL4 also uses the named walk entry clips
+(`C02`/`Z02`) and selects `C01` with `Z01` fallback on the actor that
+submitted the move, rather than resetting whichever actor occupies
+the party slot at arrival.
+Both retail builds also replayed same-index WalkTo/BackTo
+replacement: submission installed the new route first, then the
+old keyed task interrupted that same actor's route. The new task
+retired on its first poll without a pose write. The port applies
+this interruption only to a matching actor and movement-key form.
+Indexed hosts use the slot key; CurrentWalkTo uses an actor-name
+key. Both retail builds kept the two tasks queued when a
+CurrentWalkTo followed an indexed WalkTo for the same actor.
+The second call replaced the shared route without interrupting it;
+both tasks retired on poll 33 of the synthetic slope fixture.
+OpenPAL4 likewise preserves both waits on one route. Replacing
+one of those tasks releases that key's original waiter, stops the
+shared route, and leaves the other waiter to retire on the next poll.
+Rejection also depends on how far the call got. In both builds, a
+goal-projection miss left an existing WalkTo/BackTo route active.
+A projected goal on a disconnected floor island reached the route
+controller and cleared its active flag, without scheduling a new
+wait or selecting a new clip. The original waiter then selected
+idle on its next poll without another pose write. The port makes
+the same distinction for rejected player movement submissions.
+
+The two scripted player position setters publish absolute XYZ
+and request `C01` before replacing a task under their own
+movement key (`0x005dfc5e`, `0x005dfeb6`). A live matching task
+interrupts the shared route when replaced by the position marker.
+In both native builds, a seeded indexed and current-player wait
+coexisted until SetPos replaced just one; the other then completed
+on the next poll without another route pose. OpenPAL4 preserves
+the same ordering, including leaving an unmatched route alone
+and not forcing player visibility.
+
+With a missing clump, both retail position-only hosts skip the XYZ
+write (`0x00665800`) but still request idle and submit their completed
+movement-key marker. The leader's floor probes receive the stored XYZ,
+not the discarded request; an indexed nonleader skips the probes.
+Both retail builds replayed these branches with the animation, floor,
+and task endpoints adapted. OpenPAL4 checks for a loaded model before
+writing position and refreshes support from the position actually held
+by the actor. The matching movement waiter still retires on a model miss.
 
 **Indexed scripted run (slot 257).** The bounded M09 audit decoded
 these four `giPlayerRunTo(int, float, float, float, bool)` calls:
@@ -5833,11 +5976,22 @@ party vtable, including an inactive nonleader, a missing clump, a high
 slot, and a mapped sentinel for raw index `-1`. The fixture intercepted
 RenderWare frame/bounds calls and observed XYZ publication with the old
 angles before publication with the new yaw. It did not run the M07
-cutscene. OpenPAL4 now resolves the indexed entity once, safely rejects
-negative and out-of-range slots, and retains position-before-yaw and
-visibility behavior. The port still applies an upright yaw transform;
-the native nonzero pitch/roll and missing-clump behavior are not
-reproduced by that transform path.
+cutscene. OpenPAL4 resolves the indexed entity once, safely rejects
+negative and out-of-range slots, and requires a loaded actor model.
+It sets position before applying the shared absolute-yaw transform,
+which preserves pitch, roll, and scale on the normal upright Euler
+branch. Visibility and outstanding movement/turn tasks are unchanged.
+The port does not store a separate native Euler triple for ambiguous
+matrix poses.
+
+The named overload `giPlayerSetPosRot2` (`0x005d7160`) resolves an NPC
+through the exact-name registry (`0x0043c340`) and uses the same two
+pose virtuals. Both retail builds replayed position before yaw on the
+NPC vtable, holding pitch and roll, and made no pose writes on lookup
+or clump misses. The replay supplied lookup and RenderWare endpoints;
+there are no callers in the surveyed stock scripts. OpenPAL4 shares
+the indexed overload's loaded-model and tilt-preserving pose path
+without routing through the standalone NPC hosts that manage tasks.
 
 **Indexed yaw setter (slot 251).** The four bounded `M09::func2001`
 calls pass immediate operands to `giPlayerSetAng(int, float)`
@@ -5870,6 +6024,17 @@ different rotation key and a different task type survive. The next
 scheduler poll removes the completed task without another pose
 publication or a VM hold.
 
+`giPlayerSetRot` (slot 250, `0x005dffe0`) is the compass-string form of
+the indexed setter, not a rotation file loader. It matches exact
+case-sensitive tokens: `N=0`, `NW=45`, `W=90`, `SW=135`, `S=180`,
+`SE=225`, `E=270`, `NE=315`. An empty or unrecognized string also
+selects 0. Both builds replayed all eight tokens and rejected lowercase
+and padded tokens as matches. The wrapper publishes yaw with the
+original pitch/roll before submitting the completed
+`<index>-Player-Rotate` task. OpenPAL4 uses the existing indexed angle
+path, including its rejection of out-of-range slots. The decoded stock
+caller census found no direct calls to this slot.
+
 Both owned builds replayed the exact stock words against the concrete
 party setter and the native scheduler, including a seeded leader
 control, inactive actors, missing clumps, index 4, and a mapped
@@ -5885,9 +6050,12 @@ scale, and the upright Euler decomposition's pitch and roll. A valid
 slot retires only its indexed turn even when pose publication is gated.
 That cleanup releases its waiter and uses the existing idle blend,
 matching the native timed-turn stop (`0x5e0970`, `C01`/`Z01`).
-The port does not enqueue a completed placeholder task, modify routes
-or activation, or change slot 252. Arbitrary angles, ambiguous Euler
-poses, live M09 timing, and RenderWare output remain unverified.
+Slot 252 now uses the same pose gate and yaw publisher but retires the
+leader's name-keyed turn, not its slot-keyed turn. Both retail builds
+confirmed that the name-keyed cleanup still runs without a clump.
+The port does not enqueue a completed placeholder task or modify
+routes or activation. Arbitrary angles, ambiguous Euler poses, live
+M09 timing, and RenderWare output remain unverified.
 
 The native evidence distinguishes controllers from rollback scheduling:
 
@@ -6567,11 +6735,20 @@ the owner comparison, `0x005fe9b3`–`0x005fe9c5` rejects a row when its
 `+4` and zero `+8`. The offsets come from `0x008c3b80` and `0x008c3af0`
 in both images.
 
-Both dumps replayed the actual attach, walk, list insertion, scan gates
-and detach on clumps reconstructed from **all** stock atomic records.
-With default-admitting plugin words, native traversal registered and
-queried 34 and 44 entries respectively, in reverse stream order. A
-matching clump skipped every row; a matching transform frame alone did
+The offsets correspond to atomic plugins `0x2104` and `0x2102`,
+registered at `0x0066be3b` and `0x006624ab`. Neither costume's atomic
+extensions contain either tag: the skinned atomics have `0x1f` and the
+rigid atomics have no extension children. Their native constructors
+write `(0, 0, 0)` at `0xd8` (`0x0066be80`) and `(0, 0, 1)` at `0xc4`
+(`0x00662550`), so fresh atomics pass both gates without any authored
+override. This does not rule out later runtime changes to those words.
+
+Both dumps replayed the native plugin constructors, attach, walk, list
+insertion, scan gates and detach on clumps reconstructed from **all**
+stock atomic records. With constructor-produced plugin words, native
+traversal registered and queried 34 and 44 entries respectively, in
+reverse stream order. A matching clump skipped every row; a matching
+transform frame alone did
 not. Each plugin rejection independently suppressed one row without
 unregistering it; detach removed every row. The fixture ran the native
 frame binding with synchronization adapted, reconstructed the streamed
@@ -6590,6 +6767,115 @@ the collision array. The no-tree line and sphere branches read the
 current `geometry+0x5c` -> `morph+0x14` at `0x007a4059` and `0x007a4adf`;
 that is not the render vertex buffer.
 
+The actor's post-load bounds pass (`0x00665185` -> `0x00666cf0`)
+does read the collision position array. Its `0x00666e20` callback
+allocates `12 * vertex_count` scratch bytes, passes those as the
+transform destination at `0x00666ec9`, accumulates bounds from the
+scratch at `0x00666ee3`, and frees it at `0x00666ef8`. The companion
+`0x00666f10` callback uses the atomic's sphere and updates aggregate
+bounds. The next setup traversal (`0x00665190` -> `0x00666df0`)
+ORs `0x45` into geometry flags; it neither changes the morph pointer
+nor copies vertex data. These paths agree in both dumps.
+
+The source of the initial collision vertices is the DFF geometry
+struct. The clump reader calls `0x006c03d0` for geometry entries
+(`0x006b675c`, `0x006b6d33`). The constructor clears `geometry+0x5c`
+and adds the first morph through `0x006bf7e0`; the stream reader calls
+the same routine again only if the header declares more than one
+target. The routine publishes the allocation at `0x006bf8b4`.
+For these non-native geometries, each `0x1c`-byte descriptor has room
+for `12 * vertex_count` position bytes and, with normals flag `0x10`,
+the same number of normal bytes. On growth it moves the existing
+array data behind the expanded descriptor table and rebuilds the
+array pointers. The stream reads bounds and presence flags at
+`0x006c05db`, then fills the allocated arrays through `0x006c062e`,
+`0x006c06d0`, or `0x006c06f7`. Geometry destruction frees and clears
+the pointer (`0x006bffc5`/`0x006bffce`). The nearby Skin store at
+`0x00797385` instead writes a render-resource offset, computed from
+the vertex-buffer allocation and stride.
+
+In both dumps, a bounded replay ran the native geometry constructor
+and memory-stream copy through the end of the morph loop for all 34
+geometries in `103.dff` and 44 in `104.dff`, including rigid atomics.
+Each had one target. All position bytes and all authored normal bytes
+matched the DFF payloads at the pointers the constructor installed.
+The replay supplied an allocator and stopped before material and extension
+loading; it did not run morph growth beyond one target. Neither costume
+authors a collision-tree extension (`0x11d`). The full-clump replay below
+reserved the native geometry plugin word at `+0x70` and left it zero so
+that triangle data could not alias the no-tree selector.
+
+**Full-clump crossing and runtime admission.** Both builds ran the native
+movement scan (`0x005fe8f0`), segment path (`0x00660e50`), and body path
+(`0x005ff090`) on the reconstructed stock clumps. The inputs were
+native-streamed morph positions, authored triangles, parent-composed DFF
+frames with a synthetic common root translation, and a short segment
+through a nondegenerate triangle of each costume's first geometry. With
+constructor plugin words, the first stopping atomic in stream indexing
+was 0 for `103.dff` and 38 for `104.dff`. These are separate controlled
+crossings, not the same input or a recording of the M03 walk. Unattached,
+detached, matching-owner, and offset-miss controls preserved displacement;
+supplying the winning atomic's transform frame as owner did not exclude it.
+
+Native field insertion contains pairs of render-wrapper installers
+(`0x0051b732`/`0x0051b73b`, `0x0051b892`/`0x0051b89b`).
+`0x00662610` saves the draw callback, sets the `0xc4` plugin's `+4/+8`
+to `1/1`, and installs `0x00662720`. `0x0066bf30` wraps that callback in
+`0x0066bfe0` and sets the `0xd8` plugin's `+4/+8` to `0/1`. The outer
+callback writes the camera-sphere classification to `0xd8+4`
+(`0x0066c055`). The inner callback independently writes `0xc4+8`:
+with engine fade enabled, distance beyond the configured limit clears it
+and skips the saved draw. At the limit and up to 50 units inside it, the
+fading branch also clears it; the fully visible branch restores it.
+The distance helper (`0x00662840`) uses the native length lookup and the
+fade-band difference is compared before rounding. With a 1050-unit
+limit, both builds excluded an atomic exactly 1000 units away on-axis
+but admitted the diagonal offset `(34.899498, 0, -999.3908)`, which the
+standard f32 norm rounds to 1000. OpenPAL4 applies that calculation to
+party and monster collision admission; this does not change rendering.
+Clone callbacks
+`0x006625d0` and `0x0066bee0` copy all three words of their respective
+plugins. Removers `0x0066c070` and `0x006628c0` restore the callbacks and
+clear their gate flags.
+
+In the full-clump replay, the installers suppressed all rows without
+unregistering them. On the winning row, an adapted camera classification
+of zero kept the row out and one re-admitted it. Holding classification
+at one with a synthetic fade limit of 200, the native distance path
+excluded the row at 500 and restored it at 10; the movement step stopped
+again. Removers restored the original callbacks and reopened admission
+before script detach emptied the registry. Atomic bindings, morph
+pointers, and position bytes were unchanged throughout. The replay
+adapted allocation, engine and frame plumbing, sphere transformation,
+camera classification, and the final draw; it did not instantiate the
+stock M03 actor, confirm its insertion branch, or observe its animated
+pose or per-frame gate words.
+
+**Offline contact comparison.** The first skinned geometry from each
+costume was also fed to retail's no-tree movement primitives
+(`0x00660e50` for the segment and `0x005ff090` with callback `0x005fee90`
+for the sphere) and to Radiance `Mesh::cast_ray` with the PAL4 segment
+cap, and `Mesh::sphere_contact`. Each implementation received the same
+authored triangle indices and vertex positions and the same `f32` world
+probe inputs. Retail used local vertices and a supplied atomic frame;
+Radiance used the same frame baked into its vertices, as in the port's
+static movement path. The cases included both segment directions, short
+segments, sphere probes on both sides of a face and near an edge, and a
+clear sphere miss. Each ran at identity, with a world translation, and
+with a quarter-turn plus translation.
+
+Hit/miss agreed in all 96 comparisons (48 segment and 48 sphere, across
+both retail builds). The largest segment-fraction difference was
+`0.00003052`; segment points differed by at most `0.00012208` world units
+and sphere contact points by at most `0.00024415`. This is not bitwise
+parity: retail intersects the segment in atomic-local space, while
+Radiance uses baked world coordinates. In `104.dff` both picked a nearer
+triangle on the reverse crossing, which still hit when the segment
+ended short of the originally targeted face. The comparison controlled
+admission by directly querying one mesh at a time. It does not cover
+live pose, full-clump ordering in the port, or the final movement
+response to a sequence of sphere contacts.
+
 **Remaining live capture.** For both costumes, capture the stream mapping
 at `0x006b6eed` (`EAX` atomic, `ESI` clump, atomic `+0x04` frame and
 `+0x18` geometry) and snapshot the published slot-1 clump after
@@ -6605,8 +6891,19 @@ the render pass; watch writes to the morph pointer, position pointer,
 and active positions to distinguish replacement from in-place updates.
 Repeat for a different mover, the same owning clump, a registered but
 nonparticipating row, and after slot-1 detach (`0x005d2c20`).
-The offline audit stops at this live-state boundary. OpenPAL4's hosts
-remain unchanged; its static/rigid registration serves different queries.
+OpenPAL4 now implements the two membership hosts in the primary dynamic
+movement scan, not in the static, floating, or camera queries. It reads the
+current actor model's authored triangle and morph data, binds each atomic to
+its loaded frame, and appends rows in reverse stream order. A duplicate
+attach leaves the registry unchanged; explicit detach and party-model
+replacement remove those rows. The scan shares ordering with EVFs and
+excludes the moving party slot. The field update publishes independent
+camera-sphere and distance-fade gates for the next movement scan, retaining
+the previous distance word while optimization is disabled. This uses the
+port's camera and field-update boundary, not retail's per-draw callbacks.
+Controlled port tests exercised both gates and crossing/detach on the
+34- and 44-atomic costumes; the stock walk's live pose and admission
+timeline were not captured.
 
 An isolated native dispatcher replay used a wall at X=0, an actor diameter
 of 80 at `(-24, 0, 0)`, and script EVFs at Z=37 and Z=-17. The native
@@ -6819,6 +7116,19 @@ This reproduces ready and keyboard admission at the first observable
 field update, not the retail archive-initializer sequence. On normal
 scripted travel, the incoming gate stays closed until `giArenaReady`;
 the restore-only call does not open it or reset input a second time.
+
+`giArenaComeFromHere` (`0x005d2a60`) is not an unconditional success
+in retail. It compares the first argument to `palGameArena+0xf0`, then
+compares the second argument to `+0xfc` only if that argument is
+nonempty. Both builds ran the native comparison with seeded arena
+strings: ASCII case did not matter, but prefixes, spaces, and mismatched
+second strings did. Empty first arguments still had to match the stored
+first string. The replay adapted string construction and destruction,
+not the comparator. The loading tail at `0x005193e5` separately compares
+the incoming arena name to `+0xf0`, so the query cannot simply read the
+incoming name. No surveyed stock script calls this host. The two
+fields' population and reset across transitions are not established;
+OpenPAL4 still has the constant stub rather than guessed origin data.
 
 A separate descending-owner replay in both retail dumps supplied support
 and segment-hit results, reused the logical actor's loaded animation
@@ -7144,7 +7454,12 @@ already completed executor tick; it becomes eligible on the next one.
 
 OpenPAL4 queues valid movement entries for the next field executor tick,
 even when another script is active. A matching passive `scene[function]`
-key remains reserved until the executor removes its context. Rejected
+key remains reserved until the executor removes its context. Both
+retail builds compare the complete key case-insensitively at
+`0x007dc8f0`, without accepting prefixes or trimming spaces. The
+same registry check also guards monster-contact callbacks. The port
+matches ASCII keys the same way for deduplication; VM function
+resolution remains exact. Rejected
 duplicates still latch contact and let collision scanning continue;
 a distinct entry runs ahead of the older context without replacing its
 operand stack or continuation. These event contexts can finish across a
@@ -8854,7 +9169,8 @@ its VM continuation could run, even when the transition was silent.
 It now installs `giArenaLoad` destinations behind the ready gate
 and seeds the camera from preset 0. Script camera tasks still run while
 the gate is closed; `giArenaReady` admits the incoming world and its
-party controller. `giShowWorldMap` and OpenPAL4 saves retain their
+party controller. World-map clicks use that gate through their authored
+`giArenaLoad`; explicit agent destinations and OpenPAL4 saves retain their
 separate load paths. OpenPAL4 saves carry an exact transform and target
 when available; after fan-out, ordinary follow cannot replace that
 pose on the restore update. This differs from retail's first-ready
@@ -11010,10 +11326,39 @@ virtual. The first Scene-to-Bink request calls the protected Scene
 exit (`0x58e160` → `0x58e380` → unmapped `0xa309e0`), which was
 bypassed only for the seeded replay. If M19 reaches its own
 `giGotoLogo`, that second Logo request calls the protected Logo exit
-(`0x58ed60` → `0x58ed80` → unmapped `0xa30aa0`). These gaps leave the
-stock M19 context's lifetime unverified across the first transition
-and across the script's later Logo request. In particular, the replay
-does not prove that flags 10–12 are saved or that the red flash runs.
+(`0x58ed60` → `0x58ed80` → unmapped `0xa30aa0`).
+
+**Conditional post-movie continuation.** A second replay used the
+archive-matched `func2002` bytecode from the suspend at `0x1a314`.
+A narrow adapter at the Execute virtual (`+0x40`) consumed the stock
+literal pushes, system calls, suspends, and return; it called the real
+retail hosts and left the scheduler, director dispatch, and fade
+controller native. Both builds kept the waiter and suspension gate
+intact while the movie was pending. After the close signal, the Bink
+tick entered Logo, disposed the final movie task, cleared the gate,
+and reached unlock 10 in that same tick. Later Logo polls reached
+unlocks 11 and 12, resumed the seeded paused music through `0x5142a0`,
+and ran the same-mode Logo request and concrete Logo reentry. Starting
+with an unrelated unlock bit set, the five calls to the adapted profile
+save boundary observed masks `0x0008`, `0x0408`, `0x0c08`, `0x1c08`,
+and `0x1c08`: Logo entry made the first and last calls at `0x58ea45`;
+the three unlock hosts made the others.
+
+The next poll reached `giFlashInRed(0.01, true, true)`. The host
+installed a distinct synchronized task (`0x84a5d4`) on the same
+scheduler and suspended the same seeded caller. On two 5 ms Logo
+ticks, the waiter polled before the fade update; halfway through,
+the native draw submitted RGBA `(229, 10, 10, 127)`. The second tick
+completed and disabled the draw. The next poll disposed the flash
+task, cleared the suspension gate, and reached the bytecode return
+at `0x1a390` on the same seeded context and VM handles.
+
+This establishes ordering only with the Execute adapter and a
+preserved context. The protected Scene and Logo exit bodies were
+adapted, and profile persistence, media, and rendering leaves were
+not exercised. It does not establish that either original exit
+preserves the stock M19 VM, that an actual playthrough writes the
+unlock flags, or that the flash reaches the retail screen.
 
 Keyboard skip is separate from task cancellation. The UI subscribes
 `0x4ae870` to CEGUI `EventKeyDown` at `0x4bc3b5`. Escape (scan code
@@ -11155,8 +11500,12 @@ the same SMP asset with a separate MP3 decoder on first arm; rearming
 the same voice reuses its duration. The software mixer tags the first
 chunk after a rewind and resets its pass cursor only when consumption
 reaches that chunk. This keeps decoder read-ahead out of the decision.
-The gate runs in steady playback, not during fades, and uses the
-retail millisecond comparison. Admission relinquishes script ownership,
+The gate runs in the steady stream phase, not during fades, and uses the
+retail millisecond comparison. Pause freezes the playback cursor but
+does not change the stream phase (`0x0065aee0`), so both retail builds
+still dispatch the callback if the paused cursor is already below the
+lead threshold. The port polls paused voices too, including sources
+wrapped by the channel mix adapter. Admission relinquishes script ownership,
 fades the outgoing voice by the deferred duration, and starts the
 configured baseline with the existing three-second fade-in.
 Stock `p56.smp` yields 3,776,256 PCM frames at 44,100 Hz (about
@@ -11164,6 +11513,62 @@ Stock `p56.smp` yields 3,776,256 PCM frames at 44,100 Hz (about
 First arm scans the file synchronously. The cursor measures software
 mixing, not device playback; hardware buffering, retail gain
 quantization, and live M09 handoff remain separate checks.
+
+On a field block change (`0x00513b7b`–`0x00513c12`), an identical
+baseline name leaves the current track in place. A different authored
+name fades the old track out over one second and fades the new baseline
+in over three seconds. No selection still fades the old track out,
+but does not start another one. Both retail builds replayed these
+branches, including the protected script-owner exception (policy zero)
+and the one-second retiming of a retiring script track. The port now
+applies those transitions after evaluating the authored block selector;
+it retains its normalized asset-name comparison for the same-track check.
+
+`giBGMConfigSetMusic` (slot 123, `0x005d48f0` → `0x00514460`)
+only assigns the selected track name. Both retail builds replayed
+replacement and empty-string clearing without changing the current
+stream handle, owner, or stop policy. OpenPAL4 also records or clears
+the baseline without starting playback in the host itself.
+
+`giScriptMusicMute` (slot 125, `0x005d4940` → `0x005139e0`) reads the
+argument's low byte. The retail audio manager saves the previous music
+pool gain when muting, publishes zero to every non-null stream in the
+pool, and restores the saved gain on unmute. Repeating the same byte
+does not republish it. OpenPAL4 treats the low byte as a boolean and
+gates the music bus without stopping playback, changing source fades, or
+changing the settings value. If the settings slider is changed while
+muted, unmute uses that new value instead of an old snapshot.
+
+`giArenaMusicStop` (slot 128, `0x005d49b0` → `0x00513f80`) leaves
+the channel untouched while script music owns it. Otherwise it clears
+the current arena track and forwards the authored fade duration to
+`0x005141c0`: strictly above `0.1f32` fades, otherwise it stops
+immediately. OpenPAL4 uses its existing BGM fade tail so the stop does
+not block the script or modify the configured baseline.
+Both retail dumps reproduced these control paths with stream gain and
+fade endpoints substituted; the loose stock script census found no
+direct calls to either slot.
+
+`giScriptMusicPause` and `giScriptMusicResume` (slots 236–237,
+`0x005d7f40`/`0x005d7f50`) appear together in the stock `NewGame`
+script and in field cutscenes. Pause only operates on a handle found in
+the audio pool. Resume first looks up the same handle: if it exists,
+it resumes that stream in place. Otherwise `0x005142a0` reopens the
+retained current track with play count 0 (looping), without a fade-in
+or a near-end callback, and stores the replacement handle without
+changing script ownership or stop policy. With no retained track it
+does nothing. Both retail builds reproduced those branches with the
+string-buffer and stream endpoints substituted. OpenPAL4 now follows
+that fallback for a track whose voice has stopped or could not be
+loaded. Both retail builds retained the requested name after a failed
+stream acquisition at `0x0051414a` and retried it on Resume. The
+separate internal battle-return resume remains in-place only.
+`giScriptMusicStop(1)` changes the stream's lead and the manager's
+policy but cannot install a missing callback (`0x00659540`).
+Both builds reached the near-end threshold with and without a
+callback and dispatched only when one was already registered.
+OpenPAL4 likewise arms the handoff only on an original script Play
+voice, not a stream reopened by Resume.
 
 ### Native scripted 2D sound counts and stop handles
 
@@ -11471,8 +11876,64 @@ field cleanup path calls the same setter with false (`0x0051860a`).
 The two dumps replayed zero, positive, high-byte-only, and negative
 operands, plus a missing-window control, with UI endpoints and
 singleton storage supplied by the fixture. This establishes the
-controller's admission and reset, not a stock activation path or
-full minigame behavior. OpenPAL4 leaves the unused host unchanged.
+controller's admission and reset, not a stock activation path.
+OpenPAL4 leaves the host unchanged.
+
+The constructor (`0x005b3a50`) resets the controller inactive and
+registers one callback (`0x005b3d40`, via `0x005b3d00`) against the
+five color-event IDs stored at `+0x00..+0x10`. The callback writes
+only the matching index at `+0x14`; unknown IDs leave it unchanged.
+It can change the index while inactive but does not enable the
+controller. The debug labels at `0x005b40b0` identify index order as
+Snow, Ice, Hot, Freeze, Normal.
+
+After the active gate and diagnostic display, index 4 returns before
+changing progress or advancing the pulse clock. Indices 0/1 subtract
+`dt` times the rate (`+0x1c`), index 2 subtracts twice that, and index
+3 adds twice that. Progress (`+0x18`) clamps at the approached end of
+the 0–1 range and is published through `0x005b42a0` before band
+selection. Each threshold (0.125, 0.5, 0.875) belongs to the higher
+band. The pulse handler (`0x005b3d60`) adds `dt` to `+0x24`; at three
+seconds or more, it subtracts one interval and emits just one pulse,
+retaining excess for subsequent ticks.
+
+The four bands apply −10%, −5%, +5%, −10%, respectively, to maxima
+0 and 2. Native code checks party slots 0 through 3 in order and skips
+absent actors and actors with a null `actor + 0xb08`. It adds each
+maximum-scaled delta to current stat 7 or 9, truncates the sum toward
+zero, and clamps to the respective maximum and minimum (1 for stat 7,
+0 for stat 9). `0x005b3f10` receives the separately truncated nominal
+stat-7 delta, not the actual change after rounding and clamping.
+
+`pal4-state-logo-native.py` replayed both retail images: all five
+registered indices plus a miss, inactive and index-4 freeze, progress
+rates and clamps, each threshold and its neighboring `f32` values,
+all four pulse rates, both stat bounds, missing actors/properties,
+and a seven-second tick followed by a zero-delta tick. The fixture
+supplied singleton storage, color IDs and event registration storage,
+UI/diagnostic endpoints, party lookup, stat accessors, and the
+floating-text endpoint; the native controller and x87 conversion ran
+unchanged. Entering field cleanup at `0x005185e0` and stopping after
+the real setter returned (`0x0051860f`) also confirmed that cleanup
+broadcasts false, clears active, and preserves the progress and
+pulse fields. This does not exercise the remainder of field teardown.
+
+The direct native references agree in both dumps: `0x005d3181`
+passes true from the script wrapper, `0x005d3190` passes false from
+that wrapper, and the only direct call to the setter outside it
+is field cleanup at `0x0051860a`, which passes false. Singleton
+calls from field update and cleanup and from the wrapper account
+for the four direct callers of `0x005b39a0`. Both absolute references
+to its storage (`0x008fae74`) are in the accessor itself. Neither image
+has an absolute pointer to the setter; the callback's only absolute
+reference is its registration operand (`0x005b3d0e`). The wrapper's
+absolute references are its `giSetTempGameState` registration and
+matching script-binding records. The traced constructor, wrapper,
+tick, callback and cleanup paths reach only the reset and setter
+stores to the active byte. The separate UI reference at `0x004a1d8d`
+subscribes to `show_temperature_ui` rather than activating the game.
+No other enable producer was found; this census does not rule out
+computed pointers or behavior outside the inspected images and corpus.
 
 A direct, seeded replay of slot 90 in both dumps initialized the
 native RenderWare math tables and ran the real name lookup, wrapper
@@ -11591,7 +12052,12 @@ and wait semantics across all three PAL4 animation lifecycles:
   pose until the actor task's next update, then select the default clip
   before releasing the sync wait; the armature uses an internal paused
   state to keep that pose pinned until the handoff. The same task runs for asynchronous
-  calls. Combat one-shots and pause-on-hold use their existing paths.
+  calls. A successfully loaded field-script `-1` action also keeps
+  rewind enabled and waits for its `hold` marker, not an arbitrary
+  pause or model-cycle completion. Both retail builds replayed this
+  with `C02` and injected cycle notifications; none retired the task
+  until a hold marker was supplied. OpenPAL4 shares the marker path
+  with rejected `-1` actions. Combat one-shots are unchanged.
 - **Current-player action pair (slots 246/247, `0x005df7f0`/`0x005dfa70`):**
   Each call captures the leader at submission. `DoAction` is type 3 and
   keys on `<actor name>-Player-Action`; `EndAction` is unkeyed and can
@@ -11631,9 +12097,87 @@ and wait semantics across all three PAL4 animation lifecycles:
   the scheduler releases the script. In the finite overlap, DoAction
   was still queued when the EndAction waiter released. Both player
   paths now share the proven completion check and idle/hand handoff.
+  The waiter stores the resolved actor at task `+0x20`.
+  OpenPAL4 also binds the submitted actor instead of resolving the
+  party slot on each poll. If that slot changes, the original actor
+  still owns completion while its controller is live; cleanup does
+  not remove weapons from the replacement.
+  Player `DoAction` similarly captures its actor in task `+0x28`.
+  In both builds, a completed replacement leader did not advance
+  the starting player's pending action. The port's finite player
+  `DoAction` waiter now polls the actor returned at submission as
+  well, rather than looking up the party slot again.
   The wrapper replays injected model completion and substituted the
   clip and hand endpoints; live timing, visuals and general task
   replacement are unverified.
+- **Actor action wait duration:** The shared `DoAction` task update
+  (`0x005df5f0`) and ordinary player `EndAction` update (`0x005df780`)
+  do not release the script based on elapsed time. Both native builds
+  kept finite player/NPC `DoAction` and ordinary `EndAction` waiters
+  pending across two scheduler polls supplied with 120 seconds each;
+  the fixture held the model completion flag clear, then published it
+  to complete the task. OpenPAL4 no longer uses a ten-second cutoff
+  in these waits.
+- **Legacy `EndActionRepeat` (slots 265/283, `0x005e5120`/
+  `0x005e53d0`):** Both retail hosts remove the current hold listener
+  (`0x00443a60`), clear the hold flag without changing rewind, and
+  register the same blocking model-end waiter as ordinary EndAction.
+  Both builds kept each waiter pending across two 120-second polls
+  with the captured model's cycle flag clear. Publishing the flag
+  caused `C01`/`Z01` selection and equipped-hand cleanup before the
+  VM resumed. The replay supplied clip, listener-removal, and hand
+  endpoints. OpenPAL4 uses the captured model-cycle wait for both
+  hosts; the player watchdog and NPC immediate return are gone.
+  No surveyed stock script calls either host.
+- **Legacy `DoActionRepeat` (slots 264/282, `0x005e4ec0`/
+  `0x005e51e0`):** Despite the name, both retail hosts submit a
+  nonblocking type-3 action with count `1`, disable model rewind,
+  and count the first cycle before selecting idle on the next poll.
+  A hold notification alone does not retire this task. They use the
+  ordinary actor action keys and only the player routes equipped hands.
+  Both builds replayed these decisions with clip and listener endpoints
+  adapted. OpenPAL4 uses the existing one-cycle action for successful
+  clip loads rather than looping indefinitely. With a missing name, the
+  actual native TAB search (`0x006689c0`) leaves the old clip, time, and
+  hold flag untouched. Both wrappers then disable rewind and submit the
+  same task on that retained clock. Both builds replayed this branch with
+  a seeded TAB and adapted interpolation storage and string comparison.
+  OpenPAL4 logs the failure, retains the old clock and hold, and counts
+  one cycle of that clip without restarting or resuming it. No surveyed
+  stock script calls either repeat-start host.
+- **Ordinary finite `DoAction` on a TAB miss:** The indexed player,
+  current player, and NPC wrappers also retain the old clip and playhead
+  when named lookup fails. Both builds replayed counts 1 and 2 through
+  the native lookup and task manager: the requested count is applied to
+  the old model clock, and the VM stays suspended through the last
+  cycle notification until the idle poll. The replay supplied clip
+  metadata, cycle flags and renderer endpoints. OpenPAL4 adopts this
+  behavior for missing aliases and positive counts when a retained
+  animation clock exists. If the retained model already reports a
+  complete cycle on a count-one request, both retail builds counted it
+  on the first task poll and selected idle on the next, without needing
+  another animation tick. OpenPAL4 preserves that latch independently
+  of its armature's minimum repeat count. For rejected indefinite
+  counts (`0` and below `-1`), both retail builds enabled rewind but retained the
+  old clip and hold flag. The task ignored cycle and marker notifications
+  and a nonzero low sync byte kept the VM paused. OpenPAL4 also retains
+  the running or paused clip and waits for same-key replacement; a
+  nonblocking replacement can release the old waiter. Rejected `-1`
+  instead registers a hold listener on the retained clip. Both builds
+  replayed the actual marker accessor and task poll: pause or cycle
+  completion alone does not release the waiter, but a recorded `hold`
+  does, even after standalone unhold. OpenPAL4 tracks this separately
+  from pause state. Unhold disarms the listener without clearing an
+  already-recorded marker; starting a different clip clears it.
+- **Named actor clip admission:** The native model's named selection
+  (`0x006689c0`) searches the actor TAB aliases, not filenames in the
+  asset directory. Model `201` lists `C01` and `C02` but also ships an
+  unlisted `C03.anm`. Both retail builds ran the native search and
+  comparator with those TAB records and adapted interpolation storage:
+  `c01` and `C02` matched, while `C03`, `C01.anm`, and padded `C02`
+  did not. OpenPAL4 resolves named script actions through the model's
+  TAB and uses the mapped file's stem to load animation events. Direct
+  animation-file reads are unchanged.
 - **Standalone `giPlayerUnHoldAct` (slot 117, `0x005d4700`):**
   Both retail builds replayed the slot-1 `103/J01` held-action case and
   `103/J02` count-1 control without submitting EndAction. The wrapper
@@ -11647,7 +12191,7 @@ and wait semantics across all three PAL4 animation lifecycles:
   endpoint with rewind disabled until its finite DoAction task counted
   completion and selected `C01` on the next poll. The port now resumes
   hold-mode player clips without forcing a one-shot tail; finite actions
-  and the legacy repeat hosts retain their previous paths.
+  retain their previous paths.
   The replay used the native model clock and marker dispatch with stock
   AMF/ANM timings and substituted interpolation and bone publication;
   it does not verify live visuals or scene timing.
@@ -11662,7 +12206,7 @@ and wait semantics across all three PAL4 animation lifecycles:
   before the first marker also bypassed the hold. The count-1 control
   retained its no-rewind endpoint until its own DoAction task selected
   idle. The port shares the standalone release rule with slot 117;
-  NPC `EndAction` and legacy repeat behavior are unchanged. Native
+  Ordinary NPC `EndAction` uses a separate waiter. Native
   clock and marker dispatch were replayed with adapted interpolation
   and bone publication, not live timing or visuals.
 - **NPC `giNpcDoAction` (slot 271, `0x005e2590`):** Starting from the
@@ -11692,16 +12236,19 @@ and wait semantics across all three PAL4 animation lifecycles:
   retired the original actor's hands before releasing the VM; it did
   not touch the replacement. The port now captures the NPC and its
   controller at submission instead of looking them up on each poll.
-  This scheduler replay supplied model completion flags and substituted
-  clip selection and hand teardown; it does not verify live timing or
-  visuals. The port's existing completion and disabled-actor rules
-  are unchanged.
+  Both builds also replayed a concurrent two-cycle action: EndAction
+  released hold without changing rewind, then completed on the first
+  model cycle while DoAction had counted only one of its two cycles.
+  OpenPAL4 shares the repeat-end model-cycle poll, rather than waiting
+  for the entire DoAction budget, and retains its disabled-actor rule.
+  These replays supplied model completion flags and substituted clip
+  selection and hand teardown; live timing and visuals are unverified.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and
   stops/pauses; `play_times == -1` plays 1 cycle and holds on the final
-  keyframe; `play_times == 0` (or `< -1`) loops indefinitely. `sync != 0`
-  yields until completion for finite and `-1` clips. Both original model
+  keyframe;   `play_times == 0` (or `< -1`) has no task completion. A nonzero low
+  sync byte suspends the caller for all counts. Both original model
   clocks rewind on equality or overshoot before the task polls. The `-1`
   task seeks the ANM duration and pauses on that poll; a positive-count
   task counts the final wrap, then seeks zero and pauses on its next poll.
@@ -11709,9 +12256,73 @@ and wait semantics across all three PAL4 animation lifecycles:
   verifies the `-1` case in both local originals. Counts `1`, `2`, `0`,
   and `-2` were fixture inputs. The probe substitutes hierarchy lookup and
   world publication; it does not establish live task-scheduler order.
-  Yaobow's scripted rigid type-1 props use the ANM header clock and keep
+  Yaobow's scripted type-1 props use the ANM header clock and keep
   positive-count waits active until the scene update after the last wrap.
   Other scripted prop types retain the legacy clock.
+  The waiter captures the submitted object's identity and has no
+  elapsed-time exit (`0x005e5f59`, `0x005e6060`). The port no
+  longer releases a finite synchronous wait at ten seconds or
+  polls a same-named replacement instead. The task constructor
+  uses the low sync byte (`0x007dbc50`). Both retail builds replayed
+  indefinite counts `0` and `-2` with `0/1/256/257`: model-cycle
+  notifications and long polls did not release the synchronous loops.
+  The native type-4 task key is the exact object name plus its action
+  suffix. The scheduler replaces that key and completes the old waiter
+  without resetting the newly selected clip. OpenPAL4 now holds a
+  synchronous loop until another action starts on the same key or the
+  VM discards the context; asynchronous loops still return immediately.
+  Script clip names resolve against the object's authored model TAB.
+  The stock `OJ16.tab` contains `OJ16 → OJ16.anm` and the secondary
+  `OJ17 → OJ17.anm` used by the asynchronous loop. Both retail builds
+  ran the native search against those packed aliases: letter case
+  does not matter, but a filename, prefix, or padded name is not an
+  alias. OpenPAL4 follows the table's file mapping for script requests.
+  If the requested alias already names the loaded clip, both retail
+  builds instead seek that clip to zero (`0x005e5ead` → `0x00668e30`).
+  They retain the authored GOB repeat budget and the model's existing
+  cycle notification. OpenPAL4 reuses the loaded rigid tracks and
+  publishes their zero-time pose without rereading the table or clip.
+  Retail only counts that retained cycle notification if it is still
+  set on the next task poll. The field director runs VM tasks before the
+  arena update (`0x0058e0e4` before `0x0058e13f`), and the GOB update
+  (`0x005a6480`) skips objects with clear registration at `+0x184`.
+  After a same-alias restart at zero, both retail builds cleared the
+  stale notification on a registered, non-wrapping ACTION tick.
+  With no update, the `-1` task consumed the old notification and sought
+  the endpoint; positive counts counted it as one cycle. The probe
+  used native dispatch and task code with interpolation endpoints
+  adapted. No extra carry-over is needed in the ordinary registered
+  path. With registration and completion both clear, the native
+  `-1`, `1`, and `2` task polls stayed pending even with 120-second
+  deltas. OpenPAL4 likewise keeps waiting when a still-owned type-1
+  script clip is disabled before completion. Playback resumes only
+  when the clip is allowed to advance again. Both retail builds also
+  polled the retained notification without an intervening model tick:
+  `-1` sought the endpoint on the first poll; positive counts counted
+  the same notification on each poll and sought zero on the poll
+  after the last count. OpenPAL4 polls these retained type-1 tasks
+  before script execution, including nonblocking requests, and drops
+  the stale notification if normal playback advances before the poll.
+  All nine matching stock ACTION entries start active and visibly authored;
+  these controls do not establish that a stock script disables one
+  before the wait completes.
+  On a rejected clip name, both builds ran the native TAB lookup and
+  retained the current clip and time. The wrapper cleared the animation
+  hold, enabled rewind, and submitted the requested task anyway. The
+  replay supplied a seeded TAB and adapted string/interpolation endpoints.
+  OpenPAL4 resumes an existing type-1 ACTION clock on a load
+  miss, leaving its playhead and remaining authored GOB budget intact.
+  The new task replaces the previous waiter and uses the requested count.
+  For other retained clips on detached armatures, the port uses its existing
+  playback clock with the requested repeat and hold settings. Without
+  a retained clip, the port still reports the error and declines.
+  Decoding all eleven stock calls found seven synchronous
+  `-1` actions, three asynchronous `-1` actions, and one
+  asynchronous loop (`M07::func2004@0x15e6`, `MO002`/`OJ17`).
+  The native wrapper tests GOB type `6` before touching its
+  animation (`0x005e5e6d`–`0x005e5e77`). OpenPAL4 now checks
+  the same authored ACTION type on the resolved object rather
+  than treating a loadable ANM as sufficient.
 - The GOB wrapper's repeat budget survives a scripted start even when
   autoplay was disabled. With `treasure01`'s authored GOB count `1`,
   both originals paused the model at the first wrap and left its
@@ -11723,7 +12334,43 @@ and wait semantics across all three PAL4 animation lifecycles:
   type-1 ACTION props without restoring an already consumed count on
   later script starts.
 - **GOB `ACTION` props (`0x0059a090` / `0x00599d50`):** `action-play-times`
-  defaults to `0`, and any `<= 0` loops indefinitely. The ordinary ACTION
+  defaults to `0`, and any `<= 0` loops indefinitely. ACTION setup calls
+  the common model animator (`0x00599ea7` → `0x00668430`), which binds
+  the first loaded TAB entry and samples it at zero. Both retail builds
+  replayed this selection with distinct seeded first and second records
+  and adapted interpolation endpoints. OpenPAL4 starts the first authored
+  animation file for autoplay rather than assuming the model and clip
+  share a filename. With default play off, setup still binds the first
+  clip at time zero, then sets the model hold flag (`0x0059a141`).
+  `Q06::func3006@0x0be6` requests `SO001` / `OM07`, count `-1`, sync on.
+  The `Q06/QN03` object is type 6 with autoplay off, and its `JQU.tab`
+  lists only `JQU`. Both retail builds replayed first-clip setup, the
+  hold flag, and the native `OM07` lookup miss with those seeded records:
+  the script request clears hold and retains `JQU`. OpenPAL4 now binds
+  the first clip even with autoplay off, so the rejected request can
+  run that clip. For `JQU`, both retail builds used the stock type-1
+  ANM duration (`0x3fd55556`): one ULP below it stayed pending; equality
+  and one ULP above rewound the model and let the `-1` task seek the
+  endpoint on its poll. The replay supplied interpolation and frame
+  publication endpoints. OpenPAL4 uses the type-1 ACTION clock for
+  both rigid and detached skeletons, publishing detached bone poses
+  when it samples them. The live Q06 scene was not observed.
+  `giGOBReset` dispatches the ACTION-specific property reader
+  (`0x0059a090`), not just the generic transform reset. Both builds
+  replayed that path with supplied property values: it restores the
+  authored repeat budget and sets or clears hold from default-play
+  without reselecting the clip, changing its registration, or
+  clearing the model cycle notification. OpenPAL4 reapplies the
+  authored budget and pauses or resumes the current clip in place.
+  This is not a script task cancellation.
+  Showing an ACTION object calls its activation override (`0x0059a010`).
+  Both retail builds replayed the signed remaining budget controls:
+  nonzero (including negative) reapplies the default-play hold gate
+  without seeking; zero holds the clip and seeks its start or end
+  according to `action-holding-end`. Hide does not apply these playback
+  changes. OpenPAL4 shares this rule for type-1 ACTION clocks and does
+  not treat a visibility-induced pause as script completion.
+  The ordinary ACTION
   model setup enables rewind (`0x00599eb0`); the inner model tick evaluates
   the endpoint and rewinds at `elapsed + dt >= duration` before returning
   completion. With no fallback action, the GOB wrapper decrements a positive
@@ -11744,7 +12391,7 @@ and wait semantics across all three PAL4 animation lifecycles:
   `M10::func7013` starts `treasure01` with script count `-1`, not their
   GOB count `1`. The probe substitutes the
   base-object update, hierarchy lookup and world publication; it is not a
-  live D3D frame. Yaobow now gives rigid type-1 default ACTION clips a single
+  live D3D frame. Yaobow gives type-1 default ACTION clips a single
   armature-driven clock using the ANM header duration.
 
 `ArmatureComponent` now tracks `animation_repeat_count` (`set_repeat_count`),
@@ -12493,7 +13140,11 @@ tasks for supported static-DFF clumps instead of snapping their visibility.
 Original local handlers are `0x005e65a0` / `0x005e67c0`; the task vtables
 at `0x0084a610` / `0x0084a61c` identify out update `0x005e6690` and the
 shared in update `0x005e38b0`. Task base startup `0x007dbd00` suspends
-the current script when the third argument is true. Untagged blends
+the current script only when the third argument's low byte is nonzero.
+Out completion passes the captured GOB pointer (`task+0x20`) to removal.
+OpenPAL4 likewise clears the captured object's visibility and does not
+apply activation or persistence changes to a same-named replacement.
+Untagged blends
 coexist and write in insertion order rather than replacing an earlier
 fade on the same object.
 
@@ -12512,6 +13163,19 @@ Nonpositive out duration completes on the first update **without hiding**
 the object. Out also stops without a further color write if the GOB has
 been disabled externally; in continues writing to a disabled clump.
 In with a nonpositive duration restores white on its first update.
+Actor blends differ: the player, NPC and monster out updates
+(`0x005e2380`, `0x005e3670`, `0x005e6a10`) restore white and
+remove the actor on the first poll for zero or negative duration.
+The shared actor in update (`0x005e38b0`) restores white on that
+poll without reinserting the actor. Both retail builds reproduced
+these branches with rendering and removal endpoints adapted.
+OpenPAL4 queues finite nonpositive actor blends instead of
+completing them inline; fast-forward still settles them immediately.
+The indexed player fade wrappers resolve the supplied party slot
+through `0x00441210`. Both native images resolved slot 1 even
+with slot 2 leading, and skipped allocation for slots 4 and 99.
+The port validates the explicit slot and rejects negative values
+instead of interpreting `-1` as the current leader.
 Per-task completion handles keep waited calls distinct from concurrent
 blends and release on scene/task teardown. The object queue clears on
 block replacement; it does not retain a scene or create independent
@@ -13060,12 +13724,22 @@ Disassembly of `pal4_dump.exe` establishes the native `WorldMapWindow` flow:
 - **Native script execution (`0x00483fe3`, `0x00484721..0x0048477a`):**
   on `giShowWorldMap()`, runs `worldMap.csb::init()` against live
   `script_globals` to populate unlocked buttons, and on clicking an unlocked
-  `Btn{i}` runs `worldMap.csb::<scene>()` to resolve `(scene, block)` via
-  `giArenaLoad`.
+  `Btn{i}` submits `worldMap.csb::<scene>()` to the script executor
+  (`0x00484774` → `0x007dc490`). The callback can keep executing
+  after its `giArenaLoad`; the click handler does not extract just a
+  destination pair. Both retail images have the same dispatch.
 
-`scripting.rs::eval_world_map_script` evaluates real `worldMap.csb` bytecode
-against a `create_context()`-aligned function table and live `globals_snapshot`,
-wired into `show_world_map` alongside existing `POST /v1/world_map/choose`.
+`eval_world_map_script` supplies unlock evaluation from a globals snapshot.
+For a UI click, OpenPAL4 now enters the authored destination function on
+the live VM. This preserves the operands and ready gate of `giArenaLoad`
+and executes the remaining calls after the load. A fixture with the
+archive-matched `M13` callback at plot 141000 verifies that the M13/1
+load is requested before positioning, and that the callback then
+publishes `(-1995, -182, 4668)`, unlocks the leader, admits the scene,
+and returns to its port caller. The fixture supplies the load-complete
+boundary; it does not measure live retail scheduler timing.
+`POST /v1/world_map/choose` still accepts an explicit destination without
+choosing a stock callback.
 `native_dialog.rs::DialogArtwork` loads `WorldMap.xml` and the `8000` imageset,
 and `draw_world_map` (called from `OpenPAL4Director::render` while
 `session.world_map_open()`) renders `ditu` (`8000:map`) and unlocked
@@ -13530,8 +14204,7 @@ Both dumps replayed the actual resource getter/mutator, shortage and exact
 cost controls, dispatch/record writes for all four roles, timer boundaries,
 and role-0 contact. The fixture intercepted asset and presentation
 endpoints; it did not recreate the live target scan. OpenPAL4 implements
-the logical role-1, role-2 and role-3 actions below; role 0 is not
-debited while its action is unimplemented.
+the logical actions for all four roles.
 
 #### Role-2 Enthrall: field contact to battle initialization
 
@@ -13704,7 +14377,12 @@ guard now fails. Sprite loading and release were intercepted.
 
 OpenPAL4 debits five rage through the shared `BtnSkill` action. Each
 type-1 record immediately sweeps the current scene's GOBs, then repeats
-the sweep when its elapsed time exceeds ten seconds. The scene-owned
+the sweep when its elapsed time exceeds ten seconds. The native
+skill-record manager (`0x005211b4`–`0x005211cd`) compares the wider
+elapsed sum before rounding it for storage. Both retail builds
+retained the record at equality but expired it on a sub-f32
+overrun, including the reveal removal sweep. OpenPAL4 uses the
+same deadline for all four field skills. The scene-owned
 group-3 table retains the first sampled X/Z on duplicate add; expiry of
 an earlier record can remove that row even when a newer record is still
 active. The HUD projects the stored X/Z into its minimap crop and draws
@@ -13733,8 +14411,13 @@ The replay intercepted sprite loading and release and did not award items.
 
 OpenPAL4 shares the five-rage gate, type-specific record expiry and
 minimap layer with treasure while preserving ore's separate activation
-rule. Its group-2 icons draw using the authored ore sprite. Live input,
-sprite delivery and rendered presentation remain unverified.
+rule. Its group-2 icons draw using the authored ore sprite. Both reveal
+roles request a nonpositional one-shot after admission: treasure uses
+`WF033.wav` (`0x521986`) and ore uses `WF035.wav` (`0x521c05`). Both
+native branches pass play count 1 to `0x658160` after the object
+sweep, regardless of how many objects qualified. OpenPAL4 now issues
+those cues even for an empty sweep, but not on the shortage path.
+Live input, audio output, and rendered sprite delivery remain unverified.
 
 #### Role-0 field snare and pursuit recovery
 
@@ -13744,9 +14427,19 @@ actor's world position and expires after ten seconds if unused. On contact
 within an inclusive 40-unit 3D radius, `0x00434960` consumes the source
 immediately and writes target state 1 with a fresh five-second timer.
 The route-stop virtual (`0x00603c90`) cancels movement without clearing
-the high-level pursuit state or chase target. A later reveal or in-range
+the high-level pursuit state or chase target. The callback then keeps
+an existing `C01` or `Z01` idle clip, or requests `C01` with `Z01`
+as fallback (`0x00434a43`–`0x00434a8e`). Both retail builds replayed
+those clip requests; OpenPAL4 uses the shared idle selector so an
+already-playing idle retains its phase. A later reveal or in-range
 Enthrall source can overwrite state 1 in the same ordered scan, but does
 not undo the route stop.
+
+Snare and Enthrall both compare the 3D length from the lookup at
+`0x006677a0`, not the standard f32 vector norm. Both retail builds
+admitted the exact 40- and 150-unit controls, but rejected diagonal
+offsets that the standard f32 norm rounded to those limits. OpenPAL4
+uses the shared native lookup for both skills.
 
 At `0x00431000` an actor that starts its tick snared skips ordinary
 pursuit, encounter contact, idle-path updates and the skill-record scan.
@@ -13762,9 +14455,68 @@ on pursuit, and `0x0043488c` maps only state 2 to Disorder.
 Both owned retail builds replayed these branches offline with route
 construction and presentation endpoints substituted. OpenPAL4 uses its
 existing floor routing to rebuild without advancing on the clearing
-tick. The native player-controller invincibility override is verified
-but not mapped to an OpenPAL4 field flag. Snare model, audio, animation
-selection, live input and rendered presentation are not covered.
+tick. Both retail builds also kept the ordinary chase refresh age
+on snare contact, during same-scan overwrite, and after a successful
+expiration rebuild. The port preserves that clock, so a same-scan
+overwrite does not force an early refresh. The native
+player-controller invincibility override is verified
+but not mapped to an OpenPAL4 field flag.
+
+The native protection setter (`0x4261e0`) is a no-op without a current
+actor. Otherwise it sets controller `+0x2e0`, stores the supplied
+duration at `+0x2e4`, drains any old handle, and requests the authored
+`invincible` EFT at the actor's position, repeating indefinitely with
+distance clipping off. The effect member matches the archive. The
+controller tick (`0x4243a8`) moves the handle with the actor while the
+remaining time is positive. At exactly zero or below it clears the
+flag and timer and drains the handle. Both retail builds replayed these
+branches with effect calls substituted: a failed effect acquisition
+does not clear protection, and a successful chase rebuild during
+protection still falls through to a return-route rebuild at
+`0x434aff`. A direct call and literal-address scan found only
+`0x423827`, which reapplies protection already present with positive
+time remaining. The scan does not establish an initial producer or
+exclude computed calls. OpenPAL4 does not treat the flee cooldown or
+the ordinary encounter gate as this flag.
+
+A follow-up displacement scan of the readable controller code in
+both dumps found the only explicit nonzero write to this flag at
+`0x4261f8` and the corresponding duration write at `0x426204`.
+Initialization, controller clear and teardown reset both fields
+(`0x423383`, `0x42352c`, `0x423780`, `0x423b8a`); no direct jump
+into the setter or its stores was found. The `invincible` string
+also has only the setter's direct reference. This narrows the
+remaining producer search to paths not covered by direct references
+or explicit controller displacement stores. In particular,
+`controller+0x2dc` is a different field: the movement dispatcher
+sets it to the active subcontroller (`0x424b2f`, `0x424b7f`) and
+clears it separately (`0x424b91`, `0x4260e2`). Player-initiated
+monster contact checks both fields, so an inhibited contact alone
+cannot identify an activation of the timed protection effect.
+
+The role-0 presentation path builds the `OM05` world prop and plays
+`WF032.wav` once through the nonpositional audio path (`0x5217d4`,
+`0x521885`). The shipped `PALObject.cpk` contains `OM05`'s DFF, action
+table, and animation. The table selects its initial action, initialized
+at time zero by `0x668430`; the role-0 caller sets the restart control to
+zero. OpenPAL4 loads that first table entry and plays it once on the
+independent snare model at the source position.
+
+An expired or consumed snare moves from the active vector to the
+one-second model fade queue before the manager ticks the queue in the
+same update (`0x521263`, `0x5212b1`). The animation stops advancing
+and the fade writes the same linear byte to all four channels.
+Both retail dumps produced `191`, `128`, `64`, and `0` on successive
+quarter-second steps and removed the clump at equality with one
+second. The retirement check (`0x005212eb`–`0x00521309`) uses the
+unrounded elapsed sum. With wider x87 precision, both replays retained
+the transparent clump when the sum was still below one second but the
+stored f32 had rounded to one. The port makes the same distinction.
+`giHideGASkillObject` disposes an already fading model without
+another color update. The port uses this separate retirement queue,
+preserving the contact and expiry rules, and clears both kinds of
+model on Hide. Offline verification covers the authored assets and
+fade state, not live audio or rendered parity.
 
 #### Encounter monster setup and reserve refresh
 
@@ -13796,9 +14548,19 @@ Both retail builds collect primary and chained source states at
 (`0x0043343f`). OpenPAL4 constructs the descriptors and selects chained
 participants at that point, using only the pursuit state and marks
 already published. Later updates can neither join the encounter nor
-change its collected rows. The existing `BtnSkill` click event requests
-the action; live input and rendering, model/EFT delivery, and the other roles'
-actions were not verified or implemented here.
+change its collected rows.
+
+For presentation, the native role-2 handler starts `Enthrall` at the
+record's captured position with repeat count `-1` and distance clipping
+disabled (`0x521a2e`, `0x62fec2`). It retains the handle per source and
+then plays `WF034.wav` once through the nonpositional sound entry
+(`0x521ad3` → `0x521c14`). Expiry and `giHideGASkillObject` smooth-stop
+the source's effect; Hide does not run unrelated reveal expiry sweeps.
+OpenPAL4 wires these operations to `BtnSkill` and the field effect
+manager. Two overlapping sources in the stock-asset fixture retain
+independent positions and handles; expiring the first leaves the second
+active until Hide. The fixture resolves the authored WAV but does not
+measure live sound or rendered parity.
 
 ### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
 
@@ -14198,7 +14960,7 @@ function dispatch table, and AngelScript syscall signatures:
 
 ### AngelScript combat syscalls (`pal4_dump.exe`)
 
-- `void giAddCombatMonster(int monster_id, int count_or_slot)`
+- `void giAddCombatMonster(int monster_id, int preferred_slot)`
 - `void giConfigCombatParam(bool must_win, int round_limit, int monster_id, int end_result)`
 - `void giConfigCombatBgm(string &in bgm)`
 - `void giConfigCombatCamera(string &in camera)`
@@ -14206,6 +14968,64 @@ function dispatch table, and AngelScript syscall signatures:
 - `void giConfigCombatVipMonster(int monster_id)`
 - `void giStartCombat(string &in combat_scene)`
 - `void giMonsterStopPursuit()`, `void giMonsterSetHide(string &in, bool)`, `void giMonsterSetVisible(string &in, bool)`
+
+**Scripted formation (slot 91).** Both retail builds retain the
+argument word in the staged roster (`0x005d31b0`). Formation admits
+unclaimed explicit slots 0–5 first (`0x00574daa`), then assigns
+negative, out-of-range, or colliding requests to the first free slot
+in their original order (`0x0057a410`). In a six-row replay with
+requests `-1, 6, 5, 2, 5, 99`, the explicit rows kept 5 and 2;
+the deferred rows filled 0, 1, 3 and 4. Actor construction and slot
+publication were adapted. OpenPAL4 no longer clamps auto requests to
+slot 5 before passing the roster to combat.
+
+**Scripted launch admission (slots 92 and 95).** `giStartCombat`
+(`0x005d35f0`) returns before constructing a descriptor when the
+staged roster is empty, including a reserved vector with no entries.
+It does not switch modes or change the staged parameters. In both
+builds `giConfigCombatParam` (`0x005d3410`) reads the low byte of
+`must_win`. It stores the round count and monster ID even when the
+result is unrecognized; only `0`, `1`, and `2` replace the staged
+outcome. The default outcome is victory (`0x005789fc`). OpenPAL4
+now leaves the staged setup intact and does not wait on an empty
+launch. The replay does not establish parameter lifetime across
+a real battle teardown.
+
+**Combat music and camera overrides (slots 93, 94 and 217).** Both
+retail builds assign the supplied string to the corresponding manager
+field: music `+0x1c4`, intro camera `+0x1d4`, ground camera `+0x1e4`.
+An empty string clears that override without changing the others.
+Battle entry (`0x00578e74`) invokes the area music selector only if
+the music override is empty. A nonempty override attempts its own
+track and does not fall back to area selection after a failed start.
+Both branches were replayed with writable string storage and music
+endpoints adapted. The unconfigured path (`0x00513c40`) clears its
+track name before running the authored `<SCENE>_COMBAT_MUSIC` selector.
+It stops the previous music and starts only the nonempty selection,
+if any; it does not choose a boss or regular-battle fallback when
+no track is authored. Both builds reproduced the missing-function,
+no-selection, and selected-track branches with the VM and audio
+endpoints adapted. OpenPAL4 follows the same selection rule.
+Both explicit and authored names use the shared music stem resolver
+so the `.mp3` names in `Music.csb` open the packaged `.smp` assets.
+Both retail builds route battle and ending streams to the music list
+at audio manager `+0x24`; the entry `WA14.wav` goes through the sample
+path (`0x00579140` → `0x00658160`) and a separate list. The music
+mute loop visits only the stream list. OpenPAL4 routes these voices
+through its corresponding Music and Sound buses, so music mute
+doesn't silence the battle-entry cue.
+Combat UI and settlement cues also reach the sample path through
+`0x00575420` → `0x00579140`. EFT sound playback chooses that sample
+path or its positional equivalent (`0x00616d80` → `0x00658160` /
+`0x00658330`). The combat presentation now uses the same Sound-routed
+engine as field EFT playback rather than bypassing the Sound bus.
+The result callback (`0x00578f70`) starts `wa15.mp3` on victory
+or flee and `wa16.mp3` on defeat, once and with no fade-in.
+With a combat track already playing, `0x00514420` fades it out
+over one second while starting the result track. Both retail
+builds replayed this handoff with audio endpoints substituted.
+OpenPAL4 uses the shared BGM fade for an outgoing battle track;
+the native script-owned field-track fade is a separate handoff.
 
 **Combat VIP (slot 229).** The sole stock caller, `M19::func2002`,
 adds monsters 2599 and 2597, names 2597 as the VIP (`0xcfaa` →
@@ -14281,6 +15101,10 @@ multi-stage alternating `Task 19` (`TimeWait`), `Task 2` (`Script`, both
   `ObjectTimer` now supports `AUTO_TOUCH=0` (manual/script touch via
   `giGOMTouch`, not auto-started on `set_active`) and random `[min, max]`
   waits, admitting `M11/1/auto_weather` (`15..40s` -> `M11.csb::func7001`).
+  `func7001@0x016c` uses `CALLSYS -89` for `giGetRandnum(1, 360)` and
+  passes that result to `giPlayerCurrentSetAng`. The timer's admission
+  list uses the corrected host name, not `giSetTempGameState` (`-90`),
+  which remains unimplemented.
   `giPlayerRandomPosition` and `giPlayerCurrentRandomPosition` (`0x005d5550`)
   are also wired: up to 100 random offsets in `[-1, 1]^3` scaled by
   `rand_range(min_dist, max_dist)` snapped to walkable floor within `±100`
@@ -19659,6 +20483,30 @@ story fixture reaches the raw destination on tick 210 and releases
 on 212, giving a 186-tick wait instead of 108. With only the walk fix,
 the movie started at tick 2352 and shot `001` launched at 5490, six
 ticks late.
+
+The `giNpcWalkTo` wrapper uses the same low-byte sync task
+constructor in both builds (`0x005e1bfc`), then queues the
+movement task at `0x005e1cd1`. OpenPAL4 binds the wait to the
+submitted walk rather than polling the NPC name. Normal arrival
+keeps the existing phase boundary; replacing or hiding the
+walking NPC releases its old wait without waiting on a new walk.
+Both native wrappers also kept an active `C02` or `Z02`;
+otherwise they requested `C02` with `Z02` fallback. Completion
+requested `C01` then `Z01` on the captured actor. The port uses
+the same clip choices, without restarting a current walk clip or
+selecting idle on a same-name replacement.
+The routed WalkTo path also shares the RunTo/BackTo replacement
+rule: replacing a same-name task for the same actor stops the
+new route and the new wait retires on its first scheduler poll.
+Both native WalkTo wrappers reproduced this with adapted route
+admission; the context-free tween fallback stays unchanged.
+A rejected replacement with no goal polygon never touches the
+old route. If the goal projects but route construction fails,
+the old task remains queued until its next poll, then selects idle
+on the captured actor. RunTo and BackTo showed the same split in both
+native wrappers. OpenPAL4 shares this rejection rule across the
+three hosts, rather than interrupting the old route on every RunTo
+projection miss or requesting idle inline on WalkTo rejection.
 The synchronous scripted turns and the two immediate camera waits
 account for the remaining launch mismatch:
 
@@ -19685,9 +20533,27 @@ was nonzero. A raw yaw difference strictly below the native
 `0.005f32`-degree threshold queued an already-complete `Npc-Rotate`
 task: the synchronous caller waited for one scheduler pass, with no yaw
 write or new clip selection. A missing NPC queued nothing and never
-blocked. The port applies these admission rules without changing its
-active turn updater. The offline replay supplied the NPC lookup and
-model callbacks; it did not compare live timing or visuals.
+blocked.
+
+The NPC wrapper's arc selection (`0x005e2e86`–`0x005e2f2e`) adjusts
+the displacement by one revolution only when the start and target
+strictly straddle 180 degrees and are more than 180 degrees apart.
+It preserves the sign of exact half turns and does not normalize the
+published endpoint. At 0.1-second polls both retail builds took five
+polls for `0 -> 180` and `180 -> 0`, and one for `350 -> 10` (publishing
+370) and `10 -> 350` (publishing -10). `0 -> 360` ran entry setup, then
+retired on the first poll without a blend or yaw write; `0 -> -360`
+instead took nine polls and published -360. `180 -> 540` also took
+nine polls because starting at 180 does not straddle the threshold.
+The port shares the retail clock with the other scripted turns, keeps
+the NPC-specific arc selection and captured tilt/scale, and blends to
+`C01` (fallback `Z01`) before writing the final yaw. The port derives
+the starting Euler yaw from the same matrix decomposition used to
+preserve pitch and roll, rather than from the projected forward vector
+or a separate native Euler field. Ambiguous Euler poses still use the
+upright decomposition branch. The offline replay supplied the NPC
+lookup and model callbacks;
+it did not compare live timing or visuals.
 
 Indexed `giPlayerSetDir` (slot 254, `0x005e0650`) is a distinct host.
 Stock `M09::func1001@0x00ae` supplies slot 0, 157 degrees and sync 1.
@@ -19701,9 +20567,14 @@ hands. The active path requested `C02` (fallback `Z02`), retired
 equipped hands, then blended to `C01` (fallback `Z01`) over 0.2 s
 at completion. Slot 4 submitted nothing. The native resolver does
 not guard negative indices; the port rejects them rather than
-aliasing the leader. The port shares the existing scripted yaw
-clock, replacing the generic 180-degrees/s path for slot 254.
-Model callbacks were adapted; this is not a live timing or visual comparison.
+aliasing the leader. The arc selection at `0x005e078b`–`0x005e082b`
+matches the explicit NPC setters. Both builds preserved seeded Euler
+X/Z on each publication and took nine 0.1-second polls for
+`180 -> 540`, not an immediate zero-span retirement. `0 -> 360`
+still retired on the first poll without a yaw write. The port shares
+the explicit-yaw clock, arc, and pose basis with the NPC setters while
+retaining indexed player animation and hand handling. Model callbacks
+were adapted; this is not a live timing or visual comparison.
 
 `giNpcResetDir` (slot 281, `0x5e4c20`) looks up the live NPC, then
 looks up the same name in the block's source roster (`0x5237b0`).
@@ -19720,8 +20591,13 @@ polls published 224.1, 268.2 and 269 degrees; final yaw followed the
 wrapper requests `C02` and calls the equipped-hand teardown helper
 (`0x4430f0`), not the separate script hand EFT teardown. With a raw yaw
 difference strictly below `0.005f32`, the call queued one scheduler
-pass with no yaw, animation, or hand writes. The port uses the loaded
-block roster and leaves NPC script hand effects alone. The wrapper
+pass with no yaw, animation, or hand writes. The arc branch at
+`0x5e4da1`–`0x5e4e41` is the same as SetDir's: a signed half-turn
+keeps its sign, wrapping requires endpoints strictly across 180,
+and a zero-span task after entry setup does not publish yaw. Both
+builds retained seeded Euler X/Z on each active publication. The
+port sends the authored yaw through the same captured-pose turn and
+waiter path as SetDir and leaves NPC script hand effects alone. The wrapper
 replay adapted actor/record lookup and the rendering-facing calls;
 the roster load and lookup were replayed separately against the stock
 file. This is not a live scene comparison.
@@ -19748,6 +20624,22 @@ zero authored X/Z. For a tilted transform the port reconstructs X/Z
 from the current matrix using the upright Euler branch; the matrix
 cannot recover separate X/Z angles at a singular yaw.
 
+With a resolved NPC but no clump, both retail builds skip the Euler
+write but still replace same-key turn and Flight tasks; the ground
+movement key survives. OpenPAL4 checks for a loaded model only at
+the pose write, not at rotation-task retirement.
+
+`giNpcSetRot` (slot 274, `0x005e2a40`) performs the same pose write and
+registers the same completed `<npc>-Npc-Rotate` task, but decodes its
+angle from exact compass strings. `N/WN/W/WS/S/ES/E/EN` map to
+`0/45/90/135/180/225/270/315` degrees. The NPC diagonals are spelled
+differently from the player's `NW/SW/SE/NE`. Both builds ran the native
+comparison and yaw setter: wrong case, whitespace, player-style
+diagonals, numeric strings, and an empty string all selected zero.
+The replay also retained the ground task while replacing a turn or
+Flight, with actor lookup and frame endpoints adapted. OpenPAL4
+uses the same NPC yaw/task path; no surveyed stock script calls this host.
+
 `giNpcSetPos` (slot 273, `0x5e2850`) publishes absolute XYZ without
 querying the floor. In `M09::func2002`, `0x04f2` sends `MN001` to
 (-1465.3842, -401.6392, 97.5191); `0x05ce` sends `MN002` to
@@ -19767,6 +20659,11 @@ setters. The offline replays ran the native setters and task
 manager; actor lookup, frame and clip calls, and initial walk
 route setup were adapted. This does not establish live floor or
 animation parity.
+
+Both native builds also retained XYZ on a missing clump while still
+attempting the idle clips and replacing the ground task. OpenPAL4
+does not write a model-less NPC's position, but still retires its
+matching ground task.
 
 `giNpcRunTo` (slot 269, `0x5e1d20`) is a routed ground move.
 `M18::func2001@0x5b00` passes `MN004`, `(1392.5776, 23.7657,
@@ -23903,6 +24800,32 @@ argument's low byte controls waiting (`2` waits; `256` does not).
 These are offline scheduler observations, not a live visual or
 continuation comparison.
 
+The shared updater (`0x005e08b0`) retains the live actor's Euler X/Z
+when publishing yaw. Both builds preserved seeded 12° pitch and
+−18° roll on every poll for the GOB host and the six supported
+actor-to-actor facing hosts. Starting from 180°, the actor-facing
+control reached about 90° and the GOB offset `(1, 1, 1)` reached
+54.733963°, each in three 0.1-second polls. OpenPAL4 now uses the same
+captured yaw basis as the explicit setters for these turns, preserving
+pitch, roll, scale and position without changing target sampling.
+
+The port's indexed SetDir and player-to-GOB sync waits now own the
+submitted rotation's completion signal. Replacing that keyed
+rotation releases its original waiter rather than making it wait
+for the new turn. An aligned turn still retires on the next
+rotation update without publishing yaw.
+
+`giPlayerFaceToCurrentPlayer` (slot 262, `0x005e3eb0`) resolves the
+source by index, then reads the current leader from the party manager.
+It samples the XYZ offset at submission and queues a type-2
+`<source slot>-Player-Rotate` task; it does not turn the leader unless
+the source is the leader. In that same-slot case the zero offset
+still yields about 89.99613 degrees rather than skipping the turn.
+Both retail builds confirmed indexed key ownership, low-byte sync,
+alignment and invalid high-slot rejection. The port uses the shared
+indexed turn and rejects negative slots instead of aliasing the
+leader. No direct stock call was found in the decoded script census.
+
 ### Scripted actor hand EFTs
 
 The shipped scripts have nine indexed-player attach/detach pairs and
@@ -24061,9 +24984,17 @@ already selected; otherwise they try `Z02`, then `C03`
 settlement keeps either idle, or tries `C01`, then `Z01`
 (`0x00433182`–`0x004331eb`, `0x00433d75`–`0x00433dc6`). The direct
 selection publishes the new pose at time zero (`0x00668a4b`–`0x00668a82`).
-Yaobow applies those clip choices to its pursuit and return transitions
-without restarting the bottom EFT; this does not change field AI movement
-or reproduce native scheduling frame-for-frame.
+Yaobow checks those clip choices against the model's authored TAB during
+pursuit and return updates, not just on state entry. In a two-build
+control using model 201's table, the actual pursuit selector rejected
+both `Z02` and the unlisted `C03` and retained the current `C01` phase,
+even though an ANM for `C03` exists. This was a seeded control, not a
+claim that model 201 occurs in stock field pursuits. An existing
+movement clip keeps its playback phase; an idle or other replacement
+clip is corrected on the next active update without restarting the
+bottom EFT. Both retail builds
+replayed the movement clip checks with the animation endpoints adapted.
+This does not reproduce native scheduling frame-for-frame.
 
 Yaobow preserves the selected idle on repeat fade-in. In both original builds,
 `0x00668ab0` initializes separate interpolation buffers for the old and
@@ -24114,8 +25045,48 @@ without starting them, then retires the outgoing group before starting
 the replacement block's effects. This lets the replacement reuse
 outgoing roots and leaves the active field untouched if staging fails.
 
-The generic monster attach/detach commands have no calls in the
-37 shipped CSB modules inspected.
+The six generic NPC, monster, and indexed player effect hosts (slots
+222–227, `0x005d7b80`–`0x005d7cdc`) have no calls in the 37 shipped CSB
+modules inspected. They do not alias the boolean hand-effect hosts:
+the attach/detach virtuals at `+0x40/+0x44` use `0x00443130` and
+`0x004431e0`, with a separate script-owned handle at actor `+0x534`.
+Attach requires a live actor model and the cached `hook_ef_bottom`,
+smooth-stops the old handle, and forwards the entire signed repeat word.
+It seeds the effect from the socket's world translation (matrix
+`+0x30`), binds that frame via `0x00639790`, and starts it. The root task
+pass (`0x00629c87`) refreshes only the translation. It does not inherit
+the socket orientation or apply the model-driven bottom slot's
+additional offset/rotation. Explicit detach stops only `+0x534`;
+it leaves the model-driven `+0x53c` and both hand slots alone.
+
+Both retail dumps replayed all three host pairs and the shared slot
+operations with seeded actor lookups, adapted effect endpoints, and
+repeat controls `-1`, `0`, `1`, and `257`. Missing model and socket
+controls left the old handle alone. Actor reset (`0x00441f40`) stops
+both bottom slots. Ordinary NPC removal explicitly calls both bottom
+detach virtuals. The comparable monster removal (`0x0051c710`) stops
+only the model-driven slot, clears actor registration, and leaves the
+clump and script-owned handle in place. Both builds replayed this path
+with the world and atomics endpoints adapted: the next two native root
+polls (`0x00629c50`) still read the same socket, and an explicit detach
+could then stop the scripted effect on the hidden actor. This does not
+verify rendering after removal.
+
+Ordinary player removal (`0x0051c130`), used by visibility and the
+outgoing leader swap, also retains the scripted slot. Both builds
+replayed the next socket-position poll after removal, then showed that
+a same-model reload is inert. A changed-model reload (`0x0043f8f0`)
+calls actor reset, smooth-stops the scripted slot, and clears the old
+socket before loading the new model. The world and model resource
+endpoints were adapted; no retail frame was rendered.
+
+OpenPAL4 implements all three pairs with separate owner tags for the
+scripted and automatic slots. NPC removal retires the scripted slot.
+Monsters resolve through the exact authored roster; player hosts use
+the supplied party index. Ordinary hide leaves an existing scripted
+effect attached for monsters and players, denies new attach while
+hidden, and still permits explicit detach. Successful player costume
+replacement retires the old slot without transferring it to the new model.
 
 Despite its name, `giMonsterSetHide` inserts on a nonzero boolean
 byte and removes on zero (`0x005d47b8`–`0x005d4860`). Its insert
@@ -24468,13 +25439,143 @@ then requested `EffectObject`, but the class-factory tree lookup
 A follow-up rebuilt the class map with its native constructor
 (`0x636a20`) and ran the original registrar (`0x63cf80`).
 The native lookup in both builds found the `EffectObject` entry
-with factory callback `0x63d6b0`. Preparing stock `H_111` now enters
-that callback and reaches a later constructor at `0x644205`. It
-stops at a platform clock import (`0x67510f` in the probe), before
-field registration (`0x62f610`). The fixture initializes the class
-map, not the full live effect manager, and supplies no replacement
-class or successful registration result. Class updates, stock detach
-and the separate party-unload target at `0xa300d0` remain unverified.
+with factory callback `0x63d6b0`. Preparing stock `H_111` enters that
+callback and calls the CRT clock from `0x644205`. With deterministic
+Windows system/local time and timezone leaves, both builds run the
+original CRT conversion and seed the original RNG at `0x6751de`
+(fixture seed `0x46b00d70`). Running the resource interface constructor
+(`0x667920`) then reaches its native virtual at `0x613007`. Opening the
+RenderWare atomic/clump module (`0x6b5e70`, original engine offset
+`0x560`) populates both pools. The allocation at `0x6b6116` is for an
+**atomic**, not a light: the same constructor is called by the atomic
+stream reader at `0x6b6669`.
+
+Both dumps replayed the atomic registry (`0x8c8004`) through the native
+registration wrapper (`0x6b72d0`): 15 entries with native construction,
+destruction and copy callbacks, matching the dumped storage offsets and
+total extent (`0xe4`). The fixture does not restore stream readers for
+that registry. H_111 then ran the atomic callbacks and returned from
+the real constructor at `0x6b61c8` with the same allocation. It next
+failed at the same generic traversal instruction (`0x6a9852`), but
+with the distinct **geometry** registry `0x8c8110`, stale first entry
+`0x04acc5e8`, and geometry constructor return address `0x6bff18`.
+The geometry registry's native registration wrapper is `0x6c0010`;
+its dumped base and final extents are `0x60` and `0x88`.
+
+Replaying all eight recovered geometry entries through `0x6c0010`
+restored that extent in both builds. H_111 ran their native constructors
+and returned an allocated geometry at `0x6bff24`. The next dependency
+is the mesh-header freelist: `0x6c2970` loads `0x94e3f0` and calls the
+freelist allocator, which hits stale pool `0x04ace884` at `0x6a8ebb`
+(return address `0x6c298d`). Native mesh module open `0x6c2850`
+creates that pool on its first open. Resetting the dumped mesh open
+count and stale pointer, then invoking `0x6c2850` with the dumped
+engine offset `0x52c`, rebuilt the real pool in both builds. Stock
+H_111 allocated a mesh header at `0x6c298d` and returned it at
+`0x6c2a2b`. The replay then stopped before the material allocation
+call at `0x6ba346`: the engine's material pool at `+0x528` is null.
+The native material open is `0x6ba280`; its constructor also traverses
+the material plugin registry `0x8c8080` (dumped first entry `0x04acc78c`,
+base `0x1c`, total `0x78`).
+
+Both fixtures rebuilt six material plugin entries through native
+registration (`0x6ba450`), verified the dumped offsets and total extent,
+and opened the pool through `0x6ba280` at engine offset `0x528`. H_111
+then ran the native material callbacks and returned the allocated
+material at `0x6ba3b2`.
+
+Both replays now run native device publication. `0x6982f0` returns
+descriptor `0x8c7be0`; `0x68f510` command 4 dispatches to `0x694a90`,
+whose branch at `0x694deb` copies 14 words (32-bit) to engine `+0x10`.
+This installs the getter `0x69fb40` at engine `+0x24` without opening
+a D3D device. The calls at `0x7ad10a`, `0x7ad11c`, and `0x7ad12e`
+read cached states `0x0a`, `0x0b`, and `0x0c` from `0x94dc60`,
+`0x94dc64`, and `0x94db80`, respectively. The native getter writes
+`5`, `6`, and `1` from each dump's preserved cache. These are not
+injected values or observations of live state at attach: renderer
+initialization writes `5`, `6`, and `0` (`0x69f31c`–`0x69f382`),
+and the state setters can change the cached values afterward.
+
+The earlier cold-field control reached `0x62f610` but returned false
+because the field manager's `+0x04` byte was clear. Both replays now
+run the full effect-manager constructor (`0x635130`) and startup
+(`0x635900`, argument 1 as at `0x5b538f`). The fixture restores its
+constructor-owned stale pointers and reference counts to cold state,
+adapts the heap, clock, and file diagnostic sink, and opens the native
+RenderWare texture and image modules (`0x691930`, `0x68dc70`). Startup
+sets the singleton initialized byte and creates its texture dictionary.
+
+At scene load, `0x518d67` forwards the scene camera from `[esi+0x2c]`
+and the resource container at scene singleton `+0x1ac` to `0x62f210`.
+The replay uses an offline camera created by the native constructor
+(`0x690260`) and an empty native resource container (`0x663350`),
+not a loaded M19 scene. With the native field constructor (`0x62e8b0`),
+the null-camera control returns false and leaves `+0x04` clear. The
+same native open with the constructed inputs stores the camera at
+`+0x30`, sets `+0x04`, and inserts the field into the singleton via
+`0x6355e0`; neither an active byte nor a success result is injected.
+
+Both builds then accept two H_111 registrations from `0x628e57`:
+`0x62f610` inserts two `RtkPrtStdAtomicObject` instances into field
+list `+0xb0` through `0x632aa0`, with pre-insertion counts 0 and 1.
+The group still fails preparation at `0x62953f`, and rollback calls
+`0x62f960` and leaves that list empty. This is not normal detach from
+a running group. The replay's texture provider reaches `0x667a4b`
+with null results for `HY\explosion.1.png`, `HY\smoke 1.png`, and
+`fireball.PNG` without the retail DDS override installed.
+
+The DDS replay installs that override with native `0x66bd10`, which
+replaces the reader with `0x66bd30` and saves `0x691b80` as fallback.
+In both builds, stock H_111 preparation selects `HY\explosion.1.dds`
+from its authored PNG reference without reaching the fallback. Separate
+calls to the same native provider (`0x6679f0`) select `HY\smoke 1.dds`
+and `fireball.dds`; these are resource controls, not later H_111 steps.
+The replay supplies only file existence, open, and read at the archive
+boundary. All three extracted files match their `Effect.cpk` members
+byte for byte. The native stream pool (`0x699a00`) and parser
+(`0x6a6f00`) read the DDS magic and the complete 124-byte header.
+Explosion and smoke are 32×32 DXT5 with six levels; fireball is
+64×64 DXT5 with seven levels.
+
+Each read reaches `0x6a4d63`, where the original format check loads
+the vtable from `IDirect3D9*` at `[0x94b1f0]`. Opening the retail
+device calls `Direct3DCreate9(32)` at `0x694e2b` through the
+`0x6ad260` import thunk (`[0x842818]`) and publishes the result at
+`0x694e32`. The x86 COM call at `0x6a4d75` uses vtable slot 10
+(`+0x28`, `IDirect3D9::CheckDeviceFormat`, counting from zero).
+In both dumps the pending arguments, in API order, are adapter 0
+(`[0x94b1f4]`), HAL 1 (`[0x8c7b70]`), display format
+`D3DFMT_X8R8G8B8` (`0x16`, `[0x9774b0]`), usage 0,
+`D3DRTYPE_TEXTURE` (3), and `D3DFMT_DXT5` (`0x35545844`, from the
+stock DDS header). The helper returns whether the real HRESULT is
+nonnegative (`0x6a4d7b`), not a static format allowlist.
+
+The current macOS Unicorn fixture has no executable Win32 D3D9
+implementation. The dump's import target (`0x673042d0`) and
+`IDirect3D9*` (`0x00b102e0`) are not mapped. Even a genuine capability
+result is insufficient on its own: retail `CreateDevice`
+(`0x6952d6`, vtable `+0x40`) writes a separate `IDirect3DDevice9*`
+at `[0x94b1f8]`, whose dumped pointer (`0x1c47b620`) is also unmapped.
+The stock DDS path uses that device for `CreateTexture`
+(`0x6a70c9`, vtable `+0x5c`) before its mip uploads. The initial
+format-query probe did not supply a driver result. The separate
+lifecycle replay below explicitly adapts these renderer leaves; it
+does not measure a retail adapter's HRESULT or rendered output.
+
+The static DDS continuation is identical in both builds. On the
+supported non-cubemap DXT5 route, `CreateTexture` requests the header
+dimensions and mip count with usage 0 and managed pool 1. Watch the
+creation HRESULT at `0x6a70cc`, then the mip loop at `0x6a78a8`.
+It locks each level through `0x6992e0` (`0x6a796a`), derives the
+compressed read length from the locked stride and block rows
+(`0x6a79ac`–`0x6a79f6` for DXT5), compares the stream read count at
+`0x6a7a15`, and unlocks through `0x6990e0` (`0x6a7a1e`) before
+advancing the level. The compressed raster returns through
+`0x6a7c7c`, then `0x6a8ab7` wraps it as a RenderWare texture.
+Inspect the callback result at `0x66bda4` (null can select the saved
+reader), the provider result at `0x667a4b`, and the group start
+result at `0x62953f` (false starts cleanup). These addresses are
+watchpoints for the live run, not observed device or group results.
 
 ### Field save-point interaction
 
@@ -25379,14 +26480,16 @@ the initialized singleton and actor/tree records and substitutes
 temporary string allocation/free. It does not load the full arena or
 replay render insertion or the live puzzle timeline.
 
-OpenPAL4's slot 154 uses `get_monster` (ASCII-insensitive for loaded
-field rows), falls back to `get_npc`, and reads `entity.visible()`
-(`scripting/world.rs:420–432`, `scene.rs:3389,3495`). The NPC fallback
-and case handling differ from retail; the stock script names require
-neither. The authored defaults agree for loaded actors, but an entity
-visibility read is not evidence that the native admission flag is
-tracked across all fades and world transitions. No live M13 divergence
-was established, and this audit does not change the host.
+OpenPAL4's slot 154 now matches exact names in the field-monster roster,
+with no NPC fallback. Its separate script-visible flag starts from the
+authored default. Explicit show/hide and fade insertion/removal publish
+it independently of render visibility; the port also clears it when it
+removes a defeated monster. Fade-in publishes the flag at admission,
+while fade-out keeps it until completion. The stock M13 fixture covers
+the eight queried names, a visible NPC miss, wrong-case and prefix
+misses, and hiding an admitted model from rendering without changing
+its script result. Non-script monster lookups are unchanged. The live
+puzzle timeline was not replayed.
 
 #### Field-monster visibility setter in M13 (slot 145)
 
@@ -25410,11 +26513,15 @@ The actor must first resolve in the exact field-monster name tree
 at manager `+0x28` (`0x004379d0`); a miss skips both the secondary
 lookup and visibility mutation. After an actor hit, `0x005243b0`
 looks up the same name in a separate tree at manager `+0x14`.
-The secondary hit is not required for visibility to change. On
-show, a nonnull secondary result is passed to `0x00431220` after
-the flag is set to `1` and before insertion. The fixture tested
-that binding with a seeded descriptor; it does not establish
-which secondary descriptors are populated during stock M13 play.
+The secondary hit is not required for visibility to change. The
+field loader `0x00437360` calls `0x00524550`, which opens the
+block's `mstInfo.mst`, reads every record, and inserts it by its
+first string into the secondary tree (`0x00524737`). It then
+enumerates that tree to construct the separate actor roster
+(`0x0043738a` → `0x00437330`). Actor construction stores the
+same descriptor at actor `+0x654` (`0x00437989` → `0x004310be`)
+regardless of default visibility. All four hidden M13 keys have
+these authored records; no M13-specific exception is needed.
 
 - **Hide:** call field removal (`0x0051c710`). With a live field
   (`world+0x30` nonnull), it writes `0` to the actor DWORD `+0x1f0`
@@ -25424,19 +26531,24 @@ which secondary descriptors are populated during stock M13 play.
   actor or a repeated show. Keep an existing `C01` or `Z01` idle;
   otherwise request `C01`, then `Z01` if the first request fails.
   Write `1` to `+0x1f0`, optionally bind the secondary descriptor,
-  then call field insertion (`0x0051c5a0`). Without a live field,
+    then call field insertion (`0x0051c5a0`). Without a live field,
   the wrapper still writes `1` but insertion returns early.
 
-OpenPAL4 also tests the low byte, uses monster-only lookup, and
-keeps an already selected idle from that pair. Its loaded-monster
-lookup folds ASCII case, and the setter writes final entity
-visibility/enabled state directly rather than making a separate
-native flag clear followed by removal and reinsertion
-(`scripting/world.rs:388`, `scene.rs:3056,3495–3526`,
-`actor.rs:521,556`). Stock `key01`–`key04` need no case folding, and
-the requested final visibility agrees for a resolved monster in
-the loaded field. This does not establish parity of the
-intermediate state or membership operations.
+OpenPAL4 now resolves both `giMonsterSetVisible` and `giMonsterSetHide`
+through the same exact roster lookup as slot 154. NPCs, wrong-case
+names, and entities carrying a monster tag but absent from the field
+roster are not valid targets. The setters still test the low byte,
+preserve an already selected idle, and distinguish an ordinary
+`giMonsterSetHide` show from `giMonsterSetVisible` reinsertion. This
+does not establish parity of the native behavior runner or
+intermediate world membership.
+
+`giMSTBlendOut` and `giMSTBlendIn` use the same exact roster
+lookup (`0x005e694f` and `0x005e6b3f`). Both native builds reached
+allocation for the authored `key01` name but not for wrong-case,
+NPC-only, suffix, empty, or null names in a seeded tree. OpenPAL4
+now shares the roster lookup for fades as well, without accepting a
+tagged entity absent from the field roster.
 
 Both PEs replayed the eight exact operands against the reconstructed
 81-name M13/1 tree. The native wrapper, both lookups, flag writes,
@@ -25445,8 +26557,29 @@ adapted animation, cleanup, and RenderWare endpoints. The fixture
 checked flag values at those endpoints, not actual world membership.
 NPC-only names, exact-match negatives, high-byte-only booleans,
 preselected idles, a synthetic secondary hit, and the no-field
-branches were separate controls. This is not a live puzzle or
-effect-lifecycle replay. No runtime change was made.
+branches were separate controls. The companion slot 120 replay
+verified exact lookup, low-byte admission, show without a preceding
+removal, and flag clear and behavior unbind before removal. Unlike
+slot 145, slot 120 clears the flag on hide even if the field is absent.
+These are bounded offline probes, not a live puzzle replay.
+
+The real behavior unbind (`0x4313a0`, stores at `0x4313fb`–`0x431407`)
+also clears the field-skill state, duration, and elapsed words. Both
+builds did so for seeded Snare and Enthrall before clump removal, with
+and without a behavior descriptor already bound. Slot 145's hide
+preserved all three words. The port now clears this state on slot 120
+hide, including when the target is already hidden, without clearing
+neighboring monsters or changing the visibility-only path. Unbind
+restores the descriptor's position but not its rotation and leaves
+the descriptor pointer intact. On show, slot 120 reuses that pointer;
+slot 145 resolves it by exact name. Both pass `1` as the restore-pose
+argument to `0x00431220`, which restores position and rotation
+from `+0x18` and `+0x24` and clears the field-skill words. Monster
+fade-in also looks up the descriptor and binds after insertion and
+idle selection (`0x005e6bb5`–`0x005e6c2c`). The port uses its
+existing authored placement for these resets. Both native images
+replayed the eight M13 sites with real bind/unbind, the stock pose
+words, and adapted behavior-runner and transform endpoints.
 
 #### BGM area query: Q04 music configuration (slot 124)
 
@@ -28192,8 +29325,243 @@ limit at XZ distance `1000` and `1001`, but not `999`. Alert entry
 saves the current XYZ as the pursuit anchor (`0x43357d` for direct
 alert, `0x432eab` for pack alert). At `0x433620`, return arrival at
 XZ distance `0.049` submitted the stored XYZ to the position setter;
-`0.051` did not. These controls distinguish the native rules from
-OpenPAL4's spawn-relative derived leash and five-unit return snap.
+`0.051` did not. The chase branch checks this leash before repathing
+or testing contact (`0x4332a5`–`0x43330d`); it does not rerun the
+idle alert test at `0x433460`. The port now checks the inclusive
+1,000-unit XZ boundary against the saved pursuit anchor, not spawn,
+and no longer ends pursuit merely because the target leaves the
+initial sight radius.
+
+On a due chase refresh, `0x004332e0` requests the route before
+calling the contact check (`0x0043330d`). A hidden target,
+missing destination polygon, or rejected route goes through
+`0x00433bd0`, which clears the target pointer before contact.
+Between refreshes the same hidden target can still be passed
+to contact. Both retail builds replayed these branches with
+navigation and contact endpoints adapted. OpenPAL4 checks the
+routed refresh result before testing the old target for contact,
+without adding a per-tick visibility requirement.
+
+The field director (`0x0058e0d0`) runs its arena update after the
+script executor if the arena is ready, even with a retained script
+context. Both builds replayed that dispatch and the arena's monster
+update at `0x00519963` with the unrelated subsystems adapted. The
+port no longer treats a busy VM alone as a reason to block alert
+or interrupt pursuit. It retains its field-readiness, input-lock,
+and pending-transition guards; skill and signpost input still require
+an idle VM.
+
+The idle alert test (`0x433460`) requires a visible current leader.
+It compares horizontal distance using the native length lookup
+against the placed monster's `mstInfo.mst` alert radius (`+0x34`,
+inclusive), and the absolute Y difference against twice the
+leader's model radius (`0x443790`, strictly below). No facing
+angle or inner awareness ring participates. The ray runs from
+the monster to the leader using their transformed clump sphere
+centers (`actor+0xe0`, published at `0x665979`), against the
+block's `_wall.dff` clump (`0x518d47` → `0x5fe40d`), not the
+BSP or floor. A missing wall clump does not block alert. Both retail
+builds replayed the radius and height boundaries, hidden leader,
+and no-hit, midpoint-hit, endpoint-hit and absent-clump controls,
+with adapted party/arena lookup and RenderWare atomic traversal.
+The port reuses the field's static wall caster and loaded model
+spheres for this test. Triangle-intersection equivalence is not established.
+
+Direct alert dispatches a one-hop scan immediately (`0x4333fe` →
+`0x433df0` → `0x433e10`). The source's MST `+0x38` supplies the
+inclusive horizontal radius, and the absolute Y gap must be
+strictly below twice the targeted leader's model diameter. The
+same `_wall.dff` ray runs between the two monsters' clump sphere
+centers. The recipient binder rejects existing chase and return
+states, but can prime an idle hidden or pursuit-suppressed actor
+without making it visible. It retains the source's target and
+saves the recipient's own XYZ as the pursuit anchor. Both retail
+builds replayed the height and range boundaries, wall hit, and
+hidden/suppressed idle recipient with adapted traversal and animation.
+OpenPAL4 applies the alert inline, so a recipient later in its
+roster can act that tick without rebroadcasting. Retail's update
+(`0x437549`–`0x4375ac`) and pack scan (`0x4375c0`) traverse the
+exact-name tree in byte order; the update dispatches only rows
+whose full script-visible DWORD (`actor+0x1f0`) is nonzero. The
+comparator at `0x409450` compares unsigned bytes, then length.
+All 104 extracted stock MST blocks (768 entries) were already
+sorted, with unique ASCII names. The port sorts the loaded roster
+by the original name bytes and ticks against script visibility
+rather than the render flag. It still excludes defeated rows
+retained only for bookkeeping.
+
+Retail keeps a per-monster target pointer (`+0x6e4`). The party
+leader setter notifies the field roster (`0x423b15` → `0x437770` →
+`0x434b10`). Both native builds replaced that pointer only for a
+script-visible chaser with a nonnull incoming leader, leaving
+the pursuit anchor and repath timer intact. A hidden chaser keeps
+its previous target. OpenPAL4 records the party slot on direct
+or pack alert, retargets at leader handoff without replacing the
+current route, and uses the saved slot for route refresh and
+contact. A hidden target rejects a route refresh (`0x433ae3`);
+the separate contact gate does not perform that visibility test.
+
+Pursuit contact (`0x43330d` → `0x4336b0`) is not an idle or
+returning-state test. It compares native horizontal length against
+the monster's local clump sphere radius (`actor+0xdc`) plus the
+party manager's padding (`party+0x24`, initialized to 18 at
+`0x423338`), inclusively, with no Y cutoff in this gate. Both
+native builds admitted XZ distance 32 at Y offset 400 for a seeded
+radius of 14; 32.125 missed, and reducing either the model radius
+or padding could reject the same nearby target. The port uses this
+gate for battle-bearing and callback-only monsters.
+
+The contact helper rejects a non-null party movement owner
+(`+0x2dc`) before checking distance. Both builds rejected
+in-range pursuit contact with an owner and admitted it when only
+the separate timed flag (`+0x2e0`) was set in this specific helper.
+OpenPAL4 gates pursuit contact while leap owns movement, including
+during the landing clip, without stopping chase or route refresh.
+Leap preview does not take ownership. This does not implement the
+timed field-protection producer.
+
+The pursuit-contact host reads `AAB_MST_ESSBEH_script_func` from
+the MST buffer cache (`0x4338b8`) and submits the active scene's
+named callback if not already scheduled. The extracted stock data
+contains 44 callback-only placements: M09/1–3 `cloud*` use
+`func7001`–`func7003` respectively, and M13/1 `trans*` use `func7001`.
+The four M13 `key*` records also have battle IDs and are separate
+from this callback-only case. With no battle IDs, the callback
+path submits a two-second retirement and deregisters collision
+(`0x433a25`–`0x433a51`), without starting battle. The retirement
+enqueue clears script visibility immediately (`0x51cda8`), while
+the model stays present for the fade. The update runs after monster
+contact in the same tick (`0x5199e3`), writes rounded equal RGBA
+bytes, reaches zero at 2 seconds, and removes the actor only on
+the first update strictly beyond 2 seconds. OpenPAL4 queues the
+authored callback using its scene-event scheduler and uses the
+same script-visible and render-retirement boundaries.
+
+Monster-initiated advantage (`0x433774`–`0x43389f`) uses both
+clump frames' three-component forward vectors, then computes the
+side of the leader relative to the **monster's** forward vector.
+It normalizes the XYZ offset from monster to leader. The native
+acos polynomial and X-component comparison give an angle that
+must be below 45 degrees or above 315 degrees. Inside that window,
+a positive side dot produces enemy ambush (actor code 1), and
+zero or negative produces player sneak (actor code 2); the battle
+builder remaps these at `0x434788`–`0x43486d`. Both retail builds
+agreed for coincident positions, tilted forward vectors, opposite
+headings, and signed 44.99/45 degree controls. The port uses this
+path for pursuit contact; the separate player-initiated path is
+not changed.
+
+Player-initiated contact is a movement-collision action, not the
+cursor/examine actor claim. The field monster constructor embeds
+its action at `actor+0x6d4` (`0x430b44`–`0x430bef`).
+`0x51b800` registers a visible monster's clump with the primary
+field collision adapter (`0x51b842` → `0x5fe430`); the atomic
+rows are `(atomic, 1, 0, 0, 0, action)`. The first flag enables
+participation, while the solid and downward-segment flags are
+zero. Consequently `0x5fe8f0` tests the upper and lower
+proposed body spheres against each admitted atomic without
+using the solid-wall direct segment or pushing the party away
+from that atomic. It calls the action with the atomic row's
+previous contact bit, then sets the bit. A miss clears it.
+The real action (`0x5a8650`) requires a clear previous-contact
+bit, field mode 1, an owning monster, and clear party fields
+`+0x2dc` and `+0x2e0`. On admission it sets the collision
+adapter's scan-stop word (`+0x58`) before preparing the encounter.
+The gate does not require an idle script VM: both builds admitted
+contact with a seeded active context under field mode 1, and still
+rejected the movement-owner and protection controls. OpenPAL4
+consumes admitted movement contact without the pursuit/skill VM-idle
+condition, while retaining its input, scene-transition and pending
+battle guards.
+
+With the leap subcontroller active (`party+0x2dc`), the real
+contact action rejects the encounter but the dispatcher still sets
+the previous-contact bit. Both builds replayed this on the stock
+model `401` movement rows with the body-test result supplied:
+clearing the owner while still overlapping did not produce a new
+entry, but a miss rearmed the row. OpenPAL4 suppresses the encounter
+action for leap-flight movement without disabling overlap latching
+or EVF scanning. This is separate from timed protection.
+
+Both native builds registered the eight authored M01 model
+`401` atomics in an offline fixture. With body-test outcomes
+adapted, the dispatcher passed prior-contact bits `0, 1`,
+cleared the latch on a miss, then passed `0` on re-entry.
+A separate replay ran the real action's early admission branches.
+An additional comparison used model `401`'s first streamed
+atomic with identical f32 geometry in both dumps and Radiance.
+All 24 line, face, edge and miss probes per build agreed on
+hit/miss under identity, translation, and rotation plus
+translation; contact points differed by less than 0.0003 units.
+The port's shared actor-atomic loader also obtains all eight
+stock atomics for this model. OpenPAL4 registers visible
+callback-free battle-roster monsters and callback-only monsters
+in the ordered movement collision pass, using non-solid
+proposed body probes and a latch per atomic. Hide and defeat
+remove their rows. Ordinary battle contact uses the initiating leader's
+forward vector and position before the proposed step. In both builds the
+branch at `0x5a8819`–`0x5a8964` chose normal StartType 0 for divergent
+headings. For aligned headings, a positive dot with the direction from
+the leader to the monster chose enemy ambush (StartType 2); zero or
+negative chose player sneak (StartType 1). The separate camera style
+argument to `0x5785d0` is 1 and 2, respectively; it is not the value sent
+to the battle builder at `0x5a8be6`. The port now uses the StartType
+mapping without swapping the two outcomes. The offline classifier
+replay supplied the vectors and intercepted camera selection.
+The native walking tail runs the collision callback before the
+move's position publication (`0x00427597` before `0x00427602`);
+the player action reads both then-current clump frames. OpenPAL4
+now captures the player's heading and the monster's pose at
+contact, rather than reading them when the director consumes the
+deferred encounter. Obstacle pushes and pulls use the same rule:
+their collision scan (`0x00427f4f`) precedes the position-only setter
+(`0x00427fbc`). Both builds reproduced the ordering for walking and
+obstacle displacement with collision and support endpoints adapted.
+
+Chained recruitment (`0x00434020`) is a separate scan. It requires
+the primary monster's saved pursuit target and admits a script-visible
+chaser within that target's model diameter in Y and the primary MST
+`+0x3c` radius in XZ, with both bounds inclusive. A `_wall.dff` hit
+between the monsters' clump centers excludes the candidate. The scan
+does not reject a candidate merely because its render visibility or
+pursuit suppression differs from its script-visible chase state. Both
+retail builds confirmed these branches with the wall result intercepted.
+OpenPAL4 collects the chain before clearing the primary target, and
+uses the shared wall query and loaded party diameters. The port's
+separate post-flee cooldown is unchanged.
+
+The player action reads and submits the authored callback
+(`0x5a898c`–`0x5a8aff`) before checking the roster count.
+With no battle IDs, it queues the same two-second retirement
+as pursuit contact and unregisters the clump immediately
+(`0x5a8b04`–`0x5a8b36`). With battle IDs it proceeds to the shared
+battle builder (`0x5a8bae`–`0x5a8be6`). Both builds reproduced the
+post-callback split with retirement, unregister and battle endpoints
+adapted. Two independent callback-only hits can retire two
+clumps before the next director update. The port queues such hits in
+scan order, skips their pending clumps in later scans, and stops
+admitting monster contacts after a battle request. Its stock M09
+fixture uses the `cloud01` and `cloud02` atomics to clear visibility
+and drop collision for both, while queuing their shared `func7001`
+once without producing a battle. Callback execution
+relative to battle launch for mixed records, exact protection
+flags, and live battle-launch parity remain open.
+
+For the stock M13 `key01`–`key04` records (model `522`, one
+battle ID each, `func7003`), submission is not inline execution.
+`0x5a8a9d`–`0x5a8ae2` constructs and registers the script task;
+`0x7dbc10` then releases the temporary task object through its
+destructor, not its update method. The field scheduler dispatches
+at `0x58e0e4` before the arena update, whereas an ordinary mode-3
+battle tick at `0x58a0c0` does not advance that scheduler. Both
+retail builds replayed the actual mode switch (`0x5b5820`) with a
+seeded pending task and adapted field-exit/battle-entry endpoints:
+the switch called field exit, entered battle, and published mode
+3 without an inline task update. The real field-exit slot goes
+through `0x58e160` → `0x58e380` → `0xa309e0`; the last address is
+not mapped in either dump. That probe does not establish whether
+the pending callback survives field exit or resumes after battle.
+The port does not yet enable mixed-record movement contacts.
 
 The MST behavior tree is separate from the three radii. The actor
 initialization path calls `0x4314f0`; that registration path defaults
@@ -28265,12 +29633,68 @@ triangles). With an 80-unit `+Z` goal, fixture radius 25, fixture speed
 The port builds the base floor graph for monsters independently of
 BSP compatibility. Valid empty collision data supplies no hits;
 incomplete BSP data disables shortcut promotion without discarding
-the graph. Scripted NPC walks retain their existing BSP requirement.
+the graph. Scripted `giNpcWalkTo` also uses the floor graph even
+without a BSP collision mesh: retail queries `arena+0x194` to admit
+the route (`0x005e1aef`–`0x005e1b26`), while the bound shortcut
+callback (`0x004439e7`) handles the separate collision queries.
+The port no longer falls back to direct XYZ movement merely because
+no BSP meshes are registered. A synthetic slope with no BSP confirms
+projection from raw goal Y `5` to floor Y `37.5`.
+Both native WalkTo wrappers also rejected a constructed empty graph,
+without a clip request, task registration, or script hold. Loaded
+OpenPAL4 fields without a usable floor graph reject the move; the
+context-free tween remains available for fixtures.
+`giMonsterStopPursuit` (slot 79, `0x005d2f60`) visits the roster via
+`0x004375c0` and sets each monster's pursuit suppression word at
+`+0x704`, including hidden monsters. `0x00433010` starts a return
+to the saved pursuit anchor only for state 1 (chasing) when the
+skill state is not 1 (snared). Idle, already-returning and snared
+actors keep their state. Both retail builds replayed this sweep
+with visible and hidden actors, including the return request's
+captured XYZ and default speed 50, with floor and route endpoints
+adapted. The port uses its existing return transition rather than
+idling chasers in place; it prepares the floor route on the next
+monster update. This is separate from the party's timed protection.
+
+The pursuit leash (`0x004335b0`) and return snap (`0x00433620`)
+both measure XZ displacement from the saved anchor with the native
+square-root lookup. The leash trips at 1000 or more; the return
+snap accepts 0.05 or less and publishes all three anchor coordinates.
+Both builds stayed inside the leash for XZ `(999.3908, 34.899498)`
+and snapped back for `(0.049992435, 0.0008726212)`, even with a large
+Y difference. Exact Euclidean length rounded to f32 gives the
+opposite decisions for these examples. OpenPAL4 uses the lookup
+for both gates.
+
+The return updater (`0x00433084`–`0x004330ad`) accumulates a separate
+f32 return clock and checks its wider, pre-rounding sum against
+three times the stored chase age. Equality continues the return;
+a strict overrun resets the actor to its authored XYZ and Euler
+rotation, rather than the pursuit anchor, and selects idle. The
+check runs before normal return settlement. Both builds replayed
+the exact deadline, a sub-f32 increment over it, and zero chase
+age with model and behavior endpoints adapted. OpenPAL4 uses the
+same deadline and its existing authored-pose reset.
+
+Return settlement itself does not look up a floor polygon. Both
+builds snapped a returning actor to its saved anchor with the floor
+pointer null. The return request (`0x00433c43`) is a separate gate:
+a missing destination polygon leaves the return pending, whereas a
+polygon followed by controller rejection (`0x00433c6d`–`0x00433ce2`)
+resets the authored pose immediately. OpenPAL4 now distinguishes
+those paths; the native admission replay substituted the floor verdicts.
+
+Finishing the route controller is not itself a return arrival.
+Both builds remained in state 2 with the controller inactive and
+the actor outside the anchor radius; the return update did not
+submit another route. Moving the same actor within the radius
+made it publish the anchor's full XYZ and settle. OpenPAL4 also
+keeps the return pending when a projected route ends short of the
+saved anchor, until arrival or the return deadline.
+
 Without a usable floor controller, monsters no longer write direct
-horizontal chase or return steps. The existing sight, contact and
-leash gates, pack-alert radius logic, and combat shadows remain
-unchanged. Live moving-leader cadence and visual parity are not
-established by these offline controls.
+horizontal chase or return steps. Live moving-leader cadence and
+visual parity are not established by these offline controls.
 
 ### Timed current-player movement
 
@@ -28290,10 +29714,28 @@ start `(10,20,30)`, target `(40,50,60)` and duration 3 seconds. It
 observed `(25,35,45)` after 1.5 seconds, exact target and completion
 after a further 2 seconds, and suspension of the script only for the
 nonzero sync control. The deadline comparison uses the wider sum,
-before rounding elapsed time for storage. The port uses a separate
+before rounding elapsed time for storage. The update then stores the
+fraction as f32 and calls `0x00661bf0` for each axis; both weighted
+products and their sum stay wider until the final f32 position write.
+The NPC flight updater uses the same helper. At progress 0.13, both
+retail builds emitted identical XYZ bits for the asymmetric-coordinate
+control, and OpenPAL4 now matches without rounding the intermediate
+products. Nonpositive player durations skipped the start routine and
+did not wait or write XYZ with a zero-initialized task allocation;
+OpenPAL4 does not register those incomplete tasks. The port uses a separate
 timed task so it doesn't overwrite regular walk/run state. Live M07
 sequencing, alternate-costume animation selection and cross-block
-task lifetime have not been compared.
+task lifetime have not been compared. Both native builds rejected
+a cleared visibility DWORD before selecting a clip or submitting a
+task, accepted a high-byte-only nonzero flag, and still published to
+the captured actor (`task+0x20`) after a leader switch. The port
+checks the player's visibility at admission and retains the
+submitted entity rather than fetching the party slot during updates.
+Both native wrappers preserved `C01` (including a lowercase alias)
+and requested looping `C01` for both `Z01` and `C02`, with no
+alternate-clip request. The port tracks the named default clip as
+well as explicitly selected clips, so a running `C01` keeps its
+phase and generic Idle state does not suppress the switch from `Z01`.
 
 ### NPC flight
 
@@ -28317,8 +29759,25 @@ another clip. Rotation interruption blends to `C01`, falling back
 to `Z01`, over 0.2 seconds (`0x5e0970`). Both directions of
 replacement were replayed through the actual task manager
 (`0x7dd110`) in both retail builds. The port doesn't route flight
-through the ground walk controller. Live M09/Q06 sequencing and
-visual parity have not been compared.
+through the ground walk controller. Its `giNpcSetDir` waiter is
+owned by the submitted turn, so replacement releases the old wait
+without having to wait on the newer turn. Active SetDir starts
+`C02` with `Z02` fallback and blends to `C01` or `Z01` on the
+captured actor before publishing final yaw. Both native scheduler
+replays verified that order with the primary clip requests refused.
+The yaw setter receives the actor's X and Z rotation unchanged
+(`0x005e093f`–`0x005e0964`); both dumps passed a nonzero tilt
+control. The port retains the actor's initial pitch, roll and
+scale across the turn, including when yaw crosses 90 degrees,
+rather than replacing the basis with an upright look-at.
+Both retail builds ran the turn-start selector and idle-blend lookup
+with stock model `B08`'s TAB: `C02` and `Z02` were rejected even
+though `Z02.anm` exists; the completion blend rejected `C01` and
+accepted `Z01`. OpenPAL4 also uses the authored table for these
+choices. `B08` was a seeded lookup control, not an observed field
+turn; the native probe stopped before publishing the blend.
+Live M09/Q06 sequencing
+and visual parity have not been compared.
 
 ### Scripted actor-to-actor facing waits
 
@@ -28373,8 +29832,12 @@ The indexed, current-player and NPC hosts (`0x5e5490`, `0x5e5620`,
 equipped hand attachments before submitting a synchronous waiter.
 The keys are distinct by host: `<index>-giPlayerEndMove`,
 `<actor>-giCurrentPlayerEndMove` and `<npc>-giNpcEndMove` (type 1).
-The current-player waiter retains the original party slot even if
-the leader changes. A first waiter does not cancel movement, and
+Each waiter retains the submitted actor, even if the leader or
+party-slot occupant changes. OpenPAL4 checks the captured actor's
+movement and selects idle on that actor, not a same-slot or
+same-name replacement. Routed player moves also honor the existing
+visibility cancellation before another pose write.
+A first waiter does not cancel movement, and
 even an idle actor is checked on the next task pass.
 
 The update (`0x5e11f0`) reads the actor's ground movement controller
@@ -28752,6 +30215,293 @@ adapted; this did not establish the live state of the scene.
 OpenPAL4 likewise resolves the actor model before loading the
 texture, so no stock mismatch or runtime change was identified.
 
+##### M13 caller continuation
+
+The only M13 `CALLSYS -188`, `func3003@0x6fa6`, passes NPC
+`SN007` and expression `306_by`. It constructs the expression
+temporary at `0x6f1e` before the name at `0x6f5c`, then frees both
+before suspending. `M13/1/1.evf` references `func3003`, and block
+1's `npcInfo.npc` assigns `SN007` model `306`. The CSB, EVF and
+roster match their archived copies. `306/306_by.dds` in
+`PALActor.cpk` is byte-identical to the loose 256×256 DXT5 texture.
+
+Both retail PEs ran the exact NPC lookup (`0x43c340`) and native
+setter (`0x443510`). With the roster model and face material seeded,
+the setter requested `306\306_by` and replaced only that material's
+base texture. Wrong-case `sn007` missed before reading the
+expression; an alternate model prefix, an unbound face and a
+missing texture key left materials unchanged. Allocation, texture
+dictionary lookup and release were adapted.
+
+OpenPAL4 reads both VM strings first (`scripting/actor.rs:279`),
+then requires an exact NPC tag/name and an actor controller
+(`scene.rs:3435,4050`). It resolves the expression relative to
+the controller's model DFF and replaces only the bound face
+material's base texture (`actor.rs:125–141`,
+`asset_loader.rs:655`). The nonempty stock operands do not expose
+the validation-order difference. No stock mismatch was established;
+live actor, face binding and texture state were not observed.
+This brings the offline census to 50 of 87 calls.
+
+##### Q04 CN22 initializer
+
+`Q04::Q04_CN22_init@0x01d2` (`CALLSYS -188`) passes NPC `SN001`
+and expression `306_by`. It constructs the expression at `0x014a`
+before the name at `0x0188`, then frees both before suspending.
+The retail initializer constructs the name from the scene, `_`,
+the block, and `_init` (`0x51a4da`–`0x51a53d`).
+`Q04/CN22/npcInfo.npc` assigns `SN001` model `306`. The loose CSB
+and roster match their archive members, and the loose 256×256 DXT5
+texture matches `306/306_by.dds` in `PALActor.cpk` byte for byte.
+
+Both retail PEs ran the exact NPC lookup and setter with a seeded
+actor and face material. They requested `306\306_by` and replaced
+only the selected material's base texture. A wrong-case name
+missed before reading the expression; alternate-prefix, unbound
+face and missing-key controls left materials unchanged. Allocation,
+texture dictionary lookup and release were adapted.
+
+OpenPAL4 reads both VM strings first (`scripting/actor.rs:279`),
+then resolves the exact NPC tag/name, its animation controller
+and that controller's model-relative texture. It replaces only the
+bound face material's base texture. No mismatch was established
+for these stock literals; the replay did not establish live actor,
+face-material or texture state. Coverage is now 51 of 87 calls.
+
+##### Q04 `func3004` after the CN22 load
+
+At `Q04::func3004@0x19e8` (`CALLSYS -188`), the script passes
+`SN001` and `306_by`. It constructs the expression at `0x1960`
+before the name at `0x199e`. The archived `Q04C.evf` references
+`func3004`, but the script requests `giArenaLoad` for `Q04/CN22`
+at `0x183e` and suspends before reaching the setter. The distinction
+matters: the authored `SN001` is model `338` in `Q04C` and model
+`306` in `CN22`. The CSB, source EVF and both rosters match their
+archive members. The destination's `306/306_by.dds` matches
+`PALActor.cpk` byte for byte.
+
+Both retail PEs replayed the setter with the destination roster
+model and a seeded face binding. The exact registry hit requested
+`306\306_by` and replaced only that material's base texture.
+Using the source roster's prefix requested `338\306_by` instead;
+that seeded miss, the wrong-case name, the unbound face and the
+missing-key control left the materials unchanged. The replay
+adapted allocation, texture dictionary lookup and release; it
+did not run the scene transition or observe the live actor.
+
+OpenPAL4 reads both VM strings before the exact tagged NPC lookup
+(`scripting/actor.rs:279`) and resolves the texture using the
+selected controller's model directory, not the expression prefix.
+It updates only the bound face material's base texture. No stock
+mismatch was identified for this destination-model call. Offline
+coverage is now 52 of 87 calls.
+
+##### Q04 `func3004` after the return to CN22
+
+At `Q04::func3004@0x3aee` (`CALLSYS -188`), the script passes
+`SN001` and `306_by`. It constructs the expression at `0x3a66`
+before the name at `0x3aa4`. The script contains an intervening
+load of `M13/1` at `0x2e7c`, but the path to this setter executes
+`giArenaLoad` for `Q04/CN22` at `0x3938`. There is no further load
+or actor replacement between that call and the setter. The
+`Q04C` event that references `func3004` does not select the actor
+model here: its roster assigns `SN001` model `338`, while the
+destination roster assigns model `306`. The stock script, event
+and both rosters match their archive members. The loose
+`306/306_by.dds` matches `PALActor.cpk` byte for byte.
+
+Both retail PEs requested `306\306_by` and updated only the seeded
+face material's base texture. The source-prefix control requested
+`338\306_by` and left materials unchanged, as did wrong-case,
+unbound-face and missing-key controls. The replay used the native
+registry and material setter with adapted allocation, texture
+lookup and release; it did not execute the transition or render
+the material. OpenPAL4's exact tagged/controller lookup and
+model-relative bound-face update show no mismatch for these
+stock operands. Offline coverage is now 53 of 87 calls.
+
+##### Q04 `func3005` called by the CN22 initializer
+
+At `Q04::func3005@0x01a6` (`CALLSYS -188`), the script passes
+`SN001` and `306_by`. It constructs the expression at `0x011e`
+before the name at `0x015c`. The block context comes from a direct
+script call: `Q04_CN22_init@0x0026` calls function index 128,
+`func3005`. The setter path falls through the `== 3` script-state
+check at `0x001a`. It locks the player, sets camera options and
+sets NPC visibility, but does not load another block or replace
+the actor before the setter. The `CN22` roster assigns `SN001`
+model `306`. The loose CSB, roster and `306/306_by.dds` match
+their archive members byte for byte.
+
+Both retail PEs resolved the exact seeded registry entry, requested
+`306\306_by` and updated only the bound face's base texture.
+Wrong-case name, alternate model prefix, unbound face and missing
+key left materials unchanged with the adapted renderer leaves.
+OpenPAL4 likewise resolves the exact tagged NPC and loads the
+texture relative to its animation controller's model, writing
+only the bound face's base texture. No stock mismatch was found;
+the replay did not run the initializer or observe live state.
+All four Q04 sites are now audited, bringing coverage to 54 of 87.
+
+##### Q06 QN05 initializer
+
+`Q06::Q06_QN05_init@0x01a2` (`CALLSYS -188`) passes NPC `MN003`
+and expression `104_hm`. It constructs the expression at `0x011a`
+before the name at `0x0158`. On the path to the setter the block
+initializer changes NPC and event-volume visibility, but does not
+load another arena or replace the actor. `Q06/QN05/npcInfo.npc`
+assigns `MN003` model `104`. The loose CSB and roster match their
+archive members, and `104/104_hm.png` matches the `PALActor.cpk`
+member byte for byte. The stock texture is a 512×512 RGB PNG.
+
+Both retail PEs resolved the exact seeded registry entry, requested
+`104\104_hm` and changed only the bound face material's base texture.
+Wrong-case name, alternate model prefix, unbound face and missing
+key left materials unchanged. The native replay adapted allocation,
+texture lookup and release; it did not execute the initializer or
+observe live actor or texture state. OpenPAL4's exact tagged NPC
+lookup and model-relative bound-face update (`scripting/actor.rs:279`,
+`actor.rs:125–141`) show no mismatch for these stock operands.
+Offline coverage is now 55 of 87 calls.
+
+##### Q06 `func2023` at `0x5418`
+
+`Q06::func2023@0x5418` passes NPC `MN003` and expression `104_hm`.
+It constructs the expression at `0x5390` and the NPC name at
+`0x53ce`. The class-5 EVF `ev_Q06_QN05_1` names `Q06/QN05::func2004`.
+At plot state `120400`, `func2004` calls function 115 (`func2023`)
+at `0x4790`; the child also checks `120400` before running its body.
+The earlier `giArenaLoad` to `Q06/QN05Y` at `0x1ef0`
+belongs to the separate `71200` branch, not the path to this call.
+There is no arena load or NPC creation/deletion on the child path
+to `0x5418`. Its `giGOMTouch` targets QN05's `Jeffect001` quake
+machine. The QN05 roster assigns `MN003` model `104`; the QN05Y
+roster does not contain `MN003`. Both EVFs, both rosters, the CSB,
+and `104/104_hm.png` match their respective archive members.
+
+In both retail images the seeded QN05 actor resolved `104\104_hm`
+and only its bound face material's base texture changed. With the
+QN05Y roster, the same call missed in the NPC registry before any
+texture lookup. Wrong-case actor name, alternate model prefix,
+unbound face and missing texture controls also left materials
+unchanged. The replay used the native registry and material setter
+with adapted actor construction and texture endpoints; it did not
+run the cutscene or draw the face. OpenPAL4 also uses the current
+scene's exact NPC tag/name and the actor model's bound face, with
+no mismatch found for this call. Offline coverage is now 56 of 87.
+
+##### Q06 `func2023` remaining face changes
+
+The remaining setters in the same `120400` branch all target
+`MN003`: `0x5648` requests `104_ss2`, and `0x5f0c` and `0x651a`
+request `104_hm`. There is no further branch, nested script call,
+arena load, or NPC creation/deletion between these sites and
+`0x5418`. Camera, dialogue, portrait, and player commands in the
+interval do not replace the QN05 roster's model `104` NPC. Both
+model-relative PNGs are 512×512 RGB and match `PALActor.cpk`
+byte for byte.
+
+The native replay kept one actor and face material across
+`104_hm` → `104_ss2` → `104_hm` → `104_hm` in both images.
+With the fixture returning the same texture pointer for the
+repeated key, the setter (`0x006ba420`) retained the incoming
+texture before releasing the material's previous texture. The
+same-pointer write reached the release endpoint with two
+references and finished with one material reference. Only the
+target's base texture changed; the adjacent material field and
+the other seeded actor were unchanged. This exercised the native
+write with adapted lookup/release, not live cache reuse or drawing.
+OpenPAL4 likewise resolves model-relative textures and replaces
+slot zero on the bound face draw. No runtime change was needed.
+All four `func2023` sites are now audited: 59 of 87 calls overall.
+
+##### Q06 `func2029` in Q06JH
+
+`Q06_Q06JH_init@0x0020` calls `func2029` on plot state `141800`.
+The child repeats that check, then reaches the three face setters
+without a further bytecode branch, nested script call, arena load,
+or NPC creation/deletion. The earlier NPC blend-out targets `MN003`;
+the visibility toggles and held-GOB attach/detach target `MN002`,
+not `MN001`.
+
+All three setters target `MN001`: `0x674a` requests `216_lj`,
+`0x741c` requests `216_zd`, and `0x77b4` requests `216_zc`. The
+`Q06JH` roster assigns `MN001` model `216` and `MN002` model `213`.
+Model `216` has one `FACEShape` marker in geometry user data, on
+streamed atomic 10, whose material zero starts at `216_1`. The CSB,
+roster, DFF, and three 512×512 RGBA PNGs match their archive members.
+
+Both retail images requested `216\216_lj`, `216\216_zd`, and
+`216\216_zc` in order and replaced only the seeded face's base
+texture, preserving the other actor's material. A wrong-prefix
+control using QN05's model `101` reached texture lookup but did
+not change the face. Wrong-case actor and unbound-face controls
+did not reach texture lookup. The replay kept the same actor and
+face through all three writes, with lookup and release adapted;
+it did not play the cutscene or render the textures. OpenPAL4
+uses the same authored `FACE` marker and model-relative bound-face
+update, so no runtime change was needed. Coverage is 62 of 87 calls.
+
+##### Q06 `func3004` in Q06Q
+
+The class-1 EVF `ev_Q06_Q06Q_741` selects `Q06/Q06Q::func3004`.
+The script enters the setter path when shared slot `Rdga4 -14`
+equals 1 and the plot state is in `[70500, 101400)`. After this
+guard there is no branch, nested script call, arena load, or NPC
+creation/deletion before the last setter. The Q06Q roster assigns
+`SN005` model `339`; its DFF marks streamed atomic 3 with
+`FACEShape`, and material zero starts at `339`.
+
+All sixteen calls target `SN005`. In script order (`0x08ec` through
+`0x5e28`), their `339_` suffixes are `jj`, `zc`, `kx`, `zc`, `kx`,
+`zc`, `fn`, `zc`, `jj`, `bs`, `zc`, `kx`, `mr`, `jj`, `bs`, `zc`.
+The six 256×256 DXT5 textures, model, roster, EVF, and script match
+their archive members byte for byte.
+
+The script shows `SN005` at `0x0360`, then hides her at `0x505e`,
+between the fifteenth and sixteenth setters. In both images the
+native hide wrapper and removal path (`0x005d2d10` → `0x0051c670`)
+cleared the world-active flag but left the actor discoverable by
+name and kept its clump and face binding. The final `339_zc` write
+therefore reached the same face while hidden. A continuous replay
+verified all sixteen model-relative texture requests and writes
+without altering the other actor's material. It supplied actor
+construction, texture lookup/release, and world removal leaves;
+it did not replay the entire cutscene or draw the textures.
+OpenPAL4 likewise preserves tagged NPC lookup when hiding the
+entity and updates only the bound face's base texture. No runtime
+change was needed. Coverage is 78 of 87 calls.
+
+##### Q06 `func3005` after the QN05 transition
+
+The class-1 EVF `ev_Q06_Q06Q_22` starts `Q06/Q06Q::func1009`.
+When shared slot `Rdga4 -14` equals 2 and the plot state is in
+`[70500, 101400)`, the caller loads `Q06/QN05` at `0x016e` and
+calls function 134 (`func3005`) at `0x01a4`. The child repeats the
+same guard, shows `SN001` at `0x0246`, and calls `giArenaReady`
+at `0x046a`. There is no further branch, nested script call,
+arena load, or NPC creation/deletion before the last setter.
+QN05 assigns `SN001` model `339`; the source block Q06Q assigns
+the same NPC name model `203`.
+
+All nine setters target `SN001`. In script order (`0x08c4` through
+`0x305e`), their `339_` suffixes are `kx`, `zc`, `kx`, `zc`, `bs`,
+`mr`, `kx`, `zc`, `bs`. The script, source EVF, both rosters,
+model `339` DFF, and four DXT5 textures match their archive members.
+None of those expressions has a DDS or PNG under model `203`
+in `PALActor.cpk`.
+
+Both retail images updated the same seeded QN05 face through all
+nine writes without touching the other actor's material. A separate
+source-roster replay resolved the same NPC name but requested keys
+under `203\`; all four distinct requests missed without mutating
+the face. The replays adapted actor construction and texture
+lookup/release; they did not execute the transition or render the
+scene. OpenPAL4 also uses the destination scene's NPC and resolves
+textures relative to that actor's model, with no mismatch found in
+this path. This completes the offline census of all 87 stock
+`giNpcSetEmotion` sites.
+
 #### NPC emotion reset: `giNpcResetEmotion` (slot 188)
 
 Both retail PEs bind `void giNpcResetEmotion(string &in)` to
@@ -28833,7 +30583,7 @@ the separate `giEffectAttach*` / `giEffectDetach*` slots. Equipped
 weapons also use different owners.
 
 All three GOB detach hosts converge on `0x4430d0`, which clears both
-hands. Each hand releases its effect, removes the held clump from
+hands, right before left. Each hand releases its effect, removes the held clump from
 the render world, unparents its root, and clears the clump slot.
 Unparenting (`0x6939d0`) leaves the mount-local matrix unchanged.
 Detach does **not** restore the authored or pre-attach pose, reactivate
@@ -28843,7 +30593,10 @@ paths in that order. It runs before actor model teardown
 (`0x441f40`) and before NPC world removal (`0x51c670`).
 
 `giSetObjectVisible` (`0x5d3790`) unregisters first, even on a
-redundant Show. For the ordinary visible generic-GOB registration
+redundant Show. Both retail builds replayed the operand gate: only
+the low byte requests insertion, so `0x100` and `-256` hide while
+`0x101` and `-1` show. OpenPAL4 also uses the low byte. For the
+ordinary visible generic-GOB registration
 branch (`0x51c430`), Hide removes the held clump from the render
 world and clears the active flag; Show re-adds that same clump and
 sets the flag. Neither operation clears the hand slot, unparents
@@ -28886,13 +30639,60 @@ player 0's left hand with `H_080` at `0x0b7e`, then attaches the
 **same** GOB to the same hand with an empty effect at `0x0ed0`,
 before detaching at `0x1f4c`. `M19::func2002` attaches `MO002`
 (block `2`, `OJ22.dff`) to `MN001`'s right hand with `H_111` at
-`0xac1c`, then detaches at `0xcef6`. The other shipped indexed/NPC
-callers are in M01, Q04, and Q06; no current-player calls were found
+`0xac1c`, then detaches at `0xcef6`. No current-player calls were found
 in the loose script corpus.
 
-Offline playback of both retail dumps used the stock `JQ02` and `OJ22`
-DFF marker matrices. The mount probe used a controlled nonuniform
-scale and stubbed marker lookup and effect acquisition. A separate
+The remaining six stock attach/detach pairs resolve as follows. The
+CSBs, matching EVFs and GOB rosters were checked against the archives;
+the marker matrices came from the corresponding `palobject.cpk`
+members, not a scene-name rule.
+
+| Caller (attach → detach offsets) | Block selected by the script route | GOB / model / scale | Recipient / hand / EFT |
+| --- | --- | --- | --- |
+| `M01::func2004` (`68a8 → 75e8`) | `1`, called by `M01_1_init` | `MO005` / `JQ02` / 0.7 | `MN005` / left / `H_083` |
+| `M01::func2005` (`3ac6 → 3e44`) | `2`, loaded by `func1001` after `ev_M01_1_5` | `MO003` / `JQ02` / 0.7 | player 0 / left / `H_080` |
+| `Q04::func2008` (`0e70 → 127c`) | `Q04C`, from EVFs 27–29 | `MO004` / `JQ02` / 0.7 | player 0 / left / none |
+| `Q06::func2003` (`161c → 19da`) | `QN03`, initializer at plot 61100 | `MO002` / `JQA` / 0.7 | player 0 / left / none |
+| `Q06::func2022` (`304e → 3092`) | `Q06H`, EVF 31 → `func2099` at plot 120200 | `MO007` / `JQA` / 1.0 | player 0 / left / none |
+| `Q06::func2029` (`1d2e → 1da8`) | `Q06JH`, initializer at plot 141800 | `MO004` / `JQ02` / 0.7 | `MN002` / right / `H_080` |
+
+In Q06H, the earlier `func3001` sibling can load an arena only on
+its earlier plot bands, not on the 120200 route. The `JQA` marker
+differs from `JQ02` in both the hand and effect translations. Both
+retail builds replayed these six pairs with the authored markers and
+scales and adapted registry, world, and effect-acquisition endpoints.
+Mount matrices matched between builds; detach cleared ownership
+without restoring the previous pose. For the empty-effect rows, the
+real frame binder received an invalid handle and returned without
+binding a live effect; the prop still mounted.
+
+OpenPAL4 implements the indexed, current-player, and NPC attach and
+detach hosts through the same scene path. It reparents the existing
+GOB model without unloading its geometry, mounts from the authored
+`hook_hand` local matrix, and owns the EFT separately from equipped
+weapons and `giEffectAttach*`. While held, the prop can render without
+being active as an ordinary GOB. Hide, Show, and Reset still resolve the
+same named object; detach leaves the local matrix unchanged and hides
+the unparented model. The stock M20 rebind with an empty EFT drains the
+old effect at its last composed frame while keeping the sword mounted.
+This does not establish live pixel parity or the protected retail
+scene-unload order.
+
+Offline playback of both retail dumps exercised all six host
+wrappers with the stock `JQ02` and `OJ22` DFF marker matrices. The
+indexed-player and NPC cases use the stock M20 and M19 operands; the
+current-player cases are synthetic and set party index 1 at
+`party + 0x2c50`. Both current-player wrappers address the inline actor
+at `party + index * 0xb14` rather than calling the indexed lookup.
+With a hand already occupied, a missing nonempty GOB name or two
+empty names leaves it untouched. An empty GOB name with a nonempty
+effect binds the effect to the selected weapon frame without a held
+clump. Reattaching the same GOB with an empty effect retires the old
+effect and remounts the clump. Flags `0x100` and `0x101` reproduce
+the same hand choice as `0` and `1`. Each explicit detach clears both
+seeded clumps and effect handles without restoring either local pose.
+The mount probe used a controlled nonuniform scale and adapted
+registry, marker, world-membership and effect-manager leaves. A separate
 probe ran real RenderWare membership changes for Hide, Show,
 redundant Show, and Hide again while held, then ran authored property
 reset, Show, and actor hand cleanup. Registry lookup, collision and
@@ -28919,22 +30719,105 @@ asset playback or the particle simulation.
 A separate cold probe fed the actual `Effect.cpk` members into the
 retail stream reader and recursive parser (`0x5f6330`, `0x5f6f80`).
 With allocation and the file-read leaf adapted, both dumps consumed
-10,479 bytes for `H_080` and 14,929 for `H_111`. Native group attachment
+10,479 bytes for `H_080`, 13,317 for `H_083`, and 14,929 for `H_111`.
+Native group attachment
 and definition registration/lookup (`0x6288a0`, `0x63ef20`,
 `0x63eae0`) then resolved the ordered slots from those parsed trees:
 
 - `H_080`: four Strip slots, `tdt`, `tdt`, `tdt2`, `tdt2`. The duplicate
   slots resolve to the same two definitions, not four definitions.
   Neither the `mx` clump nor the `rq2` subeffect is bound.
+- `H_083`: `xlz` (SequenceAnim), `mx` (Clump), `tdt` (Strip), `rq`
+  (subeffect containing `tdt2`, a Strip), `lz2` (standard particle),
+  and a final `Sound3DObject` with a GBK label.
 - `H_111`: root `rq` wraps `MX` (Clump), `lz` and `lz2` (standard
   particles), `tdt` (Strip), and another `rq` wrapper containing
   `tdt2` (Strip), in that order.
 
-These are bound slots, not live update-list membership. Cold
-preparation (`0x629430`) reaches RenderWare frame creation
-(`0x6932f0`) before native object construction and field-group
-registration (`0x628e00` -> `0x62f610`). The standalone replay lacks
-the initialized frame pool (`0x693301`) and cannot advance from bound
-definitions to a real class update scan. The six hosts remain
-unported until both party retirement and the stock class updates
-through detach are established.
+The `H_083` factory replay ran native acquisition (`0x630170`) in both
+builds. The authored dummy flag skipped `mx`; native registration
+created the sequence, both strips, the nested group, the particle
+emitter, and the sound object. The DDS provider transferred the
+archive-matched DXT5 mip chains for `HY\XLZ\g2` (9), `HY\124` (7), and
+`HY\highlite_32` (6) into adapted texture storage. It opened `HY\124`
+once for the two strips.
+
+After binding to the authored `JQ02` effect marker and starting the
+group, the first native field tick updated the nested group, particle,
+sound, sequence, then both strips. The particle made one regular
+simulation step and no warm-up steps. The authored sound task started
+`gamedata\PALSound\WE053.wav` with play count zero, at the nonpositional
+audio entry (`0x658160`). The M01 NPC detach wrapper stopped the voice
+immediately, preserved the composed root pose, and disabled births.
+The particle's authored life and bias (2 + 2 seconds) determined the
+4-second detached tail. A positive countdown still allowed an update
+when subtracting the delta crossed zero; the next poll removed the
+root and its registrations. The fixture supplied the parsed group,
+adapted GPU storage and audio calls, and did not exercise a physical
+renderer, mixer, or live M01 actor.
+
+With the RenderWare pools, plugins, and field EFT manager initialized,
+both retail dumps take the stock `H_080` texture request
+`gamedata\effect\tex\HY\124.png` through the DDS provider, which opens
+`HY\124.dds` (64×64 DXT5, seven mip levels). The stock bytes reached
+the native `CheckDeviceFormat` boundary (`0x6a4d63`). A separate
+lifecycle replay supplied a native texture object without a raster at
+the DDS provider boundary; it did not observe driver success or draw
+pixels. It supplied the already parsed and bound `H_080` group at the
+cache lookup, bypassed archive scope bookkeeping, and used the
+authored `JQ02` effect-marker matrix on a reconstructed parent frame.
+
+Native acquisition (`0x630170`) creates four distinct strip objects,
+registering each in field `+0xc8` (`0x62f610`). The texture is resolved
+once for all four. After binding and start, the first field tick
+(`0x62f430`, 1/60 second) runs the real strip update (`0x618c80`) in
+slot order `tdt`, `tdt`, `tdt2`, `tdt2`. In an explicit detach test
+with the effect still active, the indexed-player wrapper invalidates
+the left handle, removes the active task group, and preserves the
+root's composed matrix when unparenting. All four strips remain on
+the object list during the 0.8-second detached tail. A tick that
+crosses zero still updates all four; the next tick removes all four
+before their object updates. This tests active-effect detach, not
+the stock later M20 detach after its empty-effect reattachment, and
+does not establish outgoing-party unload order or cache reuse.
+
+For `H_111`, both retail dumps take the DDS paths for `HY\explosion.1`,
+`HY\smoke 1`, `fireball`, then `HY\124.1`. All four inputs match
+their `Effect.cpk` members. The lifecycle fixture
+supplies the parsed stock group at cache lookup, bypasses archive
+scope bookkeeping, and uses the `OJ22` effect marker on a reconstructed
+parent frame. With successful capability and creation results supplied
+to the native DDS loader, every stock mip was transferred byte for
+byte into synthetic locked memory. Raster allocation, device/texture
+calls, and mip lock/unlock were adapted; no D3D9 device or draw ran.
+
+Native preparation skips `MX` in the tested field mode: the stock
+clump definition has `Attr_Dumy = 1` and takes the successful
+dummy branch at `0x608eab` with manager `+1` clear. This is not a
+missing `JQA.dff` failure. It registers `lz` and `lz2` in field
+`+0xb0`, `tdt` and nested `tdt2` in `+0xc8`, and both `rq` wrappers
+in the separate wrapper list. Starting the root does not warm the
+emitters. During the first field tick, each warms for 500 steps of
+approximately 0.01 seconds (`0x610a00`), before its first normal
+particle update (`0x613520`). Dispatch order is outer wrapper,
+inner wrapper, `lz`, `lz2`, `tdt`, `tdt2`.
+
+Explicit NPC detach from the reconstructed `MN001` right hand
+clears the handle and tasks, preserves the composed root matrix, and
+sets both emitters' no-birth flags. The four field objects stay
+registered for the 3-second detached tail. A tick starting with a
+positive countdown still dispatches both wrappers, emitters, and
+strips even when that tick crosses zero; the next tick removes
+them before dispatch.
+
+Three separate negative controls supplied (1) DXT5 capability denial
+and an unavailable software-fallback raster, (2) DXT5 capability
+success followed by `CreateTexture` failure, and (3) successful
+creation followed by a short first-mip read. The first path reads the
+base level for software fallback and also queries `A4R4G4B4`. The
+second never reads mip data; the third returns before the normal mip
+unlock. In all three controls, two provisional particle entries
+are removed, no effect handle or detached group remains, and no
+field update runs. These results establish rollback of the EFT
+group, not driver-resource cleanup. Outgoing party unload at
+`0xa300d0` and the port's six host implementations remain separate.

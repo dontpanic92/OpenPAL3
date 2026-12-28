@@ -58,6 +58,41 @@ fn pal4_scripted_vip_replaces_and_clears_by_exact_signed_id() {
 }
 
 #[test]
+fn pal4_scripted_combat_empty_overrides_clear_independently() {
+    let session = Pal4Session::new();
+    for (clear, expected) in [
+        (
+            Pal4Session::config_staged_combat_bgm as fn(&Pal4Session, String),
+            [None, Some("CA49"), Some("CA50")],
+        ),
+        (
+            Pal4Session::config_staged_combat_camera,
+            [Some("PI01"), None, Some("CA50")],
+        ),
+        (
+            Pal4Session::config_staged_combat_ground_camera,
+            [Some("PI01"), Some("CA49"), None],
+        ),
+    ] {
+        session.add_staged_combat_monster(401, 0);
+        session.config_staged_combat_bgm("PI01".into());
+        session.config_staged_combat_camera("CA49".into());
+        session.config_staged_combat_ground_camera("CA50".into());
+        clear(&session, String::new());
+        assert!(session.start_staged_combat("m01".into()));
+        let config = session.take_pending_battle().unwrap().config;
+        assert_eq!(
+            [
+                config.bgm.as_deref(),
+                config.camera.as_deref(),
+                config.ground_camera.as_deref(),
+            ],
+            expected
+        );
+    }
+}
+
+#[test]
 fn pal4_session_combat_staging_and_generation_lifecycle() {
     let session = Pal4Session::new();
     assert_eq!(session.combat_generation(), 0);

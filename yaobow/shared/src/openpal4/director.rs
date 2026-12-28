@@ -267,51 +267,55 @@ impl OpenPAL4Director {
         self.scene.clone()
     }
 
-    /// Per-frame walk/run tween tick. Drains `moving_entities`,
-    /// advances each entry, snaps the entity to its target when
-    /// within step distance and queues a follow-up
-    /// `Pal4ActorAnimation::Idle`, and writes the still-moving
-    /// entries back. Called from `update` before `vm.execute` so
-    /// continuations observing `player_moving` see this frame's
-    /// state.
+    /// Advances player routes and fallback tweens, then publishes idle
+    /// for completed movements. Called before `vm.execute` so
+    /// movement waiters see this frame's completion.
     fn tick_moving_entities(&self, delta_sec: f32) {
-        use crate::openpal4::actor::Pal4ActorAnimation;
+        use super::{actor::Pal4ActorAnimationController, scene::actor_animation_controller};
         let mut entities = std::mem::take(&mut *self.moving_entities.borrow_mut());
         let mut to_remove = Vec::new();
-        for (id, entity) in entities.iter() {
-            if entity.ticks_in_world() {
-                continue;
-            }
-            if entity.step(entity.tween_speed() * delta_sec) {
-                to_remove.push(id.clone());
+        {
+            let scene = self.scene.borrow();
+            for (id, entity) in &mut entities {
+                if !entity.ticks_in_world() && entity.advance_director_move(delta_sec, &scene) {
+                    to_remove.push(id.clone());
+                }
             }
         }
 
-        for id in &to_remove {
-            entities.remove(id);
-        }
+        let finished: Vec<_> = to_remove
+            .into_iter()
+            .filter_map(|id| entities.remove(&id).map(|movement| (id, movement)))
+            .collect();
         // Write the still-moving entries back BEFORE calling into the
         // VM context for the completion animation hooks (they
-        // observe `moving_entities` via `Pal4VmContext::player_moving`
-        // / `npc_moving`).
+        // can inspect the updated movement registry).
         *self.moving_entities.borrow_mut() = entities;
 
-        for id in to_remove {
-            if self.vm.borrow().vm_context().has_end_move_waiter(&id) {
+        for (id, movement) in finished {
+            if self
+                .vm
+                .borrow()
+                .vm_context()
+                .has_end_move_waiter(&id, &movement.entity)
+            {
                 continue;
             }
             match id {
                 ActorId::Player(player) => {
-                    self.vm
-                        .borrow_mut()
-                        .vm_context_mut()
-                        .player_play_animation(player as i32, Pal4ActorAnimation::Idle);
+                    if let Some(controller) = actor_animation_controller(&movement.entity)
+                        && let Err(error) = controller
+                            .inner::<Pal4ActorAnimationController>()
+                            .play_script_ground_idle()
+                    {
+                        log::warn!("PAL4 scripted party move: slot {player} has no usable C01 or Z01: {error:#}");
+                    }
                 }
                 ActorId::Npc(name) => {
                     self.vm
                         .borrow_mut()
                         .vm_context_mut()
-                        .npc_play_animation(&name, Pal4ActorAnimation::Idle);
+                        .npc_play_animation(&name, super::actor::Pal4ActorAnimation::Idle);
                 }
             }
         }
@@ -320,58 +324,25 @@ impl OpenPAL4Director {
     /// Per-frame yaw-rotation tween tick. Same structure as
     /// [`tick_moving_entities`].
     fn tick_rotating_entities(&self, delta_sec: f32) {
-        use crate::openpal4::actor::Pal4ActorAnimation;
-
         if self.rotating_entities.borrow().is_empty() {
             return;
         }
 
         let entities = std::mem::take(&mut *self.rotating_entities.borrow_mut());
-        let mut to_finish = Vec::new();
         let mut kept = HashMap::new();
 
         for (id, mut rot) in entities.into_iter() {
-            if rot.aligned_npc_turn {
-                continue;
-            }
-            if let Some(finished) = rot
+            if rot
                 .tick_yaw_arc(delta_sec)
                 .or_else(|| rot.tick_facing(delta_sec))
+                == Some(false)
             {
-                if !finished {
-                    kept.insert(id, rot);
-                }
-                continue;
-            }
-            let snap = rot.advance(delta_sec);
-            rot.publish_yaw();
-
-            if snap {
-                to_finish.push(id);
-            } else {
                 kept.insert(id, rot);
             }
         }
 
         *self.rotating_entities.borrow_mut() = kept;
 
-        for id in to_finish {
-            match id {
-                RotationKey::Player(player) => {
-                    self.vm
-                        .borrow_mut()
-                        .vm_context_mut()
-                        .player_play_animation(player as i32, Pal4ActorAnimation::Idle);
-                }
-                RotationKey::Npc(name) => {
-                    self.vm
-                        .borrow_mut()
-                        .vm_context_mut()
-                        .npc_play_animation(&name, Pal4ActorAnimation::Idle);
-                }
-                RotationKey::PlayerFacingNpc(_) => unreachable!("facing turn handled above"),
-            }
-        }
     }
 
     /// Install the native debug overlay. Idempotent —
@@ -1016,7 +987,7 @@ impl IDirectorImpl for OpenPAL4Director {
         }
 
         // Tick motion / rotation tweens *before* the VM updates so a
-        // continuation that observes `player_moving == false` this
+        // continuation that observes movement completion this
         // frame sees the state the tween produced on the *previous*
         // frame's render. Fast-forward is read from the VM context
         // since it lives on `Pal4VmContext` (it's plot-VM-state,
@@ -1041,6 +1012,7 @@ impl IDirectorImpl for OpenPAL4Director {
             let mut vm = self.vm.borrow_mut();
             vm.vm_context_mut().poll_npc_ground_moves();
             vm.vm_context_mut().tick_end_move_waiters();
+            vm.vm_context_mut().poll_retained_object_cycle_tasks();
             vm.queue_pending_scene_events();
             let was_idle = vm.is_idle();
             let selected = !was_idle
@@ -1223,33 +1195,47 @@ impl IDirectorImpl for OpenPAL4Director {
             return Some(super::transition::build_in_game_transition(self));
         }
 
-        // Tick field monster pursuit & contact encounters when exploring freely.
+        // Arena monster updates do not wait for the script executor to go idle.
         if advance {
-            let (can_trigger, leader_pos, leader_facing, catalog) = {
+            let (can_pursue, can_use_field_action, leader_pos, leader_forward, catalog) = {
                 let vm = self.vm.borrow();
                 let ctx = &vm.vm_context;
                 let session = ctx.session();
-                let can_trigger = vm.is_idle()
-                    && !session.player_input_blocked()
+                let free_control = !session.player_input_blocked()
                     && !session.state().player_locked()
                     && !session.has_pending_scene_load()
                     && !session.has_pending_battle();
+                let scene = self.scene.borrow();
                 let leader = session.state().leader();
-                let leader_tf = self.scene.borrow().get_player(leader).transform();
+                let leader_tf = scene.get_player(leader).transform();
                 let leader_tf_ref = leader_tf.borrow();
                 let leader_pos = leader_tf_ref.position();
                 let leader_mat = leader_tf_ref.matrix();
-                // Extract leader forward yaw on XZ from column 2 of the transform matrix.
-                let leader_facing = Some(leader_mat[0][2].atan2(leader_mat[2][2]));
+                let leader_forward = Some(super::scene::actor_forward(leader_mat));
                 let catalog = ctx.loader.combat_catalog().ok();
-                (can_trigger, leader_pos, leader_facing, catalog)
+                (
+                    free_control && !scene.waiting_for_arena_ready,
+                    free_control && vm.is_idle(),
+                    leader_pos,
+                    leader_forward,
+                    catalog,
+                )
             };
             let mut scene = self.scene.borrow_mut();
-            if field_skill_requested && can_trigger {
-                let vm = self.vm.borrow();
-                scene.use_field_skill(&mut vm.vm_context.session_mut(), leader_pos);
+            if field_skill_requested && can_use_field_action {
+                let mut vm = self.vm.borrow_mut();
+                let ctx = &mut vm.vm_context;
+                let sound = {
+                    let mut session = ctx.session_mut();
+                    scene.use_field_skill_with_presentation(&mut session, &ctx.loader, leader_pos)
+                };
+                if let Some(sound) = sound
+                    && let Err(error) = ctx.play_sound(sound)
+                {
+                    log::warn!("PAL4 field skill: could not play {sound}: {error:#}");
+                }
             }
-            if field_signpost_requested && can_trigger {
+            if field_signpost_requested && can_use_field_action {
                 let vm = self.vm.borrow();
                 let ctx = &vm.vm_context;
                 scene.place_field_signpost(&ctx.session(), &ctx.loader, leader_pos);
@@ -1257,8 +1243,8 @@ impl IDirectorImpl for OpenPAL4Director {
             if let Some(req) = scene.update_field_monsters(
                 effective_dt,
                 leader_pos,
-                leader_facing,
-                can_trigger,
+                leader_forward,
+                can_pursue,
                 catalog.as_deref(),
             ) {
                 self.vm.borrow().vm_context.session().request_battle(req);

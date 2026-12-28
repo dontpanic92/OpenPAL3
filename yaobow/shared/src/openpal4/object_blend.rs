@@ -277,7 +277,15 @@ impl Pal4VmContext {
         blends.retain_mut(|blend| {
             let sample = blend.advance(delta);
             if sample.hide {
-                self.enable_object(&blend.entity.name(), false);
+                let name = blend.entity.name();
+                let current = self.scene.borrow().get_object(&name);
+                if current.is_some_and(|object| object.ptr_value() == blend.entity.ptr_value()) {
+                    self.enable_object(&name, false);
+                } else {
+                    // Do not apply scene activation or persistence to a replacement.
+                    blend.entity.set_visible(false);
+                    blend.entity.set_enabled(false);
+                }
             }
             !sample.finished
         });

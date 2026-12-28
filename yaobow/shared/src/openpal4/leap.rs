@@ -106,6 +106,10 @@ impl Leap {
         matches!(self.phase, Phase::Flying(_) | Phase::Failed)
     }
 
+    pub(super) fn owns_movement(&self) -> bool {
+        !matches!(self.phase, Phase::Grounded)
+    }
+
     pub fn preview_ground(&self) -> Option<Vec3> {
         self.preview_ground
     }
@@ -537,10 +541,12 @@ mod tests {
             LeapFrame::FinishLanding(GroundLeap::OutsideZone)
         ));
         assert!(matches!(leap.phase, Phase::Landing));
+        assert!(leap.owns_movement());
         assert!(matches!(
             leap.advance_frame(game, 0, Vec3::new_zeros(), Vec3::EAST, None, 0.05, selected),
             LeapStep::Walk
         ));
+        assert!(!leap.owns_movement());
         assert!(matches!(
             leap.select_frame(game, 0, true, 0.05, LeapInput::Idle, || false),
             LeapFrame::Grounded(GroundLeap::OutsideZone)

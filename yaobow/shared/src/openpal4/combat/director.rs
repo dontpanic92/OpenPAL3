@@ -19,7 +19,7 @@ use std::{
 
 use crosscom::ComRc;
 use radiance::{
-    audio::{AudioEngine, AudioMemorySource, Codec},
+    audio::{AudioChannel, AudioEngine, AudioMemorySource, Codec, create_mixed_source},
     comdef::{IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
     radiance::UiManager,
@@ -32,6 +32,7 @@ use crate::{
         native_dialog::{DialogKind, NativeDialogPresenter},
         scene::Pal4Scene,
         session::{Pal4Session, PendingBattleRequest},
+        vm_context::BgmVoice,
     },
     ui::dialog_box::DialogBox,
 };
@@ -147,7 +148,8 @@ pub struct Pal4BattleDirector {
     quick_combat_overlay_timer: Cell<f32>,
     pushed_scene: Cell<bool>,
     finished_notified: Cell<bool>,
-    bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
+    bgm_source: RefCell<Option<BgmVoice>>,
+    bgm_fade_tail: RefCell<Option<BgmVoice>>,
     encounter_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
     selected_target: Cell<Option<CombatantId>>,
     event_log: RefCell<Vec<CombatEvent>>,
@@ -249,6 +251,7 @@ impl Pal4BattleDirector {
             pushed_scene: Cell::new(false),
             finished_notified: Cell::new(false),
             bgm_source: RefCell::new(None),
+            bgm_fade_tail: RefCell::new(None),
             encounter_source: RefCell::new(None),
             selected_target: Cell::new(None),
             event_log: RefCell::new(Vec::new()),
@@ -460,7 +463,7 @@ impl Pal4BattleDirector {
     fn play_encounter_sfx(&self) {
         // Original PAL4 plays `WA14.wav` on combat entry (`pal4_dump.exe` `0x00578eb9`).
         if let Ok(data) = self.loader.load_sound("WA14", "wav") {
-            let mut src = self.audio.create_source();
+            let mut src = self.create_audio_source(AudioChannel::Sound);
             src.set_data(data, Codec::Wav);
             src.play(false);
             *self.encounter_source.borrow_mut() = Some(src);
@@ -468,52 +471,24 @@ impl Pal4BattleDirector {
     }
 
     fn start_bgm(&self) {
-        let mut candidates: Vec<String> = Vec::new();
-        // Priority 1: explicit `giConfigCombatBgm` (`pal4_dump.exe` `0x00578e74`).
-        if let Some(ref bgm) = self.bgm_name {
-            if !bgm.is_empty() {
-                candidates.push(bgm.clone());
-            }
-        }
-        // Priority 2: area `<SCENE>_COMBAT_MUSIC` from `Music.csb` (`pal4_dump.exe` `0x00513c40`).
-        if let Some(area_bgm) = self.resolve_area_combat_bgm() {
-            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&area_bgm)) {
-                candidates.push(area_bgm);
-            }
-        }
-        let has_boss = self
-            .sim
-            .borrow()
-            .combatants
-            .iter()
-            .any(|c| c.side == CombatSide::Enemy && c.is_boss);
-        let fallbacks: &[&str] = if has_boss {
-            &["P15", "P16", "P14", "P10", "P01"]
-        } else {
-            &["P10", "P11", "P12", "P01"]
+        // Retail bypasses area selection whenever an explicit track is configured.
+        let Some(bgm) = self.bgm_name.clone().or_else(|| self.resolve_area_combat_bgm()) else {
+            return;
         };
-        for &fb in fallbacks {
-            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(fb)) {
-                candidates.push(fb.to_string());
-            }
-        }
-        for name in &candidates {
-            if let Ok(data) = self.loader.load_music(name) {
-                let mut src = self.audio.create_source();
-                src.set_data(data, Codec::Mp3);
-                src.play(true);
-                *self.bgm_source.borrow_mut() = Some(src);
+        let stem = crate::openpal4::vm_context::normalize_track_name(&bgm);
+        let data = match self.loader.load_music(&stem) {
+            Ok(data) => data,
+            Err(error) => {
+                log::warn!("PAL4 combat BGM: could not start track {bgm:?}: {error:#}");
                 return;
             }
-        }
-        log::debug!(
-            "Pal4BattleDirector: no combat BGM found in {:?}",
-            candidates
-        );
+        };
+        let mut src = self.create_audio_source(AudioChannel::Music);
+        src.set_data(data, Codec::Mp3);
+        *self.bgm_source.borrow_mut() = Some(BgmVoice::new(src, true, 0.));
     }
 
     fn play_ending_music(&self, outcome: BattleOutcome) {
-        self.stop_bgm();
         // Original PAL4 ending music (`pal4_dump.exe` `0x00578f70`):
         // Victory (result 1) and flee (result 2) → `wa15.mp3`,
         // Defeat (result 0) → `wa16.mp3` (`gamedata/Music/wa16.smp`),
@@ -523,16 +498,24 @@ impl Pal4BattleDirector {
             BattleOutcome::Defeat => &["wa16", "WA16"],
             _ => return,
         };
+        if let Some(mut voice) = self.bgm_source.borrow_mut().take()
+            && voice.fade_out(1.)
+        {
+            *self.bgm_fade_tail.borrow_mut() = Some(voice);
+        }
         for &name in candidates {
             if let Ok(data) = self.loader.load_music(name) {
                 self.pause_field_bgm();
-                let mut src = self.audio.create_source();
+                let mut src = self.create_audio_source(AudioChannel::Music);
                 src.set_data(data, Codec::Mp3);
-                src.play(false);
-                *self.bgm_source.borrow_mut() = Some(src);
+                *self.bgm_source.borrow_mut() = Some(BgmVoice::new(src, false, 0.));
                 return;
             }
         }
+    }
+
+    fn create_audio_source(&self, channel: AudioChannel) -> Box<dyn AudioMemorySource> {
+        create_mixed_source(self.audio.as_ref(), &self.loader.audio_mix(), channel)
     }
 
     fn pause_field_bgm(&self) {
@@ -544,6 +527,19 @@ impl Pal4BattleDirector {
     fn stop_bgm(&self) {
         if let Some(mut src) = self.bgm_source.borrow_mut().take() {
             src.stop();
+        }
+        if let Some(mut tail) = self.bgm_fade_tail.borrow_mut().take() {
+            tail.stop();
+        }
+    }
+
+    fn tick_bgm(&self, delta_sec: f32) {
+        if let Some(voice) = self.bgm_source.borrow_mut().as_mut() {
+            voice.update(delta_sec);
+        }
+        let mut tail = self.bgm_fade_tail.borrow_mut();
+        if tail.as_mut().is_some_and(|voice| !voice.update(delta_sec)) {
+            *tail = None;
         }
     }
 
@@ -889,8 +885,11 @@ impl Pal4BattleDirector {
         }
 
         self.pause_field_bgm();
-        let pres =
-            CombatPresentation::build(&self.sim.borrow(), self.loader.clone(), self.audio.clone());
+        let pres = CombatPresentation::build(
+            &self.sim.borrow(),
+            self.loader.clone(),
+            self.loader.audio_engine(),
+        );
         let scene = pres.scene();
         self.sim.borrow_mut().enable_timed_actions();
         *self.presentation.borrow_mut() = Some(pres);
@@ -926,6 +925,7 @@ impl IDirectorImpl for Pal4BattleDirector {
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        self.tick_bgm(delta_sec);
         if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
             if self.entry.get() == BattleEntry::Ask {
                 let input = self.input.borrow();
@@ -1270,7 +1270,13 @@ pub(crate) fn resolve_area_combat_bgm_from_loader(
     if scene.is_empty() {
         return None;
     }
-    let module = loader.load_music_module().ok()?;
+    let module = match loader.load_music_module() {
+        Ok(module) => module,
+        Err(error) => {
+            log::warn!("PAL4 combat BGM: could not load Music.csb: {error:#}");
+            return None;
+        }
+    };
     resolve_area_combat_bgm_from_module(module, scene, block, loader.crt_random())
 }
 
@@ -1310,12 +1316,11 @@ fn resolve_area_combat_bgm_from_module(
                 match name {
                     "giBGMConfigSetMusic" => {
                         crate::as_params!(vm, file_str: i32);
-                        if let Some(obj) = vm.resolve_object_index(file_str as u32) {
-                            if let Some(track) = vm.get_object(obj) {
-                                if !track.is_empty() {
-                                    *chosen_set.borrow_mut() = Some(track.clone());
-                                }
-                            }
+                        if let Some(track) = vm
+                            .resolve_object_index(file_str as u32)
+                            .and_then(|obj| vm.get_object(obj))
+                        {
+                            *chosen_set.borrow_mut() = (!track.is_empty()).then(|| track.clone());
                         }
                     }
                     "giBGMConfigIsInArea" => {
@@ -1390,7 +1395,10 @@ mod tests {
         }
     }
 
-    fn battle_entry_fixture_loader() -> Rc<AssetLoader> {
+    fn battle_entry_fixture_loader(
+        extra_music: &[&str],
+        music_module: Option<Vec<u8>>,
+    ) -> Rc<AssetLoader> {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         let assets = std::env::var("PAL4_ASSET_ROOT").unwrap();
@@ -1406,26 +1414,33 @@ mod tests {
             stock.read_to_end("/gamedata/PALSound/WA14.wav").unwrap(),
         );
         let mut music = mini_fs::RamFs::new();
-        for track in ["wa15.smp", "wa16.smp"] {
+        for track in ["wa15.smp", "wa16.smp"]
+            .into_iter()
+            .chain(extra_music.iter().copied())
+        {
             music.touch(
                 track,
                 stock
-                    .read_to_end(format!("/gamedata/Music/{track}"))
+                    .read_to_end(format!("/gamedata/Music/{}", track.to_ascii_lowercase()))
                     .unwrap(),
             );
         }
-        eft_fixture_loader(
-            mini_fs::MiniFs::new(false)
-                .mount("/gamedata/database", database)
-                .mount(
-                    "/gamedata/effect/Effect",
-                    mini_fs::LocalFs::new(
-                        std::path::Path::new(&assets).join("gamedata/effect/Effect"),
-                    ),
-                )
-                .mount("/gamedata/PALSound", sounds)
-                .mount("/gamedata/Music", music),
-        )
+        let mut vfs = mini_fs::MiniFs::new(false)
+            .mount("/gamedata/database", database)
+            .mount(
+                "/gamedata/effect/Effect",
+                mini_fs::LocalFs::new(
+                    std::path::Path::new(&assets).join("gamedata/effect/Effect"),
+                ),
+            )
+            .mount("/gamedata/PALSound", sounds)
+            .mount("/gamedata/Music", music);
+        if let Some(module) = music_module {
+            let mut scripts = mini_fs::RamFs::new();
+            scripts.touch("Music.csb", module);
+            vfs = vfs.mount("/gamedata/script", scripts);
+        }
+        eft_fixture_loader(vfs)
     }
 
     #[test]
@@ -1444,7 +1459,7 @@ mod tests {
             (2, None, Some(Key::Escape), None, true),
             (2, None, Some(Key::Enter), None, false),
         ] {
-            let loader = battle_entry_fixture_loader();
+            let loader = battle_entry_fixture_loader(&[], None);
             let field = Rc::new(RefCell::new(Pal4Scene::new_empty()));
             let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
                 RefCell::new(NoInput),
@@ -1603,7 +1618,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
     fn closing_settlement_releases_the_group_before_adventure_return() {
-        let loader = battle_entry_fixture_loader();
+        let loader = battle_entry_fixture_loader(&[], None);
         for (outcome, allow_defeat_continue) in [
             (BattleOutcome::Victory, false),
             (BattleOutcome::Defeat, false),
@@ -1708,6 +1723,149 @@ mod tests {
             assert!(
                 !returned_root(),
                 "deactivation must not return the same root twice"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 database and audio; set PAL4_ASSET_ROOT"]
+    fn combat_streams_and_cues_use_independent_audio_buses() {
+        use crate::openpal4::object_blend::tests::Factory;
+        use radiance::audio::SoftwareAudioEngine;
+
+        let assets = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let input = Rc::new(RefCell::new(NoInput));
+        let loader = AssetLoader::new(
+            Rc::new(Factory::default()),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&assets, None),
+        );
+        let mix = loader.audio_mix();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session.borrow().add_staged_combat_monster(2501, 0);
+        session.borrow().config_staged_combat_bgm("P10.mp3".into());
+        assert!(session.borrow().start_staged_combat("M01".into()));
+        let request = session.borrow().take_pending_battle().unwrap();
+        let battle = Pal4BattleDirector::new(
+            loader,
+            ComRc::from_object(DefaultSceneManager::new()),
+            input,
+            audio.clone(),
+            session,
+            ComRc::from_object(ReturnDirector),
+            request,
+        );
+        let audible = || {
+            (0..8).any(|_| {
+                audio.update(0.);
+                let mut samples = [0.; 2048];
+                audio.mixer().render_stereo_f32(&mut samples);
+                samples.iter().any(|sample| sample.abs() > 0.00001)
+            })
+        };
+
+        mix.set_music_muted(true);
+        battle.start_bgm();
+        assert!(!audible());
+        mix.set_music_muted(false);
+        assert!(audible());
+
+        mix.set_music_muted(true);
+        battle.play_ending_music(BattleOutcome::Victory);
+        assert!(!audible());
+        mix.set_music_muted(false);
+        assert!(audible());
+        assert!(battle.bgm_fade_tail.borrow().is_some());
+        battle.bgm_source.borrow_mut().take().unwrap().stop();
+        battle.tick_bgm(0.5);
+        assert!(audible(), "the outgoing battle track still plays during the fade");
+        battle.tick_bgm(0.5);
+        assert!(battle.bgm_fade_tail.borrow().is_none());
+        assert!(!audible());
+        battle.stop_bgm();
+
+        mix.set_music_muted(true);
+        assert!(mix.set_sound(0.));
+        battle.play_encounter_sfx();
+        assert!(!audible());
+        assert!(mix.set_sound(1.));
+        assert!(audible());
+        battle.encounter_source.borrow_mut().take().unwrap().stop();
+
+        battle.enter_battle();
+        battle.encounter_source.borrow_mut().take().unwrap().stop();
+        let check_confirm = |volume, expected| {
+            assert!(mix.set_sound(volume));
+            battle
+                .presentation
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .play_ui_confirm_sfx();
+            assert_eq!(audible(), expected);
+        };
+        check_confirm(0., false);
+        check_confirm(1., true);
+        battle.release_battle_resources();
+        battle.stop_bgm();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 database and music; set PAL4_ASSET_ROOT"]
+    fn combat_bgm_uses_only_explicit_or_authored_selection() {
+        use crate::scripting::angelscript::ScriptModule;
+        use radiance::audio::SoftwareAudioEngine;
+
+        let assets = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let music_module = packfs::init_virtual_fs(&assets, None)
+            .read_to_end("/gamedata/script/Music.csb")
+            .unwrap();
+        let module = ScriptModule::read_from_buffer(&music_module).unwrap();
+        let track = resolve_area_combat_bgm_from_module(
+            Rc::new(RefCell::new(module)),
+            "M01",
+            "1",
+            Rc::new(crate::openpal4::random::Pal4CrtRandom::new()),
+        )
+        .unwrap();
+        let authored = format!(
+            "{}.smp",
+            crate::openpal4::vm_context::normalize_track_name(&track)
+        );
+        let loader =
+            battle_entry_fixture_loader(&["p10.smp", &authored], Some(music_module));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let input = Rc::new(RefCell::new(NoInput));
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        for (field, configured, should_play) in [
+            ("M01", "no-such-track", false),
+            ("M01", "P10.MP3", true),
+            ("M01", "", true),
+            ("NO_SUCH_FIELD", "", false),
+        ] {
+            session.borrow_mut().state_mut().set_scene(field.into(), "1".into());
+            let state = session.borrow();
+            state.add_staged_combat_monster(2501, 0);
+            state.config_staged_combat_bgm(configured.into());
+            assert!(state.start_staged_combat("M01".into()));
+            let request = state.take_pending_battle().unwrap();
+            drop(state);
+            let battle = Pal4BattleDirector::new(
+                loader.clone(),
+                ComRc::from_object(DefaultSceneManager::new()),
+                input.clone(),
+                audio.clone(),
+                session.clone(),
+                ComRc::from_object(ReturnDirector),
+                request,
+            );
+            battle.start_bgm();
+            assert_eq!(
+                battle.bgm_source.borrow().is_some(),
+                should_play,
+                "{configured}"
             );
         }
     }

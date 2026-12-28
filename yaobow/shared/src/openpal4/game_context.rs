@@ -12,8 +12,8 @@ use crosscom::ComRc;
 use radiance::comdef::{IArmatureComponent, IEntity, IEntityExt, IScene};
 use radiance::components::collision::CollisionWorldComponent;
 use radiance::components::mesh::armature::ArmatureComponent;
-use radiance::math::Vec3;
-use radiance::scene::ISceneExt;
+use radiance::math::{Mat44, Vec3};
+use radiance::scene::{Frustum, ISceneExt};
 use radiance::utils::ray_casting::RayCaster;
 
 use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
@@ -34,7 +34,8 @@ pub struct Pal4GameContext {
     player_local_centers: Cell<[Option<Vec3>; 4]>,
     player_animation_rates: [Rc<Cell<f32>>; 4],
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
-    movement_evfs: RefCell<Vec<MovementEvf>>,
+    movement_rows: RefCell<Vec<MovementRow>>,
+    pending_monster_contacts: RefCell<Vec<MonsterMovementContact>>,
     pending_events: RefCell<Vec<String>>,
     active_events: RefCell<Vec<String>>,
     ignore_static_walls: Cell<bool>,
@@ -73,6 +74,117 @@ struct MovementEvf {
     contacting: bool,
 }
 
+enum MovementRow {
+    Evf(MovementEvf),
+    Party {
+        slot: usize,
+        actor: ComRc<IEntity>,
+        atomic: ActorCollisionAtomic,
+    },
+    Monster {
+        actor: ComRc<IEntity>,
+        atomic: ActorCollisionAtomic,
+        contacting: bool,
+        starts_battle: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct MonsterContactOrigin {
+    pos: Vec3,
+    forward: Option<Vec3>,
+}
+
+pub(super) struct MonsterMovementContact {
+    pub(super) actor: ComRc<IEntity>,
+    pub(super) player_pos: Vec3,
+    pub(super) player_forward: Option<Vec3>,
+    pub(super) monster_pos: Vec3,
+    pub(super) monster_forward: Vec3,
+    starts_battle: bool,
+}
+
+pub(super) struct ActorCollisionAtomic {
+    mesh: RayCaster,
+    frame: ComRc<IEntity>,
+    center: Vec3,
+    radius: f32,
+    in_camera: bool,
+    fully_visible: bool,
+}
+
+impl ActorCollisionAtomic {
+    pub(super) fn new(mesh: RayCaster, frame: ComRc<IEntity>, center: Vec3, radius: f32) -> Self {
+        Self {
+            mesh,
+            frame,
+            center,
+            radius,
+            in_camera: false,
+            fully_visible: true,
+        }
+    }
+
+    fn sample_render_gates(&mut self, frustum: &Frustum, eye: Vec3, distance_cutoff: Option<f32>) {
+        let center = Vec3::crossed_mat(&self.center, self.frame.world_transform().matrix());
+        self.in_camera = frustum
+            .planes
+            .iter()
+            .all(|&[x, y, z, d]| x * center.x + y * center.y + z * center.z + d >= -self.radius);
+        if let Some(limit) = distance_cutoff {
+            let distance = super::native_math::vector_length(Vec3::sub(&center, &eye));
+            self.fully_visible = f64::from(limit) - f64::from(distance) > 50.;
+        }
+    }
+
+    fn sphere_contact(&self, local_center: Vec3) -> Option<Vec3> {
+        self.mesh
+            .meshes()
+            .find_map(|mesh| mesh.sphere_contact(&local_center, MOVEMENT_PROBE_RADIUS))
+    }
+
+    fn overlaps_proposed_body(&self, centers: [Vec3; 2], step: Vec3) -> bool {
+        let inverse = Mat44::inversed(self.frame.world_transform().matrix());
+        centers.into_iter().rev().any(|center| {
+            let end = Vec3::add(&center, &step);
+            self.sphere_contact(Vec3::crossed_mat(&end, &inverse)).is_some()
+        })
+    }
+
+    fn resolve(
+        &self,
+        centers: [Vec3; 2],
+        step: Vec3,
+        resolved: &mut Vec3,
+        separation: &mut [Vec3; 2],
+    ) -> bool {
+        let world = self.frame.world_transform();
+        let inverse = Mat44::inversed(world.matrix());
+        let local_start = Vec3::crossed_mat(&centers[0], &inverse);
+        let local_end = Vec3::crossed_mat(&Vec3::add(&centers[0], &step), &inverse);
+        if self
+            .mesh
+            .cast_ray(&local_start, &Vec3::sub(&local_end, &local_start))
+            .is_some_and(|t| t <= 1.)
+        {
+            return true;
+        }
+        for (center, accumulated) in centers.iter().zip(separation).rev() {
+            let end = Vec3::add(center, resolved);
+            let local_end = Vec3::crossed_mat(&end, &inverse);
+            if let Some(point) = self.sphere_contact(local_end) {
+                apply_probe_overlap(
+                    end,
+                    Vec3::crossed_mat(&point, world.matrix()),
+                    resolved,
+                    accumulated,
+                );
+            }
+        }
+        false
+    }
+}
+
 ComObject_Pal4GameContext!(super::Pal4GameContext);
 
 impl Pal4GameContext {
@@ -85,7 +197,8 @@ impl Pal4GameContext {
             player_local_centers: Cell::new([None; 4]),
             player_animation_rates: std::array::from_fn(|_| Rc::new(Cell::new(1.))),
             platform_rider: Rc::new(RefCell::new(None)),
-            movement_evfs: RefCell::new(Vec::new()),
+            movement_rows: RefCell::new(Vec::new()),
+            pending_monster_contacts: RefCell::default(),
             pending_events: RefCell::default(),
             active_events: RefCell::default(),
             ignore_static_walls: Cell::new(false),
@@ -153,10 +266,6 @@ impl Pal4GameContext {
 
     pub(super) fn npc_bsp_clear(&self, a: Vec3, b: Vec3) -> bool {
         self.camera_collision.borrow().npc_bsp_clear(a, b)
-    }
-
-    pub(super) fn has_npc_bsp(&self) -> bool {
-        self.camera_collision.borrow().has_npc_bsp()
     }
 
     pub(super) fn set_camera_occluder_enabled(&self, id: usize, enabled: bool) {
@@ -316,6 +425,10 @@ impl Pal4GameContext {
         self.leaps[leader].borrow().in_flight()
     }
 
+    pub(super) fn leap_owns_movement(&self) -> bool {
+        self.leaps[self.current_leader.get()].borrow().owns_movement()
+    }
+
     pub(super) fn record_leap_launch(&self, origin: Vec3) {
         self.leap_restore_origin.set(Some(origin));
     }
@@ -334,8 +447,8 @@ impl Pal4GameContext {
             .active_events
             .borrow()
             .iter()
-            .any(|key| key == function)
-            || pending.iter().any(|key| key == function)
+            .any(|key| key.eq_ignore_ascii_case(function))
+            || pending.iter().any(|key| key.eq_ignore_ascii_case(function))
         {
             return false;
         }
@@ -402,9 +515,103 @@ impl Pal4GameContext {
     }
 
     pub(super) fn detach_movement_evf(&self, id: usize) {
-        self.movement_evfs
+        self.movement_rows
             .borrow_mut()
-            .retain(|region| region.id != id);
+            .retain(|row| !matches!(row, MovementRow::Evf(region) if region.id == id));
+    }
+
+    pub(super) fn has_party_collision(&self, slot: usize) -> bool {
+        self.movement_rows.borrow().iter().any(
+            |row| matches!(row, MovementRow::Party { slot: registered, .. } if *registered == slot),
+        )
+    }
+
+    pub(super) fn attach_party_collision(
+        &self,
+        slot: usize,
+        actor: &ComRc<IEntity>,
+        atomics: Vec<ActorCollisionAtomic>,
+    ) {
+        self.movement_rows
+            .borrow_mut()
+            .extend(atomics.into_iter().map(|atomic| MovementRow::Party {
+                slot,
+                actor: actor.clone(),
+                atomic,
+            }));
+    }
+
+    pub(super) fn detach_party_collision(&self, slot: usize) {
+        self.movement_rows.borrow_mut().retain(|row| {
+            !matches!(row, MovementRow::Party { slot: registered, .. } if *registered == slot)
+        });
+    }
+
+    pub(super) fn attach_monster_collision(
+        &self,
+        actor: &ComRc<IEntity>,
+        atomics: Vec<ActorCollisionAtomic>,
+        starts_battle: bool,
+    ) {
+        self.movement_rows
+            .borrow_mut()
+            .extend(atomics.into_iter().map(|atomic| MovementRow::Monster {
+                actor: actor.clone(),
+                atomic,
+                contacting: false,
+                starts_battle,
+            }));
+    }
+
+    pub(super) fn has_monster_collision(&self, actor: &ComRc<IEntity>) -> bool {
+        self.movement_rows.borrow().iter().any(|row| {
+            matches!(row, MovementRow::Monster { actor: owner, .. } if owner.ptr_value() == actor.ptr_value())
+        })
+    }
+
+    pub(super) fn detach_monster_collision(&self, actor: &ComRc<IEntity>) {
+        self.movement_rows.borrow_mut().retain(|row| {
+            !matches!(row, MovementRow::Monster { actor: owner, .. } if owner.ptr_value() == actor.ptr_value())
+        });
+        self.pending_monster_contacts
+            .borrow_mut()
+            .retain(|contact| contact.actor.ptr_value() != actor.ptr_value());
+    }
+
+    pub(super) fn take_monster_contacts(&self) -> Vec<MonsterMovementContact> {
+        self.pending_monster_contacts.take()
+    }
+
+    pub(super) fn admits_monster_movement_contact(&self) -> bool {
+        self.session.borrow().upgrade().is_some_and(|session| {
+            let session = session.borrow();
+            !session.player_input_blocked()
+                && !session.state().player_locked()
+                && !session.has_pending_scene_load()
+                && !session.has_pending_battle()
+        })
+    }
+
+    pub(super) fn publish_party_collision_gates(&self, limit: f32) {
+        let mut rows = self.movement_rows.borrow_mut();
+        if !rows.iter().any(|row| !matches!(row, MovementRow::Evf(_))) || !self.scene.visible() {
+            return;
+        }
+        let camera = self.scene.camera();
+        let eye = camera.transform().position();
+        let frustum = camera.frustum();
+        let cutoff = self.scene.camera_distance_opt_enabled().then_some(limit);
+        for row in rows.iter_mut() {
+            if let MovementRow::Party { actor, atomic, .. }
+            | MovementRow::Monster { actor, atomic, .. } = row
+            {
+                if actor.visible() {
+                    atomic.sample_render_gates(&frustum, eye, cutoff);
+                } else {
+                    atomic.in_camera = false;
+                }
+            }
+        }
     }
 
     pub(super) fn attach_wall_bypass(&self, id: usize, vertices: Vec<Vec3>) {
@@ -435,14 +642,17 @@ impl Pal4GameContext {
     ) {
         let mut geometry = RayCaster::new();
         geometry.add_mesh(vertices, indices);
-        self.movement_evfs.borrow_mut().push(MovementEvf {
-            id,
-            kind,
-            geometry,
-            contacting: false,
-        });
+        self.movement_rows
+            .borrow_mut()
+            .push(MovementRow::Evf(MovementEvf {
+                id,
+                kind,
+                geometry,
+                contacting: false,
+            }));
     }
 
+    #[cfg(test)]
     fn resolve_movement_evfs(
         &self,
         leader: usize,
@@ -450,10 +660,83 @@ impl Pal4GameContext {
         step: Vec3,
         floating_support: bool,
     ) -> Vec3 {
+        self.resolve_movement_rows(
+            leader,
+            centers,
+            step,
+            floating_support,
+            Some(MonsterContactOrigin {
+                pos: centers[0],
+                forward: None,
+            }),
+        )
+    }
+
+    fn resolve_movement_rows(
+        &self,
+        leader: usize,
+        centers: [Vec3; 2],
+        step: Vec3,
+        floating_support: bool,
+        monster_contact_origin: Option<MonsterContactOrigin>,
+    ) -> Vec3 {
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
         let mut resolved = step;
         let mut separation = [Vec3::new(0., 0., 0.); 2];
-        for region in self.movement_evfs.borrow_mut().iter_mut() {
+        for row in self.movement_rows.borrow_mut().iter_mut() {
+            let region = match row {
+                MovementRow::Evf(region) => region,
+                MovementRow::Party { slot, atomic, .. } => {
+                    if !floating_support
+                        && *slot != leader
+                        && atomic.in_camera
+                        && atomic.fully_visible
+                        && atomic.resolve(centers, step, &mut resolved, &mut separation)
+                    {
+                        return Vec3::new(0., 0., 0.);
+                    }
+                    continue;
+                }
+                MovementRow::Monster {
+                    actor,
+                    atomic,
+                    contacting,
+                    starts_battle,
+                } => {
+                    if !floating_support && atomic.in_camera && atomic.fully_visible {
+                        let mut pending = self.pending_monster_contacts.borrow_mut();
+                        if pending
+                            .iter()
+                            .any(|contact| contact.actor.ptr_value() == actor.ptr_value())
+                        {
+                            // Callback-only clumps are already retired from subsequent native scans.
+                            continue;
+                        }
+                        let overlap = atomic.overlaps_proposed_body(centers, resolved);
+                        let was_contacting = std::mem::replace(contacting, overlap);
+                        if overlap
+                            && !was_contacting
+                            && let Some(origin) = monster_contact_origin
+                            && self.admits_monster_movement_contact()
+                        {
+                            if !pending.last().is_some_and(|contact| contact.starts_battle) {
+                                let transform = actor.transform();
+                                let transform = transform.borrow();
+                                pending.push(MonsterMovementContact {
+                                    actor: actor.clone(),
+                                    player_pos: origin.pos,
+                                    player_forward: origin.forward,
+                                    monster_pos: transform.position(),
+                                    monster_forward: super::scene::actor_forward(transform.matrix()),
+                                    starts_battle: *starts_battle,
+                                });
+                            }
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            };
             if matches!(region.kind, MovementEvfKind::Barrier) {
                 if region
                     .geometry
@@ -529,8 +812,9 @@ impl Pal4GameContext {
         self.record_mechanism_minimap_position(position);
     }
 
+    #[cfg(test)]
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
-        self.resolve_walk_step(leader, from, step, false)
+        self.resolve_walk_step(leader, from, step, false, None)
     }
 
     pub(super) fn resolve_walk_step(
@@ -539,6 +823,7 @@ impl Pal4GameContext {
         from: Vec3,
         step: Vec3,
         selected_zero_delta: bool,
+        forward: Option<Vec3>,
     ) -> Vec3 {
         let diameter = self.player_diameters.get()[leader];
         if !diameter.is_finite() || diameter <= 0. {
@@ -546,6 +831,7 @@ impl Pal4GameContext {
         }
         self.resolve_collision_step(
             leader,
+            Some(MonsterContactOrigin { pos: from, forward }),
             movement_probe_centers(from, diameter),
             step,
             selected_zero_delta || step.norm2() != 0.,
@@ -569,6 +855,8 @@ impl Pal4GameContext {
             .map(|height| Vec3::add(&center, &Vec3::new(0., height * (diameter * 0.5), 0.)));
         self.resolve_collision_step(
             leader,
+            // The native leap owner rejects the action without skipping the row's latch.
+            None,
             centers,
             step,
             static_walls && step.norm2() != 0.,
@@ -579,6 +867,7 @@ impl Pal4GameContext {
     fn resolve_collision_step(
         &self,
         leader: usize,
+        monster_contact_origin: Option<MonsterContactOrigin>,
         centers: [Vec3; 2],
         mut step: Vec3,
         static_walls: bool,
@@ -595,7 +884,7 @@ impl Pal4GameContext {
             }
             step = resolved;
         }
-        self.resolve_movement_evfs(leader, centers, step, floating_support)
+        self.resolve_movement_rows(leader, centers, step, floating_support, monster_contact_origin)
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -610,8 +899,11 @@ impl Pal4GameContext {
         delta: f32,
     ) {
         let transform = player.transform();
-        let from = transform.borrow().position();
-        if let Some(position) = self.obstacle_destination(leader, from, step) {
+        let (from, forward) = {
+            let pose = transform.borrow();
+            (pose.position(), super::scene::actor_forward(pose.matrix()))
+        };
+        if let Some(position) = self.obstacle_destination(leader, from, step, Some(forward)) {
             transform.borrow_mut().set_position(&position);
             self.record_mechanism_minimap_position(position);
         }
@@ -626,8 +918,14 @@ impl Pal4GameContext {
         }
     }
 
-    fn obstacle_destination(&self, leader: usize, from: Vec3, step: Vec3) -> Option<Vec3> {
-        let target = Vec3::add(&from, &self.resolve_movement_step(leader, from, step));
+    fn obstacle_destination(
+        &self,
+        leader: usize,
+        from: Vec3,
+        step: Vec3,
+        forward: Option<Vec3>,
+    ) -> Option<Vec3> {
+        let target = Vec3::add(&from, &self.resolve_walk_step(leader, from, step, false, forward));
         self.movement_ground(leader, target)
             .map(|height| Vec3::new(target.x, height, target.z))
     }
@@ -899,11 +1197,15 @@ impl IPal4GameContextImpl for Pal4GameContext {
         let leader = self.current_leader.get();
         let diameter = self.player_diameters.get()[leader];
         if diameter.is_finite() && diameter > 0. {
-            self.resolve_movement_evfs(
+            self.resolve_movement_rows(
                 leader,
                 movement_probe_centers(origin, diameter),
                 Vec3::new(mx, my, mz),
                 self.has_floating_support(leader),
+                Some(MonsterContactOrigin {
+                    pos: origin,
+                    forward: None,
+                }),
             );
         }
     }
@@ -911,6 +1213,168 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn actor_collision_distance_fade_uses_the_retail_diagonal_boundary() {
+        use radiance::{math::Transform, scene::CoreEntity};
+
+        let frame = CoreEntity::create("collision frame".into(), true);
+        let mut atomic = ActorCollisionAtomic::new(
+            RayCaster::new(),
+            frame.clone(),
+            Vec3::new_zeros(),
+            30.,
+        );
+        let frustum = Frustum { planes: [[0.; 4]; 6] };
+        for (x, z, fully_visible) in [
+            (34.899498, -999.3908, true),
+            (0., -1000., false),
+            (0., -999.5, true),
+        ] {
+            frame.set_position(x, 0., z);
+            frame.update_world_transform(&Transform::new());
+            atomic.sample_render_gates(&frustum, Vec3::new_zeros(), Some(1050.));
+            assert_eq!(atomic.fully_visible, fully_visible);
+        }
+    }
+
+    #[test]
+    fn party_collision_rows_respect_owner_and_both_render_gates() {
+        use radiance::{
+            math::Transform,
+            scene::{CoreEntity, CoreScene},
+        };
+        let scene = CoreScene::create();
+        let game = Pal4GameContext::create(scene.clone());
+        let game = game.inner::<Pal4GameContext>();
+        let actor = CoreEntity::create("party collider".into(), true);
+        let frame = CoreEntity::create("body".into(), true);
+        frame.set_position(0., 0., -100.);
+        frame.update_world_transform(&Transform::new());
+        let mut mesh = RayCaster::new();
+        mesh.add_mesh(
+            vec![
+                Vec3::new(0., -20., -20.),
+                Vec3::new(0., 20., -20.),
+                Vec3::new(0., 0., 20.),
+            ],
+            vec![0, 1, 2],
+        );
+        game.attach_party_collision(
+            1,
+            &actor,
+            vec![ActorCollisionAtomic::new(
+                mesh,
+                frame,
+                Vec3::new_zeros(),
+                30.,
+            )],
+        );
+        let centers = [Vec3::new(-30., 0., -100.), Vec3::new(-30., 16., -100.)];
+        let step = Vec3::new(60., 0., 0.);
+        let resolve = |leader| game.resolve_movement_evfs(leader, centers, step, false);
+        assert_eq!(resolve(0).x, 60.); // No camera classification until publication.
+        game.publish_party_collision_gates(200.);
+        assert_eq!(resolve(0).norm2(), 0.);
+        assert_eq!(resolve(1).x, 60.);
+        game.publish_party_collision_gates(140.);
+        assert_eq!(resolve(0).x, 60.); // Still in camera but in the fade band.
+        scene.set_camera_distance_opt_enabled(false);
+        game.publish_party_collision_gates(200.);
+        assert_eq!(resolve(0).x, 60.); // Disabling fade retains its published state.
+        scene.set_camera_distance_opt_enabled(true);
+        game.publish_party_collision_gates(200.);
+        assert_eq!(resolve(0).norm2(), 0.);
+        scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0., 0., -200.));
+        game.publish_party_collision_gates(200.);
+        assert_eq!(resolve(0).x, 60.); // Within distance but behind camera.
+        game.detach_party_collision(1);
+        assert!(!game.has_party_collision(1));
+        assert_eq!(resolve(0).x, 60.);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor models; set PAL4_ASSET_ROOT"]
+    fn stock_field_collision_loads_party_and_monster_atomics() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use fileformats::rwbs::read_dff;
+        use radiance::{math::Transform, scene::CoreScene};
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let actor_dir = root.join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actor_dir)),
+        );
+        let monster = loader.load_actor("m01-01-01", "401", None).unwrap();
+        let atomics = loader.load_actor_collision_atomics(&monster, "401").unwrap();
+        assert_eq!(atomics.len(), 8);
+        let stream_first = atomics.last().unwrap();
+        // Face probe from the native model 401 atomic-0 comparison.
+        let near = Vec3::new(8.4909, 0.53004, -10.789937);
+        assert!(stream_first.sphere_contact(near).is_some());
+        assert!(
+            stream_first
+                .sphere_contact(Vec3::add(&near, &Vec3::new(1234., 0., 0.)))
+                .is_none()
+        );
+        for (model, count) in [("103", 34), ("104", 44)] {
+            let scene = CoreScene::create();
+            let game = Pal4GameContext::create(scene);
+            let game = game.inner::<Pal4GameContext>();
+            let actor = loader.load_actor("Lingsha", model, None).unwrap();
+            actor.update_world_transform(&Transform::new());
+            let mut atomics = loader.load_actor_collision_atomics(&actor, model).unwrap();
+            assert_eq!(atomics.len(), count);
+            let root_atomic = atomics.last().unwrap();
+            let world = root_atomic.frame.world_transform();
+            let bytes = std::fs::read(actor_dir.join(model).join(format!("{model}.dff"))).unwrap();
+            let clumps = read_dff(&bytes).unwrap();
+            let geometry = &clumps[0].geometries[clumps[0].atomics[0].geometry as usize];
+            let vertices = geometry.morph_targets[0].vertices.as_ref().unwrap();
+            let (center, normal) = geometry
+                .triangles
+                .iter()
+                .find_map(|triangle| {
+                    let [a, b, c] = triangle.index.map(|i| {
+                        let p = &vertices[i as usize];
+                        Vec3::crossed_mat(&Vec3::new(p.x, p.y, p.z), world.matrix())
+                    });
+                    let normal = Vec3::cross(&Vec3::sub(&b, &a), &Vec3::sub(&c, &a));
+                    (normal.norm() > 1.).then(|| {
+                        (
+                            Vec3::scalar_mul(1. / 3., &Vec3::add(&a, &Vec3::add(&b, &c))),
+                            Vec3::normalized(&normal),
+                        )
+                    })
+                })
+                .unwrap();
+            let start = Vec3::add(&center, &Vec3::scalar_mul(2., &normal));
+            let step = Vec3::scalar_mul(-4., &normal);
+            for atomic in &mut atomics {
+                atomic.in_camera = true;
+            }
+            game.attach_party_collision(1, &actor, atomics);
+            assert_eq!(
+                game.resolve_movement_evfs(0, [start; 2], step, false)
+                    .norm2(),
+                0.
+            );
+            assert_eq!(
+                game.resolve_movement_evfs(1, [start; 2], step, false)
+                    .norm2(),
+                step.norm2()
+            );
+            game.detach_party_collision(1);
+            assert_eq!(
+                game.resolve_movement_evfs(0, [start; 2], step, false)
+                    .norm2(),
+                step.norm2()
+            );
+        }
+    }
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_class_five_volumes_do_not_fire_on_movement() {
@@ -1047,7 +1511,7 @@ mod tests {
         assert!((requests[0].rotation[0][2] - 1.).abs() < 1e-6);
         assert!(requests[0].rotation[2][2].abs() < 1e-6);
         let summed = context
-            .obstacle_destination(0, start, Vec3::add(&suction, &thrust))
+            .obstacle_destination(0, start, Vec3::add(&suction, &thrust), None)
             .unwrap();
         assert_eq!(summed.x, 2.);
     }
@@ -1364,7 +1828,7 @@ mod tests {
         }
         let outside = Vec3::new(-40., 0., 0.);
         let crossing = Vec3::new(40., 0., 0.);
-        game.set_active_events(vec!["active".into()]);
+        game.set_active_events(vec!["ACTIVE".into()]);
         game.resolve_movement_step(0, outside, crossing);
         assert_eq!(game.take_pending_events(), ["other"]);
         game.set_active_events(vec![]);
