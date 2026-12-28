@@ -29,6 +29,14 @@ glue.
 
 `generated/*.md` are AI-generated analysis notes — informative, not authoritative.
 
+## Engine boundary
+
+Radiance must remain game-agnostic. Reject any change that puts
+game-specific logic in Radiance, including title-specific math, rendering
+rules, asset conventions, or compatibility quirks. Keep that logic in the
+game layer (for example, `yaobow/shared`) and expose only game-agnostic
+interfaces and mechanisms in Radiance.
+
 ## Build, test, lint
 
 * **Build everything:** `cargo build --workspace` (release: `--release`). CI runs `cargo build --workspace --release --verbose` on Windows/Linux/macOS.
