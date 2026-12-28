@@ -848,7 +848,8 @@ controller, and writes the auxiliary camera pose (`0x87f890` /
 the truncated argument is zero and dispatches its close callback
 (`0x87fed0` / `0x8c0ca0`). PAL5's `mainline/m006_2.lua:114–126`
 shows and repositions the inset twice without changing the main
-view, then closes slot zero at line 146. The Prequel exports use the
+view, then closes slot zero at line 146. PAL5's `mainline/m012_3.lua`
+also opens live insets at lines 155 and 242. The Prequel exports use the
 same paths, but the audited Prequel Lua corpus had no direct calls.
 Yaobow would need independently posed auxiliary camera rendering
 and composition of its live raster in the field UI. Neither the
@@ -1361,8 +1362,246 @@ leading atomic (PAL5 `0x538660`, Prequel `0x538d50`). The ordinary rigid
 sorted insertion stores distance on that atomic using its **world
 bounding-sphere center**, not its frame origin or the skin packet
 matrix (shared sphere getter `0x42dcb0`; PAL5 `0x53878f`–`0x5387f9`,
-Prequel `0x538ecb`–`0x538f39`). Both games also have a kind-1
-append path that skips the distance and priority calculation. One
+Prequel `0x538ecb`–`0x538f39`). The getter returns the refreshed
+sphere at atomic `+0x2c`. Both sorted paths use the same camera
+subtractions and length helper (`0x45ba80`) as skin; the input point
+is what differs. A steady indoor Shushan PAL5 capture supplied the
+refreshed centers and submission-time eyes for all 1,248 sorted rigid
+entries. The Rust reference recomputed every rigid key and all 48 skin
+keys bit-for-bit, and reproduced all 1,680 replay slots across 24
+flushes, including 384 direct appends.
+
+A separate steady PAL5 Shenjiang slot-01 trace checked both passes at
+reflection quality 4. In 24 paired flushes the reference matched all
+2,616 main slots (456 rigid keys, 96 skin keys, 2,064 direct appends)
+and all 48 reflected slots (24 rigid keys and 24 skin keys). Each
+mirror flush reused one rigid atomic and one skin lead also submitted
+in the paired main flush. Their sphere center and packet point were
+identical across views, but substituting the main eye changed all 48
+reflected keys. For example, the reflected rigid key was 479.332855
+instead of 478.798492, and the reflected skin key was 236.541748
+instead of 237.352066. A cached point can be shared here, but its
+distance cannot be reused across passes. These are replay checks, not
+proof that the two passes admit the same objects. A separate Prequel
+title-harbor control recomputed 3,898 rigid and 215 skin keys bit-for-bit
+and matched all 4,113 main slots across 24 flushes. Its 24 mirror
+flushes had immediate callbacks but no queued entries. That control
+validates live Prequel main keys, not a reflected replay or an
+exterior gameplay trace. A sort sphere is not a substitute for a
+posed admission box.
+
+In a later Prequel title-harbor capture, the mirror queue was populated.
+Across 24 main/mirror pairs, the reference reproduced all 48 reflected
+skin keys bit-for-bit and all 48 replay slots. The main pass independently
+matched 4,974 rigid keys, 167 skin keys, and all 5,141 slots. Both
+reflected packets in each pair reused their main-pass lead atomic and
+placement point. The eye changed from approximately
+`[7754.712, 258.576, 2848.576]` to `[7754.712, -238.576, 2848.576]`,
+and all 48 distances changed (for one packet, `771.160156` to
+`849.357422`). This establishes pass-specific Prequel skin keys in
+actual reflected replay. No reflected rigid entries, direct appends,
+within-flush aliases, or gameplay mirror were exercised.
+
+A second capture matched all 48 reflected keys and slots again. Every
+queued arrival was attributed to the mirrored NPC producer via
+`0x53afb1` → `0x509c02` → `0x5068af` → `0x53ae3a` →
+`0x737467` → `0x7ab812` → `0x81385a`, the same downstream chain seen
+in the Mingzhou main view. The mirror context and eye still differ;
+the chain alone is not a pass identifier.
+
+For a Prequel gameplay fixture, authored water and a high quality
+setting are necessary but do not prove a mirror submission. The
+world's pre-shadow call (`0x857062` → `0x73dd80`) requires a water
+request (the caller's force argument or manager byte `+0x134`), a
+resource at `+0x2c`, and a nonempty list at `+0x40` before calling
+`0x85cde0`. The mirror must then reach the full-world branch to
+call the queue wrapper at `0x85d461`; merely entering the callback
+does not establish replay. The retail Mingzhou environment has a
+version-21 water record (132, mesh 29003); the opening shop
+environment has none. A read-only title control at runtime quality
+4 counted 550 eligible requests, 550 nonempty list checks, and
+550 reflection callbacks and queue flushes. This validates the
+probe on known water before using it to classify a field view.
+
+In the opening shop, all 1,068 sampled requests were inactive. Just
+outside the shop, the initial west-facing dialogue view also had
+622 inactive requests at quality 4. Continuing that dialogue into
+Mingzhou's scripted street camera produced 541 eligible requests,
+nonempty lists, callbacks and mirror flushes, with 716 inactive
+requests elsewhere in the 12-second capture. This distinguishes the
+missing arrival-view mirror from a low reflection setting or the
+absence of authored water.
+
+The first 24 populated gameplay mirrors each queued two sorted
+rigid atomics. The reference reproduced all 48 reflected world
+centers, keys and replay slots, and all 528 slots in the paired
+main flushes (408 rigid and 120 skin keys). Both reflected atomics
+reused their main-pass world sphere centers. Their local centers
+matched morph target zero and their world centers differed from
+their frame origins in all 48 records. The mirrored eye changed
+all 48 keys. Every reflected queue arrival followed the NPC
+producer chain `0x53aff0` → `0x53af04` → `0x509cd4` → `0x5068af` →
+`0x50694a` → `0x53ae3a` → `0x737467` → `0x7ab812` → `0x81385a`.
+The 24 sampled mirrors also counted 4,632 immediate rigid prop
+callbacks and 24 immediate skin NPC callbacks; those are not
+replay slots or a fragment visibility census. No reflected skin
+packet, direct append or within-flush alias was queued in this
+gameplay fixture.
+
+The two captured rigid local centers identify geometry 0 and 1 of
+`Model\Effect\LY\EXL_MZCTKLH.dff` (role 12890) by exact morph-zero
+center among 5,822 loose DFFs under `Model` and `Map`. Both geometries
+have 234 vertices, 350 triangles and base texture `exl_mzclh`.
+The only role-table attachment to 12890 is on ship role 21312, which
+is placed in `battlemap_mingzhouDLC` but not in the daylight Mingzhou
+NOD records. The live chain entered the recursive child-model
+renderer (`0x506945` → `0x506800`); the live carrier ID was not captured.
+
+On the recorded mirror matrices and cameras, every authored vertex
+of those two matched geometries had negative camera-forward
+distance (approximately −7,375 to −6,339 world units over 24 samples).
+This makes those particular queued entries unsuitable as a visible
+Vulkan ordering fixture. It does not establish whether the retail
+callback issued device draws, or whether Vulkan loaded or submitted
+the models. The source join here is by sphere metadata, not a live
+vertex or material fingerprint.
+
+Two later captures of different parts of the gameplay sweep supplied
+seven skin-only mirror flushes with 11 entries, then one skin-only
+mirror flush with four entries. All 15 keys and slots matched; all
+arrivals used the mirrored NPC chain also seen in the title.
+Neither trace hit the rigid phase, so the geometry/owner probe did
+not produce live rigid fingerprints. These samples cover both
+producer kinds in gameplay reflection, but in separate flushes.
+
+In the steady retail Prequel Mingzhou exterior trace, the Rust
+reference reproduced all 744 main slots (432 rigid, 312 skin) in 24
+flushes, recomputing both kinds of key bit-for-bit. It also rebuilt
+all 432 rigid world centers from the atomic's local center and the
+frame LTM. The local center (`+0x1c`) matched morph target zero in
+every sample. That is the local sphere the DFF loader already keeps
+on the rigid mesh; it is not the frame origin, which differed in 216
+samples. The runtime point-transform dispatch selected `0x48b670`:
+it rounds the three basis products separately, then adds `z*at +
+y*up` and `x*right + origin` before combining the pairs. A widened
+sum matched only 355 of 432 centers. Keep this transform separate
+from skin placement and from posed bounds. The measured Mingzhou
+camera did not invoke the mirror flush or submit any direct append.
+
+Using the frame origin in place of each offset rigid sphere, one
+submission at a time, moved that producer in 192 of 216 substitutions.
+The moved producers crossed 434 slots in total, all occupied by other
+rigids. Applying all origin substitutions together changed 265 of
+744 output positions, with at least one change in every flush.
+A regression test keeps an actual crossing: the transformed sphere
+key at native slot 20 sorts ahead of the slot-21 rigid (5922.68
+versus 5910.22); substituting the origin reverses the pair. This
+shows an ordering consequence in the exterior trace, not just
+floating-point disagreement, but does not show a rigid crossing a
+skin packet or a change to rendered pixels.
+
+A controlled eye translation supplies a separate mixed-kind
+discriminator from the same captured placements and arrivals.
+The closest same-priority rigid/skin neighbors in the recorded eye
+positions still differed by about 317 key units. At the first
+flush's equal-distance eye `[6157.494, 335.78125, 4059.5928]`,
+about 346 world units from the captured eye, both rounded keys are
+315.2142. The rigid arrived at index 7 and the skin at index 15,
+so replay puts the rigid first at the tie. Moving two units on
+either side along the line between their sort points reverses the
+pair. The Rust replay reproduced the tie and crossing for all 24
+sets of captured placements, with only the pair changing in one of
+the 24 full queues. A regression also reverses arrival at the tie
+and verifies that the skin then goes first.
+
+Both sort points are in front of the camera at the first fixture's
+tie eye. An aim that bisects their directions spans about 40 degrees
+on either side, but sort-point depth is not a geometry or admission
+check. The translated eyes are counterfactual, with captured producer
+inputs held fixed. This is a target for a live capture, not proof that
+the same producers survive camera-dependent admission in retail or
+Vulkan.
+
+The paused Yaobow Mingzhou camera bracket (`d6119887`) found a
+candidate pair by joining the captured skin placement to NPC handle 5,
+role 11 (`NpcP5\gangzhan\106.dff`), and the rigid placement to the
+animated frame of NPC handle 192, role 10132
+(`Effect\Screen\EX_RMjiantou1.dff`). The skin root's X/Z matches the
+retail point exactly. The authored marker has one four-vertex,
+two-triangle geometry with a zero local sphere center. Its drawn frame
+was at `[6127.134, 311.91708, 4372]`, about four units off the first
+sampled retail X. In two 24-flush native traces, reading RenderWare's
+right/up/at basis vectors as columns of the Vulkan matrix matches
+within `0.000004` per element; Y/Z also match, and native X varies
+from `6122.436` to `6126.704`. This strengthens the source join, but
+does not establish an exact native atomic fingerprint or a matched
+animation phase.
+
+The retail Mingzhou field script and NPC templates narrow the source
+join further. Handle 5 is template 5 / model 11, spawned at X/Z
+`[5845, 4080]` and assigned looping clip 101 (`beizhan.anm`).
+Handle 192 is template 4205 / model 10132, placed at
+`[6129, 310, 4372]` facing negative X, with default looping clip 0
+(`EX_RMjiantou1.anm`). The rigid clip adds 1.917094 to Y and moves
+6.569622 units out and back along local Z in one second. Applying
+the scripted facing gives the native sphere's fixed Y/Z and contains
+all 48 captured X samples. At the two captured Yaobow animation
+ticks it predicts the drawn center within 0.0004 units. A single X
+sample cannot distinguish the outbound and returning parts of the
+loop.
+
+The authored skin clump has six skinned atomics. Under the explicit
+control assumptions of an ordinary packet, live skin bindings,
+ready lists and full opacity, the Rust model puts atomic 3 alone
+in replay and the other five in immediate submission. Both clump
+collection orders give that same replay member; their respective
+lead ordinals 0 and 5 both produce flags `0x32001000` after promotion,
+matching the retained native lead word. This makes the Vulkan
+crossing of just atomic 3 consistent with one possible native
+expansion. It does not identify the live lead ordinal, prove the
+live opacity or selector, or establish which native device states
+and commands were used.
+
+Neither candidate entered the captured main-color buckets at the
+original arrival camera or the initial tie-eye aim. Pulling back
+along the equal-distance plane made both candidates survive main
+admission on either side of the tie. With an unchanged pose and
+target `[5986.067, 305.95853, 4226]`, the eyes
+`[6447.263, 385.5375, 3788.2678]` and
+`[6436.1504, 385.0681, 3776.7664]` gave opposite point-distance
+gaps of about 4.83 units. Each view had the same six admitted skin
+atomics and one marker draw in the Vulkan transparent bucket, and
+restoring the first eye restored the exact bucket indices. Those
+seven entries were interleaved with 67 and 64 other draws,
+respectively, so neither view is a closed renderer replay span.
+
+A separate capture repeated the wider A/B/A with one paused process
+(`0ec1dfe9`, RenderDoc frames 514, 544 and 576). Actor snapshots before
+and after each capture agree. Model matrices, authored mesh positions,
+and normalized index streams join the same eight indexed commands on
+the main color attachment in each capture. For CPU-posed color
+vertices, the index stream matches position-verified depth-only draws.
+The marker moves from after both commands for skin atomic 3 to before
+them, then returns to the original event sequence. Atomics 0/1/5 stay
+before the marker and 2/4 stay after it. Atomic 3 keeps its depth-write
+head and non-writing tail with `LESS_OR_EQUAL`; membership, blend
+enable, and depth state stay unchanged. There are 110 and 101 unrelated
+device draw commands within the candidate spans at A and B. The
+current Vulkan path therefore crosses one skin atomic, not an intact
+skin packet.
+
+Using these eyes instead of the original retail eye in the 24
+complete steady retail arrival streams makes the candidate packet and
+rigid adjacent in all 48 Rust queue replays.
+The packet precedes the rigid at A and follows it at B. The prediction
+holds across the captured marker motion, but only with the retained
+arrival roster; it does not show what retail actually submits from
+either new eye.
+
+The kind-1 direct append only
+queues the atomic pointer; it neither reads nor writes its comparison
+key (PAL5 `0x538920` → `0x53ef40`; Prequel `0x539060` → `0x53f690`).
+Later sorted inserts still compare against that atomic's live key. One
 producer picks append versus sorted insertion with its record's
 `+0x4c` field (PAL5 `0x6618b0`–`0x6618dc`; Prequel
 `0x6626d5`–`0x662701`). The flush walks the resulting list in stored
@@ -1374,10 +1613,151 @@ resolves the existing queue entry back to an atomic and rereads its
 priority and stored distance (PAL5 `0x538a7e`–`0x538b47`; PAL5Q
 `0x5391be`–`0x539287`). Updating a shared key does not move an existing
 slot; it only affects subsequent insertion comparisons. The Rust
-reference supports that shared state. The 72 PAL5 flushes still match
+reference publishes a sorted submission's key before insertion and
+holds a reference to the atomic key for append. Draining returns the
+queue slots without clearing the atomic's key. A cross-view unit
+control covers a later append that sees the retained key; it is not
+a live cross-pass alias capture. The 72 PAL5 flushes still match
 with keys shared by captured atomic identity, but no flush in those
 samples contains aliasing key references; a separate control covers
-that case. Both retail reflection passes
+that case. The trace verifier treats an append's recorded key as an
+observation, not a write, and rejects an unexplained difference from
+the last known key for the same atomic in the flush. With this check,
+all 1,680 slots still match in the 24 indoor Shushan producer-trace
+flushes. They contain 384 direct appends, 264 followed by a later
+sorted submission in the same flush. All appended keys have zero
+distance and no priority bit, and none share a live key in these
+flushes. Interleaving alone therefore does not prove a global sort
+would fail on this fixture.
+
+Original PAL5 Shenjiang supplies a narrower live cross-view control.
+Across 47 adjacent mirror-then-main pairs in two traces, the same
+rigid atomic and skin lead each published again in the main view.
+Within each pair both sort points were unchanged, but both distance
+keys changed when evaluated from the main eye instead of the mirror
+eye. The Rust reference recomputed the keys and matched 4,663 slots
+in these 94 flushes. Reusing the other view's key for either shared
+producer, one at a time (188 substitutions), did not move a slot.
+A regression test adds a synthetic competitor within the measured
+rigid gap and obtains opposite order in the two views. The live
+evidence shows repeated sorted publication on the same identity,
+not an append reading a retained key across views or two live slots
+aliasing within a flush.
+
+A separate regrouping control used 144 complete PAL5 Shushan and
+Shenjiang, and PAL5Q Mingzhou main and mirror flushes (5,664 slots).
+Keeping the order within each submission kind, all six fixed
+groupings of sorted rigid, skin packet, and direct append happened
+to reproduce every slot. Those samples have no shared live keys,
+sorted rigid/skin key ties, or append keys with nonzero distance or
+set priority. They do not qualify grouping by kind as a replacement
+for producer arrival order. The capture can now retain only a flush
+with a shared live key, cross-kind tie, or keyed append. The verifier
+compares repeated queue identities as repeated slots without claiming
+to distinguish the individual occurrences. Synthetic controls
+exercise all three filters; the live discriminators remain open.
+
+One authored route to the effect producer's append selector is a v114
+type-1 projectile, not a type-3 model-child alpha flag. Prequel dispatches
+type 1 through `0x66874d`; its reader at `0x679e30` skips the size tag
+and copies `0x124` payload bytes. Original PAL5 performs the same copy at
+`0x678e18`. The selector input is a signed height at payload `+0x120`
+(the last four payload bytes), tested against `0.1f` at Prequel
+`0x66d9e5` and PAL5 `0x66ca25`. The live state starts at 0, becomes
+1 on the positive-height spawn branch, becomes 2 at the height
+threshold, and returns to 0 at or below ground offset (Prequel
+`0x66d6a1`/`0x66dacb`/`0x66df04`/`0x66dfa0`; PAL5
+`0x66c6e1`/`0x66cb0b`/`0x66cf44`/`0x66cfe0`). Both nonzero states
+select append when the model-effect renderer admits geometry.
+Yaobow's v114 projectile decoder retains this signed field as
+`arc_height`; playback and queue admission do not yet consume it.
+
+The retail tables have four positive-height type-1 IDs in both titles
+(`1046`, `1208`, `2084`, `2093`) and five more in Prequel (`4199`,
+`4218`, `4221`, `4232`, `4239`). All nine refer to type-3 subeffects.
+Prequel's `skill.xml` maps skill `1046` to composite `1367`, not
+projectile `1046`. Skill `1208` maps to composite `4177`, whose
+type-2 cue references projectile `4199` at 0.90 seconds, not
+projectile `1208`. The first cue lists of the v114 type-7 records
+contain one type-2 reference to each of the nine positive-height
+projectiles. Their parent composite IDs, in the same order as the
+projectile IDs above, are `1049`, `1377`, `2085`, `2092`, `4177`,
+`4193`, `4181`, `4194`, and `4183`.
+
+An authored capture route is the Ping Shan quest encounter:
+`pingshan/caoyao_choose.lua` starts team `314` when the quest choice
+is `1`. The team contains monster `5613`, which uses
+`battle_ai019` and can cast skill `1021`. The skill points to
+composite `1049`, which cues projectile `1046` at 1.17 seconds.
+Another candidate is the Snowstone Road story battle in
+`mainline/m032_battle3.lua`: team `16` contains three enemies whose
+AI can cast skill `1238`, whose composite `1377` cues projectile
+`1208` at 0.70 seconds. These are authored routes, not evidence that
+the combat cue ran or reached a live queue.
+
+Effect `1046` resolves through subeffect `1045` to model
+`8341` (`EX_yanshi01.dff`); other projectiles also use that model, so
+its geometry alone cannot identify the parent effect. Effect `1208`
+resolves through `1205` to models `10016`, `8356` (used twice), and
+`8605`. These joins come from `SETable.tb` and the role directories,
+not from a captured queue.
+
+Across 5,822 loose Prequel DFFs, seven of the 13 candidate model
+geometries uniquely match on vertex count, triangle count, ordered
+morph-zero position fingerprint, and material texture names. For
+`1046`, geometry 1 of model `8341` is unique to that DFF, but geometry
+0 has four matches. For `1208`, geometries 4 and 5 of model `10016`
+and geometry 0 of each of `8356` and `8605` are unique. Model `8399`,
+used by effects `2084`, `4199`, and `4218`, is an untextured proxy with
+279 matching geometry rows. An append capture of that proxy needs
+producer or instance evidence, not just the mesh signature. Even a
+unique geometry identifies the DFF, not which effect spawned it.
+
+The append-only capture mode drops the usual skin requirement and
+records the live selector plus the comparison key's bits before and
+after the append. At a type-1 arc activation, it fingerprints the
+`0x124`-byte payload and records the child and submitted-object
+pointers. It drops the association at child initialization or arc
+reset and requires both pointers at append. The verifier joins the
+payload fingerprint, height, and subeffect against the authored table.
+Those tuples distinguish all nine positive-height Prequel records,
+even when they share DFF geometry. A missing origin can mean the
+probe attached after activation; it is not evidence that the draw
+came from a different producer. The lifecycle hooks loaded in both
+retail clients, but no live arc-to-append join has been verified.
+
+The original PAL5 title is a negative control: the probe saw ordinary
+flushes but no append calls. A one-shot D3D9 backbuffer read at device
+`Present` recovered the visible title menu, load confirmation, and
+loaded Shushan scene when desktop capture was white. With the append
+probe attached before confirming slot 27, the verifier matched all
+880 slots in 24 complete main flushes, including 240 appends. All
+240 came through the effect wrapper with descriptor kind 0 and live
+selector 1. Their distance bits stayed zero across append and none
+had the priority bit set. In 81 cases a later sorted submission
+followed an append in the same flush. No captured append was joined
+to a type-1 arc activation. This verifies live selector and key
+capture in original PAL5, not a Prequel append or the authored
+origin of these draws.
+
+The same backbuffer readback recovered the Prequel harbor title at
+1280x720, with an eight-sample render target resolved before the
+system-memory copy. No Prequel gameplay append was captured by that
+readback check.
+
+The extra pre-water pass is the live SmallRender UI inset in both
+titles, not the water mirror. The frame calls the pass at PAL5
+`0x8220a2` → `0x827630` and Prequel `0x856fc8` → `0x85d600`. Both
+gate on the `CSmallRenderDlg` controller, switch to camera slot 99,
+clear and begin its raster, then render the selected NPC and effect
+lists before flushing. The flush returns are `0x8277c0` and `0x85d790`
+respectively. The capture can select this inset independently and
+retain rigid-only or empty flushes. No archived complete flush
+exercised the inset. Do not count its draws as either main or
+reflection coverage or assume its effect submissions represent the
+exterior scene's producer stream.
+
+Both retail reflection passes
 call the same flush as their respective main passes (PAL5
 `0x827485` through wrapper `0x53a8f0`; Prequel `0x85d461` through
 wrapper `0x53b030`). The queue sees the wrapper's return address
@@ -1447,8 +1827,8 @@ to the queue. This confirms the field placement writer in live PAL5;
 the equivalent Prequel branch is confirmed statically. Live
 attachment transitions remain unverified.
 
-A first PAL5 pass-attribution probe sampled an existing Shushan
-Seven Palaces save. The 24 main flushes replayed exactly the submitted
+A first PAL5 pass-attribution probe sampled an existing indoor Shushan
+save. The 24 main flushes replayed exactly the submitted
 members: 5,232 sorted rigid entries, 2,424 rigid appends, and 24 skin
 entries. The wrapper also ran from `0x761a35`, not the water callsite,
 and the water quality check at `0x827333` was never reached in the
@@ -1681,6 +2061,14 @@ phase eligibility. Under the same stock packet assumptions:
 | Shushan arrival | Transparent `3 / 3` | None |
 | Shushan plaza | Opaque `2 / 0`, transparent `0 / 196` | `0 / 183` |
 
+The newer paused plaza capture (`shushan-skin-097fe059`) retained
+independent Vulkan world AABBs and distance inputs for all 196 linked
+main transparent rows. Fifty of the 57 contributing clumps had more
+than one distance input. The stock packet reference still differs
+from the Vulkan atomic order in all comparable clumps (49 main,
+45 mirror). This compares a source-derived packet hypothesis with
+Vulkan buckets, not with live retail PAL5Q draw calls.
+
 Both look-up views had no linked rows. No contributing view contained a
 linked main cutout row. Shushan plaza represented every predicted replay
 atomic in 57/57 contributing main clumps and 53/54 mirror clumps.
@@ -1841,6 +2229,804 @@ not model the split into immediate and replay phases. This was a staged
 fixture, not a native save import or a match for player facing, animation
 phase, world state, or final device draw order.
 
+The paused main-bucket capture now exports the candidate world AABB
+and camera-distance input separately. In the staged Shenjiang follow-up
+(`port-shenjiang-0e2ff6dd`), all nine native player replay atomics still
+joined to one Vulkan transparent row each. They had distinct Vulkan
+distance inputs (220.24–234.31 world units after taking the square
+root) and different AABBs; the native trace used one packet point and
+one distance (237.35) for the packet. These are matched-camera,
+source-attributed inputs, not synchronized poses or an in-engine
+packet-order change. The Vulkan bucket also has pass and depth-write
+priorities, so the distance inputs alone do not describe its order.
+
+The per-pass audit of those captures
+(`compare-pal5-packet-passes.py`, `pal5-packet-pass-comparison.json`)
+reproduced the player's stored packet distance in all 24 main and 24
+mirror flushes with the rounded RenderWare lookup input. The first paired
+flush keeps one placement point but uses different view eyes: the stored
+distance is 237.352 main and 236.542 mirror. The nine replay callbacks
+retain the same order within the player packet. The player occupies
+zero-based slot 18 in the first main mixed queue and slot 1 in the first
+mirror queue; the mirror is a separate producer traversal, not a rescore
+of the same main queue. In the staged Vulkan fixture only role-2 atomics
+`1, 2, 5, 14` have other-mirror membership, and none have a deferred
+mirror row. The former field is an unordered membership bit, not an
+ordered mirror draw trace. This is not a matched mirror-state comparison.
+
+The mixed-queue follow-up feeds the original submission stream to the
+Rust reference, recomputing each skin key from its packet point and
+active eye rather than injecting the captured distance. All 168 skin
+distances matched bit-for-bit, and all 4,248 slots matched across the
+Shenjiang and Shushan controls. Later submissions changed the eventual
+slot of 72 of 96 main skin entries in Shenjiang and 24 of 48 in Shushan.
+Shenjiang's four main packets held slots 8, 15, 16, and 18 in all 24
+flushes: role 3650, two distinct instances of role 3649, then role 2.
+The mirror had only role 2 at slot 1 in all 24 flushes. In these two
+controls all skin submissions preceded the first direct append.
+
+Shenjiang is useful for packet membership, but is not a sensitive
+test of the player's inter-packet distance. In the recorded main
+stream, substituting each of the nine staged Vulkan centroid distances
+for the role-2 packet distance, one at a time, left it at slot 18 in
+all 216 substitutions. Its immediate neighbors in the sampled queue are
+the rigid entry at distance 479.466 and a direct append with stored
+distance zero, with the same comparison priority. This counterfactual
+holds the rest of the retail stream fixed; it does not place nine
+separate draws or predict Vulkan order. A qualification case needs
+an attributed neighboring entry whose comparison changes when the
+packet point replaces the legacy distance. A global sort happened to
+agree in these controls and is still not a substitute for the native
+insertion rule.
+
+Indoor Shushan supplies a distance-sensitive offline control.
+The attributed retail trace (`retail-alpha-pal5-shushan-layout.jsonl`)
+puts role 2 at zero-based slot 51 in all 24 main flushes, with a packet
+distance of 185.989. The next entry is the same non-priority rigid
+atomic (`0x2900a408` in this recording), at 176.227–176.748. A paused
+Yaobow capture (`port-shenjiang-ff19f437`) used the recorded camera and
+player X/Z but incorrectly staged the outdoor map `shushanqigong`. All
+27 player source atomics joined by ordinal
+and authored flags, allowing for native lead promotion. Yaobow snapped
+the player's Y to zero; retail's packet point was at Y = 5.209.
+
+The Rust reference reproduced the whole native queue using the packet
+point, then held the rest of the submission stream fixed and replaced
+only that key, one captured centroid at a time. Atomics **4, 15, and
+16** moved the packet behind the recorded rigid neighbor in every
+flush. In particular, atomic 4's distance of 172.193 put the packet at
+slot 53, two slots later. Translating the sampled centroid by the
+height difference alone did not remove the crossing for any of the
+three. This isolates a case where sorting from posed geometry can
+change placement relative to a real queue entry. The rigid neighbor
+is identified within the native recording, not yet joined to a port
+object in this initial control; neither the scene nor the actor pose
+was matched.
+
+A second retail slot-27 capture (`retail-shushan-neighbor-live.jsonl`)
+recorded the same camera eye and role-2 slot in 24 main flushes. The
+immediate successor was one rigid atomic in that run, at 174.126–174.791
+with flags `0x24010800`. It had four vertices and two triangles, with
+local bounds from `(-10, 0, -10)` to `(10, 0, 10)`. Its world basis stayed
+fixed while its translation varied. The raw position fingerprint
+matched 115 geometry records under retail `Model`, all in effect DFFs.
+The bounded texture name `EX_RMjiantou` in 24 further flushes
+(`retail-shushan-neighbor-producer.jsonl`) leaves one match:
+geometry 0 of `Effect/Screen/EX_RMjiantou1.dff`, model 10132 in
+`role_02.bin`. The rigid insertion caller `0x53a8b0` sits below the
+atomic traversal at `0x5094c0` and the field draw path at `0x759140`.
+The alchemy-room transition points to `sn_shushan` (map 104), whose
+`.nod` contains model 10132 at node ID 43, authored X = 4527.446.
+This identifies a map prop, not one of the nine outdoor NPCs using the
+same model. The corrected paused capture (`port-shenjiang-037bb100`)
+used map 104, the recorded eye and direction, and the slot's player
+facing. RenderDoc joined the prop using its four bound positions,
+six indices, world basis, and animated translation. Its X/Y matched
+retail, and its Z was within the recorded motion range. The marker was
+Vulkan main draw 849 (event 3872), between role-2 replay atomics 25
+and 8; retail put the whole player packet before the marker.
+
+On the corrected capture, substituting only the captured centroid
+keys for atomics 6 or 16 crossed the marker in all 24 native flushes.
+Across nine substitutions per flush, 70 of 216 crossed with the
+captured Y and 144 of 216 after correcting just the centroid height.
+These are fixed-stream substitutions, not a new Vulkan scheduler or
+cross-engine animation match. The live draw join establishes the
+baseline for testing a separately submitted mixed queue.
+
+The paused `YAOBOW_PAL5_SHUSHAN_MIXED_PROBE` control independently
+orders the two attributed sorted producers, keeping the marker at its
+existing anchor while making the nine admitted player members one
+callback block. The marker arrived before the packet in all 24 native
+flushes, so the control leaves it first on equal keys. With the same
+Yaobow executable and camera, `packet` (`5c851650`) used the live
+placement distance 188.298 against marker distance 176.748 and submitted
+all 16 packet commands immediately before the marker. `centroid`
+(`14d760d6`) used atomic 16's posed distance 175.789 against marker
+distance 176.522; the marker immediately preceded the same 16 commands.
+The attributed admission sets and captured pipeline states matched
+between modes. The player still sits at Yaobow's snapped Y, and these
+captures do not synchronize animation with retail or with each other.
+This tests the crossing in actual Vulkan commands, not the ordering
+of all native sorted producers and direct appends. It changes neither
+default rendering nor the exact posed bounds scan.
+
+A follow-up joined the marker's rigid sort source to the authored DFF
+and to indexed Vulkan commands 3872, 3908 and 3826 from the three
+indoor captures. Morph target zero has center `[0, 0, 0]`; the
+live retail atomic agreed in all 24 new samples, and its refreshed
+world sphere center equaled its animated frame translation. The
+captured Vulkan draws have the same local quad, basis, world X/Y and
+camera eye as retail. The Z animation was not synchronized, so the
+captures do not give bit-identical live keys across engines. Using
+the authored sphere and the Vulkan draw matrices gives the probe
+keys for those Vulkan frames, including 176.748413 at event 3908 and
+176.521957 at event 3826. The gated probe now uses the mesh's authored
+sphere center and the world transform rather than assuming frame
+origin. The marker itself has a zero center.
+
+On the sphere-backed build, `efc33232` put the 16 packet commands at
+839–854 and the marker at 855; `805cdf50` put the marker at 839 and
+the 16 centroid-control commands at 840–855. The reported marker
+keys matched the keys recomputed from its bound world matrix to the
+millimetre gauge resolution in both captures. Admission and captured
+pipeline state matched across modes. The centroid capture was stepped
+to a measured crossing before capture; the two modes did not share
+an animation clock.
+
+The scoped Shushan control now submits the attributed rigid/skin pair
+to the shared PAL5 alpha queue in producer arrival order, rather than
+comparing their squared keys inside Vulkan. It passes the stored
+distances without squaring them; only the centroid control reads a
+posed distance. Vulkan still validates and selects the existing
+admitted members before applying the placement, and expands the same
+draws afterward. New captures confirmed the full 16-command packet
+immediately before the marker with the packet key (`f6a1f4a8`), and
+immediately after the marker with the centroid control (`e02d31ca`).
+Membership and captured pipeline state matched. This is the first
+renderer caller for the queue model, not yet a replacement for the
+full per-pass transparent producer stream.
+
+`YAOBOW_PAL5_SHUSHAN_MIXED_PROBE=closed-packet` tests a stricter
+placement contract. The proposed order must cover a contiguous span
+of already admitted draws exactly once, with no water or after-water
+draws. If that check fails, the renderer leaves the existing order
+intact. This fixture actually exercises the fallback: in capture
+`45931114`, replay atomic 15 was at transparent bucket index 5,
+immediate atomic 17 was unclaimed by the replay probe at index 6,
+and the remaining replay members were at 13–21. All nine replay
+candidates were present, but none was relocated. Player admission
+and captured raster state matched the `packet` and `centroid`
+controls (`c3d7fe5e` and `159828c5`), which still exercise the
+deliberate relocation in both directions. The original modes
+demonstrate the pairwise comparison; they do not prove that the
+intervening producers can safely be crossed in production.
+
+The first rejected span in `358831d0` identifies all seven unclaimed
+entries. The retained indexed commands from `45931114` show how that
+roster expands; command numbers below are draw ordinals, not event IDs.
+
+| Bucket index | Vulkan commands | Owner and observed expansion |
+|---|---|---|
+| 6 | 830 | Player role 2, `tangyurou.dff` atomic 17; one depth-writing blended draw. |
+| 7 | 831 | NPC handle 201, `NpcP5/shushan/092.dff` atomic 1; one depth-writing draw with `shusandizi7`. |
+| 8 | 832 | `jz_shienei_shusanjingge.dff`, `bu 1_ss`; one depth-read `LESSEQUAL` draw. Placement, texture and mesh counts agree with the previously joined geometry 4 below. |
+| 9 | 833 | Sprite emitter, `EX_luanyanzuhe1.dds`; one straight-alpha depth-read `LESS` draw. |
+| 10–12 | 834–839 | NPC 201, atomics 2 and 0 across three sections; three `LESSEQUAL` head/tail pairs (3,414, 2,046 and 1,446 indices per draw, respectively). Heads write depth; tails do not. |
+
+Two retained retail main traces identify player ordinal 17 and role 592
+ordinal 1 as immediate (`0x22000000`). Role 592 matches NPC 201's model
+and placement (native `[4531, 5.208984375, 2492]`, Vulkan
+`[4531, 5.208833, 2492]`); its ordinal 3 is also immediate, and ordinals
+0 and 2 replay in the same skin packet. The three Vulkan split sections
+thus correspond to two native replay callbacks, not three queue
+producers. The traces establish callback phase, not per-material native
+draw expansion or split state.
+
+The sprite draw's bound translation
+`[4625.4560546875, 21.765457153320312, 2497.45458984375]` matches exactly
+one sorted rigid arrival in each of 24 main flushes in both the
+neighbor-sphere and offset-sphere traces. That arrival uses an identity
+basis, a zero local sphere center, flags zero and submitter `0x53a8b0`;
+its key is `279.4852294921875` and its zero-based replay slot is 50 in
+all 48 samples. This is placement and queue evidence, not a native
+texture, device draw or particle-expansion join, and it does not
+identify a direct append.
+
+The seven intervening entries therefore expand to ten Vulkan commands
+before player replay resumes at command 840. The closed-span fallback
+protects real work from other owners and callback phases; these
+attributions do not make the span eligible for production replacement.
+
+A separate indoor Shushan capture traced three sorted rigid atomics to
+geometries 4–6 of `Model\BuildingP5\shinei\shushan\jz_shienei_shusanjingge.dff`.
+Each had a unique authored match on vertex count, triangle count, local
+position fingerprint and base texture. Their authored morph-zero centers
+also matched the live atomic local spheres exactly. The queue reference reproduced
+all 1,610 slots and all 1,196 rigid centers and keys in the 23 complete
+main flushes; it excluded the flush already in flight at attach.
+Geometry 4's six local positions matched the bound Vulkan input at
+indexed event 3784 in both `efc33232` and `805cdf50` (12 indices,
+maximum index 5). This joins one nonzero-center native sort source to
+actual Vulkan geometry; it does not establish a draw join for geometries
+5 and 6.
+
+Geometry 4's native local sphere center was approximately
+`[113.774, 47.791, -85.473]`. Both engines used the same 1.2 scale basis,
+but their captured translations differed: native
+`[4418.733, 33.064, 612.836]`, Vulkan `[4421.175, 45.657, 623.798]`.
+Transforming the local sphere with the bound Vulkan matrix yields
+`[4557.703, 103.005, 521.231]`, about 180.14 world units from the
+frame origin. The native reference reproduces the captured world
+center `[4555.262, 90.413, 510.269]` on the native matrix. The differing
+placements preclude a bit-identical cross-engine key comparison here;
+this qualification does not make the draw eligible for production
+queue replacement or change admission.
+
+Across both retained sphere traces, the Rust queue reproduced all
+3,290 slots from raw arrival in 47 complete Shushan main flushes. One
+additional offset-sphere flush started before attach and was excluded.
+The same five attributed producers occupy the following zero-based
+positions in every complete flush:
+
+| Producer | Arrival | Replay |
+|---|---:|---:|
+| Building geometry 4 | 5 | 38 |
+| Marker (`EX_RMjiantou`) | 8 | 52 |
+| NPC role 592 packet | 9 | 0 |
+| Player role 2 packet | 10 | 51 |
+| Rigid entry at the sprite emitter transform | 42 | 50 |
+
+The NPC packet's `0x16020000` flags put it in the priority lane ahead
+of these ordinary entries; its immediate callbacks are not part of
+that slot. Another 11 sorted rigid entries occupy slots 39–49, with
+the same centers and flags in both runs. Slots 50–52 are adjacent,
+but the interval that includes all five attributed entries spans
+slots 0–52 and contains 48 other entries. The sixteen direct appends
+are at 54–69 even though some arrive before later sorted insertions.
+These are producer counts, not visible device-draw counts. The
+captures did not exercise a live key alias or an append with a
+nonzero key. The known owners of the Vulkan gap do not by themselves
+define a complete native replay interval: unjoined entries need
+view-specific admission evidence, not removal from the input stream.
+
+The nine ordinary rigid entries at slots 41–49 now join the authored
+`sn_shushan_0_0.nod` placements uniquely and bit-for-bit in all 47
+complete flushes. Slot 50 joins node 77 by the same test. The matching
+`role_02.bin` records each attach one kind-2 particle to socket `[@1]`
+with zero offset; the two referenced DFFs have identity frame bases
+and zero frame translations, and all ten map nodes are unrotated and
+unit scale.
+
+| Replay slots | Node IDs in replay order | Model role / particle ID | Authored atlas |
+|---|---|---|---|
+| 41–43, 47 | 86, 85, 87, 88 | 11990 / 2900 | `EX_luanyanzuhe1` |
+| 44, 50 | 80, 77 | 11063 / 1400 | `EX_luanyanzuhe1` |
+| 45–46, 48–49 | 91, 90, 89, 92 | 11996 / 2903 | `EXM_shujian09` |
+
+For Yaobow's standard billboard update, bounding the spawn box,
+maximum lifetime travel, and half the maximum billboard diagonal
+gives padded radii of 62, 302 and 81 world units, respectively. All
+three records have zero acceleration. At the recorded main camera,
+even the nearest of these nine off-view envelopes (slot 44) ends
+57.10 units behind the eye. This is a geometric exclusion for those
+particle vertices in this view, not evidence that the renderer culled
+each command or that retail did not submit it. Their native key
+publication was observed and must be retained. The slot-50 join now
+also has authored texture provenance: particle 1400 resolves through
+UV entry 10171 to the atlas bound by Vulkan draw 833. It still lacks
+a native device draw or expansion join.
+
+Replaying the retained Vulkan frame `45931114` examined all 255 indexed
+draws to the main-color target; every draw had a bound model matrix.
+None matched the nine off-view emitter transforms. Slot 50's transform
+matched **two** commands. Event 3795 is the particle sprite: 54
+indices, no depth writes and blending. Event 3669 is the emitter's
+opaque parent, geometry 1 of role 11063's `EXM_bangding.dff`, with
+36 indices, depth writes and no blending. The same geometry submits
+from neighboring node 76 at event 3665. At both events, decoding the
+768-byte vertex buffer with its uploaded 32-byte stride matches all
+24 authored positions in order and all 12 oriented triangles. The
+bound no-light pipeline instead fetches with a 20-byte stride,
+reading normals and UVs as positions after the first vertex. That
+explains why the original position fingerprint, which used the
+pipeline stride, missed the source geometry.
+
+The loader uses the unlit fallback for this textureless material
+but still packs the supplied normals into the vertex buffer. This
+is a separate layout defect, not evidence that the opaque box is a
+native replay command.
+
+In both owned games, `sn_shushan` nodes 76 and 77 reference role 11063
+at the same positions, and that role resolves to a byte-identical DFF.
+Geometry 1's atomic uses frame `[%]box` and its textureless material
+also carries `[%]`. Both games map `%` to `0x40000000`.
+The common predicate (PAL5 `0x697300`, PAL5Q `0x698550`) rejects this
+flag in ordinary mode; in alternate mode it requires `0x80000000`,
+which this atomic lacks. Direct rigid submission exits on rejection
+at PAL5 `0x53a740` and PAL5Q `0x53ae80`; the world callbacks also
+filter it at `0x738483` and `0x739ed3`, respectively.
+
+Yaobow omits these atomics when loading PAL5-family static map props,
+without removing frames or changing the textureless fallback.
+The neighboring `[@1]box01` emitter socket and its sprite are not
+classified as percent helpers. Atomics with both admission bits are
+not removed by this rule because they can render in alternate mode.
+
+In the matched PAL5 Vulkan view `3c3b882f`, neither node emits an
+opaque helper command. Both still emit 54-index sprites in the same
+relative order (77, then 76), with `LESS`, depth writes off, blending
+on, and byte-identical atlas data. This verifies the PAL5 submission
+change; it does not fix the generic textureless vertex layout or
+establish retail sprite device parity.
+
+The same replay recovered all six authored positions of building
+geometry 4 at event 3789. For slots 39 and 40 (geometries 6 and 5,
+respectively), no command matched the native geometry fingerprint.
+Even pooling indexed vertices from draws with the known building's
+scale and X/Z placement found none of their local positions at a common
+Y offset. This rules out their straightforward submission or batching
+at that placement in this capture.
+
+A follow-up held the scene paused at the same eye and captured the
+original view, a view aimed at the building, then the original view
+again (`c6470e7a`, frames 174/213/252). Both original views issued only
+geometry 4 (event 3784). The centered view issued all three authored
+vertex fingerprints to the same main-color target: geometries 4, 6
+and 5 at events 4814, 4818 and 4823. Geometry 4's bound model matrix
+was unchanged in all three views. Using the centered draws' bound
+model matrices and the original draw's bound view and projection,
+the maximum left-plane clip margin over the world AABB was `+73.37`
+for geometry 4, `-405.07` for geometry 6 and `-69.51` for geometry 5.
+All three margins were positive when centered. The two missing
+geometries are therefore registered and renderable, but are outside
+the original Vulkan view's left plane. This does not establish
+whether retail issues their device draws after draining the queue.
+
+The 37 earlier rigid slots (1–37) are also accounted for at the
+placement or asset level. Across the same 47 complete flushes, 30
+slots match a unique authored indoor node by exact frame translation.
+They correspond to 24 nodes; six nodes each produce two distinct
+slots at one origin.
+
+| Replay slots | Authored roles at their placements |
+|---|---|
+| 1, 9, 33–34 | 11809, the stele effect DFF |
+| 10, 18, 23, 25, 31–32 | 11063, particle 1400 |
+| 11–12, 16–17 | 10387, two particle attachments (2829, 2830) per node |
+| 13–15 | 11990, particle 2900 |
+| 19–22, 26–29 | 11847, two particle attachments (2504, 2505) per node |
+| 24, 30, 35–37 | 11777 (particle 2182), 11834 (path effect DFF), 11995 (particle 2902), respectively |
+
+Slots 2–8 have no exact map-node match. They share X/Z `(546, 2232)`
+with the recovery-point object's captured Yaobow root (NPC handle
+150, model 11753). Every native atomic local sphere center matches a
+first morph target in `EXY_huifudianxiaoguo02/03/05/06.dff`, roles
+11756–11759, across all 47 samples. In replay order those are
+`03:0`, `03:0`, `02:0`, `05:0`, `05:0`, `06:0`, `03:1` (suffix and
+zero-based geometry).
+
+PAL5's `shushanshinei.lua` creates template 3049 as handle 150 at
+`(546, 2232)` and calls `npc.CreateSE(150, 2259)`; an alternate branch
+uses template 4028/handle 61 and the same effect and position. Both
+templates use model 11753. Authored SE 2259 in both games starts the
+same six model and four particle children immediately. Against the
+retail instance's base Y of `4.046875`, all 47 complete flushes give
+the exact model-child offsets `15, 15, 10, 1, 35, 20, 15` for
+slots 2–8. Roles 11758 at offsets 1 and 35 are two separately authored
+children. Role 11757 is one child with three atomics: comparing their
+frame bases to its geometry-1 atomic disambiguates the two geometry-0
+atomics by their relative yaw of −120° and +120°. The authored frame
+and geometry assignments give atomic ordinals `2, 0, 1` for slots
+`2, 3, 8`, respectively.
+
+The turned Vulkan view in `9f19cd87` submits all seven model-effect
+draws. Bound vertex positions, child offsets and relative atomic bases
+join the draws to native source slots `8, 5, 4, 7, 6, 2, 3`, in Vulkan
+device order. The original retail eye differs in direction, so the two
+sequences establish source identity, not a same-view order comparison.
+Neither original-direction capture in the same paused bracket issues a
+draw at the recovery placement. The stock Yaobow run reports playing
+the six model children and
+skipping four non-model children (particles 2174, 2175, 2218 and
+2219); those are not part of this seven-draw join. The particle rows
+use `SRCALPHA/ONE`; 2174 is a box emitter and the other three use
+the external spline-pointlist shape. Both SE records request follow
+and stop-and-drain, but PAL5 sets the full-matrix flag on these
+children whereas PAL5Q clears it. The serialized difference is not
+a live particle-parity result.
+
+All four `Particle.tb` payloads and the three referenced
+`Model\spline` files are byte-identical across the two titles.
+The particle's stored sprite ID is one higher than the UV-list key.
+Each resolved UV entry has one frame, under `Texture\Effect\LHuiling`:
+
+| Particle | UV key | Atlas | Primary emitter shape | Source triples | Emission samples |
+|---|---:|---|---|---:|---:|
+| 2174 | 10036 | `EX_fsshuxian02` | Standard box | — | — |
+| 2175 | 10201 | `EX_shazi` | `EXY_huidianquxian.rws` | 179 | 50 |
+| 2218 | 10063 | `EX_luanyan2` | `EXY_huifudianquxian01.rws` | 55 | 30 |
+| 2219 | 10063 | `EX_luanyan2` | `EXY_huifudianquxian02.rws` | 49 | 30 |
+
+These `.rws` files each contain a named `0x29` group, a `0x0c`
+spline chunk, and an empty `0x2a` group end. The spline payload
+has its triple count at `+0x20`, form `1` at `+0x24`, then exactly
+that many finite XYZ triples from `+0x28`. The retail point-list
+initializer (PAL5 `0x65d354`, PAL5Q `0x65e134`) does not emit these
+triples directly. It loads the primary filename at disk `+0xe0`
+and builds the requested count from disk `+0x104`. It evaluates
+the spline at the sample index times the single-precision reciprocal
+of that count, not the reciprocal of count minus one. The three
+profiles select sampler mode 1 and request a direction at every
+point (`0x65d464`–`0x65d4e4` / `0x65e244`–`0x65e2c4`).
+The separately gated secondary-spline motion branch is not the
+point-list initializer. In particular 2219's filename at `+0x114`
+is not its primary emission shape even though it points to the same
+file as 2218's primary shape. Do not feed the serialized triples
+directly into the box emitter or share the point list just because
+the atlas is shared.
+
+For SE 2259, the parent and all four particle children have zero
+duration. Each child also has zero delay and repeat interval. The
+child's duration expiration branch requires a positive duration
+(PAL5 `0x668dfc`–`0x668e49`, PAL5Q `0x669d3c`–`0x669d89`);
+one second is the individual particle's authored base life, with
+a 0.2-second bias, not the emitter lifetime.
+
+All four children disable socket lookup (`+0x1c = 0`), so the
+serialized socket byte 42 is unused. The actor-bound path copies the
+owner's clump-frame matrix and applies the optional owner correction
+(`0x6640d1`–`0x66410c` / `0x664fb1`–`0x664fec`). At spawn both
+titles add the authored Y offsets `35,35,8,30` to translation in
+world axes (`0x669cef` / `0x66ac2f`, combine mode 2). Follow is
+different: PAL5's full-matrix branch transforms the offset by the
+sampled basis first and adds the result to that frame's translation
+(`0x668f73`–`0x6690f6`). PAL5Q's position-only branch adds it in
+world axes and leaves the emitter basis alone (`0x66a03d`–`0x66a094`).
+For an upright unit owner the origins agree; a tipped owner can
+distinguish the PAL5 spawn and follow conventions without using
+the socket byte. The visibility setter runs after the follow branch,
+including on updates that do not move the emitter.
+
+SE teardown with `+0xd4 = 0` transfers retirement to the particle
+manager (`0x66a506` / `0x66b4c6`). `StopAndDrain` clears the
+externally-owned marker and emission bit `0x08`; it does not
+delete the active particles. The manager still updates the emitter,
+then admits retirement only with ownership and emission cleared and
+either no live particles or no retain-live bit (`0x40`)
+(`0x6616ba`–`0x6616ff` / `0x6624cf`–`0x662514`). That bit can
+also be cleared by `StopAndDrain` when the internal standard-emitter
+field at `+0x54` is below `0.0001`. This describes the native
+retirement decision, not a measured drain time or a live capture
+of these four children. Spawn selection and draw-pass membership
+remain separate.
+
+Two other commands at the same X/Z belong to the carrier and its
+helper, not slots 2–8. Event 3854 matches the 26 positions of carrier
+role 11753. Event 3829 matches all 24 positions and 12 oriented
+triangles of SE child role 8399 (`EX_bangding.dff`) when decoded at
+the upload's 32-byte stride, not the bound 20-byte unlit layout.
+This child has a `[%]box` frame. Both retail type-3 model factories
+load it as an ordinary role (`0x663d20 -> 0x539080` in PAL5,
+`0x664c00 -> 0x5397c0` in PAL5Q). The fresh role factory builds
+the model lists at `0x539d3b` / `0x53a482`; role 8399 sets the
+`role.bin` `+0x08` list flag in both titles. Both collectors apply
+the common predicate before splitting accepted atomics into lists.
+That predicate rejects `0x40000000` in ordinary mode and requires
+`0x80000000` in alternate mode. This is an upstream admission rule,
+not a blanket replay rule: the mounted manager has sorted and append
+paths that bypass the immediate rigid wrapper, and the kind-1 replay
+callback does not repeat the flag check.
+
+Yaobow applies the helper filter to mounted roles with the ordinary
+model-list flags, preserving the child and its frame tree. A model
+with only filtered helpers remains valid when keyed color is authored,
+even though no mesh needs the tint. This matters beyond SE 2259:
+three PAL5 and nine PAL5Q type-3 records reference role 8399 with
+nonwhite or nonopaque color keys. The change does not fix the generic
+textureless vertex layout or implement the four skipped particles.
+
+The matched PAL5 Vulkan bracket `5c64f420` (frames 166/205/243)
+changed recovery-placement indexed draws from `0/9/0` to `0/8/0`.
+In the turned frame only role 8399 disappeared. The carrier and
+seven replay meshes kept their order, bound position fingerprints,
+index counts, model matrices, blend enable, and depth-write state.
+This is not a live PAL5Q draw capture or a performance measurement.
+
+All 37 captured native sort sphere centers are behind the original
+eye, with the closest at depth `-508.62`. None of the 255 main-color
+draws in retained Vulkan frame `45931114` matches any of their bound
+origins to 0.001 units, and none matches the recovery cluster even
+on X/Z alone to 0.01 units. The two known slot-50 draws were positive
+controls. A center or missing exact transform is not a full bound or
+proof that transformed descendants cannot draw. In particular,
+colocated effects remain separate native queue entries; matching a
+node or its attachments does not identify which attachment emitted
+each slot, and these observations do not permit dropping their
+native key publications.
+
+All six two-slot nodes are same-kind, bit-identical key ties. Within
+each pair, the native replay preserves raw arrival in all 47 complete
+flushes. Swapping just the two arrivals at one node in the Rust
+reference swapped exactly its two replay slots, with all other slots
+unchanged, in all 282 counterfactual replays. The node, pass and key
+alone cannot reconstruct even this fixture: a producer stream must
+retain both identities and their arrival order. The swap test does
+not identify which arrival belongs to which particle attachment.
+
+The two attachments at each node have different authored atlas
+fingerprints in both PAL5 and PAL5Q. All four use `SRCALPHA/ONE`,
+so the blend factors alone cannot distinguish the pair:
+
+| Role | Particle | Zero-based UV entry | Atlas basename | Frames |
+|---|---:|---:|---|---:|
+| 10387 | 2829 | 10146 | `EX_huowen3` | 1 |
+| 10387 | 2830 | 10145 | `EX_huoyanxulie2` | 8 |
+| 11847 | 2504 | 10043 | `EX_junyunguang` | 1 |
+| 11847 | 2505 | 11514 | `EXY_daguangyunguangdianHU` | 1 |
+
+Across all 282 native pair observations, every captured field
+except the two pointer fields agrees within each pair, including
+the full frame transform and both local and morph sphere centers.
+The second atomic is always at the first atomic's address plus
+`0x238`. That layout observation does not identify either attachment.
+The four archived Shushan traces with replay-atomic draw records
+contain 94 complete main flushes and 1,034 draw records, none
+keyed to these paired atomics or the slot-50 control. There is
+therefore no retained texture-to-native-slot join.
+
+In the paused PAL5 Vulkan camera bracket `9f19cd87` (frames
+179/218/255), the eye stayed at `(4403, 86, 2654)` and only the
+target changed. The original views submitted none of the six pairs;
+aiming at `(1040, 62, 1320)` submitted all 12 indexed sprite draws.
+The bound RGBA bytes matched the decoded authored atlas for every
+draw, with `SRCALPHA/ONE`, `LESS`, and no depth writes. Current
+Vulkan ordering is not a uniform attachment order: node 93 draws
+2829 then 2830, node 94 reverses them; nodes 71/72 draw 2504 then
+2505, and nodes 73/74 reverse them. This establishes Vulkan admission
+and attachment identity, not a native order mismatch. A matching
+retail trace must join each queued atomic to its texture or particle
+resource when it actually submits.
+
+For the same 47 Shushan flushes, inserting all producers and then
+projecting out slots 39–49 yielded the same survivor order as
+dropping those producers before insertion. The same was true in a
+broader hypothetical control also dropping slots 1–37, where the
+origin census alone does not establish draw rejection. These captures
+had unique live atomic keys and their appends all compared with zero
+distance, so neither result licenses early filtering in general.
+
+A queue regression test supplies the missing discriminator: a visible
+append shares its key with a skin replay entry that has no admitted
+draw. The skin submission still updates the shared key, so a later
+sorted rigid goes behind the append. If the skin producer is removed
+before insertion, the same rigid goes ahead of the append. Native
+queue membership and actual draw admission therefore need separate
+stages even when an observed fixture happens to give the same order.
+The discriminator is synthetic, not a captured Shushan alias.
+
+The archived PAL5Q capture supplies 48 membership samples but no keys.
+Two keyed follow-ups reached the main field flush (`0x857451`). The
+opening Mingzhou shop dialogue supplied 24 skin-only flushes: seven
+packets per flush, including two distinct instances of role 515. All
+168 placement keys matched bit-for-bit, and the reference reproduced
+every slot from the captured arrival stream. The skin producer chain
+was `0x53afb1` → `0x509c02` → `0x5068af` → `0x53ae3a` →
+`0x737467` → `0x7ab812` → `0x81385a`.
+
+The scene outside the shop supplied 24 mixed flushes: 432 sorted rigid
+entries and 312 skin packets. The reference reproduced all 744 slots
+using the captured rigid keys and recomputed all 312 skin keys
+bit-for-bit; later insertions moved 192 skin entries from their initial
+slots. All 744 arrivals had producer chains. The skin chain was the
+same as indoors; the rigid wrapper (`0x53aff0`) led to six distinct
+chains, including one through the same actor traversal and others
+through different field paths. The process timed out before the
+capture footer; the audit covers the 24 complete flush records only.
+Neither trace exercised direct append, shared live keys, or mirror
+flushes. Global sorting happened to match these samples, which does
+not establish equivalence to native insertion. This qualifies the
+sampled PAL5Q main replay, not Vulkan producer parity; it does not
+change ordering or skip exact posed bounds scans.
+
+The opt-in paused main-view probe (`YAOBOW_PAL5_SHENJIANG_REPLAY_PROBE=1`)
+restricts replay to the traced original PAL5 Shenjiang role-2 player
+clump at the staged camera and placement. It groups the nine already
+admitted members using their observed replay order and one quantized
+placement distance. The default renderer still decides admission and
+computes the exact posed boxes. Unmatched, incomplete or duplicate
+members leave the legacy list in place. The main probe runs after
+reflection bucketing and neither changes reflection ordering nor
+substitutes render states. Its insertion point is relative to the
+existing Vulkan list, not a reconstruction of the native mixed queue.
+
+The same-build disabled/enabled comparison (`port-shenjiang-f11c2c62`,
+`port-shenjiang-51fa69bd`) kept role-2 main transparent and cutout
+membership unchanged. With the probe enabled, the nine replay atomics
+were contiguous in the main bucket in retail callback order at a shared
+distance of 237.352. The other six transparent role-2 atomics retained
+their relative order. These captures did not synchronize animation or
+verify native device submission, blending, or pixels. The immediate
+phase and mirror replay still need their own scheduling work.
+
+RenderDoc follow-up (`port-shenjiang-cb8b0d69` off,
+`port-shenjiang-2fa94e8d` on) identified actual indexed commands by
+matching the bound index bytes to the authored role-2 sections. The
+captured role-2 main view submitted 26 commands in both runs. With the
+probe on, the nine replay atomics expanded to **16 consecutive indexed
+commands** in native replay order (seven pairs and two singles).
+Per-atomic Vulkan pipeline state and index count were unchanged by the
+gate. The paired depth writes and `LESS_EQUAL` comparison matched the
+attributed native replay states.
+
+The order-only probe exposed a coverage mismatch. Reading the captured
+fragment specialization constants shows that all seven first draws
+test `>=250` in Vulkan. Native disables alpha testing on the first
+draw of atomics **6, 8, and 13**; the other four first draws and all
+seven `<=250` tails agree on the comparison and threshold. Vulkan
+uses `ONE / ONE_MINUS_SRC_ALPHA` for replay RGB versus native
+`SRCALPHA / INVSRCALPHA`; Vulkan's premultiplied shader output means
+the different factor names alone do not measure a color error.
+
+The gated probe now disables the first alpha comparison for atomics
+6, 8, and 13 only, without changing their depth writes, blend factors,
+or `<=250` tails. Same-build RenderDoc captures
+(`port-shenjiang-6302def8` off, `port-shenjiang-41a9d40e` on) confirmed
+that these are the only changed role-2 main pipeline states, all 16
+replay commands remain consecutive, and the mirror commands are
+unchanged. This matches the seven native pairs' alpha comparisons, not
+the whole native renderer or final pixels.
+
+The planar mirror submitted the same four role-2 draws `[1, 2, 5, 14]`
+with or without the main gate, and none of the nine replay atomics.
+The separate original-PAL5 mirror probe
+(`YAOBOW_PAL5_SHENJIANG_MIRROR_PROBE=1`) now collects the traced role-2
+packet before main color rejection and admits members using the mirrored
+frustum, clip plane, and existing posed bounds. It uses the original
+planar target and does not enable PAL5Q harbor water resources.
+
+RenderDoc (`port-shenjiang-36f76715` off, `port-shenjiang-2a760fe2` on,
+both with the main probe off) confirmed unchanged role-2 main commands
+and four unchanged mirror cutouts. The enabled mirror adds **16
+consecutive indexed draws** for all nine replay atomics in native
+callback order. The mirrored packet distance is **236.542**, and the
+seven pairs match the recorded first/tail alpha comparisons and depth
+writes. All nine members were also visible in the main view.
+
+A second off/on RenderDoc comparison (`port-shenjiang-a45dda37` /
+`port-shenjiang-99d6d9bd`) kept the original eye and yaw but pitched the
+camera down 53 degrees. All nine members had finite, ordered posed
+AABBs and `mirror_only: true`, and none appeared in the main color
+buckets or indexed main color commands. The three existing mirror
+cutouts `[1, 5, 14]` and the role-2 main commands were unchanged. The
+mirror again added 16 consecutive indexed draws in the traced callback
+order at 236.542, with the expected alpha comparisons and depth writes
+on the seven pairs. This deliberately tilted diagnostic view verifies
+that main rejection does not prevent mirror preparation and submission.
+Neither view reconstructs retail inter-packet placement, immediate
+callbacks, or matched-pose pixels.
+
+The immediate-phase audit replays the original-camera pair
+(`port-shenjiang-36f76715` / `port-shenjiang-2a760fe2`) and joins indexed
+commands to the separate retail state samples by source atomic ordinal.
+The mirror replay gate changes none of these commands. Vulkan main
+submits all ten retail immediate members once, but splits them between
+the four cutouts `[1, 2, 5, 14]` and six transparent draws
+`[0, 3, 7, 10, 12, 17]`. A later native slot 01 trace scopes device
+calls to the main player producer (return `0x822489`) and pairs them
+with the main flush (`0x82253d`). In all 24 complete frames, the same
+role-2 packet issued ten successful nonempty indexed draws in order
+`[17, 14, 12, 10, 7, 5, 3, 2, 1, 0]` and then appeared once in the
+queue at zero-based slot 18. The nine replay members remain a separate
+sequence. The Vulkan baseline reverses 36 of the 45 pairwise orders
+among those ten immediate draws. All 2,520 main and 48 mirror queue
+slots in the new native trace replay exactly.
+
+The retail mirror immediate order is
+`[17, 14, 12, 10, 7, 5, 3, 2, 1, 0]`. Vulkan's original planar mirror
+only submits the four cutouts, in reverse relative order. The regular
+original-PAL5 planar classification excludes the six alpha-blended
+immediate members; the replay gate only supplies the nine later replay
+members. Sorting either existing list cannot recover the missing six.
+
+All ten retail immediate members write depth with `LESSEQUAL`. Retail
+disables the alpha test for the four shared mirror cutouts; Vulkan uses
+`LESS`, enables the material alpha test, and blends alpha with
+`ONE / ONE_MINUS_SRC_ALPHA` instead of retail's
+`SRCALPHA / INVSRCALPHA`. The other six retail immediate members test
+`>=200`; Vulkan main agrees on `LESS_EQUAL` depth writes, but that
+does not establish the same fragment coverage. Cull enable agrees on
+the shared draws; front-face equivalence and matched pixels were not
+tested.
+
+The separate paused `YAOBOW_PAL5_SHENJIANG_IMMEDIATE_PROBE=1` gate
+replaces that packet's legacy mirror cutouts only after collecting its
+complete, unique ten-member set. Admission still uses the mirror frustum
+and program-aware water clip with the existing object bounds. The
+ordered block uses the world cutout slot before deferred replay, not a
+recreation of retail's surrounding producer calls.
+
+In the matched-camera RenderDoc comparison (`port-shenjiang-d81fb11a`
+off / `port-shenjiang-840fd65e` on), the immediate block submitted all
+ten indexed draws consecutively in the traced order. All wrote depth
+with `LESS_EQUAL`; four disabled alpha testing and six used the
+quantized `>=200` threshold. Alpha blending used `SRC_ALPHA /
+ONE_MINUS_SRC_ALPHA` for the alpha channel; RGB remained premultiplied.
+The role-2 main commands and all 16 deferred mirror replay commands
+were unchanged. With both replay gates off (`port-shenjiang-e27f5554`),
+the same ten immediate commands still submitted, with no deferred
+role-2 mirror draws. This tests indexed submission and selected
+pipeline state, not synchronized poses or pixel equivalence.
+
+The independent paused `YAOBOW_PAL5_SHENJIANG_MAIN_IMMEDIATE_PROBE=1`
+gate moves the complete, already-admitted role-2 immediate set from the
+legacy main cutout and transparent buckets to the end of the main
+cutout slot. It carries the existing object and bounds metadata into
+that slot and does not change reflection or shadow admission. In the
+same-build RenderDoc pair (`port-shenjiang-d6c8ae06` off /
+`port-shenjiang-79532c48` on), main admitted the same 19 role-2
+objects. All ten immediate draws became consecutive and matched the
+native order, `LESS_EQUAL` depth writes, four disabled alpha tests,
+six `>=200` tests, and the sampled alpha blend factors. The 16
+later main replay commands and the mirror commands were unchanged.
+A 53-degree downward control (`port-shenjiang-78b542c6`) staged no
+main immediate draws and still admitted all nine mirror replay
+members. Poses were not synchronized between captures. This is a
+single-packet main ordering probe, not native inter-producer
+placement, matched pixels, or an exact-bounds optimization.
+
+The PAL5Q control compares only the current Vulkan buckets and the
+stock model. All 183 captured Shushan plaza deferred-mirror rows join
+one main object and retain their relative main bucket order. In Mingzhou
+arrival, only 3 of 68 join a main row; the other 65 have no captured
+main row to supply bounds. The results are consistent with Vulkan's
+admission path: it filters ordered main buckets for the mirror, then
+appends deferred mirror-only candidates. The audit never assigns a
+main distance to a mirror row. Mingzhou is the useful fixture for
+capturing mirror-only admission bounds; Shushan alone would miss that
+case. Live PAL5Q binding, opacity, readiness, selector, and producer order
+are still unverified, so neither fixture qualifies a packet sort switch.
+
+The paused deferred-mirror capture now exports the candidate AABB and
+whether it came from mirror-only admission. A new Mingzhou arrival
+capture (`mingzhou-skin-4530a1c5`) recorded 66 mirror-only rows with
+finite bounds and no main-bucket counterpart, plus three rows carried
+over from main. The Shushan plaza control (`shushan-skin-1d6354c3`)
+recorded 183 carried-over rows and no mirror-only rows. The carried-over
+bounds matched their main rows exactly in both captures, and their
+relative main order was preserved. No mirror row emitted a distance.
+This exposes the separate admission inputs without rescanning skin
+vertices or changing culling or sorting. That bucket capture does not
+expose ordered draws from the original PAL5 planar world buckets.
+
+The separate `planar_mirror_draws` trace records indexed commands at
+submission, after bucket selection and draw expansion. In the fixed-camera,
+paused original PAL5 Shenjiang fixture (`port-shenjiang-1c44fce3`),
+RenderDoc replay of the 640×400 prototype mirror found 77 indexed commands.
+The four actor-attributed commands matched their GPU ordinal and index
+count. All four were role-2 cutouts, in order `[1, 2, 5, 14]`; retail
+issued that subset in the opposite order, as part of ten immediate
+callbacks, and also issued nine separate replay callbacks. None of those
+nine replay atomics reached the Vulkan mirror. The four Vulkan commands
+wrote depth with `LESS` and used `ONE / ONE_MINUS_SRC_ALPHA` for color.
+The independent native trace showed `LESSEQUAL`,
+`SRCALPHA / INVSRCALPHA`, and alpha testing disabled for the same source
+ordinals. A sort-point change alone cannot address these differences.
+
+The mesh-section follow-up used the owned role-2 DFF and the four recorded
+Vulkan index buffers. Each of the 27 atomics has one material section.
+All 304 retail device samples across 38 phase/atomic combinations match
+the corresponding authored strip primitive count, including degenerate
+connectors. For atomics `1, 2, 5, 14`, the authored strips have
+`372, 618, 1733, 1196` primitive positions but only `272, 448, 1290, 822`
+nondegenerate triangles. The rendered Vulkan index buffers are byte-for-byte
+the serialized DFF triangle lists after widening to 32-bit indices.
+Removing strip connectors gives the same oriented face multiset as
+those lists, but a different face order. This accounts for the counts
+at the authored section level; the native trace did not read back the
+live index stream or synchronize poses. It does not resolve phase,
+blend/depth state, or pixel parity.
+
 The follow-up capture (`port-shenjiang-0dd3fa93`) adds the main opaque and
 cutout buckets. The four immediate atomics absent from the transparency
 bucket (`1, 2, 5, 14`) were all cutouts. Across those three buckets,
@@ -1906,7 +3092,243 @@ draw states and did not predict a pair for the remaining groups.
 The opacity-gated helper and multi-mesh state carryover were established
 by code inspection, not observed in this rerun.
 
-The fixture produced no deferred mirror-skin rows for the player. The
+A separate Prequel harbor device trace sampled 24 complete title
+mirrors. Before the flush, hull role `13581`
+(`Effect\LHuiling\EXW_BTHM_chuan03.dff`) issued 67 indexed draws from
+atomic 1 followed by five from atomic 0. Neither atomic entered the
+queue. All 1,728 immediate draws wrote depth with `LESSEQUAL` and
+disabled alpha testing, despite active RenderWare alpha. The two
+queued roles were `542` (`NpcP5\kaifeng\308.dff`) then `524`
+(`NpcP5\kaifeng\231.dff`). Their one and five replay atomics respectively
+each expanded into a `>=250` depth-writing head and `<=250` tail with
+depth writes disabled. All 288 replay calls succeeded. The Rust
+reference matched expansion for all 192 immediate and replay callback
+groups from the observed flags, opacity and helper (`0x6b1c00`).
+The queue reference also reproduced all 48 reflected and 432 main
+slots in that trace. The hull's many draws are mesh groups, not extra
+queue entries or split-alpha pairs. This is native title evidence,
+not a mixed gameplay mirror, Vulkan command match, or test of the
+opacity-gated helper.
+
+Two 1280×720 Vulkan captures of the Prequel title (`jiemian`, RenderDoc
+frames 772 and 2091) identify the mirror by the image actually sampled at
+the water shader's `waterReflectionMap` binding. The main and mirror
+attachments are the same size, so extent alone cannot identify the pass.
+Exact serialized index buffers identify the replay mesh groups of roles
+542 and 524. Small proxy buffers shared by multiple roles are not unique
+source evidence.
+
+Both mirrors draw `542:0` first. Role 524 follows in order `4, 3, 1, 2`
+in frame 772 and `4, 1, 2` in frame 2091; retail draws `0, 1, 2, 3, 4`
+in the sampled native fixture. Both Vulkan main passes draw all five 524
+atomics, in order `4, 3, 0, 1, 2`. Thus the order differs even on the
+common reflected members. Each identified mirror mesh still emits an
+adjacent `>=250` depth-writing head and `<=250` no-write tail, both
+blended with `LESS_EQUAL`: ten indexed calls in the first mirror and
+eight in the second.
+
+The initial raw-index check missed the hull because the shared loader
+compacts each skinned material's vertices in first-reference order.
+Applying the same remap to the authored DFF and requiring exact index and
+UV0 matches identified both hull instances in the saved Vulkan commands.
+The per-draw world origins identify ship 527 at `(7180, -40, 4245)` and ship
+528 at `(98, -34, 5439)`. Ship 527 contributes 37 sections to the sampled
+mirror in frame 772 and 56 in frame 2091; ship 528 contributes none and 21,
+respectively. The main view of frame 2091 draws all 72 sections of ship
+527. The exact matches prove that the hull was present; they do not
+explain why each missing section was not submitted to the mirror.
+
+All 1,728 native hull calls in the 24-frame device trace agree with the
+DFF BinMesh section sequence by atomic and strip primitive count. In
+Vulkan, both sampled mirrors draw the identified hull sections before the
+pedestrian replay pairs and do not split the hull sections. However, the
+port interleaves hull atomics 0 and 1 rather than completing atomic 1
+first; that difference remains after filtering the native order to just
+the matched sections. Vulkan writes depth with `LESS`; 15 of ship 527's
+37 sections in frame 772 and 23 of its 56 in frame 2091 enable alpha
+testing. Ship 528 does so for 11 of its 21 sections in frame 2091. Retail
+uses `LESSEQUAL` with no hull alpha test in the native sample.
+
+A second native run identified the submitted hull as ship 527. All 24
+complete mirrors had the same `542`, then `524` replay roles and the
+same 72 successful immediate hull calls as the first trace. At both
+hull callbacks, the packet point was exactly `(7180, -40, 4245)`,
+matching ship 527's Vulkan instance origin and distinct from ship 528's.
+The native clump root LTM and saved model root both had zero translation;
+neither is the placement to use for this join. The two native callbacks
+shared a changing local atomic LTM.
+
+The captured Vulkan slot-0 skin transform came within 0.133 world units
+in translation and 0.00015 per basis component of the nearest sampled
+native local atomic LTM. That comparison covers one transform, not
+the whole pose. The reflected eyes agreed within 0.002 world units, but
+the closest sampled forward directions still differed by 0.57 degrees
+for Vulkan frame 772 and 6.10 degrees for frame 2091. The section-count
+and pedestrian differences therefore do not establish an admission
+defect. No renderer behavior or performance changed.
+
+The follow-up sampled the actual joint uploads instead of reading a
+fixed register window at the draw. In 24 more mirrors of ship 527, the
+plain helper (`0x6b1c00`) called the palette builder (`0x6af890`). An
+initial three-register write at `c10` was initialization, not an
+influencing joint. The subsequent sparse writes used `c10 + 3 × joint`
+and covered exactly the authored active joints: 19 for atomic 1 and
+17 for atomic 0. None of those original joint IDs were 0–2.
+
+On Vulkan, exact mesh vertices and their authored weight bits identify
+the remapped GPU slots. The captured main and mirror palettes agree
+bit-for-bit for the same ship, atomic and joint within each frame.
+Frame 2091's main draw set exposes all 36 atomic/joint pairs; its mirror
+exposes 28, as does frame 772's mirror. The earlier close slot-0 match
+was not an active hull influence in either sampled mirror. Even against
+the closest of these new native frames by maximum joint translation
+error, frame 772 differs by about 53 units on the available joints and
+frame 2091 by about 1,686 units on the complete palette. These are
+unsynchronized pose differences, not evidence that either skinning
+implementation is incorrect. A synchronized admission fixture must
+match the active joint palettes as well as the reflected camera, rather
+than the ship root or a single inactive slot.
+
+An offline admission replay provided that input control without
+changing the renderer. It rebuilt the current per-material joint-box
+envelopes from the authored bind vertices, captured local joint
+matrices, instance transform, mirror frustum and water height. Against
+the Vulkan captures it reproduced all 114 identified hull submissions
+and 100 rejections by section ID across three ship/frame combinations.
+Two other sections had no captured matrix for a required joint and
+were not counted.
+
+The next 24 native mirrors captured the complete hull joint uploads,
+identity packet basis with ship 527's placement, and mirror camera
+basis and lens (view window `1.4333334 × 0.8062500`, zero offset,
+clip 10–5000). With those inputs held fixed, the Vulkan admission
+rules would keep the same 37 sections in every frame, exactly the
+set observed in Vulkan frame 772. They reject the other 35 above the
+mirror frustum's top plane, not at the water plane; native still issued
+all 72 device calls. This isolates a submission-policy difference
+without requiring a pose mismatch to explain it. The offline result
+does not establish pixel parity or require restoring off-frustum
+draws; a paired live fixture is still needed for those claims.
+
+The retail pose trace now reads the active animation clock at the
+palette builder, alongside the camera and joint uploads. Prequel's
+model seek path reads the interpolator at hierarchy `+0x20`
+(`0x5024d1`–`0x502547`); the interpolator advances time at `+0x04`
+and reads the current clip's duration at clip `+0x0c`
+(`0x40c9fa`–`0x40ca79`). Both ship 527 hull atomics reported the same
+clip and time in each of 48 retained mirrors. The clip headers match
+the installed `ting` file (4,238 keys, 3.333 seconds) and `zou` file
+(196,790 keys, 156.2 seconds). The 24 `ting` samples cover
+2.597–3.195 seconds; the 24 `zou` samples cover 4.341–4.677 seconds.
+
+Offline replay of those native inputs admits 37 sections for every
+sampled `ting` frame and 40 for every sampled `zou` frame. The top
+plane still rejects every excluded section, not the water-height test.
+The `ting` fixture has the larger minimum plane margin (4.14 units
+versus 0.18), making it the better first target for a live paired
+capture. The captured clock supplies an authored clip and seek time,
+not proof that the Vulkan pose matches: verify the rendered camera and
+all active joint matrices before comparing commands or pixels.
+
+`YAOBOW_PAL5Q_HARBOR_HULL_CAPTURE=1` is a title-only diagnostic.
+Launch Prequel without an agent and use a 1280 × 720 client. At harbor
+reveal it seeks ship 527 to the retained `ting` sample at 2.5973544
+seconds, sets the camera from the recorded mirror inputs, and runs a
+zero-delta scene step to publish the pose before freezing. It does
+not change the default rendering path or synchronize the other title
+actors, water, and effects to retail.
+
+In the fixed-input RenderDoc capture, the reflection sampled by the
+water drew exactly the 37 predicted hull sections, with no extras or
+omissions. The bound mirror eye was within 0.00033 world units of
+retail, and the maximum basis-component difference was 0.000037.
+Matching the authored joint IDs to GPU slots recovered all 36 active
+atomic/joint pairs from the bound palettes, including eight joints
+loaded in the atomic 0 palette but not referenced by its surviving
+mirror sections. The largest joint translation difference was 0.118
+world units; projecting 8,458 vertices inside both views gave at most
+0.032 pixel of displacement. This compares projected geometry, not
+rendered pixel colors or bit-identical pose math.
+
+The fixed-input Vulkan baseline still interleaves the two atomics
+(34 sections from atomic 1 and three from atomic 0). All 37 draw with
+depth-writing `LESS`; 15 enable alpha test. Retail runs atomic 1 then
+atomic 0, with depth-writing `LESSEQUAL` and alpha test disabled.
+Set `YAOBOW_PAL5Q_HARBOR_HULL_IMMEDIATE_PROBE=1` alongside the fixed
+capture switch to test that callback policy. The probe requires the
+complete attributed 72-section hull, but only moves its already-admitted
+mirror draws to the end of the reflected world, before sun and queued
+skin replay. It uses authored material indices to preserve the measured
+BinMesh order, without restoring the 35 off-frustum draws or changing
+main-view state. This placement does not reproduce the hull's order
+relative to every native world producer.
+
+Same-build RenderDoc frames 1323 (off) and 1338 (on) retained the same
+37 mirror sections, bound camera and all 36 active atomic/joint pairs.
+With the probe on, all 34 admitted atomic 1 sections precede the three
+atomic 0 sections in authored material order. All 37 use depth-writing
+`LESSEQUAL`, no alpha test, and blending (`ONE`/`INVSRCALPHA` for
+premultiplied RGB, `SRCALPHA`/`INVSRCALPHA` for alpha). The 50 main hull
+draws retained their membership and state; the ten identifiable
+reflected pedestrian draws retained their sequence.
+
+The independent launches differed at 37,847 RGB pixels across the
+mirror, so that comparison does not isolate the callback change. Within
+frame 1338, the contiguous hull draws changed 24,612 RGB pixels and
+1,942 alpha pixels relative to the attachment immediately before the
+packet. Alpha started at 255 everywhere and reached a minimum of 156.
+The attachment after the packet was byte-identical to the texture
+sampled by the water in that frame. This measures the probe-on hull's
+contribution, not the difference between callback policies on identical
+inputs or parity with retail pixels.
+
+For a same-process comparison, set both hull capture switches to `1`
+and set `YAOBOW_PAL5Q_HARBOR_HULL_PROBE_CONTROL` to an absolute path
+to a text file. Once the harbor has frozen, replace the file with
+`off` (baseline), `order` (move the packet and sort it with legacy
+draw state), `depth` (same order, change only to `LESSEQUAL`),
+`untested` (also disable the material alpha test, retaining the legacy
+blend state), or `full` (also apply the callback blend policy).
+Bracket the experiment with `off` captures to check
+whether the sampled reflection stays stable. Without the control file
+option the immediate probe still runs in full mode.
+
+One frozen process produced frames 1373 (`off`), 1410 (`order`),
+1447 (`full`), and 1486 (`off`). The two baseline mirror textures
+were byte-identical. Moving and sorting the packet with legacy state
+changed 317 RGB pixels and no alpha pixels. Applying immediate state
+to that same ordered packet changed a further 605 RGB pixels and
+1,942 alpha pixels relative to `order`. The total baseline-to-full
+change was 920 RGB pixels and 1,942 alpha pixels. Both relocated
+packets started from byte-identical color and depth, and their
+post-packet color was exactly what the water sampled. All modes
+retained the same 37 hull sections, camera, active palettes, 50 main
+hull draws and identifiable pedestrian sequence. This separates
+ordering/placement from the combined raster state; it does not
+isolate depth comparison, discard, and blending individually, or
+establish retail pixel parity.
+
+A second frozen process bracketed `order`, `depth`, `untested`, and
+`full` (frames 1408, 1444, 1477, and 1509) with byte-identical `off`
+captures. The four ordered packets retained the same 37 sections and
+started from identical color and depth. With order and placement fixed:
+
+| Change | RGB pixels | Alpha pixels | Post-packet depth texels |
+|---|---:|---:|---:|
+| `LESS` to `LESSEQUAL` | 1 | 0 | 0 |
+| Disable the material alpha test, retain legacy blending | 604 | 0 | 1,815 |
+| Apply immediate blending | 0 | 1,942 | 0 |
+
+The depth comparison changed green and blue by one byte at `(364, 6)`.
+Immediate blending changed only attachment alpha in this fixture and
+left it at 156–255. The harbor water paths sample mirror RGB directly;
+even the generic fallback's alpha threshold of 0.5 would not be crossed
+by these samples. This is a staged comparison at one pose, not a
+factorial test of state interactions, a retail pixel comparison, or a
+reason to change default ordering or bounds.
+
+The original PAL5 fixture's baseline produced no deferred mirror-skin
+rows for the player. The
 port only supplies `FullWaterPass` to PAL5Q; original PAL5 water uses
 the fallback quad and material mode `0`, below the full-water eligibility
 test (`> 2.5`). Mode `2.5` is for an authored Prequel mesh without a full pass.
@@ -2839,6 +4261,147 @@ updated draw samples, not distinct meshes or observed false culls.
 The comparison rejects direct reuse of the stored sphere in the current
 pose space; it does not qualify a different coordinate mapping or a
 clip-wide conservative bound.
+
+The live per-joint envelope that Vulkan already computes for coarse
+admission contained every sampled exact weighted alpha AABB over 60
+fixed-camera steps: **3,221/3,221** in Mingzhou arrival (`13e6ce78`) and
+**12,286/12,286** in Shushan plaza (`c89f4c3d`), with no invalid comparisons.
+Unlike the authored sphere, this envelope uses the current palette.
+It can be loose: the process-wide maximum outward face slack was about
+51 local units in the Mingzhou run and 484 in the Shushan run, including
+frames outside the interval. Do not substitute it wholesale: containment
+prevents false rejection but does not prevent extra admissions. A
+candidate refinement is to skip a scan only where the envelope makes
+every applicable pass test decisive, with the exact path retained for
+boundary cases, unsupported bounds and any remaining exact consumers.
+The containment census does not estimate that hit rate or remove scans.
+
+A separate decision census ran alongside the exact path over another
+60 fixed-camera steps. It counted only newly scanned weighted-alpha
+objects and compared decisive coarse decisions against the exact
+world AABBs. At Mingzhou arrival (`cfa934c3`), the coarse envelope
+settled every applicable test for **2,700/3,240** scans (83.3%);
+at Shushan plaza (`3ac5d623`), it settled **12,030/12,209** (98.5%).
+Neither run had invalid bounds or a disagreement on a decisive test.
+Both exercised the mirror for every sample. Mingzhou had 180 ambiguous
+main tests and 480 ambiguous mirror tests (with overlap); Shushan
+had 179 ambiguous mirror tests and no ambiguous main tests. No sampled
+shadow test fell back to the exact color AABB, so these runs do not
+qualify that fallback. These are counts of scans, not vertex-weighted
+work or an FPS estimate. The current sort input still uses the exact
+centroid, and the census leaves all bounds and submission behavior intact.
+
+The census also reports vertex-weighted totals before optional
+deduplication. Over 60 fixed-camera steps, decisive samples represented
+**6,445,811/7,662,299 vertices (84.12%)** at Mingzhou arrival
+(`8d82e797`) and **16,325,571/16,471,491 (99.11%)** at Shushan plaza
+(`3f161846`). There were no invalid bounds or decisive disagreements.
+Neither run exercised a live color-AABB shadow fallback. These are
+sample weights, not avoided scans or measured frame-time savings.
+
+The census now records the bound selected by the actual caster
+admission path, before its cascade result. The `mesh.skin_bound_proof_shadow_`
+counters distinguish `color` (the fallback), `separate` (shadow pose or
+billboard bounds), `unknown` (conservatively admitted by the bounds test),
+and `no_candidate` (no cascade admission for this sample). Their sum
+accounts for every sampled scan, including invalid envelope samples.
+`shadow_tests` counts only color fallbacks compared with the envelope.
+An unknown separate bound does not trigger a color fallback.
+
+Three PAL5Q runs used the source counters over 60 fixed-camera steps
+each. The counts distinguish an unused color fallback from a run
+that did not exercise caster admission at all:
+
+| View and shadow path | Exact scans | Separate bounds | No candidate |
+|---|---:|---:|---:|
+| Shushan plaza, default (`cac7a6bf`) | 12,176 | 6,958 | 5,218 |
+| Shushan plaza, forced CPU first-joint (`ce9027cb`) | 12,276 | 6,960 | 5,316 |
+| Mingzhou arrival, default (`ab3ad942`) | 3,238 | 3,238 | 0 |
+
+No sample had unknown bounds or used the color fallback. These were
+separate runs at fixed cameras, not synchronized pose comparisons.
+The loader opts PAL5 skinned components into first-joint shadows, and
+the current weighted color path requires that opt-in. When an ordinary
+weighted object requests a shadow update, both the GPU first-joint
+path and its CPU fallback publish their own caster bounds. A different
+camera angle or forcing CPU skinning is therefore not a sufficient
+way to exercise the color fallback. This does not rule it out for
+other material or pose paths; a deliberate runtime fixture would
+qualify the engine fallback, not establish that retail or a stock map
+uses it.
+
+A synthetic color-AABB shadow control puts two exact boxes
+inside one coarse box on opposite sides of a cascade edge. The coarse
+test must defer to the exact box; the exact test admits only one caster.
+The Vulkan weighted-color readback test also routes a real Vulkan
+weighted-alpha object with no separate caster bound through the
+production cascade candidate code. One cascade admits the object;
+the other intersects only the coarse envelope and rejects the exact
+color box. Both early and deferred cascade admission produce the
+same lists. This verifies the engine fallback, not shadow-map pixels
+or the presence of that caster path in a stock map. Outside of
+admission and transparent sorting, Vulkan can also use a centroid as a
+fallback for instance light selection. The PAL5 skin programs do not opt
+into that path; an eventual generic scan bypass must still exclude or
+preserve that use. The weighted skin path also invalidates the rigid
+producer bounds cache, so it must not begin publishing reusable rigid
+bounds as part of this optimization.
+
+The consumer audit distinguishes the per-palette scan result from
+per-view admission. `set_weighted_skin` publishes both the local AABB
+and its midpoint, once per applied color palette revision. Current
+Vulkan reads fall into three groups:
+
+| Consumer | Requirement for a future scan bypass |
+|---|---|
+| Main, mirror and shadow admission | Keep decisions independent for each view. The mirror also tests its water clip plane. When an eligible caster has no separate shadow-bound source, the cascade test falls back to the color AABB. A present source with unknown bounds is not the same as no source. |
+| Centroid-dependent rendering | Preserve legacy transparent order outside native replay and the explicit centroid comparator control. Generic water-plane/nearest-water selection and instance-light sampling can use the midpoint; exclude those consumers unless their exact value is preserved. The PAL5 weighted skin programs are neither water surfaces nor instance-light programs. |
+| Bounds exposed outside admission | Main/mirror captures expose world bounds and main distance metadata. The generic editor also reads `RenderObject::local_aabb` for scene framing. Keep exact diagnostic values when requested or label bounds by provenance; do not silently publish an envelope as the previous exact result or populate the static/rigid caches with it. |
+
+An admitted or rejected envelope is a decision for a particular view,
+not an exact bound for that palette revision. A second view can need
+the exact box without advancing the pose. A first-view bypass must
+leave exact bounds unmaterialized, not mark them current merely
+because the GPU palette is current; a later ambiguous view needs
+access to that same palette for the exact scan. Qualify this with a
+frozen camera bracket whose first view is decisive and second view is
+ambiguous. For the live caster prerequisite, setting
+`RADIANCE_CPU_SHADOW_SKINNING` alone is not a fallback control:
+the CPU first-joint path publishes a separate shadow bound too.
+Verify that an eligible live caster actually reaches the cascade
+test without either shadow-bound source. No current render path
+is changed by this audit.
+
+`RADIANCE_SKIN_BOUNDS_BRACKET=1` logs main-frustum verdicts when the
+frustum changes. For deferred skin in an active mirror, it also logs
+the mirrored frustum and clip-plane verdict alongside actual mirror
+list membership. It derives the envelope from the render object's
+already published weighted palette, so it can observe a new view
+without requiring a new pose write. It does not substitute the
+envelope for the exact box.
+
+At PAL5Q Shushan plaza (`c411e055`), a paused sweep first warmed
+pending pose publications. Six subsequent A/B/A brackets kept the
+eye fixed and yawed by −15°, −12°, +12°, +27°, +33°, and +36°.
+Across the brackets, 15 distinct objects changed from a decisive
+main-frustum verdict to an ambiguous envelope verdict. Six were
+outside the frustum according to the exact box. Each object retained
+its palette and both world boxes, the original verdict returned on
+restoring the camera, and the exact-scan call count did not increase
+during any of the repeated brackets. This qualifies the same-pose
+main-frustum case; it is not a mirror or cascade fixture and does
+not demonstrate a scan bypass.
+
+The separate Shushan mirror bracket (`cd3017d2`) kept the pose, eye,
+water plane, and clip height 3251 unchanged and varied only the yaw
+(−24°, +21°, −24° relative to the plaza view). Three deferred skin
+objects went from a decisive verdict to an ambiguous envelope; the
+exact box rejected one at +21°, and the renderer omitted it from
+the deferred mirror list until the original view was restored. The
+exact verdict matched actual membership for all 582 sampled rows.
+The same palettes and boxes were used, with no additional exact scans
+during the bracket. This qualifies a mirror-frustum fallback with a
+fixed clip plane, not a clip-height transition or a shadow result.
 
 Paused, same-process off/on/off captures now cover three exterior maps.
 All captures matched pixel for pixel with unchanged actor-pose inventories.
