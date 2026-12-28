@@ -1985,6 +1985,14 @@ impl EftCombatPlayer {
     }
 
     #[cfg(test)]
+    pub(in crate::openpal4) fn test_tag_distance_clip(&self, tag: &str) -> Option<f32> {
+        self.active
+            .iter()
+            .find(|instance| instance.tag.as_deref() == Some(tag))
+            .map(|instance| instance.effect.distance_clip)
+    }
+
+    #[cfg(test)]
     pub(in crate::openpal4) fn tag_root_frame(&self, tag: &str) -> Option<Mat44> {
         self.active
             .iter()
@@ -2170,7 +2178,7 @@ impl EftCombatPlayer {
             position,
             true,
             EftLifetime::Script(repeats),
-            EftRootPlacement::Facing,
+            EftRootPlacement::FacingUnclipped,
             scene,
             loader,
         )
@@ -2192,7 +2200,7 @@ impl EftCombatPlayer {
             position,
             true,
             EftLifetime::Script(repeats),
-            EftRootPlacement::Facing,
+            EftRootPlacement::FacingUnclipped,
             scene,
             loader,
         )
@@ -10316,12 +10324,15 @@ mod tests {
         );
         let mut player = EftCombatPlayer::new();
         assert!(player.play_script_effect("H_190", 2, position, &scene, &loader));
+        let (_, authored) = loader.acquire_effect_script("H_190").unwrap();
+        assert_eq!(authored.distance_clip, 1.0);
         let mut starts = 0;
         let mut playing = false;
         for _ in 0..1800 {
             let Some(root) = player.active.first() else {
                 break;
             };
+            assert_eq!(root.effect.distance_clip, 0.0);
             let actual = Transform::from_matrix(root_effect_frame(root)).position();
             assert_eq!(
                 [actual.x, actual.y, actual.z],
