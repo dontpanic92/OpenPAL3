@@ -1,7 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
-use radiance::{comdef::IUiHost, ui::UiPointer};
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
@@ -11,8 +14,10 @@ use super::{
     ui_action::ui_action,
 };
 
+mod inventory_controls;
 mod inventory_rows;
-use inventory_rows::{InventoryRows, ROW_HEIGHT};
+use inventory_controls::{EquippedSlot, InventoryClick, InventoryControls};
+use inventory_rows::InventoryRows;
 
 const TABS: [&str; 7] = [
     "Role",
@@ -23,6 +28,8 @@ const TABS: [&str; 7] = [
     "Task",
     "System",
 ];
+const HELP: u32 = TABS.len() as u32;
+const CLOSE: u32 = HELP + 1;
 const PROPERTY: [&str; 6] = [
     "NewProp",
     "PropCure",
@@ -56,7 +63,6 @@ struct State {
     marked: i32,
     detail: i32,
     previous: i32,
-    held: i32,
     mouse: bool,
     guard: bool,
     header: i32,
@@ -81,7 +87,6 @@ impl Default for State {
             marked: 0,
             detail: 0,
             previous: -1,
-            held: -1,
             mouse: false,
             guard: true,
             header: 0,
@@ -114,6 +119,8 @@ pub(crate) struct Pal4GameMenu {
     help: ComRc<super::comdef::IPal4HelpWindow>,
     titles: Vec<Sprite>,
     role_names: Vec<Sprite>,
+    toolbar: RefCell<UiTree>,
+    inventory_controls: RefCell<InventoryControls>,
     inventory_rows: RefCell<InventoryRows>,
     state: RefCell<State>,
 }
@@ -183,6 +190,29 @@ impl Pal4GameMenu {
             .iter()
             .map(|image| equipment.sprite("zi0", image))
             .collect();
+        let inventory_controls = InventoryControls::new(&properties, &equipment);
+        let tabs = NativeLayout(layouts[4].clone());
+        let toolbar = UiTree::from_roots(
+            [
+                hit_button(
+                    HELP,
+                    "btnHelp",
+                    NativeLayout(layouts[6].clone()).rect("btnHelp"),
+                ),
+                hit_button(
+                    CLOSE,
+                    "btnClose",
+                    NativeLayout(layouts[5].clone()).rect("btnClose"),
+                ),
+            ]
+            .into_iter()
+            .chain(
+                TABS.into_iter()
+                    .enumerate()
+                    .map(|(i, name)| hit_button(i as u32, name, tabs.rect(name))),
+            )
+            .collect(),
+        );
         ComRc::from_object(Self {
             game,
             input,
@@ -198,6 +228,8 @@ impl Pal4GameMenu {
             help,
             titles,
             role_names,
+            toolbar: RefCell::new(toolbar),
+            inventory_controls: RefCell::new(inventory_controls),
             inventory_rows: RefCell::new(InventoryRows::new()),
             state: RefCell::new(State::default()),
         })
@@ -207,26 +239,41 @@ impl Pal4GameMenu {
         NativeLayout(self.layouts[index].clone())
     }
 
-    fn hit(
+    fn toolbar_click(
         &self,
-        state: &mut State,
-        key: i32,
-        rect: Rect,
-        enabled: bool,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        let over = rect.contains(x, y);
-        if enabled && press && over {
-            state.held = key;
+        ui: &ComRc<IUiHost>,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        tab: i32,
+        blocked: bool,
+    ) -> Option<u32> {
+        let mut toolbar = self.toolbar.borrow_mut();
+        if blocked {
+            toolbar.reset_pointer();
+            return None;
         }
-        enabled && release && over && state.held == key
+        for node in toolbar.roots_mut() {
+            node.enabled = match node.id {
+                HELP => tab != 6,
+                CLOSE => true,
+                id => self.game.tab_enabled(id as i32),
+            };
+        }
+        let (_, events) = toolbar.update_frame(ui, origin, [scale; 2], pointer, None);
+        if !pointer.released {
+            return None;
+        }
+        events.into_iter().find_map(|event| match event {
+            UiEvent::Clicked { id, .. } => Some(id),
+            _ => None,
+        })
     }
 
     fn reset(&self, state: &mut State) {
         self.actions.reset();
+        self.toolbar.borrow_mut().reset_pointer();
+        self.inventory_controls.borrow_mut().reset();
         self.inventory_rows.borrow_mut().reset();
         self.shell.reset_state(self.game.active_tab());
         self.shell.clear_saved();
@@ -236,7 +283,6 @@ impl Pal4GameMenu {
         }
         state.category = -1;
         state.selected = 0;
-        state.held = -1;
         state.header = 0;
         state.focus = -1;
         state.highlight = -1;
@@ -264,8 +310,10 @@ impl Pal4GameMenu {
         let portable = tab == 6 && self.game.portable_save_active();
         if portable {
             self.actions.reset();
+            self.shell.clear_scroll();
+            self.toolbar.borrow_mut().reset_pointer();
+            self.inventory_controls.borrow_mut().reset();
             self.inventory_rows.borrow_mut().reset();
-            state.held = -1;
             state.guard = true;
             state.dragging = false;
         } else {
@@ -301,6 +349,8 @@ impl Pal4GameMenu {
         state.focus = -1;
         state.highlight = -1;
         if self.game.active_tab() == 2 {
+            self.shell.clear_scroll();
+            self.inventory_controls.borrow_mut().reset();
             self.inventory_rows.borrow_mut().reset();
             state.selected = 0;
             state.hovered = if self.game.inventory_count(2, state.category) > 0 {
@@ -325,6 +375,7 @@ impl Pal4GameMenu {
         if self.actions.rebuild_list() {
             self.actions.set_rebuild_list(false);
             if self.actions.tab() == tab {
+                self.shell.clear_scroll();
                 self.inventory_rows.borrow_mut().reset();
                 state.selected = 0;
                 state.hovered = if count > 0 { 0 } else { -1 };
@@ -401,6 +452,9 @@ impl Pal4GameMenu {
     }
 
     fn open_actions(&self, state: &State, tab: i32, id: i32, x: f32, y: f32) {
+        self.shell.clear_scroll();
+        self.toolbar.borrow_mut().reset_pointer();
+        self.inventory_controls.borrow_mut().reset();
         self.inventory_rows.borrow_mut().reset();
         if tab == 1 {
             self.capture(state);
@@ -600,13 +654,23 @@ impl Pal4GameMenu {
         scale: f32,
     ) {
         let art = if tab == 1 { self.art(1) } else { self.art(2) };
-        if tab == 2 {
-            for (i, slot) in SLOTS.iter().enumerate() {
-                if self.game.equipped_item(state.role, i as i32) <= 0 {
+        let equipment = (tab == 2).then(|| {
+            let handles = self
+                .game
+                .inner::<super::menu_state::Pal4MenuState>()
+                .equipped_handles(state.role);
+            std::array::from_fn(|i| EquippedSlot {
+                id: self.game.equipped_item(state.role, i as i32),
+                handle: handles[i],
+            })
+        });
+        if let Some(items) = equipment {
+            for (i, (slot, item)) in SLOTS.iter().zip(items).enumerate() {
+                if i == 0 || item.id <= 0 {
                     continue;
                 }
                 let r = art.rect(slot);
-                if i != 0 && r.contains(x, y) {
+                if r.contains(x, y) {
                     if x != state.pointer[0] || y != state.pointer[1] {
                         state.highlight = -1;
                     }
@@ -622,28 +686,28 @@ impl Pal4GameMenu {
                         }
                     }
                 }
-                if self.hit(state, 2600 + i as i32, r, i != 0, x, y, press, release) {
-                    self.unequip(state, i as i32);
-                }
             }
         }
-        let categories = if tab == 1 { &PROPERTY } else { &EQUIPMENT };
-        for (i, name) in categories.iter().enumerate() {
-            if self.hit(
-                state,
-                2200 + i as i32,
-                art.rect(name),
-                true,
-                x,
-                y,
-                press,
-                release,
-            ) {
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        let (over_controls, click) =
+            self.inventory_controls
+                .borrow_mut()
+                .update(ui, [ox, oy], scale, pointer, equipment);
+        match click {
+            Some(InventoryClick::Filter(category)) => {
+                self.shell.clear_scroll();
                 state.header = 0;
                 state.focus = -1;
                 state.highlight = -1;
                 self.inventory_rows.borrow_mut().reset();
-                state.category = i as i32 - 1;
+                state.category = category;
                 state.selected = 0;
                 state.first = 0;
                 state.scroll = 0.;
@@ -656,36 +720,15 @@ impl Pal4GameMenu {
                 state.detail = 0;
                 state.dragging = false;
             }
+            Some(InventoryClick::ChangeRole(direction)) => self.next_role(state, direction),
+            Some(InventoryClick::Unequip(slot)) => self.unequip(state, slot),
+            None => {}
         }
         if tab == 1 {
             if let Some(sprite) = self.titles.get((state.category + 1) as usize) {
                 sprite.draw(ui, art.rect("PropertyText"), ox, oy, scale);
             }
         } else {
-            if self.hit(
-                state,
-                2300,
-                art.rect("BtnLeftArrow"),
-                true,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                self.next_role(state, -1);
-            }
-            if self.hit(
-                state,
-                2301,
-                art.rect("BtnRightArrow"),
-                true,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                self.next_role(state, 1);
-            }
             if let Some(sprite) = self.role_names.get(state.role as usize) {
                 if sprite.texture() != 0 {
                     sprite.draw(ui, art.rect("StaticRoleName"), ox, oy, scale);
@@ -713,6 +756,7 @@ impl Pal4GameMenu {
         };
         let page = if tab == 2 { 4 } else { 6 };
         state.scroll = self.shell.scroll_input(
+            ui.clone(),
             tab,
             count,
             state.scroll,
@@ -728,28 +772,29 @@ impl Pal4GameMenu {
             state.scroll = state.scroll.clamp(0., self.shell.scroll_limit(tab, count));
             state.first = self.shell.scroll_first(tab, count, state.scroll);
         }
-        let over = !state.dragging
-            && Rect {
-                x: list.x,
-                y: hit.y,
-                w: list.w - 32.,
-                h: hit.h,
-            }
-            .contains(x, y);
+        let over =
+            !over_controls && !state.dragging && Pal4MenuShell::list_row_hover(list).contains(x, y);
         if press && over {
             state.marked = 0;
         }
-        if over && (x != state.pointer[0] || y != state.pointer[1]) {
-            let hovered = self.shell.row_at(tab, state.first, state.scroll, x, y);
-            if hovered >= 0 && self.row(state, tab, hovered) > 0 {
-                if state.hovered != hovered {
-                    state.detail = 0;
+        let moved = x != state.pointer[0] || y != state.pointer[1];
+        let end = (state.first + page + 2).min(count);
+        if over && (moved || press) {
+            let pointed = self.shell.row_at(tab, state.first, state.scroll, x, y);
+            if pointed >= state.first && pointed < end {
+                let id = self.row(state, tab, pointed);
+                if id > 0 {
+                    if press {
+                        state.marked = id;
+                    }
+                    if moved && state.hovered != pointed {
+                        state.detail = 0;
+                        state.hovered = pointed;
+                    }
                 }
-                state.hovered = hovered;
             }
         }
         let mut marked = -1;
-        let end = (state.first + page + 2).min(count);
         let mut cells = Vec::with_capacity(end.saturating_sub(state.first).max(0) as usize);
         for index in state.first..end {
             let id = self.row(state, tab, index);
@@ -764,30 +809,19 @@ impl Pal4GameMenu {
             if id <= 0 {
                 continue;
             }
-            let bounds = Rect {
-                x: list.x,
-                y: hit.y + index as f32 * ROW_HEIGHT - state.scroll,
-                w: list.w - 32.,
-                h: ROW_HEIGHT,
-            };
-            if over && bounds.contains(x, y) && press {
-                state.marked = id;
-            }
             if state.marked == id {
                 marked = index;
             }
         }
         let pointer = if state.dragging {
             UiPointer::disabled()
-        } else {
+        } else if over_controls {
             UiPointer {
-                x: ox + x * scale,
-                y: oy + y * scale,
                 down,
-                clicked: press,
-                released: release,
-                ..UiPointer::default()
+                ..UiPointer::disabled()
             }
+        } else {
+            pointer
         };
         let row_clicked = self.inventory_rows.borrow_mut().clicked(
             ui,
@@ -1164,6 +1198,7 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
             let release = !down && state.mouse && !state.guard;
             state.guard = false;
             if tab < 0 && !help {
+                self.toolbar.borrow_mut().reset_pointer();
                 let event = self.hud.paint(
                     ui.clone(),
                     ui.mouse_pos_x(),
@@ -1192,9 +1227,6 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                     state.minimap = !state.minimap;
                 }
                 state.mouse = down;
-                if !down {
-                    state.held = -1;
-                }
                 return;
             }
         }
@@ -1236,6 +1268,7 @@ impl Pal4GameMenu {
         let release = !down && state.mouse && !state.guard;
         state.guard = false;
         if self.game.field_save_active() {
+            self.toolbar.borrow_mut().reset_pointer();
             self.system
                 .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
             self.sync(&mut state);
@@ -1243,6 +1276,7 @@ impl Pal4GameMenu {
             return;
         }
         if tab < 0 {
+            self.toolbar.borrow_mut().reset_pointer();
             if self.help.active() {
                 self.help
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
@@ -1266,6 +1300,21 @@ impl Pal4GameMenu {
                 || (tab == 4 && self.forging.captures_input())
                 || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
             let toolbar_blocked = blocked || portable;
+            let click = self.toolbar_click(
+                ui,
+                [ox, oy],
+                scale,
+                UiPointer {
+                    x: ui.mouse_pos_x(),
+                    y: ui.mouse_pos_y(),
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                tab,
+                toolbar_blocked,
+            );
             let ix = if toolbar_blocked { -1. } else { x };
             if tab != 6 || portable {
                 if let Some(layout) = &self.layouts[6] {
@@ -1287,16 +1336,7 @@ impl Pal4GameMenu {
                         state.clock,
                     );
                 }
-                if self.hit(
-                    &mut state,
-                    2004,
-                    self.art(6).rect("btnHelp"),
-                    !toolbar_blocked,
-                    x,
-                    y,
-                    press,
-                    release,
-                ) {
+                if click == Some(HELP) {
                     self.help.open(match tab {
                         0 => 2,
                         1 => 3,
@@ -1402,35 +1442,15 @@ impl Pal4GameMenu {
                     scale,
                 );
             }
-            if self.hit(
-                &mut state,
-                2001,
-                self.art(5).rect("btnClose"),
-                !toolbar_blocked,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                self.game.close();
-                self.sync(&mut state);
-            }
-            for (t, name) in TABS.iter().enumerate() {
-                if !toolbar_blocked
-                    && self.hit(
-                        &mut state,
-                        2100 + t as i32,
-                        self.art(4).rect(name),
-                        self.game.tab_enabled(t as i32),
-                        x,
-                        y,
-                        press,
-                        release,
-                    )
-                    && self.game.open(t as i32)
-                {
+            match click {
+                Some(CLOSE) => {
+                    self.game.close();
+                    self.sync(&mut state);
+                }
+                Some(id) if id < HELP && self.game.open(id as i32) => {
                     self.reset(&mut state);
                 }
+                _ => {}
             }
             match tab {
                 6 => {
@@ -1572,10 +1592,20 @@ impl Pal4GameMenu {
         }
         state.mouse = down;
         state.pointer = [x, y];
-        if !down {
-            state.held = -1;
-        }
     }
+}
+
+fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
+    UiNode::new(
+        id,
+        name,
+        UiRect::new(rect.x, rect.y, rect.w, rect.h),
+        ControlKind::Button {
+            selected: false,
+            hover_sound: None,
+            click_sound: None,
+        },
+    )
 }
 
 fn play_time(seconds: i32) -> String {
@@ -1655,7 +1685,9 @@ impl super::comdef::IPal4ScriptFactoryImpl for Pal4NativeFactory {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
+        gameplay::{
+            CharacterStats, EquipmentType, GameplayCatalog, LevelDefinition, RoleDefinition,
+        },
         menu_state::Pal4MenuState,
         session::Pal4Session,
     };
@@ -1778,7 +1810,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn stock_inventory_click_uses_hover_and_paints_cells_before_scrollbar() {
+    fn stock_inventory_preserves_hover_paint_and_control_routing() {
         use super::super::common_dialog::MenuDialogs;
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
@@ -1811,6 +1843,10 @@ mod tests {
                 "PropertyWindow.xml",
                 "EquipmentWindow.xml",
                 "CommonDialog.xml",
+                "sysToolBar.xml",
+                "frameToolbar.xml",
+                "gameInfo.xml",
+                "HelpWindow.xml",
             ]
             .iter()
             .any(|name| path.ends_with(name))
@@ -1967,5 +2003,194 @@ mod tests {
         assert_eq!(game.item_quantity(added), 0);
         menu.render(ui.clone(), 0.);
         assert_eq!(panel.row(&panel.state.borrow(), 1, 0), previous);
+
+        let center = |tab, name| {
+            let r = panel.art(tab).rect(name);
+            assert!(r.w > 0. && r.h > 0., "{name} has no hit rectangle");
+            (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        };
+        let (filter_x, filter_y) = center(1, "PropCure");
+        move_pointer(row_x, row_y);
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        move_pointer(filter_x, filter_y);
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        assert_eq!(panel.state.borrow().category, -1);
+        assert!(!panel.actions.active());
+        click(filter_x, filter_y);
+        assert_eq!(panel.state.borrow().category, 0);
+        assert_eq!(panel.state.borrow().scroll, 0.);
+        let filtered = panel.row(&panel.state.borrow(), 1, 0);
+        assert_eq!(catalog.properties[&filtered].category, 0);
+
+        for item in catalog
+            .properties
+            .values()
+            .filter(|item| item.category == 0 && game.item_quantity(item.id) == 0)
+            .take(12)
+        {
+            session
+                .borrow_mut()
+                .state_mut()
+                .add_property(item.id, 1, &catalog)
+                .unwrap();
+        }
+        let (_, authored_hit, _, _, _) = Pal4MenuShell::list_geometry(list);
+        let frame_x = list.x + 1.;
+        let left = list.x + 3.;
+        let first_visible_y = authored_hit.y + 1.;
+        move_pointer(left, first_visible_y);
+        recording.set_mouse_wheel(-0.5);
+        menu.render(ui.clone(), 0.);
+        recording.set_mouse_wheel(0.);
+        let fraction = panel.state.borrow().scroll;
+        assert!((fraction - authored_hit.h * 0.05).abs() < 0.001);
+        assert!(fraction > 1. && fraction < 26.);
+        assert_eq!(panel.state.borrow().first, 0);
+        let top = panel.row(&panel.state.borrow(), 1, 0);
+        click(left, authored_hit.y - 1.);
+        assert!(
+            !panel.actions.active(),
+            "the clipped part of the row is not clickable"
+        );
+        click(frame_x, first_visible_y + 27.);
+        assert_eq!(panel.state.borrow().hovered, 1);
+        assert!(
+            !panel.actions.active(),
+            "the native left frame allows hover but not popup clicks"
+        );
+        click(left, first_visible_y);
+        assert_eq!(panel.actions.item(), top);
+        assert!(panel.actions.cancel());
+
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        recording.set_mouse_wheel(-2.);
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        recording.set_mouse_wheel(0.);
+        assert!(panel.state.borrow().first > 0);
+        assert!(
+            !panel.actions.active(),
+            "wheel rebinding cancels the row release"
+        );
+
+        move_pointer(left, authored_hit.y - 1.);
+        menu.render(ui.clone(), 0.);
+        recording.calls.borrow_mut().clear();
+        move_pointer(left, first_visible_y);
+        menu.render(ui.clone(), 0.);
+        let first = panel.state.borrow().first;
+        assert_eq!(panel.state.borrow().hovered, first);
+        let hovered = panel.row(&panel.state.borrow(), 1, first);
+        let description = game.item_description(hovered);
+        let desc = panel.art(1).rect("PropertyDescription");
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { x, y, s, .. }
+                if (*x - (fitted.x + desc.x * scale)).abs() < 0.01
+                    && (*y - (fitted.y + desc.y * scale)).abs() < 0.01
+                    && !s.is_empty() && description.starts_with(s.as_str())
+        )));
+
+        let hat = catalog
+            .equipment
+            .values()
+            .find(|item| item.kind == EquipmentType::Head)
+            .unwrap()
+            .id;
+        let weapon = catalog
+            .equipment
+            .values()
+            .find(|item| item.kind == EquipmentType::Zither)
+            .unwrap()
+            .id;
+        {
+            let mut session = session.borrow_mut();
+            for role in 0..4 {
+                session
+                    .state_mut()
+                    .set_in_team(role, role == 0 || role == 2);
+            }
+            session
+                .state_mut()
+                .add_player_equip(2, hat, &catalog)
+                .unwrap();
+            session
+                .state_mut()
+                .add_player_equip(2, weapon, &catalog)
+                .unwrap();
+            assert!(session.request_menu(2, false));
+        }
+        menu.tick();
+        menu.render(ui.clone(), 0.);
+        assert_eq!(panel.state.borrow().role, 0);
+        let (right_x, right_y) = center(2, "BtnRightArrow");
+        click(right_x, right_y);
+        assert_eq!(panel.state.borrow().role, 2);
+        let (weapon_x, weapon_y) = center(2, SLOTS[0]);
+        click(weapon_x, weapon_y);
+        assert_eq!(game.equipped_item(2, 0), weapon);
+        assert!(!panel.actions.active());
+
+        let (head_x, head_y) = center(2, SLOTS[1]);
+        let handle = || {
+            session
+                .borrow()
+                .state()
+                .player(2)
+                .unwrap()
+                .equipment_instances[1]
+                .unwrap()
+        };
+        let old_copy = handle();
+        move_pointer(head_x, head_y);
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        session
+            .borrow_mut()
+            .state_mut()
+            .add_player_equip(2, hat, &catalog)
+            .unwrap();
+        let new_copy = handle();
+        assert_ne!(old_copy, new_copy);
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        assert_eq!(handle(), new_copy);
+        let before = game.item_quantity(hat);
+        click(head_x, head_y);
+        assert_eq!(game.equipped_item(2, 1), 0);
+        assert_eq!(game.item_quantity(hat), before + 1);
+
+        assert!(!game.tab_enabled(4));
+        let (forge_x, forge_y) = center(4, "Forging");
+        click(forge_x, forge_y);
+        assert_eq!(game.active_tab(), 2);
+        let (property_x, property_y) = center(4, "Property");
+        click(property_x, property_y);
+        assert_eq!(game.active_tab(), 1);
+        menu.tick();
+        menu.render(ui.clone(), 0.);
+
+        let (help_x, help_y) = center(6, "btnHelp");
+        let (close_x, close_y) = center(5, "btnClose");
+        click(help_x, help_y);
+        assert!(panel.help.active());
+        panel.help.close();
+
+        move_pointer(close_x, close_y);
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        input.borrow().tap(Key::Enter);
+        menu.tick();
+        input.borrow().end_frame();
+        assert!(panel.actions.active());
+        menu.render(ui.clone(), 0.);
+        assert!(panel.actions.cancel());
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        assert_eq!(game.active_tab(), 1);
+        click(close_x, close_y);
+        assert_eq!(game.active_tab(), -1);
     }
 }

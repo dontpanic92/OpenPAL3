@@ -1110,7 +1110,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let limit = list_limit(list,count);
         let step = max(1.0,hit.h*0.1);
         if self.shell != null {
-            self.scroll_y = self.shell!.scroll_input(tab,count,self.scroll_y,x,y,down,press,release,c.ui.mouse_wheel());
+            self.scroll_y = self.shell!.scroll_input(c.ui,tab,count,self.scroll_y,x,y,down,press,release,c.ui.mouse_wheel());
             self.scroll_drag = self.shell!.scroll_dragging();
             if !portable { self.clamp_scroll(); }
         } else {

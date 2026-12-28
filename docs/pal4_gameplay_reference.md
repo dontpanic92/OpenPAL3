@@ -13529,6 +13529,10 @@ keeps that item and its details on click. Its retained row controls bind
 the pointer press to the item under the pointer, so a scroll or inventory
 update that rebinds that row invalidates the click instead of opening the
 popup on release. The keyboard shortcuts still use the hovered item.
+The two-pixel left frame can update hover but cannot open a popup.
+Click capture uses the narrower native render area, excluding both
+that frame and the portion clipped above the viewport during fractional
+scrolling.
 
 The popup creates `OiramLook/Button` windows and sets their enabled state
 at `0x004b4395`. Property gates Use separately from Discard: the latter
@@ -13546,6 +13550,25 @@ retained pointer capture. Use/Equip and Discard require a press and
 release on the same enabled control. Moving between the popup, target
 picker, and confirmation clears capture so a release cannot activate
 the next surface.
+
+Property and Equipment filter buttons, Equipment's character arrows,
+and removable equipped slots use retained hit targets over their native
+layout rectangles. The character arrows still skip absent members, and
+the weapon slot remains non-removable. A press on an equipped slot is
+bound to the displayed character and equipment copy. A replacement
+cannot be unequipped by the old release, even if it has the same item
+ID and artwork.
+
+The shared menu toolbar also uses retained hit targets. Disabled tabs
+cannot capture a press, and opening an item popup clears any toolbar
+press before the popup takes input. The toolbar's native paint order
+and tab-availability rules are unchanged.
+
+The inventory scrollbar keeps its pixel offset and native artwork.
+Its retained arrows step on a completed click, the track pages on
+press, and a thumb drag preserves the original grab point even when
+the pointer leaves the track. The same geometry drives hit testing and
+painting; category, character, and item-popup transitions cancel capture.
 
 The native list requests `WA02` after the ordinary click callback only
 if a selected item and a window sound player remain. The popup's authored

@@ -3687,7 +3687,9 @@ fn property_and_equipment_descriptions_use_native_special_character_wrapping() {
         }
         let h = Harness::with_catalog(saves.namespace(), definitions);
         let original = serde_json::to_value(h.state.borrow().state()).unwrap();
-        let (recorder, ui) = RecordingUiHost::create();
+        let (recorder, ui) = RecordingUiHost::create_with_formatter(Rc::new(
+            shared::compat::oiram::OiramRichTextFormatter,
+        ));
         recorder.set_display_size(width, height);
         let id = h.host.intern(ui);
         let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
@@ -5860,7 +5862,28 @@ fn equipment_popup_and_name_click_transfer_copies_without_creating_new_grants() 
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     h.host.root(ui.clone());
     h.frame(ui.clone(), 0., 0., false);
-    let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+    let snapshot = || {
+        let mut state = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let ranges: BTreeMap<i32, Vec<std::ops::RangeInclusive<u64>>> = serde_json::from_value(
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("backpack_equipment")
+                .unwrap(),
+        )
+        .unwrap();
+        // Returning a handle can split its serialized range without changing the backpack.
+        let handles: BTreeMap<_, _> = ranges
+            .into_iter()
+            .map(|(id, ranges)| {
+                let mut handles: Vec<_> = ranges.into_iter().flatten().collect();
+                handles.sort_unstable();
+                (id, handles)
+            })
+            .collect();
+        (state, handles)
+    };
+    let before = snapshot();
     h.click(&ui, 750., 300.);
     h.click(&ui, 410., 70.);
     h.click(&ui, 440., 85.);
@@ -5868,10 +5891,7 @@ fn equipment_popup_and_name_click_transfer_copies_without_creating_new_grants() 
     assert_eq!(h.bridge.item_quantity(3558), 1);
     h.click(&ui, 560., 413.);
     assert_eq!(h.bridge.equipped_item(0, 1), 0);
-    assert_eq!(
-        serde_json::to_value(h.state.borrow().state()).unwrap(),
-        before
-    );
+    assert_eq!(snapshot(), before);
     h.click(&ui, 420., 413.);
     assert_eq!(
         h.bridge.equipped_item(0, 0),

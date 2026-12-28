@@ -405,6 +405,14 @@ fn member_stat_name(field: i32) -> Option<&'static str> {
 }
 
 impl Pal4MenuState {
+    pub(super) fn equipped_handles(&self, role: i32) -> [Option<u64>; 6] {
+        self.session
+            .borrow()
+            .state()
+            .player(role as usize)
+            .map_or([None; 6], |player| player.equipment_instances)
+    }
+
     pub fn create(session: Rc<RefCell<Pal4Session>>) -> ComRc<IPal4MenuState> {
         Self::create_internal(
             session,

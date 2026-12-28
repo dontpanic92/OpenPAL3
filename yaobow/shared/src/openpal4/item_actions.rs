@@ -932,6 +932,89 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn shipped_target_picker_consumes_only_on_an_effective_target_click() {
+        use crate::{
+            loaders::cegui::ui_layout_handle::UiLayoutHandle,
+            openpal4::platforms::tests::UnrenderedFactory,
+        };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+        };
+
+        let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(root, None);
+        let catalog = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        {
+            let mut session = session.borrow_mut();
+            session.install_catalog(catalog.clone()).unwrap();
+            session.set_menu_host_available(true);
+            assert!(session.request_menu(1, false));
+            let state = session.state_mut();
+            state.set_in_team(0, true);
+            state.set_in_team(2, true);
+            state.set_full_hp(0);
+            state.set_player_resource_percent(2, -1, 25);
+            state.add_property(3000, 1, &catalog).unwrap();
+        }
+        let game = Pal4MenuState::create(session);
+        game.inner::<Pal4MenuState>().set_available(true);
+        let menu = Pal4ItemActions::create(
+            game.clone(),
+            InputService::create(Rc::new(RefCell::new(NoInput))),
+        );
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        menu.install(
+            None,
+            Some(
+                UiLayoutHandle::try_create(
+                    &vfs,
+                    "/gamedata/ui/layouts/RoleSelectorWindow.xml",
+                    cache,
+                )
+                .unwrap(),
+            ),
+            None,
+        );
+        let panel = menu.inner::<Pal4ItemActions>();
+        let (_, ui) = RecordingUiHost::create();
+        let frame = |[x, y]: [f32; 2], down, press, release| {
+            menu.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
+        };
+        let click = |pos| {
+            frame(pos, true, true, false);
+            frame(pos, false, false, true);
+        };
+        let target = |name| {
+            let r = panel.target_rect(name);
+            assert!(r.w > 0. && r.h > 0.);
+            [r.x + r.w * 0.5, r.y + r.h * 0.5]
+        };
+        let hp = game.member_value(2, 1);
+        assert!(game.can_target(2, 3000));
+        menu.open(1, 0, 3000, 100., 200., -1);
+        click([120., 212.]);
+        assert_eq!(menu.mode(), 1);
+        frame(target("BtnRole2"), false, false, true);
+        assert_eq!(menu.mode(), 1);
+        click(target("BtnRole0"));
+        assert_eq!(menu.mode(), 3);
+        assert_eq!(game.item_quantity(3000), 1);
+        assert_eq!(game.member_value(2, 1), hp);
+
+        assert!(menu.cancel());
+        assert_eq!(menu.mode(), 0);
+        click([120., 212.]);
+        click(target("BtnRole2"));
+        assert!(!menu.active());
+        assert_eq!(game.item_quantity(3000), 0);
+        assert!(game.member_value(2, 1) > hp);
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 dialog assets; set PAL4_ASSET_ROOT"]
     fn shipped_discard_dialog_routes_no_yes_and_feedback_ok() {
         use radiance_scripting::services::ui_host_recording::RecordingUiHost;

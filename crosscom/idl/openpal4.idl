@@ -388,7 +388,7 @@ interface IPal4MenuShell: IUnknown {
     int saved_item(int index, int first);
     int saved_quantity(int id);
     void clear_saved();
-    float scroll_input(int tab, int count, float offset, float x, float y, bool down, bool press,
+    float scroll_input(IUiHost ui, int tab, int count, float offset, float x, float y, bool down, bool press,
         bool release, float wheel);
     bool scroll_dragging();
     void clear_scroll();

@@ -6,7 +6,7 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiPointer, UiTree, UiVisual},
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -41,6 +41,148 @@ const ELEMENTS: [&str; 5] = [
     "RoleDust",
 ];
 
+const UP: u32 = 0;
+const DOWN: u32 = 1;
+const TRACK: u32 = 2;
+const THUMB: u32 = 3;
+
+struct ScrollbarGeometry {
+    up: Rect,
+    down: Rect,
+    track: Rect,
+    thumb: Rect,
+    page: f32,
+    limit: f32,
+}
+
+impl ScrollbarGeometry {
+    fn new(list: Rect, count: i32, offset: f32) -> Self {
+        let (_, hit, _, up, down) = Pal4MenuShell::list_geometry(list);
+        let track = Rect {
+            x: list.x + list.w - 32.,
+            y: list.y + 24.,
+            w: 32.,
+            h: (list.h - 47.).max(0.),
+        };
+        let limit = (count as f32 * 27. - hit.h).max(0.);
+        let height = track
+            .h
+            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * 27.)));
+        let thumb = Rect {
+            x: track.x + 4.,
+            y: track.y + (track.h - height) * offset / limit.max(1.),
+            w: 24.,
+            h: height,
+        };
+        Self {
+            up,
+            down,
+            track,
+            thumb,
+            page: hit.h,
+            limit,
+        }
+    }
+}
+
+struct InventoryScrollbar {
+    tree: UiTree,
+    grab: Option<f32>,
+}
+
+impl InventoryScrollbar {
+    fn new() -> Self {
+        Self {
+            tree: UiTree::from_roots(
+                [
+                    (UP, "Up"),
+                    (DOWN, "Down"),
+                    (TRACK, "Track"),
+                    (THUMB, "Thumb"),
+                ]
+                .into_iter()
+                .map(|(id, name)| {
+                    let mut node = UiNode::new(
+                        id,
+                        name,
+                        UiRect::default(),
+                        ControlKind::Button {
+                            selected: false,
+                            hover_sound: None,
+                            click_sound: None,
+                        },
+                    );
+                    node.report_pointer_press = matches!(id, TRACK | THUMB);
+                    node
+                })
+                .collect(),
+            ),
+            grab: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.tree.reset_pointer();
+        self.grab = None;
+    }
+
+    fn update(
+        &mut self,
+        surface: &dyn radiance::ui::UiSurface,
+        list: Rect,
+        count: i32,
+        mut offset: f32,
+        mut pointer: UiPointer,
+    ) -> f32 {
+        let geometry = ScrollbarGeometry::new(list, count, offset);
+        let wheel = pointer.wheel;
+        pointer.wheel = 0.;
+        let step = (geometry.page * 0.1).max(1.);
+        for (node, rect) in self.tree.roots_mut().iter_mut().zip([
+            geometry.up,
+            geometry.down,
+            geometry.track,
+            geometry.thumb,
+        ]) {
+            node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+            node.enabled = geometry.limit > 0.;
+        }
+        if !pointer.down || geometry.limit <= 0. {
+            self.grab = None;
+        }
+        let (_, events) = self
+            .tree
+            .update_frame(surface, [0.; 2], [1.; 2], pointer, None);
+        for event in events {
+            match event {
+                UiEvent::Pressed { id: THUMB, .. } => {
+                    self.grab = Some(pointer.y - geometry.thumb.y)
+                }
+                UiEvent::Pressed { id: TRACK, .. } => {
+                    offset += if pointer.y < geometry.thumb.y {
+                        -geometry.page
+                    } else {
+                        geometry.page
+                    };
+                }
+                UiEvent::Clicked { id: UP, .. } if pointer.released => offset -= step,
+                UiEvent::Clicked { id: DOWN, .. } if pointer.released => offset += step,
+                _ => {}
+            }
+        }
+        if let Some(grab) = self.grab {
+            let span = geometry.track.h - geometry.thumb.h;
+            if span > 0. {
+                offset = (pointer.y - grab - geometry.track.y) / span * geometry.limit;
+            }
+        }
+        if list.contains(pointer.x, pointer.y) {
+            offset -= wheel * step;
+        }
+        offset
+    }
+}
+
 pub(crate) struct Pal4MenuShell {
     game: ComRc<IPal4MenuState>,
     status: RefCell<Option<ComRc<IUiLayoutHandle>>>,
@@ -56,7 +198,7 @@ pub(crate) struct Pal4MenuShell {
     equipment_portraits: RefCell<Vec<Sprite>>,
     preview: RefCell<(i32, f32, f32, bool)>,
     saved: RefCell<(Vec<i32>, Vec<i32>, i32, i32)>,
-    scroll: RefCell<(bool, f32, i32)>,
+    scroll: RefCell<InventoryScrollbar>,
     state: RefCell<[i32; 8]>,
 }
 
@@ -85,7 +227,7 @@ impl Pal4MenuShell {
             equipment_portraits: RefCell::new(Vec::new()),
             preview: RefCell::new((0, 0., 0., false)),
             saved: RefCell::new((Vec::new(), Vec::new(), 0, 0)),
-            scroll: RefCell::new((false, 0., -1)),
+            scroll: RefCell::new(InventoryScrollbar::new()),
             state: RefCell::new([0, -1, 0, -1, 0, 0, 0, 0]),
         })
     }
@@ -196,6 +338,15 @@ impl Pal4MenuShell {
         (header, hit, body, up, down)
     }
 
+    pub(super) fn list_row_hover(list: Rect) -> Rect {
+        let (_, hit, _, _, _) = Self::list_geometry(list);
+        Rect {
+            x: list.x,
+            w: (list.w - 32.).max(0.),
+            ..hit
+        }
+    }
+
     fn slot_position(control: i32) -> i32 {
         [0, 2, 3, 1, 4, 5]
             .get(control as usize)
@@ -255,7 +406,7 @@ impl Pal4MenuShell {
         };
         let art = NativeLayout(layout);
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
-        let (header, hit, body, up, bottom) = Self::list_geometry(list);
+        let (header, _, body, _, _) = Self::list_geometry(list);
         let column0 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
         let column1 =
@@ -389,12 +540,13 @@ impl Pal4MenuShell {
                 }
             }),
         );
-        let track = Rect {
-            x: list.x + list.w - 32.,
-            y: list.y + 24.,
-            w: 32.,
-            h: (list.h - 47.).max(0.),
-        };
+        let ScrollbarGeometry {
+            up,
+            down: bottom,
+            track,
+            thumb,
+            ..
+        } = ScrollbarGeometry::new(list, count, offset);
         chrome.track.draw(ui, track, ox, oy, scale);
         chrome.up[if up.contains(x, y) {
             if down { 2 } else { 1 }
@@ -408,16 +560,6 @@ impl Pal4MenuShell {
             0
         }]
         .draw(ui, bottom, ox, oy, scale);
-        let limit = (count as f32 * 27. - hit.h).max(0.);
-        let height = track
-            .h
-            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * 27.)));
-        let thumb = Rect {
-            x: track.x + 4.,
-            y: track.y + (track.h - height) * offset / limit.max(1.),
-            w: 24.,
-            h: height,
-        };
         chrome.draw_thumb(
             ui,
             thumb,
@@ -477,9 +619,10 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
 
     fn scroll_input(
         &self,
+        ui: ComRc<IUiHost>,
         tab: i32,
         count: i32,
-        mut offset: f32,
+        offset: f32,
         x: f32,
         y: f32,
         down: bool,
@@ -487,70 +630,28 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         release: bool,
         wheel: f32,
     ) -> f32 {
-        let list = self.list(tab);
-        let (_, hit, _, up, bottom) = Self::list_geometry(list);
-        let track = Rect {
-            x: list.x + list.w - 32.,
-            y: list.y + 24.,
-            w: 32.,
-            h: (list.h - 47.).max(0.),
-        };
-        let limit = (count as f32 * 27. - hit.h).max(0.);
-        let height = track
-            .h
-            .min(13_f32.max(track.h * hit.h / hit.h.max(count as f32 * 27.)));
-        let thumb = Rect {
-            x: track.x + 4.,
-            y: track.y + (track.h - height) * offset / limit.max(1.),
-            w: 24.,
-            h: height,
-        };
-        let step = (hit.h * 0.1).max(1.);
-        let mut scroll = self.scroll.borrow_mut();
-        if press && thumb.contains(x, y) && limit > 0. {
-            scroll.0 = true;
-            scroll.1 = y - thumb.y;
-            scroll.2 = -1;
-        }
-        if !down {
-            scroll.0 = false;
-        }
-        if scroll.0 {
-            let span = track.h - thumb.h;
-            if span > 0. {
-                offset = (y - scroll.1 - track.y) / span * limit;
-            }
-        } else {
-            if press && up.contains(x, y) {
-                scroll.2 = 2500;
-            }
-            if press && bottom.contains(x, y) {
-                scroll.2 = 2501;
-            }
-            if release && up.contains(x, y) && scroll.2 == 2500 {
-                offset -= step;
-            }
-            if release && bottom.contains(x, y) && scroll.2 == 2501 {
-                offset += step;
-            }
-            if press && track.contains(x, y) && !thumb.contains(x, y) {
-                offset += if y < thumb.y { -hit.h } else { hit.h };
-            }
-        }
-        if list.contains(x, y) {
-            offset -= wheel * step;
-        }
-        if !down {
-            scroll.2 = -1;
-        }
-        offset
+        self.scroll.borrow_mut().update(
+            &ui,
+            self.list(tab),
+            count,
+            offset,
+            UiPointer {
+                x,
+                y,
+                down,
+                clicked: press,
+                released: release,
+                wheel,
+                ..UiPointer::default()
+            },
+        )
     }
 
     fn scroll_dragging(&self) -> bool {
-        self.scroll.borrow().0
+        self.scroll.borrow().grab.is_some()
     }
     fn clear_scroll(&self) {
-        *self.scroll.borrow_mut() = (false, 0., -1);
+        self.scroll.borrow_mut().reset();
     }
 
     fn capture_property_rows(&self, category: i32, first: i32, selected: i32) {
@@ -861,14 +962,8 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn row_at(&self, tab: i32, first: i32, offset: f32, x: f32, y: f32) -> i32 {
-        let (_, hit, _, _, _) = Self::list_geometry(self.list(tab));
-        let over = Rect {
-            x: hit.x - 2.,
-            y: hit.y,
-            w: hit.w + 2.,
-            h: hit.h,
-        };
-        if !over.contains(x, y) {
+        let hit = Self::list_row_hover(self.list(tab));
+        if !hit.contains(x, y) {
             return -1;
         }
         let row = ((y - hit.y + offset) / 27.).floor() as i32;
@@ -1801,52 +1896,63 @@ mod tests {
     }
 
     #[test]
-    fn native_menu_shell_scroll_state_clears_on_release() {
-        use super::super::{
-            gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
-            menu_state::Pal4MenuState,
-            session::Pal4Session,
+    fn inventory_scrollbar_preserves_pixel_steps_and_separates_gestures() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+        let (_, ui) = RecordingUiHost::create();
+        let mut scroll = InventoryScrollbar::new();
+        let list = Rect {
+            x: 10.,
+            y: 20.,
+            w: 240.,
+            h: 200.,
         };
-        use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-        let mut catalog = GameplayCatalog::default();
-        let stats = CharacterStats {
-            integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
-            ..Default::default()
+        let offset = 50.;
+        let geometry = ScrollbarGeometry::new(list, 16, offset);
+        let x = 228.;
+        let press = |y| UiPointer::new([x, y], true, true);
+        let release = |y| UiPointer {
+            x,
+            y,
+            released: true,
+            ..UiPointer::default()
         };
-        for role in 0..4 {
-            catalog.roles.insert(
-                role,
-                RoleDefinition {
-                    id: role as i32 + 1001,
-                    name: format!("Role {role}"),
-                    model: String::new(),
-                    physical_atk_target: 0,
-                    physical_atk_range: 0,
-                    stats: stats.clone(),
+        let frame = |scroll: &mut InventoryScrollbar, pointer| {
+            scroll.update(&ui, list, 16, offset, pointer)
+        };
+        let near = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.001);
+        near(frame(&mut scroll, press(25.)), 50.);
+        near(frame(&mut scroll, release(210.)), 50.);
+        near(frame(&mut scroll, press(210.)), 50.);
+        near(frame(&mut scroll, release(210.)), 67.4);
+        near(frame(&mut scroll, press(190.)), 224.);
+        near(frame(&mut scroll, release(210.)), 50.);
+
+        let y = geometry.thumb.y + 5.;
+        near(frame(&mut scroll, press(y)), 50.);
+        assert!(scroll.grab.is_some());
+        let moved = y + (geometry.track.h - geometry.thumb.h) * 0.25;
+        near(
+            frame(&mut scroll, UiPointer::new([0., moved], true, false)),
+            114.5,
+        );
+        near(frame(&mut scroll, release(210.)), 50.);
+        assert!(scroll.grab.is_none());
+
+        frame(&mut scroll, press(210.));
+        scroll.reset();
+        near(frame(&mut scroll, release(210.)), 50.);
+        near(
+            frame(
+                &mut scroll,
+                UiPointer {
+                    x: 100.,
+                    y: 100.,
+                    wheel: -0.5,
+                    ..UiPointer::default()
                 },
-            );
-            catalog.levels.insert(
-                (role, 1),
-                LevelDefinition {
-                    experience: 54,
-                    stats: stats.clone(),
-                },
-            );
-        }
-        let session = Rc::new(RefCell::new(Pal4Session::new()));
-        session
-            .borrow_mut()
-            .install_catalog(Rc::new(catalog))
-            .unwrap();
-        let menu = Pal4MenuShell::create(Pal4MenuState::create(session));
-        let panel = menu.inner::<Pal4MenuShell>();
-        *panel.scroll.borrow_mut() = (true, 4., 2500);
-        assert!(menu.scroll_dragging());
-        menu.scroll_input(1, 10, 0., -1., -1., false, false, true, 0.);
-        assert!(!menu.scroll_dragging());
-        assert_eq!(panel.scroll.borrow().2, -1);
-        menu.clear_scroll();
-        assert_eq!(*panel.scroll.borrow(), (false, 0., -1));
+            ),
+            58.7,
+        );
     }
 
     #[test]

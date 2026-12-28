@@ -4,7 +4,7 @@ use radiance::ui::{
 
 use super::Rect;
 
-pub(super) const ROW_HEIGHT: f32 = 27.;
+const ROW_HEIGHT: f32 = 27.;
 
 pub(super) struct InventoryRows {
     tree: UiTree,
