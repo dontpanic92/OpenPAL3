@@ -6,7 +6,10 @@ use mini_fs::MiniFs;
 use radiance::{
     comdef::IUiHost,
     input::Key,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, widgets::ListBoxStyle},
+    ui::{
+        ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+        widgets::ListBoxStyle,
+    },
 };
 use radiance_scripting::{
     comdef::services::{IInputService, IUiLayoutHandle},
@@ -14,15 +17,13 @@ use radiance_scripting::{
 };
 
 use crate::{
-    loaders::cegui::{
-        ui_layout_handle::UiLayoutHandle,
-        ui_tree::{build_pal4_dialog_tree, build_ui_tree},
-    },
+    loaders::cegui::{ui_layout_handle::UiLayoutHandle, ui_tree::build_ui_tree},
     scripting::angelscript::{ContinuationState, ScriptModule},
 };
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4MenuShell, IPal4MenuState},
+    common_dialog::{self, DialogButtons, DialogResult, MenuDialogs},
     gameplay::{GameplayCatalog, ShopCatalog, ShopGoodsKind},
     menu_state::Pal4MenuState,
     native_ui::{NativeLayout, Rect},
@@ -237,10 +238,11 @@ pub(super) struct TradeWindow {
     shop: String,
     callback: Option<(Rc<RefCell<ScriptModule>>, String)>,
     flow: TradeFlow,
-    _layouts: [ComRc<IUiLayoutHandle>; 3],
+    _layouts: [ComRc<IUiLayoutHandle>; 2],
     selector: UiTree,
     child: UiTree,
-    dialog_tree: UiTree,
+    list_id: u32,
+    dialogs: MenuDialogs,
     dialog: Option<TradeDialog>,
     smith: Option<ShopSmith>,
     selected_equipment: Option<u64>,
@@ -334,13 +336,13 @@ impl TradeWindow {
         };
         let selector_layout = load_layout("/gamedata/ui/layouts/TradeSelectWindow.xml")?;
         let child_layout = load_layout("/gamedata/ui/layouts/TradeWindow.xml")?;
-        let dialog_layout = load_layout("/gamedata/ui/layouts/CommonDialog.xml")?;
-        let mut dialog_tree = build_pal4_dialog_tree(&dialog_layout, 273., 73., 34.);
-        for (name, caption) in [("BtYes", "是"), ("BtNo", "否"), ("BtOk", "确定")] {
-            let node = dialog_tree
-                .node_by_name_mut(name)
-                .with_context(|| format!("missing PAL4 trade dialog control {name}"))?;
-            node.set_caption(Some(caption.into()));
+        let mut dialogs = MenuDialogs::from_layout(load_layout(common_dialog::LAYOUT)?)?;
+        for (mode, answer, caption) in [
+            (DialogButtons::YesNo, DialogResult::Yes, "是"),
+            (DialogButtons::YesNo, DialogResult::No, "否"),
+            (DialogButtons::Ok, DialogResult::Ok, "确定"),
+        ] {
+            dialogs.get_mut(mode).set_button_caption(answer, caption);
         }
         let mut selector = build_ui_tree(&selector_layout);
         for (button, caption, visible) in [
@@ -383,6 +385,7 @@ impl TradeWindow {
         let mut child = build_ui_tree(&child_layout);
         let art = NativeLayout(Some(child_layout.clone()));
         let list = authored_control(&mut child, &art, "List")?;
+        let list_id = list.id;
         list.kind = ControlKind::ListBox {
             items: Vec::new(),
             row_ends: Vec::new(),
@@ -405,10 +408,11 @@ impl TradeWindow {
             shop,
             callback,
             flow: TradeFlow::default(),
-            _layouts: [selector_layout, child_layout, dialog_layout],
+            _layouts: [selector_layout, child_layout],
             selector,
             child,
-            dialog_tree,
+            list_id,
+            dialogs,
             dialog: None,
             smith: None,
             selected_equipment: None,
@@ -533,7 +537,7 @@ impl TradeWindow {
 
     fn open_dialog(&mut self, dialog: TradeDialog) {
         self.held_spin = None;
-        self.dialog_tree.reset_pointer();
+        self.dialogs.reset();
         self.child.reset_pointer();
         self.dialog = Some(dialog);
     }
@@ -642,14 +646,16 @@ impl TradeWindow {
             TradeDialog::Confirm(_) => (0x2c, true),
             TradeDialog::Notice(id) => (*id, false),
         };
-        let yes = if confirm { "BtYes" } else { "BtOk" };
-        for node in self.dialog_tree.roots_mut() {
-            node.visible = node.name.starts_with("__panel_")
-                || node.name == yes
-                || (confirm && node.name == "BtNo");
-        }
+        let mode = if confirm {
+            DialogButtons::YesNo
+        } else {
+            DialogButtons::Ok
+        };
         let [x, y] = dialog_origin(screen, scale, confirm);
-        let events = self.dialog_tree.render(ui, [x, y], scale, pointer);
+        let result = self
+            .dialogs
+            .get_mut(mode)
+            .run_pointer_frame(ui, [x, y], scale, pointer);
         let fallback = match string {
             0x2c => "确定交易？",
             0x76 | 0x77 => "未选择交易数量。",
@@ -680,11 +686,7 @@ impl TradeWindow {
         if !confirm && key == Some(Key::Enter) {
             return Some(false);
         }
-        events.into_iter().find_map(|event| match event {
-            UiEvent::Clicked { name, .. } if name == yes => Some(confirm),
-            UiEvent::Clicked { name, .. } if confirm && name == "BtNo" => Some(false),
-            _ => None,
-        })
+        result.map(|answer| answer == DialogResult::Yes)
     }
 
     pub(super) fn draw(
@@ -927,18 +929,25 @@ impl TradeWindow {
         }
         let dialog_was_open = self.dialog.is_some();
         let child_pointer = if dialog_was_open {
-            UiPointer::default()
+            UiPointer::disabled()
         } else {
             pointer
         };
         let origin = [screen.x, screen.y];
-        let events = self.child.render(ui, origin, scale, child_pointer);
+        let (frame, events) = self
+            .child
+            .update_frame(ui, origin, [scale; 2], child_pointer, None);
+        for event in &events {
+            if let UiEvent::SoundRequested { sound_id } = event {
+                ui.play_sound(*sound_id);
+            }
+        }
+        self.child.paint_frame(ui, &frame);
         if child_pointer.clicked
-            && self.child.node_by_name("List").is_some_and(|node| {
-                self.child
-                    .screen_rect(node.id, origin, scale)
-                    .is_some_and(|rect| rect.contains(child_pointer.x, child_pointer.y))
-            })
+            && self
+                .child
+                .screen_rect(self.list_id, origin, scale)
+                .is_some_and(|rect| rect.contains(child_pointer.x, child_pointer.y))
         {
             self.arrow_focus = None;
         }
@@ -946,7 +955,7 @@ impl TradeWindow {
             .then(|| {
                 self.draw_spins(
                     ui,
-                    origin,
+                    &frame,
                     scale,
                     child_pointer,
                     mode,
@@ -1064,53 +1073,38 @@ impl TradeWindow {
     fn draw_spins(
         &self,
         ui: &ComRc<IUiHost>,
-        origin: [f32; 2],
+        frame: &UiTreeFrame,
         scale: f32,
         pointer: UiPointer,
         mode: TradeList,
         entries: &[(i32, Option<u64>, usize)],
         state: &Pal4PersistentState,
     ) -> Option<SpinTarget> {
-        let list = self.child.node_by_name("List")?;
-        let ControlKind::ListBox { scroll, .. } = &list.kind else {
-            return None;
-        };
-        let rect = self.child.screen_rect(list.id, origin, scale)?;
-        let pitch = ROW_HEIGHT * scale;
-        let width = rect.width * 0.08;
-        let left = rect.x + rect.width * 0.73;
         let mut hovered = None;
-        for (index, &(id, _, _)) in entries
-            .iter()
-            .skip(*scroll)
-            .take((rect.height / pitch).floor() as usize)
-            .enumerate()
-        {
+        for (row, rect) in frame.list_box_rows(self.list_id) {
+            let (id, _, _) = entries[row];
             let quantity = self.quantity(id);
             let limit = quantity_limit(mode, state, id);
-            let y = rect.y + index as f32 * pitch;
+            let width = rect.width * 0.08;
+            let left = rect.x + rect.width * 0.73;
             for (column, label, enabled, delta) in [
                 (0., "-", quantity > 0, -1),
                 (1., &quantity.to_string(), true, 0),
                 (2., "+", quantity < limit, 1),
             ] {
-                let cell = UiRect::new(left + column * width, y, width, pitch);
+                let cell = UiRect::new(left + column * width, rect.y, width, rect.height);
                 if enabled && delta != 0 && cell.contains(pointer.x, pointer.y) {
                     ui.fill_rect(
                         cell.x,
                         cell.y,
                         cell.x + width,
-                        cell.y + pitch,
+                        cell.y + cell.height,
                         1.,
                         1.,
                         1.,
                         0.2,
                     );
-                    hovered = Some(SpinTarget {
-                        row: *scroll + index,
-                        id,
-                        delta,
-                    });
+                    hovered = Some(SpinTarget { row, id, delta });
                 }
                 let shade = if enabled { 1. } else { 0.5 };
                 ui.text_at_native(
@@ -1236,17 +1230,19 @@ mod tests {
         fn click(&mut self, name: &str) {
             let (screen, scale) = Rect::viewport(&self.ui).fit(800., 600.);
             let origin = [screen.x, screen.y];
-            let (tree, origin) = match self.window.dialog.as_ref() {
-                Some(dialog) => (
-                    &self.window.dialog_tree,
-                    dialog_origin(screen, scale, matches!(dialog, TradeDialog::Confirm(_))),
-                ),
-                None if self.window.flow.list.is_none() => (&self.window.selector, origin),
-                None => (&self.window.child, origin),
+            let rect = if let Some(dialog) = &self.window.dialog {
+                let origin =
+                    dialog_origin(screen, scale, matches!(dialog, TradeDialog::Confirm(_)));
+                self.window.dialogs.button_rect(name, origin, scale)
+            } else {
+                let tree = if self.window.flow.list.is_none() {
+                    &self.window.selector
+                } else {
+                    &self.window.child
+                };
+                tree.screen_rect(tree.node_by_name(name).unwrap().id, origin, scale)
             };
-            let rect = tree
-                .screen_rect(tree.node_by_name(name).unwrap().id, origin, scale)
-                .unwrap();
+            let rect = rect.unwrap();
             self.click_at(rect.x + rect.width / 2., rect.y + rect.height / 2.);
         }
 
@@ -1491,6 +1487,35 @@ mod tests {
         assert_eq!(fixture.owned(id), 98);
 
         fixture.key(Key::Enter);
+        fixture.key(Key::Enter);
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Confirm(_))
+        ));
+        let (screen, scale) = Rect::viewport(&fixture.ui).fit(800., 600.);
+        let yes = fixture
+            .window
+            .dialogs
+            .button_rect("BtYes", dialog_origin(screen, scale, true), scale)
+            .unwrap();
+        let yes_pos = [yes.x + yes.width / 2., yes.y + yes.height / 2.];
+        fixture.frame(UiPointer::new(yes_pos, true, true), None);
+        fixture.frame(UiPointer::new(yes_pos, true, false), Some(Key::Escape));
+        let underlying = fixture.window.child.node_by_name("BtnOk").unwrap().rect;
+        fixture.frame(
+            UiPointer {
+                x: screen.x + (underlying.x + underlying.width / 2.) * scale,
+                y: screen.y + (underlying.y + underlying.height / 2.) * scale,
+                released: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(fixture.window.dialog.is_none());
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        assert_eq!(fixture.owned(id), 98);
+
+        fixture.key(Key::Enter);
         fixture.click("BtYes");
         assert!(matches!(
             fixture.window.dialog,
@@ -1498,7 +1523,8 @@ mod tests {
         ));
         assert_eq!(fixture.window.cart, [(id, 1)]);
         assert_eq!(fixture.owned(id), 98);
-        fixture.click("BtOk");
+        fixture.key(Key::Enter);
+        assert!(fixture.window.dialog.is_none());
         fixture.session.borrow_mut().state_mut().add_money(price);
         fixture.click("BtnOk");
         fixture.add(id, 1);
@@ -1713,6 +1739,56 @@ mod tests {
         assert!(fixture.window.held_spin.is_none());
         assert!(fixture.window.flow.list.is_none());
         assert!(fixture.window.cart.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 trade assets; set PAL4_ASSET_ROOT"]
+    fn original_property_spin_uses_the_row_bound_after_wheel_scroll() {
+        let mut fixture = TradeFixture::new("shop004");
+        let (screen, scale) = Rect::viewport(&fixture.ui).fit(800., 600.);
+        let rect = fixture
+            .window
+            .child
+            .screen_rect(fixture.window.list_id, [screen.x, screen.y], scale)
+            .unwrap();
+        let capacity = (rect.height / (ROW_HEIGHT * scale)).floor() as usize;
+        let stock: Vec<_> = fixture
+            .catalog
+            .properties
+            .values()
+            .filter(|item| item.category == 0 && item.price >= 4)
+            .take(capacity + 1)
+            .map(|item| item.id)
+            .collect();
+        assert!(capacity > 0 && stock.len() > capacity);
+        for &id in stock.iter().rev() {
+            fixture.add(id, 3);
+        }
+        fixture.click("BtnSellProp");
+        let pos = [rect.x + rect.width * 0.93, rect.y + ROW_HEIGHT * scale / 2.];
+        let press = UiPointer::new(pos, true, true);
+        let release = UiPointer {
+            released: true,
+            ..UiPointer::new(pos, false, false)
+        };
+        fixture.timed_frame(press, None, 0.01);
+        fixture.timed_frame(
+            UiPointer {
+                wheel: -1.,
+                ..release
+            },
+            None,
+            0.01,
+        );
+        assert!(
+            fixture.window.cart.is_empty(),
+            "release cannot increment the replacement row"
+        );
+
+        fixture.timed_frame(press, None, 0.01);
+        fixture.timed_frame(release, None, 0.01);
+        assert_eq!(fixture.window.selected_row(), Some(1));
+        assert_eq!(fixture.window.cart, [(stock[1], 1)]);
     }
 
     #[test]

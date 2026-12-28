@@ -9,6 +9,7 @@
 //! Composed screens can call [`UiTree::update_frame`] once and
 //! [`UiTree::paint_frame`] separately; the `render*` helpers still do both.
 
+mod bound_list;
 mod list_box;
 mod navigation;
 mod scrollbar;
@@ -16,6 +17,7 @@ pub mod surface;
 pub mod tree;
 pub mod widgets;
 
+pub use bound_list::{UiBoundList, UiBoundRow};
 pub use navigation::{
     RoutedUiInput, UiButtonCommand, UiButtonFocus, UiFocusEntry, UiInputFrame, UiInputMode,
     UiInputRouter, UiLayeredPointer, UiModal, UiModalInput, UiModalRoute, UiNavigationFrame,

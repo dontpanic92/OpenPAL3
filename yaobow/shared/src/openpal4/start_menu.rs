@@ -6,8 +6,8 @@ use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
     ui::{
-        ControlKind, UiEvent, UiInputFrame, UiModal, UiModalRoute, UiNavigationKeys, UiNode,
-        UiOrderedNavigation, UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+        ControlKind, UiBoundList, UiEvent, UiInputFrame, UiModal, UiModalRoute, UiNavigationKeys,
+        UiNode, UiOrderedNavigation, UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
         UiVisual,
     },
     utils::free_view::FreeViewController,
@@ -551,6 +551,7 @@ fn paint_main(
 struct LoadBrowser {
     layout: ComRc<IUiLayoutHandle>,
     tree: UiTree,
+    bound_rows: UiBoundList,
     rows: SaveRows,
     navigation: UiOrderedNavigation,
     page_labels: [Rect; PAGES.len()],
@@ -590,6 +591,12 @@ impl LoadBrowser {
             .chain(PAGES.iter().filter_map(|name| tree.find_id(name)))
             .chain(find_load_close(tree.roots()))
             .collect();
+        let bound_rows = UiBoundList::new(
+            tree.node(LOAD_SCROLL)
+                .into_iter()
+                .flat_map(|area| &area.children)
+                .filter_map(|row| (row.id > LOAD_SLOT).then_some(row.id)),
+        );
         let art = NativeLayout(Some(layout.clone()));
         let fallback = Rect {
             x: layout.native_width() as f32 * 0.25,
@@ -599,6 +606,7 @@ impl LoadBrowser {
         };
         Self {
             rows: SaveRows::new(Some(layout.clone()), "ImgSelectMask"),
+            bound_rows,
             layout,
             tree,
             navigation: UiOrderedNavigation::new(order, true),
@@ -614,16 +622,14 @@ impl LoadBrowser {
             if let ControlKind::ScrollArea { value, .. } = &mut area.kind {
                 *value = state.first as f32;
             }
-            for (row, node) in area
-                .children
-                .iter_mut()
-                .filter(|node| node.id > LOAD_SLOT)
-                .enumerate()
-            {
-                node.binding_key =
-                    Some((state.page * LOAD_PAGE_SIZE + state.first + row as i32 + 1) as u64);
-            }
         }
+        let base = (state.page * LOAD_PAGE_SIZE + 1) as u64;
+        self.bound_rows.bind(
+            &mut self.tree,
+            state.first as usize,
+            LOAD_PAGE_SIZE as usize,
+            |_, row| row.item.map(|item| base + item as u64),
+        );
     }
 
     fn update(
@@ -650,23 +656,22 @@ impl LoadBrowser {
                         ..
                     } => Some(LoadAction::ClearSelection),
                     UiEvent::Pressed { id, .. } => self
-                        .tree
-                        .node(id)
-                        .and_then(|node| node.binding_key)
+                        .bound_rows
+                        .binding(&self.tree, id)
                         .map(|slot| LoadAction::Select(slot as i32)),
                     UiEvent::Clicked { id: LOAD_UP, .. } => Some(LoadAction::ScrollBy(-1)),
                     UiEvent::Clicked { id: LOAD_DOWN, .. } => Some(LoadAction::ScrollBy(1)),
                     UiEvent::Clicked { id, name } if id < LOAD_SCROLL => {
                         Some(LoadAction::LayoutClick { id, name })
                     }
-                    UiEvent::Clicked { id, .. } => self
-                        .tree
-                        .node(id)
-                        .and_then(|node| node.binding_key)
-                        .map(|slot| LoadAction::Activate {
-                            slot: slot as i32,
-                            pointer: routed.activate != Some(id),
-                        }),
+                    UiEvent::Clicked { id, .. } => {
+                        self.bound_rows
+                            .binding(&self.tree, id)
+                            .map(|slot| LoadAction::Activate {
+                                slot: slot as i32,
+                                pointer: routed.activate != Some(id),
+                            })
+                    }
                     UiEvent::ScrollChanged {
                         id: LOAD_SCROLL,
                         value,

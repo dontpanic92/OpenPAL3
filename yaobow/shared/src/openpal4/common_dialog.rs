@@ -7,7 +7,10 @@ use radiance::ui::{
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use super::native_ui::{Rect, build_title_tree};
-use crate::{loaders::cegui::ui_tree::nine_slice_visual, ui::dialog_markup};
+use crate::{
+    loaders::cegui::ui_tree::{build_pal4_dialog_tree, nine_slice_visual},
+    ui::dialog_markup,
+};
 
 pub(super) const LAYOUT: &str = "/gamedata/ui/layouts/CommonDialog.xml";
 
@@ -30,11 +33,84 @@ pub(super) struct CommonDialog {
     tree: UiTree,
     navigation: UiOrderedNavigation,
     bounds: UiRect,
-    message: u32,
     buttons: Vec<(u32, DialogResult)>,
 }
 
+pub(super) struct MenuDialogs {
+    confirm: CommonDialog,
+    notice: CommonDialog,
+}
+
+impl MenuDialogs {
+    pub(super) fn install(layout: Option<ComRc<IUiLayoutHandle>>, menu: &str) -> Option<Self> {
+        match Self::from_layout(layout?) {
+            Ok(dialogs) => Some(dialogs),
+            Err(err) => {
+                log::warn!("could not install PAL4 {menu} dialogs: {err:#}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn from_layout(layout: ComRc<IUiLayoutHandle>) -> Result<Self> {
+        let tree = build_pal4_dialog_tree(&layout, 273., 73., 34.);
+        let make = |mut tree: UiTree, mode| {
+            for node in tree.roots_mut() {
+                node.visible = node.name.starts_with("__panel_");
+            }
+            CommonDialog::new(
+                layout.clone(),
+                tree,
+                mode,
+                ["__panel_top", "__panel_bottom"],
+                true,
+            )
+        };
+        Ok(Self {
+            confirm: make(tree.clone(), DialogButtons::YesNo)?,
+            notice: make(tree, DialogButtons::Ok)?,
+        })
+    }
+
+    pub(super) fn get_mut(&mut self, mode: DialogButtons) -> &mut CommonDialog {
+        match mode {
+            DialogButtons::YesNo => &mut self.confirm,
+            DialogButtons::Ok => &mut self.notice,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.confirm.tree.reset_pointer();
+        self.notice.tree.reset_pointer();
+    }
+
+    #[cfg(test)]
+    pub(super) fn button_rect(&self, name: &str, origin: [f32; 2], scale: f32) -> Option<UiRect> {
+        let dialog = if name == "BtOk" {
+            &self.notice
+        } else {
+            &self.confirm
+        };
+        dialog
+            .tree
+            .screen_rect(dialog.tree.find_id(name)?, origin, scale)
+    }
+}
+
 impl CommonDialog {
+    pub(super) fn set_button_caption(&mut self, result: DialogResult, caption: &str) {
+        let id = self
+            .buttons
+            .iter()
+            .find(|&&(_, answer)| answer == result)
+            .expect("caption requires a configured dialog button")
+            .0;
+        self.tree
+            .node_mut(id)
+            .unwrap()
+            .set_caption(Some(caption.into()));
+    }
+
     pub(super) fn from_layout(
         layout: ComRc<IUiLayoutHandle>,
         buttons: DialogButtons,
@@ -53,16 +129,32 @@ impl CommonDialog {
             frame.state_visuals = None;
         }
 
-        Self::new(layout, tree, buttons)
+        ensure!(
+            tree.find("Message").is_some(),
+            "missing CommonDialog Message"
+        );
+        Self::new(
+            layout,
+            tree,
+            buttons,
+            ["FrameMessage", "FrameButton"],
+            false,
+        )
     }
 
-    fn new(layout: ComRc<IUiLayoutHandle>, mut tree: UiTree, mode: DialogButtons) -> Result<Self> {
+    fn new(
+        layout: ComRc<IUiLayoutHandle>,
+        mut tree: UiTree,
+        mode: DialogButtons,
+        frames: [&str; 2],
+        pointer_only: bool,
+    ) -> Result<Self> {
         let frame = |name| {
             tree.find(name)
                 .map(|node| node.rect)
                 .with_context(|| format!("missing {name}"))
         };
-        let [message_frame, button_frame] = [frame("FrameMessage")?, frame("FrameButton")?];
+        let [message_frame, button_frame] = [frame(frames[0])?, frame(frames[1])?];
         let left = message_frame.x.min(button_frame.x);
         let top = message_frame.y.min(button_frame.y);
         let right =
@@ -75,9 +167,6 @@ impl CommonDialog {
             "invalid CommonDialog frame bounds"
         );
 
-        let caption = tree.find_mut("Message").context("missing Message")?;
-        caption.caption_style.colored_markup = true;
-        let message = caption.id;
         for name in ["BtOk", "BtYes", "BtNo"] {
             if let Some(node) = tree.find_mut(name) {
                 node.visible = false;
@@ -98,25 +187,34 @@ impl CommonDialog {
                 tree.can_activate_button(id),
                 "{name} is not an active button"
             );
-            tree.node_mut(id).unwrap().focus_visual = UiVisual::Outline {
-                color: [1., 0.9, 0.55, 1.],
-                thickness: 2.,
-            };
+            if !pointer_only {
+                tree.node_mut(id).unwrap().focus_visual = UiVisual::Outline {
+                    color: [1., 0.9, 0.55, 1.],
+                    thickness: 2.,
+                };
+            }
             buttons.push((id, result));
         }
         Ok(Self {
             _layout: layout,
             tree,
             navigation: UiOrderedNavigation::new(buttons.iter().map(|&(id, _)| id).collect(), true)
-                .with_focus_entry(UiFocusEntry::Default(buttons[0].0)),
+                .with_focus_entry(if pointer_only {
+                    UiFocusEntry::FollowPointer
+                } else {
+                    UiFocusEntry::Default(buttons[0].0)
+                }),
             bounds,
-            message,
             buttons,
         })
     }
 
     pub(super) fn set_message(&mut self, message: &str, centered: bool) {
-        let caption = self.tree.node_mut(self.message).unwrap();
+        let caption = self
+            .tree
+            .find_mut("Message")
+            .expect("authored CommonDialog Message");
+        caption.caption_style.colored_markup = true;
         let mut colored = String::new();
         for run in dialog_markup::parse(message, caption.caption_style.color) {
             use std::fmt::Write as _;
@@ -148,13 +246,36 @@ impl CommonDialog {
         let routed = self
             .navigation
             .route(&mut self.tree, origin, scale, input, keys, true);
-        let (frame, events) =
-            self.tree
-                .update_frame(surface, origin, [scale; 2], routed.pointer, routed.activate);
-        self.tree.paint_frame(surface, &frame);
+        let result = self.paint(surface, origin, scale, routed.pointer, routed.activate);
         if routed.cancelled {
-            return Some(DialogResult::Cancel);
+            Some(DialogResult::Cancel)
+        } else {
+            result
         }
+    }
+
+    pub(super) fn run_pointer_frame(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+    ) -> Option<DialogResult> {
+        self.paint(surface, origin, scale, pointer, None)
+    }
+
+    fn paint(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        activate: Option<u32>,
+    ) -> Option<DialogResult> {
+        let (frame, events) = self
+            .tree
+            .update_frame(surface, origin, [scale; 2], pointer, activate);
+        self.tree.paint_frame(surface, &frame);
         events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id, .. } => self
                 .buttons
@@ -206,6 +327,8 @@ impl CommonDialog {
                 button(6, "BtOk", 90.),
             ]),
             DialogButtons::YesNo,
+            ["FrameMessage", "FrameButton"],
+            false,
         )
         .unwrap();
         dialog.set_message("Load this save?", false);
@@ -214,30 +337,37 @@ impl CommonDialog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) fn shipped_dialog_layout(vfs: &mini_fs::MiniFs) -> ComRc<IUiLayoutHandle> {
     use std::{cell::RefCell, rc::Rc};
 
-    use radiance::ui::UiSprite;
-    use radiance_scripting::services::{
-        texture_cache::ImguiTextureCache,
-        ui_host_recording::{RecordingUiHost, UiCall},
+    use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+    use crate::{
+        loaders::cegui::ui_layout_handle::UiLayoutHandle, openpal4::object_blend::tests::Factory,
     };
 
+    let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+        Factory::default(),
+    ))));
+    UiLayoutHandle::try_create(vfs, LAYOUT, cache).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use radiance::ui::UiSprite;
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
     use super::*;
-    use crate::{
-        loaders::cegui::ui_layout_handle::UiLayoutHandle,
-        openpal4::{gameplay::GameplayCatalog, object_blend::tests::Factory},
-    };
+    use crate::openpal4::gameplay::GameplayCatalog;
 
     fn shipped_dialog(mode: DialogButtons) -> (CommonDialog, GameplayCatalog) {
         let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
         let vfs = packfs::init_virtual_fs(root, None);
-        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
-            Factory::default(),
-        ))));
-        let layout = UiLayoutHandle::try_create(&vfs, LAYOUT, cache).unwrap();
         let catalog = GameplayCatalog::load(&vfs).unwrap();
-        (CommonDialog::from_layout(layout, mode).unwrap(), catalog)
+        (
+            CommonDialog::from_layout(shipped_dialog_layout(&vfs), mode).unwrap(),
+            catalog,
+        )
     }
 
     #[test]

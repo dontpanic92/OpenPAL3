@@ -7,10 +7,11 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_pal4_dialog_tree, build_ui_tree, nine_slice_visual};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual};
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
+    common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{NativeLayout, Rect, Sprite, confirmation_text},
     ui_action::ui_action,
 };
@@ -79,7 +80,7 @@ pub(crate) struct Pal4ItemActions {
     art: RefCell<Artwork>,
     _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     targets_tree: RefCell<Option<UiTree>>,
-    dialog_tree: RefCell<Option<UiTree>>,
+    dialogs: RefCell<Option<MenuDialogs>>,
     state: RefCell<State>,
 }
 
@@ -96,7 +97,7 @@ impl Pal4ItemActions {
             art: RefCell::new(Artwork::default()),
             _dialog_owner: RefCell::new(None),
             targets_tree: RefCell::new(None),
-            dialog_tree: RefCell::new(None),
+            dialogs: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
     }
@@ -111,9 +112,21 @@ impl Pal4ItemActions {
         (0..4).any(|role| self.game.can_target(role, state.item))
     }
 
-    fn finish(state: &mut State, ok: bool, message: &str) {
-        state.mode = if ok { -1 } else { 3 };
+    fn set_mode(&self, state: &mut State, mode: i32) {
+        if state.mode >= 2 || mode >= 2 {
+            if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+                dialogs.reset();
+            }
+            if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
+                tree.reset_pointer();
+            }
+        }
+        state.mode = mode;
         state.held = -1;
+    }
+
+    fn finish(&self, state: &mut State, ok: bool, message: &str) {
+        self.set_mode(state, if ok { -1 } else { 3 });
         state.message = message.into();
     }
 
@@ -121,13 +134,12 @@ impl Pal4ItemActions {
         if state.mode < 0 {
             return false;
         }
-        state.mode =
-            if state.mode == 0 || state.mode == 1 || self.game.item_quantity(state.item) == 0 {
-                -1
-            } else {
-                0
-            };
-        state.held = -1;
+        let mode = if state.mode <= 1 || self.game.item_quantity(state.item) == 0 {
+            -1
+        } else {
+            0
+        };
+        self.set_mode(state, mode);
         true
     }
 
@@ -151,7 +163,7 @@ impl Pal4ItemActions {
             .game
             .use_item_in_category(role, state.item, state.category);
         state.rebuild = ok;
-        Self::finish(state, ok, "目前无法使用");
+        self.finish(state, ok, "目前无法使用");
         if ok && self.game.item_quantity(state.item) > 0 {
             state.mode = 1;
             self.reset_target_focus(state);
@@ -166,7 +178,7 @@ impl Pal4ItemActions {
             let ok = self.game.equip(state.role, state.item);
             state.rebuild = ok;
             state.detail = if ok { state.item } else { 0 };
-            Self::finish(state, ok, "当前无法操作");
+            self.finish(state, ok, "当前无法操作");
             return;
         }
         let target = self.game.item_target(state.item);
@@ -179,7 +191,7 @@ impl Pal4ItemActions {
             let ok = self
                 .game
                 .use_item_in_category(state.role, state.item, state.category);
-            Self::finish(state, ok, "目前无法使用");
+            self.finish(state, ok, "目前无法使用");
         }
     }
 
@@ -323,7 +335,7 @@ impl Pal4ItemActions {
         );
     }
 
-    fn draw(
+    fn draw_targets(
         &self,
         ui: &ComRc<IUiHost>,
         layout: &NativeLayout,
@@ -335,53 +347,32 @@ impl Pal4ItemActions {
         down: bool,
         press: bool,
         release: bool,
-        dialog: bool,
         state: &State,
     ) -> Vec<UiEvent> {
-        let mut tree_guard = if dialog {
-            self.dialog_tree.borrow_mut()
-        } else {
-            self.targets_tree.borrow_mut()
-        };
-        let Some(tree) = tree_guard.as_mut() else {
+        let mut tree_guard = self.targets_tree.borrow_mut();
+        let (Some(tree), Some(handle)) = (tree_guard.as_mut(), layout.0.as_ref()) else {
             return Vec::new();
         };
-        if !dialog && layout.0.is_none() {
-            return Vec::new();
-        }
         for node in tree.roots_mut() {
-            let id = node.id as i32;
-            let visible = if dialog {
-                node.name == "__panel_top"
-                    || node.name == "__panel_bottom"
-                    || (["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
-                        && (node.name == "BtOk") == (state.mode == 3))
-            } else {
-                let handle = layout.0.as_ref().unwrap();
-                let mut cur = id;
-                let mut ok = true;
-                while cur >= 0 {
-                    let ancestor = handle.window_name(cur);
-                    for role in 0..4 {
-                        if (ancestor == format!("PanelRole{role}")
-                            || ancestor == format!("BtnRole{role}"))
-                            && !self.game.member_present(role)
-                        {
-                            ok = false;
-                        }
+            let mut cur = node.id as i32;
+            let mut visible = true;
+            while cur >= 0 {
+                let ancestor = handle.window_name(cur);
+                for role in 0..4 {
+                    if (ancestor == format!("PanelRole{role}")
+                        || ancestor == format!("BtnRole{role}"))
+                        && !self.game.member_present(role)
+                    {
+                        visible = false;
                     }
-                    cur = handle.window_parent(cur);
                 }
-                ok
-            };
-            node.visible = visible;
-            if !dialog {
-                let r = self.target_rect(&node.name);
-                node.rect = UiRect::new(r.x, r.y, r.w, r.h);
-                node.focused = state.target_keyboard
-                    && (0..4)
-                        .any(|role| node.name == format!("BtnRole{role}") && state.focus == role);
+                cur = handle.window_parent(cur);
             }
+            node.visible = visible;
+            let r = self.target_rect(&node.name);
+            node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+            node.focused = state.target_keyboard
+                && (0..4).any(|role| node.name == format!("BtnRole{role}") && state.focus == role);
         }
         let pointer = UiPointer {
             x: ox + x * scale,
@@ -412,9 +403,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
         *self.targets_tree.borrow_mut() = targets.as_ref().map(build_ui_tree);
-        *self.dialog_tree.borrow_mut() = dialog
-            .as_ref()
-            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
+        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog.clone(), "item action");
         *self._dialog_owner.borrow_mut() = dialog;
         art.targets = targets;
     }
@@ -428,8 +417,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
             tree.reset_pointer();
         }
-        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
+        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+            dialogs.reset();
         }
     }
     fn active(&self) -> bool {
@@ -465,8 +454,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         state.category = category;
         state.x = x;
         state.y = y;
-        state.mode = 0;
-        state.held = -1;
+        self.set_mode(&mut state, 0);
         state.pointer_ready = false;
         state.focus = if self.enabled(&state) {
             0
@@ -525,8 +513,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             if state.focus == 0 {
                 self.use_item(&mut state);
             } else if state.focus == 1 && self.game.can_discard(state.item) {
-                state.mode = 2;
-                state.held = -1;
+                self.set_mode(&mut state, 2);
             }
         } else if self.input.key_pressed(0) || self.input.key_pressed(44) {
             self.use_item(&mut state);
@@ -634,8 +621,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     if i == 0 {
                         self.use_item(&mut state);
                     } else {
-                        state.mode = 2;
-                        state.held = -1;
+                        self.set_mode(&mut state, 2);
                     }
                 }
             }
@@ -660,8 +646,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 }
             }
             let targets = NativeLayout(self.art.borrow().targets.clone());
-            let events = self.draw(
-                &ui, &targets, ox, oy, scale, x, y, down, press, release, false, &state,
+            let events = self.draw_targets(
+                &ui, &targets, ox, oy, scale, x, y, down, press, release, &state,
             );
             for role in 0..4 {
                 if !self.game.member_present(role) {
@@ -724,21 +710,27 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         } else if mode == 2 || mode == 3 {
             let dx = 263.5;
             let dy = 230.;
-            let yes_name = if mode == 3 { "BtOk" } else { "BtYes" };
-            let events = self.draw(
-                &ui,
-                &NativeLayout(None),
-                ox + dx * scale,
-                oy + dy * scale,
-                scale,
-                x - dx,
-                y - dy,
+            let buttons = if mode == 3 {
+                DialogButtons::Ok
+            } else {
+                DialogButtons::YesNo
+            };
+            let pointer = UiPointer {
+                x: ox + x * scale,
+                y: oy + y * scale,
                 down,
-                press,
-                release,
-                true,
-                &state,
-            );
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            };
+            let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
+                dialogs.get_mut(buttons).run_pointer_frame(
+                    &ui,
+                    [ox + dx * scale, oy + dy * scale],
+                    scale,
+                    pointer,
+                )
+            });
             let text = Rect {
                 x: dx + 22.,
                 y: dy + 18.,
@@ -763,25 +755,21 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     scale,
                 );
             }
-            for event in events {
-                if let UiEvent::Clicked { name, .. } = event {
-                    if name == yes_name {
-                        if mode == 2 {
-                            let ok = self.game.discard(state.item);
-                            state.rebuild = ok;
-                            Self::finish(&mut state, ok, "当前无法操作");
-                        } else {
-                            state.mode = -1;
-                            state.held = -1;
-                            state.rebuild = false;
-                            state.detail = 0;
-                        }
-                        break;
-                    } else if mode == 2 && name == "BtNo" {
-                        self.cancel_state(&mut state);
-                        break;
-                    }
+            match result {
+                Some(DialogResult::Yes) => {
+                    let ok = self.game.discard(state.item);
+                    state.rebuild = ok;
+                    self.finish(&mut state, ok, "当前无法操作");
                 }
+                Some(DialogResult::Ok) => {
+                    self.set_mode(&mut state, -1);
+                    state.rebuild = false;
+                    state.detail = 0;
+                }
+                Some(DialogResult::No) => {
+                    self.cancel_state(&mut state);
+                }
+                _ => {}
             }
         }
         if !down {
@@ -814,8 +802,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn native_item_actions_lifecycle_and_rebuild_flags() {
+    fn setup() -> ComRc<IPal4ItemActions> {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -847,8 +834,12 @@ mod tests {
             .install_catalog(Rc::new(catalog))
             .unwrap();
         let game = Pal4MenuState::create(session);
-        let menu =
-            Pal4ItemActions::create(game, InputService::create(Rc::new(RefCell::new(NoInput))));
+        Pal4ItemActions::create(game, InputService::create(Rc::new(RefCell::new(NoInput))))
+    }
+
+    #[test]
+    fn native_item_actions_lifecycle_and_rebuild_flags() {
+        let menu = setup();
         assert!(!menu.active());
         menu.open(2, 0, 42, 100., 200., -1);
         assert!(menu.active());
@@ -863,5 +854,57 @@ mod tests {
         menu.reset();
         assert!(!menu.rebuild_list());
         assert_eq!(menu.equipped_detail(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 dialog assets; set PAL4_ASSET_ROOT"]
+    fn shipped_discard_dialog_routes_no_yes_and_feedback_ok() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(root, None);
+        let menu = setup();
+        menu.install(
+            None,
+            None,
+            Some(super::super::common_dialog::shipped_dialog_layout(&vfs)),
+        );
+        let panel = menu.inner::<Pal4ItemActions>();
+        let (_, ui) = RecordingUiHost::create();
+        let frame = |[x, y]: [f32; 2], down, press, release| {
+            menu.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
+        };
+        let [yes, no, ok] = ["BtYes", "BtNo", "BtOk"].map(|name| {
+            let rect = panel
+                .dialogs
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .button_rect(name, [263.5, 230.], 1.)
+                .unwrap();
+            [rect.x + rect.width / 2., rect.y + rect.height / 2.]
+        });
+        let click = |pos| {
+            frame(pos, true, true, false);
+            frame(pos, false, false, true);
+        };
+        let open = || {
+            menu.open(2, 0, 42, 100., 200., -1);
+            panel.set_mode(&mut panel.state.borrow_mut(), 2);
+        };
+
+        open();
+        click(no);
+        assert!(!menu.active());
+        assert!(!menu.rebuild_list());
+
+        open();
+        click(yes);
+        assert_eq!(menu.mode(), 3);
+        assert!(!menu.rebuild_list());
+        frame(ok, false, false, true);
+        assert_eq!(menu.mode(), 3);
+        click(ok);
+        assert!(!menu.active());
     }
 }

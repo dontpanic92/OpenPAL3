@@ -7,12 +7,11 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{
-    build_pal4_dialog_tree, build_ui_tree, layout_visual, set_node_sprite,
-};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, layout_visual, set_node_sprite};
 
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
+    common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{NativeLayout, Rect, SaveRows},
     save_slots::Pal4SaveSlots,
     ui_action::ui_action,
@@ -103,9 +102,8 @@ pub(crate) struct Pal4SystemMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
-    _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
-    dialog_tree: RefCell<Option<UiTree>>,
+    dialogs: RefCell<Option<MenuDialogs>>,
     portable_tree: RefCell<Option<UiTree>>,
     state: RefCell<State>,
 }
@@ -125,9 +123,8 @@ impl Pal4SystemMenu {
             game,
             input,
             art: RefCell::new(Artwork::default()),
-            _dialog_owner: RefCell::new(None),
             tree: RefCell::new(None),
-            dialog_tree: RefCell::new(None),
+            dialogs: RefCell::new(None),
             portable_tree: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
@@ -149,7 +146,7 @@ impl Pal4SystemMenu {
             state.sound_highlight = false;
         }
         if mode == 3 {
-            state.modal = 2;
+            self.set_modal(state, 2);
         }
         if let Some(image) = MODE_IMAGES.get(mode as usize)
             && let (Some(layout), Some(tree)) = (
@@ -166,6 +163,20 @@ impl Pal4SystemMenu {
             state.music_highlight = value;
         } else {
             state.sound_highlight = value;
+        }
+    }
+
+    fn set_modal(&self, state: &mut State, modal: i32) {
+        state.modal = modal;
+        state.held = -1;
+        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+            dialogs.reset();
+        }
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(tree) = self.portable_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
         }
     }
 
@@ -186,13 +197,12 @@ impl Pal4SystemMenu {
                     .remember_browser_position(slot, state.first);
             }
             state.waiting = true;
-            state.modal = -1;
+            self.set_modal(state, -1);
             state.feedback.clear();
         } else {
             state.feedback = "当前无法操作。".into();
-            state.modal = 4;
+            self.set_modal(state, 4);
         }
-        state.held = -1;
     }
 
     fn choose_slot(&self, state: &mut State) {
@@ -202,17 +212,16 @@ impl Pal4SystemMenu {
         let status = self.game.slot_state(state.page * 10 + state.selected + 1);
         if state.mode == 1 {
             if status == 1 {
-                state.modal = 1;
+                self.set_modal(state, 1);
             } else {
                 state.feedback = "该存档无法读取。".into();
-                state.modal = 4;
+                self.set_modal(state, 4);
             }
         } else if status == 0 && !self.standalone_save_active() {
             self.submit(state, 0);
         } else {
-            state.modal = 0;
+            self.set_modal(state, 0);
         }
-        state.held = -1;
     }
 
     fn setting_next(idx: i32, dir: i32) -> i32 {
@@ -313,12 +322,9 @@ impl Pal4SystemMenu {
         down: bool,
         press: bool,
         release: bool,
-        modal: bool,
         state: &State,
     ) -> Vec<UiEvent> {
-        let mut tree_guard = if modal {
-            self.dialog_tree.borrow_mut()
-        } else if self.standalone_save_active() {
+        let mut tree_guard = if self.standalone_save_active() {
             self.portable_tree.borrow_mut()
         } else {
             self.tree.borrow_mut()
@@ -326,11 +332,11 @@ impl Pal4SystemMenu {
         let Some(tree) = tree_guard.as_mut() else {
             return Vec::new();
         };
-        let interactive = !state.waiting && (modal || state.modal < 0);
+        let interactive = !state.waiting && state.modal < 0;
         let portable = self.standalone_save_active();
         let native = NativeLayout(Some(layout.clone()));
         let prefix = if portable { "BtnLoad" } else { "BtnData" };
-        let marker_rect = if !modal && state.mode < 2 {
+        let marker_rect = if state.mode < 2 {
             let selected = native.rect(&format!("{prefix}{}", state.page));
             let mask = native.rect(if portable {
                 "ImgSelectMask"
@@ -348,14 +354,14 @@ impl Pal4SystemMenu {
         };
         for node in tree.roots_mut() {
             let id = node.id as i32;
-            if !modal && node.name == "__page_marker" {
+            if node.name == "__page_marker" {
                 node.visible = marker_rect.is_some();
                 if let Some(r) = marker_rect {
                     node.rect = r;
                 }
                 continue;
             }
-            if !modal && (node.name == "ScroolAudio1" || node.name == "ScroolAudio2") {
+            if node.name == "ScroolAudio1" || node.name == "ScroolAudio2" {
                 let is_music = node.name == "ScroolAudio1";
                 node.visible = !portable && state.mode == 2;
                 node.enabled = interactive;
@@ -369,17 +375,9 @@ impl Pal4SystemMenu {
                 }
                 continue;
             }
-            node.visible = if modal {
-                node.name == "__panel_top"
-                    || node.name == "__panel_bottom"
-                    || (["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
-                        && (node.name == "BtOk") == (state.modal == 4))
-            } else {
-                portable || self.visible(layout, id, state)
-            };
-            let sel = !modal && !portable && self.setting_selected(state, &node.name);
+            node.visible = portable || self.visible(layout, id, state);
+            let sel = !portable && self.setting_selected(state, &node.name);
             let focused = interactive
-                && !modal
                 && !self.game.portable_save_active()
                 && state.mode == 2
                 && state.setting_focus >= 0
@@ -621,10 +619,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             attach_audio_sliders(&mut t, l);
             t
         });
-        *self.dialog_tree.borrow_mut() = dialog
-            .as_ref()
-            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
-        *self._dialog_owner.borrow_mut() = dialog;
+        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "system");
         art.layout = layout;
     }
 
@@ -650,8 +645,8 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         if let Some(tree) = self.portable_tree.borrow_mut().as_mut() {
             tree.reset_pointer();
         }
-        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
+        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+            dialogs.reset();
         }
     }
 
@@ -668,8 +663,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             return true;
         }
         if state.modal >= 0 {
-            state.modal = -1;
-            state.held = -1;
+            self.set_modal(&mut state, -1);
             return true;
         }
         false
@@ -687,13 +681,13 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 state.waiting = false;
                 state.feedback = self.game.system_message().to_owned();
                 self.game.refresh_slots();
-                state.modal = 4;
+                self.set_modal(&mut state, 4);
             }
             return;
         }
         if state.modal >= 0 {
             if state.modal == 4 && (self.input.key_pressed(0) || self.input.key_pressed(44)) {
-                state.modal = -1;
+                self.set_modal(&mut state, -1);
             }
             return;
         }
@@ -749,7 +743,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                         && !self.game.save_audio_settings()
                     {
                         state.feedback = "音量已应用，但设定保存失败。".into();
-                        state.modal = 4;
+                        self.set_modal(&mut state, 4);
                     }
                 } else if state.setting_focus >= 0 {
                     let dir = if left { 0 } else { 1 };
@@ -834,7 +828,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         }
         let events = if let Some(handle) = &layout.0 {
             self.draw(
-                &ui, handle, ox, oy, scale, x, y, down, press, release, false, &state,
+                &ui, handle, ox, oy, scale, x, y, down, press, release, &state,
             )
         } else {
             Vec::new()
@@ -963,7 +957,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         if state.mode == 2 {
             if save_audio && !self.game.save_audio_settings() {
                 state.feedback = "音量已应用，但设定保存失败。".into();
-                state.modal = 4;
+                self.set_modal(&mut state, 4);
             }
             for i in 0..12 {
                 let name = format!("StaticInfo{}", i + 1);
@@ -1027,24 +1021,34 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             );
             let dx = if state.modal == 2 { 240. } else { 263.5 };
             let dy = if state.modal == 2 { 240. } else { 230. };
-            let yes_name = if state.modal == 4 { "BtOk" } else { "BtYes" };
-            let modal_events = if let Some(handle) = &layout.0 {
-                self.draw(
-                    &ui,
-                    handle,
-                    ox + dx * scale,
-                    oy + dy * scale,
-                    scale,
-                    x - dx,
-                    y - dy,
-                    down,
-                    press,
-                    release,
-                    true,
-                    &state,
-                )
+            let mode = if state.modal == 4 {
+                DialogButtons::Ok
             } else {
-                Vec::new()
+                DialogButtons::YesNo
+            };
+            let pointer = if state.waiting {
+                UiPointer::disabled()
+            } else {
+                UiPointer {
+                    x: ox + x * scale,
+                    y: oy + y * scale,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                }
+            };
+            let result = if layout.0.is_some() {
+                self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
+                    dialogs.get_mut(mode).run_pointer_frame(
+                        &ui,
+                        [ox + dx * scale, oy + dy * scale],
+                        scale,
+                        pointer,
+                    )
+                })
+            } else {
+                None
             };
             let message = Rect {
                 x: dx + 22.,
@@ -1078,22 +1082,13 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 };
                 Self::text(&ui, message, message_text, ox, oy, scale, true);
             }
-            for event in modal_events {
-                if let UiEvent::Clicked { name, .. } = event {
-                    if name == yes_name {
-                        let action = state.modal;
-                        state.modal = -1;
-                        state.held = -1;
-                        if action < 4 {
-                            self.submit(&mut state, action);
-                        }
-                        break;
-                    } else if state.modal != 4 && name == "BtNo" {
-                        state.modal = -1;
-                        state.held = -1;
-                        break;
-                    }
+            match result {
+                Some(DialogResult::Yes) => {
+                    let action = state.modal;
+                    self.submit(&mut state, action);
                 }
+                Some(DialogResult::No | DialogResult::Ok) => self.set_modal(&mut state, -1),
+                _ => {}
             }
         }
         if state.waiting {
@@ -1142,7 +1137,11 @@ mod tests {
         }
     }
 
-    fn setup() -> (ComRc<IPal4SystemMenu>, Rc<RefCell<SyntheticInputBridge>>) {
+    fn setup() -> (
+        ComRc<IPal4SystemMenu>,
+        Rc<RefCell<SyntheticInputBridge>>,
+        Rc<RefCell<Pal4Session>>,
+    ) {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -1181,16 +1180,17 @@ mod tests {
         let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
             RefCell::new(NoInput),
         ))));
-        let game = Pal4MenuState::create(session);
+        let game = Pal4MenuState::create(session.clone());
         (
             Pal4SystemMenu::create(game, InputService::create(input.clone())),
             input,
+            session,
         )
     }
 
     #[test]
     fn native_system_menu_navigation_and_modal_cancellation() {
-        let (menu, input) = setup();
+        let (menu, input, _) = setup();
         menu.reset();
         let panel = menu.inner::<Pal4SystemMenu>();
         input.borrow().tap(Key::Down);
@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn native_system_menu_audio_focus_and_setting_graph() {
-        let (menu, input) = setup();
+        let (menu, input, _) = setup();
         let panel = menu.inner::<Pal4SystemMenu>();
         panel.set_mode(&mut panel.state.borrow_mut(), 2);
         assert!(panel.state.borrow().music_highlight);
@@ -1224,5 +1224,85 @@ mod tests {
         assert_eq!(panel.state.borrow().audio_focus, 0);
         assert_eq!(Pal4SystemMenu::setting_next(9, 2), 7);
         assert_eq!(Pal4SystemMenu::setting_next(9, 1), -1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 system assets; set PAL4_ASSET_ROOT"]
+    fn shipped_system_confirmation_submits_once_and_feedback_only_dismisses() {
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+        };
+
+        use super::super::{common_dialog, object_blend::tests::Factory, session::SystemAction};
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+
+        let (menu, input, session) = setup();
+        session.borrow_mut().set_menu_host_available(true);
+        assert!(session.borrow_mut().request_menu(6, false));
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            Factory::default(),
+        ))));
+        let layout = |path| Some(UiLayoutHandle::try_create(&vfs, path, cache.clone()).unwrap());
+        menu.install(
+            layout("/gamedata/ui/layouts/SystemSetting.xml"),
+            layout(common_dialog::LAYOUT),
+        );
+        let panel = menu.inner::<Pal4SystemMenu>();
+        panel.game.inner::<Pal4MenuState>().set_available(true);
+        let (_, ui) = RecordingUiHost::create();
+        let frame = |[x, y]: [f32; 2], down, press, release| {
+            panel.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
+        };
+        let button = |name, origin: [f32; 2]| {
+            let rect = panel
+                .dialogs
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .button_rect(name, origin, 1.)
+                .unwrap();
+            [rect.x + rect.width / 2., rect.y + rect.height / 2.]
+        };
+        let yes = button("BtYes", [240., 240.]);
+        let no = button("BtNo", [240., 240.]);
+        let ok = button("BtOk", [263.5, 230.]);
+        let click = |pos| {
+            frame(pos, true, true, false);
+            frame(pos, false, false, true);
+        };
+
+        panel.set_mode(&mut panel.state.borrow_mut(), 3);
+        input.borrow().tap(Key::Enter);
+        menu.tick();
+        input.borrow().end_frame();
+        assert_eq!(panel.state.borrow().modal, 2);
+        click(no);
+        assert!(!menu.captures_input());
+        assert_eq!(session.borrow().take_system_action(), None);
+
+        panel.set_mode(&mut panel.state.borrow_mut(), 3);
+        frame(yes, true, true, false);
+        assert!(menu.cancel());
+        panel.set_mode(&mut panel.state.borrow_mut(), 3);
+        frame(yes, false, false, true);
+        assert_eq!(session.borrow().take_system_action(), None);
+        click(yes);
+        assert_eq!(
+            session.borrow().take_system_action(),
+            Some(SystemAction::Title)
+        );
+        assert!(menu.cancel(), "waiting remains input-exclusive");
+        click(yes);
+        assert_eq!(session.borrow().take_system_action(), None);
+
+        session.borrow_mut().finish_system_action("Done.".into());
+        menu.tick();
+        assert_eq!(panel.state.borrow().modal, 4);
+        frame(ok, false, false, true);
+        assert_eq!(panel.state.borrow().modal, 4);
+        click(ok);
+        assert!(!menu.captures_input());
+        assert_eq!(session.borrow().take_system_action(), None);
     }
 }

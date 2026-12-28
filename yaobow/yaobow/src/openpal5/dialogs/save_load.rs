@@ -6,6 +6,7 @@
 //! translates [`UiEvent::Clicked`] into slot selections.
 
 use anyhow::{anyhow, bail};
+use radiance::ui::UiBoundList;
 
 use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, parse_subtree};
 use crate::openpal5::ui::{ControlKind, UiEvent, UiPointer, UiSurface, UiTree};
@@ -36,6 +37,7 @@ struct RowBindings {
 #[derive(Clone)]
 pub struct SaveLoadDialog {
     tree: UiTree,
+    bound_rows: UiBoundList,
     rows: Vec<RowBindings>,
     scrollbar: u32,
     auto_pictures: PictureStates,
@@ -171,6 +173,7 @@ impl SaveLoadDialog {
 
         Ok(Self {
             tree,
+            bound_rows: UiBoundList::new(rows.iter().map(|row| row.button)),
             rows,
             scrollbar,
             auto_pictures,
@@ -192,12 +195,8 @@ impl SaveLoadDialog {
     /// Updates the retained [`UiTree`] controls to reflect `entries` and the
     /// current scroll position (applying any discrete `controller_step`).
     fn sync(&mut self, entries: &[SaveCardEntry<'_>], controller_step: i32) {
-        let row_count = self.rows.len() as i32;
-        if row_count == 0 {
-            return;
-        }
-        let last = last_slot(entries);
-        let max = (last + 1 - row_count).max(0) as f32;
+        let len = (last_slot(entries) + 1) as usize;
+        let max = self.bound_rows.max_first(len) as f32;
         let current = self
             .tree
             .node(self.scrollbar)
@@ -205,81 +204,84 @@ impl SaveLoadDialog {
             .unwrap_or(0.0);
         let next_scroll = (current + controller_step as f32).clamp(0.0, max);
         if let Some(bar) = self.tree.node_mut(self.scrollbar) {
-            bar.set_scroll(next_scroll, max, [1.0, row_count as f32]);
+            bar.set_scroll(next_scroll, max, [1.0, self.bound_rows.capacity() as f32]);
         }
 
-        let slots = visible_slots(next_scroll, last, row_count);
-        for (row, slot) in self.rows.iter().zip(slots) {
-            let entry = entries.iter().find(|entry| entry.slot == slot);
-            let card_pictures = if slot == 0 {
-                self.auto_pictures
-            } else {
-                row.normal_pictures
-            };
+        self.bound_rows
+            .bind(&mut self.tree, next_scroll as usize, len, |tree, bound| {
+                tree.set_visible(bound.control, bound.item.is_some());
+                let slot = i32::try_from(bound.item?).expect("slot range fits in i32");
+                let row = &self.rows[bound.index];
+                let entry = entries.iter().find(|entry| entry.slot == slot);
+                let card_pictures = if slot == 0 {
+                    self.auto_pictures
+                } else {
+                    row.normal_pictures
+                };
 
-            if let Some(button) = self.tree.node_mut(row.button) {
-                button.binding_key = entry.map(|entry| entry.slot as u64);
-                button.state_visuals = Some(card_pictures.to_state_visuals());
-                button.set_enabled(true);
-                if let ControlKind::Button { click_sound, .. } = &mut button.kind {
-                    *click_sound = None;
-                }
-            }
-
-            if let Some(auto_id) = row.auto_label
-                && let Some(auto_node) = self.tree.node_mut(auto_id)
-            {
-                auto_node.set_visible(slot == 0);
-            }
-
-            let digits = format!("{slot:02}");
-            for (digit_id, byte) in [row.digit_high, row.digit_low]
-                .into_iter()
-                .zip(digits.bytes())
-            {
-                if let Some(digit_node) = self.tree.node_mut(digit_id) {
-                    digit_node.set_visible(slot != 0);
-                    if slot != 0 {
-                        let pic = self.digit_zero_picture + u32::from(byte - b'0');
-                        digit_node.state_visuals = Some(
-                            PictureStates {
-                                normal: pic,
-                                hover: pic,
-                                down: pic,
-                                disabled: pic,
-                            }
-                            .to_state_visuals(),
-                        );
+                if let Some(button) = tree.node_mut(bound.control) {
+                    button.state_visuals = Some(card_pictures.to_state_visuals());
+                    button.set_enabled(true);
+                    if let ControlKind::Button { click_sound, .. } = &mut button.kind {
+                        *click_sound = None;
                     }
                 }
-            }
 
-            for (index, &portrait_id) in row.portraits.iter().enumerate() {
-                if let Some(portrait_node) = self.tree.node_mut(portrait_id) {
-                    let pic = entry.and_then(|e| e.portraits[index]);
-                    portrait_node.set_visible(pic.is_some());
-                    portrait_node.state_visuals = pic.map(|p| {
-                        PictureStates {
-                            normal: p,
-                            hover: p,
-                            down: p,
-                            disabled: p,
-                        }
-                        .to_state_visuals()
-                    });
+                if let Some(auto_id) = row.auto_label
+                    && let Some(auto_node) = tree.node_mut(auto_id)
+                {
+                    auto_node.set_visible(slot == 0);
                 }
-            }
 
-            if let Some(map_node) = self.tree.node_mut(row.map_name) {
-                map_node.set_caption(entry.map(|e| e.summary.to_string()));
-            }
-            if let Some(time_node) = self.tree.node_mut(row.play_time) {
-                time_node.set_caption(entry.and_then(|e| play_time_label(e.play_time_seconds)));
-            }
-            if let Some(thumb_node) = self.tree.node_mut(row.thumbnail) {
-                thumb_node.set_texture(entry.and_then(|e| e.thumbnail_com_id));
-            }
-        }
+                let digits = format!("{slot:02}");
+                for (digit_id, byte) in [row.digit_high, row.digit_low]
+                    .into_iter()
+                    .zip(digits.bytes())
+                {
+                    if let Some(digit_node) = tree.node_mut(digit_id) {
+                        digit_node.set_visible(slot != 0);
+                        if slot != 0 {
+                            let pic = self.digit_zero_picture + u32::from(byte - b'0');
+                            digit_node.state_visuals = Some(
+                                PictureStates {
+                                    normal: pic,
+                                    hover: pic,
+                                    down: pic,
+                                    disabled: pic,
+                                }
+                                .to_state_visuals(),
+                            );
+                        }
+                    }
+                }
+
+                for (index, &portrait_id) in row.portraits.iter().enumerate() {
+                    if let Some(portrait_node) = tree.node_mut(portrait_id) {
+                        let pic = entry.and_then(|e| e.portraits[index]);
+                        portrait_node.set_visible(pic.is_some());
+                        portrait_node.state_visuals = pic.map(|p| {
+                            PictureStates {
+                                normal: p,
+                                hover: p,
+                                down: p,
+                                disabled: p,
+                            }
+                            .to_state_visuals()
+                        });
+                    }
+                }
+
+                if let Some(map_node) = tree.node_mut(row.map_name) {
+                    map_node.set_caption(entry.map(|e| e.summary.to_string()));
+                }
+                if let Some(time_node) = tree.node_mut(row.play_time) {
+                    time_node.set_caption(entry.and_then(|e| play_time_label(e.play_time_seconds)));
+                }
+                if let Some(thumb_node) = tree.node_mut(row.thumbnail) {
+                    thumb_node.set_texture(entry.and_then(|e| e.thumbnail_com_id));
+                }
+                entry.map(|entry| entry.slot as u64)
+            });
     }
 
     /// Synchronizes save-slot data, renders the generic [`UiTree`], and
@@ -304,11 +306,9 @@ impl SaveLoadDialog {
                 UiEvent::SoundRequested { sound_id } => surface.play_sound(sound_id),
                 UiEvent::Clicked { id, .. } => {
                     // Resolve the card bound for this frame, not the updated scrollbar.
-                    activated_slot = self
-                        .tree
-                        .node(id)
-                        .and_then(|node| node.binding_key)
-                        .and_then(|slot| i32::try_from(slot).ok());
+                    if let Some(slot) = self.bound_rows.binding(&self.tree, id) {
+                        activated_slot = i32::try_from(slot).ok();
+                    }
                 }
                 _ => {}
             }
@@ -325,11 +325,6 @@ fn last_slot(entries: &[SaveCardEntry<'_>]) -> i32 {
     } else {
         99
     }
-}
-
-fn visible_slots(scroll: f32, last: i32, rows: i32) -> std::ops::Range<i32> {
-    let first = (scroll as i32).clamp(0, (last + 1 - rows).max(0));
-    first..first + rows
 }
 
 fn play_time_label(seconds: Option<f32>) -> Option<String> {
@@ -590,24 +585,27 @@ mod tests {
     }
 
     #[test]
-    fn prequel_save_viewport_starts_with_auto_and_stops_at_99() {
-        assert_eq!(visible_slots(0.0, 99, 4), 0..4);
-        assert_eq!(visible_slots(96.0, 99, 4), 96..100);
-        assert_eq!(visible_slots(200.0, 99, 4), 96..100);
-    }
-
-    #[test]
-    fn prequel_save_viewport_keeps_existing_slot_100_reachable() {
-        let entries = [SaveCardEntry {
-            slot: 100,
+    fn prequel_save_viewport_stops_at_99_unless_slot_100_exists() {
+        let (_, surface) = RecordingUiHost::create();
+        let mut picker = SaveLoadDialog::parse(SAMPLE_SL_XML.as_bytes()).unwrap();
+        let entries = [99, 100].map(|slot| SaveCardEntry {
+            slot,
             summary: "",
             play_time_seconds: None,
             portraits: [None; 4],
             thumbnail_com_id: None,
-        }];
-        let last = last_slot(&entries);
-        assert_eq!(last, 100);
-        assert_eq!(visible_slots(97.0, last, 4), 97..101);
+        });
+        let rect = Rect::new(0., 0., 635., 356.);
+        let press = UiPointer::new([10., 30.], true, true);
+        let release = UiPointer::new([10., 30.], false, false);
+        for (len, slot) in [(1, 99), (2, 100), (1, 99)] {
+            let entries = &entries[..len];
+            assert_eq!(picker.render(&surface, rect, entries, 1., press, 200), None);
+            assert_eq!(
+                picker.render(&surface, rect, entries, 1., release, 0),
+                Some(slot)
+            );
+        }
     }
 
     #[test]

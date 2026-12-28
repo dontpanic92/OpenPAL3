@@ -1,10 +1,12 @@
+use std::ops::Range;
+
+use super::bound_list::visible_range;
 use super::tree::WidgetInput;
 use super::{ControlKind, ListBoxRow, UiEvent, UiNode, UiRect, UiSurface, render_list_box};
 
 pub(super) struct ListBoxFrame {
     rect: UiRect,
-    first: usize,
-    count: usize,
+    visible: Range<usize>,
     pitch: f32,
     has_fixed_pitch: bool,
     hovered: Option<usize>,
@@ -41,7 +43,8 @@ impl ListBoxFrame {
             })
             .max(1);
         let len = row_ends.last().copied().unwrap_or(items.len());
-        *scroll = (*scroll).min(len.saturating_sub(capacity));
+        let visible = visible_range(*scroll, len, capacity);
+        *scroll = visible.start;
         let pitch = row_pitch.map(|pitch| pitch * scale).unwrap_or_else(|| {
             if let Some(visible) = visible_rows {
                 rect.height / (*visible).max(1) as f32
@@ -51,8 +54,7 @@ impl ListBoxFrame {
         });
         let mut frame = Self {
             rect,
-            first: *scroll,
-            count: capacity.min(len - *scroll),
+            visible,
             pitch,
             has_fixed_pitch: row_pitch.is_some(),
             hovered: None,
@@ -92,12 +94,14 @@ impl ListBoxFrame {
         frame
     }
 
-    fn rows(&self) -> impl Iterator<Item = (usize, UiRect)> + '_ {
-        (0..self.count)
-            .map(|offset| {
+    pub(super) fn rows(&self) -> impl Iterator<Item = (usize, UiRect)> + '_ {
+        self.visible
+            .clone()
+            .enumerate()
+            .map(|(offset, index)| {
                 let y = self.rect.y + offset as f32 * self.pitch;
                 let rect = UiRect::new(self.rect.x, y, self.rect.width, self.pitch);
-                (self.first + offset, rect)
+                (index, rect)
             })
             .take_while(|(_, row)| {
                 self.has_fixed_pitch || row.y + row.height <= self.rect.y + self.rect.height + 0.5

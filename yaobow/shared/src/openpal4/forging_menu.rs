@@ -8,12 +8,12 @@ use radiance::{
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::{
-    attach_pal4_scrollbar, build_pal4_dialog_tree, build_ui_tree, set_node_sprite,
-    sync_pal4_scrollbar,
+    attach_pal4_scrollbar, build_ui_tree, set_node_sprite, sync_pal4_scrollbar,
 };
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
+    common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{ListChrome, NativeLayout, Rect, Sprite},
     ui_action::ui_action,
 };
@@ -59,9 +59,8 @@ pub(crate) struct Pal4ForgingMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
-    dialog_tree: RefCell<Option<UiTree>>,
+    dialogs: RefCell<Option<MenuDialogs>>,
     chrome: RefCell<ListChrome>,
     headers: RefCell<[Sprite; 5]>,
     state: RefCell<State>,
@@ -78,9 +77,8 @@ impl Pal4ForgingMenu {
             game,
             input,
             layout: RefCell::new(None),
-            _dialog_owner: RefCell::new(None),
             tree: RefCell::new(None),
-            dialog_tree: RefCell::new(None),
+            dialogs: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
             state: RefCell::new(State::default()),
@@ -111,25 +109,37 @@ impl Pal4ForgingMenu {
         if state.mode == 0 {
             self.game.forge(id);
         } else if state.mode == 1 {
+            self.reset_capture();
+            state.held = -1;
             state.pending = id;
         } else {
             self.game.apply_smith(role, state.equip, id);
         }
     }
 
-    fn cancel_state(state: &mut State) -> bool {
+    fn reset_capture(&self) {
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+            dialogs.reset();
+        }
+    }
+
+    fn cancel_state(&self, state: &mut State) -> bool {
         if state.pending == 0 && state.feedback.is_empty() {
             return false;
         }
         state.pending = 0;
         state.feedback.clear();
         state.held = -1;
+        self.reset_capture();
         true
     }
 
     fn confirm(&self, state: &mut State, role: i32) {
         let id = state.pending;
-        Self::cancel_state(state);
+        self.cancel_state(state);
         if id > 0 && !self.game.apply_smith(role, state.equip, id) {
             state.feedback = "锻造失败。".into();
         }
@@ -415,26 +425,24 @@ impl Pal4ForgingMenu {
             0.,
             0.35,
         );
-        let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
-        let events = if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
-            for node in tree.roots_mut() {
-                node.visible = node.name == "__panel_top"
-                    || node.name == "__panel_bottom"
-                    || node.name == yes
-                    || (state.pending != 0 && node.name == "BtNo");
-            }
-            let pointer = UiPointer {
-                x: left + (x - dx) * scale,
-                y: top + (y - dy) * scale,
-                down,
-                clicked: press,
-                released: release,
-                ..UiPointer::default()
-            };
-            tree.render(ui, [left, top], scale, pointer)
+        let mode = if state.pending == 0 {
+            DialogButtons::Ok
         } else {
-            Vec::new()
+            DialogButtons::YesNo
         };
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
+            dialogs
+                .get_mut(mode)
+                .run_pointer_frame(ui, [left, top], scale, pointer)
+        });
         let message = if state.pending == 0 {
             state.feedback.clone()
         } else if self.game.prescription_need_potential(state.pending)
@@ -457,16 +465,12 @@ impl Pal4ForgingMenu {
             1.,
             &message,
         );
-        for event in events {
-            if let UiEvent::Clicked { name, .. } = event {
-                if name == yes {
-                    self.confirm(state, role);
-                    break;
-                } else if name == "BtNo" && state.pending != 0 {
-                    Self::cancel_state(state);
-                    break;
-                }
+        match result {
+            Some(DialogResult::Yes | DialogResult::Ok) => self.confirm(state, role),
+            Some(DialogResult::No) => {
+                self.cancel_state(state);
             }
+            _ => {}
         }
         if !down {
             state.held = -1;
@@ -1073,10 +1077,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             }
             tree
         });
-        *self.dialog_tree.borrow_mut() = dialog
-            .as_ref()
-            .map(|d| build_pal4_dialog_tree(d, 273.0, 73.0, 34.0));
-        *self._dialog_owner.borrow_mut() = dialog;
+        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "forging");
         *self.layout.borrow_mut() = layout;
     }
     fn preview_product_id(&self) -> i32 {
@@ -1084,19 +1085,14 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
     }
     fn reset(&self) {
         *self.state.borrow_mut() = State::default();
-        if let Some(tree) = self.tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
-        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
+        self.reset_capture();
     }
     fn captures_input(&self) -> bool {
         let state = self.state.borrow();
         state.pending != 0 || !state.feedback.is_empty()
     }
     fn cancel(&self) -> bool {
-        Self::cancel_state(&mut self.state.borrow_mut())
+        self.cancel_state(&mut self.state.borrow_mut())
     }
     fn tick(&self, role: i32) {
         let mut state = self.state.borrow_mut();
@@ -1190,8 +1186,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn native_forging_menu_reset_cancel_and_preview() {
+    fn setup() -> ComRc<IPal4ForgingMenu> {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -1223,8 +1218,12 @@ mod tests {
             .install_catalog(Rc::new(catalog))
             .unwrap();
         let game = Pal4MenuState::create(session);
-        let menu =
-            Pal4ForgingMenu::create(game, InputService::create(Rc::new(RefCell::new(NoInput))));
+        Pal4ForgingMenu::create(game, InputService::create(Rc::new(RefCell::new(NoInput))))
+    }
+
+    #[test]
+    fn native_forging_menu_reset_cancel_and_preview() {
+        let menu = setup();
         assert_eq!(menu.preview_product_id(), 0);
         assert!(!menu.captures_input());
         let panel = menu.inner::<Pal4ForgingMenu>();
@@ -1237,5 +1236,60 @@ mod tests {
         assert_eq!(panel.state.borrow().mode, 0);
         assert_eq!(equipment_kind(0), "剑");
         assert_eq!(equipment_kind(6), "佩戴");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 dialog assets; set PAL4_ASSET_ROOT"]
+    fn shipped_forging_dialog_drops_stale_release_and_shows_failure_only_after_yes() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let vfs = packfs::init_virtual_fs(root, None);
+        let menu = setup();
+        menu.install(
+            None,
+            Some(super::super::common_dialog::shipped_dialog_layout(&vfs)),
+        );
+        let panel = menu.inner::<Pal4ForgingMenu>();
+        let (_, ui) = RecordingUiHost::create();
+        let frame = |[x, y]: [f32; 2], down, press, release| {
+            menu.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release, 0);
+        };
+        let [yes, no, ok] = ["BtYes", "BtNo", "BtOk"].map(|name| {
+            let rect = panel
+                .dialogs
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .button_rect(name, [263.5, 230.], 1.)
+                .unwrap();
+            [rect.x + rect.width / 2., rect.y + rect.height / 2.]
+        });
+        let open = || {
+            let mut state = panel.state.borrow_mut();
+            state.mode = 1;
+            panel.activate(&mut state, 0, 7);
+        };
+        let click = |pos| {
+            frame(pos, true, true, false);
+            frame(pos, false, false, true);
+        };
+
+        open();
+        click(no);
+        assert!(!menu.captures_input());
+
+        open();
+        frame(yes, true, true, false);
+        assert!(menu.cancel());
+        open();
+        frame(yes, false, false, true);
+        assert_eq!(panel.state.borrow().pending, 7);
+        assert!(panel.state.borrow().feedback.is_empty());
+        click(yes);
+        assert_eq!(panel.state.borrow().pending, 0);
+        assert!(!panel.state.borrow().feedback.is_empty());
+        click(ok);
+        assert!(!menu.captures_input());
     }
 }

@@ -716,6 +716,21 @@ pub struct UiTreeFrame {
     widgets: HashMap<u32, WidgetFrame>,
 }
 
+impl UiTreeFrame {
+    /// Data indices and screen-space bounds prepared for a retained list box.
+    /// Use these for row overlays so painting and hit-testing agree after scrolling.
+    pub fn list_box_rows(&self, id: u32) -> impl Iterator<Item = (usize, UiRect)> + '_ {
+        self.widgets
+            .get(&id)
+            .and_then(|widget| match widget {
+                WidgetFrame::ListBox(list) => Some(list),
+                _ => None,
+            })
+            .into_iter()
+            .flat_map(ListBoxFrame::rows)
+    }
+}
+
 /// Geometry and visual state for a custom paint node. `bounds` is the
 /// node's screen-space viewport; painters can clip their content to it.
 #[derive(Clone, Copy, Debug)]
@@ -1188,7 +1203,7 @@ impl UiTree {
                             let visible_rows =
                                 (node.rect.height / row_height.max(1.0)).floor().max(1.0) as usize;
                             let len = row_ends.last().copied().unwrap_or(items.len());
-                            let max_scroll = len.saturating_sub(visible_rows);
+                            let max_scroll = super::bound_list::max_first(len, visible_rows);
                             *scroll = scroll
                                 .saturating_add_signed(delta.signum() as isize)
                                 .min(max_scroll);
@@ -2142,10 +2157,10 @@ mod tests {
         );
         let mut tree = UiTree::from_roots(vec![node]);
         let surface = MockUiSurface::new();
-        let events = tree.render(
+        let (frame, events) = tree.update_frame(
             &surface,
             [0., 0.],
-            1.,
+            [1.; 2],
             UiPointer {
                 x: 5.,
                 y: 5.,
@@ -2153,7 +2168,13 @@ mod tests {
                 wheel: -1.,
                 ..Default::default()
             },
+            None,
         );
+        assert_eq!(
+            frame.list_box_rows(1).collect::<Vec<_>>(),
+            [(boundary, UiRect::new(0., 0., 100., 20.))]
+        );
+        tree.paint_frame(&surface, &frame);
         assert_eq!(
             events,
             [UiEvent::ListSelectionChanged {
