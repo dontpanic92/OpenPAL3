@@ -19,7 +19,11 @@ pub(super) struct FieldPet {
 }
 
 impl FieldPet {
-    pub(super) fn load(loader: &Rc<AssetLoader>, leader: &ComRc<IEntity>) -> anyhow::Result<Self> {
+    pub(super) fn load(
+        loader: &Rc<AssetLoader>,
+        leader: &ComRc<IEntity>,
+        leader_diameter: f32,
+    ) -> anyhow::Result<Self> {
         let entity = loader.load_actor("PAL4Pet", "339", None)?;
         actor_animation_controller(&entity)
             .expect("loaded PAL4 pet lacks an animation controller")
@@ -27,7 +31,7 @@ impl FieldPet {
             .initialize_authored_default_animation()?;
         let mut pet = Self {
             entity,
-            height: loader.actor_interaction_diameter("339"),
+            height: leader_diameter,
             moving: false,
         };
         pet.reanchor(leader, pet.height);

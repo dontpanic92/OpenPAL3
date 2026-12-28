@@ -26,8 +26,14 @@ use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
 use super::combat::{BattleConfig, BattleOutcome, BattleSettlement, EncounterMonster};
 use super::gameplay::GameplayCatalog;
+use super::menu_state::MiniMapBlock;
 use super::save_slots::BrowserMemory;
 use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
+
+struct ActiveMinimap {
+    key: String,
+    block: Option<Rc<MiniMapBlock>>,
+}
 
 /// Staged combat parameters accumulated by `giAddCombatMonster` and
 /// `giConfigCombat*` syscalls prior to `giStartCombat(combat_scene)`.
@@ -173,7 +179,9 @@ pub struct Pal4SessionTransient {
     system_busy: Cell<bool>,
     system_message: String,
     dialog_open: Cell<bool>,
-    completed_dialog_choice: Cell<Option<i32>>,
+    common_dialog_button: Cell<i32>,
+    quest_dialog_accepted: Cell<bool>,
+    last_select_dialog_choice: Cell<Option<i32>>,
     inn_dialog_result: Cell<i32>,
     default_dialog_choice: Cell<i32>,
     active_dialog_choices: RefCell<Option<Vec<String>>>,
@@ -257,13 +265,20 @@ pub struct Pal4SessionTransient {
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
     minimap_exploration_disabled: Cell<bool>,
+    minimap_surface_suppressed: Cell<bool>,
     pending_minimap_updates: RefCell<Vec<MinimapUpdate>>,
+    minimap: RefCell<Option<ActiveMinimap>>,
     ui_timer: RefCell<super::ui_timer::UiTimer>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum MinimapUpdate {
-    SelectLevel(i32),
+    SelectLevel {
+        level: i32,
+        x: f32,
+        z: f32,
+        exploring: bool,
+    },
     MechanismPosition { x: f32, z: f32, exploring: bool },
 }
 
@@ -280,7 +295,6 @@ pub struct Pal4Session {
     transient: Pal4SessionTransient,
     catalog: Option<Rc<GameplayCatalog>>,
     session_play_seconds: f64,
-    minimap_playthrough: u64,
 }
 
 impl Pal4Session {
@@ -314,6 +328,10 @@ impl Pal4Session {
         !self.transient.minimap_exploration_disabled.get()
     }
 
+    pub(super) fn minimap_surface_visible(&self, user_visible: bool) -> bool {
+        user_visible && !self.transient.minimap_surface_suppressed.get()
+    }
+
     pub(super) fn set_minimap_expmode(&self, mode: i32) {
         match mode {
             0 | 1 => self.transient.minimap_exploration_disabled.set(mode == 1),
@@ -321,15 +339,82 @@ impl Pal4Session {
         }
     }
 
-    pub(super) fn minimap_playthrough(&self) -> u64 {
-        self.minimap_playthrough
+    fn minimap_key(&self) -> String {
+        format!(
+            "{}/{}",
+            self.state.scene_name(),
+            self.state.gameplay_block_name()
+        )
+        .to_ascii_lowercase()
     }
 
-    pub(super) fn request_minimap_level(&self, level: i32) {
+    pub(super) fn minimap_block(&self, vfs: &mini_fs::MiniFs) -> Option<Rc<MiniMapBlock>> {
+        let scene = self.state.scene_name();
+        let block = self.state.block_name();
+        if scene.is_empty() || block.is_empty() {
+            return None;
+        }
+        let key = self.minimap_key();
+        let mut active = self.transient.minimap.borrow_mut();
+        if let Some(active) = active.as_ref().filter(|active| active.key == key) {
+            return active.block.clone();
+        }
+        let asset = MiniMapBlock::load(vfs, scene, block).map(Rc::new);
+        if let (Some(asset), Some(snapshot)) = (&asset, self.state.minimaps.get(&key)) {
+            asset.restore(&key, snapshot, self.minimap_exploring());
+        }
+        *active = Some(ActiveMinimap {
+            key,
+            block: asset.clone(),
+        });
+        asset
+    }
+
+    pub(super) fn setup_field_minimap(&self, vfs: &mini_fs::MiniFs) {
+        match self
+            .catalog()
+            .scene_type(self.state.scene_name(), self.state.gameplay_block_name())
+        {
+            Some(ty @ 0..=2) => {
+                self.set_minimap_expmode(i32::from(ty != 2));
+                self.transient.minimap_surface_suppressed.set(ty == 1);
+            }
+            None => self.set_minimap_expmode(0),
+            _ => {}
+        }
+        if self.state.minimaps.contains_key(&self.minimap_key()) {
+            self.minimap_block(vfs);
+        }
+    }
+
+    fn snapshot_minimap(&mut self) {
+        let exploring = self.minimap_exploring();
+        let key = self.minimap_key();
+        let Some(active) = self.transient.minimap.get_mut().as_ref() else {
+            return;
+        };
+        if active.key == key && let Some(block) = &active.block {
+            self.state
+                .minimaps
+                .insert(key, block.snapshot(exploring));
+        }
+    }
+
+    pub(super) fn leave_minimap_block(&mut self) {
+        self.snapshot_minimap();
+        *self.transient.minimap.get_mut() = None;
+    }
+
+    pub(super) fn request_minimap_level(&self, level: i32, position: Vec3) {
         self.transient
             .pending_minimap_updates
             .borrow_mut()
-            .push(MinimapUpdate::SelectLevel(level));
+            .push(MinimapUpdate::SelectLevel {
+                level,
+                x: position.x,
+                z: position.z,
+                exploring: self.minimap_exploring(),
+            });
     }
 
     pub(super) fn record_mechanism_minimap_position(&self, position: Vec3) {
@@ -342,11 +427,8 @@ impl Pal4Session {
         );
     }
 
-    pub(super) fn clear_mechanism_minimap_positions(&self) {
-        self.transient
-            .pending_minimap_updates
-            .borrow_mut()
-            .retain(|update| matches!(update, MinimapUpdate::SelectLevel(_)));
+    pub(super) fn clear_minimap_updates(&self) {
+        self.transient.pending_minimap_updates.borrow_mut().clear();
     }
 
     pub(super) fn take_minimap_updates(&self) -> Vec<MinimapUpdate> {
@@ -604,11 +686,22 @@ impl Pal4Session {
         self.transient.menu_host_available.set(available);
     }
 
+    pub(crate) fn menu_entry_allowed(&self, tab: i32, forced: bool) -> bool {
+        match tab {
+            4 if !forced => self.state.player(3).is_some_and(|player| player.in_team),
+            0..=6 => self.state.menu_enabled(tab),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn open_menu_grant_allows(&self, tab: i32) -> bool {
+        (tab == 4 && !self.menu_forced()) || self.state.menu_enabled(tab)
+    }
+
     pub fn request_menu(&self, tab: i32, forced: bool) -> bool {
         if self.standalone_save_active()
-            || !matches!(tab, 0..=6)
             || self.camera_input_blocked()
-            || !self.state.menu_enabled(tab)
+            || !self.menu_entry_allowed(tab, forced)
             || !self.transient.menu_host_available.get()
         {
             return false;
@@ -832,7 +925,6 @@ impl Pal4Session {
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
-            minimap_playthrough: 0,
         }
     }
 
@@ -879,7 +971,7 @@ impl Pal4Session {
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.loaded_movie_unlocks |= state.movie_unlocks;
         self.state = state;
-        self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
+        *self.transient.minimap.get_mut() = None;
         self.transient.pending_minimap_updates.get_mut().clear();
         *self.transient.camera_input.get_mut() = std::rc::Weak::new();
         self.transient.camera_collide_override.set(None);
@@ -1093,12 +1185,9 @@ impl Pal4Session {
         *self.transient.active_dialog_choices.borrow_mut() = Some(choices);
     }
 
-    pub fn set_default_dialog_choice(&self, index: i32) {
-        self.transient.default_dialog_choice.set(index.max(0));
-    }
-
-    pub fn default_dialog_choice(&self) -> usize {
-        self.transient.default_dialog_choice.get() as usize
+    /// Retail stores this value but initializes the choice list's focus independently.
+    pub(super) fn set_default_dialog_choice(&self, index: i32) {
+        self.transient.default_dialog_choice.set(index);
     }
 
     /// Append one item to the pending dialog-choice list. Called
@@ -1110,11 +1199,8 @@ impl Pal4Session {
             .push(item);
     }
 
-    /// Buffer a choice for the next `*_get_last_select` call.
-    /// Wired to `/v1/dialog/choose`. The value is a **1-based item
-    /// number** matching the on-screen list (`1` = first item), and is
-    /// consumed on the next read (so each pick lasts for exactly one
-    /// dialog).
+    /// Buffer a 1-based choice for the active dialog, as supplied by
+    /// `/v1/dialog/choose` (`1` = first item).
     pub fn buffer_dialog_choice(&self, index: i32) {
         self.transient.next_dialog_choice.set(Some(index));
     }
@@ -1126,8 +1212,30 @@ impl Pal4Session {
             .filter(|&index| index > 0 && index as usize <= count)
     }
 
-    pub fn complete_dialog_choice(&self, index: i32) {
-        self.transient.completed_dialog_choice.set(Some(index));
+    pub(super) fn set_common_dialog_button(&self, button: i32) {
+        self.transient.common_dialog_button.set(button);
+    }
+
+    pub(super) fn common_dialog_accepted(&self) -> bool {
+        self.transient.common_dialog_button.get() == 1
+    }
+
+    pub(super) fn set_quest_dialog_accepted(&self, accepted: bool) {
+        self.transient.quest_dialog_accepted.set(accepted);
+    }
+
+    pub(super) fn quest_dialog_accepted(&self) -> bool {
+        self.transient.quest_dialog_accepted.get()
+    }
+
+    pub(super) fn begin_select_dialog(&self) {
+        self.transient.last_select_dialog_choice.set(None);
+    }
+
+    pub(super) fn complete_select_dialog(&self, index: i32) {
+        self.transient.last_select_dialog_choice.set(Some(index));
+        self.transient.pending_dialog_choices.borrow_mut().clear();
+        self.transient.default_dialog_choice.set(0);
     }
 
     pub(super) fn set_inn_dialog_result(&self, result: i32) {
@@ -1138,36 +1246,9 @@ impl Pal4Session {
         self.transient.inn_dialog_result.get()
     }
 
-    /// Take the buffered 1-based choice (defaulting to the first item)
-    /// and clear the pending-items list.
-    fn take_dialog_choice_1_based(&self) -> i32 {
-        let choice = self
-            .transient
-            .completed_dialog_choice
-            .take()
-            .or_else(|| self.transient.next_dialog_choice.take())
-            .unwrap_or(1);
-        self.transient.pending_dialog_choices.borrow_mut().clear();
-        self.transient.default_dialog_choice.set(0);
-        choice.max(1)
-    }
-
-    /// Result for `giCommonDialogGetLastSelect`, which the game scripts
-    /// compare **1-based** (`if (select == 1)` for the first item — all
-    /// 8 call sites in the shipped bytecode use `1`).
-    pub fn take_common_dialog_choice(&self) -> i32 {
-        self.take_dialog_choice_1_based()
-    }
-
-    /// Result for `giSelectDialogGetLastSelect`, which the game scripts
-    /// compare **0-based** (`if (select == 0)` for the first item — all
-    /// 49 call sites in the shipped bytecode use `0`).
-    ///
-    /// Returning the common-dialog convention here silently answered
-    /// "second item" (usually 否/cancel) for every yes-no prompt, which
-    /// stalled the plot at e.g. Q06 `func2102` (云天青's 入门试炼).
-    pub fn take_select_dialog_choice(&self) -> i32 {
-        self.take_dialog_choice_1_based() - 1
+    /// Read the last zero-based selection; opening another selection resets it to -1.
+    pub(super) fn last_select_dialog_choice(&self) -> i32 {
+        self.transient.last_select_dialog_choice.get().unwrap_or(-1)
     }
 
     /// Arm a deferred scene transition. The director drains this on
@@ -1361,7 +1442,6 @@ impl Pal4Session {
     /// lifetime — resetting it could re-fire a yielded continuation
     /// that already captured a higher baseline).
     fn reset_transient(&mut self) {
-        self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
         let prev_gen = self.transient.deferred_load_generation.get();
         let prev_combat_gen = self.transient.combat_generation.get();
         let menu_host = self.transient.menu_host_available.get();
@@ -1410,6 +1490,7 @@ impl Pal4Session {
         self.state.set_script_globals(script_globals);
         self.state.ui_timer_save_data = self.transient.ui_timer.borrow().remaining();
         anyhow::ensure!(slot >= 0, "Invalid save slot");
+        self.snapshot_minimap();
         self.state.movie_unlocks = self.movie_unlocks()?;
         self.state.try_save(slot)
     }
@@ -1760,19 +1841,47 @@ mod tests {
     #[test]
     fn minimap_exploration_mode_ignores_invalid_values_and_resets_on_load() {
         let mut session = Pal4Session::new();
-        let playthrough = session.minimap_playthrough();
         assert!(session.minimap_exploring());
         session.set_minimap_expmode(1);
         session.set_minimap_expmode(-1);
         assert!(!session.minimap_exploring());
         session.set_minimap_expmode(0);
         assert!(session.minimap_exploring());
-        assert_eq!(session.minimap_playthrough(), playthrough);
 
         session.set_minimap_expmode(1);
         session.restore_saved_state(session.state().clone());
         assert!(session.minimap_exploring());
-        assert_ne!(session.minimap_playthrough(), playthrough);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn minimap_interior_suppression_is_independent_of_reveal_mode_and_user_toggle() {
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let mut session = Pal4Session::new();
+        session
+            .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))
+            .unwrap();
+
+        session.state_mut().set_scene("Q01".into(), "Q01".into());
+        session.setup_field_minimap(&vfs);
+        assert!(session.minimap_surface_visible(true));
+
+        session.state_mut().set_scene("Q01".into(), "N01".into());
+        session.setup_field_minimap(&vfs);
+        assert!(!session.minimap_surface_visible(true));
+        session.set_minimap_expmode(0);
+        assert!(session.minimap_exploring());
+        assert!(!session.minimap_surface_visible(true));
+
+        session.state_mut().set_scene("Q01".into(), "missing".into());
+        session.setup_field_minimap(&vfs);
+        assert!(!session.minimap_surface_visible(true));
+
+        session.state_mut().set_scene("M08".into(), "2".into());
+        session.setup_field_minimap(&vfs);
+        assert!(!session.minimap_surface_visible(false));
+        assert!(session.minimap_surface_visible(true));
     }
 
     #[test]
@@ -2122,14 +2231,8 @@ mod tests {
             vec!["yes".to_string(), "no".to_string()]
         );
         session.buffer_dialog_choice(7);
-        // Common dialogs are 1-based, select dialogs 0-based.
-        assert_eq!(session.take_common_dialog_choice(), 7);
-        session.buffer_dialog_choice(7);
-        assert_eq!(session.take_select_dialog_choice(), 6);
-        // After take, choices are cleared and next call defaults to 1.
-        assert!(session.dialog_choices().is_empty());
-        assert_eq!(session.take_common_dialog_choice(), 1);
-        assert_eq!(session.take_select_dialog_choice(), 0);
+        assert_eq!(session.poll_dialog_choice(7), Some(7));
+        assert_eq!(session.dialog_choices().len(), 2);
 
         // Deferred scene load.
         let gen0 = session.deferred_load_generation();
@@ -2169,7 +2272,8 @@ mod tests {
         session.open_world_map();
         session.buffer_dialog_choice(3);
         session.set_dialog_open(true);
-        session.complete_dialog_choice(2);
+        session.set_common_dialog_button(1);
+        session.set_quest_dialog_accepted(true);
         session.request_scene_load(PendingSceneLoad {
             scene: "m07".into(),
             block: "1".into(),
@@ -2186,8 +2290,8 @@ mod tests {
         assert!(!session.last_deferred_load_succeeded());
         // Generation preserved across reset.
         assert_eq!(session.deferred_load_generation(), gen_before);
-        // Default-1 fallback still applies for dialog choice.
-        assert_eq!(session.take_common_dialog_choice(), 1);
+        assert!(!session.common_dialog_accepted());
+        assert!(!session.quest_dialog_accepted());
         assert!(!session.player_input_blocked());
     }
 
@@ -2202,15 +2306,9 @@ mod tests {
         assert_eq!(session.poll_dialog_choice(2), None);
         session.buffer_dialog_choice(2);
         assert_eq!(session.poll_dialog_choice(2), Some(2));
-        session.complete_dialog_choice(2);
+        session.complete_select_dialog(1);
         assert_eq!(session.poll_dialog_choice(2), None);
-        assert_eq!(session.take_select_dialog_choice(), 1);
-        session.complete_dialog_choice(2);
-        assert_eq!(session.take_common_dialog_choice(), 2);
-        session.set_default_dialog_choice(2);
-        session.complete_dialog_choice(3);
-        assert_eq!(session.take_select_dialog_choice(), 2);
-        assert_eq!(session.default_dialog_choice(), 0);
+        assert_eq!(session.last_select_dialog_choice(), 1);
         session.set_dialog_open(false);
         assert!(session.player_input_blocked());
         session.advance_menu_input_frame();
@@ -2218,6 +2316,29 @@ mod tests {
         session.advance_menu_input_frame();
         assert!(!session.player_input_blocked());
         assert_eq!(session.state().player_locked(), locked);
+    }
+
+    #[test]
+    fn select_dialog_reads_keep_the_result_and_leave_pending_input_alone() {
+        let session = Pal4Session::new();
+        session.push_dialog_choice("first".into());
+        session.push_dialog_choice("second".into());
+        session.set_default_dialog_choice(-1);
+        session.begin_select_dialog();
+        session.buffer_dialog_choice(2);
+        assert_eq!(session.last_select_dialog_choice(), -1);
+        assert_eq!(session.poll_dialog_choice(2), Some(2));
+        assert_eq!(session.transient.default_dialog_choice.get(), -1);
+        assert_eq!(session.dialog_choices().len(), 2);
+
+        session.complete_select_dialog(1);
+        assert_eq!(session.last_select_dialog_choice(), 1);
+        assert_eq!(session.last_select_dialog_choice(), 1);
+        assert_eq!(session.transient.default_dialog_choice.get(), 0);
+        assert!(session.dialog_choices().is_empty());
+
+        session.begin_select_dialog();
+        assert_eq!(session.last_select_dialog_choice(), -1);
     }
 
     #[test]

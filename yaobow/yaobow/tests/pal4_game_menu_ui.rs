@@ -7707,8 +7707,23 @@ fn forging_tab_enforces_grants_and_atomically_crafts_founding_recipes() {
             },
         );
         let h = Harness::with_catalog(&format!("OpenPAL4ForgingTab_{width}"), custom);
+        for granted in [false, true] {
+            for in_team in [false, true] {
+                {
+                    let mut session = h.state.borrow_mut();
+                    session.state_mut().grant_menu(4, granted);
+                    session.state_mut().set_in_team(3, in_team);
+                }
+                assert_eq!(h.bridge.tab_enabled(4), in_team);
+                assert_eq!(h.bridge.open(4), in_team);
+                h.bridge.close();
+                assert_eq!(h.state.borrow().request_menu(4, true), granted);
+                h.bridge.close();
+            }
+        }
         {
             let mut session = h.state.borrow_mut();
+            session.state_mut().grant_menu(4, false);
             session.state_mut().add_prescription(8101);
             session.state_mut().add_prescription(8000);
             session.state_mut().add_money(200);
@@ -7893,6 +7908,7 @@ fn forging_tab_renders_native_captions_headers_columns_and_list_brushes() {
     let h = Harness::with_catalog("OpenPAL4ForgingNativeChrome", custom);
     {
         let mut session = h.state.borrow_mut();
+        session.state_mut().set_in_team(3, true);
         session
             .state_mut()
             .grant_smith_system(true, true, true, true);

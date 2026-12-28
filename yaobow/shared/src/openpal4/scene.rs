@@ -376,6 +376,21 @@ impl FieldReveal {
 }
 
 type FieldMinimapIcons = BTreeMap<u32, BTreeMap<Vec<u8>, (f32, f32)>>;
+pub(super) type AuthoredMinimapIcons = BTreeMap<Vec<u8>, (&'static str, (f32, f32))>;
+
+fn authored_minimap_sprite(marker: i32) -> Option<&'static str> {
+    Some(match marker {
+        2 => "Grocer.PNG",
+        3 => "Entry.PNG",
+        5 => "Drugstore.png",
+        6 => "Forger.png",
+        7 => "Inn.png",
+        8 => "Remind.png",
+        9 => "Restaurant.png",
+        10 => "SaveSpot.png",
+        _ => return None,
+    })
+}
 
 const FIELD_MONSTER_REPATH_SEC: f32 = 1.;
 const FIELD_MONSTER_RETURN_DISTANCE: f32 = 0.05;
@@ -704,6 +719,7 @@ pub struct Pal4Scene {
     next_field_skill_effect: u64,
     signpost_layer: RefCell<Option<Rc<FieldSignpostLayer>>>,
     field_minimap_icons: FieldMinimapIcons,
+    authored_minimap_icons: RefCell<AuthoredMinimapIcons>,
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
@@ -749,8 +765,8 @@ struct GobHand {
     socket: Option<ComRc<IEntity>>,
 }
 
-fn gob_hand_tag((actor, left): (usize, bool)) -> String {
-    format!("gob-hand:{actor:x}:{left}")
+fn hand_effect_tag((actor, left): (usize, bool)) -> String {
+    format!("hand:{actor:#x}:{left}")
 }
 
 const SIGNPOST_LIMIT: usize = 10;
@@ -785,10 +801,9 @@ impl FieldSignpost {
             let tag = self.effect_tag();
             let mut player = layer.effects.player.borrow_mut();
             player.drain_tag(&tag);
-            if !player.play_tagged_script_effect(
+            if !player.play_field_skill_effect(
                 &tag,
                 effect,
-                -1,
                 self.position,
                 &layer.scene,
                 &layer.effects.loader,
@@ -898,6 +913,7 @@ pub(crate) enum SceneInteraction {
     NpcWithoutCallback,
     EvfWithoutCallback,
     Script(String),
+    GenericExamine(ComRc<IEntity>, String),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
 }
@@ -1334,6 +1350,7 @@ impl Pal4Scene {
             retiring_snares: Vec::new(),
             next_field_skill_effect: 0,
             field_minimap_icons: FieldMinimapIcons::new(),
+            authored_minimap_icons: RefCell::default(),
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
@@ -2335,9 +2352,10 @@ impl Pal4SceneLoader {
                         continue;
                     }
 
-                    let effect = if object_type == GobObjectType::EFFECT {
+                    let is_effect = object_type == GobObjectType::EFFECT;
+                    let effect = if is_effect {
                         use super::world_effect::ObjectEffect;
-                        let Some(effect) = ObjectEffect::load(entry, i, &self.asset_loader, || {
+                        ObjectEffect::load(entry, i, &self.asset_loader, || {
                             self.field_effects
                                 .get_or_insert_with(|| {
                                     FieldEffects::new(
@@ -2346,15 +2364,12 @@ impl Pal4SceneLoader {
                                     )
                                 })
                                 .clone()
-                        }) else {
-                            continue;
-                        };
-                        Some(effect)
+                        })
                     } else {
                         None
                     };
                     let (entity, model_radius) =
-                        if effect.is_some() || object_type == GobObjectType::MARKER {
+                        if is_effect || object_type == GobObjectType::MARKER {
                             (CoreEntity::create(entity_name.clone(), true), None)
                         } else {
                             self.asset_loader
@@ -2386,11 +2401,8 @@ impl Pal4SceneLoader {
                         || hidden_cutscene_prop
                         || (object_type == GobObjectType::OBSTACLE
                             && !entry.obstacle_self_visible());
-                    entity
-                        .set_visible(!initially_hidden && (effect.is_none() || entry.active != 0));
-                    entity.set_enabled(
-                        !hidden_cutscene_prop && (effect.is_none() || entry.active != 0),
-                    );
+                    entity.set_visible(!initially_hidden && (!is_effect || entry.active != 0));
+                    entity.set_enabled(!hidden_cutscene_prop && (!is_effect || entry.active != 0));
 
                     let scale = entry
                         .get_common_property(GobCommonProperties::Scale)
@@ -2725,6 +2737,7 @@ impl Pal4SceneLoader {
             retiring_snares: Vec::new(),
             next_field_skill_effect: 0,
             field_minimap_icons: FieldMinimapIcons::new(),
+            authored_minimap_icons: RefCell::default(),
             field_pet: None,
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
@@ -2742,8 +2755,8 @@ impl Pal4SceneLoader {
     }
 }
 
-fn script_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
-    format!("hand:{:p}:{left}", actor.ptr_value())
+fn actor_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
+    hand_effect_tag((actor.ptr_value() as usize, left))
 }
 
 fn actor_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
@@ -3351,7 +3364,7 @@ impl Pal4Scene {
             let effects = effects
                 .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
             if !effects.player.borrow_mut().play_actor_hook_effect(
-                &gob_hand_tag(key),
+                &actor_hand_effect_tag(actor, left),
                 effect,
                 hook,
                 &self.scene,
@@ -3366,12 +3379,10 @@ impl Pal4Scene {
     }
 
     fn clear_gob_hand(&self, key: (usize, bool)) {
+        self.drain_hand_effect(key);
         let Some(hand) = self.gob_hands.borrow_mut().remove(&key) else {
             return;
         };
-        if let Some(effects) = self.field_effects.borrow().as_ref() {
-            effects.player.borrow_mut().drain_tag(&gob_hand_tag(key));
-        }
         if let Some(prop) = hand.prop {
             if let Some(socket) = hand.socket {
                 socket.inner::<CoreEntity>().detach_first(&prop.name());
@@ -3389,6 +3400,12 @@ impl Pal4Scene {
         }
     }
 
+    fn drain_hand_effect(&self, key: (usize, bool)) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            effects.player.borrow_mut().drain_tag(&hand_effect_tag(key));
+        }
+    }
+
     pub(super) fn attach_script_hand_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -3396,11 +3413,8 @@ impl Pal4Scene {
         name: &str,
         left: bool,
     ) {
-        let tag = script_hand_effect_tag(actor, left);
-        let mut effects = self.field_effects.borrow_mut();
-        if let Some(effects) = effects.as_ref() {
-            effects.player.borrow_mut().drain_tag(&tag);
-        }
+        let key = (actor.ptr_value() as usize, left);
+        self.drain_hand_effect(key);
         if name.is_empty() {
             return;
         }
@@ -3412,10 +3426,11 @@ impl Pal4Scene {
         let Some(hook) = super::combat::presentation::find_eft_socket(actor, bind) else {
             return;
         };
+        let mut effects = self.field_effects.borrow_mut();
         let effects = effects
             .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
         if !effects.player.borrow_mut().play_actor_hook_effect(
-            &tag,
+            &hand_effect_tag(key),
             name,
             hook,
             &self.scene,
@@ -3429,11 +3444,8 @@ impl Pal4Scene {
     }
 
     pub(super) fn detach_script_hand_effects(&self, actor: &ComRc<IEntity>) {
-        if let Some(effects) = self.field_effects.borrow().as_ref() {
-            let mut player = effects.player.borrow_mut();
-            for left in [false, true] {
-                player.drain_tag(&script_hand_effect_tag(actor, left));
-            }
+        for left in [false, true] {
+            self.drain_hand_effect((actor.ptr_value() as usize, left));
         }
     }
 
@@ -3497,7 +3509,11 @@ impl Pal4Scene {
             && leader == Self::ID_YUN_TIANHE
             && self.get_player_controller(leader).is_some()
         {
-            let pet = super::field_pet::FieldPet::load(loader, &self.get_player(leader))?;
+            let pet = super::field_pet::FieldPet::load(
+                loader,
+                &self.get_player(leader),
+                self.player_interaction_diameters[leader],
+            )?;
             self.scene.add_entity(pet.entity.clone());
             self.field_pet = Some(pet);
         }
@@ -3535,7 +3551,6 @@ impl Pal4Scene {
 
     pub(super) fn set_script_actor_visible(&self, actor: &ComRc<IEntity>, visible: bool) {
         self.detach_gob_hands(actor);
-        self.detach_script_hand_effects(actor);
         if actor.has_tag(TAG_NPC) {
             self.detach_script_bottom_effect(actor);
         }
@@ -3564,6 +3579,14 @@ impl Pal4Scene {
     }
 
     pub(super) fn set_actor_visible_with_removal(&mut self, actor: &ComRc<IEntity>, visible: bool) {
+        let player_slot = self
+            .players
+            .borrow()
+            .iter()
+            .position(|player| player.ptr_value() == actor.ptr_value());
+        if let Some(slot) = player_slot {
+            self.clear_field_weapons(slot);
+        }
         self.set_script_actor_visible(actor, visible);
         if let Some(monster) = self
             .field_monsters
@@ -3834,7 +3857,6 @@ impl Pal4Scene {
         self.set_party_collision(slot, false);
         self.detach_gob_hands(&outgoing);
         self.clear_field_weapons(slot);
-        self.detach_script_hand_effects(&outgoing);
         self.detach_script_bottom_effect(&outgoing);
         if let Some(parent) = &self.party_root {
             incoming.update_world_transform(&parent.world_transform());
@@ -3901,7 +3923,6 @@ impl Pal4Scene {
         {
             self.detach_gob_hands(actor);
             self.clear_field_weapons(previous);
-            self.detach_script_hand_effects(actor);
         }
         if let Some(ctx) = &self.game_context {
             ctx.inner::<Pal4GameContext>().set_current_leader(player_id);
@@ -3951,25 +3972,34 @@ impl Pal4Scene {
         let Some(npc) = self.get_npc(name) else {
             return;
         };
-        let Some((_, pedestrian, _)) = self
-            .npc_pedestrians
-            .iter_mut()
-            .find(|(entity, _, _)| entity.ptr_value() == npc.ptr_value())
-        else {
+        if !paused {
+            self.restart_npc_behavior(&npc);
+            return;
+        }
+        let Some(pedestrian) = self.npc_pedestrian_mut(&npc) else {
             return;
         };
-        if paused {
-            pedestrian.pause();
-            if let Some(controller) = actor_animation_controller(&npc)
-                && let Err(error) = controller
-                    .inner::<Pal4ActorAnimationController>()
-                    .play_npc_pause_idle()
-            {
-                log::warn!("giNpcPauseBeh: could not start C01/Z01 for {name:?}: {error:#}");
-            }
-        } else {
+        pedestrian.pause();
+        if let Some(controller) = actor_animation_controller(&npc)
+            && let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_npc_pause_idle()
+        {
+            log::warn!("giNpcPauseBeh: could not start C01/Z01 for {name:?}: {error:#}");
+        }
+    }
+
+    pub(super) fn restart_npc_behavior(&mut self, npc: &ComRc<IEntity>) {
+        if let Some(pedestrian) = self.npc_pedestrian_mut(npc) {
             pedestrian.restart();
         }
+    }
+
+    fn npc_pedestrian_mut(&mut self, npc: &ComRc<IEntity>) -> Option<&mut Pedestrian> {
+        self.npc_pedestrians
+            .iter_mut()
+            .find(|(entity, _, _)| entity.ptr_value() == npc.ptr_value())
+            .map(|(_, pedestrian, _)| pedestrian)
     }
 
     pub(super) fn tick_npc_pedestrians(&mut self, delta: f32, floor_diameter: &mut Option<f32>) {
@@ -4354,6 +4384,46 @@ impl Pal4Scene {
             .get(&group)
             .into_iter()
             .flat_map(|icons| icons.values().copied())
+    }
+
+    pub(super) fn refresh_authored_minimap_icons(&self) {
+        let mut icons = self.authored_minimap_icons.borrow_mut();
+        icons.clear();
+        for entity in self.object_entities() {
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            let object = component.inner::<Pal4ObjectComponent>();
+            if let Some(sprite) = authored_minimap_sprite(object.minimap_marker())
+                && object.active.get()
+                && object.has_remaining_research()
+            {
+                let position = entity.transform().borrow().position();
+                icons.insert(
+                    gob_name_key(&object.entry().name).to_vec(),
+                    (sprite, (position.x, position.z)),
+                );
+            }
+        }
+    }
+
+    pub(super) fn authored_minimap_icons(&self) -> std::cell::Ref<'_, AuthoredMinimapIcons> {
+        self.authored_minimap_icons.borrow()
+    }
+
+    pub(super) fn authored_minimap_hint_id(&self, key: &[u8]) -> Option<i32> {
+        let component = self.object_entities().iter().find_map(|entity| {
+            let component = object_component(entity)?;
+            let entry = component.inner::<Pal4ObjectComponent>().entry();
+            let matches = gob_name_key(&entry.name) == key;
+            matches.then_some(component)
+        })?;
+        component
+            .inner::<Pal4ObjectComponent>()
+            .entry()
+            .get_property(GobFixedProperty::HINT)
+            .and_then(GobProperty::value_i32)
+            .filter(|&id| id >= 0)
     }
 
     fn sweep_field_reveal(&mut self, reveal: FieldReveal, start: bool) {
@@ -5008,6 +5078,7 @@ impl Pal4Scene {
                 || component.traversal.is_some()
                 || component.item_activation.is_some()
                 || component.quake.is_some()
+                || component.object_type() == GobObjectType::GENERIC
                 || saver_available
             {
                 component.active.get()
@@ -5018,13 +5089,9 @@ impl Pal4Scene {
                 continue;
             }
             let origin = entity.world_transform().position();
-            let height_limited = component
-                .entry()
-                .get_property(GobFixedProperty::HEIGHT_LIMIT)
-                .and_then(GobProperty::value_i32)
-                .unwrap_or(0)
-                != 0;
-            if height_limited && !gob_interaction_height_contains(position.y, tolerance, origin.y) {
+            if component.interaction_height_limited()
+                && !gob_interaction_height_contains(position.y, tolerance, origin.y)
+            {
                 continue;
             }
             let dx = origin.x - position.x;
@@ -5051,19 +5118,10 @@ impl Pal4Scene {
                 } else if reward_available {
                     SceneInteraction::Reward(entity.clone())
                 } else {
-                    if !component.active.get()
-                        || (component.object_type() == GobObjectType::GENERIC
-                            && !component.research_enabled.get())
-                    {
+                    let Some(interaction) = self.gob_callback_interaction(&entity, component) else {
                         continue;
-                    }
-                    let research = component.research_function();
-                    if research.is_empty()
-                        || uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research)
-                    {
-                        continue;
-                    }
-                    SceneInteraction::Script(research)
+                    };
+                    interaction
                 };
                 distance = candidate;
                 selected_gob_name = Some(name.to_vec());
@@ -5160,6 +5218,7 @@ impl Pal4Scene {
             || component.traversal.is_some()
             || component.item_activation.is_some()
             || component.quake.is_some()
+            || component.object_type() == GobObjectType::GENERIC
             || saver_available
         {
             component.active.get()
@@ -5184,19 +5243,27 @@ impl Pal4Scene {
         } else if reward_available {
             Some(SceneInteraction::Reward(entity.clone()))
         } else {
-            if !component.active.get()
-                || (component.object_type() == GobObjectType::GENERIC
-                    && !component.research_enabled.get())
-            {
-                return None;
-            }
-            let research = component.research_function();
-            if research.is_empty()
-                || uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research)
-            {
-                return None;
-            }
-            Some(SceneInteraction::Script(research))
+            self.gob_callback_interaction(entity, component)
+        }
+    }
+
+    fn gob_callback_interaction(
+        &self,
+        entity: &ComRc<IEntity>,
+        component: &Pal4ObjectComponent,
+    ) -> Option<SceneInteraction> {
+        if !component.active.get() {
+            return None;
+        }
+        let research = component.research_function();
+        if uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research) {
+            return None;
+        }
+        if component.object_type() == GobObjectType::GENERIC {
+            (component.research_enabled.get() && component.has_remaining_research())
+                .then(|| SceneInteraction::GenericExamine(entity.clone(), research))
+        } else {
+            (!research.is_empty()).then_some(SceneInteraction::Script(research))
         }
     }
 
@@ -5283,13 +5350,7 @@ impl Pal4Scene {
                 if let Some(component) = object_component(&entity) {
                     let comp = component.inner::<Pal4ObjectComponent>();
                     let origin = entity.world_transform().position();
-                    let height_limited = comp
-                        .entry()
-                        .get_property(GobFixedProperty::HEIGHT_LIMIT)
-                        .and_then(GobProperty::value_i32)
-                        .unwrap_or(0)
-                        != 0;
-                    let height_ok = !height_limited
+                    let height_ok = !comp.interaction_height_limited()
                         || gob_interaction_height_contains(leader_pos.y, leader_diameter, origin.y);
                     let dx = origin.x - leader_pos.x;
                     let dz = origin.z - leader_pos.z;
@@ -5385,9 +5446,8 @@ impl Pal4Scene {
     }
 
     /// All loaded GOB object entities (those tagged `TAG_OBJECT`, each
-    /// carrying a [`Pal4ObjectComponent`]). Unsupported EFFECT entries
-    /// and independently managed SOUND emitters are not represented —
-    /// the parsed `GobFile` is no longer retained after load.
+    /// carrying a [`Pal4ObjectComponent`]). EFFECT entries can lack a playback
+    /// component. Independently managed SOUND emitters are not included.
     pub fn object_entities(&self) -> Vec<ComRc<IEntity>> {
         self.scene.find_entities_by_tag(TAG_OBJECT)
     }
@@ -5395,7 +5455,13 @@ impl Pal4Scene {
     pub(crate) fn object_active(&self, name: &str) -> bool {
         self.get_object(name)
             .and_then(|entity| object_component(&entity))
-            .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
+            .map_or_else(
+                || {
+                    self.sound_gob(name)
+                        .is_some_and(|(entity, _)| entity.enabled())
+                },
+                |component| component.inner::<Pal4ObjectComponent>().active.get(),
+            )
     }
 
     pub(crate) fn set_object_research_enabled(&self, name: &str, enabled: bool) {
@@ -5410,22 +5476,30 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn set_sound_gob_active(&self, name: &str, active: bool) {
+    fn sound_gob(&self, name: &str) -> Option<(&ComRc<IEntity>, &ComRc<IAudioSourceComponent>)> {
         let (key, _, had_errors) = encoding_rs::GBK.encode(name);
         if had_errors {
-            return;
+            return None;
         }
         let key = key.into_owned();
-        let Some((_, WorldGob::Sound(entity, sound))) = self
+        match self
             .world_gobs
             .range((key.clone(), 0)..)
             .next()
             .filter(|((name, _), _)| *name == key)
-        else {
-            return;
-        };
-        sound.stop();
-        entity.set_enabled(active);
+        {
+            Some((_, WorldGob::Sound(entity, sound))) => Some((entity, sound)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_sound_gob_active(&self, name: &str, active: bool) -> bool {
+        if let Some((entity, sound)) = self.sound_gob(name) {
+            sound.stop();
+            entity.set_enabled(active);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn enable_object(&self, name: &str, enable: bool) -> Option<ComRc<IEntity>> {
@@ -5508,6 +5582,9 @@ impl Pal4Scene {
             }
             entity.set_visible(visible);
             entity.set_enabled(enable);
+            if component.minimap_marker() != 0 {
+                self.refresh_authored_minimap_icons();
+            }
             return Some(entity);
         }
         entity.set_visible(enable);
@@ -5527,6 +5604,9 @@ impl Pal4Scene {
         component.script_motion.borrow_mut().take();
         component.active.set(active);
         entity.set_enabled(active);
+        if component.minimap_marker() != 0 {
+            self.refresh_authored_minimap_icons();
+        }
         true
     }
 
@@ -5607,6 +5687,14 @@ impl Pal4Scene {
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
             let object = component.inner::<Pal4ObjectComponent>();
+            if object.object_type() == GobObjectType::GENERIC {
+                object.reset_generic_research();
+            }
+            if object.object_type() == GobObjectType::GET_ITEM
+                && let Some(rewards) = &object.rewards
+            {
+                rewards.borrow_mut().reset_research();
+            }
             if object.object_type() == GobObjectType::ACTION
                 && let Some(armature) = object_armature(&entity)
             {
@@ -7669,7 +7757,6 @@ mod tests {
                 scene.world_gobs.get(key),
                 Some(WorldGob::Sound(..))
             ));
-
             let position = Vec3::from(entry.position);
             let radius = entry.trigger_distance;
             let on_radius = Vec3::new(position.x + radius, position.y + 10_000., position.z);
@@ -8440,6 +8527,18 @@ mod tests {
         original.show_field_signposts(&session, &loader);
         assert_eq!(models_at(&original), expected);
         assert_eq!(effect_count(), SIGNPOST_LIMIT);
+        let (_, authored) = loader.acquire_effect_script("Signpost").unwrap();
+        assert_eq!(authored.distance_clip, 1.0);
+        {
+            let layer = original.signpost_layer(&loader);
+            let player = layer.effects.player.borrow();
+            for signpost in session.field_signposts().iter() {
+                assert_eq!(
+                    player.test_tag_distance_clip(&signpost.effect_tag()),
+                    Some(0.0)
+                );
+            }
+        }
         original.hide_ga_skill_objects(&session);
         original.hide_ga_skill_objects(&session);
         assert!(models_at(&original).is_empty());
@@ -9991,7 +10090,7 @@ mod tests {
             .translate_local(&Vec3::new(0., 1., 1.))
             .matrix();
         let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
-        let tag = gob_hand_tag((actor.ptr_value() as usize, true));
+        let tag = actor_hand_effect_tag(&actor, true);
         assert_eq!(
             effects
                 .player
@@ -10012,7 +10111,46 @@ mod tests {
                 .floats(),
             expected.floats()
         );
+
+        scene.attach_gob_hand(&loader, &actor, "MO005", "H_080", true);
+        scene.detach_script_hand_effects(&actor);
+        assert!(!effects.player.borrow().has_tag(&tag));
+        assert_eq!(
+            socket.children().last().unwrap().ptr_value(),
+            prop.ptr_value()
+        );
+
+        let opposite = actor_hand_effect_tag(&actor, false);
+        scene.attach_gob_hand(&loader, &actor, "MO005", "H_080", true);
+        scene.attach_script_hand_effect(&loader, &actor, "H_080", true);
+        scene.attach_script_hand_effect(&loader, &actor, "H_080", false);
+        assert!(effects.player.borrow().has_tag(&opposite));
+        let script_anchor = *find_eft_socket(&actor, "hook_ef_lhand")
+            .unwrap()
+            .world_transform()
+            .translate_local(&Vec3::new(0., 1., 1.))
+            .matrix();
+        assert_eq!(
+            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            script_anchor.floats()
+        );
+        assert_eq!(
+            socket.children().last().unwrap().ptr_value(),
+            prop.ptr_value()
+        );
+        scene.attach_gob_hand(&loader, &actor, "MO005", "H_080", true);
+        let prop_anchor = *find_eft_socket(&prop, "hook_effect")
+            .unwrap()
+            .world_transform()
+            .translate_local(&Vec3::new(0., 1., 1.))
+            .matrix();
+        assert_eq!(
+            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            prop_anchor.floats()
+        );
         scene.detach_gob_hands(&actor);
+        assert!(!effects.player.borrow().has_tag(&tag));
+        assert!(!effects.player.borrow().has_tag(&opposite));
         assert!(!prop.visible() && !scene.object_active("MO005"));
         assert_eq!(
             scene.get_object("MO005").unwrap().ptr_value(),
@@ -10057,6 +10195,96 @@ mod tests {
             Mat44::new_identity(),
         );
         entity
+    }
+
+    #[test]
+    fn authored_minimap_icons_sample_pose_on_refresh_and_use_marker_admission() {
+        let scene = Pal4Scene::new_empty();
+        let shop = add_reveal_test_object(&scene, "shop", 2, 1, -1);
+        add_reveal_test_object(&scene, "Entry", 3, 0, 1);
+        add_reveal_test_object(&scene, "empty", 5, 0, 0);
+        add_reveal_test_object(&scene, "ore", 1, 0, 1);
+        add_reveal_test_object(&scene, "chest", 4, 0, 1);
+        scene.set_object_research_enabled("shop", false);
+        shop.set_visible(false);
+        scene.refresh_authored_minimap_icons();
+
+        assert_eq!(
+            *scene.authored_minimap_icons.borrow(),
+            BTreeMap::from([
+                (b"Entry".to_vec(), ("Entry.PNG", (320., -80.))),
+                (b"shop".to_vec(), ("Grocer.PNG", (320., -80.))),
+            ])
+        );
+        shop.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(72., 9., 18.));
+        assert_eq!(
+            scene.authored_minimap_icons.borrow()[b"shop".as_slice()].1,
+            (320., -80.)
+        );
+        scene.enable_object("Entry", false).unwrap();
+        assert_eq!(
+            *scene.authored_minimap_icons.borrow(),
+            BTreeMap::from([(b"shop".to_vec(), ("Grocer.PNG", (72., 18.)))])
+        );
+        scene.enable_object("shop", false).unwrap();
+        assert!(scene.authored_minimap_icons.borrow().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
+    fn authored_minimap_icons_use_stock_q04_marker_objects() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/Q04/Q04C/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let scene = Pal4Scene::new_empty();
+        for (entry, kind) in gob.entries.into_iter().zip(gob.header.object_types) {
+            let name = entry.name.to_string().unwrap();
+            let entity = CoreEntity::create(name, true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            if gob_name_key(&entry.name) == b"mark2" {
+                assert_eq!(kind, GobObjectType::MARKER);
+                assert_eq!(entry.flags, [1, 0, 0]);
+                assert!(entry.research_function.to_string().unwrap().is_empty());
+                assert_eq!(
+                    entry
+                        .get_property(GobFixedProperty::RESEARCH_NUM)
+                        .and_then(GobProperty::value_i32),
+                    Some(4)
+                );
+                add_test_gob(&scene, entity.clone(), entry, kind, Mat44::new_identity());
+                assert!(scene.gob_interaction_for_entity(&entity).is_none());
+                continue;
+            }
+            add_test_gob(&scene, entity, entry, kind, Mat44::new_identity());
+        }
+        scene.refresh_authored_minimap_icons();
+        let icons = scene.authored_minimap_icons.borrow();
+        assert_eq!(
+            icons[b"mark2".as_slice()],
+            ("Grocer.PNG", (-908.5809, 1720.0416))
+        );
+        assert_eq!(icons[b"mark3".as_slice()].0, "Restaurant.png");
+        assert_eq!(icons[b"mark5".as_slice()].0, "Forger.png");
+        let id = scene.authored_minimap_hint_id(b"mark2").unwrap();
+        assert_eq!(id, 1);
+        let catalog = super::super::gameplay::GameplayCatalog::load(&vfs).unwrap();
+        let label = catalog
+            .help_categories
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap();
+        assert_eq!(label.name, "游戏操作");
+        assert_eq!(scene.authored_minimap_hint_id(b"Mark2"), None);
     }
 
     #[test]
@@ -10265,7 +10493,7 @@ mod tests {
         use fileformats::pal4::gob::GobPropertyI32;
 
         let scene = Pal4Scene::new_empty();
-        let add = |name: &str, callback: &str, x, height_limited| {
+        let add = |name: &str, callback: &str, x, height_limit| {
             let entity = CoreEntity::create(callback.into(), true);
             entity
                 .transform()
@@ -10277,24 +10505,24 @@ mod tests {
             entry.research_function = callback.into();
             entry.flags[2] = 1;
             entry.trigger_distance = 60.;
-            if height_limited {
+            if let Some(value) = height_limit {
                 entry
                     .properties
                     .push(GobProperty::GobPropertyI32(GobPropertyI32 {
                         ty: 1,
                         name: GobFixedProperty::HEIGHT_LIMIT.into(),
-                        value: 1,
+                        value,
                     }));
             }
             let snap = *entity.world_transform().matrix();
             add_test_gob(&scene, entity.clone(), entry, GobObjectType::GENERIC, snap);
             entity
         };
-        add("a", "second", 80., true);
-        let first = add("Z", "first", 0., false);
+        add("a", "second", 80., None);
+        let first = add("Z", "first", 0., Some(0));
 
         let examine = |x, y| match scene.interaction_at(Vec3::new(x, y, 0.), 30.) {
-            Some(SceneInteraction::Script(name)) => Some(name),
+            Some(SceneInteraction::GenericExamine(_, name)) => Some(name),
             None => None,
             _ => panic!("expected a scripted examine"),
         };
@@ -10309,7 +10537,7 @@ mod tests {
         assert_eq!(examine(-61., 0.), None);
         assert!(matches!(
             scene.interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_0100)), 30.),
-            Some(SceneInteraction::Script(name)) if name == "first"
+            Some(SceneInteraction::GenericExamine(_, name)) if name == "first"
         ));
         assert!(
             scene
@@ -10321,33 +10549,192 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
+    fn generic_examine_load_and_reset_share_authored_counts() {
+        use fileformats::pal4::gob::GobPropertyF32;
+
+        for (authored, expected) in [
+            (None, 1),
+            (Some(2.75), 2),
+            (Some(0.75), 0),
+            (Some(-1.75), -1),
+        ] {
+            let mut entry = test_gob_entry();
+            if let Some(value) = authored {
+                entry
+                    .properties
+                    .push(GobProperty::GobPropertyF32(GobPropertyF32 {
+                        ty: 2,
+                        name: GobFixedProperty::RESEARCH_NUM.into(),
+                        value,
+                    }));
+            }
+            let object =
+                Pal4ObjectComponent::create(entry, GobObjectType::GENERIC, Mat44::new_identity());
+            let object = object.inner::<Pal4ObjectComponent>();
+            for attempt in 0..2 {
+                if attempt != 0 {
+                    object.reset_generic_research();
+                }
+                for remaining in (1..=expected).rev() {
+                    assert!(object.has_remaining_research());
+                    assert_eq!(object.settle_generic_research(), remaining == 1);
+                }
+                assert_eq!(object.has_remaining_research(), expected < 0);
+                assert!(!object.settle_generic_research());
+                assert_eq!(object.has_remaining_research(), expected < 0);
+            }
+        }
+    }
+
+    #[test]
+    fn scripted_examine_requires_remaining_research_after_enable() {
+        use fileformats::pal4::gob::GobPropertyI32;
+
+        for count in [0, 1, -1] {
+            let scene = Pal4Scene::new_empty();
+            let entity = CoreEntity::create("MO005".into(), true);
+            let mut entry = test_gob_entry();
+            entry.name = "MO005".into();
+            entry.research_function = "examine".into();
+            entry.trigger_distance = 60.;
+            entry
+                .properties
+                .push(GobProperty::GobPropertyI32(GobPropertyI32 {
+                    ty: 1,
+                    name: GobFixedProperty::RESEARCH_NUM.into(),
+                    value: count,
+                }));
+            let snap = *entity.world_transform().matrix();
+            add_test_gob(&scene, entity.clone(), entry, GobObjectType::GENERIC, snap);
+
+            assert!(scene.interaction_at(Vec3::new(0., 0., 0.), 30.).is_none());
+            assert!(scene.gob_interaction_for_entity(&entity).is_none());
+            scene.set_object_research_enabled("MO005", true);
+            assert_eq!(
+                scene.interaction_at(Vec3::new(0., 0., 0.), 30.).is_some(),
+                count != 0
+            );
+            assert_eq!(scene.gob_interaction_for_entity(&entity).is_some(), count != 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original M08 GOBs; set PAL4_ASSET_ROOT"]
+    fn stock_effect_activation_query_does_not_require_a_renderer() {
+        use super::super::platforms::tests::UnrenderedFactory;
+        use radiance::audio::SoftwareAudioEngine;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = mini_fs::MiniFs::new(false).mount(
+            "/gamedata/scenedata",
+            mini_fs::LocalFs::new(&data.join("gamedata/scenedata/scenedata")),
+        );
+        let input = Rc::new(RefCell::new(StockFieldInput));
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            vfs,
+        );
+        let scene = Pal4Scene::new_empty();
+        let mut staging =
+            Pal4SceneLoader::new(loader, input, "M08".into(), "2".into(), String::new(), None);
+        staging.scene = Some(scene.scene.clone());
+        staging.stage_gob_objects().unwrap();
+
+        let name = "candlelight01_ctrl";
+        let effect_only = scene.enable_object(name, true).unwrap();
+        effect_only.set_visible(false);
+        assert!(scene.object_active(name));
+        assert!(scene.enable_object(name, false).is_some());
+        assert!(!scene.object_active(name));
+        assert!(!scene.object_active("missing"));
+    }
+
+    #[test]
+    #[ignore = "requires original M14 GOBs; set PAL4_ASSET_ROOT"]
+    fn stock_sound_activation_query_uses_the_logical_gob_name() {
+        use super::super::platforms::tests::UnrenderedFactory;
+        use radiance::audio::SoftwareAudioEngine;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = mini_fs::MiniFs::new(false).mount(
+            "/gamedata/scenedata",
+            mini_fs::LocalFs::new(&data.join("gamedata/scenedata/scenedata")),
+        );
+        let input = Rc::new(RefCell::new(StockFieldInput));
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            vfs,
+        );
+        let gob = loader.load_gob("M14", "1").unwrap();
+        let name = gob
+            .entries
+            .iter()
+            .zip(gob.header.object_types)
+            .find(|(entry, kind)| {
+                *kind == GobObjectType::SOUND
+                    && entry.active != 0
+                    && entry.sound_name().is_some_and(|name| name == "WB013")
+            })
+            .unwrap()
+            .0
+            .name
+            .to_string()
+            .unwrap();
+        let mut scene = Pal4Scene::new_empty();
+        let mut staging =
+            Pal4SceneLoader::new(loader, input, "M14".into(), "1".into(), String::new(), None);
+        staging.scene = Some(scene.scene.clone());
+        staging.players = Some(scene.players.clone());
+        staging.game_context = Some(Pal4GameContext::create(scene.scene.clone()));
+        staging.stage_gob_objects().unwrap();
+        scene.world_gobs = staging.world_gobs;
+
+        assert!(scene.get_object(&name).is_none());
+        assert!(scene.object_active(&name));
+        scene.set_sound_gob_active(&name, false);
+        assert!(!scene.object_active(&name));
+        scene.set_sound_gob_active(&name, true);
+        assert!(scene.object_active(&name));
+        assert!(!scene.object_active("WB013"));
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
-    fn original_scripted_examine_toggles_q01_and_q03_objects() {
+    fn original_generic_examine_settles_stock_objects() {
         use super::super::{
-            platforms::tests::UnrenderedFactory, scripting, vm_context::Pal4VmContext,
+            object_blend::tests::Factory, scripting, vm_context::Pal4VmContext,
         };
+        use crate::scripting::angelscript::{ScriptFunction, ScriptModule};
         use common::store_ext::StoreExt2;
-        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use fileformats::{
+            binrw::BinRead,
+            pal4::gob::{GobFile, GobPropertyF32, GobPropertyI32},
+        };
         use radiance::{
-            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
-            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+            audio::SoftwareAudioEngine,
+            comdef::{ISceneManager, IStaticMeshComponent},
+            components::mesh::StaticMeshComponent,
+            radiance::UiManager,
+            scene::DefaultSceneManager,
         };
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let vfs = packfs::init_virtual_fs(&root, None);
-        let mut platform = Platform::new();
-        let factory = Rc::new(UnrenderedFactory(false));
-        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(Factory::recording_camera_clip());
+        let input = Rc::new(RefCell::new(StockFieldInput));
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let vfs = loader.vfs_rc();
         let scene = Rc::new(RefCell::new(Pal4Scene::new_empty()));
         let mut vm = scripting::create_script_vm(Pal4VmContext::new(
-            factory,
-            loader,
+            factory.clone(),
+            loader.clone(),
             ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
-            Rc::new(UiManager::new(&mut platform)),
+            Rc::new(UiManager::new_headless()),
             input,
             audio,
             Rc::new(RefCell::new(Pal4Session::new())),
@@ -10361,7 +10748,18 @@ mod tests {
             .iter()
             .find(|f| f.name == "giGameObjectSetResearch")
             .unwrap();
+        let touch = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giGOMTouch")
+            .unwrap();
+        let reset = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giGOBReset")
+            .unwrap();
 
+        let mut current_area = "";
         for (area, block, name, expected) in [
             ("Q01", "N01", "MO002", "func2002"),
             ("Q01", "N01", "MO003", "func2002"),
@@ -10378,7 +10776,16 @@ mod tests {
                 .unwrap();
             let kind = gob.header.object_types[index];
             assert_eq!(kind, GobObjectType::GENERIC);
-            *scene.borrow_mut() = Pal4Scene::new_empty();
+            if area != current_area {
+                let mut field = Pal4Scene::new_empty();
+                field.scene_name = area.into();
+                field.block_name = block.into();
+                field.module = Some(Rc::new(RefCell::new(ScriptModule::test_module(vec![
+                    ScriptFunction::test_function(expected, vec![13, 0, 0, 0, 0, 0]),
+                ]))));
+                *scene.borrow_mut() = field;
+                current_area = area;
+            }
             let entity = CoreEntity::create(name.into(), true);
             let origin = Vec3::from(entry.position);
             entity.transform().borrow_mut().set_position(&origin);
@@ -10402,13 +10809,341 @@ mod tests {
                 (toggle.func)(&toggle.name, &mut vm);
                 if value as u8 != 0 {
                     assert!(
-                        matches!(examine(), Some(SceneInteraction::Script(f)) if f == expected)
+                        matches!(examine(), Some(SceneInteraction::GenericExamine(_, f)) if f == expected)
                     );
                 } else {
                     assert!(examine().is_none());
                 }
                 assert!(scene.borrow().object_active(name));
                 assert!(entity.enabled() && entity.visible());
+            }
+            if name == "MO003" {
+                assert!(!vm.touch_named_gob(name));
+                assert!(examine().is_some(), "duplicate must not spend the use");
+                assert!(vm.execute_script_tick(0.1));
+                assert!((0..4).any(|_| !vm.execute_script_tick(0.1)));
+            }
+            assert!(vm.execute_field_interaction(examine().unwrap()).is_none());
+            assert!(examine().is_none());
+            assert!(!vm.touch_named_gob(name));
+        }
+
+        let path = "/gamedata/scenedata/M06/1A/GameObjs.gob";
+        let gob = GobFile::read(&mut std::io::Cursor::new(vfs.read_to_end(path).unwrap())).unwrap();
+        let (temp_index, temp_entry) = gob
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.name.to_string().unwrap() == "temp0")
+            .unwrap();
+        assert_eq!(gob.header.object_types[temp_index], GobObjectType::GENERIC);
+        assert!(temp_entry.get_property(GobFixedProperty::AUTO_DISAPPEAR).is_none());
+        assert!(temp_entry.get_property(GobFixedProperty::RESEARCH_NUM).is_none());
+        assert!(temp_entry.get_property(GobFixedProperty::STORE).is_none());
+        assert!(temp_entry.get_property(GobFixedProperty::HEIGHT_LIMIT).is_none());
+        assert!(temp_entry.get_property(GobFixedProperty::CLIP).is_none());
+        assert!(temp_entry.research_function.to_string().unwrap().is_empty());
+        let temp_entry = temp_entry.clone();
+        let entry = gob
+            .entries
+            .into_iter()
+            .find(|e| e.name.to_string().unwrap() == "light01_f")
+            .unwrap();
+        assert_eq!(
+            entry.get_property(GobFixedProperty::CLIP).and_then(GobProperty::value_i32),
+            Some(0),
+        );
+        let mut field = Pal4Scene::new_empty();
+        field.scene_name = "M06".into();
+        field.block_name = "1A".into();
+        let light = loader
+            .load_object(
+                "light01_f",
+                &entry.folder.to_string().unwrap(),
+                &entry.file_name.to_string().unwrap(),
+            )
+            .unwrap();
+        add_test_gob(
+            &field,
+            light.clone(),
+            entry.clone(),
+            GobObjectType::GENERIC,
+            Mat44::new_identity(),
+        );
+        field.scene.load();
+        *scene.borrow_mut() = field;
+        fn meshes(entity: &ComRc<IEntity>, result: &mut Vec<ComRc<IStaticMeshComponent>>) {
+            if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+                let mesh = component.query_interface::<IStaticMeshComponent>().unwrap();
+                if mesh
+                    .inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                    .any(|geometry| !geometry.indices.is_empty())
+                {
+                    result.push(mesh);
+                }
+            }
+            for child in entity.children() {
+                meshes(&child, result);
+            }
+        }
+        fn check_shared_clip(entity: &ComRc<IEntity>, factory: &Factory, expected: Option<f32>) {
+            if let Some(rendering) = entity.get_rendering_component() {
+                for handle in rendering.render_objects() {
+                    assert_eq!(
+                        factory
+                            .shared_camera_clip(handle)
+                            .map(|(_, distance)| distance),
+                        expected,
+                    );
+                }
+            }
+            for child in entity.children() {
+                check_shared_clip(&child, factory, expected);
+            }
+        }
+        let mut light_meshes = vec![];
+        meshes(&light, &mut light_meshes);
+        assert!(!light_meshes.is_empty(), "expected the stock GOB model");
+        check_shared_clip(&light, &factory, None);
+        scene.borrow().set_object_research_enabled("light01_f", false);
+        // No module is installed: the failed callback still spends the use.
+        assert!(vm.touch_named_gob("light01_f"));
+        assert!(!vm.touch_named_gob("light01_f"));
+        let key = vm.vm_context().reward_key(&light);
+        for (dt, channel) in [(0.25, 191), (0.25, 128), (0.50, 0), (0., 0)] {
+            // A disabled scene entity can still have an active GOB registration.
+            if dt == 0.50 {
+                light.set_enabled(false);
+            }
+            vm.vm_context_mut().tick_generic_research_fades(dt);
+            assert!(
+                light_meshes.iter().all(|mesh| {
+                    mesh.inner::<StaticMeshComponent>().color_override() == Some([channel; 4])
+                }),
+                "stock light model did not receive RGBA byte {channel}"
+            );
+            assert!(scene.borrow().object_active("light01_f") && light.visible());
+            light.set_enabled(true);
+            if channel == 128 {
+                let arg = vm.push_object("light01_f".to_owned()) as u32;
+                vm.stack_push(arg);
+                (reset.func)(&reset.name, &mut vm);
+                let component = object_component(&light).unwrap();
+                let component = component.inner::<Pal4ObjectComponent>();
+                assert!(component.has_remaining_research());
+                assert!(!component.research_enabled.get());
+                assert!(scene.borrow().object_active("light01_f"));
+                vm.vm_context_mut().enable_object("light01_f", false);
+                vm.vm_context_mut().enable_object("light01_f", true);
+            }
+        }
+        let app = vm.vm_context_mut();
+        assert!(scene.borrow().object_active("light01_f"));
+        app.persist_model_activation(&light);
+        assert_eq!(app.persistent_state().model_activation(&key), Some(true));
+        app.tick_generic_research_fades(0.001);
+        assert!(!scene.borrow().object_active("light01_f"));
+        assert!(!light.enabled() && !light.visible());
+        assert_eq!(app.persistent_state().model_activation(&key), Some(false));
+        assert!(
+            object_component(&light)
+                .unwrap()
+                .inner::<Pal4ObjectComponent>()
+                .has_remaining_research()
+        );
+        app.enable_object("light01_f", true);
+        app.tick_generic_research_fades(1.);
+        assert!(scene.borrow().object_active("light01_f"));
+        assert!(light_meshes.iter().all(|mesh| {
+            mesh.inner::<StaticMeshComponent>().color_override() == Some([0; 4])
+        }));
+        assert!(vm.touch_named_gob("light01_f"));
+        let app = vm.vm_context_mut();
+        app.tick_generic_research_fades(0.5);
+        app.enable_object("light01_f", false);
+        app.tick_generic_research_fades(0.25);
+        assert!(app.generic_research_fades.is_empty());
+        app.enable_object("light01_f", true);
+        app.tick_generic_research_fades(1.);
+        assert!(scene.borrow().object_active("light01_f"));
+        assert!(light_meshes.iter().all(|mesh| {
+            mesh.inner::<StaticMeshComponent>().color_override() == Some([128; 4])
+        }));
+        assert!(!vm.touch_named_gob("light01_f"));
+        let app = vm.vm_context_mut();
+        app.enable_object("light01_f", false);
+        let mut fresh = Pal4Scene::new_empty();
+        fresh.scene_name = "M06".into();
+        fresh.block_name = "1A".into();
+        let light = CoreEntity::create("light01_f".into(), true);
+        add_test_gob(
+            &fresh,
+            light.clone(),
+            entry,
+            GobObjectType::GENERIC,
+            Mat44::new_identity(),
+        );
+        *scene.borrow_mut() = fresh;
+        app.restore_model_activations();
+        assert!(!scene.borrow().object_active("light01_f"));
+        let component = object_component(&light).unwrap();
+        let component = component.inner::<Pal4ObjectComponent>();
+        assert!(component.has_remaining_research());
+        assert!(component.research_enabled.get());
+        let arg = vm.push_object("light01_f".to_owned()) as u32;
+        vm.stack_push(arg);
+        (touch.func)(&touch.name, &mut vm);
+        assert!(!component.has_remaining_research(), "named touch bypasses activation");
+        assert!(vm.vm_context().generic_research_fades.is_empty());
+
+        for (name, authored, fades) in [
+            ("temp0", None, true),
+            ("no_fade", Some(0.75), false),
+            ("negative_fade", Some(-1.75), true),
+        ] {
+            let mut entry = temp_entry.clone();
+            entry.name = name.into();
+            let entity = if name == "temp0" {
+                loader
+                    .load_object(
+                        name,
+                        &entry.folder.to_string().unwrap(),
+                        &entry.file_name.to_string().unwrap(),
+                    )
+                    .unwrap()
+            } else {
+                CoreEntity::create(name.into(), true)
+            };
+            if let Some(value) = authored {
+                for property in [GobFixedProperty::AUTO_DISAPPEAR, GobFixedProperty::STORE] {
+                    entry
+                        .properties
+                        .push(GobProperty::GobPropertyF32(GobPropertyF32 {
+                            ty: 2,
+                            name: property.into(),
+                            value,
+                        }));
+                }
+            }
+            add_test_gob(
+                &scene.borrow(),
+                entity.clone(),
+                entry.clone(),
+                GobObjectType::GENERIC,
+                Mat44::new_identity(),
+            );
+            assert!(scene.borrow().object_active(name));
+            let mut temp_meshes = vec![];
+            if name == "temp0" {
+                assert!(scene.borrow().enable_object(name, true).is_some());
+                scene.borrow().scene.load();
+                meshes(&entity, &mut temp_meshes);
+                assert!(!temp_meshes.is_empty());
+                for mesh in &temp_meshes {
+                    let mesh = mesh.inner::<StaticMeshComponent>();
+                    assert_eq!(
+                        mesh.camera_clip_distance(),
+                        Some(1200.),
+                        "sphere {:?}; materials {:?}",
+                        mesh.model_sphere().map(|sphere| sphere.center),
+                        mesh.get_geometries()
+                            .iter()
+                            .map(|geometry| {
+                                (geometry.material.program(), geometry.material.params().tint)
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                check_shared_clip(&entity, &factory, Some(1200.));
+                let origin = entity.world_transform().position();
+                let edge = Vec3::new(origin.x, origin.y + 79., origin.z);
+                assert!(scene.borrow().interaction_at(edge, 79.).is_none());
+                assert!(matches!(
+                    scene.borrow().interaction_at(origin, 79.),
+                    Some(SceneInteraction::GenericExamine(ref selected, _))
+                        if selected.name() == name
+                ));
+            }
+            assert!(vm.touch_named_gob(name));
+            assert!(!vm.touch_named_gob(name));
+            let app = vm.vm_context_mut();
+            if name == "temp0" {
+                app.tick_generic_research_fades(0.5);
+                scene.borrow().sync_camera_clip_distance(1800.);
+                check_shared_clip(&entity, &factory, Some(1800.));
+                assert!(temp_meshes.iter().all(|mesh| {
+                    mesh.inner::<StaticMeshComponent>().color_override() == Some([128; 4])
+                }));
+                app.enable_object(name, false);
+                check_shared_clip(&entity, &factory, None);
+                app.enable_object(name, true);
+                check_shared_clip(&entity, &factory, Some(1800.));
+                assert!(temp_meshes.iter().all(|mesh| {
+                    mesh.inner::<StaticMeshComponent>().color_override() == Some([255; 4])
+                }));
+                app.tick_generic_research_fades(0.5);
+            } else {
+                app.tick_generic_research_fades(1.);
+            }
+            assert!(scene.borrow().object_active(name));
+            app.tick_generic_research_fades(0.001);
+            assert_eq!(scene.borrow().object_active(name), !fades);
+            check_shared_clip(&entity, &factory, None);
+            app.persist_model_activation(&entity);
+            let key = app.reward_key(&entity);
+            assert_eq!(app.persistent_state().model_activation(&key), fades.then_some(false));
+
+            let mut fresh = Pal4Scene::new_empty();
+            fresh.scene_name = "M06".into();
+            fresh.block_name = "1A".into();
+            let entity = CoreEntity::create(name.into(), true);
+            add_test_gob(
+                &fresh,
+                entity.clone(),
+                entry,
+                GobObjectType::GENERIC,
+                Mat44::new_identity(),
+            );
+            *scene.borrow_mut() = fresh;
+            app.restore_model_activations();
+            assert_eq!(scene.borrow().object_active(name), !fades);
+            let component = object_component(&entity).unwrap();
+            assert!(component.inner::<Pal4ObjectComponent>().has_remaining_research());
+        }
+
+        for (name, count) in [("finite", 1), ("unlimited", -1)] {
+            let entity = CoreEntity::create(name.into(), true);
+            let mut entry = test_gob_entry();
+            entry.name = name.into();
+            entry.flags[2] = 1;
+            entry.properties = [(GobFixedProperty::RESEARCH_NUM, count), (GobFixedProperty::MARKER, 2)]
+                .into_iter()
+                .map(|(name, value)| {
+                    GobProperty::GobPropertyI32(GobPropertyI32 { ty: 1, name: name.into(), value })
+                })
+                .collect();
+            add_test_gob(
+                &scene.borrow(),
+                entity.clone(),
+                entry,
+                GobObjectType::GENERIC,
+                Mat44::new_identity(),
+            );
+            scene.borrow().refresh_authored_minimap_icons();
+            assert!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+            let action = scene.borrow().gob_interaction_for_entity(&entity).unwrap();
+            assert!(vm.execute_field_interaction(action).is_none());
+            assert_eq!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()), count < 0);
+            assert_eq!(vm.touch_named_gob(name), count < 0);
+            if count > 0 {
+                assert!(scene.borrow_mut().reset_object(name));
+                assert!(!scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+                scene.borrow().refresh_authored_minimap_icons();
+                assert!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+                assert!(vm.touch_named_gob(name));
+                assert!(!vm.touch_named_gob(name));
             }
         }
     }
@@ -10513,18 +11248,18 @@ mod tests {
         ));
         assert!(matches!(
             scene.interaction_at(Vec3::new(0., 101., 10.), 30.),
-            Some(SceneInteraction::Script(name)) if name == "examine"
+            Some(SceneInteraction::GenericExamine(_, name)) if name == "examine"
         ));
         npc.set_visible(false);
         assert!(matches!(
             scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
-            Some(SceneInteraction::Script(name)) if name == "examine"
+            Some(SceneInteraction::GenericExamine(_, name)) if name == "examine"
         ));
         npc.set_visible(true);
         scene.npc_talk.get_mut("npc").unwrap().enabled = false;
         assert!(matches!(
             scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
-            Some(SceneInteraction::Script(name)) if name == "examine"
+            Some(SceneInteraction::GenericExamine(_, name)) if name == "examine"
         ));
     }
 
@@ -11339,7 +12074,10 @@ mod tests {
             add_test_object(&scene, owner, Mat44::new_identity());
             scene.play_script_effect_with_object(&loader, "H_190", -1, "owner");
             let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
-            assert!(effects.player.borrow().has_tag(&tag));
+            assert_eq!(
+                effects.player.borrow().test_tag_distance_clip(&tag),
+                Some(0.0)
+            );
         }
     }
 
@@ -11630,6 +12368,40 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn script_weather_field_install_releases_active_and_draining_roots() {
+        use super::super::transition::install_field_scene;
+        use radiance::scene::DefaultSceneManager;
+
+        let (_, loader) = super::super::world_effect::tests::original_field_fixture();
+        let manager = ComRc::from_object(DefaultSceneManager::new());
+        let scene = RefCell::new(Pal4Scene::new_empty());
+        install_field_scene(&manager, &scene, Pal4Scene::new_empty(), false);
+        {
+            let outgoing = scene.borrow();
+            outgoing.open_script_weather(&loader, 0);
+            outgoing.open_script_weather(&loader, 2);
+            let effects = outgoing.field_effects.borrow();
+            let player = effects.as_ref().unwrap().player.borrow();
+            assert!(player.effect_root_frame("W_RAIN_S").is_some());
+            assert!(player.effect_root_frame("W_SNOW_S").is_some());
+            assert_eq!(player.tag_root_frames(SCRIPT_WEATHER_TAG).len(), 1);
+        }
+        {
+            let pool = loader.released_effect_roots.borrow();
+            assert_eq!(pool.available("W_RAIN_S"), 0);
+            assert_eq!(pool.available("W_SNOW_S"), 0);
+        }
+
+        install_field_scene(&manager, &scene, Pal4Scene::new_empty(), false);
+
+        assert!(scene.borrow().field_effects.borrow().is_none());
+        let pool = loader.released_effect_roots.borrow();
+        assert_eq!(pool.available("W_RAIN_S"), 1);
+        assert_eq!(pool.available("W_SNOW_S"), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn script_weather_dispatch_resolves_each_retail_asset() {
         let (_, loader) = super::super::world_effect::tests::original_field_fixture();
         let scene = Pal4Scene::new_empty();
@@ -11656,11 +12428,18 @@ mod tests {
         let scene = Pal4Scene::new_empty();
         let position = Vec3::new(1., 2., 3.);
         scene.start_repeat_touch_effect(&loader, position, "H_189", -1);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        assert_eq!(
+            group.player.borrow().test_tag_distance_clip(EFFECT_TAG),
+            Some(0.0)
+        );
         scene.stop_repeat_touch_effect();
         scene.start_repeat_touch_effect(&loader, position, "H_188", 1);
-        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
         assert_eq!(group.player.borrow().tag_root_frames(EFFECT_TAG).len(), 1);
-        assert!(group.player.borrow().has_tag(EFFECT_TAG));
+        assert_eq!(
+            group.player.borrow().test_tag_distance_clip(EFFECT_TAG),
+            Some(0.0)
+        );
         for _ in 0..300 {
             scene.tick_field_effects(1. / 30., &mut |_| {});
         }
@@ -12749,13 +13528,16 @@ mod tests {
         let pet = scene.field_pet.as_ref().unwrap().entity.clone();
         let initial = pet.world_transform().position();
         assert_eq!([initial.x, initial.z], [20., 40.]);
-        assert_eq!(initial.y, 30. + loader.actor_interaction_diameter("339"));
+        let leader_height = scene.player_interaction_diameters[0];
+        assert_ne!(leader_height, loader.actor_interaction_diameter("339"));
+        assert_eq!(initial.y, 30. + leader_height);
         scene.update_field_pet(0.25, FieldLocomotion::Run);
         assert_eq!(pet.position_x(), 20.);
 
         leader.set_position(500., 30., 40.);
         scene.update_field_pet(0.25, FieldLocomotion::Run);
         assert!((pet.position_x() - 62.25).abs() < 0.001);
+        assert_eq!(pet.world_transform().position().y, initial.y);
         scene.update_field_pet(0.25, FieldLocomotion::Walk);
         assert!((pet.position_x() - 82.25).abs() < 0.001);
         scene.update_field_pet(0.25, FieldLocomotion::Fast);
@@ -12769,7 +13551,7 @@ mod tests {
         let hook =
             super::super::combat::presentation::find_eft_socket(&pet, "hook_ef_chest").unwrap();
         let effects = FieldEffects::new(&loader, scene.effect_playback_seq.clone());
-        let tag = script_hand_effect_tag(&pet, true);
+        let tag = actor_hand_effect_tag(&pet, true);
         assert!(effects.player.borrow_mut().play_actor_hook_effect(
             &tag,
             "H_TL03.2",
@@ -12782,7 +13564,7 @@ mod tests {
         scene.reanchor_field_pet();
         let anchored = pet.world_transform().position();
         assert_eq!([anchored.x, anchored.z], [500., 75.]);
-        assert_eq!(anchored.y, 55. + loader.actor_interaction_diameter("101"));
+        assert_eq!(anchored.y, 55. + leader_height);
         assert_eq!(
             scene.field_pet.as_ref().unwrap().entity.ptr_value(),
             pet.ptr_value()
@@ -13005,12 +13787,23 @@ mod tests {
         assert_eq!(effects(&scene, false, 0).len(), 1);
         assert_eq!(effects(&scene, false, 1).len(), 3);
 
-        for (visible, retired) in [(true, 5), (false, 7)] {
+        for (visible, blend, retired) in [
+            (true, false, 5),
+            (false, false, 7),
+            (true, true, 9),
+            (false, true, 11),
+        ] {
             scene.update_action_weapons(&loader, &session, 1, "Z05");
             assert_eq!(effects(&scene, false, 0).len(), 3);
-            scene.set_script_player_visible(1, visible);
-            assert_eq!(scene.get_player(1).visible(), visible);
+            let actor = scene.get_player(1);
+            if blend {
+                scene.set_actor_visible_with_removal(&actor, visible);
+            } else {
+                scene.set_script_player_visible(1, visible);
+            }
+            assert_eq!(actor.visible(), visible);
             assert!(hands(&scene, 1).is_empty());
+            assert_eq!(hands(&scene, 0), ["hook_LHWeapon"]);
             assert_eq!(effects(&scene, false, 0).len(), 1);
             assert_eq!(effects(&scene, false, 1).len(), retired);
         }
@@ -13020,7 +13813,7 @@ mod tests {
         scene.start_script_player_motion(1, Pal4ActorAnimation::Walk);
         assert!(hands(&scene, 1).is_empty());
         assert_eq!(effects(&scene, false, 0).len(), 1);
-        assert_eq!(effects(&scene, false, 1).len(), 9);
+        assert_eq!(effects(&scene, false, 1).len(), 13);
 
         scene
             .reload_player_costume(&loader, 0, true)
@@ -13028,7 +13821,7 @@ mod tests {
             .unwrap();
         assert!(hands(&scene, 0).is_empty());
         assert!(effects(&scene, false, 0).is_empty());
-        assert_eq!(effects(&scene, false, 1).len(), 10);
+        assert_eq!(effects(&scene, false, 1).len(), 14);
         assert!(effects(&scene, true, 0).is_empty());
         scene.tick_field_effects(30., &mut |_| {});
         assert!(effects(&scene, false, 1).is_empty());
@@ -13135,7 +13928,7 @@ mod tests {
         scene.set_script_player_visible(0, false);
 
         scene.attach_script_hand_effect(&loader, &original, "H_TL03.2", true);
-        let tag = script_hand_effect_tag(&original, true);
+        let tag = actor_hand_effect_tag(&original, true);
         let frame = *group.player.borrow().tag_root_frame(&tag).unwrap().floats();
         assert!(
             scene
@@ -13285,8 +14078,8 @@ mod tests {
                 .matrix()
                 .floats()
         };
-        let right_tag = script_hand_effect_tag(&actor, false);
-        let left_tag = script_hand_effect_tag(&actor, true);
+        let right_tag = actor_hand_effect_tag(&actor, false);
+        let left_tag = actor_hand_effect_tag(&actor, true);
         actor.update_world_transform(&Transform::new());
         assert_ne!(expected(&left), expected(&right));
 
@@ -13359,7 +14152,7 @@ mod tests {
         scene.scene.add_entity(incoming.clone());
         scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
         scene.attach_script_hand_effect(&loader, &incoming, "H_138_1", false);
-        let incoming_tag = script_hand_effect_tag(&incoming, false);
+        let incoming_tag = actor_hand_effect_tag(&incoming, false);
         for (next, in_team) in [(2, true), (1, false)] {
             scene.set_active_leader(2, next, in_team);
             assert!(group.player.borrow().has_tag(&left_tag));
@@ -13551,7 +14344,7 @@ mod tests {
         session.set_menu_host_available(true);
         session.state_mut().set_player_locked(false);
         let session = Rc::new(RefCell::new(session));
-        let mut ctx = Pal4VmContext::new(
+        let ctx = Pal4VmContext::new(
             factory,
             loader,
             ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
@@ -13582,7 +14375,8 @@ mod tests {
         let action = ctx.select_scene_interaction().unwrap();
         assert!(matches!(action, SceneInteraction::FieldSave));
         assert!(!session.borrow().field_save_active());
-        assert!(ctx.execute_scene_interaction(action).is_none());
+        let mut vm = super::super::scripting::create_script_vm(ctx);
+        assert!(vm.execute_field_interaction(action).is_none());
         assert!(session.borrow().field_save_active());
     }
 

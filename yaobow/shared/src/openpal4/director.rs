@@ -537,7 +537,14 @@ impl OpenPAL4Director {
             app.persist_timer_activation(&entity);
             app.persist_model_activation(&entity);
         }
-        let position = Some(app.leader_pos());
+        let position = app.leader_pos();
+        if slot >= 0
+            && let Some((state, _)) = self.game_menu.borrow().as_ref()
+        {
+            state
+                .inner::<super::menu_state::Pal4MenuState>()
+                .set_leader_world_pos(position.x, position.z);
+        }
         let direction = Some(app.leader_direction());
         let camera = app.camera_transform();
         if let Some(thumbnail) = thumbnail {
@@ -545,7 +552,7 @@ impl OpenPAL4Director {
         }
 
         app.session_mut()
-            .try_save_runtime(slot, position, direction, camera, globals)
+            .try_save_runtime(slot, Some(position), direction, camera, globals)
     }
 
     pub(crate) fn system_available(&self) -> bool {
@@ -658,6 +665,7 @@ impl OpenPAL4Director {
     /// in-flight script via `vm.abort_script()` (it requires a
     /// `&mut ScriptVm`).
     pub(crate) fn apply_snapshot(app: &mut Pal4VmContext, snapshot: &RuntimeSnapshot) {
+        app.session().setup_field_minimap(app.loader.vfs());
         app.set_leader(snapshot.leader as i32);
         if let Some(pos) = snapshot.position {
             app.set_player_pos(snapshot.leader as i32, &pos);
@@ -892,7 +900,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 if (!session.field_save_active()
                     && session
                         .menu_tab()
-                        .is_some_and(|tab| !session.state().menu_enabled(tab)))
+                        .is_some_and(|tab| !session.open_menu_grant_allows(tab)))
                     || (!available && !session.menu_forced() && session.menu_tab().is_some())
                 {
                     session.close_menu();
@@ -1054,8 +1062,8 @@ impl IDirectorImpl for OpenPAL4Director {
                 .poll_time_script(effective_dt, script_present)
             {
                 let module = vm.vm_context.scene.borrow().module.clone();
-                if let Some(module) = module {
-                    vm.queue_time_script(module, &function);
+                if !module.is_some_and(|module| vm.queue_time_script(module, &function)) {
+                    log::warn!("PAL4 TimeScript: callback {function:?} not found in current scene");
                 }
             }
             (was_idle && vm.is_idle(), script_present)
@@ -1085,7 +1093,7 @@ impl IDirectorImpl for OpenPAL4Director {
                     ctx.run_gob_to_party_field_claim(confirmed_raster, effective_dt)
                 {
                     gob_boundary_claimed = true;
-                    ctx.execute_scene_interaction(action)
+                    vm.execute_field_interaction(action)
                 } else {
                     None
                 }
@@ -1113,9 +1121,9 @@ impl IDirectorImpl for OpenPAL4Director {
         if can_start_scene_script && !gob_boundary_claimed {
             let function = radiance::perf::time("pal4.director.event_triggered_total_ns", || {
                 let mut vm = self.vm.borrow_mut();
-                let ctx = vm.vm_context_mut();
-                ctx.select_scene_interaction()
-                    .and_then(|action| ctx.execute_scene_interaction(action))
+                vm.vm_context()
+                    .select_scene_interaction()
+                    .and_then(|action| vm.execute_field_interaction(action))
             });
             if let Some(function) = function {
                 let module = self

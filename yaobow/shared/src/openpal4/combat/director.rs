@@ -85,7 +85,6 @@ impl AutomaticEntryPrompt {
             DialogKind::Confirmation,
             vec!["是".into(), "否".into()],
             [0.4, 0.4],
-            0,
         );
         let mut dialog = DialogBox::new(ui.clone());
         dialog.set_text_with_color(text, presenter.text_color(), false);
@@ -455,9 +454,13 @@ impl Pal4BattleDirector {
     }
 
     fn resolve_area_combat_bgm(&self) -> Option<String> {
-        let scene = self.session.borrow().state().scene_name().to_string();
-        let block = self.session.borrow().state().block_name().to_string();
-        resolve_area_combat_bgm_from_loader(&self.loader, &scene, &block)
+        let session = self.session.borrow();
+        let state = session.state();
+        resolve_area_combat_bgm_from_loader(
+            &self.loader,
+            state.scene_name(),
+            state.gameplay_block_name(),
+        )
     }
 
     fn play_encounter_sfx(&self) {

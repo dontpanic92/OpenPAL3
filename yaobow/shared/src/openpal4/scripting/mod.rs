@@ -13,8 +13,7 @@ use std::{cell::RefCell, rc::Rc};
 use crate::{
     as_params,
     scripting::angelscript::{
-        ContinuationState, GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction,
-        ScriptVm, not_implemented,
+        ContinuationState, GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction, ScriptVm,
     },
 };
 
@@ -213,8 +212,8 @@ pub fn create_context() -> ScriptGlobalContext<Pal4VmContext> {
         ("giPlayerCurrentGetPosX", actor::player_current_get_pos_x),
         ("giPlayerCurrentGetPosY", actor::player_current_get_pos_y),
         ("giPlayerCurrentGetPosZ", actor::player_current_get_pos_z),
-        ("giArenaGetName", not_implemented),
-        ("giArenaGetArea", not_implemented),
+        ("giArenaGetName", world::arena_get_name),
+        ("giArenaGetArea", world::arena_get_area),
         ("giArenaSkillEnable", world::arena_skill_enable),
         ("giShowInnDialog", dialog::show_inn_dialog),
         ("giGetInnDialogResult", dialog::get_inn_dialog_result),
@@ -382,17 +381,6 @@ fn imm_begin(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
 fn imm_end(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     vm.imm = false;
     Pal4FunctionState::Completed
-}
-
-/// Resolve a script-supplied player id to a persistent-state party
-/// slot. `-1` means "current leader", matching `Pal4VmContext`'s own
-/// `map_player` convention.
-pub(super) fn map_player_slot(vm: &ScriptVm<Pal4VmContext>, player_id: i32) -> usize {
-    if player_id < 0 {
-        vm.vm_context.leader()
-    } else {
-        player_id as usize
-    }
 }
 
 fn new_game(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

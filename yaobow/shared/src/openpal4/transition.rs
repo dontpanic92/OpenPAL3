@@ -361,6 +361,7 @@ impl Pal4SceneSwap {
                 scene
                     .scene
                     .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
+                session.borrow_mut().leave_minimap_block();
                 install_field_scene(
                     &scene_manager,
                     &scene_cell,
@@ -770,6 +771,7 @@ pub(crate) fn swap_pal4_scene(
     scene
         .scene
         .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
+    session.borrow_mut().leave_minimap_block();
     install_field_scene(&scene_manager, &scene_cell, scene, wait_for_arena_ready);
 
     session.borrow_mut().state_mut().set_scene_with_sub_block(

@@ -1494,7 +1494,8 @@ impl ObjectLinks {
                 .is_some_and(|entity| {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
-                        component.continuous_rotation.is_some()
+                        component.object_type() == GobObjectType::GENERIC
+                            || component.continuous_rotation.is_some()
                             || component.obstacle.as_ref().is_some_and(|obstacle| {
                                 let id = entity.ptr_value();
                                 if parents.contains(&id) {
@@ -2199,7 +2200,7 @@ impl ObjectSwitch {
     }
 }
 
-impl Pal4VmContext {
+impl ScriptVm<Pal4VmContext> {
     fn tick_object_links(
         &mut self,
         entity: &ComRc<IEntity>,
@@ -2208,9 +2209,9 @@ impl Pal4VmContext {
     ) {
         let targets = links
             .borrow_mut()
-            .advance_supported(&self.scene.borrow().scene, delta_sec);
+            .advance_supported(&self.vm_context().scene.borrow().scene, delta_sec);
         for target in targets {
-            self.touch_object_motion(&target);
+            self.touch_named_gob(&target);
             log::debug!("PAL4 linked touch: {} -> {}", entity.name(), target);
         }
     }
@@ -2272,8 +2273,7 @@ impl ScriptVm<Pal4VmContext> {
                     );
                 }
                 if let Some(links) = &component.links {
-                    self.vm_context_mut()
-                        .tick_object_links(&entity, links, delta_sec);
+                    self.tick_object_links(&entity, links, delta_sec);
                 }
             }
             if valid_world_delta && component.camera.is_some() {
@@ -2334,8 +2334,9 @@ impl ScriptVm<Pal4VmContext> {
                 linked_touches
             };
             for target in linked_touches {
-                app.touch_object_motion(&target);
+                self.touch_named_gob(&target);
             }
+            let app = self.vm_context_mut();
             if app.player_controller_inactive() {
                 return;
             }
@@ -2556,7 +2557,7 @@ impl ScriptVm<Pal4VmContext> {
             Some(SwitchEvent::TouchTarget) => {
                 let target = switch.target.clone();
                 drop(switch);
-                self.vm_context_mut().touch_object_motion(&target);
+                self.touch_named_gob(&target);
                 log::debug!("PAL4 switch activated: {} -> {}", entity.name(), target);
             }
             None => {}

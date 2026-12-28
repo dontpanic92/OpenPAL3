@@ -23,8 +23,8 @@ pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
     let scn = get_str(vm, scn_str as usize).unwrap();
     let block = get_str(vm, block_str as usize).unwrap();
 
-    // The outgoing block's periodic script (`giTimeScript`) dies with
-    // its block; the incoming block's init registers its own.
+    // Keep the opt-in timer scoped to the outgoing block until retail's
+    // teardown behavior is known. The native request itself does not clear it.
     vm.vm_context.clear_time_script();
 
     // All scene swaps route through the deferred path so the
@@ -151,6 +151,22 @@ pub(super) fn arena_come_from_here(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
     Pal4FunctionState::Completed
 }
 
+pub(super) fn arena_get_name(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let name = vm.vm_context.persistent_state().scene_name().to_owned();
+    vm.robj = vm.push_object(name);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn arena_get_area(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let area = vm
+        .vm_context
+        .persistent_state()
+        .gameplay_block_name()
+        .to_owned();
+    vm.robj = vm.push_object(area);
+    Pal4FunctionState::Completed
+}
+
 pub(super) fn system_exchange(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm,_exchange_type:i32);
     Pal4FunctionState::Completed
@@ -231,7 +247,7 @@ pub(super) fn set_object_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 pub(super) fn gom_touch(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, file_str: i32);
     let name = get_str(vm, file_str as usize).unwrap_or_default();
-    if !vm.vm_context.touch_object_motion(&name) {
+    if !vm.touch_named_gob(&name) {
         log::debug!("giGOMTouch: '{}' unavailable or unsupported", name);
     }
     Pal4FunctionState::Completed
@@ -250,9 +266,8 @@ pub(super) fn add_quest_complete_percentage(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, percentage: i32);
-    vm.vm_context
-        .persistent_state_mut()
-        .add_quest_percentage(percentage);
+    // Retail writes into the ElapsedTime key object, not quest progress.
+    log::debug!("Ignoring unused giAddQuestComplatePercentage({percentage})");
     Pal4FunctionState::Completed
 }
 
@@ -637,9 +652,11 @@ pub(super) fn gob_reset(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
     let name = get_str(vm, name_str as usize).unwrap_or_default();
     if !vm.vm_context.scene.borrow_mut().reset_object(&name) {
         log::warn!("giGOBReset: unknown object '{}'", name);
+        return Pal4FunctionState::Completed;
     }
     let entity = vm.vm_context.scene.borrow().get_object(&name);
     if let Some(entity) = entity {
+        vm.vm_context.persist_pickup_reward(&entity);
         vm.vm_context.persist_object_motion(&entity);
         vm.vm_context.persist_fixed_platform(&entity);
     }
@@ -663,8 +680,17 @@ pub(super) fn add_round_times(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 }
 
 pub(super) fn set_minimap_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,level_id:i32);
-    vm.vm_context.session().request_minimap_level(level_id);
+    as_params!(vm, level_id: i32);
+    let context = vm.vm_context();
+    let session = context.session();
+    if level_id >= 0
+        && session
+            .minimap_block(context.loader.vfs())
+            .is_some_and(|block| block.available_layer_index(level_id).is_some())
+    {
+        context.scene.borrow().refresh_authored_minimap_icons();
+    }
+    session.request_minimap_level(level_id, context.leader_pos());
     Pal4FunctionState::Completed
 }
 

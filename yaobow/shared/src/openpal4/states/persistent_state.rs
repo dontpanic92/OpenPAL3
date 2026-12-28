@@ -107,6 +107,19 @@ pub struct ForgedEquipmentInstance {
     pub bonus_stats: CharacterStats,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::openpal4) struct MinimapSnapshot {
+    pub level: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<Option<MinimapMask>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::openpal4) struct MinimapMask {
+    pub dimensions: (u32, u32),
+    pub centers: Vec<usize>,
+}
+
 /// Serializable snapshot of PAL4 game progress. Saved as slot-based
 /// JSON under `<save_dir>/<app_name>/Save/<slot>.json`, mirroring the
 /// OpenPAL3 `PersistentState` convention.
@@ -131,6 +144,8 @@ pub struct Pal4PersistentState {
     /// Absent in older saves.
     #[serde(default)]
     sub_block_name: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(in crate::openpal4) minimaps: HashMap<String, MinimapSnapshot>,
     #[serde(default)]
     position: Option<Vec3>,
     /// Leader facing direction (degrees, yaw about world-up) at save
@@ -316,6 +331,7 @@ impl Pal4PersistentState {
             scene_name: String::new(),
             block_name: String::new(),
             sub_block_name: String::new(),
+            minimaps: HashMap::new(),
             position: None,
             camera: None,
             camera_follow_players: default_camera_follow_players(),
@@ -2441,6 +2457,14 @@ impl Pal4PersistentState {
 
     pub fn sub_block_name(&self) -> &str {
         &self.sub_block_name
+    }
+
+    pub(crate) fn gameplay_block_name(&self) -> &str {
+        if self.sub_block_name.is_empty() {
+            &self.block_name
+        } else {
+            &self.sub_block_name
+        }
     }
 
     pub fn set_scene(&mut self, scene_name: String, block_name: String) {

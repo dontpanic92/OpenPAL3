@@ -22,6 +22,7 @@ use super::floor_audio::{FieldFootVisuals, FloorSurface};
 use super::platforms::{
     PlatformRide, floating_floor_hit, ground_handoff_exceeds_limit, ground_hit,
 };
+use super::scene::actor_animation_controller;
 use super::session::FieldLocomotion;
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
@@ -808,8 +809,15 @@ impl Pal4GameContext {
     }
 
     pub(super) fn publish_random_placement(&self, player: &ComRc<IEntity>, position: Vec3) {
-        player.transform().borrow_mut().set_position(&position);
-        self.record_mechanism_minimap_position(position);
+        let transform = player.transform();
+        let published = {
+            let mut transform = transform.borrow_mut();
+            if actor_animation_controller(player).is_some() {
+                transform.set_position(&position);
+            }
+            transform.position()
+        };
+        self.record_mechanism_minimap_position(published);
     }
 
     #[cfg(test)]
@@ -1433,12 +1441,43 @@ mod tests {
 
     #[test]
     fn random_placement_publishes_xyz_and_the_matching_minimap_point() {
+        use super::super::{
+            actor::Pal4ActorAnimationController, comdef::IPal4ActorAnimationController,
+            object_blend::tests::eft_fixture_loader,
+        };
+        use radiance::comdef::IComponent;
+
         let context = Pal4GameContext::create(CoreScene::create());
         let game = context.inner::<Pal4GameContext>();
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         game.set_session(Rc::downgrade(&session));
         let actor = radiance::scene::CoreEntity::create("player".into(), true);
+        let start = Vec3::new(4., 7., 13.);
+        actor.transform().borrow_mut().set_position(&start);
         let position = Vec3::new(29., 65., -17.);
+
+        game.publish_random_placement(&actor, position);
+        let actual = actor.transform().borrow().position();
+        assert_eq!([actual.x, actual.y, actual.z], [start.x, start.y, start.z]);
+        assert_eq!(
+            session.borrow().take_minimap_updates(),
+            [super::super::session::MinimapUpdate::MechanismPosition {
+                x: start.x,
+                z: start.z,
+                exploring: true,
+            }]
+        );
+
+        let armature = ComRc::<IArmatureComponent>::from_object(
+            ArmatureComponent::new_frame_driven(actor.clone(), Vec::new()),
+        );
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let controller = Pal4ActorAnimationController::create("player".into(), loader, armature);
+        actor.add_component(
+            IPal4ActorAnimationController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+
         game.publish_random_placement(&actor, position);
         let actual = actor.transform().borrow().position();
         assert_eq!([actual.x, actual.y, actual.z], [29., 65., -17.]);

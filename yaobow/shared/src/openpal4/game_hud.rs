@@ -6,14 +6,15 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual, set_node_sprite};
 
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
+    menu_state::{MinimapHover, Pal4MenuState},
     native_ui::{NativeLayout, Rect, Sprite},
     scene::FieldReveal,
     ui_action::ui_action,
@@ -78,6 +79,50 @@ impl Default for State {
     }
 }
 
+#[derive(Default)]
+struct MapHint {
+    pointer: Option<[f32; 2]>,
+    shown: Option<(String, [f32; 2], f32)>,
+}
+
+impl MapHint {
+    fn advance(&mut self, dt: f32) {
+        if let Some((_, _, remaining)) = &mut self.shown {
+            *remaining -= dt.max(0.);
+            if *remaining <= 0. {
+                self.shown = None;
+            }
+        }
+    }
+
+    fn motion(
+        &mut self,
+        pointer: [f32; 2],
+        receiver: Rect,
+        lookup: impl FnOnce([f32; 2]) -> MinimapHover,
+    ) {
+        let moved = self.pointer.replace(pointer).is_some_and(|p| p != pointer);
+        let [x, y] = pointer;
+        if !moved || !receiver.contains(x, y) {
+            return;
+        }
+        match lookup([(x - (receiver.x + 2.)).trunc(), (y - receiver.y).trunc()]) {
+            MinimapHover::Miss => self.shown = None,
+            MinimapHover::Unlabeled => {}
+            MinimapHover::Label(label) => self.shown = Some((label, [x, y - 20.], 4.)),
+        }
+    }
+}
+
+struct MapHintArt {
+    _layout: NativeLayout,
+    tree: UiTree,
+    padding: [f32; 2],
+    offset: [f32; 2],
+    color: [f32; 4],
+    font: i32,
+}
+
 pub(crate) struct Pal4GameHud {
     game: ComRc<IPal4MenuState>,
     portrait: RefCell<Option<ComRc<IUiLayoutHandle>>>,
@@ -87,6 +132,8 @@ pub(crate) struct Pal4GameHud {
     field_action_nodes: RefCell<Vec<u32>>,
     field_actions_visible: Rc<Cell<bool>>,
     frames: RefCell<Vec<Sprite>>,
+    map_hint: RefCell<MapHint>,
+    map_hint_art: RefCell<Option<MapHintArt>>,
     timer_digits: RefCell<Vec<(Sprite, f32, f32)>>,
     state: RefCell<State>,
 }
@@ -104,6 +151,8 @@ impl Pal4GameHud {
             field_action_nodes: RefCell::new(Vec::new()),
             field_actions_visible: Rc::new(Cell::new(true)),
             frames: RefCell::new(Vec::new()),
+            map_hint: RefCell::new(MapHint::default()),
+            map_hint_art: RefCell::new(None),
             timer_digits: RefCell::new(Vec::new()),
             state: RefCell::new(State::default()),
         })
@@ -114,6 +163,63 @@ impl Pal4GameHud {
     }
     fn minimap(&self) -> NativeLayout {
         NativeLayout(self.minimap.borrow().clone())
+    }
+
+    pub(super) fn install_minimap_hint(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
+        *self.map_hint_art.borrow_mut() = layout.map(|layout| {
+            let mut frame = UiNode::new(0, "ImgFrame", UiRect::default(), ControlKind::Panel);
+            frame.visual = nine_slice_visual(&layout, "duihuakuang0", "miniblank", 4.);
+            let mut tree = UiTree::default();
+            tree.push_root(frame);
+            let art = NativeLayout(Some(layout));
+            let frame = art.rect("ImgFrame");
+            let edit = art.rect("EditMessage");
+            // The native resize preserves the frame/edit size difference (0x00549b30).
+            let padding = [frame.w - edit.w + 7., frame.h - edit.h + 1.];
+            let offset = [edit.x - frame.x, edit.y - frame.y];
+            let color = std::array::from_fn(|i| art.color("EditMessage", i as i32));
+            let font = i32::from(art.property("EditMessage", "Font") != "systemBold");
+            MapHintArt {
+                _layout: art,
+                tree,
+                padding,
+                offset,
+                color,
+                font,
+            }
+        });
+    }
+
+    pub(super) fn advance_minimap_hint(&self, dt: f32) {
+        self.map_hint.borrow_mut().advance(dt);
+    }
+
+    fn paint_minimap_hint(&self, ui: &ComRc<IUiHost>, scale: f32) {
+        let hint = self.map_hint.borrow();
+        let mut art = self.map_hint_art.borrow_mut();
+        let (Some((label, [x, y], _)), Some(art)) = (&hint.shown, art.as_mut()) else {
+            return;
+        };
+        let size = 13. * scale;
+        let w = ui.text_width_native(art.font, size, label) + art.padding[0] * scale;
+        let h = ui.text_line_height_native(art.font, size) + art.padding[1] * scale;
+        let origin = [x - w / 2., y - h / 2.];
+        art.tree.roots_mut()[0].rect = UiRect::new(0., 0., w / scale, h / scale);
+        art.tree.render(ui, origin, scale, UiPointer::default());
+        let [r, g, b, a] = art.color;
+        ui.text_at_native(
+            art.font,
+            origin[0] + art.offset[0] * scale,
+            origin[1] + art.offset[1] * scale,
+            size,
+            0.,
+            0.,
+            r,
+            g,
+            b,
+            a,
+            label,
+        );
     }
 
     fn bind_field_actions(&self) {
@@ -365,63 +471,92 @@ impl Pal4GameHud {
         (600. - h).max(0.)
     }
 
-    fn map(&self, ui: &ComRc<IUiHost>, art: &NativeLayout, ox: f32, oy: f32, scale: f32) {
+    fn minimap_crop_rect(viewport: Rect) -> Rect {
+        let scale = viewport.w / 800.;
+        let side = 173. * scale;
+        Rect {
+            x: viewport.x + (2. * scale).trunc(),
+            y: viewport.y + (viewport.h - side - 28. * scale).trunc(),
+            w: side.trunc(),
+            h: side.trunc(),
+        }
+    }
+
+    fn map(
+        &self,
+        ui: &ComRc<IUiHost>,
+        art: &NativeLayout,
+        origin: [f32; 2],
+        scale: f32,
+        crop: Rect,
+    ) {
+        use super::menu_state::MINIMAP_ICON_SIZE;
+
+        let [ox, oy] = origin;
         let r = art.rect("ImgMinimap");
-        if r.w <= 0. || r.h <= 0. {
+        if r.w <= 0. || r.h <= 0. || crop.w <= 0. {
             return;
         }
+        let menu = self.game.inner::<Pal4MenuState>();
+        menu.prepare_minimap_crop(crop.w as u32);
         if let Some(image) = self.game.minimap_texture() {
-            let d = [
-                self.game.minimap_viewport(0),
-                self.game.minimap_viewport(1),
-                self.game.minimap_viewport(2),
-                self.game.minimap_viewport(3),
-            ];
-            let u = [
-                self.game.minimap_viewport(4),
-                self.game.minimap_viewport(5),
-                self.game.minimap_viewport(6),
-                self.game.minimap_viewport(7),
-            ];
-            if d[2] > d[0] && d[3] > d[1] {
-                ui.image_rect(
-                    image.com_id(),
-                    ox + (r.x + d[0] * r.w) * scale,
-                    oy + (r.y + d[1] * r.h) * scale,
-                    ox + (r.x + d[2] * r.w) * scale,
-                    oy + (r.y + d[3] * r.h) * scale,
-                    u[0],
-                    u[1],
-                    u[2],
-                    u[3],
+            let projected = self.game.minimap_viewport(8) > 0.5;
+            let draw = if projected {
+                crop
+            } else {
+                Rect {
+                    x: ox + r.x * scale,
+                    y: oy + r.y * scale,
+                    w: r.w * scale,
+                    h: r.h * scale,
+                }
+            };
+            ui.image_rect(
+                image.com_id(),
+                draw.x,
+                draw.y,
+                draw.x + draw.w,
+                draw.y + draw.h,
+                0.,
+                0.,
+                1.,
+                1.,
+            );
+            for (sprite, [l, t, r, b], alpha) in menu.authored_minimap_icon_draws() {
+                ui.image_rect_tinted(
+                    sprite.com_id(),
+                    crop.x + l,
+                    crop.y + t,
+                    crop.x + r,
+                    crop.y + b,
+                    0.,
+                    0.,
+                    1.,
+                    1.,
+                    1.,
+                    1.,
+                    1.,
+                    f32::from(alpha) / 255.,
                 );
             }
             for reveal in [FieldReveal::Ore, FieldReveal::Treasure] {
-                let Some((sprite, rects)) = self
-                    .game
-                    .inner::<super::menu_state::Pal4MenuState>()
-                    .field_reveal_minimap_icons(reveal)
-                else {
+                let Some((sprite, rects)) = menu.field_reveal_minimap_icons(reveal) else {
                     continue;
                 };
-                let left = ox + r.x * scale;
-                let top = oy + r.y * scale;
-                let width = r.w * scale;
-                let height = r.h * scale;
                 let paint_ui = ui.clone();
                 ui.clip_rect(
-                    left,
-                    top,
-                    left + width,
-                    top + height,
+                    crop.x,
+                    crop.y,
+                    crop.x + crop.w,
+                    crop.y + crop.h,
                     ui_action(move || {
                         for &[l, t, r, b] in &rects {
                             paint_ui.image_rect(
                                 sprite.com_id(),
-                                left + l * width,
-                                top + t * height,
-                                left + r * width,
-                                top + b * height,
+                                crop.x + l,
+                                crop.y + t,
+                                crop.x + r,
+                                crop.y + b,
                                 0.,
                                 0.,
                                 1.,
@@ -431,16 +566,17 @@ impl Pal4GameHud {
                     }),
                 );
             }
-            if self.game.minimap_viewport(8) > 0.5 {
+            if projected {
                 if let Some(arrow) = self.game.minimap_actor_icon() {
-                    let cx = r.x + r.w * 0.5;
-                    let cy = r.y + r.h * 0.5;
+                    let half = MINIMAP_ICON_SIZE / 2.;
+                    let cx = crop.x + (crop.w / 2.).trunc();
+                    let cy = crop.y + (crop.h / 2.).trunc();
                     ui.image_rect(
                         arrow.com_id(),
-                        ox + (cx - 8.) * scale,
-                        oy + (cy - 8.) * scale,
-                        ox + (cx + 8.) * scale,
-                        oy + (cy + 8.) * scale,
+                        cx - half,
+                        cy - half,
+                        cx + half,
+                        cy + half,
                         0.,
                         0.,
                         1.,
@@ -567,7 +703,8 @@ impl IPal4GameHudImpl for Pal4GameHud {
         if !self.game.available() {
             return 0;
         }
-        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+        let viewport = Rect::viewport(&ui);
+        let (fitted, scale) = viewport.fit(800., 600.);
         if scale <= 0. {
             return 0;
         }
@@ -616,12 +753,35 @@ impl IPal4GameHudImpl for Pal4GameHud {
             // Retail (`pal4_dump.exe` `0x00478590..0x004785f4`) anchors
             // `minimap.xml` (Root 265×203) to the bottom-left corner:
             // `(0, screen_h - minimap_h)`.
-            let map_offset_y = Self::minimap_offset_y(map.rect("Root").h);
-            let map_oy = fitted.y + map_offset_y * scale;
-            let map_y = y - map_offset_y;
-            if minimap_visible {
-                self.map(&ui, &map, fitted.x, map_oy, scale);
-            }
+            let map_scale = viewport.w / 800.;
+            let root_height = map.rect("Root").h;
+            let map_oy =
+                viewport.y + viewport.h - (600. - Self::minimap_offset_y(root_height)) * map_scale;
+            let map_x = (mouse_x - viewport.x) / map_scale;
+            let map_y = (mouse_y - map_oy) / map_scale;
+            let menu = self.game.inner::<Pal4MenuState>();
+            let visible = menu.minimap_surface_visible(minimap_visible);
+            let receiver = if visible {
+                self.map(
+                    &ui,
+                    &map,
+                    [viewport.x, map_oy],
+                    map_scale,
+                    Self::minimap_crop_rect(viewport),
+                );
+                let r = map.rect("ImgMinimap");
+                Rect {
+                    x: viewport.x + r.x * map_scale,
+                    y: map_oy + r.y * map_scale,
+                    w: r.w * map_scale,
+                    h: r.h * map_scale,
+                }
+            } else {
+                Rect::default()
+            };
+            self.map_hint
+                .borrow_mut()
+                .motion([mouse_x, mouse_y], receiver, |p| menu.minimap_hover(p));
             self.prepare_minimap(&mut state);
             let field_action_nodes = self.field_action_nodes.borrow();
             let hidden = if self.field_actions_visible.get() {
@@ -634,10 +794,10 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 &mut self.minimap_tree.borrow_mut(),
                 false,
                 hidden,
-                fitted.x,
+                viewport.x,
                 map_oy,
-                scale,
-                x,
+                map_scale,
+                map_x,
                 map_y,
                 down,
                 press,
@@ -662,17 +822,17 @@ impl IPal4GameHudImpl for Pal4GameHud {
             if scene.w > 0. && scene.h > 0. {
                 let name = self.game.scene_display_name().to_owned();
                 if !name.is_empty() {
-                    let size = 12. * scale;
-                    let left = fitted.x + scene.x * scale;
-                    let top = map_oy + scene.y * scale;
-                    let right = left + scene.w * scale;
-                    let bottom = top + scene.h * scale;
+                    let size = 12. * map_scale;
+                    let left = viewport.x + scene.x * map_scale;
+                    let top = map_oy + scene.y * map_scale;
+                    let right = left + scene.w * map_scale;
+                    let bottom = top + scene.h * map_scale;
                     let tx = ui.pixel_aligned_native(
                         (left + right - ui.text_width_native(0, size, &name)) / 2.,
                     );
                     let ty = top
                         + ui.pixel_aligned_native(
-                            (scene.h * scale - ui.text_line_height_native(0, size)) / 2.,
+                            (scene.h * map_scale - ui.text_line_height_native(0, size)) / 2.,
                         );
                     let colors = [
                         map.color("StaticScene", 0),
@@ -695,6 +855,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
                     );
                 }
             }
+            self.paint_minimap_hint(&ui, map_scale);
         }
         if !down {
             state.held = -1;
@@ -733,5 +894,116 @@ mod tests {
         assert_eq!(Pal4GameHud::minimap_offset_y(203.), 397.);
         assert_eq!(Pal4GameHud::minimap_offset_y(0.), 397.);
         assert_eq!(Pal4GameHud::minimap_offset_y(700.), 0.);
+    }
+
+    #[test]
+    fn minimap_drawable_crop_matches_retail_resolutions() {
+        for ((w, h), (x, y, side)) in [
+            ((800., 600.), (2., 399., 173.)),
+            ((1024., 768.), (2., 510., 221.)),
+            ((1280., 720.), (3., 398., 276.)),
+            ((1920., 1080.), (4., 597., 415.)),
+        ] {
+            let viewport = Rect {
+                w,
+                h,
+                ..Rect::default()
+            };
+            assert_eq!(
+                Pal4GameHud::minimap_crop_rect(viewport),
+                Rect {
+                    x,
+                    y,
+                    w: side,
+                    h: side
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn minimap_hint_restarts_only_on_labeled_motion_and_expires_after_leaving() {
+        let receiver = Rect {
+            x: 0.,
+            y: 397.,
+            w: 176.,
+            h: 176.,
+        };
+        let mut hint = MapHint::default();
+        hint.motion([5., 404.], receiver, |_| unreachable!());
+        hint.motion([1.5, 405.9], receiver, |p| {
+            assert_eq!(p, [0., 8.]);
+            MinimapHover::Label("Shop".into())
+        });
+        assert_eq!(hint.shown, Some(("Shop".into(), [1.5, 385.9], 4.)));
+        hint.advance(2.);
+        hint.motion([1.5, 405.9], receiver, |_| unreachable!());
+        hint.motion([3., 406.], receiver, |_| MinimapHover::Unlabeled);
+        assert_eq!(hint.shown.as_ref().unwrap().2, 2.);
+        hint.motion([4., 406.], receiver, |_| MinimapHover::Label("Inn".into()));
+        hint.motion([190., 406.], receiver, |_| unreachable!());
+        hint.advance(3.75);
+        assert_eq!(hint.shown.as_ref().unwrap().2, 0.25);
+        hint.advance(0.25);
+        assert!(hint.shown.is_none());
+        hint.motion([4., 406.], receiver, |_| MinimapHover::Label("Inn".into()));
+        hint.motion([5., 406.], receiver, |_| MinimapHover::Miss);
+        assert!(hint.shown.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn minimap_hint_paints_the_stock_frame_and_label_at_the_cursor_anchor() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::{
+            gameplay::GameplayCatalog, platforms::tests::UnrenderedFactory, session::Pal4Session,
+        };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
+        };
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = UiLayoutHandle::try_create(
+            &vfs,
+            "/gamedata/ui/layouts/minimaphintWindow.xml",
+            cache,
+        )
+        .unwrap();
+        let mut session = Pal4Session::new();
+        session
+            .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))
+            .unwrap();
+        let hud = Pal4GameHud::create(Pal4MenuState::create(Rc::new(RefCell::new(session))));
+        let hud = hud.inner::<Pal4GameHud>();
+        hud.install_minimap_hint(Some(layout));
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
+        recording.set_char_size(12., 13.);
+        let label = "游戏操作";
+        hud.map_hint.borrow_mut().shown = Some((label.into(), [100., 400.], 4.));
+        hud.paint_minimap_hint(&ui, 1.);
+        let calls = recording.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(
+                    call,
+                    UiCall::ImageRect { .. } | UiCall::TintedImageRect { .. }
+                ))
+                .count(),
+            9
+        );
+        let width = ui.text_width_native(0, 13., label) + 13.;
+        let height = ui.text_line_height_native(0, 13.) + 5.;
+        assert!(calls.iter().any(|call| matches!(
+            call, UiCall::TextAt { x, y, r, g, b, a, s, .. }
+            if *x == 106. - width / 2. && *y == 403. - height / 2.
+                && [*r, *g, *b, *a] == [251. / 255., 1., 216. / 255., 1.]
+                && s == label
+        )));
     }
 }

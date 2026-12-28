@@ -20,7 +20,7 @@ pub(super) fn set_portrait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
         log::debug!("PAL4 giSetPortrait: missing portrait string at {file_str:#x}");
         String::new()
     });
-    vm.vm_context.set_portrait(&file_name, left != 0);
+    vm.vm_context.set_portrait(&file_name, left as u8 != 0);
 
     Pal4FunctionState::Completed
 }
@@ -63,7 +63,7 @@ pub(super) fn select_dialog_get_last_select(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    let choice = vm.vm_context.session().take_select_dialog_choice();
+    let choice = vm.vm_context.session().last_select_dialog_choice();
     vm.set_ret_value(choice);
     Pal4FunctionState::Completed
 }
@@ -133,15 +133,15 @@ pub(super) fn show_quest_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     if text.is_empty() {
         return Pal4FunctionState::Completed;
     }
-    begin_dialog(vm, &text, DialogKind::Confirmation, [0.5, 0.5])
+    begin_dialog(vm, &text, DialogKind::Quest, [0.5, 0.5])
 }
 
 pub(super) fn get_quest_dialog_result(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    let choice = vm.vm_context.session().take_common_dialog_choice();
-    vm.set_ret_value(i32::from(choice == 1));
+    let accepted = vm.vm_context.session().quest_dialog_accepted();
+    vm.set_ret_value(i32::from(accepted));
     Pal4FunctionState::Completed
 }
 
@@ -162,8 +162,8 @@ pub(super) fn common_dialog_get_last_select(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    let choice = vm.vm_context.session().take_common_dialog_choice();
-    vm.set_ret_value(choice);
+    let accepted = vm.vm_context.session().common_dialog_accepted();
+    vm.set_ret_value(i32::from(accepted));
     Pal4FunctionState::Completed
 }
 
@@ -247,6 +247,7 @@ fn open_dialog(
     let session = vm.vm_context.session_handle();
     let choices = match kind {
         DialogKind::Selection => {
+            session.borrow().begin_select_dialog();
             let choices = session.borrow().dialog_choices();
             if choices.is_empty() {
                 vec!["确定".into()]
@@ -254,7 +255,7 @@ fn open_dialog(
                 choices
             }
         }
-        DialogKind::Confirmation => vec!["是".into(), "否".into()],
+        DialogKind::Confirmation | DialogKind::Quest => vec!["是".into(), "否".into()],
         DialogKind::Inn { show_delegate } => {
             let mut options = vec!["投宿".into()];
             if show_delegate {
@@ -265,20 +266,17 @@ fn open_dialog(
         }
         _ => Vec::new(),
     };
+    match kind {
+        DialogKind::Message | DialogKind::Confirmation => {
+            session.borrow().set_common_dialog_button(2);
+        }
+        DialogKind::Quest => session.borrow().set_quest_dialog_accepted(false),
+        _ => {}
+    }
     session.borrow().show_dialog_choices(choices.clone());
     session.borrow().set_dialog_open(true);
-    let default_selection = if kind == DialogKind::Selection {
-        session.borrow().default_dialog_choice()
-    } else {
-        0
-    };
-    let mut presenter = NativeDialogPresenter::new(
-        &vm.vm_context.loader,
-        kind,
-        choices,
-        position,
-        default_selection,
-    );
+    let mut presenter =
+        NativeDialogPresenter::new_scripted(&vm.vm_context.loader, kind, choices, position);
     vm.vm_context.dialog_box.set_text_with_color(
         text,
         presenter.text_color(),
@@ -319,15 +317,20 @@ fn open_dialog(
             })
         };
         if let Some(answer) = answer {
-            if matches!(kind, DialogKind::Inn { .. }) {
-                let result = if answer > 0 && (answer as usize) < presenter.choice_count() {
-                    answer
-                } else {
-                    0
-                };
-                session.borrow().set_inn_dialog_result(result);
-            } else if presenter.choice_count() > 0 {
-                session.borrow().complete_dialog_choice(answer);
+            match kind {
+                DialogKind::Inn { .. } => {
+                    let result = if answer > 0 && (answer as usize) < presenter.choice_count() {
+                        answer
+                    } else {
+                        0
+                    };
+                    session.borrow().set_inn_dialog_result(result);
+                }
+                DialogKind::Selection => session.borrow().complete_select_dialog(answer - 1),
+                DialogKind::Confirmation => session.borrow().set_common_dialog_button(answer),
+                DialogKind::Message => session.borrow().set_common_dialog_button(4),
+                DialogKind::Quest => session.borrow().set_quest_dialog_accepted(answer == 1),
+                _ => {}
             }
             if fast {
                 vm.vm_context.stop_voice();
@@ -436,9 +439,9 @@ fn start_board(vm: &mut ScriptVm<Pal4VmContext>, kind: Kind, id: i32) -> Pal4Fun
 }
 
 pub(super) fn show_common_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, text:i32, x:f32, y:f32);
+    as_params!(vm, text: i32, _x: f32, _y: f32);
     let text = get_str(vm, text as usize).unwrap_or_default();
-    begin_dialog(vm, &text, DialogKind::Message, [x, y])
+    begin_dialog(vm, &text, DialogKind::Message, [0.5, 0.5])
 }
 
 pub(super) fn show_select_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -491,7 +494,7 @@ pub(super) fn show_common_dialog_in_select_mode(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, text:i32, x:f32, y:f32);
+    as_params!(vm, text: i32, _x: f32, _y: f32);
     let text = get_str(vm, text as usize).unwrap_or_default();
-    begin_dialog(vm, &text, DialogKind::Confirmation, [x, y])
+    begin_dialog(vm, &text, DialogKind::Confirmation, [0.5, 0.5])
 }

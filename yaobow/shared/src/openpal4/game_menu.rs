@@ -135,6 +135,8 @@ impl Pal4GameMenu {
         let hud = game.create_game_hud();
         hud.install(layouts[3].clone());
         hud.install_minimap(layout("minimap"));
+        hud.inner::<super::game_hud::Pal4GameHud>()
+            .install_minimap_hint(layout("minimaphintWindow"));
         let leap_hud = super::leap_hud::LeapHud::new(
             &NativeLayout(layouts[3].clone()),
             NativeLayout(layout("JumpHintWindow")),
@@ -1136,6 +1138,9 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
     }
 
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        self.hud
+            .inner::<super::game_hud::Pal4GameHud>()
+            .advance_minimap_hint(dt);
         let tab = self.game.active_tab();
         let help = self.help.active();
         if tab >= 0 || !self.game.available() || help {

@@ -47,6 +47,7 @@ pub struct Pal4ObjectComponent {
     initial_transform: Mat44,
     pub(crate) active: std::cell::Cell<bool>,
     pub(crate) research_enabled: std::cell::Cell<bool>,
+    remaining_research: std::cell::Cell<i32>,
     pub(crate) effect: std::cell::RefCell<Option<super::world_effect::ObjectEffect>>,
     pub(crate) rewards: Option<std::cell::RefCell<super::rewards::ObjectRewards>>,
     pub(crate) continuous_rotation: Option<f32>,
@@ -99,6 +100,14 @@ impl Pal4ObjectComponent {
         ComRc::from_object(Self {
             active: std::cell::Cell::new(entry.active != 0),
             research_enabled: std::cell::Cell::new(entry.flags[2] != 0),
+            remaining_research: std::cell::Cell::new(if object_type == GobObjectType::GENERIC {
+                Self::authored_generic_research_count(&entry)
+            } else {
+                entry
+                    .get_property(GobFixedProperty::RESEARCH_NUM)
+                    .and_then(GobProperty::value_i32)
+                    .unwrap_or(-1)
+            }),
             effect: std::cell::RefCell::new(None),
             entry,
             object_type,
@@ -131,22 +140,66 @@ impl Pal4ObjectComponent {
         self.object_type
     }
 
+    pub(super) fn minimap_marker(&self) -> i32 {
+        self.entry
+            .get_property(GobFixedProperty::MARKER)
+            .and_then(GobProperty::value_i32)
+            .unwrap_or(0)
+    }
+
     pub(super) fn has_remaining_research(&self) -> bool {
         self.rewards.as_ref().map_or_else(
-            || {
-                self.entry
-                    .get_property(GobFixedProperty::RESEARCH_NUM)
-                    .and_then(GobProperty::value_i32)
-                    .unwrap_or(-1)
-                    != 0
-            },
+            || self.remaining_research.get() != 0,
             |rewards| rewards.borrow().has_remaining_research(),
         )
+    }
+
+    pub(super) fn settle_generic_research(&self) -> bool {
+        debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
+        let count = self.remaining_research.get();
+        if count > 0 {
+            self.remaining_research.set(count - 1);
+        }
+        count == 1
+    }
+
+    pub(super) fn reset_generic_research(&self) {
+        debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
+        self.remaining_research
+            .set(Self::authored_generic_research_count(&self.entry));
+    }
+
+    pub(super) fn generic_auto_disappears(&self) -> bool {
+        debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
+        Self::generic_numeric_property(&self.entry, GobFixedProperty::AUTO_DISAPPEAR)
+            .unwrap_or(1)
+            != 0
+    }
+
+    pub(super) fn generic_stores_activation(&self) -> bool {
+        debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
+        Self::generic_numeric_property(&self.entry, GobFixedProperty::STORE).unwrap_or(1) != 0
     }
 
     pub(super) fn generic_uses_camera_clip(&self) -> bool {
         self.object_type == GobObjectType::GENERIC
             && Self::generic_numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
+    }
+
+    pub(super) fn interaction_height_limited(&self) -> bool {
+        let value = if self.object_type == GobObjectType::GENERIC {
+            Self::generic_numeric_property(&self.entry, GobFixedProperty::HEIGHT_LIMIT).unwrap_or(1)
+        } else {
+            self.entry
+                .get_property(GobFixedProperty::HEIGHT_LIMIT)
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(0)
+        };
+        value != 0
+    }
+
+    fn authored_generic_research_count(entry: &GobEntry) -> i32 {
+        Self::generic_numeric_property(entry, GobFixedProperty::RESEARCH_NUM).unwrap_or(1)
     }
 
     fn generic_numeric_property(entry: &GobEntry, name: &str) -> Option<i32> {

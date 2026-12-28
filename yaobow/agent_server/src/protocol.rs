@@ -105,11 +105,9 @@ pub enum AgentCommand {
     /// `dropped` flag that warns when records were evicted before
     /// the caller polled.
     TraceDrain(TraceDrainParams),
-    /// Buffer a choice index for the next
-    /// `giSelectDialogGetLastSelect` /
-    /// `giCommonDialogGetLastSelect` call. The buffered choice is
-    /// consumed by the next dialog read; supply a fresh choice
-    /// before every menu fire.
+    /// Buffer a choice index for the script dialog. The selection
+    /// dialog consumes the buffered input while polling for an answer,
+    /// not when the script reads the result.
     ChooseDialog(DialogChooseParams),
     /// Buffer a `(scene, block)` destination for the next
     /// `giShowWorldMap` continuation tick. Surfaced via
@@ -1117,9 +1115,8 @@ pub enum TraceGlobalScope {
 /// Parameters for [`AgentCommand::ChooseDialog`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct DialogChooseParams {
-    /// 1-based choice index, matching the legacy
-    /// `giSelectDialogGetLastSelect` return convention. Pass `1` to
-    /// pick the first item explicitly (also the implicit default).
+    /// 1-based choice index. Pass `1` to pick the first item even
+    /// though `giSelectDialogGetLastSelect` reports it as `0`.
     pub index: i32,
 }
 

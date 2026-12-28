@@ -165,6 +165,7 @@ pub(crate) enum DialogKind {
     Message,
     Selection,
     Confirmation,
+    Quest,
     Inn { show_delegate: bool },
     Tutorial,
 }
@@ -193,6 +194,7 @@ struct Widget {
 pub(crate) struct DialogArtwork {
     sprites: Vec<Rc<radiance::rendering::Sprite>>,
     widgets: HashMap<String, Widget>,
+    common_line_spacing: f32,
     click_visual: UiVisual,
     world_map_tree: RefCell<UiTree>,
 }
@@ -251,6 +253,7 @@ impl DialogArtwork {
         }
         let mut raw_widgets = HashMap::new();
         let mut click_sequence = None;
+        let mut common_line_spacing = 0.;
         for file in [
             "ScenarioDialog",
             "CommonDialog",
@@ -264,6 +267,18 @@ impl DialogArtwork {
                     .with_context(|| format!("loading {file}.xml"))?;
             let mut rects: Vec<Rect> = Vec::new();
             for window in &parsed.windows {
+                if file == "CommonDialog" && window.name == "Message" {
+                    if let Some(property) = window
+                        .properties
+                        .iter()
+                        .find(|p| p.name == "LineSpaceExtent")
+                    {
+                        common_line_spacing = property
+                            .value
+                            .parse()
+                            .context("reading CommonDialog Message LineSpaceExtent")?;
+                    }
+                }
                 if file == "ScenarioDialog" && window.name == "ImgClick" {
                     if let Some(name) = &window.seg_image {
                         let path = format!("/gamedata/ui/sequence_images/{name}.seqimage");
@@ -452,6 +467,7 @@ impl DialogArtwork {
         Ok(Self {
             sprites,
             widgets,
+            common_line_spacing,
             click_visual,
             world_map_tree,
         })
@@ -712,6 +728,8 @@ pub(crate) struct NativeDialogPresenter {
     held_choice: Option<usize>,
     mouse_down: bool,
     pages: Option<Vec<Vec<Glyph>>>,
+    scripted_common_layout: bool,
+    common_text: Option<(Vec<Glyph>, f32)>,
     reveal: TextReveal,
     animation_elapsed: f64,
     pointer_position: Option<[f32; 2]>,
@@ -723,24 +741,36 @@ impl NativeDialogPresenter {
         kind: DialogKind,
         choices: Vec<String>,
         position: [f32; 2],
-        default_selection: usize,
     ) -> Self {
-        let selected = default_selection.min(choices.len().saturating_sub(1));
         Self {
             art: loader.dialog_artwork(),
             kind,
             choices,
             position,
             page: 0,
-            selected,
+            selected: 0,
             armed: false,
             held_choice: None,
             mouse_down: false,
             pages: None,
+            scripted_common_layout: false,
+            common_text: None,
             reveal: TextReveal::default(),
             animation_elapsed: 0.,
             pointer_position: None,
         }
+    }
+
+    pub(crate) fn new_scripted(
+        loader: &AssetLoader,
+        kind: DialogKind,
+        choices: Vec<String>,
+        position: [f32; 2],
+    ) -> Self {
+        let mut presenter = Self::new(loader, kind, choices, position);
+        presenter.scripted_common_layout =
+            matches!(kind, DialogKind::Message | DialogKind::Confirmation);
+        presenter
     }
 
     pub(crate) fn choice_count(&self) -> usize {
@@ -805,6 +835,80 @@ impl NativeDialogPresenter {
             (ui.io().mouse_pos[0] - canvas.x) / canvas.scale,
             (ui.io().mouse_pos[1] - canvas.y) / canvas.scale,
         ];
+        if self.scripted_common_layout {
+            if let Some((font, draw_size, _, line_spacing)) =
+                radiance::imgui::native_game_font_at(0)
+            {
+                let _font = ui.push_font(font);
+                let message = art.rect("CommonDialog/Message");
+                let (glyphs, height) = self.common_text.get_or_insert_with(|| {
+                    let glyphs = paginate(
+                        dialog.segments(),
+                        message[2] - 5.,
+                        f32::INFINITY,
+                        line_spacing,
+                        art.common_line_spacing,
+                        |ch| {
+                            let mut buf = [0; 4];
+                            ui.calc_text_size(ch.encode_utf8(&mut buf))[0] * draw_size
+                                / ui.current_font_size()
+                        },
+                    )
+                    .pop()
+                    .unwrap();
+                    let height = glyphs
+                        .last()
+                        .map_or(0., |glyph| glyph.y + line_spacing + art.common_line_spacing);
+                    (glyphs, height)
+                });
+                let delta = *height + 8. - message[3];
+                let mut frame = art.rect("CommonDialog/FrameMessage");
+                let button_frame = art.rect("CommonDialog/FrameButton");
+                frame[3] += delta;
+                // The native anchor is at the center of the button strip.
+                let origin = [
+                    800. * self.position[0] - frame[2] / 2.,
+                    600. * self.position[1] - frame[3] - button_frame[3] / 2.,
+                ];
+                let button_offset = [origin[0], origin[1] + delta];
+                art.draw(
+                    ui,
+                    "CommonDialog/FrameMessage",
+                    translate_rect(frame, origin),
+                    0,
+                    canvas,
+                );
+                art.draw(
+                    ui,
+                    "CommonDialog/FrameButton",
+                    translate_rect(button_frame, button_offset),
+                    0,
+                    canvas,
+                );
+                for glyph in glyphs {
+                    let mut buf = [0; 4];
+                    draw_text(
+                        ui,
+                        glyph.ch.encode_utf8(&mut buf),
+                        origin[0] + message[0] + glyph.x,
+                        origin[1] + message[1] + glyph.y,
+                        draw_size,
+                        glyph.color,
+                        canvas,
+                    );
+                }
+                return self.update_choice_buttons(
+                    ui,
+                    input,
+                    canvas,
+                    button_offset,
+                    1,
+                    mouse,
+                    pointer_moved,
+                    inp,
+                );
+            }
+        }
         let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
             .map(|font| ui.push_font(font));
         let talk = self.kind == DialogKind::Talk;
@@ -1001,7 +1105,7 @@ impl NativeDialogPresenter {
                     "SelectDialog/StaticAnswer"
                 } else if tutorial {
                     "TutorialWindow/BtnOk"
-                } else if self.kind == DialogKind::Confirmation {
+                } else if matches!(self.kind, DialogKind::Confirmation | DialogKind::Quest) {
                     if index == 0 {
                         "CommonDialog/BtYes"
                     } else {

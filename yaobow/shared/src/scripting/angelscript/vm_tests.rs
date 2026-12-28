@@ -828,6 +828,36 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
 }
 
 #[test]
+fn generic_examine_reserves_its_scene_key_while_running() {
+    use super::super::{GlobalFunctionState, ScriptGlobalFunction};
+
+    let mut globals = ScriptGlobalContext::<u32>::new();
+    let operand = -(globals.functions().len() as i32) - 1;
+    globals.register_function(ScriptGlobalFunction::new(
+        "check_active_key",
+        Box::new(|_, vm| {
+            assert!(vm.scene_script_key_reserved("q01", "CALLBACK"));
+            assert!(!vm.scene_script_key_reserved("Q03", "callback"));
+            *vm.vm_context_mut() += 1;
+            GlobalFunctionState::Completed
+        }),
+    ));
+    let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+        ScriptFunction::test_function(
+            "callback",
+            assemble(&[&op(97), &operand.to_le_bytes(), &op(13), &0u16.to_le_bytes()]),
+        ),
+    ])));
+    let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), 0);
+    assert!(vm.queue_gob_examine("Q01", module.clone(), "callback"));
+    assert!(vm.queue_scene_event("q01", module, "CALLBACK"));
+    assert!(vm.execute_script_tick(0.1));
+    assert!((0..4).any(|_| !vm.execute_script_tick(0.1)));
+    assert!(!vm.scene_script_key_reserved("Q01", "callback"));
+    assert_eq!(*vm.vm_context(), 1);
+}
+
+#[test]
 fn periodic_gob_and_ui_timer_callbacks_have_separate_identities() {
     use super::super::{GlobalFunctionState, ScriptGlobalFunction};
 
@@ -840,29 +870,37 @@ fn periodic_gob_and_ui_timer_callbacks_have_separate_identities() {
             GlobalFunctionState::Completed
         }),
     ));
-    let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+    let task = |name| {
         ScriptFunction::test_function(
-            "callback",
+            name,
             assemble(&[
                 &op(97),
                 &operand.to_le_bytes(),
                 &op(13),
                 &0u16.to_le_bytes(),
             ]),
-        ),
+        )
+    };
+    let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![task(
+        "callback",
+    )])));
+    let other = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+        task("callback"),
+        task("Callback"),
     ])));
     let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), 0);
-    vm.queue_time_script(module.clone(), "callback");
-    vm.queue_time_script(module.clone(), "callback");
+    assert!(!vm.queue_time_script(module.clone(), "missing"));
+    assert!(vm.queue_time_script(module.clone(), "callback"));
+    assert!(vm.queue_time_script(module.clone(), "callback"));
+    assert!(vm.queue_time_script(other.clone(), "callback"));
+    assert!(vm.queue_time_script(other, "Callback"));
+    assert!(vm.queue_time_script(module.clone(), "Callback"));
     assert!(!vm.task_script_running(&module, "callback"));
     vm.start_task_script(module.clone(), "callback");
     assert!(vm.queue_ui_timer_script(module.clone(), "callback"));
     assert!(vm.queue_ui_timer_script(module.clone(), "callback"));
-    for _ in 0..6 {
-        assert!(vm.execute_script_tick(0.1));
-    }
-    assert!(!vm.execute_script_tick(0.1));
-    assert_eq!(*vm.vm_context(), 3);
+    assert!((0..16).any(|_| !vm.execute_script_tick(0.1)));
+    assert_eq!(*vm.vm_context(), 4);
 
     vm.set_function(module, 0);
     assert!(vm.execute_script_tick(0.1));

@@ -356,17 +356,14 @@ pub struct Pal4VmContext {
     pub(crate) active_reward: Option<ComRc<IEntity>>,
 
     /// Periodic block script registered by `giTimeScript(period, fn)`
-    /// and cleared by `giTimeScriptTerminate` / a scene change. PAL4
-    /// block inits use it for ambient world logic — most notably
-    /// `M06`'s `func9001`, which reshuffles which floor "cover" hides
-    /// a hole, so the dungeon's routes literally do not open without
-    /// it. The period is expressed in frames (60 FPS), matching the
-    /// values the scripts pass (`giTimeScript(180, "func9001")` =
-    /// every 3 seconds).
+    /// and cleared by `giTimeScriptTerminate` / a scene change. The
+    /// period is in seconds; stock callbacks include resets of inactive
+    /// numbered item GOBs.
     time_script: Option<TimeScript>,
     actor_blends: Vec<ActorBlend>,
     gob_scales: Vec<GobScaleTask>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
+    pub(super) generic_research_fades: Vec<super::object_blend::GenericResearchFade>,
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
     pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
     obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
@@ -527,6 +524,7 @@ impl ActorBlend {
     fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
             scene.set_actor_visible_with_removal(&self.entity, true);
+            scene.restart_npc_behavior(&self.entity);
             Pal4Scene::start_monster_idle(&self.entity, true);
             scene.rebind_monster_placement(&self.entity);
         }
@@ -721,6 +719,9 @@ impl ScriptVm<Pal4VmContext> {
             .set_audio_listener_position(Some(listener_target));
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
+        if let Some(world_dt) = world_dt {
+            app.tick_generic_research_fades(world_dt);
+        }
         app.scene.borrow().publish_party_collision_gates();
         // The native GUI pulse follows the field update, including the EFT
         // manager. A timeout hides the window now but settles on the next poll.
@@ -746,6 +747,68 @@ impl ScriptVm<Pal4VmContext> {
             return true;
         }
         self.start_task_script(module, function)
+    }
+
+    pub(super) fn execute_field_interaction(&mut self, action: SceneInteraction) -> Option<String> {
+        if let SceneInteraction::GenericExamine(entity, function) = action {
+            self.touch_generic_gob(&entity, &function);
+            None
+        } else {
+            self.vm_context_mut().execute_scene_interaction(action)
+        }
+    }
+
+    pub(crate) fn touch_named_gob(&mut self, name: &str) -> bool {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        use fileformats::pal4::gob::GobObjectType;
+
+        let entity = self.vm_context.scene.borrow().get_object(name);
+        if let Some(entity) = entity
+            && let Some(component) = object_component(&entity)
+        {
+            let component = component.inner::<Pal4ObjectComponent>();
+            if component.object_type() == GobObjectType::GENERIC {
+                return self.touch_generic_gob(&entity, &component.research_function());
+            }
+        }
+        self.vm_context_mut().touch_object_motion(name)
+    }
+
+    fn touch_generic_gob(&mut self, entity: &ComRc<IEntity>, function: &str) -> bool {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+
+        let Some(component) = object_component(entity) else {
+            return false;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        if !component.has_remaining_research() {
+            return false;
+        }
+        if !function.is_empty() {
+            let (scene, module) = {
+                let scene = self.vm_context.scene.borrow();
+                (scene.scene_name.clone(), scene.module.clone())
+            };
+            if self.scene_script_key_reserved(&scene, function) {
+                return false;
+            }
+            if !module.is_some_and(|module| self.queue_gob_examine(&scene, module, function)) {
+                log::warn!(
+                    "PAL4 generic GOB '{}': could not start '{scene}[{function}]'",
+                    entity.name()
+                );
+            }
+        }
+        let app = self.vm_context_mut();
+        if component.settle_generic_research() {
+            if component.generic_auto_disappears() {
+                app.queue_generic_research_fade(entity, component.active.get());
+            }
+            if component.minimap_marker() != 0 {
+                app.scene.borrow().refresh_authored_minimap_icons();
+            }
+        }
+        true
     }
 }
 
@@ -832,6 +895,7 @@ impl Pal4VmContext {
             actor_blends: Vec::new(),
             gob_scales: Vec::new(),
             object_blends: vec![],
+            generic_research_fades: vec![],
             obstacle_damage: super::obstacle::ObstacleDamageState::default(),
             obstacle_damage_labels: Vec::new(),
             obstacle_damage_font: OnceCell::new(),
@@ -851,8 +915,15 @@ impl Pal4VmContext {
         }
         self.tick_object_blends(notice_dt);
         let mut scene = self.scene.borrow_mut();
-        self.actor_blends
-            .retain_mut(|blend| !blend.advance(&mut scene, notice_dt));
+        self.actor_blends.retain_mut(|blend| {
+            if !blend.advance(&mut scene, notice_dt) {
+                return true;
+            }
+            if !blend.visible && blend.entity.has_tag(super::scene::TAG_NPC) {
+                detach_npc_ground_motion(&mut self.moving_entities.borrow_mut(), &blend.entity);
+            }
+            false
+        });
         drop(scene);
         let leader = self.session.borrow().state().leader();
         self.scene.borrow().prepare_platform_rider(leader);
@@ -1390,7 +1461,7 @@ impl Pal4VmContext {
             .test_interaction(self.input.clone(), leader)
     }
 
-    pub(super) fn execute_scene_interaction(
+    fn execute_scene_interaction(
         &mut self,
         interaction: SceneInteraction,
     ) -> Option<String> {
@@ -1417,6 +1488,7 @@ impl Pal4VmContext {
             }
             SceneInteraction::NpcWithoutCallback | SceneInteraction::EvfWithoutCallback => None,
             SceneInteraction::Script(function) => Some(function),
+            SceneInteraction::GenericExamine(..) => unreachable!("generic examine requires its VM"),
             SceneInteraction::Reward(entity) => {
                 self.start_object_reward(entity);
                 None
@@ -1431,12 +1503,8 @@ impl Pal4VmContext {
     /// Registers the periodic block script (`giTimeScript`). The original
     /// binding stores the authored period in seconds without a minimum.
     ///
-    /// Dispatch is opt-in via `YAOBOW_PAL4_TIME_SCRIPT=1`. PAL4's
-    /// periodic scripts (e.g. `M06`'s `func9001`) are built entirely
-    /// out of AngelScript `string` member operators whose calling
-    /// convention we only partly recovered, so running them by default
-    /// can rewrite world state (object visibility) from mis-assembled
-    /// object names.
+    /// Dispatch remains opt-in via `YAOBOW_PAL4_TIME_SCRIPT=1` until
+    /// the stock callback families have been validated.
     pub fn set_time_script(&mut self, period_sec: f32, function: &str) {
         if !Self::time_scripts_enabled() {
             log::debug!(
@@ -1530,7 +1598,14 @@ impl Pal4VmContext {
         visible: bool,
     ) -> Option<Rc<Cell<bool>>> {
         let entity = self.scene.borrow().get_npc(name)?;
-        Some(self.blend_actor(entity, duration, visible))
+        if visible {
+            detach_npc_ground_motion(&mut self.moving_entities.borrow_mut(), &entity);
+        }
+        let completed = self.blend_actor(entity.clone(), duration, visible);
+        if !visible && completed.get() {
+            detach_npc_ground_motion(&mut self.moving_entities.borrow_mut(), &entity);
+        }
+        Some(completed)
     }
 
     pub(super) fn blend_monster(
@@ -1617,6 +1692,14 @@ impl Pal4VmContext {
         }
         if old_leader == leader as usize {
             return;
+        }
+        {
+            let mut state = self.persistent_state_mut();
+            let slot = leader as usize;
+            if !state.player(slot).is_some_and(|player| player.in_team) {
+                state.set_leader(slot);
+                return;
+            }
         }
         let follow = self.persistent_state().camera_follows_player(old_leader);
         self.set_leader(leader);
@@ -1817,8 +1900,18 @@ impl Pal4VmContext {
     }
 
     pub fn enable_object(&mut self, object: &str, enable: bool) {
-        let entity = self.scene.borrow().enable_object(object, enable);
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+
+        let scene = self.scene.borrow();
+        let entity = scene.enable_object(object, enable);
         if let Some(object) = entity {
+            if object_component(&object).is_none_or(|component| {
+                component.inner::<Pal4ObjectComponent>().minimap_marker() == 0
+            }) {
+                scene.refresh_authored_minimap_icons();
+            }
+            drop(scene);
+            self.persist_pickup_reward(&object);
             self.persist_object_motion(&object);
             self.persist_fixed_platform(&object);
             self.persist_traversal_controller(&object);
@@ -1827,8 +1920,8 @@ impl Pal4VmContext {
             self.persist_flag_activation(&object);
             self.persist_timer_activation(&object);
             self.persist_model_activation(&object);
-        } else {
-            self.scene.borrow().set_sound_gob_active(object, enable);
+        } else if scene.set_sound_gob_active(object, enable) {
+            scene.refresh_authored_minimap_icons();
         }
     }
 
@@ -2088,12 +2181,16 @@ impl Pal4VmContext {
                 }
             }
         };
-        if let Some(movement) = self
-            .moving_entities
-            .borrow_mut()
-            .get_mut(&ActorId::Player(slot))
         {
-            movement.entity = incoming.clone();
+            let mut moving = self.moving_entities.borrow_mut();
+            let key = ActorId::Player(slot);
+            // Retail clears the ground route when removing the actor for reload.
+            if moving
+                .get(&key)
+                .is_some_and(|movement| movement.entity.ptr_value() == outgoing.ptr_value())
+            {
+                moving.remove(&key);
+            }
         }
         for blend in &mut self.actor_blends {
             if blend.entity.ptr_value() == outgoing.ptr_value() {
@@ -2114,11 +2211,7 @@ impl Pal4VmContext {
     pub(super) fn set_script_npc_visible(&mut self, name: &str, visible: bool) {
         let scene = self.scene.borrow();
         if let Some(npc) = scene.get_npc(name) {
-            if !visible {
-                self.moving_entities
-                    .borrow_mut()
-                    .remove(&ActorId::Npc(name.to_string()));
-            }
+            detach_npc_ground_motion(&mut self.moving_entities.borrow_mut(), &npc);
             scene.set_script_actor_visible(&npc, visible);
         }
     }
@@ -3599,22 +3692,16 @@ impl Pal4VmContext {
         self.bgm_baseline_track = (!name.is_empty()).then(|| normalize_track_name(name));
     }
 
-    /// Answer `giBGMConfigIsInArea`: is the named area the currently
-    /// loaded block? PAL4's `<SCENE>_MUSIC` functions key their
-    /// track selection off the block (folder) name, compared
-    /// case-insensitively.
+    /// Compare against the effective gameplay block, not the terrain block.
     pub fn bgm_is_in_area(&self, area: &str) -> bool {
-        area.eq_ignore_ascii_case(&self.block_name())
+        area.eq_ignore_ascii_case(self.session.borrow().state().gameplay_block_name())
     }
 
     /// Answer `giIsNightTime()` (`pal4_dump.exe` `0x5d7040`): retail takes
     /// the last character of the current block name and compares it against
     /// `"y"` (`0x8bad2c`, e.g. `q01y`, `q09y` = night; `Q01` = day).
     pub fn is_night_time(&self) -> bool {
-        self.block_name()
-            .as_bytes()
-            .last()
-            .is_some_and(|b| b.eq_ignore_ascii_case(&b'y'))
+        is_night_block(self.session.borrow().state().gameplay_block_name())
     }
 
     pub(super) fn start_new_game(&mut self) -> anyhow::Result<()> {
@@ -3684,7 +3771,8 @@ impl Pal4VmContext {
         }
         {
             let session = self.session.borrow();
-            session.clear_mechanism_minimap_positions();
+            session.clear_minimap_updates();
+            session.setup_field_minimap(self.loader.vfs());
             let block_name = session.state().block_name();
             if let Some(enabled) = session.catalog().scene_foot_visuals(scene_name, block_name) {
                 self.field_foot_visuals_enabled = enabled;
@@ -3719,6 +3807,7 @@ impl Pal4VmContext {
         self.actor_blends.clear();
         self.gob_scales.clear();
         self.object_blends.clear();
+        self.generic_research_fades.clear();
         self.clear_obstacle_status();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
@@ -3735,6 +3824,7 @@ impl Pal4VmContext {
         self.restore_object_quakes();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
+        self.scene.borrow().refresh_authored_minimap_icons();
         // Retail `BGMManager` (`pal4_dump.exe` `0x513a80`) evaluates
         // `Music.csb::<SCENE>_MUSIC` synchronously on block load so
         // `bgm_baseline_track` is populated even while an opening cutscene
@@ -3792,8 +3882,7 @@ impl Pal4VmContext {
         evaluate_scene_music_from_module(
             module,
             scene_name,
-            &self.block_name(),
-            self.is_night_time(),
+            self.session.borrow().state().gameplay_block_name(),
             self.loader.crt_random(),
         )
     }
@@ -5131,6 +5220,16 @@ struct PlayerFloorRoute {
     waits: [Option<ActorTaskWait>; 2],
 }
 
+fn detach_npc_ground_motion(moving: &mut HashMap<ActorId, MovingEntity>, actor: &ComRc<IEntity>) {
+    let key = ActorId::Npc(actor.name());
+    if moving
+        .get(&key)
+        .is_some_and(|entry| entry.entity.ptr_value() == actor.ptr_value())
+    {
+        moving.remove(&key);
+    }
+}
+
 fn retire_player_route_after_rejection(
     moving: &mut HashMap<ActorId, MovingEntity>,
     player: usize,
@@ -6343,11 +6442,17 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
     fx.atan2(fz).to_degrees()
 }
 
+fn is_night_block(block: &str) -> bool {
+    block
+        .as_bytes()
+        .last()
+        .is_some_and(|b| b.eq_ignore_ascii_case(&b'y'))
+}
+
 fn evaluate_scene_music_from_module(
     module: Rc<RefCell<ScriptModule>>,
     scene_name: &str,
     block_name: &str,
-    is_night_time: bool,
     random: Rc<super::random::Pal4CrtRandom>,
 ) -> Option<String> {
     let fn_name = format!("{}_MUSIC", scene_name.to_uppercase());
@@ -6363,6 +6468,7 @@ fn evaluate_scene_music_from_module(
 
     let chosen = Rc::new(RefCell::new(None::<String>));
     let block_cmp = block_name.to_string();
+    let is_night_time = is_night_block(block_name);
     let fn_label = fn_name.clone();
 
     use crate::scripting::angelscript::{
@@ -7936,6 +8042,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 actors and gameplay database; set PAL4_ASSET_ROOT"]
+    fn stock_player_costume_change_retires_only_the_reloaded_players_route() {
+        use super::*;
+
+        let mut vm = headless_stock_test_vm();
+        let context = vm.vm_context_mut();
+        let floor = Rc::new(
+            NpcFloor::from_triangles(vec![[
+                Vec3::new_zeros(),
+                Vec3::new(0., 0., 100.),
+                Vec3::new(100., 0., 0.),
+            ]])
+            .unwrap(),
+        );
+        let start = Vec3::new(10., 0., 10.);
+        let target = Vec3::new(25., 0., 25.);
+        let mut waiters = Vec::new();
+        for (slot, model) in [(0, "101"), (1, "103")] {
+            let actor = context.loader.load_actor("player", model, None).unwrap();
+            actor.transform().borrow_mut().set_position(&start);
+            context
+                .scene
+                .borrow()
+                .replace_player_for_test(slot, actor.clone());
+            let mut movement = MovingEntity::player_tween(actor, target, false, false);
+            assert!(movement.route_player(&floor, start, 25., false));
+            let indexed_done = Rc::new(Cell::new(false));
+            let current_done = Rc::new(Cell::new(false));
+            movement.player_route.as_mut().unwrap().waits = [
+                Some(ActorTaskWait(indexed_done.clone())),
+                Some(ActorTaskWait(current_done.clone())),
+            ];
+            context
+                .moving_entities
+                .borrow_mut()
+                .insert(ActorId::Player(slot), movement);
+            waiters.push((indexed_done, current_done));
+        }
+
+        context.set_player_costume(0, false);
+        assert!(
+            waiters
+                .iter()
+                .all(|(indexed, current)| !indexed.get() && !current.get())
+        );
+        assert_eq!(context.moving_entities.borrow().len(), 2);
+
+        context.set_player_costume(0, true);
+        assert!(waiters[0].0.get() && waiters[0].1.get());
+        assert!(!waiters[1].0.get() && !waiters[1].1.get());
+        let moving = context.moving_entities.borrow();
+        assert!(!moving.contains_key(&ActorId::Player(0)));
+        assert!(moving.contains_key(&ActorId::Player(1)));
+        let actor = context.scene.borrow().get_player(0);
+        assert_eq!(
+            Vec3::sub(&actor.transform().borrow().position(), &start).norm(),
+            0.
+        );
+    }
+
+    #[test]
     fn player_movement_wait_releases_on_replacement_not_on_another_slot_finishing() {
         use std::cell::Cell;
 
@@ -8312,6 +8479,236 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original M10, M07 and M15 assets; set PAL4_ASSET_ROOT"]
+    fn stock_effect_object_fades_keep_the_host_wait_and_delay_out_removal() {
+        use super::*;
+        use crate::{
+            openpal4::{
+                comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
+                scene::FieldEffects, world_effect::ObjectEffect,
+            },
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+        use fileformats::pal4::gob::GobObjectType;
+        use radiance::{comdef::IComponent, math::Mat44, scene::CoreEntity};
+
+        let mut vm = headless_stock_test_vm();
+        let effects = Rc::new(FieldEffects {
+            player: RefCell::new(EftCombatPlayer::new()),
+            loader: vm.vm_context.loader.clone(),
+        });
+        let bindings = super::super::scripting::create_context();
+        let mut submit = |host, group, block, name: &str, duration: f32, sync, active| {
+            let gob = vm.vm_context.loader.load_gob(group, block).unwrap();
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().as_deref().ok() == Some(name))
+                .unwrap();
+            assert_eq!(gob.header.object_types[index], GobObjectType::EFFECT);
+            let object = CoreEntity::create(name.into(), active);
+            object.add_tag(super::super::scene::TAG_OBJECT);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::EFFECT,
+                Mat44::new_identity(),
+            );
+            if group == "M15" {
+                assert_eq!(entry.file_name.to_string().unwrap(), "G");
+                let effect = ObjectEffect::load_generic(entry, index, &effects.loader, || {
+                    effects.clone()
+                })
+                .unwrap();
+                assert!(effect.is_stored());
+                component
+                    .inner::<Pal4ObjectComponent>()
+                    .effect
+                    .replace(Some(effect));
+            } else {
+                assert_eq!(entry.file_name.to_string().unwrap(), "JDumy");
+            }
+            object.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+            vm.vm_context.scene.borrow().scene.add_entity(object);
+            vm.vm_context.enable_object(name, active);
+            let object_ref = vm.push_object(name.into()) as u32;
+            vm.stack_push(sync);
+            vm.stack_push(duration);
+            vm.stack_push(object_ref);
+            let host = bindings.functions().iter().find(|f| f.name == host).unwrap();
+            (host.func)(&host.name, &mut vm)
+        };
+
+        let mut waits = Vec::new();
+        for name in ["gEff01", "gEff02", "gEff03"] {
+            let GlobalFunctionState::Yield(wait) =
+                submit("giOBJBlendIn", "M10", "10", name, 0.5, 1_i32, false)
+            else {
+                panic!("{name} did not yield for its authored fade");
+            };
+            waits.push(wait);
+        }
+        assert!(matches!(
+            submit("giOBJBlendOut", "M07", "6", "bigBoom_eff", 0.8, 0_i32, true),
+            GlobalFunctionState::Completed
+        ));
+        let GlobalFunctionState::Yield(mut m15_wait) =
+            submit("giOBJBlendOut", "M15", "1", "ctrlA_2", 0.8, 1_i32, true)
+        else {
+            panic!("M15 ctrlA_2 did not yield for its authored fade");
+        };
+        let m15_object = vm
+            .vm_context
+            .scene
+            .borrow()
+            .get_object("ctrlA_2")
+            .unwrap();
+        let m15_key = vm.vm_context.reward_key(&m15_object);
+        assert_eq!(
+            vm.vm_context.persistent_state().effect_activation(&m15_key),
+            Some(true)
+        );
+        let active = |vm: &ScriptVm<Pal4VmContext>, name| {
+            vm.vm_context.scene.borrow().object_active(name)
+        };
+        assert!(active(&vm, "gEff01") && active(&vm, "bigBoom_eff"));
+        vm.vm_context.tick_object_blends(0.25);
+        for wait in &mut waits {
+            assert!(matches!(wait(&mut vm, 0.25), ContinuationState::Loop));
+        }
+        vm.vm_context.tick_object_blends(0.25);
+        for wait in &mut waits {
+            assert!(matches!(wait(&mut vm, 0.25), ContinuationState::Completed));
+        }
+        assert!(active(&vm, "gEff01") && active(&vm, "bigBoom_eff"));
+        assert!(matches!(m15_wait(&mut vm, 0.25), ContinuationState::Loop));
+        vm.vm_context.tick_object_blends(0.375);
+        assert!(!active(&vm, "bigBoom_eff"));
+        assert!(matches!(
+            m15_wait(&mut vm, 0.375),
+            ContinuationState::Completed
+        ));
+        let state = vm.vm_context.persistent_state();
+        assert_eq!(state.effect_activation(&m15_key), Some(false));
+        assert_eq!(state.model_activation(&m15_key), None);
+        assert!(!vm.vm_context.object_blend_running());
+    }
+
+    #[test]
+    #[ignore = "requires original M10 treasure clump and animation; set PAL4_ASSET_ROOT"]
+    fn stock_action_object_fades_keep_the_wait_and_independent_animation_clock() {
+        use super::*;
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent,
+            object_blend::{Model, supported},
+            object_component::Pal4ObjectComponent, scene::TAG_OBJECT, scripting,
+        };
+        use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
+        use fileformats::pal4::gob::GobObjectType;
+        use radiance::{comdef::IComponent, components::mesh::armature::ArmatureComponent};
+
+        let mut vm = headless_stock_test_vm();
+        let loader = &vm.vm_context.loader;
+        let gob = loader.load_gob("M10", "10").unwrap();
+        let scene = vm.vm_context.scene.borrow().scene.clone();
+        let load = |name| {
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().as_deref().ok() == Some(name))
+                .unwrap();
+            assert_eq!(gob.header.object_types[index], GobObjectType::ACTION);
+            assert!(!entry.action_default_play());
+            let object = loader
+                .load_object(
+                    name,
+                    &entry.folder.to_string().unwrap(),
+                    &entry.file_name.to_string().unwrap(),
+                )
+                .unwrap();
+            object.add_tag(TAG_OBJECT);
+            object.add_component(
+                IPal4ObjectComponent::uuid(),
+                Pal4ObjectComponent::create(
+                    entry.clone(),
+                    GobObjectType::ACTION,
+                    Mat44::new_identity(),
+                )
+                .query_interface::<IComponent>()
+                .unwrap(),
+            );
+            scene.add_entity(object.clone());
+            object
+        };
+        let object = load("treasure01");
+        let neighbor = load("treasure02");
+        assert!(supported(&object));
+        let model = Model::new_clump(&object).expect("OM08 supports per-instance clump color");
+        let neighbor_model = Model::new_clump(&neighbor).unwrap();
+        let armature = object_armature(&object).unwrap();
+        let clock = armature.inner::<ArmatureComponent>();
+        scene.load();
+
+        let bindings = scripting::create_context();
+        let host = |name| {
+            bindings
+                .functions()
+                .iter()
+                .position(|f| f.name == name)
+                .unwrap()
+        };
+        let object_ref = vm.push_object("treasure01".into()) as u32;
+        let action_ref = vm.push_object("OM08".into()) as u32;
+        vm.vm_context.enable_object("treasure01", false);
+        vm.stack_push(1_i32);
+        vm.stack_push(1.5_f32);
+        vm.stack_push(object_ref);
+        let GlobalFunctionState::Yield(mut fade_in) =
+            bindings.call_function(&mut vm, host("giOBJBlendIn"))
+        else {
+            panic!("stock ACTION fade-in must yield");
+        };
+        assert!(object.visible() && model.has_color(Some([255, 255, 255, 0])));
+        vm.vm_context.tick_object_blends(0.75);
+        assert!(model.has_color(Some([255, 255, 255, 127])));
+        assert!(matches!(fade_in(&mut vm, 0.75), ContinuationState::Loop));
+        vm.vm_context.tick_object_blends(0.75);
+        assert!(matches!(fade_in(&mut vm, 0.75), ContinuationState::Completed));
+
+        vm.stack_push(1_i32);
+        vm.stack_push(-1_i32);
+        vm.stack_push(action_ref);
+        vm.stack_push(object_ref);
+        let GlobalFunctionState::Yield(mut action) =
+            bindings.call_function(&mut vm, host("giObjectDoAction"))
+        else {
+            panic!("stock OM08 action must yield");
+        };
+        scene.update(1.);
+        assert!(matches!(action(&mut vm, 1.), ContinuationState::Completed));
+        assert_eq!(clock.animation_tick(), 1.);
+
+        vm.stack_push(0_i32);
+        vm.stack_push(1.0_f32);
+        vm.stack_push(object_ref);
+        assert!(matches!(
+            bindings.call_function(&mut vm, host("giOBJBlendOut")),
+            GlobalFunctionState::Completed
+        ));
+        vm.vm_context.tick_object_blends(0.5);
+        scene.update(0.5);
+        assert!(object.visible() && model.has_color(Some([255, 255, 255, 127])));
+        assert_eq!(clock.animation_tick(), 1.);
+        vm.vm_context.tick_object_blends(0.5);
+        assert!(!object.visible() && model.has_color(Some([255, 255, 255, 255])));
+        assert!(neighbor_model.has_color(None));
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 ACTION GOB and animation; set PAL4_ASSET_ROOT"]
     fn object_action_loop_waits_for_a_same_key_replacement() {
         use super::*;
@@ -8498,6 +8895,73 @@ mod tests {
         object.set_enabled(false);
         scene.remove_entity(&object);
         assert!(matches!(removed(&mut vm, 0.), ContinuationState::Completed));
+    }
+
+    #[test]
+    #[ignore = "requires original M13 field and script assets; set PAL4_ASSET_ROOT"]
+    fn stock_m13_key_callback_observes_visibility_at_execution() {
+        use super::*;
+        use crate::openpal4::combat::BattleOutcome;
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+                Default::default()
+            }
+            fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+                Default::default()
+            }
+        }
+
+        for (key, result, succeeds) in [
+            ("key01", None, false),
+            ("key01", Some(BattleOutcome::Fled), false),
+            ("key01", Some(BattleOutcome::Victory), true),
+            ("key02", None, false),
+            ("key02", Some(BattleOutcome::Victory), true),
+        ] {
+            let input = Rc::new(RefCell::new(NoInput));
+            let mut vm = stock_test_vm(Rc::new(UiManager::new_headless()), input.clone());
+            let mut scene = Pal4Scene::load_staged(
+                &vm.vm_context.loader,
+                input,
+                "M13",
+                "1",
+                "",
+                None,
+                [false; 3],
+            )
+            .unwrap();
+            let module = scene.module.clone().unwrap();
+            scene.set_script_monster_visible(key, true, true);
+            assert!(scene.enable_object("flag", true).is_some());
+            assert!(scene.object_active("flag"));
+            assert!(scene.enable_object("calculagraphTheOne", true).is_some());
+            assert!(scene.object_active("calculagraphTheOne"));
+            if let Some(result) = result {
+                scene.apply_encounter_result(key, result);
+            }
+            *vm.vm_context.scene.borrow_mut() = scene;
+            vm.vm_context.set_fast_forward(true);
+            vm.set_function_by_name2(module, "func7003");
+
+            for _ in 0..128 {
+                vm.execute(0.1);
+                if vm.is_idle() || !vm.vm_context.scene.borrow().object_active("flag") {
+                    break;
+                }
+            }
+
+            let scene = vm.vm_context.scene.borrow();
+            assert!(
+                !scene.object_active("calculagraphTheOne"),
+                "{key} {result:?}"
+            );
+            assert_eq!(scene.object_active("flag"), !succeeds, "{key} {result:?}");
+            if !succeeds {
+                assert!(vm.is_idle(), "{key} {result:?}");
+            }
+        }
     }
 
     #[test]
@@ -9066,6 +9530,279 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn select_dialog_confirm_starts_on_first_choice_despite_authored_default() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+        use radiance::input::{Key, SyntheticInputBridge};
+
+        let vm = RefCell::new(headless_stock_test_vm());
+        let ui = vm.borrow().vm_context.ui.clone();
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(
+            vm.borrow().vm_context.input.clone(),
+        )));
+        vm.borrow_mut().vm_context.input = input.clone();
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let bindings = scripting::create_context();
+        let [set_default, show] =
+            ["giSelectDialogSetDefaultSelect", "giShowSelectDialog"].map(|host| {
+                bindings
+                    .functions()
+                    .iter()
+                    .position(|binding| binding.name == host)
+                    .unwrap()
+            });
+        ui.update(0.01, |_| {
+            let mut vm = vm.borrow_mut();
+            let session = vm.vm_context.session_handle();
+            for label in ["first", "second", "third", "fourth"] {
+                session.borrow().push_dialog_choice(label.into());
+            }
+            vm.stack_push(2_i32);
+            assert!(matches!(
+                bindings.call_function(&mut vm, set_default),
+                GlobalFunctionState::Completed
+            ));
+            let text = vm.push_object("Choose a row".into());
+            vm.stack_push(text as i32);
+            let GlobalFunctionState::Yield(mut wait) = bindings.call_function(&mut vm, show) else {
+                panic!("selection must wait for an explicit choice");
+            };
+            input.borrow().tap(Key::Space);
+            assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Completed));
+            assert_eq!(session.borrow().last_select_dialog_choice(), 0);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn common_and_quest_dialog_results_are_independent_and_persistent() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let vm = RefCell::new(headless_stock_test_vm());
+        let ui = vm.borrow().vm_context.ui.clone();
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let bindings = scripting::create_context();
+        let [common, quest] = ["giShowCommonDialogInSelectMode", "giShowQuestDialog"].map(|host| {
+            bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap()
+        });
+        ui.update(0.01, |_| {
+            let mut vm = vm.borrow_mut();
+            let session = vm.vm_context.session_handle();
+            let read = || {
+                let session = session.borrow();
+                (
+                    session.common_dialog_accepted(),
+                    session.quest_dialog_accepted(),
+                )
+            };
+            assert_eq!(read(), (false, false));
+            for (slot, choice, waiting, answered) in [
+                (common, 1, (false, false), (true, false)),
+                (quest, 1, (true, false), (true, true)),
+                (common, 2, (false, true), (false, true)),
+                (quest, 2, (false, false), (false, false)),
+            ] {
+                if slot == common {
+                    vm.stack_push(0.4_f32);
+                    vm.stack_push(0.5_f32);
+                }
+                let text = vm.push_object("Confirm?".into());
+                vm.stack_push(text as i32);
+                let GlobalFunctionState::Yield(mut wait) = bindings.call_function(&mut vm, slot)
+                else {
+                    panic!("confirmation must wait for an explicit choice");
+                };
+                session.borrow().buffer_dialog_choice(choice);
+                assert_eq!(read(), waiting);
+                assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Completed));
+                assert_eq!(read(), answered);
+                assert_eq!(read(), answered);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 dialog artwork; set PAL4_ASSET_ROOT"]
+    fn common_dialog_hosts_draw_at_the_same_position_for_different_xy() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+
+        let vm = RefCell::new(headless_stock_test_vm());
+        let ui = vm.borrow().vm_context.ui.clone();
+        assert!(vm.borrow().vm_context.loader.dialog_artwork().is_some());
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let bindings = scripting::create_context();
+        let positions = |slot, [x, y]: [f32; 2]| {
+            let vertices = RefCell::new(Vec::new());
+            ui.update(0.01, |_| {
+                let mut vm = vm.borrow_mut();
+                let text = vm.push_object("Common dialog".into());
+                vm.stack_push(y);
+                vm.stack_push(x);
+                vm.stack_push(text as i32);
+                let GlobalFunctionState::Yield(mut wait) = bindings.call_function(&mut vm, slot)
+                else {
+                    panic!("common dialog must wait");
+                };
+                assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
+                let positions = unsafe {
+                    let buffer = &(*imgui::sys::igGetForegroundDrawList_Nil()).VtxBuffer;
+                    assert!(buffer.Size > 0, "dialog must submit visible geometry");
+                    std::slice::from_raw_parts(buffer.Data, buffer.Size as usize)
+                        .iter()
+                        .map(|vertex| [vertex.pos.x, vertex.pos.y])
+                        .collect()
+                };
+                vertices.replace(positions);
+            });
+            vertices.into_inner()
+        };
+        for (host, off_center) in [
+            ("giShowCommonDialog", [0.25, 0.75]),
+            ("giShowCommonDialogInSelectMode", [0.5, 0.4]),
+        ] {
+            let slot = bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap();
+            assert!(
+                positions(slot, off_center) == positions(slot, [0.5, 0.5]),
+                "{host} must draw at the centered position regardless of the script operands"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 dialog artwork, font, and scripts; set PAL4_ASSET_ROOT"]
+    fn scripted_common_dialog_sizes_stock_text_and_hits_the_drawn_button() {
+        use crate::{
+            openpal4::scripting,
+            scripting::angelscript::{ContinuationState, GlobalFunctionState, ScriptModule},
+        };
+        use common::store_ext::StoreExt2;
+
+        let vm = RefCell::new(headless_stock_test_vm());
+        let ui = vm.borrow().vm_context.ui.clone();
+        let load = |path| {
+            vm.borrow()
+                .vm_context
+                .loader
+                .vfs()
+                .read_to_end(path)
+                .unwrap()
+        };
+        let m10 = ScriptModule::read_from_buffer(&load("/gamedata/script/M10.csb")).unwrap();
+        let m13 = ScriptModule::read_from_buffer(&load("/gamedata/script/M13.csb")).unwrap();
+        let q05 = ScriptModule::read_from_buffer(&load("/gamedata/script/Q05.csb")).unwrap();
+        let font = load("/gamedata/ui/fonts/SystemBold.ttf");
+        let context = ui.imgui_context();
+        context.add_native_game_font(&font, 13.);
+        context.apply_pending_game_font();
+        {
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let bindings = scripting::create_context();
+        let [ok, yes_no] = ["giShowCommonDialog", "giShowCommonDialogInSelectMode"].map(|host| {
+            bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap()
+        });
+        for (slot, text, lines) in [
+            (ok, &m10.strings[300], 1),
+            (ok, &m13.strings[459], 2),
+            (ok, &m10.strings[304], 2),
+            (ok, &m10.strings[306], 1),
+            (ok, &m10.strings[307], 3),
+            (yes_no, &q05.strings[523], 1),
+        ] {
+            let wait = RefCell::new(None);
+            let x = if slot == ok { 400. } else { 335. };
+            for (frame, down) in [false, true, false].into_iter().enumerate() {
+                {
+                    let mut context = context.context_mut();
+                    context.io_mut().add_mouse_pos_event([x, 306.]);
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, down);
+                }
+                ui.update(0.01, |_| {
+                    let mut vm = vm.borrow_mut();
+                    if frame == 0 {
+                        let text = vm.push_object(text.clone().into());
+                        vm.stack_push(0.4_f32);
+                        vm.stack_push(0.5_f32);
+                        vm.stack_push(text as i32);
+                        let GlobalFunctionState::Yield(continuation) =
+                            bindings.call_function(&mut vm, slot)
+                        else {
+                            panic!("common dialog must open");
+                        };
+                        wait.replace(Some(continuation));
+                    }
+                    let result = wait.borrow_mut().as_mut().unwrap()(&mut vm, 0.01);
+                    if frame == 2 {
+                        assert!(matches!(result, ContinuationState::Completed));
+                        if slot == yes_no {
+                            assert!(vm.vm_context.session().common_dialog_accepted());
+                        }
+                        return;
+                    }
+                    assert!(matches!(result, ContinuationState::Loop));
+                    let (left, top, bottom) = unsafe {
+                        let buffer = &(*imgui::sys::igGetForegroundDrawList_Nil()).VtxBuffer;
+                        assert!(buffer.Size > 0);
+                        std::slice::from_raw_parts(buffer.Data, buffer.Size as usize)
+                            .iter()
+                            .fold((f32::MAX, f32::MAX, f32::MIN), |(left, top, bottom), v| {
+                                (left.min(v.pos.x), top.min(v.pos.y), bottom.max(v.pos.y))
+                            })
+                    };
+                    let expected_top = 300. - 17. - (44. + lines as f32 * 15.48828125);
+                    assert!((left - 263.5).abs() < 0.001, "left: {left}");
+                    assert!((top - expected_top).abs() < 0.001, "{lines} lines: {top}");
+                    assert!((bottom - 317.).abs() < 0.001, "bottom: {bottom}");
+                });
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 gameplay database and portraits; set PAL4_ASSET_ROOT"]
     fn set_portrait_preserves_the_active_line_and_accepts_changes_after_close() {
         use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
@@ -9077,7 +9814,7 @@ mod tests {
             .iter()
             .position(|binding| binding.name == "giSetPortrait")
             .unwrap();
-        let mut select = |name: &str, left: i32, active: bool| {
+        let mut select = |name: &str, left: i32, active: bool, expected_position| {
             if active {
                 vm.vm_context.dialog_box.set_text("A line in progress");
             } else {
@@ -9090,15 +9827,22 @@ mod tests {
                 bindings.call_function(&mut vm, slot),
                 GlobalFunctionState::Completed
             ));
+            assert!(
+                vm.vm_context.dialog_box.avatar_position() == expected_position,
+                "unexpected portrait position for operand {left:#x}, active={active}"
+            );
             vm.vm_context
                 .dialog_box
                 .avatar()
                 .map(|image| image.name.clone())
         };
 
-        assert_eq!(select("101A", 1, false).as_deref(), Some("101a"));
-        assert_eq!(select("101B", 0, true).as_deref(), Some("101a"));
-        assert_eq!(select("101B", 0, false).as_deref(), Some("101b"));
+        use super::AvatarPosition::{Left, Right};
+
+        assert_eq!(select("101A", 1, false, Left).as_deref(), Some("101a"));
+        assert_eq!(select("101B", 0, true, Left).as_deref(), Some("101a"));
+        assert_eq!(select("101B", 0x100, false, Right).as_deref(), Some("101b"));
+        assert_eq!(select("101A", 2, false, Left).as_deref(), Some("101a"));
     }
 
     #[test]
@@ -9159,7 +9903,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
-    fn script_npc_hide_cancels_walk_before_showing_again() {
+    fn script_npc_hide_and_show_detach_scripted_walk() {
         use super::*;
         use crate::openpal4::{scene::TAG_NPC, scripting};
         use radiance::scene::CoreEntity;
@@ -9268,6 +10012,23 @@ mod tests {
                 NpcFloor::from_triangles(vec![[a, b, c], [a, c, d]]).unwrap(),
             ));
         }
+        let detached = vm.vm_context_mut().npc_walk_to("other", &goal).unwrap();
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        assert!(other.enabled() && other.visible());
+        assert!(vm.vm_context_mut().npc_moving("other") && !detached.get());
+        let before_show = other.transform().borrow().position();
+        let other_name = vm.push_object("other".into()) as u32;
+        vm.stack_push(1u32);
+        vm.stack_push(other_name);
+        (visibility.func)("giSetNpcVisible", &mut vm);
+        assert!(other.enabled() && other.visible());
+        assert!(detached.get() && !vm.vm_context_mut().npc_moving("other"));
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        assert_eq!(
+            Vec3::sub(&other.transform().borrow().position(), &before_show).norm(),
+            0.
+        );
+
         let routed = vm.vm_context_mut().npc_walk_to("other", &goal).unwrap();
         assert!((0..180).any(|_| {
             vm.vm_context_mut().tick_scripted_npc_walks(dt);
@@ -11345,41 +12106,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
     fn camera_script_leader_rebinds_live_view_without_changing_shot_ownership() {
         use super::*;
-        use crate::openpal4::{platforms::tests::UnrenderedFactory, scripting};
-        use radiance::{
-            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
-            scene::DefaultSceneManager,
-        };
+        use crate::openpal4::scripting;
 
-        let factory = Rc::new(UnrenderedFactory(false));
-        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
-        let mut platform = Platform::new();
-        let input = CoreInputEngine::new(&mut platform);
-        let loader = AssetLoader::new(
-            factory.clone(),
-            audio.clone(),
-            input.clone(),
-            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
-        );
-        let scene = Pal4Scene::new_empty();
-        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
-        manager.push_scene(scene.scene.clone());
-        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
-            factory,
-            loader,
-            manager,
-            Rc::new(UiManager::new(&mut platform)),
-            input,
-            audio,
-            Rc::new(RefCell::new(Pal4Session::new())),
-            Rc::new(RefCell::new(scene)),
-            Rc::default(),
-            Rc::default(),
-        ));
+        let mut vm = headless_stock_test_vm();
+        vm.vm_context
+            .scene_manager
+            .push_scene(vm.vm_context.scene.borrow().scene.clone());
         let bindings = scripting::create_context();
         let name = "giPlayerSetLeader";
         let bind = bindings
@@ -11409,6 +12144,8 @@ mod tests {
         vm.vm_context.set_camera_transform(&transform);
         {
             let mut state = vm.vm_context.persistent_state_mut();
+            state.set_in_team(1, true);
+            state.set_in_team(2, true);
             state.set_camera_auto_seek(true);
             state.set_camera_target(Some(old_target));
             state.set_camera_orbit((70_f32 - 225.).to_radians(), 100., 250.);
@@ -12128,6 +12865,62 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn npc_blends_detach_the_captured_ground_route_at_native_removal_points() {
+        use super::*;
+        use crate::openpal4::scene::TAG_NPC;
+        use radiance::scene::CoreEntity;
+
+        let mut vm = headless_stock_test_vm();
+        let ctx = vm.vm_context_mut();
+        let actor = CoreEntity::create("4100".into(), true);
+        actor.add_tag(TAG_NPC);
+        ctx.scene.borrow().scene.add_entity(actor.clone());
+        let key = ActorId::Npc(actor.name());
+        let start = Vec3::new(1., 0., 1.);
+        let goal = Vec3::new(2., 0., 2.);
+        let floor = Rc::new(
+            NpcFloor::from_triangles(vec![[
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 0., 10.),
+                Vec3::new(10., 0., 0.),
+            ]])
+            .unwrap(),
+        );
+        let moving = ctx.moving_entities.clone();
+        let schedule = |owner| {
+            schedule_npc_ground_move(
+                &mut moving.borrow_mut(),
+                key.clone(),
+                owner,
+                goal,
+                floor.clone(),
+                floor.route(start, goal, 0.).unwrap(),
+                ScriptNpcGroundMotion::Run,
+            )
+        };
+
+        let route = schedule(actor.clone());
+        let fade_out = ctx.blend_npc("4100", 0.3, false).unwrap();
+        ctx.begin_world_update(0.125);
+        assert!(actor.visible() && !route.get() && !fade_out.get());
+        ctx.begin_world_update(0.25);
+        assert!(!actor.visible() && route.get() && fade_out.get());
+
+        let route = schedule(actor.clone());
+        let fade_in = ctx.blend_npc("4100", 0.5, true).unwrap();
+        assert!(actor.visible() && route.get() && !fade_in.get());
+        let new_route = schedule(actor.clone());
+        ctx.begin_world_update(0.5);
+        assert!(actor.visible() && !new_route.get() && fade_in.get());
+
+        let fade_out = ctx.blend_npc("4100", 0.5, false).unwrap();
+        let other_route = schedule(CoreEntity::create("4100".into(), true));
+        ctx.begin_world_update(0.5);
+        assert!(fade_out.get() && !other_route.get());
+    }
+
+    #[test]
     fn monster_blend_out_keeps_the_monster_active_until_the_deadline() {
         use super::{ActorBlend, Pal4Scene};
         use crate::openpal4::scene::{FieldMonster, FieldMonsterAiState};
@@ -12365,6 +13158,440 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn unused_quest_percentage_host_does_not_change_save_metadata() {
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        vm.vm_context
+            .persistent_state_mut()
+            .add_quest_percentage(42);
+        let bindings = scripting::create_context();
+        let host = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giAddQuestComplatePercentage")
+            .unwrap();
+
+        vm.stack_push(123_i32);
+        vm.stack_push(25_i32);
+        bindings.call_function(&mut vm, host);
+        assert_eq!(vm.stack_pop::<i32>(), 123);
+        assert_eq!(vm.vm_context.persistent_state().quest_percentage(), 42);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_player_level_uses_absolute_slots_and_rejects_out_of_range_ids() {
+        use super::*;
+        use crate::scripting::angelscript::{
+            ScriptFunction, TraceEventKind, trace::test_support::VecSink,
+        };
+
+        let mut vm = headless_stock_test_vm();
+        {
+            let mut state = vm.vm_context.persistent_state_mut();
+            state.player_mut(0).level = 7;
+            state.player_mut(3).level = 27;
+            state.set_in_team(3, false);
+        }
+        let trace = Rc::new(VecSink::new());
+        vm.set_trace_sink(Some(trace.clone()));
+        for (role, level) in [(0_i32, 7), (3, 27), (4, -1), (i32::MAX, -1), (-1, -1)] {
+            // Set4 <role>; CallSys -116 (slot 115); Suspend.
+            let mut inst = vec![2, 0, 0, 0];
+            inst.extend(role.to_le_bytes());
+            inst.extend([97, 0, 0, 0]);
+            inst.extend((-116_i32).to_le_bytes());
+            inst.extend([108, 0, 0, 0]);
+            let module = ScriptModule::test_module(vec![ScriptFunction::test_function(
+                "test_level",
+                inst,
+            )]);
+            vm.set_function(Rc::new(RefCell::new(module)), 0);
+            vm.execute_script_tick(0.0);
+            let actual = trace.drain().into_iter().find_map(|event| match event.kind {
+                TraceEventKind::CallSys {
+                    sysfn_name, r1_after, ..
+                } if sysfn_name == "giGetPlayerLevel" => Some(r1_after as i32),
+                _ => None,
+            });
+            assert_eq!(actual, Some(level), "role {role}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_leader_nonmember_changes_selection_without_activating_actor_or_camera() {
+        use super::*;
+
+        let mut vm = headless_stock_test_vm();
+        let ctx = &mut vm.vm_context;
+        ctx.scene_manager
+            .push_scene(ctx.scene.borrow().scene.clone());
+        ctx.set_leader(0);
+        ctx.enable_player(1, false);
+        ctx.enable_player(2, true);
+        let target = Vec3::new(1., 2., 3.);
+        {
+            let mut state = ctx.persistent_state_mut();
+            state.set_in_team(1, false);
+            state.set_in_team(2, false);
+            state.set_camera_target(Some(target));
+            state.set_camera_auto_seek(true);
+        }
+        let camera_before = ctx.camera_position();
+
+        for (slot, active) in [(1, false), (2, true)] {
+            ctx.set_script_leader(slot as i32);
+            let actor = ctx.scene.borrow().get_player(slot);
+            let state = ctx.persistent_state();
+            assert_eq!(state.leader(), slot);
+            assert_eq!((actor.visible(), actor.enabled()), (active, active));
+            assert!(state.camera_follows_player(0));
+            assert!(!state.camera_follows_player(slot));
+            assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
+            assert!(Vec3::sub(&ctx.camera_position(), &camera_before).norm() < 0.001);
+        }
+
+        ctx.persistent_state_mut().set_in_team(1, true);
+        ctx.set_script_leader(1);
+        assert_eq!(ctx.leader(), 1);
+        let actor = ctx.scene.borrow().get_player(1);
+        assert!(actor.visible() && actor.enabled());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 M03/M06 scripts and GOBs; set PAL4_ASSET_ROOT"]
+    fn stock_periodic_callbacks_reset_only_inactive_numbered_items() {
+        check_stock_periodic_item_reset("M06", "1B", &["item201"], &["item001", "cover02"]);
+        check_stock_periodic_item_reset(
+            "M03",
+            "3",
+            &["item209", "item210"],
+            &["item001", "item015"],
+        );
+    }
+
+    fn check_stock_periodic_item_reset(
+        world: &str,
+        block: &str,
+        resets: &[&str],
+        untouched: &[&str],
+    ) {
+        use super::*;
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent, scene::TAG_OBJECT,
+        };
+        use crate::scripting::angelscript::{TraceEvent, TraceEventKind, TraceSink};
+        use fileformats::pal4::gob::GobFixedProperty;
+        use radiance::comdef::IComponent;
+
+        #[derive(Default)]
+        struct Trace(Cell<bool>);
+        impl TraceSink for Trace {
+            fn record(&self, event: TraceEvent) {
+                if matches!(event.kind, TraceEventKind::FnExit { name, depth: 0 } if name == "func9001")
+                {
+                    self.0.set(true);
+                }
+            }
+        }
+
+        let mut vm = headless_stock_test_vm();
+        let trace = Rc::new(Trace::default());
+        vm.set_trace_sink(Some(trace.clone()));
+        vm.vm_context
+            .persistent_state_mut()
+            .set_scene(world.into(), block.into());
+        vm.vm_context.persistent_state_mut().set_leader(3);
+        vm.vm_context
+            .persistent_state_mut()
+            .set_player_locked(false);
+        let script = vm.vm_context.loader.load_script_module(world).unwrap();
+        let gob = vm.vm_context.loader.load_gob(world, block).unwrap();
+        let scene = vm.vm_context.scene.clone();
+        let objects: Vec<_> = resets
+            .iter()
+            .chain(untouched)
+            .copied()
+            .map(|name| {
+                let (index, entry) = gob
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .find(|(_, entry)| entry.name.to_string().as_deref().ok() == Some(name))
+                    .unwrap();
+                let entity =
+                    radiance::debug::create_box_entity(vm.vm_context.loader.component_factory());
+                entity.set_name(name);
+                entity.add_tag(TAG_OBJECT);
+                let scale = entry
+                    .get_property(GobFixedProperty::SCALE)
+                    .and_then(|property| property.value_f32())
+                    .unwrap_or(1.);
+                let pose = *entity
+                    .transform()
+                    .borrow_mut()
+                    .scale_local(&Vec3::new(scale, scale, scale))
+                    .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+                    .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+                    .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+                    .set_position(&Vec3::from(entry.position))
+                    .matrix();
+                entity.add_component(
+                    IPal4ObjectComponent::uuid(),
+                    Pal4ObjectComponent::create(
+                        entry.clone(),
+                        gob.header.object_types[index],
+                        pose,
+                    )
+                    .query_interface::<IComponent>()
+                    .unwrap(),
+                );
+                scene.borrow().scene.add_entity(entity.clone());
+                if resets.contains(&name) {
+                    assert!(vm.vm_context.start_object_reward(entity.clone()), "{name}");
+                    assert!(!scene.borrow().object_active(name));
+                } else {
+                    assert!(scene.borrow().enable_object(name, false).is_some());
+                }
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(1., 2., 3.));
+                (name, entity, pose)
+            })
+            .collect();
+
+        let run = |vm: &mut ScriptVm<Pal4VmContext>| {
+            trace.0.set(false);
+            assert!(vm.queue_time_script(script.clone(), "func9001"));
+            assert!(
+                (0..16).any(|_| vm.execute_script_tick(0.) && trace.0.get()),
+                "{world}/{block}: callback did not return"
+            );
+            vm.execute_script_tick(0.);
+        };
+        run(&mut vm);
+
+        for (name, entity, pose) in &objects {
+            let reset = resets.contains(name);
+            assert_eq!(
+                scene.borrow().object_active(name),
+                reset,
+                "{world}/{block}: {name}"
+            );
+            if reset {
+                assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+                let key = vm.vm_context.reward_key(entity);
+                assert_eq!(
+                    vm.vm_context
+                        .persistent_state()
+                        .object_reward(&key)
+                        .unwrap()
+                        .remaining,
+                    1,
+                    "{world}/{block}: {name} must be collectible again"
+                );
+            } else {
+                let pos = entity.transform().borrow().position();
+                assert_eq!([pos.x, pos.y, pos.z], [1., 2., 3.]);
+            }
+        }
+
+        objects[0]
+            .1
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(4., 5., 6.));
+        run(&mut vm);
+        assert!(scene.borrow().object_active(objects[0].0));
+        let pos = objects[0].1.transform().borrow().position();
+        assert_eq!([pos.x, pos.y, pos.z], [4., 5., 6.]);
+
+        let restore_rewards = |vm: &mut ScriptVm<Pal4VmContext>| {
+            let save = serde_json::to_string(&*vm.vm_context.persistent_state()).unwrap();
+            *vm.vm_context.persistent_state_mut() = serde_json::from_str(&save).unwrap();
+            vm.vm_context.restore_object_rewards();
+        };
+        for (name, entity, _) in objects.iter().filter(|(name, _, _)| resets.contains(name)) {
+            vm.vm_context.enable_object(name, false);
+            assert!(scene.borrow().enable_object(name, true).is_some());
+            restore_rewards(&mut vm);
+            assert!(!scene.borrow().object_active(name));
+
+            vm.vm_context.enable_object(name, true);
+            assert!(scene.borrow().enable_object(name, false).is_some());
+            restore_rewards(&mut vm);
+            assert!(scene.borrow().object_active(name));
+            assert!(vm.vm_context.start_object_reward(entity.clone()));
+            assert!(!scene.borrow().object_active(name));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn arena_getters_return_owned_world_and_gameplay_block_strings() {
+        use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let [name, area] = ["giArenaGetName", "giArenaGetArea"].map(|host| {
+            bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap()
+        });
+        let mut returns = Vec::new();
+        for (world, base, variant, effective) in [
+            ("q04", "CN05Y", "CN05Ya", "CN05Ya"),
+            ("Q04", "CN05Y", "", "CN05Y"),
+            ("", "", "", ""),
+        ] {
+            vm.vm_context
+                .persistent_state_mut()
+                .set_scene_with_sub_block(world.into(), base.into(), variant.into());
+            for (slot, expected) in [(name, world), (area, effective)] {
+                assert!(matches!(
+                    bindings.call_function(&mut vm, slot),
+                    GlobalFunctionState::Completed
+                ));
+                returns.push((vm.robj, expected));
+            }
+        }
+        for (handle, expected) in returns {
+            assert_eq!(vm.get_object(handle).map(String::as_str), Some(expected));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_menu_grants_use_only_the_low_byte() {
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let slot = bindings
+            .functions()
+            .iter()
+            .position(|binding| binding.name == "giGrantSystemUi")
+            .unwrap();
+        for (tab, enabled, expected) in [(3, 0x100, false), (3, 0x101, true), (7, 0, false)] {
+            vm.stack_push(enabled);
+            vm.stack_push(tab);
+            bindings.call_function(&mut vm, slot);
+            assert_eq!(vm.vm_context.session().state().menu_enabled(tab), expected);
+        }
+        for tab in [-1, 8] {
+            vm.stack_push(0_i32);
+            vm.stack_push(tab);
+            bindings.call_function(&mut vm, slot);
+        }
+        let session = vm.vm_context.session();
+        assert!((0..7).all(|tab| session.state().menu_enabled(tab)));
+        assert!(!session.state().menu_enabled(7));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn smith_and_magic_script_grants_use_only_the_low_byte() {
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let [smith, magic] = ["giGrantSmithSystem", "giGrantMagicSystem"].map(|host| {
+            bindings
+                .functions()
+                .iter()
+                .position(|binding| binding.name == host)
+                .unwrap()
+        });
+        for (args, expected) in [
+            ([0x100, 0x101, 0x80, -256], [false, true, true, false]),
+            ([0x81, -256, 0x100, -1], [true, false, false, true]),
+        ] {
+            for (slot, count) in [(smith, 4), (magic, 2)] {
+                for &value in args[..count].iter().rev() {
+                    vm.stack_push(value);
+                }
+                bindings.call_function(&mut vm, slot);
+            }
+            let session = vm.vm_context.session();
+            let state = session.state();
+            assert_eq!(
+                [0, 1, 2, 3].map(|mode| state.smith_mode_granted(mode)),
+                expected
+            );
+            assert_eq!(
+                [state.magic_elements_granted(), state.magic_learn_granted()],
+                [expected[0], expected[1]]
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_reward_notices_use_only_the_low_byte() {
+        use crate::openpal4::scripting;
+
+        let mut vm = headless_stock_test_vm();
+        let bindings = scripting::create_context();
+        let [add, remove, unlock] =
+            ["giAddProperty", "giDelProperty", "giAddPrescription"].map(|host| {
+                bindings
+                    .functions()
+                    .iter()
+                    .position(|binding| binding.name == host)
+                    .unwrap()
+            });
+        let mut recipes = vm
+            .vm_context
+            .session()
+            .catalog()
+            .prescriptions
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        recipes.sort_unstable();
+        for (notice, recipe, visible) in [(0x100, recipes[0], false), (0x80, recipes[1], true)] {
+            let property = 3101;
+            let before = vm.vm_context.persistent_state().equipment_count(property);
+            for (slot, args) in [
+                (add, &[property, 1, notice][..]),
+                (remove, &[property, 1, notice][..]),
+                (unlock, &[recipe, notice][..]),
+            ] {
+                vm.vm_context
+                    .session_handle()
+                    .borrow_mut()
+                    .show_reward_notice("previous".into());
+                for &value in args.iter().rev() {
+                    vm.stack_push(value);
+                }
+                bindings.call_function(&mut vm, slot);
+                let session = vm.vm_context.session();
+                let message = session.reward_notice().unwrap();
+                assert_eq!(
+                    message != "previous",
+                    visible,
+                    "{}",
+                    bindings.functions()[slot].name
+                );
+                let state = session.state();
+                assert_eq!(
+                    state.equipment_count(property),
+                    before + i32::from(slot == add)
+                );
+                if slot == unlock {
+                    assert!(state.has_prescription(recipe));
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 gameplay database and music; set PAL4_ASSET_ROOT"]
     fn bgm_config_records_or_clears_selection_without_playback() {
         use super::*;
@@ -12591,6 +13818,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 gameplay database and Music.csb; set PAL4_ASSET_ROOT"]
+    fn q04_music_uses_effective_gameplay_block() {
+        let mut vm = headless_stock_test_vm();
+        let ctx = vm.vm_context_mut();
+        for variant in ["CN05Ya", "CN05Yb", "CN05Yc"] {
+            ctx.session_mut().state_mut().set_scene_with_sub_block(
+                "Q04".into(),
+                "CN05Y".into(),
+                variant.into(),
+            );
+            assert!(ctx.bgm_is_in_area(&variant.to_ascii_lowercase()));
+            assert!(!ctx.bgm_is_in_area("CN05Y"));
+            assert!(!ctx.is_night_time());
+            assert_eq!(ctx.evaluate_scene_music("Q04"), None);
+        }
+
+        for (variant, night, track) in [("", true, None), ("CN05", false, Some("P10.mp3"))] {
+            ctx.session_mut().state_mut().set_scene_with_sub_block(
+                "Q04".into(),
+                "CN05Y".into(),
+                variant.into(),
+            );
+            let effective_block = if variant.is_empty() { "CN05Y" } else { variant };
+            assert!(ctx.bgm_is_in_area(effective_block));
+            assert_eq!(ctx.is_night_time(), night);
+            assert_eq!(ctx.evaluate_scene_music("Q04").as_deref(), track);
+        }
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn q01_day_vs_night_bgm_and_script_music_stop_resume_baseline() {
@@ -12603,14 +13860,12 @@ mod tests {
             module.clone(),
             "Q01",
             "Q01",
-            false,
             loader.crt_random(),
         );
         let night_track = super::evaluate_scene_music_from_module(
             module,
             "Q01",
             "q01y",
-            true,
             loader.crt_random(),
         );
         assert!(

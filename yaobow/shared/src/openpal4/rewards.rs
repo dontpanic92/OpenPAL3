@@ -158,11 +158,14 @@ pub(crate) struct RewardPlan {
 pub(crate) struct RewardProgress {
     pub remaining: i32,
     pub next_task: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pickup_active: Option<bool>,
 }
 
 pub(crate) struct ObjectRewards {
     pub plan: RewardPlan,
     pub progress: RewardProgress,
+    initial_research: i32,
     pub waiting_animation: bool,
     waiting_grant_notice: bool,
 }
@@ -290,6 +293,12 @@ impl ObjectRewards {
             }
             _ => return None,
         }
+        let default_research = if kind == GobObjectType::GET_ITEM {
+            1
+        } else {
+            -1
+        };
+        let initial_research = integer(GobFixedProperty::RESEARCH_NUM, default_research);
         Some(RefCell::new(Self {
             plan: RewardPlan {
                 tasks,
@@ -300,9 +309,11 @@ impl ObjectRewards {
                 opening_sound: integer(GobFixedProperty::MARKER, 0) == 4,
             },
             progress: RewardProgress {
-                remaining: integer(GobFixedProperty::RESEARCH_NUM, -1),
+                remaining: initial_research,
                 next_task: None,
+                pickup_active: None,
             },
+            initial_research,
             waiting_animation: false,
             waiting_grant_notice: false,
         }))
@@ -310,6 +321,10 @@ impl ObjectRewards {
 
     pub fn available(&self) -> bool {
         self.has_remaining_research() && self.progress.next_task.is_none()
+    }
+
+    pub(super) fn reset_research(&mut self) {
+        self.progress.remaining = self.initial_research;
     }
 
     pub(super) fn has_remaining_research(&self) -> bool {
@@ -1223,7 +1238,8 @@ mod tests {
             restored.object_reward("q01\\q01\\item001"),
             Some(&RewardProgress {
                 remaining: 0,
-                next_task: Some(0)
+                next_task: Some(0),
+                pickup_active: None,
             })
         );
         rewards.progress.next_task = None;
@@ -1707,17 +1723,29 @@ impl Pal4VmContext {
     fn persist_object_reward(&self, entity: &ComRc<IEntity>) {
         let key = self.reward_key(entity);
         let component = object_component(entity).unwrap();
-        let rewards = component
-            .inner::<Pal4ObjectComponent>()
-            .rewards
-            .as_ref()
-            .unwrap()
-            .borrow();
+        let component = component.inner::<Pal4ObjectComponent>();
+        let rewards = component.rewards.as_ref().unwrap().borrow();
         if rewards.plan.stored {
+            let mut progress = rewards.progress.clone();
+            if !rewards.plan.chest {
+                progress.pickup_active = Some(
+                    component.active.get() && !(progress.remaining == 0 && rewards.plan.disappear),
+                );
+            }
             self.session_handle()
                 .borrow_mut()
                 .state_mut()
-                .set_object_reward(key, rewards.progress.clone());
+                .set_object_reward(key, progress);
+        }
+    }
+
+    pub(crate) fn persist_pickup_reward(&self, entity: &ComRc<IEntity>) {
+        let Some(component) = object_component(entity) else {
+            return;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        if component.object_type() == GobObjectType::GET_ITEM && component.rewards.is_some() {
+            self.persist_object_reward(entity);
         }
     }
 
@@ -1749,13 +1777,21 @@ impl Pal4VmContext {
                     .borrow()
                     .set_reward_busy(rewards.plan.chest);
             }
-            if rewards.progress.remaining == 0
+            let exhausted = rewards.progress.remaining == 0
                 && rewards.progress.next_task.is_none()
-                && rewards.plan.disappear
-            {
-                component.active.set(false);
-                entity.set_visible(false);
-                entity.set_enabled(false);
+                && rewards.plan.disappear;
+            let active = if exhausted {
+                Some(false)
+            } else {
+                rewards
+                    .progress
+                    .pickup_active
+                    .filter(|_| !rewards.plan.chest)
+            };
+            if let Some(active) = active {
+                component.active.set(active);
+                entity.set_visible(active);
+                entity.set_enabled(active);
             } else {
                 // Completed animation tasks restore their final pose without replaying sounds.
                 let completed = rewards
@@ -1888,12 +1924,16 @@ impl Pal4VmContext {
             None => rewards.progress.next_task = None,
         }
         let finished = rewards.progress.next_task.is_none();
-        if finished && rewards.progress.remaining == 0 && rewards.plan.disappear {
+        let exhausted = finished && rewards.progress.remaining == 0;
+        if exhausted && rewards.plan.disappear {
             component.active.set(false);
             entity.set_visible(false);
             entity.set_enabled(false);
         }
         drop(rewards);
+        if exhausted && component.minimap_marker() != 0 {
+            self.scene.borrow().refresh_authored_minimap_icons();
+        }
         self.persist_object_reward(&entity);
         if finished {
             self.active_reward = None;

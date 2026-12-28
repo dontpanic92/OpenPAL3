@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use crosscom::ComRc;
-use fileformats::pal4::gob::{GobFixedProperty as Fixed, GobProperty};
+use fileformats::pal4::gob::{GobFixedProperty as Fixed, GobObjectType, GobProperty};
 use radiance::{
     comdef::{
         IAnimatedMeshComponent, IEntity, IEntityExt, ISkinnedMeshComponent, IStaticMeshComponent,
@@ -15,6 +15,33 @@ use super::{
 
 pub(super) struct Model {
     meshes: Vec<Mesh>,
+}
+
+pub(super) struct GenericResearchFade {
+    entity: ComRc<IEntity>,
+    model: Option<Model>,
+    elapsed: f32,
+}
+
+impl GenericResearchFade {
+    fn advance(&mut self, delta_sec: f32) -> bool {
+        // Retirement compares the wider sum; modulation uses the stored f32.
+        let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
+        self.elapsed = (elapsed as f32).min(1.);
+        let channel = ((1. - f64::from(self.elapsed)) * 255.).round() as u8;
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|model| !model.set_color(Some([channel; 4])))
+        {
+            log::warn!(
+                "PAL4 generic GOB '{}': opacity update failed",
+                self.entity.name()
+            );
+            self.model = None;
+        }
+        elapsed > 1.
+    }
 }
 
 enum Mesh {
@@ -181,17 +208,25 @@ impl Clock {
 
 pub(super) struct ObjectBlend {
     entity: ComRc<IEntity>,
-    model: Model,
+    model: Option<Model>,
     clock: Clock,
     completed: Rc<Cell<bool>>,
 }
 
 impl ObjectBlend {
     fn new(entity: ComRc<IEntity>, duration: f32, out: bool) -> Option<Self> {
-        let model = Model::new(&entity)?;
-        if !model.color(if out { 255 } else { 0 }) {
-            return None;
-        }
+        let model = if object_component(&entity).is_some_and(|component| {
+            component.inner::<Pal4ObjectComponent>().object_type() == GobObjectType::EFFECT
+        }) {
+            // EFFECT clumps are not rendered, even when they name a real model.
+            None
+        } else {
+            let model = Model::new(&entity)?;
+            if !model.color(if out { 255 } else { 0 }) {
+                return None;
+            }
+            Some(model)
+        };
         Some(Self {
             entity,
             model,
@@ -210,15 +245,15 @@ impl ObjectBlend {
             |component| component.inner::<Pal4ObjectComponent>().active.get(),
         );
         let mut sample = self.clock.advance(delta, active);
-        if let Some(alpha) = sample.alpha {
-            if !self.model.color(alpha) {
-                log::warn!(
-                    "Object blend '{}' lost renderer support",
-                    self.entity.name()
-                );
-                sample.finished = true;
-                sample.hide = false;
-            }
+        if let Some((model, alpha)) = self.model.as_ref().zip(sample.alpha)
+            && !model.color(alpha)
+        {
+            log::warn!(
+                "Object blend '{}' lost renderer support",
+                self.entity.name()
+            );
+            sample.finished = true;
+            sample.hide = false;
         }
         self.completed.set(sample.finished);
         sample
@@ -248,16 +283,21 @@ impl Pal4VmContext {
             return None;
         };
         if !out {
+            if blend.model.is_none() {
+                self.scene.borrow().enable_object(name, false);
+            }
             self.enable_object(name, true);
         }
-        if object_component(&entity).is_some_and(|component| {
-            component
-                .inner::<Pal4ObjectComponent>()
-                .entry()
-                .get_property(Fixed::STORE)
-                .and_then(GobProperty::value_i32)
-                == Some(1)
-        }) {
+        if blend.model.is_some()
+            && object_component(&entity).is_some_and(|component| {
+                component
+                    .inner::<Pal4ObjectComponent>()
+                    .entry()
+                    .get_property(Fixed::STORE)
+                    .and_then(GobProperty::value_i32)
+                    == Some(1)
+            })
+        {
             let key = self.reward_key(&entity);
             let active = self.scene.borrow().object_active(name);
             self.persistent_state_mut()
@@ -296,9 +336,55 @@ impl Pal4VmContext {
         !self.object_blends.is_empty()
     }
 
+    pub(super) fn queue_generic_research_fade(&mut self, entity: &ComRc<IEntity>, active: bool) {
+        if active
+            && !self
+                .generic_research_fades
+                .iter()
+                .any(|fade| fade.entity.name() == entity.name())
+        {
+            self.generic_research_fades.push(GenericResearchFade {
+                entity: entity.clone(),
+                model: Model::new_clump(entity),
+                elapsed: 0.,
+            });
+        }
+    }
+
+    pub(super) fn tick_generic_research_fades(&mut self, delta_sec: f32) {
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            return;
+        }
+        let mut fades = std::mem::take(&mut self.generic_research_fades);
+        fades.retain_mut(|fade| {
+            if !object_component(&fade.entity)
+                .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
+            {
+                return false;
+            }
+            if !fade.advance(delta_sec) {
+                return true;
+            }
+            self.enable_object(&fade.entity.name(), false);
+            false
+        });
+        self.generic_research_fades = fades;
+    }
+
+    fn stored_generic(entity: &ComRc<IEntity>) -> bool {
+        if super::mechanisms::stored_flag_activation_target(entity) {
+            return false;
+        }
+        object_component(entity).is_some_and(|component| {
+            let component = component.inner::<Pal4ObjectComponent>();
+            component.object_type() == GobObjectType::GENERIC
+                && component.generic_stores_activation()
+        })
+    }
+
     pub(crate) fn persist_model_activation(&self, entity: &ComRc<IEntity>) {
         let key = self.reward_key(entity);
-        if self.persistent_state().model_activation(&key).is_some() {
+        if Self::stored_generic(entity) || self.persistent_state().model_activation(&key).is_some() {
             let active = object_component(entity).map_or_else(
                 || entity.enabled(),
                 |component| component.inner::<Pal4ObjectComponent>().active.get(),
@@ -317,15 +403,16 @@ impl Pal4VmContext {
             else {
                 continue;
             };
-            if Model::new(&entity).is_some()
-                && object_component(&entity).is_some_and(|component| {
-                    component
-                        .inner::<Pal4ObjectComponent>()
-                        .entry()
-                        .get_property(Fixed::STORE)
-                        .and_then(GobProperty::value_i32)
-                        == Some(1)
-                })
+            if Self::stored_generic(&entity)
+                || (Model::new(&entity).is_some()
+                    && object_component(&entity).is_some_and(|component| {
+                        component
+                            .inner::<Pal4ObjectComponent>()
+                            .entry()
+                            .get_property(Fixed::STORE)
+                            .and_then(GobProperty::value_i32)
+                            == Some(1)
+                    }))
             {
                 scene.enable_object(&entity.name(), active);
             }
@@ -350,10 +437,11 @@ pub(super) mod tests {
     use std::cell::{RefCell, RefMut};
 
     #[derive(Default)]
-    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<Draw>>>, bool);
+    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<Draw>>>, bool, bool);
 
     struct Draw {
         color: Cell<Option<[u8; 4]>>,
+        shared_clip: Cell<Option<radiance::rendering::SharedColorCameraClip>>,
         eft_material: Option<Box<MaterialDef>>,
         #[cfg(target_os = "windows")]
         eft_geometry: Option<Box<(RefCell<VertexBuffer>, Vec<u32>)>>,
@@ -363,7 +451,21 @@ pub(super) mod tests {
 
     impl Factory {
         pub(in crate::openpal4) fn capturing_eft_geometry() -> Self {
-            Self(RefCell::default(), true)
+            Self(RefCell::default(), true, false)
+        }
+
+        pub(in crate::openpal4) fn recording_camera_clip() -> Self {
+            Self(RefCell::default(), false, true)
+        }
+
+        pub(in crate::openpal4) fn shared_camera_clip(
+            &self,
+            handle: &RenderObjectHandle,
+        ) -> Option<([f32; 3], f32)> {
+            self.find_draw(handle)?
+                .shared_clip
+                .get()
+                .map(|clip| (clip.center, clip.distance))
         }
 
         fn find_draw(&self, handle: &RenderObjectHandle) -> Option<Rc<Draw>> {
@@ -411,9 +513,25 @@ pub(super) mod tests {
             self.color.set(color);
             true
         }
+        fn set_camera_clip_shared_color(
+            &self,
+            clip: Option<radiance::rendering::SharedColorCameraClip>,
+        ) -> bool {
+            match (self.shared_clip.replace(clip), clip) {
+                (Some(clip), None) | (None, Some(clip)) => {
+                    self.color.set(Some(clip.policy.reset_color));
+                }
+                _ => {}
+            }
+            true
+        }
     }
 
     impl ComponentFactory for Factory {
+        fn supports_camera_clip(&self) -> bool {
+            self.2
+        }
+
         fn supports_program(&self, _desc: &radiance::rendering::ProgramDesc) -> bool {
             true
         }
@@ -422,8 +540,11 @@ pub(super) mod tests {
             let supported = material.program() == &TEXTURED_NO_LIGHT_PROGRAM
                 || material.program() == &TEXTURED_LIGHTMAP_PROGRAM;
             #[cfg(vulkan)]
-            let supported =
-                supported || material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM;
+            let supported = supported
+                || material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM
+                || material.program() == &crate::programs::PAL4_PROP_PRELIT_PROGRAM
+                || material.program() == &crate::programs::PAL4_ENVIRONMENT_PROGRAM
+                || material.program() == &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM;
             supported
                 && matches!(
                     material.blend(),
@@ -443,6 +564,7 @@ pub(super) mod tests {
         ) -> RenderObjectHandle {
             let draw = Rc::new(Draw {
                 color: Cell::new(None),
+                shared_clip: Cell::new(None),
                 eft_material: ((cfg!(target_os = "windows") || self.1)
                     && material.program() == &crate::programs::PAL4_EFFECT_PROGRAM)
                     .then(|| Box::new(material.clone())),
@@ -518,6 +640,48 @@ pub(super) mod tests {
 
     fn material() -> MaterialDef {
         MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build()
+    }
+
+    #[test]
+    fn generic_examine_fade_modulates_through_equality_before_removal() {
+        let entity = CoreEntity::create("light".into(), true);
+        let factory = Rc::new(Factory::default());
+        let geometry = mesh(&entity, material(), &factory);
+        let mut fade = GenericResearchFade {
+            model: Model::new_clump(&entity),
+            entity,
+            elapsed: 0.,
+        };
+        for (dt, channel, finished) in [
+            (0.25, 191, false),
+            (0.25, 128, false),
+            (0.50, 0, false),
+            (0., 0, false),
+            (0.001, 0, true),
+        ] {
+            assert_eq!(fade.advance(dt), finished);
+            assert_eq!(
+                geometry.inner::<StaticMeshComponent>().color_override(),
+                Some([channel; 4]),
+            );
+        }
+
+        fade.elapsed = 0.;
+        assert!(!fade.advance(0.1));
+        assert_eq!(
+            geometry.inner::<StaticMeshComponent>().color_override(),
+            Some([229; 4]),
+        );
+
+        fade.elapsed = f32::from_bits(1_f32.to_bits() - 1);
+        assert!(!fade.advance(f32::EPSILON / 4.));
+        assert_eq!(fade.elapsed, 1.);
+        assert!(!fade.advance(0.));
+        assert!(fade.advance(f32::EPSILON / 8.));
+        assert_eq!(
+            geometry.inner::<StaticMeshComponent>().color_override(),
+            Some([0; 4]),
+        );
     }
 
     #[test]
@@ -1175,6 +1339,8 @@ pub(super) mod tests {
                 .unwrap_or_else(|| panic!("unsupported original model: {name}"));
             let params: Vec<_> = blend
                 .model
+                .as_ref()
+                .unwrap()
                 .meshes
                 .iter()
                 .flat_map(|mesh| {
@@ -1193,12 +1359,16 @@ pub(super) mod tests {
             assert!(
                 blend
                     .model
+                    .as_ref()
+                    .unwrap()
                     .meshes
                     .iter()
                     .all(|mesh| mesh.color_override() == Some([255, 255, 255, 127]))
             );
             let after: Vec<_> = blend
                 .model
+                .as_ref()
+                .unwrap()
                 .meshes
                 .iter()
                 .flat_map(|mesh| {

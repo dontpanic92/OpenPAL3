@@ -3,7 +3,7 @@ use crate::{
     scripting::angelscript::{ContinuationState, ScriptVm},
 };
 
-use super::{Pal4FunctionState, get_str, map_player_slot};
+use super::{Pal4FunctionState, get_str};
 use crate::openpal4::{
     combat::battle::MAX_ENEMIES,
     gameplay::GameplayCatalog,
@@ -90,7 +90,7 @@ pub(super) fn add_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
     as_params!(vm, property_id: i32, property_value: i32, show_notice: i32);
     vm.vm_context.change_reward(
         rewards::Reward::Property(property_id, property_value, false),
-        show_notice != 0,
+        show_notice as u8 != 0,
     );
     Pal4FunctionState::Completed
 }
@@ -99,7 +99,7 @@ pub(super) fn del_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fun
     as_params!(vm, property_id: i32, property_value: i32, show_notice: i32);
     vm.vm_context.change_reward(
         rewards::Reward::Property(property_id, property_value, true),
-        show_notice != 0,
+        show_notice as u8 != 0,
     );
     Pal4FunctionState::Completed
 }
@@ -236,8 +236,14 @@ pub(super) fn set_full_mp(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 
 pub(super) fn get_player_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
-    let slot = map_player_slot(vm, player_id);
-    let level = vm.vm_context.persistent_state().player_level(slot);
+    let level = match usize::try_from(player_id) {
+        Ok(slot) if slot < PLAYER_COUNT => vm.vm_context.persistent_state().player_level(slot),
+        Ok(_) => -1,
+        Err(_) => {
+            log::debug!("giGetPlayerLevel: invalid player slot {player_id}");
+            -1
+        }
+    };
     vm.set_ret_value(level);
     Pal4FunctionState::Completed
 }
@@ -511,7 +517,7 @@ pub(super) fn grant_system_ui(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
     as_params!(vm, ui_id: i32, enabled: i32);
     vm.vm_context
         .persistent_state_mut()
-        .grant_menu(ui_id, enabled != 0);
+        .grant_menu(ui_id, enabled as u8 != 0);
     Pal4FunctionState::Completed
 }
 
@@ -533,10 +539,10 @@ pub(super) fn open_system_ui(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 pub(super) fn grant_smith_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, smith1: i32, smith2: i32, smith3: i32, smith4: i32);
     vm.vm_context.session_mut().state_mut().grant_smith_system(
-        smith1 != 0,
-        smith2 != 0,
-        smith3 != 0,
-        smith4 != 0,
+        smith1 as u8 != 0,
+        smith2 as u8 != 0,
+        smith3 as u8 != 0,
+        smith4 as u8 != 0,
     );
     Pal4FunctionState::Completed
 }
@@ -546,7 +552,7 @@ pub(super) fn grant_magic_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
     vm.vm_context
         .session_mut()
         .state_mut()
-        .grant_magic_system(magic1 != 0, magic2 != 0);
+        .grant_magic_system(magic1 as u8 != 0, magic2 as u8 != 0);
     Pal4FunctionState::Completed
 }
 
@@ -646,8 +652,10 @@ pub(super) fn remove_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 
 pub(super) fn add_prescription(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, prescription_id: i32, notify: i32);
-    vm.vm_context
-        .change_reward(rewards::Reward::Prescription(prescription_id), notify != 0);
+    vm.vm_context.change_reward(
+        rewards::Reward::Prescription(prescription_id),
+        notify as u8 != 0,
+    );
     Pal4FunctionState::Completed
 }
 

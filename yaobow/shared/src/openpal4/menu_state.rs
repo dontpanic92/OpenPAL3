@@ -23,6 +23,7 @@ use super::{
     random::Pal4CrtRandom,
     scene::{FieldReveal, Pal4Scene},
     session::{MinimapUpdate, Pal4Session},
+    states::persistent_state::{MinimapMask, MinimapSnapshot},
     system_menu::Pal4SystemMenu,
 };
 
@@ -40,12 +41,11 @@ pub struct Pal4MenuState {
     loader: RefCell<Option<Rc<super::asset_loader::AssetLoader>>>,
     mission_pictures:
         RefCell<HashMap<String, Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
-    minimap_textures: RefCell<HashMap<String, Option<Rc<MiniMapBlock>>>>,
-    minimap_playthrough: Cell<u64>,
     minimap_actor_icon:
         RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
     minimap_scene: RefCell<Weak<RefCell<Pal4Scene>>>,
-    minimap_reveal_sprites: RefCell<HashMap<FieldReveal, Option<ComRc<ISprite>>>>,
+    minimap_icon_sprites: RefCell<HashMap<&'static str, Option<ComRc<ISprite>>>>,
+    minimap_crop_size: Cell<u32>,
     pub(super) leap_hud: Cell<super::leap_hud::LeapHudState>,
     scratch: RefCell<String>,
     audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
@@ -53,20 +53,134 @@ pub struct Pal4MenuState {
     pending_leader: Cell<Option<usize>>,
 }
 
-struct MiniMapBlock {
+pub(super) struct MiniMapBlock {
     layers: Vec<Option<MiniMapLayer>>,
     level: Cell<usize>,
 }
 
 impl MiniMapBlock {
+    pub(super) fn load(vfs: &mini_fs::MiniFs, scene: &str, block: &str) -> Option<Self> {
+        use common::store_ext::StoreExt2;
+
+        let scene_lower = scene.to_ascii_lowercase();
+        let read = |file: &str| {
+            vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/{file}"))
+                .or_else(|_| {
+                    vfs.read_to_end(&format!("/gamedata/scenedata/{scene_lower}/{block}/{file}"))
+                })
+        };
+        let def = read("MiniMap.df").ok();
+        let records = def
+            .as_deref()
+            .and_then(minimap_def_records)
+            .map_or_else(|| vec![None], Iterator::collect);
+        let layers = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, def)| {
+                if index != 0 && def.is_none() {
+                    return None;
+                }
+                let name = format!("MiniMap_{index}.png");
+                let bytes = read(&name).ok()?;
+                let pixels = image::load_from_memory(&bytes)
+                    .map_err(|error| log::warn!("PAL4 minimap {scene}/{block}/{name}: {error}"))
+                    .ok()?
+                    .to_rgba8();
+                Some(MiniMapLayer {
+                    pixels: RefCell::new(pixels),
+                    def,
+                    view: RefCell::new(None),
+                })
+            })
+            .collect::<Vec<_>>();
+        layers.first()?.as_ref()?;
+        Some(Self {
+            layers,
+            level: Cell::new(0),
+        })
+    }
+
+    pub(super) fn snapshot(&self, exploring: bool) -> MinimapSnapshot {
+        let masks = if exploring {
+            self.layers
+                .iter()
+                .map(|layer| {
+                    let layer = layer.as_ref().filter(|layer| layer.def.is_some())?;
+                    let pixels = layer.pixels.borrow();
+                    Some(MinimapMask {
+                        dimensions: pixels.dimensions(),
+                        centers: pixels
+                            .pixels()
+                            .enumerate()
+                            .filter_map(|(idx, pixel)| (pixel[3] >= 254).then_some(idx))
+                            .collect(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        MinimapSnapshot {
+            level: self.level.get(),
+            masks,
+        }
+    }
+
+    pub(super) fn restore(&self, key: &str, snapshot: &MinimapSnapshot, exploring: bool) {
+        if exploring {
+            if snapshot.masks.len() != self.layers.len() {
+                if !snapshot.masks.is_empty() {
+                    log::warn!("PAL4 minimap {key}: saved layer count does not match");
+                }
+                return;
+            }
+            for (index, (mask, layer)) in snapshot.masks.iter().zip(&self.layers).enumerate() {
+                let layer = layer.as_ref().filter(|layer| layer.def.is_some());
+                let (Some(mask), Some(layer)) = (mask, layer) else {
+                    if mask.is_some() != layer.is_some() {
+                        log::warn!("PAL4 minimap {key}: saved layer {index} availability changed");
+                    }
+                    continue;
+                };
+                let mut pixels = layer.pixels.borrow_mut();
+                let width = pixels.width() as usize;
+                if mask.dimensions != pixels.dimensions()
+                    || mask
+                        .centers
+                        .iter()
+                        .any(|&center| center >= pixels.as_raw().len() / 4)
+                {
+                    log::warn!("PAL4 minimap {key}: invalid saved mask for layer {index}");
+                    continue;
+                }
+                for &center in &mask.centers {
+                    reveal_minimap(
+                        &mut pixels,
+                        ((center % width) as u32, (center / width) as u32),
+                    );
+                }
+            }
+        }
+        if let Ok(level) = i32::try_from(snapshot.level) {
+            self.select(level);
+        } else {
+            log::warn!("PAL4 minimap {key}: invalid saved layer {}", snapshot.level);
+        }
+    }
+
     fn select(&self, level: i32) {
-        if let Ok(index) = usize::try_from(level)
-            && self.layers.get(index).is_some_and(Option::is_some)
-        {
+        if let Some(index) = self.available_layer_index(level) {
             self.level.set(index);
         } else if level != -1 {
             log::warn!("PAL4 minimap layer {level} is unavailable");
         }
+    }
+
+    pub(super) fn available_layer_index(&self, level: i32) -> Option<usize> {
+        let index = usize::try_from(level).ok()?;
+        self.layers.get(index)?.as_ref()?;
+        Some(index)
     }
 
     fn active_layer(&self) -> Option<&MiniMapLayer> {
@@ -82,12 +196,14 @@ struct MiniMapLayer {
 
 struct MiniMapView {
     center: Option<(u32, u32)>,
+    crop_size: u32,
     exploring: bool,
     revealed_center: bool,
     sprite: ComRc<radiance_scripting::comdef::services::ISprite>,
 }
 
-const MINIMAP_VIEW: u32 = 176;
+const MINIMAP_VIEW: u32 = 173;
+pub(super) const MINIMAP_ICON_SIZE: f32 = 16.;
 const FULL_MINIMAP_VIEW: [f32; 9] = [0., 0., 1., 1., 0., 0., 1., 1., 0.];
 
 fn reveal_minimap(pixels: &mut image::RgbaImage, (cx, cy): (u32, u32)) {
@@ -110,14 +226,19 @@ fn reveal_minimap(pixels: &mut image::RgbaImage, (cx, cy): (u32, u32)) {
     pixels.get_pixel_mut(cx, cy)[3] = 254;
 }
 
-fn crop_minimap(pixels: &image::RgbaImage, (cx, cy): (u32, u32), exploring: bool) -> Vec<u8> {
-    let half = i64::from(MINIMAP_VIEW / 2);
+fn crop_minimap(
+    pixels: &image::RgbaImage,
+    (cx, cy): (u32, u32),
+    exploring: bool,
+    size: u32,
+) -> Vec<u8> {
+    let half = i64::from(size / 2);
     let (left, top) = (i64::from(cx) - half, i64::from(cy) - half);
     let width = i64::from(pixels.width());
     let height = i64::from(pixels.height());
-    let mut crop = Vec::with_capacity((MINIMAP_VIEW * MINIMAP_VIEW * 4) as usize);
-    for y in top..top + i64::from(MINIMAP_VIEW) {
-        for x in left..left + i64::from(MINIMAP_VIEW) {
+    let mut crop = Vec::with_capacity(size as usize * size as usize * 4);
+    for y in top..top + i64::from(size) {
+        for x in left..left + i64::from(size) {
             let mut rgb = [0; 3];
             if (0..width).contains(&x) && (0..height).contains(&y) {
                 let [r, g, b, alpha] = pixels.get_pixel(x as u32, y as u32).0;
@@ -177,12 +298,45 @@ fn minimap_texel(def: &MiniMapDef, width: u32, height: u32, x: f32, z: f32) -> O
         .then(|| (px as u32, py as u32))
 }
 
-fn minimap_icon_rect(def: &MiniMapDef, center: (u32, u32), (x, z): (f32, f32)) -> [f32; 4] {
+fn minimap_icon_rect(
+    def: &MiniMapDef,
+    center: (u32, u32),
+    (x, z): (f32, f32),
+    size: u32,
+) -> [f32; 4] {
+    let half_icon = MINIMAP_ICON_SIZE / 2.;
     let left =
-        ((x - def.min_x) / def.scale).trunc() - center.0 as f32 + (MINIMAP_VIEW / 2) as f32 - 8.;
+        ((x - def.min_x) / def.scale).trunc() - center.0 as f32 + (size / 2) as f32 - half_icon;
     let top =
-        ((z - def.min_z) / def.scale).trunc() - center.1 as f32 + (MINIMAP_VIEW / 2) as f32 - 8.;
-    [left, top, left + 16., top + 16.].map(|edge| edge / MINIMAP_VIEW as f32)
+        ((z - def.min_z) / def.scale).trunc() - center.1 as f32 + (size / 2) as f32 - half_icon;
+    [left, top, left + MINIMAP_ICON_SIZE, top + MINIMAP_ICON_SIZE]
+}
+
+fn authored_minimap_icon_alpha([l, t, r, b]: [f32; 4], size: u32) -> Option<u8> {
+    let edge = l.min(t).min(size as f32 - r).min(size as f32 - b);
+    if edge < 0. {
+        return None;
+    }
+    Some((255. * (edge / MINIMAP_ICON_SIZE).min(1.)) as u8)
+}
+
+fn authored_minimap_hit<'a>(
+    icons: &'a super::scene::AuthoredMinimapIcons,
+    def: &MiniMapDef,
+    center: (u32, u32),
+    size: u32,
+    [x, y]: [f32; 2],
+) -> Option<&'a [u8]> {
+    icons.iter().find_map(|(name, &(_, pos))| {
+        let [l, t, r, b] = minimap_icon_rect(def, center, pos, size);
+        ((l..=r).contains(&x) && (t..=b).contains(&y)).then_some(name.as_slice())
+    })
+}
+
+pub(super) enum MinimapHover {
+    Miss,
+    Unlabeled,
+    Label(String),
 }
 
 /// Native `palColorMiniMapManager` (`0x40c388`, `0x40df3b`) world-to-viewport crop:
@@ -304,11 +458,10 @@ impl Pal4MenuState {
             thumbnail_uploader: RefCell::new(None),
             loader: RefCell::new(None),
             mission_pictures: RefCell::new(HashMap::new()),
-            minimap_textures: RefCell::new(HashMap::new()),
-            minimap_playthrough: Cell::new(0),
             minimap_actor_icon: RefCell::new(None),
             minimap_scene: RefCell::new(Weak::new()),
-            minimap_reveal_sprites: RefCell::new(HashMap::new()),
+            minimap_icon_sprites: RefCell::new(HashMap::new()),
+            minimap_crop_size: Cell::new(MINIMAP_VIEW),
             leap_hud: Cell::default(),
             scratch: RefCell::new(String::new()),
             audio_mix,
@@ -341,6 +494,10 @@ impl Pal4MenuState {
         self.session.borrow().ui_timer_displayed()
     }
 
+    pub(super) fn minimap_surface_visible(&self, user_visible: bool) -> bool {
+        self.session.borrow().minimap_surface_visible(user_visible)
+    }
+
     pub fn set_leader_world_pos(&self, x: f32, z: f32) {
         let requests = self.session.borrow().take_minimap_updates();
         let uploader = self.thumbnail_uploader.borrow();
@@ -349,7 +506,15 @@ impl Pal4MenuState {
         };
         let exploring = self.session.borrow().minimap_exploring();
         if let Some(block) = self.load_minimap_block() {
-            Self::update_minimap_block(&block, requests, x, z, exploring, uploader);
+            Self::update_minimap_block(
+                &block,
+                requests,
+                x,
+                z,
+                exploring,
+                self.minimap_crop_size.get(),
+                uploader,
+            );
         }
     }
 
@@ -359,22 +524,28 @@ impl Pal4MenuState {
         x: f32,
         z: f32,
         exploring: bool,
+        crop_size: u32,
         uploader: &radiance_scripting::services::sprite::SpriteUploader,
     ) {
         for update in updates {
             let (x, z, exploring) = match update {
-                MinimapUpdate::SelectLevel(level) => {
+                MinimapUpdate::SelectLevel {
+                    level,
+                    x,
+                    z,
+                    exploring,
+                } => {
                     block.select(level);
                     (x, z, exploring)
                 }
                 MinimapUpdate::MechanismPosition { x, z, exploring } => (x, z, exploring),
             };
             if let Some(layer) = block.active_layer() {
-                Self::update_minimap_layer(layer, x, z, exploring, uploader);
+                Self::update_minimap_layer(layer, x, z, exploring, crop_size, uploader);
             }
         }
         if let Some(layer) = block.active_layer() {
-            Self::update_minimap_layer(layer, x, z, exploring, uploader);
+            Self::update_minimap_layer(layer, x, z, exploring, crop_size, uploader);
         }
     }
 
@@ -383,6 +554,7 @@ impl Pal4MenuState {
         x: f32,
         z: f32,
         exploring: bool,
+        crop_size: u32,
         uploader: &radiance_scripting::services::sprite::SpriteUploader,
     ) {
         let exploring = asset.def.is_some() && exploring;
@@ -402,7 +574,11 @@ impl Pal4MenuState {
         if !reveal
             && view
                 .as_ref()
-                .is_some_and(|view| view.center == center && view.exploring == exploring)
+                .is_some_and(|view| {
+                    view.center == center
+                        && view.exploring == exploring
+                        && (center.is_none() || view.crop_size == crop_size)
+                })
         {
             return;
         }
@@ -411,9 +587,9 @@ impl Pal4MenuState {
                 reveal_minimap(&mut pixels, center);
             }
             (
-                crop_minimap(&pixels, center, exploring),
-                MINIMAP_VIEW,
-                MINIMAP_VIEW,
+                crop_minimap(&pixels, center, exploring, crop_size),
+                crop_size,
+                crop_size,
             )
         } else {
             let mut rgba = pixels.clone();
@@ -429,6 +605,7 @@ impl Pal4MenuState {
         if let Some(sprite) = uploader.upload(rgba, width, height) {
             *view = Some(MiniMapView {
                 center,
+                crop_size,
                 exploring,
                 revealed_center: revealed_center || reveal,
                 sprite,
@@ -436,77 +613,29 @@ impl Pal4MenuState {
         }
     }
 
-    fn load_minimap_block(&self) -> Option<Rc<MiniMapBlock>> {
-        use common::store_ext::StoreExt2;
-        let (scene, block, playthrough) = {
-            let session = self.session.borrow();
-            (
-                session.state().scene_name().to_string(),
-                session.state().block_name().to_string(),
-                session.minimap_playthrough(),
-            )
+    pub(super) fn prepare_minimap_crop(&self, size: u32) {
+        if size == 0 {
+            return;
+        }
+        self.minimap_crop_size.set(size);
+        let uploader = self.thumbnail_uploader.borrow();
+        let Some((uploader, block)) = uploader.as_ref().zip(self.load_minimap_block()) else {
+            return;
         };
-        if self.minimap_playthrough.replace(playthrough) != playthrough {
-            self.minimap_textures.borrow_mut().clear();
+        let Some(layer) = block.active_layer() else {
+            return;
+        };
+        let mode = layer.view.borrow().as_ref().and_then(|view| {
+            (view.center.is_some() && view.crop_size != size).then_some(view.exploring)
+        });
+        if let Some(exploring) = mode {
+            Self::update_minimap_layer(layer, f32::NAN, f32::NAN, exploring, size, uploader);
         }
-        if scene.is_empty() || block.is_empty() {
-            return None;
-        }
-        if self.loader.borrow().is_none() || self.thumbnail_uploader.borrow().is_none() {
-            return None;
-        }
-        let key = format!("{scene}/{block}");
-        if let Some(cached) = self.minimap_textures.borrow().get(&key) {
-            return cached.clone();
-        }
-        let asset = (|| {
-            let loader = self.loader.borrow();
-            let loader = loader.as_ref()?;
-            let vfs = loader.vfs();
-            let scene_lower = scene.to_ascii_lowercase();
-            let read = |file: &str| {
-                vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/{file}"))
-                    .or_else(|_| {
-                        vfs.read_to_end(&format!(
-                            "/gamedata/scenedata/{scene_lower}/{block}/{file}"
-                        ))
-                    })
-            };
-            let def = read("MiniMap.df").ok();
-            let records = def
-                .as_deref()
-                .and_then(minimap_def_records)
-                .map_or_else(|| vec![None], Iterator::collect);
-            let layers = records
-                .into_iter()
-                .enumerate()
-                .map(|(index, def)| {
-                    if index != 0 && def.is_none() {
-                        return None;
-                    }
-                    let name = format!("MiniMap_{index}.png");
-                    let bytes = read(&name).ok()?;
-                    let pixels = image::load_from_memory(&bytes)
-                        .map_err(|error| log::warn!("PAL4 minimap {key}/{name}: {error}"))
-                        .ok()?
-                        .to_rgba8();
-                    Some(MiniMapLayer {
-                        pixels: RefCell::new(pixels),
-                        def,
-                        view: RefCell::new(None),
-                    })
-                })
-                .collect::<Vec<_>>();
-            layers.first()?.as_ref()?;
-            Some(Rc::new(MiniMapBlock {
-                layers,
-                level: Cell::new(0),
-            }))
-        })();
-        self.minimap_textures
-            .borrow_mut()
-            .insert(key, asset.clone());
-        asset
+    }
+
+    fn load_minimap_block(&self) -> Option<Rc<MiniMapBlock>> {
+        let loader = self.loader.borrow();
+        self.session.borrow().minimap_block(loader.as_ref()?.vfs())
     }
 
     pub(crate) fn set_preview(&self, preview: super::menu_preview::Pal4MenuPreview) {
@@ -557,25 +686,85 @@ impl Pal4MenuState {
         let block = self.load_minimap_block()?;
         let layer = block.active_layer()?;
         let def = layer.def?;
-        let center = layer.view.borrow().as_ref()?.center?;
+        let view = layer.view.borrow();
+        let center = view.as_ref()?.center?;
+        let size = view.as_ref()?.crop_size;
         let rects = icons
-            .map(|pos| minimap_icon_rect(&def, center, pos))
-            .filter(|[l, t, r, b]| *l < 1. && *t < 1. && *r > 0. && *b > 0.)
+            .map(|pos| minimap_icon_rect(&def, center, pos, size))
+            .filter(|[l, t, r, b]| *l < size as f32 && *t < size as f32 && *r > 0. && *b > 0.)
             .collect::<Vec<_>>();
         if rects.is_empty() {
             return None;
         }
-        let mut cached = self.minimap_reveal_sprites.borrow_mut();
-        let sprite = if let Some(sprite) = cached.get(&reveal) {
+        let name = match reveal {
+            FieldReveal::Ore => "Ore.png",
+            FieldReveal::Treasure => "Treasure.png",
+        };
+        Some((self.minimap_icon_sprite(name)?, rects))
+    }
+
+    pub(super) fn authored_minimap_icon_draws(&self) -> Vec<(ComRc<ISprite>, [f32; 4], u8)> {
+        let Some(scene) = self.minimap_scene.borrow().upgrade() else {
+            return Vec::new();
+        };
+        let Some(block) = self.load_minimap_block() else {
+            return Vec::new();
+        };
+        let Some(layer) = block.active_layer() else {
+            return Vec::new();
+        };
+        let view = layer.view.borrow();
+        let Some((def, center, size)) = view
+            .as_ref()
+            .and_then(|view| Some((layer.def?, view.center?, view.crop_size)))
+        else {
+            return Vec::new();
+        };
+        scene
+            .borrow()
+            .authored_minimap_icons()
+            .values()
+            .filter_map(|&(name, pos)| {
+                let rect = minimap_icon_rect(&def, center, pos, size);
+                let alpha = authored_minimap_icon_alpha(rect, size)?;
+                if alpha == 0 {
+                    return None;
+                }
+                Some((self.minimap_icon_sprite(name)?, rect, alpha))
+            })
+            .collect()
+    }
+
+    pub(super) fn minimap_hover(&self, point: [f32; 2]) -> MinimapHover {
+        let hit = || {
+            let scene = self.minimap_scene.borrow().upgrade()?;
+            let block = self.load_minimap_block()?;
+            let layer = block.active_layer()?;
+            let view = layer.view.borrow();
+            let view = view.as_ref()?;
+            let scene = scene.borrow();
+            let icons = scene.authored_minimap_icons();
+            let key = authored_minimap_hit(&icons, &layer.def?, view.center?, view.crop_size, point)?;
+            Some(scene.authored_minimap_hint_id(key))
+        };
+        let Some(id) = hit() else {
+            return MinimapHover::Miss;
+        };
+        let catalog = self.session.borrow().catalog();
+        id.and_then(|id| catalog.help_categories.iter().find(|row| row.id == id))
+            .map_or(MinimapHover::Unlabeled, |row| {
+                MinimapHover::Label(row.name.clone())
+            })
+    }
+
+    fn minimap_icon_sprite(&self, name: &'static str) -> Option<ComRc<ISprite>> {
+        let mut cached = self.minimap_icon_sprites.borrow_mut();
+        if let Some(sprite) = cached.get(name) {
             sprite.clone()
         } else {
             let loader = self.loader.borrow();
             let uploader = self.thumbnail_uploader.borrow();
             let (loader, uploader) = (loader.as_ref()?, uploader.as_ref()?);
-            let name = match reveal {
-                FieldReveal::Ore => "Ore.png",
-                FieldReveal::Treasure => "Treasure.png",
-            };
             let sprite = (|| -> anyhow::Result<_> {
                 use common::store_ext::StoreExt2;
                 let vfs = loader.vfs();
@@ -590,10 +779,9 @@ impl Pal4MenuState {
             })()
             .map_err(|err| log::warn!("PAL4 minimap {name}: {err:#}"))
             .ok();
-            cached.insert(reveal, sprite.clone());
+            cached.insert(name, sprite.clone());
             sprite
-        };
-        Some((sprite?, rects))
+        }
     }
 
     pub(crate) fn update_preview(&self, tab: Option<i32>) {
@@ -605,7 +793,7 @@ impl Pal4MenuState {
     fn action_allowed(&self, tab: i32) -> bool {
         let session = self.session.borrow();
         session.menu_tab() == Some(tab)
-            && (session.state().menu_enabled(tab) || (tab == 6 && session.field_save_active()))
+            && (session.open_menu_grant_allows(tab) || (tab == 6 && session.field_save_active()))
             && (self.available.get() || session.menu_forced())
     }
 
@@ -1549,7 +1737,8 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.session.borrow().menu_tab().unwrap_or(-1)
     }
     fn tab_enabled(&self, tab: i32) -> bool {
-        matches!(tab, 0..=6) && self.session.borrow().state().menu_enabled(tab)
+        let session = self.session.borrow();
+        session.menu_entry_allowed(tab, session.menu_forced())
     }
     fn open(&self, tab: i32) -> bool {
         let session = self.session.borrow();
@@ -1944,6 +2133,7 @@ mod tests {
             100.,
             40.,
             session.minimap_exploring(),
+            MINIMAP_VIEW,
             &uploader,
         );
         let layer = block.active_layer().unwrap();
@@ -1955,6 +2145,64 @@ mod tests {
             layer.view.borrow().as_ref().unwrap().center,
             Some((100, 40))
         );
+    }
+
+    #[test]
+    fn minimap_level_refresh_keeps_the_call_time_position_and_mode() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance::math::Vec3;
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+        };
+
+        let cache = ImguiTextureCache::new(Rc::new(UnrenderedFactory(false)));
+        let uploader = SpriteUploader::new(&cache);
+        let layer = || {
+            Some(MiniMapLayer {
+                pixels: RefCell::new(image::RgbaImage::new(120, 80)),
+                def: Some(MiniMapDef {
+                    scale: 1.,
+                    min_x: 0.,
+                    min_y: 0.,
+                    min_z: 0.,
+                    max_x: 120.,
+                    max_y: 0.,
+                    max_z: 80.,
+                }),
+                view: RefCell::new(None),
+            })
+        };
+        let block = MiniMapBlock {
+            layers: vec![layer(), layer()],
+            level: Cell::new(0),
+        };
+        let session = Pal4Session::new();
+        session.request_minimap_level(1, Vec3::new(20., 0., 40.));
+        session.set_minimap_expmode(1);
+        session.request_minimap_level(0, Vec3::new(60., 0., 40.));
+        session.set_minimap_expmode(0);
+        Pal4MenuState::update_minimap_block(
+            &block,
+            session.take_minimap_updates(),
+            100.,
+            40.,
+            session.minimap_exploring(),
+            MINIMAP_VIEW,
+            &uploader,
+        );
+        let alpha = |level: usize, x| {
+            block.layers[level]
+                .as_ref()
+                .unwrap()
+                .pixels
+                .borrow()
+                .get_pixel(x, 40)[3]
+        };
+        assert_eq!(block.level.get(), 0);
+        assert_eq!(alpha(1, 20), 254);
+        assert_eq!(alpha(1, 100), 0);
+        assert_eq!(alpha(0, 60), 0);
+        assert_eq!(alpha(0, 100), 254);
     }
 
     #[test]
@@ -1983,7 +2231,7 @@ mod tests {
             }),
             view: RefCell::new(None),
         };
-        Pal4MenuState::update_minimap_layer(&layer, 40., 40., false, &uploader);
+        Pal4MenuState::update_minimap_layer(&layer, 40., 40., false, MINIMAP_VIEW, &uploader);
         let snapshot = || {
             let view = layer.view.borrow();
             let view = view.as_ref().unwrap();
@@ -1993,15 +2241,23 @@ mod tests {
         assert_eq!(center, Some((40, 40)));
         assert!(!exploring);
 
-        Pal4MenuState::update_minimap_layer(&layer, 80., 40., true, &uploader);
+        Pal4MenuState::update_minimap_layer(&layer, 80., 40., true, MINIMAP_VIEW, &uploader);
         let (held_center, exploring, hidden_id) = snapshot();
         assert_eq!(held_center, center);
         assert!(exploring);
         assert_ne!(hidden_id, full_id);
         assert_eq!(layer.pixels.borrow().get_pixel(40, 40)[3], 0);
 
-        Pal4MenuState::update_minimap_layer(&layer, 40., 40., true, &uploader);
-        assert_ne!(snapshot().2, hidden_id);
+        Pal4MenuState::update_minimap_layer(&layer, f32::NAN, f32::NAN, true, 276, &uploader);
+        let (resized_center, resized_exploring, resized_id) = snapshot();
+        assert_eq!(resized_center, center);
+        assert!(resized_exploring);
+        assert_ne!(resized_id, hidden_id);
+        assert_eq!(layer.view.borrow().as_ref().unwrap().crop_size, 276);
+        assert_eq!(layer.pixels.borrow().get_pixel(40, 40)[3], 0);
+
+        Pal4MenuState::update_minimap_layer(&layer, 40., 40., true, 276, &uploader);
+        assert_ne!(snapshot().2, resized_id);
         assert_eq!(layer.pixels.borrow().get_pixel(40, 40)[3], 254);
     }
 
@@ -2076,6 +2332,142 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn authored_minimap_snapshots_round_trip_through_story_slots() {
+        use super::super::states::persistent_state::Pal4PersistentState;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let dir = std::env::temp_dir().join(format!(
+            "pal4-minimap-story-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_name = dir.to_str().unwrap();
+        let mut session = Pal4Session::from_state(Pal4PersistentState::new(app_name.into()));
+        session
+            .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))
+            .unwrap();
+        session.state_mut().set_scene("Q14".into(), "Q14B".into());
+        let save = |session: &mut Pal4Session, slot| {
+            session
+                .try_save_runtime(slot, None, None, None, vec![])
+                .unwrap();
+        };
+        save(&mut session, 0); // Save with no minimap record, as in older versions.
+
+        let block = session.minimap_block(&vfs).unwrap();
+        let pixel = |block: &MiniMapBlock, index: usize, x, y| {
+            *block.layers[index]
+                .as_ref()
+                .unwrap()
+                .pixels
+                .borrow()
+                .get_pixel(x, y)
+        };
+        let reveal = |block: &MiniMapBlock, index: usize, center| {
+            reveal_minimap(
+                &mut block.layers[index].as_ref().unwrap().pixels.borrow_mut(),
+                center,
+            );
+        };
+        reveal(&block, 0, (25, 30));
+        reveal(&block, 2, (85, 90));
+        block.select(2);
+        let rim = pixel(&block, 0, 50, 30);
+        assert!(rim[3] > 0 && rim[3] < 253);
+        session.leave_minimap_block();
+        session
+            .state_mut()
+            .set_scene_with_sub_block("Q14".into(), "Q14B".into(), "variant".into());
+        let variant = session.minimap_block(&vfs).unwrap();
+        assert_eq!(variant.level.get(), 0);
+        assert_eq!(pixel(&variant, 0, 25, 30)[3], 0);
+        session.leave_minimap_block();
+        session.state_mut().set_scene("Q01".into(), "Q01".into());
+        let other = session.minimap_block(&vfs).unwrap();
+        reveal(&other, 0, (50, 50));
+        save(&mut session, 1);
+
+        session.load_slot(1).unwrap();
+        let other = session.minimap_block(&vfs).unwrap();
+        assert_eq!(pixel(&other, 0, 50, 50)[3], 254);
+        session.leave_minimap_block();
+        session.state_mut().set_scene("Q14".into(), "Q14B".into());
+        let restored = session.minimap_block(&vfs).unwrap();
+        assert_eq!(restored.level.get(), 2);
+        assert_eq!(pixel(&restored, 0, 25, 30)[3], 254);
+        assert_eq!(pixel(&restored, 0, 50, 30), rim);
+        assert_eq!(pixel(&restored, 1, 25, 30)[3], 0);
+        assert_eq!(pixel(&restored, 2, 85, 90)[3], 254);
+
+        let mut incompatible = restored.snapshot(true);
+        incompatible.masks[0].as_mut().unwrap().dimensions.0 += 1;
+        incompatible.masks[2].as_mut().unwrap().centers.push(usize::MAX);
+        let fresh = MiniMapBlock::load(&vfs, "Q14", "Q14B").unwrap();
+        fresh.restore("Q14/Q14B", &incompatible, true);
+        assert_eq!(pixel(&fresh, 0, 25, 30)[3], 0);
+        assert_eq!(pixel(&fresh, 2, 85, 90)[3], 0);
+
+        session.set_minimap_expmode(1);
+        save(&mut session, 2);
+        session.load_slot(2).unwrap();
+        let snapshot = &session.state().minimaps["q14/q14b"];
+        assert_eq!(snapshot.level, 2);
+        assert!(snapshot.masks.is_empty());
+        let exploring = session.minimap_block(&vfs).unwrap();
+        assert_eq!(
+            exploring.level.get(),
+            0,
+            "exploration rejects a zero-layer snapshot"
+        );
+        assert_eq!(pixel(&exploring, 0, 25, 30)[3], 0);
+
+        session.load_slot(2).unwrap();
+        session.setup_field_minimap(&vfs);
+        assert!(!session.minimap_exploring(), "Q14B is authored as full-map");
+        let full = session.minimap_block(&vfs).unwrap();
+        assert_eq!(full.level.get(), 2);
+        assert_eq!(pixel(&full, 2, 85, 90)[3], 0);
+
+        session.leave_minimap_block();
+        session
+            .state_mut()
+            .set_scene_with_sub_block("M06".into(), "1".into(), "1a".into());
+        session.setup_field_minimap(&vfs);
+        assert!(
+            session.minimap_exploring(),
+            "M06 uses the gameplay variant's TYPE"
+        );
+        session.state_mut().set_scene("Q01".into(), "N01".into());
+        session.setup_field_minimap(&vfs);
+        assert!(
+            !session.minimap_exploring(),
+            "interiors do not reveal masks"
+        );
+        session.state_mut().set_scene("Q01".into(), "missing".into());
+        session.setup_field_minimap(&vfs);
+        assert!(
+            session.minimap_exploring(),
+            "a missing row defaults to exploration"
+        );
+
+        session.load_slot(0).unwrap();
+        assert!(session.state().minimaps.is_empty());
+        let legacy = session.minimap_block(&vfs).unwrap();
+        assert_eq!(legacy.level.get(), 0);
+        assert_eq!(pixel(&legacy, 0, 25, 30)[3], 0);
+        for index in 0..=2 {
+            std::fs::remove_file(Pal4PersistentState::slot_path(app_name, index)).unwrap();
+        }
+        std::fs::remove_dir(dir.join("Save")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn minimap_exploration_matches_the_retail_brush_and_preserves_rgb() {
         let mut pixels = image::RgbaImage::from_pixel(80, 80, image::Rgba([17, 37, 77, 0]));
         reveal_minimap(&mut pixels, (40, 40));
@@ -2096,8 +2488,8 @@ mod tests {
 
         let row = MINIMAP_VIEW as usize * 4;
         let center = (MINIMAP_VIEW as usize / 2) * (row + 4);
-        let revealed = crop_minimap(&pixels, (40, 40), true);
-        let full = crop_minimap(&pixels, (40, 40), false);
+        let revealed = crop_minimap(&pixels, (40, 40), true, MINIMAP_VIEW);
+        let full = crop_minimap(&pixels, (40, 40), false, MINIMAP_VIEW);
         assert_eq!(&revealed[center..center + 4], &[17, 37, 77, 255]);
         let hidden = center + 30 * 4;
         assert_eq!(&revealed[hidden..hidden + 4], &[0, 0, 0, 255]);
@@ -2121,11 +2513,48 @@ mod tests {
             min_y: 0.,
             max_z: 500.,
         };
-        let rect = minimap_icon_rect(&def, (85, 6), (-69., 139.));
-        assert_eq!(
-            rect.map(|edge| edge * MINIMAP_VIEW as f32),
-            [-6., 85., 10., 101.]
-        );
+        let rect = minimap_icon_rect(&def, (85, 6), (-69., 139.), MINIMAP_VIEW);
+        assert_eq!(rect, [-8., 83., 8., 99.]);
+    }
+
+    #[test]
+    fn authored_minimap_icons_fade_only_when_fully_inside_the_crop() {
+        for (rect, alpha) in [
+            ([-1., 16., 15., 32.], None),
+            ([158., 16., 174., 32.], None),
+            ([0., 0., 16., 16.], Some(0)),
+            ([8., 12., 24., 28.], Some(127)),
+            ([16., 16., 32., 32.], Some(255)),
+            ([150., 16., 166., 32.], Some(111)),
+            ([157., 157., 173., 173.], Some(0)),
+        ] {
+            assert_eq!(authored_minimap_icon_alpha(rect, MINIMAP_VIEW), alpha);
+        }
+    }
+
+    #[test]
+    fn minimap_hover_uses_first_key_and_inclusive_edges_even_for_cropped_icons() {
+        let def = MiniMapDef {
+            scale: 1.,
+            min_x: 0.,
+            min_z: 0.,
+            max_x: 300.,
+            max_y: 0.,
+            min_y: 0.,
+            max_z: 300.,
+        };
+        let icons = super::super::scene::AuthoredMinimapIcons::from([
+            (b"a".to_vec(), ("Inn.png", (18., 40.))),
+            (b"Z".to_vec(), ("Grocer.PNG", (18., 40.))),
+        ]);
+        let center = (100, 100);
+        let rect = minimap_icon_rect(&def, center, (18., 40.), MINIMAP_VIEW);
+        assert_eq!(authored_minimap_icon_alpha(rect, MINIMAP_VIEW), None);
+        let [_, _, r, b] = rect;
+        let hit = |def, x, y| authored_minimap_hit(&icons, def, center, MINIMAP_VIEW, [x, y]);
+        assert_eq!(hit(&def, r, b), Some(b"Z".as_slice()));
+        assert_eq!(hit(&def, r + 1., b), None);
+        assert_eq!(hit(&MiniMapDef { min_z: 20., ..def }, r, b), None);
     }
 
     #[test]

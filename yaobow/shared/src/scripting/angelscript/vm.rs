@@ -58,6 +58,16 @@ enum QueuedScriptKind {
     Periodic,
     UiTimer,
     SceneEvent(String),
+    GobExamine(String),
+}
+
+impl QueuedScriptKind {
+    fn scene_key(&self) -> Option<&str> {
+        match self {
+            Self::SceneEvent(scene) | Self::GobExamine(scene) => Some(scene),
+            _ => None,
+        }
+    }
 }
 
 struct TaskScript<T: 'static> {
@@ -78,6 +88,7 @@ pub struct ScriptVm<TAppContext: 'static> {
     call_stack: Vec<ScriptCallFrame>,
     task_scripts: Vec<TaskScript<TAppContext>>,
     executing_task: bool,
+    executing_scene_key: Option<(String, String)>,
     clear_other_scripts: bool,
 
     pub(crate) heap: Vec<Option<String>>,
@@ -161,6 +172,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
             call_stack: vec![],
             task_scripts: vec![],
             executing_task: false,
+            executing_scene_key: None,
             clear_other_scripts: false,
             heap: vec![],
             r1: 0,
@@ -243,8 +255,12 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.queue_script(QueuedScriptKind::GobTask, module, name)
     }
 
-    pub(crate) fn queue_time_script(&mut self, module: Rc<RefCell<ScriptModule>>, name: &str) {
-        self.queue_script(QueuedScriptKind::Periodic, module, name);
+    pub(crate) fn queue_time_script(
+        &mut self,
+        module: Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
+        self.queue_script(QueuedScriptKind::Periodic, module, name)
     }
 
     pub(crate) fn queue_ui_timer_script(
@@ -262,6 +278,32 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         name: &str,
     ) -> bool {
         self.queue_script(QueuedScriptKind::SceneEvent(scene.into()), module, name)
+    }
+
+    pub(crate) fn scene_script_key_reserved(&self, scene: &str, name: &str) -> bool {
+        let matches = |owner: &str, function: &str| {
+            owner.eq_ignore_ascii_case(scene) && function.eq_ignore_ascii_case(name)
+        };
+        self.executing_scene_key
+            .as_ref()
+            .is_some_and(|(owner, function)| matches(owner, function))
+            || self.task_scripts.iter().any(|task| {
+                task.kind.scene_key().is_some_and(|owner| {
+                    matches(
+                        owner,
+                        &task.module.borrow().functions[task.function_index].name,
+                    )
+                })
+            })
+    }
+
+    pub(crate) fn queue_gob_examine(
+        &mut self,
+        scene: &str,
+        module: Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
+        self.queue_script(QueuedScriptKind::GobExamine(scene.into()), module, name)
     }
 
     pub(crate) fn active_scene_events(&self, scene: &str) -> Vec<String> {
@@ -286,28 +328,37 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         module: Rc<RefCell<ScriptModule>>,
         name: &str,
     ) -> bool {
-        let Some(function_index) = module
+        if let Some(scene) = kind.scene_key()
+            && self.scene_script_key_reserved(scene, name)
+        {
+            return true;
+        }
+        let function_index = module
             .borrow()
             .functions
             .iter()
-            .position(|f| f.name == name)
-        else {
-            return false;
-        };
-        if self.task_scripts.iter().any(|task| match (&task.kind, &kind) {
-            (QueuedScriptKind::SceneEvent(active), QueuedScriptKind::SceneEvent(requested)) => {
-                active.eq_ignore_ascii_case(requested)
-                    && task.module.borrow().functions[task.function_index]
-                        .name
-                        .eq_ignore_ascii_case(name)
-            }
-            (QueuedScriptKind::UiTimer, QueuedScriptKind::UiTimer) => true,
-            _ => task.kind == kind
-                && Rc::ptr_eq(&module, &task.module)
-                && task.function_index == function_index,
-        }) {
+            .position(|f| f.name == name);
+        let duplicate = self
+            .task_scripts
+            .iter()
+            .any(|task| match (&task.kind, &kind) {
+                (QueuedScriptKind::Periodic, QueuedScriptKind::Periodic) => {
+                    task.module.borrow().functions[task.function_index].name == name
+                }
+                _ if function_index.is_none() => false,
+                (QueuedScriptKind::UiTimer, QueuedScriptKind::UiTimer) => true,
+                _ => {
+                    task.kind == kind
+                        && Rc::ptr_eq(&module, &task.module)
+                        && Some(task.function_index) == function_index
+                }
+            });
+        if duplicate {
             return true;
         }
+        let Some(function_index) = function_index else {
+            return false;
+        };
         self.task_scripts.push(TaskScript {
             kind,
             module: module.clone(),
@@ -350,6 +401,12 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         }
         let index = self.task_scripts.len();
         self.executing_task = true;
+        self.executing_scene_key = task.kind.scene_key().map(|scene| {
+            (
+                scene.to_owned(),
+                task.module.borrow().functions[task.function_index].name.clone(),
+            )
+        });
         self.swap_task_state(&mut task.state);
         self.debug_update_module();
         self.execute(delta_sec);
@@ -364,6 +421,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.task_scripts
             .insert(index.min(self.task_scripts.len()), task);
         self.executing_task = false;
+        self.executing_scene_key = None;
         self.clear_other_scripts = false;
         self.debug_update_module();
         true
