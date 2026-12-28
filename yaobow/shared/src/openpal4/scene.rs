@@ -11217,6 +11217,8 @@ mod tests {
 
     #[test]
     fn physical_npc_talk_claims_before_gob_and_respects_talk_enabled() {
+        use fileformats::pal4::gob::GobPropertyI32;
+
         let mut scene = Pal4Scene::new_empty();
         let npc = CoreEntity::create("npc".into(), true);
         npc.add_tag(TAG_NPC);
@@ -11234,6 +11236,13 @@ mod tests {
         entry.research_function = "examine".into();
         entry.flags[2] = 1;
         entry.trigger_distance = 60.;
+        entry
+            .properties
+            .push(GobProperty::GobPropertyI32(GobPropertyI32 {
+                ty: 1,
+                name: GobFixedProperty::HEIGHT_LIMIT.into(),
+                value: 0,
+            }));
         let snap = *gob.world_transform().matrix();
         add_test_gob(&scene, gob, entry, GobObjectType::GENERIC, snap);
 
