@@ -8,8 +8,6 @@ pub(super) struct ListBoxFrame {
     pitch: f32,
     has_fixed_pitch: bool,
     hovered: Option<usize>,
-    selected_before: Option<usize>,
-    changed_at: Option<usize>,
 }
 
 impl ListBoxFrame {
@@ -58,8 +56,6 @@ impl ListBoxFrame {
             pitch,
             has_fixed_pitch: row_pitch.is_some(),
             hovered: None,
-            selected_before: *selected,
-            changed_at: None,
         };
         if node.enabled {
             let hovered = frame
@@ -91,9 +87,6 @@ impl ListBoxFrame {
                     name: node.name.clone(),
                     row,
                 });
-            }
-            if frame.selected_before != *selected {
-                frame.changed_at = Some(row);
             }
         }
         frame
@@ -128,15 +121,9 @@ impl ListBoxFrame {
             } else {
                 row_ends.partition_point(|&end| end <= index)
             };
-            // The combined renderer sampled earlier rows before applying the click.
-            let selection = if self.changed_at.is_some_and(|row| index < row) {
-                self.selected_before
-            } else {
-                *selected
-            };
             ListBoxRow {
                 label: items[label_index].as_str(),
-                selected: selection == Some(index),
+                selected: *selected == Some(index),
                 hovered: self.hovered == Some(index),
             }
         });

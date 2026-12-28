@@ -229,6 +229,9 @@ pub struct UiNode {
     pub visible: bool,
     pub enabled: bool,
     pub focused: bool,
+    pub focus_visual: UiVisual,
+    /// Request custom drawing during [`UiTree::paint_frame_with`].
+    pub custom_paint: bool,
     pub hovered: bool,
     /// Keep a button's press capture when dragged out, but stop drawing its pressed skin.
     pub press_visual_requires_hover: bool,
@@ -258,6 +261,8 @@ impl UiNode {
             visible: true,
             enabled: true,
             focused: false,
+            focus_visual: UiVisual::None,
+            custom_paint: false,
             hovered: false,
             press_visual_requires_hover: false,
             press_on_hover_while_held: false,
@@ -303,6 +308,9 @@ impl UiNode {
             states.push_symbols(out);
         }
         if let Some(id) = self.overlay.symbol() {
+            out.push(id);
+        }
+        if let Some(id) = self.focus_visual.symbol() {
             out.push(id);
         }
         match &self.kind {
@@ -702,8 +710,23 @@ pub struct UiTreeFrame {
     hovered: Option<u32>,
     pressed: Option<u32>,
     widgets: HashMap<u32, WidgetFrame>,
-    radio_selection: Option<(u32, Vec<u32>)>,
 }
+
+/// Geometry and visual state for a custom paint node. `bounds` is the
+/// node's screen-space viewport; painters can clip their content to it.
+#[derive(Clone, Copy, Debug)]
+pub struct UiPaintContext {
+    pub id: u32,
+    pub bounds: UiRect,
+    pub logical_size: [f32; 2],
+    pub scale: [f32; 2],
+    pub enabled: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+}
+
+pub type UiPainter<'a> = dyn Fn(&dyn UiSurface, UiPaintContext) + 'a;
 
 enum WidgetFrame {
     ScrollBar(ScrollBarFrame),
@@ -1174,7 +1197,6 @@ impl UiTree {
             hovered: hovered_id,
             pressed: self.capture.map(|capture| capture.id),
             widgets: HashMap::new(),
-            radio_selection: None,
         };
         let mut update = FrameUpdate {
             surface,
@@ -1197,9 +1219,7 @@ impl UiTree {
                 _ => None,
             });
             if let Some(group_id) = group {
-                let mut before_sync = Vec::new();
-                select_radio_in_group(&mut self.roots, group_id, cid, &mut before_sync);
-                frame.radio_selection = Some((group_id, before_sync));
+                select_radio_in_group(&mut self.roots, group_id, cid);
             }
         }
 
@@ -1210,6 +1230,26 @@ impl UiTree {
     /// Use the same tree and layout as in `update_frame`; prepare a new frame
     /// after changing the node structure, geometry, visibility, or scrollable content.
     pub fn paint_frame(&self, surface: &dyn UiSurface, frame: &UiTreeFrame) {
+        self.paint_prepared(surface, frame, None);
+    }
+
+    /// Paint marked custom nodes after their own visuals and before their
+    /// children. The callback draws only; input and sounds remain in update.
+    pub fn paint_frame_with(
+        &self,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        painter: &UiPainter<'_>,
+    ) {
+        self.paint_prepared(surface, frame, Some(painter));
+    }
+
+    fn paint_prepared(
+        &self,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        painter: Option<&UiPainter<'_>>,
+    ) {
         for root in &self.roots {
             paint_node(
                 root,
@@ -1217,6 +1257,7 @@ impl UiTree {
                 frame.origin,
                 self.root_uses_local_offset,
                 frame,
+                painter,
             );
         }
     }
@@ -1304,22 +1345,14 @@ fn active_node(node: &UiNode, id: u32) -> Option<&UiNode> {
     }
 }
 
-fn select_radio_in_group(
-    nodes: &mut [UiNode],
-    group_id: u32,
-    selected_id: u32,
-    before_sync: &mut Vec<u32>,
-) {
+fn select_radio_in_group(nodes: &mut [UiNode], group_id: u32, selected_id: u32) {
     for node in nodes {
         if let ControlKind::RadioButton { group, selected } = &mut node.kind {
             if *group == group_id {
-                if *selected {
-                    before_sync.push(node.id);
-                }
                 *selected = node.id == selected_id;
             }
         }
-        select_radio_in_group(&mut node.children, group_id, selected_id, before_sync);
+        select_radio_in_group(&mut node.children, group_id, selected_id);
     }
 }
 
@@ -1362,10 +1395,7 @@ impl FrameUpdate<'_> {
                 *checked = !*checked;
                 self.clicked(node);
             }
-            ControlKind::RadioButton { selected, .. } if clicked => {
-                *selected = true;
-                self.clicked(node);
-            }
+            ControlKind::RadioButton { .. } if clicked => self.clicked(node),
             ControlKind::ScrollBar { value, .. } => {
                 let prev_value = *value;
                 let frame = ScrollBarFrame::new(&node.kind, rect, scale, node.enabled, input);
@@ -1442,6 +1472,7 @@ fn paint_node(
     origin: [f32; 2],
     use_local_offset: bool,
     frame: &UiTreeFrame,
+    painter: Option<&UiPainter<'_>>,
 ) {
     if !node.visible {
         return;
@@ -1452,6 +1483,28 @@ fn paint_node(
     let hovered = frame.hovered == Some(node.id);
     let pressed = frame.pressed == Some(node.id);
     let pressed_visual = pressed && (!node.press_visual_requires_hover || hovered);
+    let paint_custom = || {
+        if node.custom_paint
+            && let Some(painter) = painter
+        {
+            painter(
+                surface,
+                UiPaintContext {
+                    id: node.id,
+                    bounds: rect,
+                    logical_size: [node.rect.width, node.rect.height],
+                    scale: scale_xy,
+                    enabled: node.enabled,
+                    hovered,
+                    pressed: pressed_visual,
+                    focused: node.focused,
+                },
+            );
+        }
+        if node.focused && node.enabled {
+            draw_visual_scaled(surface, &node.focus_visual, rect, scale);
+        }
+    };
 
     match &node.kind {
         ControlKind::Panel | ControlKind::Static | ControlKind::ScrollArea { .. } => {
@@ -1482,14 +1535,9 @@ fn paint_node(
                 draw_visual(surface, &node.visual, rect);
             }
         }
-        ControlKind::RadioButton { group, selected } => {
-            // The combined renderer painted radio buttons before group synchronization.
-            let selected = match &frame.radio_selection {
-                Some((changed, before_sync)) if changed == group => before_sync.contains(&node.id),
-                _ => *selected,
-            };
+        ControlKind::RadioButton { selected, .. } => {
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, pressed || selected, hovered, selected);
+                let visual = states.pick(node.enabled, pressed || *selected, hovered, *selected);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
@@ -1514,8 +1562,9 @@ fn paint_node(
             } else {
                 draw_visual(surface, &node.visual, rect);
             }
+            paint_custom();
             for child in &node.children {
-                paint_node(child, surface, [rect.x, rect.y], true, frame);
+                paint_node(child, surface, [rect.x, rect.y], true, frame, painter);
             }
             if let Some(WidgetFrame::ScrollText(text)) = frame.widgets.get(&node.id) {
                 text.paint(node, surface);
@@ -1596,8 +1645,9 @@ fn paint_node(
         }
     }
 
+    paint_custom();
     for child in &node.children {
-        paint_node(child, surface, [rect.x, rect.y], true, frame);
+        paint_node(child, surface, [rect.x, rect.y], true, frame, painter);
     }
 }
 
@@ -1936,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn radio_group_commits_during_update_but_retains_click_frame_visuals() {
+    fn radio_group_paints_committed_selection_on_click_frame() {
         let radio = |id, x, selected| {
             let mut node = UiNode::new(
                 id,
@@ -1971,7 +2021,8 @@ mod tests {
             }
         ));
         tree.paint_frame(&surface, &frame);
-        assert!(matches!(surface.ops()[0], DrawOp::Symbol(12, _)));
+        assert!(matches!(surface.ops()[0], DrawOp::Symbol(10, _)));
+        assert!(matches!(surface.ops()[1], DrawOp::Symbol(12, _)));
         surface.ops.borrow_mut().clear();
         let (frame, _) =
             tree.update_frame(&surface, [0., 0.], [1., 1.], UiPointer::disabled(), None);
@@ -2186,10 +2237,50 @@ mod tests {
         tree.paint_frame(&surface, &frame);
         let first = surface.ops();
         assert!(first.contains(&DrawOp::Symbol(9, UiRect::new(0., 20., 100., 20.))));
+        assert!(!first.contains(&DrawOp::Symbol(9, UiRect::new(0., 0., 100., 20.))));
         assert!(!first.iter().any(|op| matches!(op, DrawOp::Sound(_))));
         surface.ops.borrow_mut().clear();
         tree.paint_frame(&surface, &frame);
         assert_eq!(surface.ops(), first);
+    }
+
+    #[test]
+    fn custom_paint_uses_resolved_bounds_and_draws_before_child_focus_visual() {
+        let mut panel = UiNode::new(
+            1,
+            "preview",
+            UiRect::new(10., 20., 50., 40.),
+            ControlKind::Panel,
+        );
+        panel.custom_paint = true;
+        panel.visual = UiVisual::Symbol(1);
+        let mut child = UiNode::new(
+            2,
+            "child",
+            UiRect::new(2., 4., 20., 10.),
+            ControlKind::Static,
+        );
+        child.focused = true;
+        child.focus_visual = UiVisual::Symbol(3);
+        panel.children.push(child);
+        let mut tree = UiTree::from_roots(vec![panel]);
+        let surface = MockUiSurface::new();
+        let (frame, events) =
+            tree.update_frame(&surface, [4., 8.], [2., 3.], UiPointer::disabled(), None);
+        assert!(events.is_empty());
+        let paint = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+            assert_eq!(ctx.id, 1);
+            assert_eq!(ctx.scale, [2., 3.]);
+            surface.draw_symbol(2, ctx.bounds);
+        };
+        tree.paint_frame_with(&surface, &frame, &paint);
+        tree.paint_frame_with(&surface, &frame, &paint);
+        let expected = [
+            DrawOp::Symbol(1, UiRect::new(24., 68., 100., 120.)),
+            DrawOp::Symbol(2, UiRect::new(24., 68., 100., 120.)),
+            DrawOp::Symbol(3, UiRect::new(28., 80., 40., 30.)),
+        ];
+        assert_eq!(surface.ops(), [&expected[..], &expected[..]].concat());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use radiance::{
     input::{InputEngine, Key},
     ui::{
         ControlKind, UiEvent, UiInputFrame, UiNavigationKeys, UiNode, UiOrderedNavigation,
-        UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+        UiPadInput, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
     },
     utils::free_view::FreeViewController,
 };
@@ -441,6 +441,7 @@ fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
             max: LOAD_LAST_FIRST as f32,
         },
     );
+    area.custom_paint = true;
     let mut button = |id, name, bounds: Rect| {
         let mut node = UiNode::new(
             id,
@@ -453,6 +454,10 @@ fn build_load_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
             },
         );
         node.press_on_hover_while_held = true;
+        node.focus_visual = UiVisual::Outline {
+            color: [1., 0.9, 0.55, 1.],
+            thickness: 2.,
+        };
         area.children.push(node);
     };
     for row in 0..LOAD_VISIBLE_ROWS {
@@ -651,7 +656,7 @@ impl LoadBrowser {
         origin: [f32; 2],
         scale: f32,
         input: LoadInput,
-    ) -> (UiTreeFrame, Option<u32>, Vec<LoadAction>) {
+    ) -> (UiTreeFrame, Vec<LoadAction>) {
         let routed =
             self.navigation
                 .route(&mut self.tree, origin, scale, input.frame, input.keys, true);
@@ -683,7 +688,7 @@ impl LoadBrowser {
                 }
             }))
             .collect();
-        (frame, routed.focused, actions)
+        (frame, actions)
     }
 
     fn run_frame(
@@ -699,7 +704,7 @@ impl LoadBrowser {
         }
         self.sync(state);
         let origin = [fitted.x, fitted.y];
-        let (frame, focused, actions) = self.update(ui, origin, scale, input);
+        let (frame, actions) = self.update(ui, origin, scale, input);
         for action in &actions {
             match action {
                 LoadAction::LayoutClick { id, name } => {
@@ -710,7 +715,7 @@ impl LoadBrowser {
                 _ => {}
             }
         }
-        self.paint(ui, state, origin, scale, &frame, focused);
+        self.paint(ui, state, origin, scale, &frame);
         // Row and scroll changes become visible on the next title frame.
         let mut wheel_first = None;
         for action in actions {
@@ -741,39 +746,31 @@ impl LoadBrowser {
         &self,
         ui: &ComRc<IUiHost>,
         state: &State,
-        [ox, oy]: [f32; 2],
+        origin: [f32; 2],
         scale: f32,
         frame: &UiTreeFrame,
-        focused: Option<u32>,
     ) {
-        self.tree.paint_frame(ui, frame);
-        let Some(slots) = &state.slots else { return };
-        if let Some(area) = self.tree.node(LOAD_SCROLL) {
-            let list = Rect {
-                x: area.rect.x,
-                y: area.rect.y,
-                w: area.rect.width,
-                h: area.rect.height,
-            };
-            self.rows.paint(
-                ui,
-                slots,
-                list,
-                state.page,
-                state.first,
-                state.selected,
-                ox,
-                oy,
-                scale,
-            );
-            if let Some(id) = focused
-                && area.children.iter().any(|child| child.id == id)
-                && let Some(rect) = self.tree.screen_rect(id, [ox, oy], scale)
+        self.tree.paint_frame_with(ui, frame, &|_, ctx| {
+            if ctx.id == LOAD_SCROLL
+                && let Some(slots) = &state.slots
             {
-                ui.draw_outline(rect, 2. * scale, [1., 0.9, 0.55, 1.]);
+                let [w, h] = ctx.logical_size;
+                self.rows.paint(
+                    ui,
+                    slots,
+                    Rect { x: 0., y: 0., w, h },
+                    state.page,
+                    state.first,
+                    state.selected,
+                    ctx.bounds.x,
+                    ctx.bounds.y,
+                    ctx.scale[0],
+                );
             }
+        });
+        if state.slots.is_some() {
+            self.paint_page_labels(ui, origin, scale, state.page);
         }
-        self.paint_page_labels(ui, [ox, oy], scale, state.page);
     }
 
     fn paint_page_labels(&self, ui: &ComRc<IUiHost>, [ox, oy]: [f32; 2], scale: f32, page: i32) {

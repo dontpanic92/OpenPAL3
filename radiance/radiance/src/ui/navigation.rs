@@ -188,7 +188,6 @@ pub struct UiNavigationKeys {
 pub struct UiNavigationFrame {
     pub pointer: UiPointer,
     pub activate: Option<u32>,
-    pub focused: Option<u32>,
     pub cancelled: bool,
 }
 
@@ -233,10 +232,10 @@ impl UiOrderedNavigation {
 
         if cancelled {
             tree.reset_pointer();
+            self.focus.sync(tree, &self.order, false);
             return UiNavigationFrame {
                 pointer: UiPointer::disabled(),
                 activate: None,
-                focused: None,
                 cancelled,
             };
         }
@@ -269,7 +268,6 @@ impl UiOrderedNavigation {
             } else {
                 None
             },
-            focused,
             cancelled: false,
         }
     }

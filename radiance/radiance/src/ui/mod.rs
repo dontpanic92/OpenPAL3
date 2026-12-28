@@ -22,8 +22,8 @@ pub use navigation::{
 };
 pub use surface::UiSurface;
 pub use tree::{
-    CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPointer, UiTree, UiTreeFrame,
-    UiTreeObject,
+    CaptionStyle, ControlKind, ScrollBarPart, UiEvent, UiNode, UiPaintContext, UiPainter,
+    UiPointer, UiTree, UiTreeFrame, UiTreeObject,
 };
 pub use widgets::{
     ListBoxRow, ListBoxStyle, PANEL_TEXT_COLOR, PANEL_TEXT_HIGHLIGHT_COLOR, PanelTextStyle,
