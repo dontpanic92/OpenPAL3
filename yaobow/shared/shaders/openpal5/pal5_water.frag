@@ -67,6 +67,25 @@ void main() {
         outColor = vec4(0.0);
         return;
     }
+    bool originalLow = mat.emissive.w <= 0.0 && mat.emissive.x > 0.5
+        && textureSize(waterReflectionMap, 0).x > 1;
+    bool harborLow = mat.emissive.w > 4.5;
+    vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+    vec2 screenUv = fragClipPos.xy / max(fragClipPos.w, 1e-4) * 0.5 + 0.5;
+    if ((originalLow || harborLow) && textureSize(waterRefractionMap, 0).x > 1) {
+        // Both retail low shaders use one bump tap and no shoreline mask.
+        vec2 bumpUv = originalLow ? fragLocalToEye.xy : fragUv12.xy;
+        vec2 bump = texture(texSampler[0], bumpUv).rg * 0.5 - 1.0;
+        vec2 distortedUv = screenUv + bump * 0.02;
+        vec3 base = texture(waterRefractionMap, screenUv).rgb;
+        vec4 distorted = texture(waterRefractionMap, distortedUv);
+        vec3 refracted = mix(distorted.rgb, base, distorted.a);
+        vec2 reflectionUv = vec2(distortedUv.x, 1.0 - distortedUv.y);
+        vec3 reflected = texture(waterReflectionMap, reflectionUv).rgb * mat.tint.rgb;
+        vec3 surface = mix(refracted, reflected, 0.5);
+        outColor = originalLow ? vec4(surface, 1.0) : outputWater(surface, 1.0, -viewPos.z, true);
+        return;
+    }
     // Four-octave normal sum from wavesbump.tga (Y-up: R -> X, B -> Y, G -> Z).
     vec3 s0 = texture(texSampler[0], fragUv12.xy).rbg;
     vec3 s1 = texture(texSampler[0], fragUv12.zw).rbg;
@@ -75,7 +94,6 @@ void main() {
     bool prequel = mat.emissive.w > 0.5;
     bool authoredPrequel = mat.emissive.w > 1.5;
     bool harbor = mat.emissive.w > 2.5;
-    bool harborLow = mat.emissive.w > 4.5;
     vec3 rawN = s0 + s1 + s2 + s3;
     rawN.xz = rawN.xz * 2.0 - 4.0;
     // Prequel decodes the slope channels but leaves the summed height channel intact.
@@ -84,25 +102,9 @@ void main() {
     }
     vec3 waveN = normalize(rawN);
 
-    vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
     vec3 viewDir = normalize(-viewPos);
     vec3 upView = (vec4(0.0, 1.0, 0.0, 0.0) * perFrameUbo.view).xyz;
     float glintVisibility = prequel ? clamp(dot(viewDir, upView) * 5.0, 0.0, 1.0) : 1.0;
-    vec2 screenUv = fragClipPos.xy / max(fragClipPos.w, 1e-4) * 0.5 + 0.5;
-    if (harborLow && textureSize(waterRefractionMap, 0).x > 1) {
-        // Retail `Shader/waterX2Low.psh`: 1 bump tap, c0 = WaterColor, oC0.w = 1.0,
-        // no crest/sun glint, no mask.dds alpha.
-        vec2 bump = texture(texSampler[0], fragUv12.xy).rg * 0.5 - 1.0;
-        vec2 distortedUv = screenUv + bump * 0.02;
-        vec3 base = texture(waterRefractionMap, screenUv).rgb;
-        vec4 distorted = texture(waterRefractionMap, distortedUv);
-        vec3 refracted = mix(distorted.rgb, base, distorted.a);
-        vec2 reflectionUv = vec2(distortedUv.x, 1.0 - distortedUv.y);
-        vec3 reflected = texture(waterReflectionMap, reflectionUv).rgb * mat.tint.rgb;
-        vec3 surface = mix(refracted, reflected, 0.5);
-        outColor = outputWater(surface, 1.0, -viewPos.z, true);
-        return;
-    }
     if (harbor && mat.misc.x > 0.5 && textureSize(waterRefractionMap, 0).x > 1) {
         vec3 base = texture(waterRefractionMap, screenUv).rgb;
         vec4 distorted = texture(waterRefractionMap, screenUv + waveN.xz * mat.reflectance.w);

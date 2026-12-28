@@ -26,6 +26,13 @@ use super::uniform_buffers::PerFrameUniformBuffer;
 
 pub const WATER_REFLECTION_SIZE: u32 = 512;
 
+pub(super) fn half_scene_extent(extent: vk::Extent2D) -> vk::Extent2D {
+    vk::Extent2D {
+        width: (extent.width / 2).max(1),
+        height: (extent.height / 2).max(1),
+    }
+}
+
 pub(super) struct WaterReflectionPass {
     device: Rc<Device>,
     render_pass: RenderPass,
@@ -39,11 +46,15 @@ pub(super) struct WaterReflectionPass {
     pub(super) extent: vk::Extent2D,
 }
 
-pub(super) struct HarborWaterPass {
+pub(super) struct HarborReflectionPass {
     pub reflection: WaterReflectionPass,
-    pub refraction: WaterReflectionPass,
     pub sky_camera_frames: WaterCameraFrames,
     pub sun_camera_frames: WaterCameraFrames,
+    pub scene_pipelines: PipelineManager,
+}
+
+pub(super) struct HarborRefractionPass {
+    pub refraction: WaterReflectionPass,
     pub scene_pipelines: PipelineManager,
     pub mask_pipelines: PipelineManager,
     pub snapshots: Vec<HarborRefractionSnapshot>,
@@ -98,6 +109,7 @@ pub(super) struct ReflectionCameras {
     pub sky: Option<PerFrameUniformBuffer>,
     pub sun: Option<PerFrameUniformBuffer>,
     pub harbor: bool,
+    pub half_size_planar: bool,
 }
 
 pub(super) struct ReflectionDrawLists<'a> {
@@ -173,12 +185,20 @@ pub(super) fn writes_water_refraction_mask(
     uses_harbor_refraction(object) && object.material().params().emissive[3] < 3.5
 }
 
+pub(super) fn writes_planar_refraction_mask(
+    object: &super::render_object::VulkanRenderObject,
+) -> bool {
+    let material = object.material();
+    material.program_spec().surface_role() == crate::rendering::SurfaceRole::Water
+        && material.params().emissive[3] < 0.0
+}
+
 pub(super) fn is_harbor_water(material: &super::material::VulkanMaterial) -> bool {
     material.program_spec().surface_role() == crate::rendering::SurfaceRole::Water
         && material.params().emissive[3] > 2.5
 }
 
-impl HarborWaterPass {
+impl HarborReflectionPass {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         instance: &Instance,
@@ -192,27 +212,18 @@ impl HarborWaterPass {
         image_count: usize,
         extent: vk::Extent2D,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let half = vk::Extent2D {
-            width: (extent.width / 2).max(1),
-            height: (extent.height / 2).max(1),
-        };
-        let target = |extent, extra_usage| {
-            WaterReflectionPass::with_usage(
-                instance,
-                physical_device,
-                device.clone(),
-                allocator,
-                descriptors.clone(),
-                shadow_map,
-                color_format,
-                depth_format,
-                image_count,
-                extent,
-                extra_usage,
-            )
-        };
-        let reflection = target(extent, vk::ImageUsageFlags::empty())?;
-        let refraction = target(half, vk::ImageUsageFlags::TRANSFER_DST)?;
+        let reflection = WaterReflectionPass::new(
+            instance,
+            physical_device,
+            device.clone(),
+            allocator,
+            descriptors.clone(),
+            shadow_map,
+            color_format,
+            depth_format,
+            image_count,
+            extent,
+        )?;
         let sky_camera_frames =
             WaterCameraFrames::new(allocator, descriptors.clone(), shadow_map, image_count)?;
         let sun_camera_frames =
@@ -225,6 +236,51 @@ impl HarborWaterPass {
             extent,
             RenderPass::new_offscreen(device.clone(), color_format, depth_format),
         );
+        Ok(Self {
+            reflection,
+            sky_camera_frames,
+            sun_camera_frames,
+            scene_pipelines,
+        })
+    }
+}
+
+impl HarborRefractionPass {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        instance: &Instance,
+        physical_device: vk::PhysicalDevice,
+        device: Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptors: &Rc<DescriptorManager>,
+        shadow_map: &ShadowMap,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        image_count: usize,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let half = half_scene_extent(extent);
+        let refraction = WaterReflectionPass::with_usage(
+            instance,
+            physical_device,
+            device.clone(),
+            allocator,
+            descriptors.clone(),
+            shadow_map,
+            color_format,
+            depth_format,
+            image_count,
+            half,
+            vk::ImageUsageFlags::TRANSFER_DST,
+        )?;
+        let scene_pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            descriptors,
+            color_format,
+            depth_format,
+            half,
+            RenderPass::new_offscreen(device.clone(), color_format, depth_format),
+        );
         let mask_pipelines = PipelineManager::with_render_pass(
             device.clone(),
             descriptors,
@@ -235,24 +291,25 @@ impl HarborWaterPass {
         )
         .for_water_mask();
         Ok(Self {
-            reflection,
             refraction,
-            sky_camera_frames,
-            sun_camera_frames,
             scene_pipelines,
             mask_pipelines,
             snapshots: Vec::new(),
         })
     }
+}
 
-    pub fn downsample_refraction(
+impl WaterReflectionPass {
+    /// Copy a scene color region into this sampled target. The target must
+    /// have transfer-destination usage; the source resumes as a color attachment.
+    pub(super) fn downsample_scene_color(
         &self,
         command: vk::CommandBuffer,
         image: usize,
         source: vk::Image,
         viewport: crate::math::Rect,
     ) {
-        let dest = self.refraction.color_images[image].vk_image();
+        let dest = self.color_images[image].vk_image();
         let subresource = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
@@ -268,7 +325,7 @@ impl HarborWaterPass {
                 .src_access_mask(from)
                 .dst_access_mask(to)
         };
-        let device = &self.refraction.device;
+        let device = &self.device;
         device.cmd_pipeline_barrier(
             command,
             vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
@@ -328,7 +385,7 @@ impl HarborWaterPass {
                     },
                 ])
                 .dst_subresource(layers)
-                .dst_offsets(offsets(self.refraction.extent))],
+                .dst_offsets(offsets(self.extent))],
             vk::Filter::LINEAR,
         );
         let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
@@ -366,9 +423,6 @@ impl HarborWaterPass {
             ],
         );
     }
-}
-
-impl WaterReflectionPass {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         instance: &Instance,
@@ -558,6 +612,30 @@ pub(super) fn water_sun_reflection_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_scene_extent_rounds_down_without_zero_image_dimensions() {
+        assert_eq!(
+            half_scene_extent(vk::Extent2D {
+                width: 1258,
+                height: 909
+            }),
+            vk::Extent2D {
+                width: 629,
+                height: 454
+            }
+        );
+        assert_eq!(
+            half_scene_extent(vk::Extent2D {
+                width: 1,
+                height: 1
+            }),
+            vk::Extent2D {
+                width: 1,
+                height: 1
+            }
+        );
+    }
 
     #[test]
     fn reflected_harbor_frustum_includes_geometry_outside_the_main_view() {

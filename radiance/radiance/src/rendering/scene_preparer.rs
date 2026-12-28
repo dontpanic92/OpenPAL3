@@ -96,7 +96,7 @@ pub struct ScenePrepareContext<'a> {
     pub reflection_only_count: usize,
     pub reflection_deferred_skin_count: usize,
     pub primary_water: Option<(f32, bool)>,
-    pub has_harbor_refraction: bool,
+    pub has_water_refraction: bool,
     pub custom_fullscreen_effect: Option<CustomFullscreenEffect>,
     pub color_visibility_probe: Option<[f32; 2]>,
     pub shadow_tile_size: Option<u32>,
@@ -270,6 +270,21 @@ pub trait ScenePreparer {
 
     /// Whether this program discards fragments below the reflection clip plane.
     fn reflection_clips_program(&self, _program: ProgramKey) -> bool {
+        false
+    }
+
+    /// Use a half-scene-resolution target for the simple planar reflection.
+    fn use_half_size_planar_reflection(&self) -> bool {
+        false
+    }
+
+    /// Adjust the plane used by simple planar reflection, not the water mesh.
+    fn planar_reflection_height(&self, surface_y: f32) -> f32 {
+        surface_y
+    }
+
+    /// Request a scene-color snapshot before simple planar water draws.
+    fn wants_planar_refraction_snapshot(&self) -> bool {
         false
     }
 
@@ -559,14 +574,14 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
         });
     }
 
-    // 4. Optional harbor water refraction snapshot positioned at the first
+    // 4. Optional water refraction snapshot positioned at the first
     //    water draw in the transparent range (or right before transparent draws
     //    when no water candidate is tagged in the slice).
-    let harbor_refraction = ctx.capabilities.supports_water_reflection
+    let water_refraction = ctx.capabilities.supports_water_reflection
         && ctx.view_purpose == ViewPurpose::Main
         && ctx.primary_water.is_some()
-        && ctx.has_harbor_refraction;
-    let refraction_split = if harbor_refraction {
+        && ctx.has_water_refraction;
+    let refraction_split = if water_refraction {
         ctx.candidates
             .get(cutout_end..total_main)
             .and_then(|slice| {
@@ -580,7 +595,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
         cutout_end
     };
 
-    if harbor_refraction && refraction_split > cutout_end {
+    if water_refraction && refraction_split > cutout_end {
         plan.push(FramePass::DrawRange {
             label: "scene-transparent-pre-water",
             target: scene_target,
@@ -593,7 +608,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
     }
 
     let mut transparent_reads = Vec::new();
-    if harbor_refraction {
+    if water_refraction {
         plan.push(FramePass::CopyResolve {
             label: "water-refraction-snapshot",
             src: scene_target,
@@ -604,7 +619,7 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
     }
 
     // 5. Transparent scene draws (preserving scene depth).
-    let post_refraction_start = if harbor_refraction {
+    let post_refraction_start = if water_refraction {
         refraction_split
     } else {
         cutout_end
@@ -788,7 +803,7 @@ mod tests {
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
                 primary_water: None,
-                has_harbor_refraction: false,
+                has_water_refraction: false,
                 custom_fullscreen_effect: None,
                 color_visibility_probe: None,
                 shadow_tile_size: Some(2048),
@@ -897,7 +912,7 @@ mod tests {
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
                 primary_water: None,
-                has_harbor_refraction: false,
+                has_water_refraction: false,
                 custom_fullscreen_effect: None,
                 color_visibility_probe: None,
                 shadow_tile_size: None,
@@ -1078,7 +1093,7 @@ mod tests {
                 reflection_only_count: 0,
                 reflection_deferred_skin_count: 0,
                 primary_water: None,
-                has_harbor_refraction: false,
+                has_water_refraction: false,
                 custom_fullscreen_effect: None,
                 color_visibility_probe: None,
                 shadow_tile_size: None,
@@ -1173,7 +1188,7 @@ mod tests {
             reflection_only_count: 2,
             reflection_deferred_skin_count: 1,
             primary_water: Some((0.0, true)),
-            has_harbor_refraction: true,
+            has_water_refraction: true,
             custom_fullscreen_effect: None,
             color_visibility_probe: None,
             shadow_tile_size: Some(1024),

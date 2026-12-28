@@ -256,6 +256,32 @@ impl FramePlan {
         &self.passes
     }
 
+    /// Move the default shadow/mirror prefix when the caller's mirror does not sample shadows.
+    /// Custom pass layouts are left intact.
+    pub fn move_unshadowed_reflection_before_shadows(&mut self) -> bool {
+        let draws_to = |pass: &FramePass, expected| matches!(pass, FramePass::DrawRange { target, .. } if *target == expected);
+        let shadows = self
+            .passes
+            .iter()
+            .take_while(|pass| draws_to(pass, RenderTargetId::ShadowMap))
+            .count();
+        let mirrors = self.passes[shadows..]
+            .iter()
+            .take_while(|pass| draws_to(pass, RenderTargetId::WaterReflection))
+            .count();
+        if shadows == 0 || mirrors == 0 {
+            return false;
+        }
+        let end = shadows + mirrors;
+        for pass in &mut self.passes[shadows..end] {
+            if let FramePass::DrawRange { reads, .. } = pass {
+                reads.retain(|target| *target != RenderTargetId::ShadowMap);
+            }
+        }
+        self.passes[..end].rotate_left(shadows);
+        true
+    }
+
     pub fn is_empty(&self) -> bool {
         self.passes.is_empty()
     }
@@ -530,6 +556,60 @@ mod tests {
         supports_pixel_readback: true,
         max_shadow_cascades: 3,
     };
+
+    #[test]
+    fn unshadowed_reflection_moves_as_one_pass_group() {
+        let draw = |target, reads, load_op, depth, list| FramePass::DrawRange {
+            label: "fixture",
+            target,
+            reads,
+            load_op,
+            depth,
+            list,
+            range: 0..1,
+        };
+        let shadow = draw(
+            RenderTargetId::ShadowMap,
+            vec![],
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            DrawListKind::ShadowCascade(0),
+        );
+        let sky = draw(
+            RenderTargetId::WaterReflection,
+            vec![RenderTargetId::ShadowMap],
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            DrawListKind::ReflectionSky,
+        );
+        let unshadowed_sky = draw(
+            RenderTargetId::WaterReflection,
+            vec![],
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            DrawListKind::ReflectionSky,
+        );
+        let world = draw(
+            RenderTargetId::WaterReflection,
+            vec![],
+            LoadOp::Load,
+            DepthPolicy::Preserve,
+            DrawListKind::Reflection,
+        );
+        let main = draw(
+            RenderTargetId::SceneColor,
+            vec![RenderTargetId::ShadowMap, RenderTargetId::WaterReflection],
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            DrawListKind::Main,
+        );
+        let mut plan = FramePlan {
+            passes: vec![shadow.clone(), sky, world.clone(), main.clone()],
+        };
+        assert!(plan.move_unshadowed_reflection_before_shadows());
+        assert_eq!(plan.passes(), &[unshadowed_sky, world, shadow, main]);
+        assert!(!plan.move_unshadowed_reflection_before_shadows());
+    }
 
     #[test]
     fn valid_multi_pass_plan_passes_validation() {

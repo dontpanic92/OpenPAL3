@@ -13,8 +13,10 @@ pub(super) struct CompileContext {
     pub shadow_cascade_count: u8,
     /// True when water reflection GPU resources (UBO + target) are available for this view.
     pub water_reflection_available: bool,
-    /// True when harbor water reflection/refraction GPU resources are available for this view.
+    /// True when extended reflection draw lists are available for this view.
     pub harbor_water_available: bool,
+    /// True when a water refraction snapshot is available for this view.
+    pub water_refraction_available: bool,
     /// True when bloom settings are active for this view.
     pub bloom_available: bool,
     /// True when light scatter settings are active for this view.
@@ -214,7 +216,6 @@ impl CompiledFramePlan {
                     if matches!(
                         list_kind,
                         ReflectionListKind::ReflectionOnly
-                            | ReflectionListKind::ReflectionSun
                             | ReflectionListKind::ReflectionDeferredSkin
                     ) && !ctx.harbor_water_available
                     {
@@ -375,11 +376,11 @@ impl CompiledFramePlan {
                             reason: "WaterRefraction CopyResolve does not support preserve_depth=true",
                         });
                     }
-                    if !ctx.harbor_water_available {
+                    if !ctx.water_refraction_available {
                         return Err(FramePlanError::UnsupportedOperation {
                             pass_index,
                             label,
-                            reason: "WaterRefraction CopyResolve requires harbor water resources",
+                            reason: "WaterRefraction CopyResolve requires refraction resources",
                         });
                     }
                     if has_refraction_copy {
@@ -586,6 +587,7 @@ mod tests {
         shadow_cascade_count: 3,
         water_reflection_available: true,
         harbor_water_available: true,
+        water_refraction_available: true,
         bloom_available: true,
         light_scatter_available: true,
     };
@@ -594,6 +596,7 @@ mod tests {
         shadow_cascade_count: 0,
         water_reflection_available: false,
         harbor_water_available: false,
+        water_refraction_available: false,
         bloom_available: false,
         light_scatter_available: false,
     };
@@ -695,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_refraction_copy_without_harbor_resources_or_with_preserve_depth() {
+    fn refraction_copy_requires_its_own_resources_and_rejects_preserve_depth() {
         let mut snap_only = FramePlan::new();
         snap_only.push(FramePass::DrawRange {
             label: "pre",
@@ -712,14 +715,27 @@ mod tests {
             dst: RenderTargetId::WaterRefraction,
             preserve_depth: false,
         });
-        // Rejected when harbor water resources are unavailable.
+        // Extended reflection alone is not enough to copy scene color.
         assert!(matches!(
-            CompiledFramePlan::compile(&snap_only, BASIC_CTX),
+            CompiledFramePlan::compile(
+                &snap_only,
+                CompileContext {
+                    water_refraction_available: false,
+                    ..FULL_CTX
+                }
+            ),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
-        // Accepted when harbor water resources are available, even without WaterReflection.
-        let compiled = CompiledFramePlan::compile(&snap_only, FULL_CTX).expect("valid refraction");
+        let compiled = CompiledFramePlan::compile(
+            &snap_only,
+            CompileContext {
+                water_refraction_available: true,
+                ..BASIC_CTX
+            },
+        )
+        .expect("valid standalone refraction");
         assert!(compiled.has_refraction_copy);
+        assert!(compiled.pre_scene_ops.is_empty());
 
         let mut with_depth = FramePlan::new();
         with_depth.push(FramePass::DrawRange {
@@ -942,6 +958,42 @@ mod tests {
             CompiledFramePlan::compile(&plan, non_harbor),
             Err(FramePlanError::UnsupportedOperation { .. })
         ));
+    }
+
+    #[test]
+    fn planar_reflection_accepts_sun_without_harbor_resources() {
+        let mut plan = FramePlan::new();
+        for (list, load_op, depth) in [
+            (DrawListKind::Reflection, LoadOp::Clear, DepthPolicy::Clear),
+            (
+                DrawListKind::ReflectionSun,
+                LoadOp::Load,
+                DepthPolicy::Preserve,
+            ),
+        ] {
+            plan.push(FramePass::DrawRange {
+                label: "planar-reflection",
+                target: RenderTargetId::WaterReflection,
+                reads: vec![],
+                load_op,
+                depth,
+                list,
+                range: 0..1,
+            });
+        }
+        let compiled = CompiledFramePlan::compile(
+            &plan,
+            CompileContext {
+                water_reflection_available: true,
+                ..BASIC_CTX
+            },
+        )
+        .expect("valid planar reflection");
+        let [CompiledPreSceneOp::WaterReflection(pass)] = compiled.pre_scene_ops.as_slice() else {
+            panic!("expected a single reflection pass");
+        };
+        assert_eq!(pass.draws[1].list, ReflectionListKind::ReflectionSun);
+        assert!(!compiled.has_refraction_copy);
     }
 
     #[test]

@@ -681,7 +681,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
         };
         use crate::{
-            rendering::vulkan::culling::CullSource,
+            rendering::vulkan::culling::{CullSource, FrameScratch},
             scene::{CoreEntity, CoreScene},
         };
         struct DeferredVisits(std::cell::Cell<usize>);
@@ -724,6 +724,10 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                     ..DefaultScenePreparer
                         .water_reflection_camera_policy(water_y, is_harbor, far_scale, scope)
                 }
+            }
+
+            fn planar_reflection_height(&self, surface_y: f32) -> f32 {
+                surface_y.trunc()
             }
         }
 
@@ -805,6 +809,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         }
 
         scratch.rigid_group_admission = false;
+        scratch.early_shadow_admission = false;
         scratch.producer_admission = true;
         let roster = scene_core.visible_render_roster();
         let visits = Rc::new(DeferredVisits(std::cell::Cell::new(0)));
@@ -835,6 +840,11 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 Some(&shadow_volumes),
             );
             assert_eq!(scratch.cutout.len(), usize::from(main));
+            assert_eq!(
+                scratch.pending_shadow_candidates(),
+                usize::from(shadow || deferred),
+                "only the producer tree can prevent staging this caster at x={x}",
+            );
             scratch.cull_shadow_casters(&shadow_volumes);
             assert_eq!(scratch.shadow_casters[1].len(), usize::from(shadow));
         }
@@ -846,6 +856,30 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         prop.inner::<CoreEntity>()
             .set_user_data::<DeferredVisits>(None);
         prop.inner::<CoreEntity>().invalidate_render_bounds();
+
+        prop.transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(0., 0., -2.));
+        prop.update_world_transform(&Transform::new());
+        let mut shifted = volume;
+        shifted.view[0][3] = 100.;
+        for indexed in [false, true] {
+            scratch.producer_admission = indexed;
+            scratch.bucketize_with_skin_culling(
+                CullSource::Roster(&roster),
+                &camera,
+                false,
+                Some(crate::math::Vec3::new(0., -1., -1.)),
+                Some(&StaticPropPreparer),
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
+                Some(std::slice::from_ref(&shifted)),
+            );
+            assert_eq!(scratch.cutout.len(), 1);
+            assert_eq!(scratch.pending_shadow_candidates(), usize::from(!indexed));
+            scratch.cull_shadow_casters(&[shifted]);
+            assert!(scratch.shadow_casters[0].is_empty());
+        }
 
         static WATER: crate::rendering::ProgramDesc = crate::rendering::ProgramDesc {
             id: "test.mirror_water",
@@ -893,7 +927,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             water
                 .transform()
                 .borrow_mut()
-                .set_position(&crate::math::Vec3::new(water_x, 0., -3.));
+                .set_position(&crate::math::Vec3::new(water_x, 0.125, -3.));
             water.update_world_transform(&Transform::new());
             prop.transform()
                 .borrow_mut()
@@ -909,14 +943,15 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 crate::scene::WaterReflectionScope::Full,
                 None,
             );
-            assert_eq!(scratch.primary_water.is_some(), water_visible);
+            assert_eq!(scratch.primary_water, water_visible.then_some((0., false)));
             if !water_visible {
                 assert_eq!(scratch.pending_reflection_candidates(), 0);
             }
             assert!(scratch.cutout.is_empty());
-            assert_eq!(scratch.reflection_only.len(), usize::from(reflected));
+            assert!(scratch.reflection_only.is_empty());
+            assert_eq!(scratch.reflection_cutout.len(), usize::from(reflected));
             if reflected {
-                assert!(Rc::ptr_eq(&scratch.reflection_only[0], &rigid));
+                assert!(Rc::ptr_eq(&scratch.reflection_cutout[0], &rigid));
                 let (_, instance) = scratch
                     .visible_for_prepare
                     .iter()
@@ -928,8 +963,158 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 );
             }
         }
-        water.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
         scratch.producer_admission = false;
+        let mirror_source = |entities: &[crosscom::ComRc<crate::comdef::IEntity>]| {
+            CullSource::Visible(entities).capture_draw_sources(std::iter::once(&rigid))
+        };
+        let captured = mirror_source(std::slice::from_ref(&prop));
+        let (owner, index) = captured[0].as_ref().unwrap();
+        assert_eq!(owner.ptr_value(), prop.ptr_value());
+        assert_eq!(*index, 0);
+        let alias = CoreEntity::create("shared mirror geometry".into(), true);
+        alias.set_rendering_component(prop.get_rendering_component());
+        assert!(mirror_source(&[prop.clone(), alias])[0].is_none());
+        let parent = CoreEntity::create("roster parent".into(), true);
+        let sibling = CoreEntity::create("roster sibling".into(), true);
+        let sibling_draw = make_object(false);
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(sibling_draw));
+        let component = Rc::new(component);
+        sibling.set_rendering_component(Some(component.clone()));
+        parent.attach(sibling.clone());
+        scene.add_entity(parent.clone());
+        for entity in [&prop, &sibling] {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(0., 0., -2.));
+            entity.update_world_transform(&Transform::new());
+        }
+        let mut indexed = FrameScratch::new();
+        indexed.producer_admission = true;
+        indexed.rigid_group_admission = false;
+        indexed.early_shadow_admission = scratch.early_shadow_admission;
+        let mut compare_roster = |scene: &CoreScene, expected_cutout, expected_mirror_only| {
+            let visible = scene.visible_entities();
+            let roster = scene.visible_render_roster();
+            let draw_lists = |scratch: &mut FrameScratch, source| {
+                scratch.bucketize_with_skin_culling(
+                    source,
+                    &camera,
+                    false,
+                    Some(crate::math::Vec3::new(0., -1., -1.)),
+                    Some(&StaticPropPreparer),
+                    1.0,
+                    crate::scene::WaterReflectionScope::Full,
+                    Some(&shadow_volumes),
+                );
+                scratch.cull_shadow_casters(&shadow_volumes);
+                assert_eq!(scratch.cutout.len(), expected_cutout);
+                assert!(scratch.reflection_only.is_empty());
+                assert_eq!(
+                    scratch
+                        .reflection_cutout
+                        .iter()
+                        .filter(|obj| { !scratch.cutout.iter().any(|main| Rc::ptr_eq(obj, main)) })
+                        .count(),
+                    expected_mirror_only
+                );
+                let ids = |objects: &[Rc<VulkanRenderObject>]| {
+                    objects.iter().map(Rc::as_ptr).collect::<Vec<_>>()
+                };
+                (
+                    [
+                        ids(&scratch.opaque),
+                        ids(&scratch.cutout),
+                        ids(&scratch.transparent_ordered),
+                        ids(&scratch.reflection_sky),
+                        ids(&scratch.reflection_opaque),
+                        ids(&scratch.reflection_cutout),
+                        ids(&scratch.reflection_only),
+                        ids(&scratch.reflection_sun),
+                        ids(&scratch.reflection_deferred_skin),
+                    ],
+                    scratch
+                        .shadow_casters
+                        .iter()
+                        .map(|cascade| ids(cascade))
+                        .collect::<Vec<_>>(),
+                    scratch
+                        .cutout_meta
+                        .iter()
+                        .map(|meta| (meta.entity_index, meta.object_index))
+                        .collect::<Vec<_>>(),
+                    scratch
+                        .visible_for_prepare
+                        .iter()
+                        .map(|(object, instance)| (Rc::as_ptr(object), *instance.model().floats()))
+                        .collect::<Vec<_>>(),
+                    scratch
+                        .shadow_for_prepare
+                        .iter()
+                        .map(|(object, instance)| (Rc::as_ptr(object), *instance.model().floats()))
+                        .collect::<Vec<_>>(),
+                    scratch.primary_water,
+                )
+            };
+            let original = draw_lists(&mut scratch, CullSource::Visible(&visible));
+            assert_eq!(
+                original,
+                draw_lists(&mut scratch, CullSource::Roster(&roster))
+            );
+            assert_eq!(
+                original,
+                draw_lists(&mut indexed, CullSource::Roster(&roster))
+            );
+        };
+        compare_roster(scene_core, 2, 0);
+        sibling
+            .transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(20., 0., -2.));
+        sibling.update_world_transform(&Transform::new());
+        compare_roster(scene_core, 1, 0);
+        sibling
+            .transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(0., 0., -2.));
+        sibling.update_world_transform(&Transform::new());
+        compare_roster(scene_core, 2, 0);
+        parent.set_visible(false);
+        compare_roster(scene_core, 1, 0);
+        parent.set_visible(true);
+        sibling.set_rendering_component(None);
+        compare_roster(scene_core, 1, 0);
+        sibling.set_rendering_component(Some(component));
+        compare_roster(scene_core, 2, 0);
+        parent
+            .inner::<CoreEntity>()
+            .detach_first("roster sibling")
+            .unwrap();
+        compare_roster(scene_core, 1, 0);
+        prop.attach(sibling.clone());
+        prop.update_world_transform(&Transform::new());
+        compare_roster(scene_core, 2, 0);
+        prop.inner::<CoreEntity>()
+            .detach_first("roster sibling")
+            .unwrap();
+        prop.transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(0., -1.25, -2.));
+        prop.update_world_transform(&Transform::new());
+        compare_roster(scene_core, 0, 1);
+        let replacement_scene = CoreScene::create();
+        sibling
+            .transform()
+            .borrow_mut()
+            .set_position(&crate::math::Vec3::new(0., 0., -2.));
+        sibling.update_world_transform(&Transform::new());
+        replacement_scene.add_entity(sibling);
+        replacement_scene.add_entity(water.clone());
+        compare_roster(replacement_scene.inner::<CoreScene>(), 1, 0);
+        compare_roster(scene_core, 0, 1);
+        scratch.producer_admission = false;
+        water.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
         scratch.bucketize_visible(
             &[prop.clone(), water],
             &camera,

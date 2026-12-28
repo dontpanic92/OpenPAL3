@@ -48,7 +48,7 @@ layout(location = 2) out vec4 fragUv34; // xy = octave 3, zw = octave 4
 layout(location = 3) out vec4 fragClipPos;
 layout(location = 4) out vec2 fragMaskUv;
 layout(location = 5) out float fragPrelightAlpha;
-layout(location = 6) out vec3 fragLocalToEye;
+layout(location = 6) out vec3 fragLocalToEye; // xy holds the original low-tier bump UV
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -66,6 +66,12 @@ void main() {
     fragLocalToEye = mat.emissive.w > 2.5
         ? (vec4(0.0, 0.0, 0.0, 1.0) * inverse(perInstanceUbo.model * perFrameUbo.view)).xyz - position
         : vec3(0.0);
+    if (mat.emissive.w <= 0.0 && mat.emissive.x > 0.5) {
+        // Original low tier uses just the first, local-space tap.
+        float clock = perFrameUbo.waterTime.x * 0.01;
+        float scroll = sign(clock) * fract(abs(clock)) * mat.misc.z;
+        fragLocalToEye.xy = position.xz * mat.reflectance.w + vec2(200.0 * scroll, 0.0);
+    }
 
     float uvScale = mat.uv_xform.x;
     float speed = mat.uv_xform.y;

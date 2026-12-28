@@ -373,14 +373,14 @@ impl Pal5Scene {
                     .as_ref()
                     .and_then(|map| map.position)
                     .map(|[x, y, z]| Vec3::new(x, y, z));
-                lighting.water_reflection_far_scale = full_water_pass
+                if let Some((far, scope)) = full_water_pass
                     .as_ref()
-                    .map_or(1.0, |pass| pass.reflection_far_scale);
-                lighting.water_reflection_scope = full_water_pass
-                    .as_ref()
-                    .map_or(radiance::scene::WaterReflectionScope::Full, |pass| {
-                        pass.reflection_scope
-                    });
+                    .map(|pass| (pass.reflection_far_scale, pass.reflection_scope))
+                    .or_else(|| asset_loader.original_planar_reflection())
+                {
+                    lighting.water_reflection_far_scale = far;
+                    lighting.water_reflection_scope = scope;
+                }
                 lighting.fog = fog;
                 if prequel_lighting.is_some() {
                     // Retail PAL5Q enables D3D9 linear fog for shadowed terrain and
@@ -636,7 +636,11 @@ impl Pal5Scene {
             loaded += 1;
         }
 
-        super::presentation::Pal5ScenePreparer::install(&scene, static_tagged_roots != 0);
+        super::presentation::Pal5ScenePreparer::install(
+            &scene,
+            static_tagged_roots != 0,
+            asset_loader.game,
+        );
         log::info!(
             "Pal5Scene '{}': {} models loaded, {} skipped (non-model/unindexed), {} failed of {} nodes, {} sprite emitters",
             scene_name,
@@ -727,7 +731,7 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
-        super::presentation::Pal5ScenePreparer::install(&scene, false);
+        super::presentation::Pal5ScenePreparer::install(&scene, false, asset_loader.game);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let far = map_lighting
             .as_ref()

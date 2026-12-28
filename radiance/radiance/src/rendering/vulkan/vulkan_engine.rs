@@ -1262,6 +1262,17 @@ impl VulkanRenderingEngine {
 
         let shadows_active = shadow_data.is_some() && execution.compiled.has_shadows();
         if crate::perf::enabled() {
+            use super::frame_plan_compiler::CompiledPreSceneOp;
+            crate::perf::gauge(
+                "vulkan.render.reflection_before_shadows",
+                u64::from(
+                    shadows_active
+                        && matches!(
+                            execution.compiled.pre_scene_ops.first(),
+                            Some(CompiledPreSceneOp::WaterReflection(_))
+                        ),
+                ),
+            );
             crate::perf::count(
                 "vulkan.render.shadow_draws",
                 if shadows_active {
@@ -1379,6 +1390,10 @@ impl VulkanRenderingEngine {
                             sky,
                             sun,
                             harbor: policy.use_harbor_target,
+                            half_size_planar: !policy.use_harbor_target
+                                && scene.is_some_and(|s| {
+                                    s.scene_preparer().use_half_size_planar_reflection()
+                                }),
                         }
                     });
 

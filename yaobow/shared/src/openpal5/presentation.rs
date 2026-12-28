@@ -90,6 +90,10 @@ pub fn set_gloss_specular(lighting: &mut SceneLighting, specular: f32) {
 pub struct Pal5ScenePreparer {
     inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
     has_static_map_props: bool,
+    half_size_planar_reflection: bool,
+    reflect_before_shadows: bool,
+    scoped_planar_reflection: bool,
+    planar_refraction_snapshot: bool,
 }
 
 // Only the map loader assigns this tag; install records whether any were assigned.
@@ -100,6 +104,7 @@ impl Pal5ScenePreparer {
     pub(super) fn install(
         scene: &crosscom::ComRc<radiance::comdef::IScene>,
         has_static_map_props: bool,
+        game: crate::GameType,
     ) {
         use radiance::scene::CoreScene;
         let core = scene.inner::<CoreScene>();
@@ -107,11 +112,35 @@ impl Pal5ScenePreparer {
         core.set_scene_preparer(std::rc::Rc::new(Self {
             inner,
             has_static_map_props,
+            half_size_planar_reflection: game == crate::GameType::PAL5
+                && std::env::var_os("YAOBOW_PAL5_HALF_REFLECTION").is_some_and(|v| v == "1"),
+            reflect_before_shadows: game == crate::GameType::PAL5
+                && std::env::var_os("YAOBOW_PAL5_REFLECT_BEFORE_SHADOWS").is_some_and(|v| v == "1"),
+            scoped_planar_reflection: game == crate::GameType::PAL5
+                && std::env::var_os("YAOBOW_PAL5_REFLECTION_SCOPE").is_some_and(|v| v == "1"),
+            planar_refraction_snapshot: game == crate::GameType::PAL5
+                && std::env::var_os("YAOBOW_PAL5_REFRACTION_SNAPSHOT").is_some_and(|v| v == "1"),
         }));
     }
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
+    fn wants_planar_refraction_snapshot(&self) -> bool {
+        self.planar_refraction_snapshot
+    }
+
+    fn use_half_size_planar_reflection(&self) -> bool {
+        self.half_size_planar_reflection
+    }
+
+    fn planar_reflection_height(&self, surface_y: f32) -> f32 {
+        if self.scoped_planar_reflection {
+            surface_y.trunc()
+        } else {
+            self.inner.planar_reflection_height(surface_y)
+        }
+    }
+
     fn reuse_visible_render_roster(&self) -> bool {
         true
     }
@@ -129,7 +158,11 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         &self,
         ctx: &radiance::rendering::ScenePrepareContext<'_>,
     ) -> radiance::rendering::PreparedView {
-        self.inner.prepare_view(ctx)
+        let mut view = self.inner.prepare_view(ctx);
+        if self.reflect_before_shadows {
+            view.plan.move_unshadowed_reflection_before_shadows();
+        }
+        view
     }
 
     fn begin_view_culling(
@@ -178,12 +211,12 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         use radiance::rendering::{BlendMode, DepthMode, ReflectionRole, SurfaceRole};
         use radiance::scene::WaterReflectionScope;
 
-        if !harbor {
+        if !harbor && !self.scoped_planar_reflection {
             return self
                 .inner
                 .classify_reflection_object(surface_role, blend, depth, false, scope);
         }
-        if depth == DepthMode::Skybox && blend == BlendMode::Opaque {
+        if depth == DepthMode::Skybox && (!harbor || blend == BlendMode::Opaque) {
             return ReflectionRole::Sky;
         }
         match scope {
@@ -196,7 +229,10 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
                 }
             }
             WaterReflectionScope::Full => {
-                if surface_role == SurfaceRole::DeferredSkin && blend == BlendMode::AlphaBlend {
+                if harbor
+                    && surface_role == SurfaceRole::DeferredSkin
+                    && blend == BlendMode::AlphaBlend
+                {
                     ReflectionRole::DeferredAfterSun
                 } else if matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest) {
                     ReflectionRole::World
@@ -235,9 +271,20 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         use radiance::scene::WaterReflectionScope;
 
         if !harbor {
-            return self
+            let mut policy = self
                 .inner
                 .water_reflection_camera_policy(water_y, false, far_scale, scope);
+            if self.reflect_before_shadows {
+                policy.sample_shadows = false;
+            }
+            if self.scoped_planar_reflection {
+                policy.far_scale = far_scale;
+                policy.use_sky_camera = true;
+                policy.use_sun_camera = scope == WaterReflectionScope::Full;
+                policy.cull_reflection_only = scope != WaterReflectionScope::SkyOnly;
+                policy.world_clip_y = policy.cull_reflection_only.then_some(water_y);
+            }
+            return policy;
         }
         radiance::rendering::WaterReflectionCameraPolicy {
             far_scale,
@@ -265,6 +312,10 @@ mod tests {
         Pal5ScenePreparer {
             inner: Rc::new(DefaultScenePreparer),
             has_static_map_props: false,
+            half_size_planar_reflection: false,
+            reflect_before_shadows: false,
+            scoped_planar_reflection: false,
+            planar_refraction_snapshot: false,
         }
     }
 
@@ -275,6 +326,93 @@ mod tests {
         let p = preparer();
         assert!(p.reflection_clips_program(STATIC_VERTEX_GLOSS_PROGRAM.key()));
         assert!(!p.reflection_clips_program(PAL5_PRELIT_LIT_PROGRAM.key()));
+    }
+
+    #[test]
+    fn original_scope_limits_planar_buckets_without_enabling_harbor() {
+        use WaterReflectionScope::{Full, SkyOnly, TerrainOnly};
+        let mut p = preparer();
+        assert_eq!(p.planar_reflection_height(1.26), 1.26);
+        let role = |p: &Pal5ScenePreparer, scope, surface, blend, depth| {
+            p.classify_reflection_object(surface, blend, depth, false, scope)
+        };
+        assert_eq!(
+            role(
+                &p,
+                SkyOnly,
+                SurfaceRole::Terrain,
+                BlendMode::Opaque,
+                DepthMode::TestWrite
+            ),
+            ReflectionRole::World
+        );
+        p.scoped_planar_reflection = true;
+        assert_eq!(p.planar_reflection_height(1.26), 1.0);
+        assert_eq!(p.planar_reflection_height(-1.26), -1.0);
+        assert_eq!(
+            role(
+                &p,
+                SkyOnly,
+                SurfaceRole::Terrain,
+                BlendMode::Opaque,
+                DepthMode::TestWrite
+            ),
+            ReflectionRole::Exclude
+        );
+        assert_eq!(
+            role(
+                &p,
+                SkyOnly,
+                SurfaceRole::Terrain,
+                BlendMode::AlphaBlend,
+                DepthMode::Skybox
+            ),
+            ReflectionRole::Sky
+        );
+        assert_eq!(
+            role(
+                &p,
+                TerrainOnly,
+                SurfaceRole::Terrain,
+                BlendMode::Opaque,
+                DepthMode::TestWrite
+            ),
+            ReflectionRole::World
+        );
+        assert_eq!(
+            role(
+                &p,
+                TerrainOnly,
+                SurfaceRole::DeferredSkin,
+                BlendMode::Opaque,
+                DepthMode::TestWrite
+            ),
+            ReflectionRole::Exclude
+        );
+        assert_eq!(
+            role(
+                &p,
+                Full,
+                SurfaceRole::DeferredSkin,
+                BlendMode::AlphaBlend,
+                DepthMode::TestOnly
+            ),
+            ReflectionRole::Exclude
+        );
+        let policy = p.water_reflection_camera_policy(1., false, 0.5, TerrainOnly);
+        assert_eq!(policy.far_scale, 0.5);
+        assert!(policy.use_sky_camera);
+        assert!(policy.cull_reflection_only);
+        assert_eq!(policy.world_clip_y, Some(1.));
+        assert!(!policy.use_sun_camera);
+        assert!(
+            p.water_reflection_camera_policy(1., false, 1., Full)
+                .use_sun_camera
+        );
+        let sky = p.water_reflection_camera_policy(1., false, 1., SkyOnly);
+        assert!(!sky.cull_reflection_only);
+        assert_eq!(sky.world_clip_y, None);
+        assert!(!policy.use_harbor_target);
     }
 
     #[test]

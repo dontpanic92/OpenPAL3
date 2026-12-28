@@ -182,12 +182,16 @@ fn mirrored_frustum(camera: &Camera, water_y: f32, far_scale: f32) -> Frustum {
     }
 }
 
-fn water_plane(object: &VulkanRenderObject, world: &Mat44) -> (f32, bool) {
+fn water_plane(
+    object: &VulkanRenderObject,
+    world: &Mat44,
+    preparer: &dyn ScenePreparer,
+) -> (f32, bool) {
     let y = world_point(world, object.local_centroid())[1];
     let y = if object.material().params().emissive[3] > 1.5 {
         y.trunc()
     } else {
-        y
+        preparer.planar_reflection_height(y)
     };
     (y, super::water_reflection::uses_harbor_refraction(object))
 }
@@ -241,7 +245,7 @@ fn possible_reflections(
                     continue;
                 }
             }
-            let plane = water_plane(object, world);
+            let plane = water_plane(object, world, preparer);
             if !plane.0.is_finite() {
                 return None;
             }
@@ -1129,7 +1133,7 @@ impl FrameScratch {
                             nearest_water_dist_sq = dist_sq;
                             // Authored Prequel waterX2 stores its reflection plane as a
                             // signed integer. Keep the drawn water at its authored height.
-                            self.primary_water = Some(water_plane(vro, &world));
+                            self.primary_water = Some(water_plane(vro, &world, effective_preparer));
                         }
                         self.visible_for_prepare.push((vro.clone(), instance()));
                         self.transparent.push((
@@ -1395,7 +1399,16 @@ impl FrameScratch {
                 ) {
                     ReflectionRole::DeferredAfterSun => self.reflection_deferred_skin.push(obj),
                     ReflectionRole::Sky => self.reflection_sky.push(obj),
-                    ReflectionRole::World => non_deferred.push(obj),
+                    ReflectionRole::World if is_harbor => non_deferred.push(obj),
+                    // The simple planar pass consumes the regular color buckets,
+                    // not the separate harbor-only draw list.
+                    ReflectionRole::World => {
+                        if obj.material().key().blend == BlendMode::AlphaTest {
+                            self.reflection_cutout.push(obj);
+                        } else {
+                            self.reflection_opaque.push(obj);
+                        }
+                    }
                     ReflectionRole::Exclude => {}
                 }
             }
@@ -1590,9 +1603,12 @@ impl FrameScratch {
             None
         };
         let harbor_water_enabled = refl_policy.is_some_and(|p| p.use_harbor_target);
-        let has_harbor_refraction = harbor_water_enabled && has_harbor_refraction_material;
-        let refl_sun_enabled =
-            harbor_water_enabled && refl_policy.is_some_and(|p| p.use_sun_camera);
+        let has_water_refraction = if harbor_water_enabled {
+            has_harbor_refraction_material
+        } else {
+            refl_policy.is_some() && policy_preparer.wants_planar_refraction_snapshot()
+        };
+        let refl_sun_enabled = refl_policy.is_some_and(|p| p.use_sun_camera);
         let ctx = ScenePrepareContext {
             view_purpose,
             camera,
@@ -1636,7 +1652,7 @@ impl FrameScratch {
                 0
             },
             primary_water: self.primary_water,
-            has_harbor_refraction,
+            has_water_refraction,
             custom_fullscreen_effect,
             color_visibility_probe,
             shadow_tile_size,
@@ -1711,6 +1727,8 @@ impl FrameScratch {
                 && self.primary_water.is_some(),
             harbor_water_available: view_purpose == crate::rendering::ViewPurpose::Main
                 && harbor_water_enabled,
+            water_refraction_available: view_purpose == crate::rendering::ViewPurpose::Main
+                && (harbor_water_enabled || has_water_refraction),
             bloom_available: capabilities.supports_fullscreen_effects
                 && view_purpose == crate::rendering::ViewPurpose::Main
                 && lighting.bloom.is_some(),

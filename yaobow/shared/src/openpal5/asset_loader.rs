@@ -294,6 +294,28 @@ impl AssetLoader {
             .then(|| self.video_options.full_water_pass(force_full))
     }
 
+    pub(super) fn original_planar_reflection(
+        &self,
+    ) -> Option<(f32, radiance::scene::WaterReflectionScope)> {
+        (self.game == crate::GameType::PAL5
+            && std::env::var_os("YAOBOW_PAL5_REFLECTION_SCOPE").is_some_and(|v| v == "1"))
+        .then(|| reflection_quality_scope(self.video_options.reflection_quality))
+    }
+
+    pub(super) fn original_low_water_enabled(&self) -> bool {
+        self.original_planar_reflection().is_some()
+            && self.video_options.reflection_quality <= 1
+            && std::env::var_os("YAOBOW_PAL5_REFRACTION_SNAPSHOT").is_some_and(|v| v == "1")
+            && std::env::var_os("YAOBOW_PAL5_WATER_LOW").is_some_and(|v| v == "1")
+    }
+
+    pub(super) fn original_refraction_mask_enabled(&self, low_water: bool) -> bool {
+        self.game == crate::GameType::PAL5
+            && self.video_options.refraction
+            && (low_water
+                || std::env::var_os("YAOBOW_PAL5_REFRACTION_MASK").is_some_and(|v| v == "1"))
+    }
+
     pub(super) fn retail_grass_settings(&self) -> Option<(u32, u32)> {
         self.retail_pal5_scene.then_some((
             self.video_options.grass_dist,
@@ -1515,6 +1537,16 @@ impl Default for VideoOptions {
     }
 }
 
+fn reflection_quality_scope(quality: i32) -> (f32, radiance::scene::WaterReflectionScope) {
+    use radiance::scene::WaterReflectionScope::*;
+    match quality {
+        4.. => (1.0, Full),
+        3 => (0.75, Full),
+        2 => (0.50, TerrainOnly),
+        _ => (1.0, SkyOnly),
+    }
+}
+
 impl VideoOptions {
     fn for_prequel(self) -> Self {
         Self {
@@ -1578,38 +1610,17 @@ impl VideoOptions {
     }
 
     fn full_water_pass(&self, force_full: bool) -> super::water::FullWaterPass {
-        use radiance::scene::WaterReflectionScope;
-        if force_full || self.reflection_quality >= 4 {
-            super::water::FullWaterPass {
-                low_shader: false,
-                refraction_mask: force_full || self.refraction,
-                reflection_far_scale: 1.0,
-                reflection_scope: WaterReflectionScope::Full,
-            }
-        } else if self.reflection_quality == 3 {
-            // Retail `0x85d096`–`0x85d0ba`: full reflected world + `waterX2.psh` at `0.75×` far.
-            super::water::FullWaterPass {
-                low_shader: false,
-                refraction_mask: self.refraction,
-                reflection_far_scale: 0.75,
-                reflection_scope: WaterReflectionScope::Full,
-            }
-        } else if self.reflection_quality == 2 {
-            // Retail `0x85d0bc`–`0x85d0dc`, `0x85d2fd`: sky + terrain reflection at `0.50×` far, `waterX2.psh`.
-            super::water::FullWaterPass {
-                low_shader: false,
-                refraction_mask: self.refraction,
-                reflection_far_scale: 0.50,
-                reflection_scope: WaterReflectionScope::TerrainOnly,
-            }
+        let quality = if force_full {
+            4
         } else {
-            // Retail `0x73cab0`, `0x73fe83`, `0x85d1d0`: sky-only reflection, no mask clear, `waterX2Low.psh`.
-            super::water::FullWaterPass {
-                low_shader: true,
-                refraction_mask: false,
-                reflection_far_scale: 1.0,
-                reflection_scope: WaterReflectionScope::SkyOnly,
-            }
+            self.reflection_quality
+        };
+        let (reflection_far_scale, reflection_scope) = reflection_quality_scope(quality);
+        super::water::FullWaterPass {
+            low_shader: quality < 2,
+            refraction_mask: quality >= 2 && (force_full || self.refraction),
+            reflection_far_scale,
+            reflection_scope,
         }
     }
 

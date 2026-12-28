@@ -16,7 +16,8 @@ use super::render_pass::{RenderPass, SceneSplit};
 use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
 use super::water_reflection::{
-    HarborRefractionSnapshot, HarborWaterPass, WATER_REFLECTION_SIZE, WaterReflectionPass,
+    HarborReflectionPass, HarborRefractionPass, HarborRefractionSnapshot, WATER_REFLECTION_SIZE,
+    WaterCameraFrames, WaterReflectionPass, half_scene_extent, writes_planar_refraction_mask,
     writes_water_refraction_mask,
 };
 use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
@@ -82,9 +83,14 @@ pub struct SwapChain {
 
     /// Lazily-allocated 512×512 planar reflection pass for PAL5 water planes.
     /// Stays `None` until a scene draws a reflective water plane.
-    water_reflection: Option<WaterReflectionPass>,
-    harbor_water: Option<HarborWaterPass>,
-    harbor_water_unavailable: bool,
+    // Keep both extents alive until swapchain teardown: a previous view can still be in flight.
+    water_reflection: [Option<WaterReflectionPass>; 2],
+    planar_sky_camera_frames: Option<WaterCameraFrames>,
+    planar_sun_camera_frames: Option<WaterCameraFrames>,
+    harbor_reflection: Option<HarborReflectionPass>,
+    harbor_refraction: Option<HarborRefractionPass>,
+    harbor_reflection_unavailable: bool,
+    harbor_refraction_unavailable: bool,
     harbor_snapshot_unavailable: bool,
     color_visibility: Option<super::color_visibility::ColorVisibilityTarget>,
     light_scatter_unavailable: bool,
@@ -365,9 +371,13 @@ impl SwapChain {
             logical,
             bloom: None,
             fullscreen_ui: None,
-            water_reflection: None,
-            harbor_water: None,
-            harbor_water_unavailable: false,
+            water_reflection: [None, None],
+            planar_sky_camera_frames: None,
+            planar_sun_camera_frames: None,
+            harbor_reflection: None,
+            harbor_refraction: None,
+            harbor_reflection_unavailable: false,
+            harbor_refraction_unavailable: false,
             harbor_snapshot_unavailable: false,
             color_visibility: None,
             light_scatter: None,
@@ -528,7 +538,6 @@ impl SwapChain {
         let harbor_reflection_requested =
             water_reflection_ubo.is_some_and(|cameras| cameras.harbor);
         let harbor_refraction_requested = compiled.has_refraction_copy;
-        let harbor_requested = harbor_reflection_requested || harbor_refraction_requested;
         // Keep the offscreen path when the swapchain cannot supply the refraction blit.
         let scatter_needs_offscreen = scatter.is_some()
             && !self.light_scatter_unavailable
@@ -602,14 +611,12 @@ impl SwapChain {
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
-        if harbor_requested && self.harbor_water.is_none() && !self.harbor_water_unavailable {
-            let extent = self
-                .logical
-                .as_ref()
-                .map_or(self.capabilities.current_extent, |logical| {
-                    logical.logical_extent
-                });
-            match HarborWaterPass::new(
+        let extent = self.scene_extent();
+        if harbor_reflection_requested
+            && self.harbor_reflection.is_none()
+            && !self.harbor_reflection_unavailable
+        {
+            match HarborReflectionPass::new(
                 &self.instance,
                 self.physical_device,
                 self.device.clone(),
@@ -621,19 +628,60 @@ impl SwapChain {
                 self.images.len(),
                 extent,
             ) {
-                Ok(pass) => self.harbor_water = Some(pass),
+                Ok(pass) => {
+                    crate::perf::count("vulkan.harbor_reflection_allocations", 1);
+                    self.harbor_reflection = Some(pass);
+                }
                 Err(err) => {
-                    log::error!("Harbor water targets could not be created: {err}");
-                    self.harbor_water_unavailable = true;
+                    log::error!("Harbor reflection target could not be created: {err}");
+                    self.harbor_reflection_unavailable = true;
                 }
             }
         }
-        let harbor_reflection_active = harbor_reflection_requested && self.harbor_water.is_some();
-        let harbor_refraction_active = harbor_refraction_requested && self.harbor_water.is_some();
+        if harbor_refraction_requested
+            && self.harbor_refraction.is_none()
+            && !self.harbor_refraction_unavailable
+        {
+            match HarborRefractionPass::new(
+                &self.instance,
+                self.physical_device,
+                self.device.clone(),
+                &self.allocator,
+                &self.descriptor_manager,
+                &self.shadow_map,
+                self.format.format,
+                self.depth_format,
+                self.images.len(),
+                extent,
+            ) {
+                Ok(pass) => {
+                    crate::perf::count("vulkan.harbor_refraction_allocations", 1);
+                    self.harbor_refraction = Some(pass);
+                }
+                Err(err) => {
+                    log::error!("Harbor refraction target could not be created: {err}");
+                    self.harbor_refraction_unavailable = true;
+                }
+            }
+        }
+        let harbor_reflection_active =
+            harbor_reflection_requested && self.harbor_reflection.is_some();
+        let harbor_refraction_active =
+            harbor_refraction_requested && self.harbor_refraction.is_some();
+        let half_size_planar = water_reflection_ubo.is_some_and(|cameras| cameras.half_size_planar);
+        let planar_index = usize::from(half_size_planar);
         if water_reflection_ubo.is_some()
             && !harbor_reflection_active
-            && self.water_reflection.is_none()
+            && self.water_reflection[planar_index].is_none()
         {
+            let extent = if half_size_planar {
+                half_scene_extent(self.scene_extent())
+            } else {
+                vk::Extent2D {
+                    width: WATER_REFLECTION_SIZE,
+                    height: WATER_REFLECTION_SIZE,
+                }
+            };
             match WaterReflectionPass::new(
                 &self.instance,
                 self.physical_device,
@@ -644,19 +692,25 @@ impl SwapChain {
                 self.format.format,
                 self.depth_format,
                 self.images.len(),
-                vk::Extent2D {
-                    width: WATER_REFLECTION_SIZE,
-                    height: WATER_REFLECTION_SIZE,
-                },
+                extent,
             ) {
-                Ok(pass) => self.water_reflection = Some(pass),
+                Ok(pass) => {
+                    if half_size_planar {
+                        log::info!(
+                            "Vulkan half-size planar reflection target: {}x{}",
+                            extent.width,
+                            extent.height
+                        );
+                    }
+                    self.water_reflection[planar_index] = Some(pass);
+                }
                 Err(e) => log::error!("WaterReflectionPass creation failed: {e}"),
             }
         }
         let reflection = if harbor_reflection_active {
-            self.harbor_water.as_ref().map(|pass| &pass.reflection)
+            self.harbor_reflection.as_ref().map(|pass| &pass.reflection)
         } else {
-            self.water_reflection.as_ref()
+            self.water_reflection[planar_index].as_ref()
         };
         if water_reflection_ubo.is_some()
             && let Some(pass) = reflection
@@ -667,12 +721,50 @@ impl SwapChain {
                 pass.sampler(),
             );
         }
-        if harbor_refraction_active && let Some(pass) = &self.harbor_water {
+        if harbor_refraction_active && let Some(pass) = &self.harbor_refraction {
             self.descriptor_manager.write_water_refraction_binding(
                 per_frame_descriptor_set,
                 pass.refraction.color_view(image_index),
                 pass.refraction.sampler(),
             );
+        }
+        if reflection.is_some()
+            && let Some(cameras) = water_reflection_ubo.filter(|cameras| !cameras.harbor)
+        {
+            for (ubo, list, frames, label) in [
+                (
+                    cameras.sky.as_ref(),
+                    ReflectionListKind::ReflectionSky,
+                    &mut self.planar_sky_camera_frames,
+                    "sky",
+                ),
+                (
+                    cameras.sun.as_ref(),
+                    ReflectionListKind::ReflectionSun,
+                    &mut self.planar_sun_camera_frames,
+                    "sun",
+                ),
+            ] {
+                if ubo.is_some() && frames.is_none() && compiled.pre_scene_ops.iter().any(|op| {
+                    matches!(op, CompiledPreSceneOp::WaterReflection(pass) if pass.draws.iter().any(|draw| {
+                        draw.list == list && !draw.range.is_empty()
+                    }))
+                }) {
+                    *frames = Some(
+                        WaterCameraFrames::new(
+                            &self.allocator,
+                            self.descriptor_manager.clone(),
+                            &self.shadow_map,
+                            self.images.len(),
+                        )
+                        .map_err(|error| {
+                            log::error!("Failed to create planar reflection {label} camera: {error}");
+                            vk::Result::ERROR_INITIALIZATION_FAILED
+                        })?,
+                    );
+                    log::info!("Vulkan planar reflection uses a separate {label} camera");
+                }
+            }
         }
 
         let begin_info = vk::CommandBufferBeginInfo::default()
@@ -726,9 +818,10 @@ impl SwapChain {
                 }
                 CompiledPreSceneOp::WaterReflection(refl_pass) => {
                     if let Some(cameras) = water_reflection_ubo {
-                        let (sky_ds, sun_ds) =
-                            if harbor_reflection_active {
-                                self.harbor_water.as_mut().map_or((None, None), |pass| {
+                        let (sky_ds, sun_ds) = if harbor_reflection_active {
+                            self.harbor_reflection
+                                .as_mut()
+                                .map_or((None, None), |pass| {
                                     (
                                         cameras.sky.as_ref().map(|ubo| {
                                             pass.sky_camera_frames.write(image_index, ubo)
@@ -738,13 +831,26 @@ impl SwapChain {
                                         }),
                                     )
                                 })
-                            } else {
-                                (None, None)
-                            };
-                        let reflection = if harbor_reflection_active {
-                            self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
+                        } else if !cameras.harbor {
+                            (
+                                self.planar_sky_camera_frames
+                                    .as_mut()
+                                    .zip(cameras.sky.as_ref())
+                                    .map(|(frames, ubo)| frames.write(image_index, ubo)),
+                                self.planar_sun_camera_frames
+                                    .as_mut()
+                                    .zip(cameras.sun.as_ref())
+                                    .map(|(frames, ubo)| frames.write(image_index, ubo)),
+                            )
                         } else {
-                            self.water_reflection.as_mut()
+                            (None, None)
+                        };
+                        let reflection = if harbor_reflection_active {
+                            self.harbor_reflection
+                                .as_mut()
+                                .map(|pass| &mut pass.reflection)
+                        } else {
+                            self.water_reflection[planar_index].as_mut()
                         };
                         if let Some(refl) = reflection {
                             let refl_ds = refl.update_ubo(image_index, &cameras.world);
@@ -787,7 +893,7 @@ impl SwapChain {
                                 },
                             );
                             let pipelines = if harbor_reflection_active {
-                                &mut self.harbor_water.as_mut().unwrap().scene_pipelines
+                                &mut self.harbor_reflection.as_mut().unwrap().scene_pipelines
                             } else {
                                 &mut self.pipeline_manager
                             };
@@ -1438,7 +1544,7 @@ impl SwapChain {
         {
             return None;
         }
-        let harbor = self.harbor_water.as_mut()?;
+        let harbor = self.harbor_refraction.as_mut()?;
         let index = if let Some(index) = harbor
             .snapshots
             .iter()
@@ -1499,7 +1605,7 @@ impl SwapChain {
         let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
         let device = self.device.as_ref();
         let shadow_pass = snapshot.map_or(target.render_pass, |(index, _)| {
-            self.harbor_water.as_ref().unwrap().snapshots[index]
+            self.harbor_refraction.as_ref().unwrap().snapshots[index]
                 .scene
                 .render_pass()
                 .vk_render_pass()
@@ -1584,7 +1690,7 @@ impl SwapChain {
             return;
         };
         crate::perf::count("vulkan.harbor_refraction_snapshot", 1);
-        let harbor = self.harbor_water.as_mut().unwrap();
+        let harbor = self.harbor_refraction.as_mut().unwrap();
         let capture = &mut harbor.snapshots[index];
         begin_scene(capture.scene.render_pass().vk_render_pass(), clear_values);
         Self::bind_scene_set(
@@ -1623,14 +1729,21 @@ impl SwapChain {
             device,
             &mut capture.mask,
             command,
-            after_draws
-                .into_iter()
-                .filter(|obj| writes_water_refraction_mask(obj)),
+            after_draws.into_iter().filter(|obj| {
+                if writes_planar_refraction_mask(obj) {
+                    crate::perf::count("vulkan.planar_refraction_mask_draws", 1);
+                    true
+                } else {
+                    writes_water_refraction_mask(obj)
+                }
+            }),
             draws,
         );
         device.cmd_end_render_pass(command);
 
-        harbor.downsample_refraction(command, image, target.color, rect);
+        harbor
+            .refraction
+            .downsample_scene_color(command, image, target.color, rect);
 
         let capture = &mut harbor.snapshots[index];
         begin_scene(capture.resume.vk_render_pass(), &[]);
@@ -1826,7 +1939,7 @@ impl SwapChain {
         draws: &DrawFrame,
         clear_values: &[vk::ClearValue],
     ) {
-        let pass = self.harbor_water.as_mut().unwrap();
+        let pass = self.harbor_refraction.as_mut().unwrap();
         let target = &mut pass.refraction;
         let per_frame = target.update_ubo(image, ubo);
         let extent = target.extent;
