@@ -1,6 +1,7 @@
 use super::{
-    ControlKind, ScrollBarPart, ThumbVisual, UiPointer, UiRect,
+    ControlKind, ScrollBarPart, ThumbVisual, UiRect,
     surface::{UiSurface, draw_visual},
+    tree::WidgetInput,
 };
 
 /// Geometry and hover sampled before the scrollbar advances. The thumb is
@@ -74,7 +75,7 @@ impl ScrollBarFrame {
         rect: UiRect,
         scale: f32,
         enabled: bool,
-        pointer: UiPointer,
+        input: WidgetInput,
     ) -> Self {
         let ControlKind::ScrollBar {
             vertical,
@@ -142,10 +143,10 @@ impl ScrollBarFrame {
             range,
             enabled,
             thumb_hovered: false,
-            up_hovered: enabled && end > 0.0 && up.is_some() && pointer.over(up_rect),
-            down_hovered: enabled && end > 0.0 && down.is_some() && pointer.over(down_rect),
+            up_hovered: enabled && end > 0.0 && up.is_some() && input.over(up_rect),
+            down_hovered: enabled && end > 0.0 && down.is_some() && input.over(down_rect),
         };
-        frame.thumb_hovered = enabled && pointer.over(frame.thumb_rect(*value));
+        frame.thumb_hovered = enabled && input.over(frame.thumb_rect(*value));
         frame
     }
 
@@ -183,7 +184,7 @@ impl ScrollBarFrame {
     pub(super) fn update(
         &self,
         kind: &mut ControlKind,
-        pointer: UiPointer,
+        input: WidgetInput,
         dt: f32,
     ) -> Option<u32> {
         let ControlKind::ScrollBar {
@@ -201,11 +202,12 @@ impl ScrollBarFrame {
         else {
             unreachable!("scrollbar interaction requires a scrollbar");
         };
-        let cursor = if self.vertical { pointer.y } else { pointer.x };
+        let cursor = if self.vertical { input.y } else { input.x };
         let thumb_pos = self.thumb_pos(*value);
-        if !self.enabled || !pointer.down {
+        if !self.enabled || !input.held {
             *active_part = None;
-        } else if pointer.clicked {
+        } else if input.pressed {
+            *active_part = None;
             if self.thumb_hovered {
                 *active_part = Some(ScrollBarPart::Thumb);
                 *thumb_start = (cursor, *value);
@@ -216,7 +218,7 @@ impl ScrollBarFrame {
                 *repeat_timer = 0.3;
                 *value = (*value + dir as f32 * (*step).max(1.0)).clamp(*min, *max);
                 return *click_sound;
-            } else if pointer.over(self.rect) {
+            } else if input.over(self.rect) {
                 let dir = if cursor < thumb_pos { -1 } else { 1 };
                 *active_part = Some(ScrollBarPart::Page(dir));
                 *repeat_timer = 0.3;
@@ -251,7 +253,7 @@ impl ScrollBarFrame {
                     } else {
                         UiRect::new(start, rect.y, span, rect.height)
                     };
-                    if !pointer.over(page_rect) {
+                    if !input.over(page_rect) {
                         return None;
                     }
                     (dir, *page)
@@ -356,7 +358,14 @@ mod tests {
             track_cross: None,
             thumb_cross: None,
         };
-        let press = UiPointer::new([10.0, 95.0], true, true);
+        let press = WidgetInput {
+            x: 10.0,
+            y: 95.0,
+            hovered: true,
+            pressed: true,
+            held: true,
+            double_clicked: false,
+        };
         let frame = ScrollBarFrame::new(&bar, frame_rect, 1.0, true, press);
         assert_eq!(frame.update(&mut bar, press, 0.2), Some(5));
 
@@ -369,7 +378,10 @@ mod tests {
         ];
         assert_eq!(surface.ops(), [&one_paint[..], &one_paint[..]].concat());
 
-        let held = UiPointer::new([10.0, 95.0], true, false);
+        let held = WidgetInput {
+            pressed: false,
+            ..press
+        };
         let frame = ScrollBarFrame::new(&bar, frame_rect, 1.0, true, held);
         assert_eq!(frame.update(&mut bar, held, 0.2), None);
         assert!(matches!(bar, ControlKind::ScrollBar { value: 10.0, .. }));

@@ -1,6 +1,5 @@
-use super::{
-    ControlKind, ListBoxRow, UiEvent, UiNode, UiPointer, UiRect, UiSurface, render_list_box,
-};
+use super::tree::WidgetInput;
+use super::{ControlKind, ListBoxRow, UiEvent, UiNode, UiRect, UiSurface, render_list_box};
 
 pub(super) struct ListBoxFrame {
     rect: UiRect,
@@ -18,7 +17,7 @@ impl ListBoxFrame {
         node: &mut UiNode,
         rect: UiRect,
         scale: f32,
-        pointer: UiPointer,
+        input: WidgetInput,
         events: &mut Vec<UiEvent>,
     ) -> Self {
         let ControlKind::ListBox {
@@ -65,12 +64,12 @@ impl ListBoxFrame {
         if node.enabled {
             let hovered = frame
                 .rows()
-                .find_map(|(index, bounds)| pointer.over(bounds).then_some(index));
+                .find_map(|(index, bounds)| input.over(bounds).then_some(index));
             frame.hovered = hovered;
         }
 
         if let Some(row) = frame.hovered {
-            if pointer.clicked {
+            if input.pressed {
                 if let Some(sound_id) = *click_sound {
                     events.push(UiEvent::SoundRequested { sound_id });
                 }
@@ -83,8 +82,8 @@ impl ListBoxFrame {
                     });
                 }
             }
-            if (pointer.clicked && *activate_on_click)
-                || (pointer.double_clicked && !*activate_on_click)
+            if (input.pressed && *activate_on_click)
+                || (input.double_clicked && !*activate_on_click)
             {
                 *selected = Some(row);
                 events.push(UiEvent::ListActivated {

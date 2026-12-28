@@ -640,7 +640,7 @@ fn paint_load(
             .enumerate()
         {
             node.enabled = slots.is_some();
-            node.id = LOAD_SLOT + (page * LOAD_PAGE_SIZE + first + row as i32 + 1) as u32;
+            node.binding_key = Some((page * LOAD_PAGE_SIZE + first + row as i32 + 1) as u64);
         }
         for arrow in area.children.iter_mut().skip(LOAD_VISIBLE_ROWS as usize) {
             arrow.enabled = slots.is_some();
@@ -732,8 +732,10 @@ fn paint_load(
             UiEvent::Clicked { id: LOAD_DOWN, .. } => {
                 state.borrow_mut().first = (first + 1).min(LOAD_LAST_FIRST)
             }
-            UiEvent::Clicked { id, .. } if id > LOAD_SLOT => {
-                let slot = (id - LOAD_SLOT) as i32;
+            UiEvent::Clicked { id, .. }
+                if let Some(slot) = tree.node(id).and_then(|node| node.binding_key) =>
+            {
+                let slot = slot as i32;
                 let row = (slot - 1) % LOAD_PAGE_SIZE;
                 state
                     .borrow_mut()
