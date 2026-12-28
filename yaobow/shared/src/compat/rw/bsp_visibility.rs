@@ -1,17 +1,16 @@
 //! RenderWare world BSP sector visibility tree.
 //!
-//! Lightweight BSP used by deferred world effects, separate from the static
-//! geometry and its tight mesh bounds.
+//! Lightweight BSP with loose visibility bounds, separate from draw geometry.
 
 use radiance::{
     math::{BoundingSphere, aabb_visible},
     scene::{Camera, Frustum},
 };
 
-/// Lightweight BSP used by deferred world effects, separate from the static
-/// geometry and its tight mesh bounds.
 pub enum BspVisibility {
     Leaf {
+        /// Zero-based index in authored left-to-right leaf order, including empty leaves.
+        ordinal: usize,
         min: [f32; 3],
         max: [f32; 3],
     },
@@ -85,6 +84,63 @@ impl<'a> BspView<'a> {
         self.first_visible_tie_in(self.tree, sphere, 0, 0)
     }
 
+    pub(crate) fn visible_leaf_ordinals(&self) -> Vec<usize> {
+        fn visit(view: &BspView<'_>, node: &BspVisibility, leaves: &mut Vec<usize>) {
+            match node {
+                BspVisibility::Leaf { ordinal, min, max } => {
+                    if aabb_visible(*min, *max, view.frustum) {
+                        leaves.push(*ordinal);
+                    }
+                }
+                BspVisibility::Split { .. } => {
+                    for (child, visible) in view.view_branches(node, None) {
+                        if visible {
+                            visit(view, child, leaves);
+                        }
+                    }
+                }
+            }
+        }
+        let mut leaves = Vec::new();
+        visit(self, self.tree, &mut leaves);
+        leaves
+    }
+
+    fn view_branches<'b>(
+        &self,
+        node: &'b BspVisibility,
+        sphere: Option<BoundingSphere>,
+    ) -> [(&'b BspVisibility, bool); 2] {
+        let BspVisibility::Split {
+            axis,
+            split,
+            left_max,
+            right_min,
+            left,
+            right,
+        } = node
+        else {
+            unreachable!("view branches require a BSP split");
+        };
+        let axis = *axis;
+        let camera_visits_left = self.min[axis] < *left_max;
+        let camera_visits_right = !camera_visits_left || self.max[axis] > *right_min;
+        let left = (
+            left.as_ref(),
+            camera_visits_left && sphere.is_none_or(|s| s.center[axis] - s.radius < *left_max),
+        );
+        let right = (
+            right.as_ref(),
+            camera_visits_right && sphere.is_none_or(|s| s.center[axis] + s.radius > *right_min),
+        );
+        // Streamed worlds default to visiting the far side first.
+        if self.eye[axis] > *split {
+            [left, right]
+        } else {
+            [right, left]
+        }
+    }
+
     fn first_visible_tie_in(
         &self,
         node: &'a BspVisibility,
@@ -93,34 +149,10 @@ impl<'a> BspView<'a> {
         depth: u32,
     ) -> Option<(&'a BspVisibility, Option<u64>)> {
         match node {
-            BspVisibility::Leaf { min, max } => aabb_visible(*min, *max, self.frustum)
+            BspVisibility::Leaf { min, max, .. } => aabb_visible(*min, *max, self.frustum)
                 .then_some((node, (depth <= u64::BITS).then_some(path))),
-            BspVisibility::Split {
-                axis,
-                split,
-                left_max,
-                right_min,
-                left,
-                right,
-            } => {
-                let center = sphere.center[*axis];
-                let camera_visits_left = self.min[*axis] < *left_max;
-                let camera_visits_right = !camera_visits_left || self.max[*axis] > *right_min;
-                let left = (
-                    left,
-                    camera_visits_left && center - sphere.radius < *left_max,
-                );
-                let right = (
-                    right,
-                    camera_visits_right && center + sphere.radius > *right_min,
-                );
-                // Streamed worlds default to visiting the far side first.
-                let branches = if self.eye[*axis] > *split {
-                    [left, right]
-                } else {
-                    [right, left]
-                };
-                branches
+            BspVisibility::Split { .. } => {
+                self.view_branches(node, Some(sphere))
                     .into_iter()
                     .enumerate()
                     .find_map(|(rank, (child, tied))| {
@@ -154,10 +186,12 @@ mod tests {
             left_max: 0.0,
             right_min: 0.0,
             left: Box::new(BspVisibility::Leaf {
+                ordinal: 0,
                 min: [-3.0, -2.0, -2.0],
                 max: [0.0, 2.0, 2.0],
             }),
             right: Box::new(BspVisibility::Leaf {
+                ordinal: 1,
                 min: [0.0, -2.0, -2.0],
                 max: [3.0, 2.0, 2.0],
             }),
@@ -194,8 +228,9 @@ mod tests {
 
     #[test]
     fn first_tie_uses_streamed_far_side_order_and_actual_split() {
-        let leaf = |min, max| {
+        let leaf = |ordinal, min, max| {
             Box::new(BspVisibility::Leaf {
+                ordinal,
                 min: [min, -2.0, -2.0],
                 max: [max, 2.0, 2.0],
             })
@@ -205,8 +240,8 @@ mod tests {
             split: -0.5,
             left_max: 1.0,
             right_min: -1.0,
-            left: leaf(-3.0, 1.0),
-            right: leaf(-1.0, 3.0),
+            left: leaf(0, -3.0, 1.0),
+            right: leaf(1, -1.0, 3.0),
         };
         let BspVisibility::Split { left, right, .. } = &tree else {
             unreachable!();
@@ -230,6 +265,10 @@ mod tests {
                 view.first_visible_tie(sphere).unwrap().0,
                 expected.as_ref()
             ));
+            assert_eq!(
+                view.visible_leaf_ordinals(),
+                if x > -0.5 { [0, 1] } else { [1, 0] }
+            );
             let sector = |x| {
                 view.first_visible_tie(BoundingSphere {
                     center: [x, 0.0, 0.0],

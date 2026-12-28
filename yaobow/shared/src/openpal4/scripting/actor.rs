@@ -380,6 +380,8 @@ fn set_script_actor_pose(actor: &ComRc<IEntity>, position: Vec3, yaw: f32) {
     let mut transform = transform.borrow_mut();
     transform.set_position(&position);
     publish_script_absolute_yaw(&mut transform, yaw);
+    #[cfg(vulkan)]
+    crate::openpal4::field_order::mark_holder_write(actor);
 }
 
 #[test]

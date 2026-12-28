@@ -30,6 +30,8 @@ pub mod effect_dust_tasks;
 pub mod effect_particles;
 pub mod effect_tasks;
 mod field_clip;
+#[cfg(vulkan)]
+pub(crate) mod field_order;
 mod field_pet;
 mod final_movie;
 mod flat_motion;

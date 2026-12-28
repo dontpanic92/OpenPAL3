@@ -413,6 +413,122 @@ impl DffMaterialDraw {
 }
 
 #[cfg(feature = "pal4")]
+pub(crate) struct Pal4GobTexture<'a> {
+    original: &'a dyn TextureResolver,
+    key: &'a str,
+    binding: String,
+    bytes: Vec<u8>,
+}
+
+#[cfg(feature = "pal4")]
+impl<'a> Pal4GobTexture<'a> {
+    pub(crate) fn bind(
+        vfs: &MiniFs,
+        model: &Path,
+        original: &'a dyn TextureResolver,
+        chunks: &mut [Clump],
+        key: &'a str,
+    ) -> anyhow::Result<Option<Self>> {
+        use common::store_ext::StoreExt2;
+        use fileformats::rwbs::material::Texture;
+
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let [clump] = chunks else {
+            // The keyed retail assets surveyed all contain one streamed clump.
+            return Ok(None);
+        };
+        let Some(base) = pal4_reflection::clump_base_texture(clump) else {
+            return Ok(None);
+        };
+        // The GOB wrapper compares against the constructor's base stem before it opens a replacement.
+        if base.name.is_empty()
+            || pal4_reflection::texture_stem(original.source_texture_name(&base.name)) == Some(key)
+            || decode_texture(vfs, model, &base.name, original).is_none()
+            || !pal4_reflection::clump_textures_match(clump, vfs, model, original, &base.name)?
+        {
+            return Ok(None);
+        }
+        let key_path = Path::new(key);
+        anyhow::ensure!(
+            !key.contains(['\\', '/', ':', '\0'])
+                && matches!(
+                    key_path.components().next(),
+                    Some(std::path::Component::Normal(_))
+                ),
+            "invalid secondary texture key {key:?}"
+        );
+        let folder = model.parent().context("missing model folder")?;
+        let bytes = ["dds", "png"]
+            .into_iter()
+            .find_map(|extension| {
+                let path = folder.join(format!("{key}.{extension}"));
+                match vfs.read_to_end(&path) {
+                    Ok(bytes) if decode_texture_bytes(&bytes).is_some() => Some(bytes),
+                    Ok(_) => {
+                        log::warn!("Failed to decode PAL4 GOB texture {path:?}");
+                        None
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        log::warn!("Failed to read PAL4 GOB texture {path:?}: {error}");
+                        None
+                    }
+                }
+            })
+            .with_context(|| format!("unresolved secondary texture {key:?}"))?;
+
+        let binding = format!("pal4-gob-secondary:{}:{key}", folder.display());
+        let replacement = Texture {
+            name: binding.clone(),
+            filter_mode: 2,
+            address_mode_u: 1,
+            address_mode_v: 1,
+            ..Default::default()
+        };
+        for atomic in &clump.atomics {
+            for material in &mut clump.geometries[atomic.geometry as usize].materials {
+                material.texture = Some(replacement.clone());
+            }
+        }
+        Ok(Some(Self {
+            original,
+            key,
+            binding,
+            bytes,
+        }))
+    }
+}
+
+#[cfg(feature = "pal4")]
+impl TextureResolver for Pal4GobTexture<'_> {
+    fn source_texture_name<'a>(&'a self, name: &'a str) -> &'a str {
+        if name == self.binding {
+            self.key
+        } else {
+            self.original.source_texture_name(name)
+        }
+    }
+
+    fn sampler_override(&self, name: &str) -> Option<SamplerDef> {
+        if name == self.binding {
+            Some(super::PAL4_RESOURCE_TEXTURE_SAMPLER)
+        } else {
+            self.original.sampler_override(name)
+        }
+    }
+
+    fn resolve_texture(&self, vfs: &MiniFs, model: &Path, name: &str) -> Option<Vec<u8>> {
+        if name == self.binding {
+            Some(self.bytes.clone())
+        } else {
+            self.original.resolve_texture(vfs, model, name)
+        }
+    }
+}
+
+#[cfg(feature = "pal4")]
 pub(crate) fn create_pal4_weapon_from_dff_chunks(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
@@ -710,6 +826,10 @@ impl TextureResolver for Pal4DffTextures<'_> {
     fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
         self.0.resolve_texture(vfs, path, name)
     }
+
+    fn sampler_override(&self, name: &str) -> Option<SamplerDef> {
+        self.0.sampler_override(name)
+    }
 }
 
 fn load_clump(
@@ -743,6 +863,33 @@ fn load_clump(
     let reflection = None;
     let atomic_ordinals = if hooks.uses_eft_bin_mesh() && single_clump {
         deferred_atomic_ordinals(chunk)
+    } else {
+        None
+    };
+    #[cfg(all(feature = "pal4", vulkan))]
+    let field_clump = if hooks == DffHooks::Pal4Object && single_clump {
+        let mut occupied = vec![false; chunk.frames.len()];
+        let rigid_unique_frames = chunk.atomics.iter().all(|atomic| {
+            let frame = atomic.frame as usize;
+            occupied
+                .get_mut(frame)
+                .is_some_and(|seen| !std::mem::replace(seen, true))
+                && chunk
+                    .geometries
+                    .get(atomic.geometry as usize)
+                    .is_some_and(|geometry| geometry_skin(geometry).is_none())
+                && !is_billboard_frame(frame_prt(&chunk.frames[frame]).as_deref())
+        });
+        if rigid_unique_frames {
+            deferred_atomic_ordinals(chunk).map(|ordinals| {
+                (
+                    Rc::new(crate::openpal4::field_order::FieldClump::default()),
+                    ordinals,
+                )
+            })
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1013,6 +1160,8 @@ fn load_clump(
         });
     let mut helper_only =
         single_clump && config.hide_pal5_percent_helpers && !chunk.atomics.is_empty();
+    #[cfg(all(feature = "pal4", vulkan))]
+    let mut has_field_draw = false;
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
         #[cfg(feature = "pal4")]
         if matches!(hooks, DffHooks::Pal4FieldActor) {
@@ -1231,6 +1380,8 @@ fn load_clump(
                 .map(|ordinals| ordinals[atomic_index])
         })
         .flatten();
+        #[cfg(all(feature = "pal4", vulkan))]
+        let field_entity = field_clump.as_ref().map(|_| entity.clone());
         let captures = || {
             captures
                 .iter()
@@ -1278,6 +1429,16 @@ fn load_clump(
                 capture.set(Some(draw.clone()));
             }
         }
+        #[cfg(all(feature = "pal4", vulkan))]
+        if let Some((clump, ordinals)) = &field_clump
+            && let Some(field_entity) = field_entity
+            && field_entity
+                .get_component(IStaticMeshComponent::uuid())
+                .is_some()
+        {
+            clump.attach(field_entity.inner::<CoreEntity>(), ordinals[atomic_index]);
+            has_field_draw = true;
+        }
 
         if billboard {
             attach_billboard(None);
@@ -1285,6 +1446,12 @@ fn load_clump(
     }
     if helper_only {
         parent.add_tag(PAL5_HIDDEN_HELPER_MODEL_TAG);
+    }
+    #[cfg(all(feature = "pal4", vulkan))]
+    if let Some((clump, _)) = field_clump
+        && has_field_draw
+    {
+        parent.inner::<CoreEntity>().set_user_data(Some(clump));
     }
 }
 
@@ -1585,6 +1752,7 @@ fn create_foliage_geometry(
         Some(shadow_alpha_ref),
         true,
         false,
+        None,
         None,
         None,
         None,
@@ -2002,6 +2170,7 @@ fn create_geometry(
         geometry_reflection,
         (pal4_ordinary_prop && light).then_some(geometry.flags),
         face_draw,
+        None,
     );
     let target = &geometry.morph_targets[0];
     let sphere = radiance::math::BoundingSphere {
@@ -2307,6 +2476,7 @@ pub(crate) fn create_geometry_internal(
     reflection: Option<GeometryReflection<'_>>,
     _pal4_lit_prop_flags: Option<fileformats::rwbs::FormatFlag>,
     face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
+    draw_packets: Option<Vec<(u16, Vec<u32>)>>,
 ) {
     let bump = match reflection.as_ref() {
         Some(GeometryReflection::Bump(bump, tangents, modulate)) => {
@@ -2370,7 +2540,6 @@ pub(crate) fn create_geometry_internal(
         ]);
     }
 
-    let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
     let atomic_state = pal5_material_rules.then(|| pal5_atomic_state(materials));
     let normal_program = if cfg!(not(vita)) && pal5_skin_bump {
         atomic_state.unwrap_or_default().skin_bump_program()
@@ -2409,14 +2578,25 @@ pub(crate) fn create_geometry_internal(
         indices: Vec<u32>,
     }
 
-    for t in triangles {
-        let group_idx = match material_to_indices
-            .iter()
-            .position(|(m, _)| *m == t.material)
-        {
-            Some(idx) => idx,
-            None => {
-                let material = &materials[t.material as usize];
+    let draw_packets = draw_packets.unwrap_or_else(|| {
+        let mut packets: Vec<(u16, Vec<u32>)> = Vec::new();
+        for t in triangles {
+            let index = packets
+                .iter()
+                .position(|(material, _)| *material == t.material)
+                .unwrap_or_else(|| {
+                    packets.push((t.material, Vec::new()));
+                    packets.len() - 1
+                });
+            packets[index].1.extend(t.index.map(u32::from));
+        }
+        packets
+    });
+    let material_to_indices: Vec<_> = draw_packets
+        .into_iter()
+        .map(|(material_id, indices)| {
+            let md = {
+                let material = &materials[usize::from(material_id)];
                 // RenderWare DFF carries blend info implicitly: the
                 // material's RGBA `color` alpha byte signals translucency
                 // and the texture's own alpha channel separates
@@ -2554,7 +2734,7 @@ pub(crate) fn create_geometry_internal(
                         MaterialDef::builder(program)
                             .textures_with_samplers(
                                 vec![texture_def],
-                                vec![rw_sampler_def(texture)],
+                                vec![resolved_dff_sampler(texture, texture_resolver)],
                             )
                             .blend(BlendMode::AlphaBlend)
                             .params(params)
@@ -2843,22 +3023,17 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_params(params);
                 }
 
-                material_to_indices.push((
-                    t.material,
-                    MaterialGroupedIndices {
-                        material: md,
-                        indices: vec![],
-                    },
-                ));
-                material_to_indices.len() - 1
-            }
-        };
-
-        let group = &mut material_to_indices[group_idx].1;
-        group.indices.push(t.index[0] as u32);
-        group.indices.push(t.index[1] as u32);
-        group.indices.push(t.index[2] as u32);
-    }
+                md
+            };
+            (
+                material_id,
+                MaterialGroupedIndices {
+                    material: md,
+                    indices,
+                },
+            )
+        })
+        .collect();
 
     let mut shared_tangents = None;
     let face_slot = face_draw.and_then(|_| {
@@ -3416,7 +3591,10 @@ fn load_dual_uv_material(
     MaterialDef::builder(&TEXTURED_DUAL_UV_PROGRAM)
         .textures_with_samplers(
             textures,
-            vec![rw_sampler_def(primary), rw_sampler_def(secondary)],
+            vec![
+                resolved_dff_sampler(primary, resolver),
+                rw_sampler_def(secondary),
+            ],
         )
         .blend(BlendMode::Additive)
         .cull(CullMode::None)
@@ -3437,7 +3615,7 @@ fn load_material_texture(
     normal_maps: bool,
     normal_program: &'static radiance::rendering::ProgramDesc,
 ) -> MaterialDef {
-    let sampler = rw_sampler_def(texture);
+    let sampler = resolved_dff_sampler(texture, texture_resolver);
     if texture_resolver.uses_pal4_dds_reader()
         && (!dynamic_lighting || (!normal_maps && explicit_bump.is_none()))
     {
@@ -3792,7 +3970,7 @@ fn load_pal4_ordinary_lit_material(
             (
                 texture.name.as_str(),
                 load_pal4_texture(texture, request, vfs, path, resolver, true)?,
-                rw_sampler_def(texture),
+                resolved_dff_sampler(texture, resolver),
             )
         }
         None if skin => (
@@ -3910,6 +4088,15 @@ fn load_lightmap_material_pair(
             .params(params)
             .build(),
     )
+}
+
+fn resolved_dff_sampler(
+    texture: &fileformats::rwbs::material::Texture,
+    resolver: &dyn TextureResolver,
+) -> SamplerDef {
+    resolver
+        .sampler_override(&texture.name)
+        .unwrap_or_else(|| rw_sampler_def(texture))
 }
 
 pub(crate) fn rw_sampler_def(texture: &fileformats::rwbs::material::Texture) -> SamplerDef {
@@ -4246,6 +4433,7 @@ mod lightmap_cache_key_tests {
                     foliage_shadow,
                     generated,
                     !generated,
+                    None,
                     None,
                     None,
                     None,
@@ -5258,6 +5446,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 None,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();
@@ -5347,6 +5536,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 None,
+                None,
             );
             let children = entity.children();
             assert_eq!(children.len(), expected_children);
@@ -5420,6 +5610,7 @@ mod lightmap_cache_key_tests {
                 None,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -5791,6 +5982,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 None,
+                None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();
@@ -5815,6 +6007,263 @@ mod lightmap_cache_key_tests {
                 0xff19_324b_u32.to_ne_bytes()
             );
         }
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original Q01 BSP; set PAL4_ASSET_ROOT"]
+    fn stock_q01_bsp_meshes_keep_draw_packet_order() {
+        use crate::loaders::bsp::BspDrawSectorBounds;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let config = DffLoaderConfig {
+            bsp_material_mode: Some(BspMaterialMode::Diffuse),
+            ..DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver)
+        };
+        let world = super::super::bsp::create_entity_from_bsp_model(
+            &factory,
+            &vfs,
+            "/gamedata/Q01/q01/Q01/Q01.bsp",
+            "Q01".into(),
+            &config,
+        )
+        .unwrap();
+        let leaves = world.children();
+        assert_eq!(leaves.len(), 84);
+        for (ordinal, owner) in leaves.iter().enumerate() {
+            assert_eq!(
+                owner
+                    .inner::<CoreEntity>()
+                    .user_data::<BspDrawSectorBounds>()
+                    .unwrap()
+                    .ordinal,
+                ordinal
+            );
+        }
+        let leaf = leaves[56]
+            .get_component(IStaticMeshComponent::uuid())
+            .unwrap();
+        let packets = leaf.inner::<StaticMeshComponent>().get_geometries();
+        assert_eq!(packets.len(), 16);
+        assert_eq!(packets[0].indices.len(), 9);
+        assert_eq!(packets[1].indices.len(), 24);
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original PAL4 GOB assets; set PAL4_ASSET_ROOT"]
+    fn pal4_gob_secondary_preserves_default_and_selects_pickup_companion() {
+        use crate::loaders::{PAL4_RESOURCE_TEXTURE_SAMPLER, Pal4TextureResolver};
+        use common::store_ext::StoreExt2;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let q01 = "/gamedata/Q01/q01/Q01/A.dff";
+        let pickup = "/gamedata/PALObject/CKA/CKA.dff";
+        for (model, key, file, original, program, expected_draws) in [
+            (q01, "t03", "t03.dds", "t03", None, 3),
+            (
+                pickup,
+                "CKA1",
+                "CKA1.png",
+                "CKA1",
+                Some(&crate::programs::PAL4_ENVIRONMENT_PROGRAM),
+                1,
+            ),
+            (
+                pickup,
+                "missing-secondary",
+                "CKA1.png",
+                "CKA1",
+                Some(&crate::programs::PAL4_ENVIRONMENT_PROGRAM),
+                1,
+            ),
+            (
+                pickup,
+                "CKA10",
+                "CKA10.png",
+                "CKA1",
+                Some(&crate::programs::PAL4_BUMP_REFLECTION_PROGRAM),
+                1,
+            ),
+        ] {
+            let path = Path::new(model);
+            let mut chunks = read_dff_model(&vfs, path).unwrap();
+            let expected =
+                decode_texture_bytes(&vfs.read_to_end(path.with_file_name(file)).unwrap()).unwrap();
+            let primary = pal4_reflection::clump_base_texture(&chunks[0]).unwrap();
+            assert_eq!(primary.name, original);
+            if key == "CKA10" {
+                assert_ne!(
+                    decode_texture(&vfs, path, original, &Pal4TextureResolver).unwrap(),
+                    expected
+                );
+            }
+            let authored_sampler = rw_sampler_def(primary);
+            let result = Pal4GobTexture::bind(&vfs, path, &Pal4TextureResolver, &mut chunks, key);
+            assert_eq!(result.is_err(), key == "missing-secondary");
+            let binding = result.ok().flatten();
+            assert_eq!(binding.is_some(), key == "CKA10");
+            let (resolver, sampler): (&dyn TextureResolver, _) = if let Some(binding) = &binding {
+                (binding, PAL4_RESOURCE_TEXTURE_SAMPLER)
+            } else {
+                (&Pal4TextureResolver, authored_sampler)
+            };
+            let entity = create_pal4_object_entity_from_dff_chunks(
+                &factory,
+                &vfs,
+                path,
+                key.into(),
+                &DffLoaderConfig::new(resolver),
+                &chunks,
+            );
+            let mut entities = vec![entity];
+            let mut draws = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                    for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
+                        assert_eq!(geometry.material.samplers()[0], sampler);
+                        if let Some(program) = program {
+                            assert_eq!(geometry.material.program(), program);
+                        }
+                        if key == "CKA10" {
+                            assert_eq!(geometry.material.params().ambient[2..], [0.44, 1.0]);
+                        }
+                        geometry.material.textures()[0].with_image(|image| {
+                            let image = image.unwrap();
+                            assert_eq!(image.dimensions(), expected.dimensions());
+                            // The ordinary material path can premultiply translucent pixels.
+                            assert!(image.pixels().zip(expected.pixels()).all(|(got, want)| {
+                                got[3] == want[3] && (want[3] < 255 || got == want)
+                            }));
+                        });
+                        draws += 1;
+                    }
+                }
+            }
+            assert_eq!(draws, expected_draws);
+        }
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original Q01 A.dff; set PAL4_ASSET_ROOT"]
+    fn pal4_gob_secondary_checks_native_first_texture_and_leaves_auxiliaries() {
+        use crate::loaders::Pal4TextureResolver;
+        use common::store_ext::StoreExt2;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let path = Path::new("/gamedata/Q01/q01/Q01/A.dff");
+        let mut chunks = read_dff_model(&vfs, path).unwrap();
+        let first = chunks[0].atomics.last().unwrap().geometry as usize;
+        let later = chunks[0].atomics[0].geometry as usize;
+        assert_ne!(first, later);
+        let primary = chunks[0].geometries[first].materials[0]
+            .texture
+            .take()
+            .unwrap();
+        let bind = |chunks: &mut [Clump], key| {
+            Pal4GobTexture::bind(&vfs, path, &Pal4TextureResolver, chunks, key)
+        };
+        assert!(bind(&mut chunks, "T03").unwrap().is_none());
+        assert!(chunks[0].geometries[first].materials[0].texture.is_none());
+        chunks[0].geometries[first].materials[0].texture = Some(primary.clone());
+        chunks[0].geometries[later].materials[0]
+            .texture
+            .as_mut()
+            .unwrap()
+            .name = "T03".into();
+        assert!(decode_texture(&vfs, path, "T03", &Pal4TextureResolver).is_some());
+        assert!(bind(&mut chunks, "T03").unwrap().is_none());
+        assert_eq!(
+            chunks[0].geometries[later].materials[0]
+                .texture
+                .as_ref()
+                .unwrap()
+                .name,
+            "T03"
+        );
+        chunks[0].geometries[later].materials[0].texture = None;
+        chunks[0].geometries[later].materials[0].dual_uv_texture = Some(primary.clone());
+        assert!(bind(&mut chunks, "not-a-stock-texture").is_err());
+        assert!(chunks[0].geometries[later].materials[0].texture.is_none());
+        let binding = bind(&mut chunks, "T03").unwrap().unwrap();
+        assert_eq!(
+            binding.bytes,
+            vfs.read_to_end(path.with_file_name("t03.dds")).unwrap()
+        );
+        let material = &chunks[0].geometries[later].materials[0];
+        assert_eq!(material.texture.as_ref().unwrap().name, binding.binding);
+        let secondary = material.dual_uv_texture.as_ref().unwrap();
+        assert_eq!(secondary.name, primary.name);
+        assert_eq!(
+            resolved_dff_sampler(secondary, &binding),
+            rw_sampler_def(&primary)
+        );
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original Q01 A.dff; set PAL4_ASSET_ROOT"]
+    fn stock_q01_gob_frames_preserve_native_callback_history() {
+        use crate::{
+            compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt},
+            openpal4::field_order::FieldClump,
+        };
+        use radiance::scene::CoreScene;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        let path = Path::new("/gamedata/Q01/q01/Q01/A.dff");
+        let chunks = read_dff_model(&vfs, path).unwrap();
+        let [first, second] = ["1", "2"].map(|name| {
+            create_pal4_object_entity_from_dff_chunks(
+                &factory,
+                &vfs,
+                path,
+                name.into(),
+                &config,
+                &chunks,
+            )
+        });
+        let first_core = first.inner::<CoreEntity>();
+        let second_core = second.inner::<CoreEntity>();
+        let scene = CoreScene::create();
+        let scene = scene.inner::<CoreScene>();
+        let clump = first_core.user_data::<FieldClump>().unwrap();
+        let atomics = first.children()[0].children()[0].children();
+        assert_eq!(atomics.len(), 3);
+        let key = |i: usize| {
+            let core = atomics[i].inner::<CoreEntity>();
+            assert!(Rc::ptr_eq(&core.user_data::<FieldClump>().unwrap(), &clump));
+            let registered_after = clump.registered_after.get()?;
+            core.deferred_atomic_sync_key()
+                .filter(|&(serial, _, _)| serial > registered_after)
+        };
+        FieldClump::set_registered(scene, &first, true);
+        FieldClump::set_registered(scene, &second, true);
+        assert_eq!(key(0), None);
+        scene.sync_deferred_frames();
+        assert_eq!(
+            [key(0), key(1), key(2)],
+            [Some((2, 0, 2)), Some((2, 0, 1)), Some((2, 0, 0))]
+        );
+        assert_eq!(second_core.deferred_frame_sync_serial(), Some(1));
+
+        // Remove/re-add an already dirty root before BeginUpdate. The old
+        // ties disappear, but the newer mark on the other root drains first.
+        first_core.mark_deferred_frame();
+        FieldClump::set_registered(scene, &first, false);
+        assert_eq!(key(0), None);
+        second_core.mark_deferred_frame();
+        FieldClump::set_registered(scene, &first, true);
+        assert_eq!(key(0), None);
+        scene.sync_deferred_frames();
+        assert_eq!(second_core.deferred_frame_sync_serial(), Some(3));
+        assert_eq!(key(0), Some((4, 0, 2)));
     }
 }
 

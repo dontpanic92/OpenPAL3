@@ -363,7 +363,7 @@ pub struct Pal4VmContext {
     actor_blends: Vec<ActorBlend>,
     gob_scales: Vec<GobScaleTask>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
-    pub(super) generic_research_fades: Vec<super::object_blend::GenericResearchFade>,
+    pub(super) research_fades: Vec<super::object_blend::ResearchFade>,
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
     pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
     obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
@@ -720,7 +720,7 @@ impl ScriptVm<Pal4VmContext> {
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
         if let Some(world_dt) = world_dt {
-            app.tick_generic_research_fades(world_dt);
+            app.tick_research_fades(world_dt);
         }
         app.scene.borrow().publish_party_collision_gates();
         // The native GUI pulse follows the field update, including the EFT
@@ -750,11 +750,22 @@ impl ScriptVm<Pal4VmContext> {
     }
 
     pub(super) fn execute_field_interaction(&mut self, action: SceneInteraction) -> Option<String> {
-        if let SceneInteraction::GenericExamine(entity, function) = action {
-            self.touch_generic_gob(&entity, &function);
-            None
-        } else {
-            self.vm_context_mut().execute_scene_interaction(action)
+        match action {
+            SceneInteraction::GenericExamine(entity, function) => {
+                self.touch_generic_gob(&entity, &function);
+                None
+            }
+            SceneInteraction::TasklessObstacleExamine(entity) => {
+                if let Some(component) = super::scene::object_component(&entity) {
+                    let component =
+                        component.inner::<super::object_component::Pal4ObjectComponent>();
+                    if component.active.get() && component.research_enabled.get() {
+                        self.touch_taskless_obstacle(&entity, component);
+                    }
+                }
+                None
+            }
+            _ => self.vm_context_mut().execute_scene_interaction(action),
         }
     }
 
@@ -770,8 +781,30 @@ impl ScriptVm<Pal4VmContext> {
             if component.object_type() == GobObjectType::GENERIC {
                 return self.touch_generic_gob(&entity, &component.research_function());
             }
+            if component.supports_taskless_obstacle_touch() {
+                return self.touch_taskless_obstacle(&entity, component);
+            }
         }
         self.vm_context_mut().touch_object_motion(name)
+    }
+
+    fn touch_taskless_obstacle(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        component: &super::object_component::Pal4ObjectComponent,
+    ) -> bool {
+        let Some(obstacle) = &component.obstacle else {
+            return false;
+        };
+        if !obstacle.borrow().has_remaining_research() {
+            return false;
+        }
+        // A reserved callback suppresses only dispatch, not obstacle settlement.
+        self.dispatch_gob_research(entity, &component.research_function(), "obstacle");
+        if obstacle.borrow_mut().settle_taskless_touch() {
+            self.finish_gob_research(entity, component);
+        }
+        true
     }
 
     fn touch_generic_gob(&mut self, entity: &ComRc<IEntity>, function: &str) -> bool {
@@ -781,34 +814,49 @@ impl ScriptVm<Pal4VmContext> {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
-        if !component.has_remaining_research() {
+        if !component.has_remaining_research()
+            || !self.dispatch_gob_research(entity, function, "generic")
+        {
             return false;
         }
-        if !function.is_empty() {
-            let (scene, module) = {
-                let scene = self.vm_context.scene.borrow();
-                (scene.scene_name.clone(), scene.module.clone())
-            };
-            if self.scene_script_key_reserved(&scene, function) {
-                return false;
-            }
-            if !module.is_some_and(|module| self.queue_gob_examine(&scene, module, function)) {
-                log::warn!(
-                    "PAL4 generic GOB '{}': could not start '{scene}[{function}]'",
-                    entity.name()
-                );
-            }
-        }
-        let app = self.vm_context_mut();
         if component.settle_generic_research() {
-            if component.generic_auto_disappears() {
-                app.queue_generic_research_fade(entity, component.active.get());
-            }
-            if component.minimap_marker() != 0 {
-                app.scene.borrow().refresh_authored_minimap_icons();
-            }
+            self.finish_gob_research(entity, component);
         }
         true
+    }
+
+    fn dispatch_gob_research(&mut self, entity: &ComRc<IEntity>, function: &str, kind: &str) -> bool {
+        if function.is_empty() {
+            return true;
+        }
+        let (scene, module) = {
+            let scene = self.vm_context.scene.borrow();
+            (scene.scene_name.clone(), scene.module.clone())
+        };
+        if self.scene_script_key_reserved(&scene, function) {
+            return false;
+        }
+        if !module.is_some_and(|module| self.queue_gob_examine(&scene, module, function)) {
+            log::warn!(
+                "PAL4 {kind} GOB '{}': could not start '{scene}[{function}]'",
+                entity.name()
+            );
+        }
+        true
+    }
+
+    pub(super) fn finish_gob_research(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        component: &super::object_component::Pal4ObjectComponent,
+    ) {
+        let app = self.vm_context_mut();
+        if component.research_auto_disappears() {
+            app.queue_research_fade(entity, component.active.get());
+        }
+        if component.minimap_marker() != 0 {
+            app.scene.borrow().refresh_authored_minimap_icons();
+        }
     }
 }
 
@@ -895,7 +943,7 @@ impl Pal4VmContext {
             actor_blends: Vec::new(),
             gob_scales: Vec::new(),
             object_blends: vec![],
-            generic_research_fades: vec![],
+            research_fades: vec![],
             obstacle_damage: super::obstacle::ObstacleDamageState::default(),
             obstacle_damage_labels: Vec::new(),
             obstacle_damage_font: OnceCell::new(),
@@ -1488,7 +1536,9 @@ impl Pal4VmContext {
             }
             SceneInteraction::NpcWithoutCallback | SceneInteraction::EvfWithoutCallback => None,
             SceneInteraction::Script(function) => Some(function),
-            SceneInteraction::GenericExamine(..) => unreachable!("generic examine requires its VM"),
+            SceneInteraction::GenericExamine(..) | SceneInteraction::TasklessObstacleExamine(..) => {
+                unreachable!("GOB examine requires its VM")
+            }
             SceneInteraction::Reward(entity) => {
                 self.start_object_reward(entity);
                 None
@@ -1794,12 +1844,10 @@ impl Pal4VmContext {
         // in — visible as a duplicate protagonist during e.g. Q03/XN03Y.
         // The leader is made visible on block entry instead, by
         // `swap_pal4_scene` -> `set_leader`.
-        self.scene
-            .borrow()
-            .get_player(player)
-            .transform()
-            .borrow_mut()
-            .set_position(&pos);
+        let entity = self.scene.borrow().get_player(player);
+        entity.transform().borrow_mut().set_position(pos);
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(&entity);
     }
 
     pub(super) fn set_script_player_pos(&mut self, player: Option<usize>, pos: &Vec3) {
@@ -1815,6 +1863,8 @@ impl Pal4VmContext {
             let mut transform = transform.borrow_mut();
             if controller.is_some() {
                 transform.set_position(pos);
+                #[cfg(vulkan)]
+                super::field_order::mark_holder_write(&entity);
             }
             transform.position()
         };
@@ -2653,6 +2703,8 @@ impl Pal4VmContext {
         }
         if actor_animation_controller(&entity).is_some() {
             publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+            #[cfg(vulkan)]
+            super::field_order::mark_holder_write(&entity);
         }
         if let Some(flight) = self.npc_flights.remove(name) {
             flight.interrupt();
@@ -3807,7 +3859,7 @@ impl Pal4VmContext {
         self.actor_blends.clear();
         self.gob_scales.clear();
         self.object_blends.clear();
-        self.generic_research_fades.clear();
+        self.research_fades.clear();
         self.clear_obstacle_status();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
@@ -3824,6 +3876,8 @@ impl Pal4VmContext {
         self.restore_object_quakes();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
+        #[cfg(vulkan)]
+        self.scene.borrow().finish_cold_field_clumps();
         self.scene.borrow().refresh_authored_minimap_icons();
         // Retail `BGMManager` (`pal4_dump.exe` `0x513a80`) evaluates
         // `Music.csb::<SCENE>_MUSIC` synchronously on block load so
@@ -4949,6 +5003,8 @@ fn set_script_player_angle(
     }
     if actor_animation_controller(entity).is_some() {
         publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(entity);
     }
 
     // The already-completed native task replaces this key even without a model.
@@ -4970,6 +5026,8 @@ fn set_script_npc_position(
     };
     if let Some(controller) = actor_animation_controller(&entity) {
         entity.transform().borrow_mut().set_position(position);
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(&entity);
         if let Err(error) = controller
             .inner::<Pal4ActorAnimationController>()
             .play_script_ground_idle()
@@ -5105,6 +5163,8 @@ impl CurrentPlayerMovement {
     fn tick(&mut self, delta_sec: f32) -> bool {
         let position = self.position.advance(delta_sec);
         self.actor.transform().borrow_mut().set_position(&position);
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(&self.actor);
         !self.position.done.get()
     }
 }
@@ -5167,6 +5227,8 @@ impl NpcFlight {
             .borrow_mut()
             .clear_rotation()
             .rotate_axis_angle_local(&Vec3::UP, direction_yaw(offset, length).to_radians());
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(&entity);
         Some(Self {
             entity,
             position: TimedActorPosition::new(start, target, length / 69.0),
@@ -5181,6 +5243,8 @@ impl NpcFlight {
         }
         let position = self.position.advance(delta_sec);
         self.entity.transform().borrow_mut().set_position(&position);
+        #[cfg(vulkan)]
+        super::field_order::mark_holder_write(&self.entity);
         !self.position.done.get()
     }
 
@@ -12774,6 +12838,7 @@ mod tests {
                 "surface01",
                 &entry.folder.to_string().unwrap(),
                 &entry.file_name.to_string().unwrap(),
+                &entry.file_name2.to_string().unwrap(),
                 false,
             )
             .expect("stock scripted object model");
@@ -13287,6 +13352,11 @@ mod tests {
         use fileformats::pal4::gob::GobFixedProperty;
         use radiance::comdef::IComponent;
 
+        #[cfg(vulkan)]
+        use crate::openpal4::field_order::FieldClump;
+        #[cfg(vulkan)]
+        use radiance::scene::CoreEntity;
+
         #[derive(Default)]
         struct Trace(Cell<bool>);
         impl TraceSink for Trace {
@@ -13322,8 +13392,18 @@ mod tests {
                     .enumerate()
                     .find(|(_, entry)| entry.name.to_string().as_deref().ok() == Some(name))
                     .unwrap();
-                let entity =
-                    radiance::debug::create_box_entity(vm.vm_context.loader.component_factory());
+                let entity = if resets.contains(&name) {
+                    vm.vm_context
+                        .loader
+                        .load_object(
+                            name,
+                            &entry.folder.to_string().unwrap(),
+                            &entry.file_name.to_string().unwrap(),
+                        )
+                        .unwrap()
+                } else {
+                    radiance::debug::create_box_entity(vm.vm_context.loader.component_factory())
+                };
                 entity.set_name(name);
                 entity.add_tag(TAG_OBJECT);
                 let scale = entry
@@ -13351,8 +13431,37 @@ mod tests {
                 );
                 scene.borrow().scene.add_entity(entity.clone());
                 if resets.contains(&name) {
+                    #[cfg(vulkan)]
+                    let clump = entity
+                        .inner::<CoreEntity>()
+                        .user_data::<FieldClump>()
+                        .unwrap();
+                    assert!(scene.borrow().enable_object(name, true).is_some());
                     assert!(vm.vm_context.start_object_reward(entity.clone()), "{name}");
+                    assert!(scene.borrow().object_active(name));
+                    vm.vm_context.tick_research_fades(1.);
+                    assert!(scene.borrow().object_active(name));
+                    assert!(entity.visible());
+                    assert!(
+                        super::super::object_blend::Model::new_clump(&entity)
+                            .unwrap()
+                            .has_color(Some([0; 4]))
+                    );
+                    #[cfg(vulkan)]
+                    assert!(clump.registered_after.get().is_some());
+                    let key = vm.vm_context.reward_key(&entity);
+                    let state = vm.vm_context.persistent_state();
+                    let progress = state.object_reward(&key).unwrap();
+                    assert_eq!(progress.remaining, 0);
+                    assert_eq!(
+                        serde_json::to_value(progress).unwrap()["pickup_active"],
+                        false
+                    );
+                    drop(state);
+                    vm.vm_context.tick_research_fades(2.0_f32.powi(-25));
                     assert!(!scene.borrow().object_active(name));
+                    #[cfg(vulkan)]
+                    assert!(clump.registered_after.get().is_none());
                 } else {
                     assert!(scene.borrow().enable_object(name, false).is_some());
                 }
@@ -13384,6 +13493,14 @@ mod tests {
             );
             if reset {
                 assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+                #[cfg(vulkan)]
+                assert!(entity
+                    .inner::<CoreEntity>()
+                    .user_data::<FieldClump>()
+                    .unwrap()
+                    .registered_after
+                    .get()
+                    .is_some());
                 let key = vm.vm_context.reward_key(entity);
                 assert_eq!(
                     vm.vm_context
@@ -13420,12 +13537,22 @@ mod tests {
             assert!(scene.borrow().enable_object(name, true).is_some());
             restore_rewards(&mut vm);
             assert!(!scene.borrow().object_active(name));
+            #[cfg(vulkan)]
+            let clump = entity
+                .inner::<CoreEntity>()
+                .user_data::<FieldClump>()
+                .unwrap();
+            #[cfg(vulkan)]
+            assert!(clump.registered_after.get().is_none());
 
             vm.vm_context.enable_object(name, true);
             assert!(scene.borrow().enable_object(name, false).is_some());
             restore_rewards(&mut vm);
             assert!(scene.borrow().object_active(name));
+            #[cfg(vulkan)]
+            assert!(clump.registered_after.get().is_some());
             assert!(vm.vm_context.start_object_reward(entity.clone()));
+            vm.vm_context.tick_research_fades(1.01);
             assert!(!scene.borrow().object_active(name));
         }
     }

@@ -82,10 +82,8 @@ pub struct GobEntry {
     pub name: SizedString,
     pub folder: SizedString,
     pub file_name: SizedString,
-    /// Top-level RenderWare atomic name inside [`file_name`]. The current
-    /// consumer (`asset_loader::load_object`) only addresses meshes by the
-    /// outer file name, so this field is exposed for completeness but not
-    /// yet used to pick a sub-atomic.
+    /// Optional replacement texture key, compared with the loaded clump's
+    /// base texture stem. It does not select an atomic.
     pub file_name2: SizedString,
     pub position: [f32; 3],
     /// Euler angles in degrees, applied intrinsically as Z → Y → X.
@@ -379,6 +377,7 @@ impl GobEntry {
     /// (visible) and hides the obstacle mesh when `0`.
     pub fn obstacle_self_visible(&self) -> bool {
         self.get_parameter(GobObstacleProperty::SELF_VISIBLE)
+            .or_else(|| self.get_property(GobObstacleProperty::SELF_VISIBLE))
             .and_then(|p| p.value_i32())
             .map(|v| v != 0)
             .unwrap_or(true)

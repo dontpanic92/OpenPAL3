@@ -46,10 +46,11 @@ use crate::{
         anm::{load_amf, load_anm, load_anm_action},
         bsp::load_bsp_model,
         dff::{
-            DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
-            create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
-            create_pal4_object_entity_from_dff_chunks, create_pal4_world_layer_from_dff_chunks,
-            frame_transform, load_pal4_actor_replacement_texture,
+            DffLoaderConfig, Pal4GobTexture, create_entity_from_dff_chunks_ref,
+            create_entity_from_dff_model, create_pal4_actor_entity_from_dff_chunks,
+            create_pal4_effect_entity_from_dff_model, create_pal4_object_entity_from_dff_chunks,
+            create_pal4_world_layer_from_dff_chunks, frame_transform,
+            load_pal4_actor_replacement_texture,
         },
         smp::load_smp,
     },
@@ -473,7 +474,7 @@ impl AssetLoader {
         folder: &str,
         file_name: &str,
     ) -> Option<ComRc<IEntity>> {
-        self.load_object_model(object_name, folder, file_name, false)
+        self.load_object_model(object_name, folder, file_name, "", false)
             .map(|(entity, _)| entity)
     }
 
@@ -482,9 +483,33 @@ impl AssetLoader {
         object_name: &str,
         folder: &str,
         file_name: &str,
+        secondary_key: &str,
         measure_radius: bool,
     ) -> Option<(ComRc<IEntity>, Option<f32>)> {
         let path = format!("/{}{}.dff", folder, file_name).replace("\\", "/");
+        let model = Path::new(&path);
+        let bytes = self
+            .vfs
+            .read_to_end(model)
+            .map_err(|e| log::warn!("load_object: failed to read DFF {path}: {e:#}"))
+            .ok()?;
+        let mut chunks = read_dff(&bytes)
+            .map_err(|e| log::warn!("load_object: failed to parse DFF {path}: {e:#}"))
+            .ok()?;
+        let binding = Pal4GobTexture::bind(
+            &self.vfs,
+            model,
+            &self.texture_resolver,
+            &mut chunks,
+            secondary_key,
+        )
+        .unwrap_or_else(|error| {
+            log::warn!("PAL4 GOB texture replacement skipped for {path}: {error:#}");
+            None
+        });
+        let resolver = binding
+            .as_ref()
+            .map_or(&self.texture_resolver as &dyn TextureResolver, |b| b);
         // PAL4 game-object DFFs bake a small world-rest pivot into
         // their root frame that the original engine discards. Without
         // this, geometry sits a few units off from the GOB-authored
@@ -492,16 +517,8 @@ impl AssetLoader {
         // `DffLoaderConfig::ignore_root_frame_translation`.
         let config = DffLoaderConfig {
             ignore_root_frame_translation: true,
-            ..DffLoaderConfig::new(&self.texture_resolver)
+            ..DffLoaderConfig::new(resolver)
         };
-        let bytes = self
-            .vfs
-            .read_to_end(&path)
-            .map_err(|e| log::warn!("load_object: failed to read DFF {path}: {e:#}"))
-            .ok()?;
-        let chunks = read_dff(&bytes)
-            .map_err(|e| log::warn!("load_object: failed to parse DFF {path}: {e:#}"))
-            .ok()?;
         let radius = if measure_radius {
             let radius = Self::compute_clump_local_sphere(&chunks).map(|(_, radius)| radius);
             if radius.is_none() {
@@ -514,7 +531,7 @@ impl AssetLoader {
         let entity = create_pal4_object_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
-            std::path::Path::new(&path),
+            model,
             object_name.to_string(),
             &config,
             &chunks,
@@ -1349,6 +1366,8 @@ impl AssetLoader {
             true,
         )?;
         let scene = result.0.inner::<CoreScene>();
+        #[cfg(vulkan)]
+        super::field_order::install(scene);
         let mut lighting = scene.lighting().clone();
         lighting.ambient = [1.0; 3];
         lighting.fog = self.load_field_fog(&base_dir, block_name);

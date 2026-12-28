@@ -4,6 +4,13 @@ use fileformats::rwbs::material::Material;
 use radiance::rendering::{MaterialDef, MaterialParams, SamplerDef, TextureDef};
 
 #[cfg(feature = "pal4")]
+pub(super) fn texture_stem(name: &str) -> Option<&str> {
+    std::path::Path::new(name.rsplit('\\').next()?)
+        .file_stem()?
+        .to_str()
+}
+
+#[cfg(feature = "pal4")]
 pub(super) fn clump_base_texture(
     clump: &fileformats::rwbs::clump::Clump,
 ) -> Option<&fileformats::rwbs::material::Texture> {
@@ -201,7 +208,8 @@ mod vulkan {
 
     use super::{
         super::{
-            TextureResolver, apply_mask_alpha, decode_texture, decode_texture_bytes, rw_sampler_def,
+            TextureResolver, apply_mask_alpha, decode_texture, decode_texture_bytes,
+            resolved_dff_sampler,
         },
         *,
     };
@@ -215,9 +223,7 @@ mod vulkan {
         let Some(texture) = clump_base_texture(clump) else {
             return Ok(None);
         };
-        let texture_stem = Path::new(resolver.source_texture_name(&texture.name))
-            .file_stem()
-            .and_then(|s| s.to_str())
+        let texture_stem = texture_stem(resolver.source_texture_name(&texture.name))
             .context("invalid base texture name")?;
         let stem = model
             .file_stem()
@@ -298,7 +304,7 @@ mod vulkan {
             return Ok(Some(Pal4Reflection::Environment(Pal4Environment {
                 name: texture.name.clone(),
                 textures: [base, reflected],
-                samplers: [rw_sampler_def(texture), reflection_sampler],
+                samplers: [resolved_dff_sampler(texture, resolver), reflection_sampler],
                 gain: environment_gain,
                 base_has_alpha,
             })));
@@ -309,7 +315,7 @@ mod vulkan {
             .as_deref()
             .context("missing bump normal path")?;
         let base_key = format!("pal4-bump:{model:?}:{}|{}", texture.name, texture.mask_name);
-        let mut sampler = rw_sampler_def(texture);
+        let mut sampler = resolved_dff_sampler(texture, resolver);
         sampler.anisotropy = false;
         if texture.filter_mode == 5 {
             sampler.min_filter = FilterMode::Nearest;

@@ -18,6 +18,8 @@
 //! [`Pal4Scene`]: super::scene::Pal4Scene
 
 use crosscom::ComRc;
+#[cfg(vulkan)]
+use fileformats::pal4::gob::GobParameterBlock;
 use fileformats::pal4::gob::{GobEntry, GobFixedProperty, GobObjectType, GobProperty};
 use radiance::math::Mat44;
 
@@ -147,7 +149,19 @@ impl Pal4ObjectComponent {
             .unwrap_or(0)
     }
 
+    pub(super) fn supports_taskless_obstacle_touch(&self) -> bool {
+        self.obstacle
+            .as_ref()
+            .is_some_and(|obstacle| obstacle.borrow().supports_taskless_touch())
+    }
+
     pub(super) fn has_remaining_research(&self) -> bool {
+        if let Some(obstacle) = &self.obstacle {
+            let obstacle = obstacle.borrow();
+            if obstacle.supports_taskless_touch() {
+                return obstacle.has_remaining_research();
+            }
+        }
         self.rewards.as_ref().map_or_else(
             || self.remaining_research.get() != 0,
             |rewards| rewards.borrow().has_remaining_research(),
@@ -169,26 +183,52 @@ impl Pal4ObjectComponent {
             .set(Self::authored_generic_research_count(&self.entry));
     }
 
-    pub(super) fn generic_auto_disappears(&self) -> bool {
-        debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
-        Self::generic_numeric_property(&self.entry, GobFixedProperty::AUTO_DISAPPEAR)
-            .unwrap_or(1)
-            != 0
+    pub(super) fn research_auto_disappears(&self) -> bool {
+        Self::numeric_property(&self.entry, GobFixedProperty::AUTO_DISAPPEAR).unwrap_or(1) != 0
     }
 
     pub(super) fn generic_stores_activation(&self) -> bool {
         debug_assert_eq!(self.object_type, GobObjectType::GENERIC);
-        Self::generic_numeric_property(&self.entry, GobFixedProperty::STORE).unwrap_or(1) != 0
+        Self::numeric_property(&self.entry, GobFixedProperty::STORE).unwrap_or(1) != 0
     }
 
     pub(super) fn generic_uses_camera_clip(&self) -> bool {
         self.object_type == GobObjectType::GENERIC
-            && Self::generic_numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
+            && Self::numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
+    }
+
+    #[cfg(vulkan)]
+    pub(super) fn float_uses_camera_clip(&self) -> bool {
+        self.object_type == GobObjectType::FLOAT
+            && Self::numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
+    }
+
+    #[cfg(vulkan)]
+    pub(super) fn uses_field_clump_order(&self) -> bool {
+        match self.object_type {
+            GobObjectType::GENERIC | GobObjectType::GET_ITEM => true,
+            GobObjectType::FLOAT => {
+                // The FLOAT parameter reader cancels inherited auto-disappearance.
+                !self.research_auto_disappears()
+                    || self.entry.get_parameter(GobParameterBlock::FLOAT).is_some()
+            }
+            GobObjectType::OBSTACLE => {
+                // Finite task-backed clumps still lack native task-settlement retirement.
+                !self.entry.obstacle_self_visible()
+                    || !self.research_auto_disappears()
+                    || Self::numeric_property(&self.entry, GobFixedProperty::RESEARCH_NUM)
+                        .is_some_and(|count| count < 0)
+                    || self.obstacle.as_ref().is_some_and(|obstacle| {
+                        obstacle.borrow().supports_taskless_touch()
+                    })
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn interaction_height_limited(&self) -> bool {
         let value = if self.object_type == GobObjectType::GENERIC {
-            Self::generic_numeric_property(&self.entry, GobFixedProperty::HEIGHT_LIMIT).unwrap_or(1)
+            Self::numeric_property(&self.entry, GobFixedProperty::HEIGHT_LIMIT).unwrap_or(1)
         } else {
             self.entry
                 .get_property(GobFixedProperty::HEIGHT_LIMIT)
@@ -199,10 +239,10 @@ impl Pal4ObjectComponent {
     }
 
     fn authored_generic_research_count(entry: &GobEntry) -> i32 {
-        Self::generic_numeric_property(entry, GobFixedProperty::RESEARCH_NUM).unwrap_or(1)
+        Self::numeric_property(entry, GobFixedProperty::RESEARCH_NUM).unwrap_or(1)
     }
 
-    fn generic_numeric_property(entry: &GobEntry, name: &str) -> Option<i32> {
+    fn numeric_property(entry: &GobEntry, name: &str) -> Option<i32> {
         entry.get_property(name).and_then(|property| {
             property
                 .value_i32()

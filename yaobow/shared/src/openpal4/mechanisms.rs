@@ -2309,7 +2309,7 @@ impl ScriptVm<Pal4VmContext> {
                 return;
             };
             let app = self.vm_context_mut();
-            let linked_touches = {
+            let (linked_touches, projectile_settled) = {
                 let mut obstacle = obstacle.borrow_mut();
                 if !entity.enabled() {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
@@ -2319,6 +2319,7 @@ impl ScriptVm<Pal4VmContext> {
                 if !valid_world_delta {
                     return;
                 }
+                let was_running = obstacle.running();
                 let linked_touches = if obstacle.should_scan_tasks(delta_sec) {
                     app.scene.borrow().advance_obstacle_tasks(
                         &app.loader,
@@ -2331,8 +2332,11 @@ impl ScriptVm<Pal4VmContext> {
                     Vec::new()
                 };
                 app.sync_lava_move_effects(&entity, &mut obstacle);
-                linked_touches
+                (linked_touches, was_running && obstacle.projectile_research_settled())
             };
+            if projectile_settled {
+                self.finish_gob_research(&entity, component);
+            }
             for target in linked_touches {
                 self.touch_named_gob(&target);
             }

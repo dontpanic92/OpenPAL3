@@ -31,8 +31,12 @@ pub trait TextureResolver: Send + Sync {
     }
 
     /// Name visible to asset-side lookups, excluding any renderer cache namespace.
-    fn source_texture_name<'a>(&self, texture_name: &'a str) -> &'a str {
+    fn source_texture_name<'a>(&'a self, texture_name: &'a str) -> &'a str {
         texture_name
+    }
+
+    fn sampler_override(&self, _texture_name: &str) -> Option<radiance::rendering::SamplerDef> {
+        None
     }
 
     fn resolve_texture(
@@ -63,6 +67,16 @@ pub trait FoliageResolver: Send + Sync {
 
 #[cfg(feature = "pal4")]
 pub struct Pal4TextureResolver;
+
+// The native resource provider writes RenderWare filter mode 2 (0x667a5b).
+#[cfg(feature = "pal4")]
+pub(crate) const PAL4_RESOURCE_TEXTURE_SAMPLER: radiance::rendering::SamplerDef =
+    radiance::rendering::SamplerDef {
+        mipmap_mode: radiance::rendering::MipmapMode::Disabled,
+        anisotropy: false,
+        ..radiance::rendering::SamplerDef::DEFAULT
+    };
+
 #[cfg(feature = "pal4")]
 impl TextureResolver for Pal4TextureResolver {
     fn resolve_texture(

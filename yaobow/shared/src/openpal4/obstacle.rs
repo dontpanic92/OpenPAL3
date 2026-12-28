@@ -401,6 +401,7 @@ pub(crate) struct ObjectObstacle {
     pub(crate) auto_touch: bool,
     pub(crate) tasks: Vec<ObstacleTask>,
     task_program_supported: bool,
+    taskless_touch: bool,
 
     // Runtime state
     research_count: i32,
@@ -465,7 +466,7 @@ impl ObjectObstacle {
                 .to_owned()
         };
 
-        let self_visible = param_i32(Obstacle::SELF_VISIBLE, 1) != 0;
+        let self_visible = entry.obstacle_self_visible();
         let suction = param_f32(Obstacle::SUCTION, 0.0).max(0.0);
         let thrust = param_f32(Obstacle::THRUST, 0.0).max(0.0);
         let apply_direct = param_i32(Obstacle::APPLY_DIRECT, 0) != 0;
@@ -653,6 +654,17 @@ impl ObjectObstacle {
         if lava_scan.is_some() {
             task_program_supported = true;
         }
+        let taskless_touch = entry.parameters.iter().all(|property| {
+            let name = property.name();
+            if name == Machine::CONDITION {
+                matches!(property, GobProperty::GobPropertyObjectArray(array)
+                    if array.0.iter().all(|condition| condition.properties.is_empty()))
+            } else if name.starts_with(Machine::TASK_LIST_PREFIX) {
+                matches!(property, GobProperty::GobPropertyObjectArray(array) if array.0.is_empty())
+            } else {
+                true
+            }
+        });
 
         Some(RefCell::new(Self {
             self_visible,
@@ -675,6 +687,7 @@ impl ObjectObstacle {
             auto_touch,
             tasks,
             task_program_supported,
+            taskless_touch,
             research_count,
             research_remaining: research_count,
             start_pending: auto_touch && task_program_supported,
@@ -722,6 +735,24 @@ impl ObjectObstacle {
 
     pub(super) fn linked_task_program_supported(&self) -> bool {
         self.task_program_supported
+    }
+
+    pub(super) fn supports_taskless_touch(&self) -> bool {
+        self.taskless_touch
+    }
+
+    pub(super) fn has_remaining_research(&self) -> bool {
+        self.research_remaining != 0
+    }
+
+    pub(super) fn settle_taskless_touch(&mut self) -> bool {
+        debug_assert!(self.taskless_touch && !self.running && self.has_remaining_research());
+        if self.research_remaining < 0 {
+            return false;
+        }
+        // The empty machine spends a use before the obstacle's immediate settlement.
+        self.research_remaining = (self.research_remaining - 2).max(0);
+        self.research_remaining == 0
     }
 
     pub(super) fn lava_link_targets(&self) -> impl Iterator<Item = &str> {
@@ -1091,6 +1122,13 @@ impl ObjectObstacle {
                     && (self.projectile_scan.is_some()
                         || self.compound_scan.is_some()
                         || self.lava_scan.is_some())))
+    }
+
+    pub(super) fn projectile_research_settled(&self) -> bool {
+        matches!(self.projectile_scan, Some(ProjectileScan::Settled))
+            && !self.running
+            && !self.repeat
+            && !self.has_remaining_research()
     }
 
     fn advance_lava(
@@ -3212,6 +3250,8 @@ mod tests {
         let mut single_projectiles = 0;
         let mut compound_by_block = [0; 2];
         let mut saw_cookie_launcher = false;
+        let mut visible_finite_taskless = 0;
+        let mut hidden_finite_with_tasks = 0;
         let mut admitted_lava = Vec::new();
         let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
@@ -3229,6 +3269,15 @@ mod tests {
                 let mut obstacle = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
                     .unwrap_or_else(|| panic!("failed to parse OBSTACLE {scene}/{block}/{name}"))
                     .into_inner();
+                if obstacle.research_count > 0 {
+                    if obstacle.self_visible {
+                        assert!(obstacle.supports_taskless_touch(), "{scene}/{block}/{name}");
+                        visible_finite_taskless += 1;
+                    } else {
+                        assert!(!obstacle.supports_taskless_touch(), "{scene}/{block}/{name}");
+                        hidden_finite_with_tasks += 1;
+                    }
+                }
                 saw_direct_thrust |= obstacle.apply_direct && obstacle.thrust > 0.0;
                 if !obstacle.launch_name.is_empty() && !obstacle.launch_eff.is_empty() {
                     assert_eq!(obstacle.launch_eff, "H_167");
@@ -3309,6 +3358,8 @@ mod tests {
             ]
         );
         assert_eq!(total, 237);
+        assert_eq!(visible_finite_taskless, 109);
+        assert_eq!(hidden_finite_with_tasks, 20);
         assert_eq!(launch_effects, 20);
         assert!(saw_direct_thrust);
         assert_eq!(motion_effects, 20);

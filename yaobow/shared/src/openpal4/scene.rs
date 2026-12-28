@@ -763,6 +763,8 @@ struct FieldWeapon {
 struct GobHand {
     prop: Option<ComRc<IEntity>>,
     socket: Option<ComRc<IEntity>>,
+    #[cfg(vulkan)]
+    ordered: Option<super::field_order::OrderedHeldClump>,
 }
 
 fn hand_effect_tag((actor, left): (usize, bool)) -> String {
@@ -914,6 +916,7 @@ pub(crate) enum SceneInteraction {
     EvfWithoutCallback,
     Script(String),
     GenericExamine(ComRc<IEntity>, String),
+    TasklessObstacleExamine(ComRc<IEntity>),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
 }
@@ -1295,18 +1298,41 @@ impl Pal4Scene {
             Some(ObstacleLaunch::Projectile(name, position)) => {
                 if let Some(projectile) = self.get_object(&name) {
                     self.stop_obstacle_task_effect(&projectile);
+                    let component = object_component(&projectile);
+                    let component = component
+                        .as_ref()
+                        .map(|component| component.inner::<Pal4ObjectComponent>());
+                    #[cfg(vulkan)]
+                    let ordered = component.is_some_and(|component| {
+                        component.obstacle.is_some() && component.uses_field_clump_order()
+                    });
+                    #[cfg(vulkan)]
+                    if ordered {
+                        super::field_order::FieldClump::set_registered(
+                            self.scene.inner::<CoreScene>(),
+                            &projectile,
+                            false,
+                        );
+                    }
                     projectile.transform().borrow_mut().set_position(&position);
                     projectile
                         .inner::<radiance::scene::CoreEntity>()
                         .mark_deferred_frame();
                     projectile.set_enabled(true);
-                    if let Some(component) = object_component(&projectile) {
-                        let component = component.inner::<Pal4ObjectComponent>();
+                    if let Some(component) = component {
                         component.active.set(true);
                         if let Some(projectile_motion) = &component.obstacle {
                             let mut motion = projectile_motion.borrow_mut();
                             projectile.set_visible(motion.self_visible);
                             motion.relaunch(&projectile, random);
+                            #[cfg(vulkan)]
+                            if ordered {
+                                super::field_order::FieldClump::set_registered(
+                                    self.scene.inner::<CoreScene>(),
+                                    &projectile,
+                                    motion.self_visible,
+                                );
+                            }
                             self.sync_obstacle_task_effect(loader, &projectile, &mut motion);
                         }
                     }
@@ -1390,6 +1416,8 @@ impl Pal4Scene {
             actor_controller_factory,
             [false; 3],
         )?;
+        #[cfg(vulkan)]
+        scene.finish_cold_field_clumps();
         scene.start_initial_field_effects();
         Ok(scene)
     }
@@ -1425,7 +1453,8 @@ impl Pal4Scene {
 /// coarse stage and returns the post-stage progress fraction in
 /// `[0, 1]`; on the last stage the constructed [`Pal4Scene`] is
 /// returned in `done`. Callers MUST pump `step()` until `done` is
-/// `Some(_)`. Initial effects stay dormant until the caller commits the scene.
+/// `Some(_)`. Initial effects stay dormant until the caller commits the scene;
+/// cold clump membership stays pending until saved state is restored.
 ///
 /// Stages (end fractions are reported targets, not measured wall-time):
 ///
@@ -2372,11 +2401,16 @@ impl Pal4SceneLoader {
                         if is_effect || object_type == GobObjectType::MARKER {
                             (CoreEntity::create(entity_name.clone(), true), None)
                         } else {
+                            let secondary_key = entry.file_name2.to_string().unwrap_or_else(|e| {
+                                log::warn!("Invalid PAL4 GOB texture key for {entity_name}: {e}");
+                                String::new()
+                            });
                             self.asset_loader
                                 .load_object_model(
                                     &entity_name,
                                     &folder,
                                     &file_name,
+                                    &secondary_key,
                                     object_type == GobObjectType::OBSTACLE,
                                 )
                                 .unwrap_or_else(|| {
@@ -2396,11 +2430,13 @@ impl Pal4SceneLoader {
                     // which re-enables it). Disable it too so an invisible prop
                     // doesn't leave behind collision / examine prompts.
                     let hidden_cutscene_prop = entry.is_hidden_cutscene_prop(object_type);
-                    let initially_hidden = object_type == GobObjectType::MARKER
-                        || entry.is_initially_hidden()
-                        || hidden_cutscene_prop
-                        || (object_type == GobObjectType::OBSTACLE
-                            && !entry.obstacle_self_visible());
+                    let initially_hidden = if object_type == GobObjectType::OBSTACLE {
+                        !entry.obstacle_self_visible()
+                    } else {
+                        object_type == GobObjectType::MARKER
+                            || entry.is_initially_hidden()
+                            || hidden_cutscene_prop
+                    };
                     entity.set_visible(!initially_hidden && (!is_effect || entry.active != 0));
                     entity.set_enabled(!hidden_cutscene_prop && (!is_effect || entry.active != 0));
 
@@ -2450,9 +2486,16 @@ impl Pal4SceneLoader {
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
                     let object = component.inner::<Pal4ObjectComponent>();
+                    #[cfg(vulkan)]
+                    if object.uses_field_clump_order() {
+                        super::field_order::FieldClump::stage_cold(
+                            scene.inner::<CoreScene>(),
+                            &entity,
+                        );
+                    }
                     if object.active.get() && entity.visible() && object.generic_uses_camera_clip()
                     {
-                        super::platforms::set_generic_camera_clip(&entity, Some(1200.));
+                        super::platforms::set_field_camera_clip(&entity, Some(1200.));
                     }
                     if let Some(obstacle) = &object.obstacle {
                         let mut obstacle = obstacle.borrow_mut();
@@ -3341,6 +3384,8 @@ impl Pal4Scene {
                 prop.transform().borrow_mut().set_matrix(*mount.matrix());
                 self.scene.inner::<CoreScene>().unlink_root(prop);
                 socket.attach(prop.clone());
+                #[cfg(vulkan)]
+                super::field_order::FieldClump::set_mounted(prop.inner::<CoreEntity>(), true);
                 prop.set_visible(true);
                 prop.update_world_transform(&socket.world_transform());
                 mounted = Some(socket.clone());
@@ -3352,11 +3397,37 @@ impl Pal4Scene {
         } else {
             socket
         };
+        #[cfg(vulkan)]
+        let ordered = prop
+            .as_ref()
+            .filter(|prop| {
+                mounted.is_some()
+                    && object_component(prop).is_some_and(|component| {
+                        component
+                            .inner::<Pal4ObjectComponent>()
+                            .uses_field_clump_order()
+                    })
+            })
+            .and_then(|prop| {
+                let hands = self.gob_hands.borrow();
+                let other = hands
+                    .get(&(key.0, !left))
+                    .filter(|hand| hand.ordered.is_some())
+                    .and_then(|hand| hand.prop.as_ref());
+                super::field_order::OrderedHeldClump::bind(
+                    self.scene.inner::<CoreScene>(),
+                    actor,
+                    prop,
+                    other,
+                )
+            });
         self.gob_hands.borrow_mut().insert(
             key,
             GobHand {
                 prop,
                 socket: mounted,
+                #[cfg(vulkan)]
+                ordered,
             },
         );
         if let Some(hook) = hook.filter(|_| !effect.is_empty()) {
@@ -3386,6 +3457,8 @@ impl Pal4Scene {
         if let Some(prop) = hand.prop {
             if let Some(socket) = hand.socket {
                 socket.inner::<CoreEntity>().detach_first(&prop.name());
+                #[cfg(vulkan)]
+                super::field_order::FieldClump::set_mounted(prop.inner::<CoreEntity>(), false);
                 // Keep the named object available to Hide/Show and Reset without restoring its pose.
                 self.scene.add_entity(prop.clone());
             }
@@ -5079,6 +5152,7 @@ impl Pal4Scene {
                 || component.item_activation.is_some()
                 || component.quake.is_some()
                 || component.object_type() == GobObjectType::GENERIC
+                || component.supports_taskless_obstacle_touch()
                 || saver_available
             {
                 component.active.get()
@@ -5219,6 +5293,7 @@ impl Pal4Scene {
             || component.item_activation.is_some()
             || component.quake.is_some()
             || component.object_type() == GobObjectType::GENERIC
+            || component.supports_taskless_obstacle_touch()
             || saver_available
         {
             component.active.get()
@@ -5262,6 +5337,9 @@ impl Pal4Scene {
         if component.object_type() == GobObjectType::GENERIC {
             (component.research_enabled.get() && component.has_remaining_research())
                 .then(|| SceneInteraction::GenericExamine(entity.clone(), research))
+        } else if component.supports_taskless_obstacle_touch() {
+            (component.research_enabled.get() && component.has_remaining_research())
+                .then(|| SceneInteraction::TasklessObstacleExamine(entity.clone()))
         } else {
             (!research.is_empty()).then_some(SceneInteraction::Script(research))
         }
@@ -5452,6 +5530,71 @@ impl Pal4Scene {
         self.scene.find_entities_by_tag(TAG_OBJECT)
     }
 
+    #[cfg(vulkan)]
+    pub(super) fn finish_cold_field_clumps(&self) {
+        use super::field_order::FieldClump;
+        use std::collections::{BTreeMap, btree_map::Entry};
+
+        let scene = self.scene.inner::<CoreScene>();
+        let mut active = BTreeMap::new();
+        for entity in self.object_entities() {
+            if !FieldClump::cold_pending(entity.inner::<CoreEntity>()) {
+                continue;
+            }
+            if let Some(component) = object_component(&entity) {
+                let component = component.inner::<Pal4ObjectComponent>();
+                if component.active.get()
+                    && entity.visible()
+                    && let Entry::Vacant(slot) =
+                        active.entry(gob_name_key(&component.entry().name).to_vec())
+                {
+                    slot.insert(entity);
+                    continue;
+                }
+                self.sync_ordered_float_clip(&entity, component, false);
+            }
+            FieldClump::finish_cold(scene, &entity, false);
+        }
+        for entity in active.into_values() {
+            if let Some(component) = object_component(&entity)
+                && self.sync_ordered_float_clip(
+                    &entity,
+                    component.inner::<Pal4ObjectComponent>(),
+                    true,
+                )
+            {
+                FieldClump::finish_cold(scene, &entity, true);
+            }
+        }
+    }
+
+    #[cfg(vulkan)]
+    fn sync_ordered_float_clip(
+        &self,
+        entity: &ComRc<IEntity>,
+        component: &Pal4ObjectComponent,
+        visible: bool,
+    ) -> bool {
+        use super::{field_order::FieldClump, platforms};
+
+        let core = entity.inner::<CoreEntity>();
+        if !component.float_uses_camera_clip() || core.user_data::<FieldClump>().is_none() {
+            return true;
+        }
+        let distance = self.applied_clip_distance.get();
+        let removed = platforms::set_field_camera_clip(entity, None);
+        if removed && (!visible || platforms::set_field_camera_clip(entity, Some(distance))) {
+            return true;
+        }
+        FieldClump::release_order(core);
+        if visible && component.platform.get() {
+            // Preserve the existing platform draw path if shared-color clipping is unavailable.
+            platforms::enable_camera_clip(entity);
+            platforms::update_entity_camera_clip_distance(entity, distance);
+        }
+        false
+    }
+
     pub(crate) fn object_active(&self, name: &str) -> bool {
         self.get_object(name)
             .and_then(|entity| object_component(&entity))
@@ -5569,19 +5712,28 @@ impl Pal4Scene {
                 motion.borrow_mut().set_active(&entity, enable, automatic);
             }
             let visible = enable
-                && component
-                    .obstacle
-                    .as_ref()
-                    .is_none_or(|o| o.borrow().self_visible);
+                && (component.object_type() != GobObjectType::OBSTACLE
+                    || component.entry().obstacle_self_visible());
             if component.generic_uses_camera_clip() {
-                super::platforms::set_generic_camera_clip(&entity, None);
+                super::platforms::set_field_camera_clip(&entity, None);
                 if visible {
                     let distance = self.applied_clip_distance.get();
-                    super::platforms::set_generic_camera_clip(&entity, Some(distance));
+                    super::platforms::set_field_camera_clip(&entity, Some(distance));
                 }
             }
             entity.set_visible(visible);
             entity.set_enabled(enable);
+            #[cfg(vulkan)]
+            if component.uses_field_clump_order()
+                && (super::field_order::FieldClump::cold_pending(entity.inner::<CoreEntity>())
+                    || self.sync_ordered_float_clip(&entity, component, visible))
+            {
+                super::field_order::FieldClump::set_registered(
+                    self.scene.inner::<CoreScene>(),
+                    &entity,
+                    visible,
+                );
+            }
             if component.minimap_marker() != 0 {
                 self.refresh_authored_minimap_icons();
             }
@@ -5635,6 +5787,8 @@ impl Pal4Scene {
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(x, y, z));
+        #[cfg(vulkan)]
+        super::field_order::FieldClump::mark_transform_write(entity.inner::<CoreEntity>());
         true
     }
 
@@ -5664,6 +5818,8 @@ impl Pal4Scene {
         t.rotate_axis_angle_local(&Vec3::UP, rot_deg.to_radians());
         t.set_position(&Vec3::new(x, y, z));
         drop(t);
+        #[cfg(vulkan)]
+        super::field_order::FieldClump::mark_transform_write(entity.inner::<CoreEntity>());
         true
     }
 
@@ -9804,7 +9960,10 @@ mod tests {
             }
         }
         assert!(returning);
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Idle
+        );
         assert_eq!(
             Vec3::sub(&monster.transform().borrow().position(), &anchor).norm(),
             0.
@@ -9855,10 +10014,7 @@ mod tests {
         for _ in 0..120 {
             scene.update_field_monsters(1. / 60., Vec3::new(900., 0., 35.), None, false, None);
         }
-        assert_eq!(
-            scene.field_monsters[0].ai_state,
-            FieldMonsterAiState::Idle
-        );
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
         assert_eq!(
             entity.transform().borrow().matrix().floats(),
             authored.floats()
@@ -10027,6 +10183,11 @@ mod tests {
     #[ignore = "requires original PAL4 packs; set PAL4_ASSET_ROOT"]
     fn stock_m20_gob_hand_mount_and_effect_survive_same_prop_rebind() {
         use super::super::object_blend::tests::eft_fixture_loader;
+        #[cfg(vulkan)]
+        use crate::compat::rw::{
+            bsp_visibility::BspVisibility,
+            deferred::{RwDeferredEntityExt, RwDeferredSceneExt},
+        };
 
         let data =
             std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
@@ -10045,6 +10206,14 @@ mod tests {
                 ),
         );
         let scene = Pal4Scene::new_empty();
+        #[cfg(vulkan)]
+        let world = scene.scene.inner::<CoreScene>();
+        #[cfg(vulkan)]
+        world.set_bsp_visibility(BspVisibility::Leaf {
+            ordinal: 0,
+            min: [-1000.0; 3],
+            max: [1000.0; 3],
+        });
         let actor = loader.load_actor("YunTianhe", "101", None).unwrap();
         let socket = find_eft_socket(&actor, "hook_LHWeapon").unwrap();
         scene.scene.add_entity(actor.clone());
@@ -10080,6 +10249,42 @@ mod tests {
         scene.scene.update(0.);
 
         scene.attach_gob_hand(&loader, &actor, "MO005", "H_080", true);
+        #[cfg(vulkan)]
+        {
+            use super::super::field_order::FieldClump;
+            use radiance::components::mesh::armature::ArmatureComponent;
+
+            let hand_key = (actor.ptr_value() as usize, true);
+            assert!(scene.gob_hands.borrow()[&hand_key].ordered.is_some());
+            assert!(!scene.object_active("MO005"));
+            world.sync_deferred_frames();
+            let actor_core = actor.inner::<CoreEntity>();
+            let prop_core = prop.inner::<CoreEntity>();
+            let initial = actor_core.deferred_frame_matrix_sync_serial().unwrap();
+            assert_eq!(prop_core.deferred_frame_sync_serial(), Some(initial));
+            object_armature(&actor)
+                .unwrap()
+                .inner::<ArmatureComponent>()
+                .sample_bones_at(0.0);
+            world.sync_deferred_frames();
+            assert!(prop_core.deferred_frame_sync_serial().unwrap() > initial);
+            assert_eq!(
+                actor_core.deferred_frame_matrix_sync_serial(),
+                Some(initial)
+            );
+
+            let position = actor.transform().borrow().position();
+            super::super::npc_behavior::publish_pose(&actor, position, Vec3::BACK);
+            scene.scene.update(0.0);
+            world.sync_deferred_frames();
+            assert!(actor_core.deferred_frame_matrix_sync_serial().unwrap() > initial);
+
+            let clump = prop_core.user_data::<FieldClump>().unwrap();
+            scene.enable_object("MO005", false).unwrap();
+            assert_eq!(clump.registered_after.get(), None);
+            scene.enable_object("MO005", true).unwrap();
+            assert!(clump.registered_after.get().is_some());
+        }
         assert_eq!(
             socket.children().last().unwrap().ptr_value(),
             prop.ptr_value()
@@ -10092,12 +10297,7 @@ mod tests {
         let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
         let tag = actor_hand_effect_tag(&actor, true);
         assert_eq!(
-            effects
-                .player
-                .borrow()
-                .tag_root_frame(&tag)
-                .unwrap()
-                .floats(),
+            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
             expected.floats()
         );
         scene.attach_gob_hand(&loader, &actor, "MO005", "", true);
@@ -10145,7 +10345,12 @@ mod tests {
             .translate_local(&Vec3::new(0., 1., 1.))
             .matrix();
         assert_eq!(
-            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            effects
+                .player
+                .borrow()
+                .tag_root_frame(&tag)
+                .unwrap()
+                .floats(),
             prop_anchor.floats()
         );
         scene.detach_gob_hands(&actor);
@@ -10156,6 +10361,196 @@ mod tests {
             scene.get_object("MO005").unwrap().ptr_value(),
             prop.ptr_value()
         );
+        #[cfg(vulkan)]
+        {
+            let core = prop.inner::<CoreEntity>();
+            let clump = core
+                .user_data::<super::super::field_order::FieldClump>()
+                .unwrap();
+            assert_eq!(clump.registered_after.get(), None);
+            scene.enable_object("MO005", true).unwrap();
+            world.sync_deferred_frames();
+            let standalone = core.deferred_frame_sync_serial().unwrap();
+            assert!(standalone > clump.registered_after.get().unwrap());
+            let position = actor.transform().borrow().position();
+            super::super::npc_behavior::publish_pose(&actor, position, Vec3::BACK);
+            world.sync_deferred_frames();
+            assert_eq!(core.deferred_frame_sync_serial(), Some(standalone));
+        }
+    }
+
+    #[cfg(vulkan)]
+    fn count_camera_clip_draws(
+        entity: &ComRc<IEntity>,
+        factory: &super::super::object_blend::tests::Factory,
+        expected: Option<f32>,
+    ) -> usize {
+        let own = entity.get_rendering_component().map_or(0, |rendering| {
+            for handle in rendering.render_objects() {
+                assert_eq!(
+                    factory
+                        .shared_camera_clip(handle)
+                        .map(|(_, distance)| distance),
+                    expected
+                );
+            }
+            rendering.render_objects().len()
+        });
+        own + entity
+            .children()
+            .iter()
+            .map(|child| count_camera_clip_draws(child, factory, expected))
+            .sum::<usize>()
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires original PAL4 packs; set PAL4_ASSET_ROOT"]
+    fn stock_m19_right_npc_gob_hand_and_clipped_show_control() {
+        use super::super::{
+            field_order::FieldClump,
+            object_blend::tests::{Factory, eft_fixture_loader_with_factory},
+        };
+        use crate::compat::rw::{
+            bsp_visibility::BspVisibility,
+            deferred::{RwDeferredEntityExt, RwDeferredSceneExt},
+        };
+        use radiance::components::mesh::armature::ArmatureComponent;
+
+        let factory = Rc::new(Factory::recording_camera_clip());
+        let loader = eft_fixture_loader_with_factory(
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+            factory.clone(),
+        );
+        let mut scene = Pal4Scene::new_empty();
+        let root = scene.scene.clone();
+        let world = root.inner::<CoreScene>();
+        world.set_bsp_visibility(BspVisibility::Leaf {
+            ordinal: 0,
+            min: [-1000.0; 3],
+            max: [1000.0; 3],
+        });
+        let npc = loader
+            .load_npc_info("M19", "2")
+            .unwrap()
+            .data
+            .into_iter()
+            .find(|npc| npc.name.to_string().unwrap() == "MN001")
+            .unwrap();
+        let actor = loader
+            .load_actor(
+                "MN001",
+                &npc.model_name.to_string().unwrap(),
+                npc.get_default_act().as_deref(),
+            )
+            .unwrap();
+        let socket = find_eft_socket(&actor, "hook_RHWeapon").unwrap();
+        actor.add_tag(TAG_NPC);
+        scene.scene.add_entity(actor.clone());
+
+        let load_prop = |map, block, name, entity_name| {
+            let gob = loader.load_gob(map, block).unwrap();
+            let (index, entry) = gob
+                .entries
+                .into_iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let prop = loader
+                .load_object(
+                    entity_name,
+                    &entry.folder.to_string().unwrap(),
+                    &entry.file_name.to_string().unwrap(),
+                )
+                .unwrap();
+            let scale = entry
+                .get_common_property(GobCommonProperties::Scale)
+                .unwrap()
+                .value_f32()
+                .unwrap();
+            prop.transform()
+                .borrow_mut()
+                .scale_local(&Vec3::new(scale, scale, scale));
+            add_test_gob(
+                &scene,
+                prop.clone(),
+                entry,
+                gob.header.object_types[index],
+                *prop.transform().borrow().matrix(),
+            );
+            prop
+        };
+        let stock = load_prop("M19", "2", "MO002", "MO002");
+        // The script's OJ22 is unclipped. Use the same model from an authored clipped placement.
+        let clipped = load_prop("Q06", "Q06H", "MO002", "ClippedControl");
+        scene.scene.load();
+        scene.scene.update(0.);
+
+        scene.attach_gob_hand(&loader, &actor, "MO002", "", false);
+        assert!(
+            scene.gob_hands.borrow()[&(actor.ptr_value() as usize, false)]
+                .ordered
+                .is_some()
+        );
+        assert!(stock.visible() && !scene.object_active("MO002"));
+        assert_eq!(
+            socket.children().last().unwrap().ptr_value(),
+            stock.ptr_value()
+        );
+        world.sync_deferred_frames();
+        scene.detach_gob_hands(&actor);
+        scene.enable_object("MO002", true).unwrap();
+        assert!(count_camera_clip_draws(&stock, &factory, None) > 0);
+
+        let check_clip = |expected| {
+            assert!(count_camera_clip_draws(&clipped, &factory, expected) > 0);
+        };
+        scene.enable_object("ClippedControl", true).unwrap();
+        check_clip(Some(1200.));
+        scene.attach_gob_hand(&loader, &actor, "ClippedControl", "", false);
+        check_clip(None);
+        world.sync_deferred_frames();
+        let core = clipped.inner::<CoreEntity>();
+        let clump = core.user_data::<FieldClump>().unwrap();
+        assert!(core.deferred_frame_sync_serial().unwrap() > clump.registered_after.get().unwrap());
+        scene.enable_object("ClippedControl", true).unwrap();
+        assert_eq!(
+            socket.children().last().unwrap().ptr_value(),
+            clipped.ptr_value()
+        );
+        check_clip(Some(1200.));
+        scene.sync_camera_clip_distance(1800.);
+        check_clip(Some(1800.));
+
+        let stock_core = stock.inner::<CoreEntity>();
+        world.sync_deferred_frames();
+        let armature = object_armature(&actor).unwrap();
+        let armature = armature.inner::<ArmatureComponent>();
+        let position = actor.transform().borrow().position();
+        for holder_first in [true, false] {
+            let previous = core.deferred_frame_matrix_sync_serial().unwrap();
+            if holder_first {
+                armature.sample_bones_at(0.);
+            }
+            assert!(scene.set_object_position("MO002", 1., 0., 0.));
+            if !holder_first {
+                armature.sample_bones_at(0.);
+            }
+            super::super::npc_behavior::publish_pose(&actor, position, Vec3::BACK);
+            scene.scene.update(0.);
+            world.sync_deferred_frames();
+            assert!(core.deferred_frame_matrix_sync_serial().unwrap() > previous);
+            assert!(stock_core.deferred_frame_sync_serial().unwrap() > previous);
+            assert_eq!(
+                core.deferred_frame_sync_serial().unwrap()
+                    > stock_core.deferred_frame_sync_serial().unwrap(),
+                holder_first
+            );
+        }
+
+        scene.enable_object("ClippedControl", false).unwrap();
+        check_clip(None);
+        assert!(clump.registered_after.get().is_none());
     }
 
     fn add_reveal_test_object(
@@ -10619,6 +11014,553 @@ mod tests {
     }
 
     #[test]
+    #[cfg(vulkan)]
+    #[ignore = "requires original M03/3 GOBs and models; set PAL4_ASSET_ROOT"]
+    fn stock_pickups_cold_register_after_restore_in_name_order() {
+        use super::super::{
+            field_order::FieldClump, object_blend::tests::Factory, scripting,
+            vm_context::Pal4VmContext,
+        };
+        use crate::compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt};
+        use radiance::{
+            audio::SoftwareAudioEngine, comdef::ISceneManager, radiance::UiManager,
+            scene::DefaultSceneManager,
+        };
+
+        let input = Rc::new(RefCell::new(StockFieldInput));
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let mut scene = Pal4Scene::new_empty();
+        scene.scene_name = "M03".into();
+        scene.block_name = "3".into();
+        let mut staging = Pal4SceneLoader::new(
+            loader.clone(),
+            input.clone(),
+            "M03".into(),
+            "3".into(),
+            String::new(),
+            None,
+        );
+        staging.scene = Some(scene.scene.clone());
+        staging.players = Some(scene.players.clone());
+        staging.game_context = Some(Pal4GameContext::create(scene.scene.clone()));
+        staging.stage_gob_objects().unwrap();
+
+        let root = scene.scene.clone();
+        let entities = ["item209", "item210", "item015", "item001"]
+            .map(|name| scene.get_object(name).unwrap());
+        let scene = Rc::new(RefCell::new(scene));
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new_headless()),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let app = vm.vm_context_mut();
+        app.persistent_state_mut()
+            .set_scene("M03".into(), "3".into());
+        // Save opposite visibility, then simulate the fresh staged visibility.
+        app.enable_object("item001", false);
+        app.enable_object("item209", true);
+        scene.borrow().enable_object("item001", true).unwrap();
+        scene.borrow().enable_object("item209", false).unwrap();
+        assert!(entities.iter().all(|entity| {
+            let core = entity.inner::<CoreEntity>();
+            FieldClump::cold_pending(core)
+                && core
+                    .user_data::<FieldClump>()
+                    .unwrap()
+                    .registered_after
+                    .get()
+                    .is_none()
+        }));
+        // An earlier pose write keeps its place even when the name walk reaches it.
+        FieldClump::mark_transform_write(entities[1].inner::<CoreEntity>());
+        app.note_block_loaded("M03");
+        root.inner::<CoreScene>().sync_deferred_frames();
+
+        assert!(scene.borrow().object_active("item209"));
+        assert!(!scene.borrow().object_active("item001"));
+        assert!(!entities[3].visible());
+        let absent = entities[3].inner::<CoreEntity>();
+        assert!(!FieldClump::cold_pending(absent));
+        assert!(absent.deferred_frame_sync_serial().is_none());
+        assert!(
+            absent
+                .user_data::<FieldClump>()
+                .unwrap()
+                .registered_after
+                .get()
+                .is_none()
+        );
+
+        let [restored, already_dirty, unchanged] =
+            [&entities[0], &entities[1], &entities[2]].map(|entity| {
+                let core = entity.inner::<CoreEntity>();
+                let serial = core.deferred_frame_sync_serial().unwrap();
+                let cutoff = core
+                    .user_data::<FieldClump>()
+                    .unwrap()
+                    .registered_after
+                    .get()
+                    .unwrap();
+                assert!(serial > cutoff);
+                serial
+            });
+        assert!(restored < unchanged && unchanged < already_dirty);
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    #[ignore = "requires original M15/1 scene and models; set PAL4_ASSET_ROOT"]
+    fn stock_floats_restore_move_and_rejoin_ordered_field_with_authored_clip() {
+        use super::super::{
+            field_order::FieldClump, object_blend::tests::Factory, scripting,
+            vm_context::Pal4VmContext,
+        };
+        use crate::compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt};
+        use radiance::{
+            audio::SoftwareAudioEngine, comdef::ISceneManager, radiance::UiManager,
+            scene::DefaultSceneManager,
+        };
+
+        let input = Rc::new(RefCell::new(StockFieldInput));
+        let factory = Rc::new(Factory::recording_camera_clip());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let staged = Pal4Scene::load_staged(&loader, input.clone(), "M15", "1", "", None, [false; 3])
+            .unwrap();
+        let root = staged.scene.clone();
+        let scene = Rc::new(RefCell::new(staged));
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory.clone(),
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new_headless()),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let [moving, inactive, clipped] = ["JPuzzleA03", "JPuzzleA01", "trans07"]
+            .map(|name| scene.borrow().get_object(name).unwrap());
+        let core = moving.inner::<CoreEntity>();
+        let clump = core.user_data::<FieldClump>().unwrap();
+        assert!(FieldClump::cold_pending(core));
+        let clipped_core = clipped.inner::<CoreEntity>();
+        let clipped_clump = clipped_core.user_data::<FieldClump>().unwrap();
+        assert!(FieldClump::cold_pending(clipped_core));
+
+        let app = vm.vm_context_mut();
+        app.persistent_state_mut().set_scene("M15".into(), "1".into());
+        let initial = moving.transform().borrow().position();
+        let restored = Vec3::new(initial.x + 12., initial.y + 3., initial.z - 7.);
+        moving.transform().borrow_mut().set_position(&restored);
+        app.persist_object_motion(&moving);
+        moving.transform().borrow_mut().set_position(&initial);
+        app.enable_object("JPuzzleA01", false);
+        scene.borrow().enable_object("JPuzzleA01", true).unwrap();
+        scene.borrow().enable_object("JPuzzleA03", false).unwrap();
+        app.note_block_loaded("M15");
+        root.inner::<CoreScene>().sync_deferred_frames();
+
+        let initial_serial = core.deferred_frame_sync_serial().unwrap();
+        assert!(initial_serial > clump.registered_after.get().unwrap());
+        assert!(moving.visible() && scene.borrow().object_active("JPuzzleA03"));
+        assert!(Vec3::sub(&moving.transform().borrow().position(), &restored).norm2() < 1e-6);
+        assert!(!inactive.visible() && !scene.borrow().object_active("JPuzzleA01"));
+        assert!(
+            inactive
+                .inner::<CoreEntity>()
+                .user_data::<FieldClump>()
+                .unwrap()
+                .registered_after
+                .get()
+                .is_none()
+        );
+        assert!(
+            clipped_core.deferred_frame_sync_serial().unwrap()
+                > clipped_clump.registered_after.get().unwrap()
+        );
+        root.load();
+        let check_clip =
+            |distance| assert!(count_camera_clip_draws(&clipped, &factory, distance) > 0);
+        check_clip(Some(1200.));
+        scene.borrow().sync_camera_clip_distance(1800.);
+        check_clip(Some(1800.));
+        scene.borrow().enable_object("trans07", false).unwrap();
+        check_clip(None);
+        assert!(clipped_clump.registered_after.get().is_none());
+        scene.borrow().enable_object("trans07", true).unwrap();
+        check_clip(Some(1800.));
+        assert!(clipped_clump.registered_after.get().is_some());
+
+        assert!(vm.vm_context_mut().touch_object_motion("JPuzzleA03"));
+        assert!((0..12).any(|_| {
+            vm.tick_world_gobs(0.125, 0.125, 0.125, false);
+            Vec3::sub(&moving.transform().borrow().position(), &restored).norm2() > 1e-6
+        }));
+        root.inner::<CoreScene>().sync_deferred_frames();
+        let moved_serial = core.deferred_frame_sync_serial().unwrap();
+        assert!(moved_serial > initial_serial);
+
+        let pose = *moving.transform().borrow().matrix();
+        vm.vm_context_mut().enable_object("JPuzzleA03", false);
+        assert!(clump.registered_after.get().is_none() && !moving.visible());
+        vm.vm_context_mut().enable_object("JPuzzleA03", true);
+        assert_eq!(clump.registered_after.get(), Some(moved_serial));
+        for i in 0..4 {
+            assert_eq!(moving.transform().borrow().matrix()[i], pose[i]);
+        }
+        root.inner::<CoreScene>().sync_deferred_frames();
+        assert!(core.deferred_frame_sync_serial().unwrap() > moved_serial);
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    #[ignore = "requires Vulkan and original clipped FLOAT models; set PAL4_ASSET_ROOT"]
+    fn stock_clipped_float_models_support_ordered_field_draws() {
+        use super::super::{field_order::FieldClump, object_blend::tests::Factory};
+        use crate::compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt};
+        use radiance::{
+            audio::SoftwareAudioEngine,
+            components::mesh::StaticMeshComponent,
+            rendering::{ComponentFactory, HeadlessSceneRenderer},
+        };
+
+        fn supported(entity: &ComRc<IEntity>, factory: &dyn ComponentFactory) -> bool {
+            entity.get_component(IStaticMeshComponent::uuid()).is_none_or(|mesh| {
+                mesh.inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                    .all(|geometry| factory.supports_color_override(&geometry.material))
+            }) && entity.children().iter().all(|child| supported(child, factory))
+        }
+
+        let renderer = HeadlessSceneRenderer::try_new(32, 32).unwrap();
+        let vulkan = renderer.factory();
+        let loader = AssetLoader::new(
+            Rc::new(Factory::recording_camera_clip()),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            Rc::new(RefCell::new(StockFieldInput)),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        for (world, block, expected) in [
+            ("M14", "3", 12),
+            ("M15", "1", 1),
+            ("M15", "2", 5),
+            ("M17", "4", 1),
+        ] {
+            let scene = Pal4Scene::new_empty();
+            let core = scene.scene.inner::<CoreScene>();
+            let gob = loader.load_gob(world, block).unwrap();
+            let mut entities = Vec::new();
+            for (entry, &kind) in gob.entries.iter().zip(&gob.header.object_types) {
+                if kind != GobObjectType::FLOAT
+                    || entry
+                        .get_property(GobFixedProperty::CLIP)
+                        .and_then(GobProperty::value_i32)
+                        != Some(1)
+                {
+                    continue;
+                }
+                let name = entry.name.to_string().unwrap();
+                let (entity, _) = loader
+                    .load_object_model(
+                        &name,
+                        &entry.folder.to_string().unwrap(),
+                        &entry.file_name.to_string().unwrap(),
+                        &entry.file_name2.to_string().unwrap(),
+                        false,
+                    )
+                    .unwrap();
+                add_test_gob(
+                    &scene,
+                    entity.clone(),
+                    entry.clone(),
+                    kind,
+                    Mat44::new_identity(),
+                );
+                FieldClump::stage_cold(core, &entity);
+                entities.push(entity);
+            }
+            assert_eq!(entities.len(), expected, "{world}/{block}");
+            scene.scene.load();
+            scene.finish_cold_field_clumps();
+            core.sync_deferred_frames();
+            for entity in entities {
+                let core = entity.inner::<CoreEntity>();
+                let cutoff = core
+                    .user_data::<FieldClump>()
+                    .and_then(|clump| clump.registered_after.get());
+                assert!(
+                    cutoff.is_some()
+                        && core.deferred_frame_sync_serial() > cutoff
+                        && supported(&entity, vulkan.as_ref()),
+                    "{world}/{block} {}",
+                    entity.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    #[ignore = "requires original M10/1 and M17/1 GOBs and models; set PAL4_ASSET_ROOT"]
+    fn stock_obstacle_field_registration_follows_mesh_admission() {
+        use super::super::{
+            field_order::FieldClump, object_blend::tests::Factory, scripting,
+            vm_context::Pal4VmContext,
+        };
+        use crate::compat::rw::deferred::{RwDeferredEntityExt, RwDeferredSceneExt};
+        use crate::scripting::angelscript::{ScriptFunction, ScriptModule};
+        use radiance::{
+            audio::SoftwareAudioEngine, comdef::ISceneManager, radiance::UiManager,
+            scene::DefaultSceneManager,
+        };
+
+        let input = Rc::new(RefCell::new(StockFieldInput));
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let stage = |world: &str, block: &str| {
+            let mut scene = Pal4Scene::new_empty();
+            scene.scene_name = world.into();
+            scene.block_name = block.into();
+            let mut staging = Pal4SceneLoader::new(
+                loader.clone(),
+                input.clone(),
+                world.into(),
+                block.into(),
+                String::new(),
+                None,
+            );
+            staging.scene = Some(scene.scene.clone());
+            staging.players = Some(scene.players.clone());
+            staging.game_context = Some(Pal4GameContext::create(scene.scene.clone()));
+            staging.stage_gob_objects().unwrap();
+            scene.world_gobs = staging.world_gobs;
+            scene.finish_cold_field_clumps();
+            scene
+        };
+        let clump = |entity: &ComRc<IEntity>| {
+            entity
+                .inner::<CoreEntity>()
+                .user_data::<FieldClump>()
+                .unwrap()
+        };
+        let mut m10 = stage("M10", "1");
+        m10.module = Some(Rc::new(RefCell::new(ScriptModule::test_module(vec![
+            ScriptFunction::test_function("func7001", vec![13, 0, 0, 0, 0, 0]),
+        ]))));
+        m10.scene.load();
+        m10.scene.inner::<CoreScene>().sync_deferred_frames();
+        let finite = m10.get_object("wine001").unwrap();
+        let cutoff = clump(&finite).registered_after.get().unwrap();
+        assert!(finite.visible());
+        assert!(
+            finite
+                .inner::<CoreEntity>()
+                .deferred_frame_sync_serial()
+                .unwrap()
+                > cutoff
+        );
+        let scene = Rc::new(RefCell::new(m10));
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader.clone(),
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new_headless()),
+            input.clone(),
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let touch = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giGOMTouch")
+            .unwrap();
+        let arg = vm.push_object("wine001".to_owned()) as u32;
+        vm.stack_push(arg);
+        (touch.func)(&touch.name, &mut vm);
+        assert!(vm.scene_script_key_reserved("M10", "func7001"));
+        assert!(!vm.touch_named_gob("wine001"));
+        let physical = scene.borrow().get_object("wine002").unwrap();
+        let targeted = || scene.borrow().gob_interaction_for_entity(&physical);
+        assert!(targeted().is_none());
+        vm.vm_context_mut().enable_object("wine002", false);
+        scene.borrow().set_object_research_enabled("wine002", true);
+        assert!(targeted().is_none());
+        vm.vm_context_mut().enable_object("wine002", true);
+        let action = targeted().unwrap();
+        assert!(matches!(
+            action,
+            SceneInteraction::TasklessObstacleExamine(_)
+        ));
+        // Reservation suppresses dispatch, but physical touch still exhausts the obstacle.
+        assert!(vm.execute_field_interaction(action).is_none());
+        assert!(physical.visible());
+        assert!(targeted().is_none());
+        assert!(!vm.touch_named_gob("wine002"));
+        assert!(vm.execute_script_tick(0.1));
+        assert!((0..4).any(|_| !vm.execute_script_tick(0.1)));
+        assert!(!vm.scene_script_key_reserved("M10", "func7001"));
+        scene.borrow_mut().module = Some(Rc::new(RefCell::new(ScriptModule::test_module(vec![]))));
+        vm.vm_context_mut().enable_object("wine003", false);
+        assert!(vm.touch_named_gob("wine003"));
+        assert!(!vm.touch_named_gob("wine003"));
+        assert_eq!(vm.vm_context().research_fades.len(), 2);
+        assert!(vm.touch_named_gob("wine004")); // Failed callback creation still fades.
+        assert!(!vm.touch_named_gob("wine004"));
+        assert_eq!(vm.vm_context().research_fades.len(), 3);
+        vm.vm_context_mut().tick_research_fades(1.);
+        assert!(scene.borrow().object_active("wine001") && finite.visible());
+        assert_eq!(clump(&finite).registered_after.get(), Some(cutoff));
+        vm.vm_context_mut().tick_research_fades(0.001);
+        assert!(!scene.borrow().object_active("wine001") && !finite.visible());
+        assert_eq!(clump(&finite).registered_after.get(), None);
+
+        let app = vm.vm_context_mut();
+        let wine_key = app.reward_key(&finite);
+        app.persist_model_activation(&finite);
+        assert_eq!(app.persistent_state().model_activation(&wine_key), None);
+        let blended = scene.borrow().get_object("wine005").unwrap();
+        let blended_key = app.reward_key(&blended);
+        let done = app.blend_object("wine005", 1., true).unwrap();
+        app.tick_object_blends(1.01);
+        assert!(done.get() && !scene.borrow().object_active("wine005"));
+        assert_eq!(app.persistent_state().model_activation(&blended_key), None);
+
+        app.persistent_state_mut()
+            .set_model_activation(wine_key.clone(), false);
+        *scene.borrow_mut() = stage("M10", "1");
+        app.restore_model_activations();
+        let restored = scene.borrow().get_object("wine001").unwrap();
+        assert!(scene.borrow().object_active("wine001") && restored.visible());
+        assert!(clump(&restored).registered_after.get().is_some());
+        assert!(
+            object_component(&restored)
+                .unwrap()
+                .inner::<Pal4ObjectComponent>()
+                .has_remaining_research()
+        );
+        app.persist_model_activation(&restored);
+        assert_eq!(app.persistent_state().model_activation(&wine_key), Some(false));
+
+        let m17 = stage("M17", "1");
+        let launcher = m17.get_object("cookie01_1").unwrap();
+        let hidden = m17.enable_object("cookie01_2", true).unwrap();
+        assert!(m17.object_active("cookie01_2") && !hidden.visible());
+        assert_eq!(clump(&hidden).registered_after.get(), None);
+
+        let visible = m17.get_object("cookie02_1").unwrap();
+        let world = m17.scene.inner::<CoreScene>();
+        world.sync_deferred_frames();
+        let entity = visible.inner::<CoreEntity>();
+        let before = entity.deferred_frame_sync_serial().unwrap();
+        let visible_clump = clump(&visible);
+        assert!(visible.visible() && before > visible_clump.registered_after.get().unwrap());
+        m17.enable_object("cookie02_1", false).unwrap();
+        assert_eq!(visible_clump.registered_after.get(), None);
+        m17.enable_object("cookie02_1", true).unwrap();
+        assert_eq!(visible_clump.registered_after.get(), Some(before));
+        world.sync_deferred_frames();
+        let before_relaunch = entity.deferred_frame_sync_serial().unwrap();
+        assert!(before_relaunch > before);
+
+        let component = object_component(&launcher).unwrap();
+        let state = component
+            .inner::<Pal4ObjectComponent>()
+            .obstacle
+            .as_ref()
+            .unwrap();
+        let rng = Pal4CrtRandom::new();
+        m17.enable_object("cookie01_2", false).unwrap();
+        {
+            let mut state = state.borrow_mut();
+            state.launch_eff.clear();
+            state.sample_launch_interval(&rng);
+        }
+        m17.advance_obstacle_launch(&loader, &launcher, state, 60., &rng);
+        assert!(m17.object_active("cookie01_2") && !hidden.visible());
+        assert_eq!(clump(&hidden).registered_after.get(), None);
+        {
+            // Use an already registered, non-disappearing clump as the visible launch control.
+            let mut state = state.borrow_mut();
+            state.launch_name = "cookie02_1".into();
+            state.sample_launch_interval(&rng);
+        }
+        m17.advance_obstacle_launch(&loader, &launcher, state, 60., &rng);
+        assert_eq!(visible_clump.registered_after.get(), Some(before_relaunch));
+        world.sync_deferred_frames();
+        assert!(entity.deferred_frame_sync_serial().unwrap() > before_relaunch);
+
+        *scene.borrow_mut() = m17;
+        scene.borrow().enable_object("cookie01_1", false).unwrap();
+        let projectile_component = object_component(&hidden).unwrap();
+        let projectile_motion = projectile_component
+            .inner::<Pal4ObjectComponent>()
+            .obstacle
+            .as_ref()
+            .unwrap();
+        for dt in [0., 0.4, 0.] {
+            vm.tick_world_gobs(dt, dt, dt, false);
+            assert!(projectile_motion.borrow().running());
+            assert!(vm.vm_context().research_fades.is_empty());
+        }
+        vm.tick_world_gobs(0., 0., 0., false);
+        assert!(!projectile_motion.borrow().running());
+        assert_eq!(vm.vm_context().research_fades.len(), 1);
+        vm.vm_context_mut().tick_research_fades(1.);
+        assert!(scene.borrow().object_active("cookie01_2") && !hidden.visible());
+        assert_eq!(clump(&hidden).registered_after.get(), None);
+        vm.vm_context_mut().tick_research_fades(0.001);
+        assert!(!scene.borrow().object_active("cookie01_2") && !hidden.enabled());
+        assert_eq!(clump(&hidden).registered_after.get(), None);
+
+        scene.borrow().enable_object("cookie01_1", true).unwrap();
+        {
+            let mut state = state.borrow_mut();
+            state.launch_name = "cookie01_2".into();
+            state.sample_launch_interval(&rng);
+        }
+        scene
+            .borrow()
+            .advance_obstacle_launch(&loader, &launcher, state, 60., &rng);
+        assert!(scene.borrow().object_active("cookie01_2") && !hidden.visible());
+        assert!(projectile_motion.borrow().running());
+        assert!(vm.vm_context().research_fades.is_empty());
+    }
+
+    #[test]
     #[ignore = "requires original M08 GOBs; set PAL4_ASSET_ROOT"]
     fn stock_effect_activation_query_does_not_require_a_renderer() {
         use super::super::platforms::tests::UnrenderedFactory;
@@ -10917,7 +11859,7 @@ mod tests {
             if dt == 0.50 {
                 light.set_enabled(false);
             }
-            vm.vm_context_mut().tick_generic_research_fades(dt);
+            vm.vm_context_mut().tick_research_fades(dt);
             assert!(
                 light_meshes.iter().all(|mesh| {
                     mesh.inner::<StaticMeshComponent>().color_override() == Some([channel; 4])
@@ -10943,7 +11885,7 @@ mod tests {
         assert!(scene.borrow().object_active("light01_f"));
         app.persist_model_activation(&light);
         assert_eq!(app.persistent_state().model_activation(&key), Some(true));
-        app.tick_generic_research_fades(0.001);
+        app.tick_research_fades(0.001);
         assert!(!scene.borrow().object_active("light01_f"));
         assert!(!light.enabled() && !light.visible());
         assert_eq!(app.persistent_state().model_activation(&key), Some(false));
@@ -10954,19 +11896,19 @@ mod tests {
                 .has_remaining_research()
         );
         app.enable_object("light01_f", true);
-        app.tick_generic_research_fades(1.);
+        app.tick_research_fades(1.);
         assert!(scene.borrow().object_active("light01_f"));
         assert!(light_meshes.iter().all(|mesh| {
             mesh.inner::<StaticMeshComponent>().color_override() == Some([0; 4])
         }));
         assert!(vm.touch_named_gob("light01_f"));
         let app = vm.vm_context_mut();
-        app.tick_generic_research_fades(0.5);
+        app.tick_research_fades(0.5);
         app.enable_object("light01_f", false);
-        app.tick_generic_research_fades(0.25);
-        assert!(app.generic_research_fades.is_empty());
+        app.tick_research_fades(0.25);
+        assert!(app.research_fades.is_empty());
         app.enable_object("light01_f", true);
-        app.tick_generic_research_fades(1.);
+        app.tick_research_fades(1.);
         assert!(scene.borrow().object_active("light01_f"));
         assert!(light_meshes.iter().all(|mesh| {
             mesh.inner::<StaticMeshComponent>().color_override() == Some([128; 4])
@@ -10996,7 +11938,7 @@ mod tests {
         vm.stack_push(arg);
         (touch.func)(&touch.name, &mut vm);
         assert!(!component.has_remaining_research(), "named touch bypasses activation");
-        assert!(vm.vm_context().generic_research_fades.is_empty());
+        assert!(vm.vm_context().research_fades.is_empty());
 
         for (name, authored, fades) in [
             ("temp0", None, true),
@@ -11070,7 +12012,7 @@ mod tests {
             assert!(!vm.touch_named_gob(name));
             let app = vm.vm_context_mut();
             if name == "temp0" {
-                app.tick_generic_research_fades(0.5);
+                app.tick_research_fades(0.5);
                 scene.borrow().sync_camera_clip_distance(1800.);
                 check_shared_clip(&entity, &factory, Some(1800.));
                 assert!(temp_meshes.iter().all(|mesh| {
@@ -11083,12 +12025,12 @@ mod tests {
                 assert!(temp_meshes.iter().all(|mesh| {
                     mesh.inner::<StaticMeshComponent>().color_override() == Some([255; 4])
                 }));
-                app.tick_generic_research_fades(0.5);
+                app.tick_research_fades(0.5);
             } else {
-                app.tick_generic_research_fades(1.);
+                app.tick_research_fades(1.);
             }
             assert!(scene.borrow().object_active(name));
-            app.tick_generic_research_fades(0.001);
+            app.tick_research_fades(0.001);
             assert_eq!(scene.borrow().object_active(name), !fades);
             check_shared_clip(&entity, &factory, None);
             app.persist_model_activation(&entity);
@@ -11449,7 +12391,10 @@ mod tests {
             assert!((distance - expected).abs() < 0.001, "distance {distance}");
         }
         let nearer_first = Vec3::lerp(&origins[0], &origins[1], 0.4);
-        for (position, expected) in [(nearer_first, "func7006"), (overlap, "func7005")] {
+        assert!(scene.interaction_at(overlap, 30.).is_none());
+        scene.set_object_research_enabled("mario001", true);
+        scene.set_object_research_enabled("mario002", true);
+        for (position, expected) in [(nearer_first, "mario001"), (overlap, "mario002")] {
             assert!(
                 origins
                     .iter()
@@ -11457,9 +12402,14 @@ mod tests {
             );
             assert!(matches!(
                 scene.interaction_at(position, 30.),
-                Some(SceneInteraction::Script(name)) if name == expected
+                Some(SceneInteraction::TasklessObstacleExamine(entity)) if entity.name() == expected
             ));
         }
+        scene.set_object_research_enabled("mario002", false);
+        assert!(matches!(
+            scene.interaction_at(overlap, 30.),
+            Some(SceneInteraction::TasklessObstacleExamine(entity)) if entity.name() == "mario001"
+        ));
         let old_winner = legacy.nearest_proximity_trigger(&overlap).unwrap();
         assert_eq!(
             old_winner.inner::<TriggerVolumeComponent>().tag(),

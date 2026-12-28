@@ -1789,6 +1789,18 @@ impl Pal4VmContext {
                     .filter(|_| !rewards.plan.chest)
             };
             if let Some(active) = active {
+                #[cfg(vulkan)]
+                if component.object_type() == GobObjectType::GET_ITEM
+                    && (!active || !(component.active.get() && entity.visible()))
+                {
+                    use radiance::scene::CoreScene;
+
+                    super::field_order::FieldClump::set_registered(
+                        self.scene.borrow().scene.inner::<CoreScene>(),
+                        &entity,
+                        active,
+                    );
+                }
                 component.active.set(active);
                 entity.set_visible(active);
                 entity.set_enabled(active);
@@ -1926,9 +1938,13 @@ impl Pal4VmContext {
         let finished = rewards.progress.next_task.is_none();
         let exhausted = finished && rewards.progress.remaining == 0;
         if exhausted && rewards.plan.disappear {
-            component.active.set(false);
-            entity.set_visible(false);
-            entity.set_enabled(false);
+            if component.object_type() == GobObjectType::GET_ITEM {
+                self.queue_research_fade(&entity, component.active.get());
+            } else {
+                component.active.set(false);
+                entity.set_visible(false);
+                entity.set_enabled(false);
+            }
         }
         drop(rewards);
         if exhausted && component.minimap_marker() != 0 {

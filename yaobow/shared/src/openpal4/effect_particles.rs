@@ -21,14 +21,8 @@ const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 pub(crate) const GRAVITATE_EPS: f32 = 1e-4;
 
-// The native EFT texture provider sets RenderWare filter mode 2 (0x667a5b).
 #[cfg(not(vita))]
-pub(super) const EFT_TEXTURE_SAMPLER: radiance::rendering::SamplerDef =
-    radiance::rendering::SamplerDef {
-        mipmap_mode: radiance::rendering::MipmapMode::Disabled,
-        anisotropy: false,
-        ..radiance::rendering::SamplerDef::DEFAULT
-    };
+pub(super) use crate::loaders::PAL4_RESOURCE_TEXTURE_SAMPLER as EFT_TEXTURE_SAMPLER;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 

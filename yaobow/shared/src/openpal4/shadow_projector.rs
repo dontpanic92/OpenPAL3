@@ -574,6 +574,7 @@ impl ShadowProjector {
             rendering::Pal4ProjectedShadow,
             scene::{CoreEntity, Frustum},
         };
+        use std::collections::HashMap;
 
         struct Selection<'a> {
             camera_min: [f32; 3],
@@ -581,7 +582,13 @@ impl ShadowProjector {
             frustum: Frustum,
             reach_min: [f32; 3],
             reach_max: [f32; 3],
-            owners: std::slice::Iter<'a, ComRc<radiance::comdef::IEntity>>,
+            owners: HashMap<
+                usize,
+                (
+                    &'a ComRc<radiance::comdef::IEntity>,
+                    Rc<BspDrawSectorBounds>,
+                ),
+            >,
             selected: Vec<ComRc<radiance::comdef::IEntity>>,
         }
         impl Selection<'_> {
@@ -602,21 +609,16 @@ impl ShadowProjector {
                             admitted && (!visits_left || self.camera_max[*axis] > *right_min),
                         );
                     }
-                    BspVisibility::Leaf { min, max } => {
-                        let Some(owner) = self.owners.next() else {
-                            return;
-                        };
+                    BspVisibility::Leaf { ordinal, min, max } => {
                         if admitted
                             && radiance::math::aabb_visible(*min, *max, &self.frustum)
-                            && let Some(bounds) = owner
-                                .inner::<CoreEntity>()
-                                .user_data::<BspDrawSectorBounds>()
+                            && let Some((owner, bounds)) = self.owners.get(ordinal)
                             && (0..3).all(|i| {
                                 bounds.max[i] > self.reach_min[i]
                                     && bounds.min[i] < self.reach_max[i]
                             })
                         {
-                            self.selected.push(owner.clone());
+                            self.selected.push((*owner).clone());
                         }
                     }
                 }
@@ -643,7 +645,15 @@ impl ShadowProjector {
                 self.center.y.max(end.y),
                 self.center.z.max(end.z),
             ],
-            owners: sectors.iter(),
+            owners: sectors
+                .iter()
+                .filter_map(|owner| {
+                    let bounds = owner
+                        .inner::<CoreEntity>()
+                        .user_data::<BspDrawSectorBounds>()?;
+                    Some((bounds.ordinal, (owner, bounds)))
+                })
+                .collect(),
             selected: Vec::new(),
         };
         selection.visit(tree, true);
@@ -749,19 +759,22 @@ mod tests {
             local_radius: 5.,
             half_window: 20.,
         };
-        let owners = [
+        let owners: Vec<_> = [
             ([-1., -1., 5.], [1., 1., 8.]),
             ([0., -1., 5.], [1., 1., 8.]), // Touches the zero-width reach box in X.
             ([-1., -1., 60.], [1., 1., 65.]), // Strict reach overlap but beyond light far plane.
         ]
-        .map(|(min, max)| {
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (min, max))| {
             let entity = CoreEntity::create("sector".into(), true);
             entity
                 .inner::<CoreEntity>()
-                .set_user_data(Some(Rc::new(BspDrawSectorBounds { min, max })));
+                .set_user_data(Some(Rc::new(BspDrawSectorBounds { ordinal, min, max })));
             entity
-        });
-        let leaf = |min, max| Box::new(BspVisibility::Leaf { min, max });
+        })
+        .collect();
+        let leaf = |ordinal, min, max| Box::new(BspVisibility::Leaf { ordinal, min, max });
         let tree = BspVisibility::Split {
             axis: 2,
             split: 40.,
@@ -772,10 +785,10 @@ mod tests {
                 split: 0.,
                 left_max: 1.,
                 right_min: 0.,
-                left: leaf([-1., -1., 5.], [1., 1., 8.]),
-                right: leaf([0., -1., 5.], [1., 1., 8.]),
+                left: leaf(0, [-1., -1., 5.], [1., 1., 8.]),
+                right: leaf(1, [0., -1., 5.], [1., 1., 8.]),
             }),
-            right: leaf([-1., -1., 60.], [1., 1., 65.]),
+            right: leaf(2, [-1., -1., 60.], [1., 1., 65.]),
         };
         let projection = projector.projected_receivers(&tree, &owners);
         assert_eq!(projection.sectors.len(), 1);
@@ -784,6 +797,10 @@ mod tests {
             projection.world_to_uv,
             [[-0.025, 0., 0., 0.5], [0., -0.025, 0., 0.5]]
         );
+        let reordered = [owners[2].clone(), owners[0].clone()];
+        let projection = projector.projected_receivers(&tree, &reordered);
+        assert_eq!(projection.sectors.len(), 1);
+        assert_eq!(projection.sectors[0].ptr_value(), owners[0].ptr_value());
     }
 
     #[cfg(vulkan)]

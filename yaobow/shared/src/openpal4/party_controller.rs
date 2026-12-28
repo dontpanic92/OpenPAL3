@@ -293,6 +293,8 @@ impl IComponentImpl for Pal4PartyController {
                 LeapStep::Hold | LeapStep::Walk => {}
             }
             entity.set_position(position.x, position.y, position.z);
+            #[cfg(vulkan)]
+            super::field_order::mark_holder_write(&entity);
             self.update_camera(leader, position, dt);
             return;
         }
@@ -410,6 +412,8 @@ impl IComponentImpl for Pal4PartyController {
                 } else {
                     entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
                 }
+                #[cfg(vulkan)]
+                super::field_order::mark_holder_write(&entity);
                 accepted = [tx, new_y, tz];
             }
         } else if anim.current_id() != ANIM_IDLE {

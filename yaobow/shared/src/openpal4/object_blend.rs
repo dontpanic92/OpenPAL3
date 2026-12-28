@@ -17,13 +17,13 @@ pub(super) struct Model {
     meshes: Vec<Mesh>,
 }
 
-pub(super) struct GenericResearchFade {
+pub(super) struct ResearchFade {
     entity: ComRc<IEntity>,
     model: Option<Model>,
     elapsed: f32,
 }
 
-impl GenericResearchFade {
+impl ResearchFade {
     fn advance(&mut self, delta_sec: f32) -> bool {
         // Retirement compares the wider sum; modulation uses the stored f32.
         let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
@@ -35,7 +35,7 @@ impl GenericResearchFade {
             .is_some_and(|model| !model.set_color(Some([channel; 4])))
         {
             log::warn!(
-                "PAL4 generic GOB '{}': opacity update failed",
+                "PAL4 GOB '{}': research fade opacity update failed",
                 self.entity.name()
             );
             self.model = None;
@@ -288,16 +288,7 @@ impl Pal4VmContext {
             }
             self.enable_object(name, true);
         }
-        if blend.model.is_some()
-            && object_component(&entity).is_some_and(|component| {
-                component
-                    .inner::<Pal4ObjectComponent>()
-                    .entry()
-                    .get_property(Fixed::STORE)
-                    .and_then(GobProperty::value_i32)
-                    == Some(1)
-            })
-        {
+        if blend.model.is_some() && Self::stores_blend_activation(&entity) {
             let key = self.reward_key(&entity);
             let active = self.scene.borrow().object_active(name);
             self.persistent_state_mut()
@@ -336,14 +327,14 @@ impl Pal4VmContext {
         !self.object_blends.is_empty()
     }
 
-    pub(super) fn queue_generic_research_fade(&mut self, entity: &ComRc<IEntity>, active: bool) {
+    pub(super) fn queue_research_fade(&mut self, entity: &ComRc<IEntity>, active: bool) {
         if active
             && !self
-                .generic_research_fades
+                .research_fades
                 .iter()
                 .any(|fade| fade.entity.name() == entity.name())
         {
-            self.generic_research_fades.push(GenericResearchFade {
+            self.research_fades.push(ResearchFade {
                 entity: entity.clone(),
                 model: Model::new_clump(entity),
                 elapsed: 0.,
@@ -351,11 +342,11 @@ impl Pal4VmContext {
         }
     }
 
-    pub(super) fn tick_generic_research_fades(&mut self, delta_sec: f32) {
+    pub(super) fn tick_research_fades(&mut self, delta_sec: f32) {
         if !delta_sec.is_finite() || delta_sec < 0. {
             return;
         }
-        let mut fades = std::mem::take(&mut self.generic_research_fades);
+        let mut fades = std::mem::take(&mut self.research_fades);
         fades.retain_mut(|fade| {
             if !object_component(&fade.entity)
                 .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
@@ -368,7 +359,7 @@ impl Pal4VmContext {
             self.enable_object(&fade.entity.name(), false);
             false
         });
-        self.generic_research_fades = fades;
+        self.research_fades = fades;
     }
 
     fn stored_generic(entity: &ComRc<IEntity>) -> bool {
@@ -382,10 +373,29 @@ impl Pal4VmContext {
         })
     }
 
+    fn stores_blend_activation(entity: &ComRc<IEntity>) -> bool {
+        object_component(entity).is_some_and(|component| {
+            let component = component.inner::<Pal4ObjectComponent>();
+            // Type 10's STORE record carries only the name, even after a blend.
+            component.object_type() != GobObjectType::OBSTACLE
+                && component
+                    .entry()
+                    .get_property(Fixed::STORE)
+                    .and_then(GobProperty::value_i32)
+                    == Some(1)
+        })
+    }
+
     pub(crate) fn persist_model_activation(&self, entity: &ComRc<IEntity>) {
+        let component = object_component(entity);
+        if component.as_ref().is_some_and(|component| {
+            component.inner::<Pal4ObjectComponent>().object_type() == GobObjectType::OBSTACLE
+        }) {
+            return;
+        }
         let key = self.reward_key(entity);
         if Self::stored_generic(entity) || self.persistent_state().model_activation(&key).is_some() {
-            let active = object_component(entity).map_or_else(
+            let active = component.map_or_else(
                 || entity.enabled(),
                 |component| component.inner::<Pal4ObjectComponent>().active.get(),
             );
@@ -404,15 +414,7 @@ impl Pal4VmContext {
                 continue;
             };
             if Self::stored_generic(&entity)
-                || (Model::new(&entity).is_some()
-                    && object_component(&entity).is_some_and(|component| {
-                        component
-                            .inner::<Pal4ObjectComponent>()
-                            .entry()
-                            .get_property(Fixed::STORE)
-                            .and_then(GobProperty::value_i32)
-                            == Some(1)
-                    }))
+                || (Self::stores_blend_activation(&entity) && Model::new(&entity).is_some())
             {
                 scene.enable_object(&entity.name(), active);
             }
@@ -428,8 +430,8 @@ pub(super) mod tests {
         components::mesh::Geometry,
         rendering::{
             BlendMode, ComponentFactory, GRADIENT_Y_PROGRAM, MaterialDef, RenderObject,
-            RenderObjectHandle, RenderTarget, RenderingComponent, TEXTURED_LIGHTMAP_PROGRAM,
-            TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, VertexBuffer, VertexComponents,
+            RenderObjectHandle, RenderTarget, RenderingComponent, TEXTURED_NO_LIGHT_PROGRAM,
+            Texture, TextureDef, VertexBuffer, VertexComponents,
             VideoPlayer,
         },
         scene::CoreEntity,
@@ -537,23 +539,18 @@ pub(super) mod tests {
         }
 
         fn supports_color_override(&self, material: &MaterialDef) -> bool {
-            let supported = material.program() == &TEXTURED_NO_LIGHT_PROGRAM
-                || material.program() == &TEXTURED_LIGHTMAP_PROGRAM;
-            #[cfg(vulkan)]
-            let supported = supported
-                || material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM
-                || material.program() == &crate::programs::PAL4_PROP_PRELIT_PROGRAM
-                || material.program() == &crate::programs::PAL4_ENVIRONMENT_PROGRAM
-                || material.program() == &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM;
-            supported
-                && matches!(
-                    material.blend(),
-                    BlendMode::Opaque
-                        | BlendMode::AlphaTest
-                        | BlendMode::AlphaBlend
-                        | BlendMode::Additive
-                )
-                && material.params().tint[3] == 1.
+            use radiance::rendering::ColorOverridePolicy;
+
+            matches!(
+                material.blend(),
+                BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
+            ) && match material.program_spec().color_override_policy() {
+                ColorOverridePolicy::PrelitMultiplyAlpha => true,
+                ColorOverridePolicy::MaterialTint | ColorOverridePolicy::PrelitTintFlag => {
+                    material.params().tint[3] == 1.
+                }
+                ColorOverridePolicy::Unsupported => false,
+            }
         }
         fn create_render_object(
             &self,
@@ -647,7 +644,7 @@ pub(super) mod tests {
         let entity = CoreEntity::create("light".into(), true);
         let factory = Rc::new(Factory::default());
         let geometry = mesh(&entity, material(), &factory);
-        let mut fade = GenericResearchFade {
+        let mut fade = ResearchFade {
             model: Model::new_clump(&entity),
             entity,
             elapsed: 0.,

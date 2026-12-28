@@ -6154,7 +6154,7 @@ fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
 struct WeaponTextureResolver;
 
 impl TextureResolver for WeaponTextureResolver {
-    fn source_texture_name<'a>(&self, name: &'a str) -> &'a str {
+    fn source_texture_name<'a>(&'a self, name: &'a str) -> &'a str {
         name.rsplit_once('#').map_or(name, |(_, name)| name)
     }
 

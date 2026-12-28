@@ -181,6 +181,10 @@ impl FixedPlatformProgress {
             .transform()
             .borrow_mut()
             .set_matrix(*transform.matrix());
+        #[cfg(vulkan)]
+        super::field_order::FieldClump::mark_transform_write(
+            entity.inner::<radiance::scene::CoreEntity>(),
+        );
         component
             .inner::<Pal4ObjectComponent>()
             .active
@@ -412,8 +416,8 @@ pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
     configure_static_camera_clip(entity, Some(1200.), false)
 }
 
-pub(super) fn set_generic_camera_clip(entity: &ComRc<IEntity>, distance: Option<f32>) {
-    configure_static_camera_clip(entity, distance, true);
+pub(super) fn set_field_camera_clip(entity: &ComRc<IEntity>, distance: Option<f32>) -> bool {
+    configure_static_camera_clip(entity, distance, true)
 }
 
 fn configure_static_camera_clip(
