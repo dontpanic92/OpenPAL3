@@ -52,9 +52,19 @@ impl UiBoundList {
         tree: &mut UiTree,
         first: usize,
         len: usize,
+        sync_row: impl FnMut(&mut UiTree, UiBoundRow) -> Option<u64>,
+    ) {
+        self.bind_range(tree, self.visible_range(first, len), sync_row);
+    }
+
+    /// Bind an already-clipped data range without shifting its start to fill the
+    /// viewport. Pixel-scrolled lists can have partial rows at either edge.
+    pub fn bind_range(
+        &self,
+        tree: &mut UiTree,
+        mut visible: Range<usize>,
         mut sync_row: impl FnMut(&mut UiTree, UiBoundRow) -> Option<u64>,
     ) {
-        let mut visible = self.visible_range(first, len);
         for (index, &control) in self.controls.iter().enumerate() {
             let item = visible.next();
             let key = sync_row(
@@ -111,6 +121,12 @@ mod tests {
             Some(200)
         });
         assert_eq!(list.binding(&tree, 10), Some(200));
+        assert_eq!(list.binding(&tree, 20), None);
+
+        list.bind_range(&mut tree, 3..4, |_, row| {
+            row.item.map(|item| 100 + item as u64)
+        });
+        assert_eq!(list.binding(&tree, 10), Some(103));
         assert_eq!(list.binding(&tree, 20), None);
     }
 }

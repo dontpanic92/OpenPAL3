@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{comdef::IUiHost, ui::UiPointer};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
@@ -10,6 +10,9 @@ use super::{
     native_ui::{NativeLayout, Rect, Sprite},
     ui_action::ui_action,
 };
+
+mod inventory_rows;
+use inventory_rows::{InventoryRows, ROW_HEIGHT};
 
 const TABS: [&str; 7] = [
     "Role",
@@ -111,6 +114,7 @@ pub(crate) struct Pal4GameMenu {
     help: ComRc<super::comdef::IPal4HelpWindow>,
     titles: Vec<Sprite>,
     role_names: Vec<Sprite>,
+    inventory_rows: RefCell<InventoryRows>,
     state: RefCell<State>,
 }
 
@@ -194,6 +198,7 @@ impl Pal4GameMenu {
             help,
             titles,
             role_names,
+            inventory_rows: RefCell::new(InventoryRows::new()),
             state: RefCell::new(State::default()),
         })
     }
@@ -222,6 +227,7 @@ impl Pal4GameMenu {
 
     fn reset(&self, state: &mut State) {
         self.actions.reset();
+        self.inventory_rows.borrow_mut().reset();
         self.shell.reset_state(self.game.active_tab());
         self.shell.clear_saved();
         self.shell.clear_scroll();
@@ -258,6 +264,7 @@ impl Pal4GameMenu {
         let portable = tab == 6 && self.game.portable_save_active();
         if portable {
             self.actions.reset();
+            self.inventory_rows.borrow_mut().reset();
             state.held = -1;
             state.guard = true;
             state.dragging = false;
@@ -294,6 +301,7 @@ impl Pal4GameMenu {
         state.focus = -1;
         state.highlight = -1;
         if self.game.active_tab() == 2 {
+            self.inventory_rows.borrow_mut().reset();
             state.selected = 0;
             state.hovered = if self.game.inventory_count(2, state.category) > 0 {
                 0
@@ -317,6 +325,7 @@ impl Pal4GameMenu {
         if self.actions.rebuild_list() {
             self.actions.set_rebuild_list(false);
             if self.actions.tab() == tab {
+                self.inventory_rows.borrow_mut().reset();
                 state.selected = 0;
                 state.hovered = if count > 0 { 0 } else { -1 };
                 state.marked = 0;
@@ -392,6 +401,7 @@ impl Pal4GameMenu {
     }
 
     fn open_actions(&self, state: &State, tab: i32, id: i32, x: f32, y: f32) {
+        self.inventory_rows.borrow_mut().reset();
         if tab == 1 {
             self.capture(state);
         }
@@ -632,6 +642,7 @@ impl Pal4GameMenu {
                 state.header = 0;
                 state.focus = -1;
                 state.highlight = -1;
+                self.inventory_rows.borrow_mut().reset();
                 state.category = i as i32 - 1;
                 state.selected = 0;
                 state.first = 0;
@@ -693,12 +704,7 @@ impl Pal4GameMenu {
             }
         }
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
-        let hit = Rect {
-            x: list.x + 2.,
-            y: list.y + 28.,
-            w: (list.w - 34.).max(0.),
-            h: (list.h - 26.).max(0.),
-        };
+        let (_, hit, _, _, _) = Pal4MenuShell::list_geometry(list);
         let portable = self.game.portable_save_active();
         let count = if portable {
             self.shell.saved_count()
@@ -743,9 +749,9 @@ impl Pal4GameMenu {
             }
         }
         let mut marked = -1;
-        let mut cells = Vec::with_capacity((page + 2) as usize);
-        for row in 0..page + 2 {
-            let index = state.first + row;
+        let end = (state.first + page + 2).min(count);
+        let mut cells = Vec::with_capacity(end.saturating_sub(state.first).max(0) as usize);
+        for index in state.first..end {
             let id = self.row(state, tab, index);
             cells.push((
                 id,
@@ -760,9 +766,9 @@ impl Pal4GameMenu {
             }
             let bounds = Rect {
                 x: list.x,
-                y: hit.y + index as f32 * 27. - state.scroll,
+                y: hit.y + index as f32 * ROW_HEIGHT - state.scroll,
                 w: list.w - 32.,
-                h: 27.,
+                h: ROW_HEIGHT,
             };
             if over && bounds.contains(x, y) && press {
                 state.marked = id;
@@ -771,6 +777,28 @@ impl Pal4GameMenu {
                 marked = index;
             }
         }
+        let pointer = if state.dragging {
+            UiPointer::disabled()
+        } else {
+            UiPointer {
+                x: ox + x * scale,
+                y: oy + y * scale,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            }
+        };
+        let row_clicked = self.inventory_rows.borrow_mut().clicked(
+            ui,
+            [ox, oy],
+            scale,
+            pointer,
+            hit,
+            state.scroll,
+            state.first as usize,
+            &cells,
+        );
         self.shell.inner::<Pal4MenuShell>().paint_rows(
             ui,
             tab,
@@ -790,32 +818,11 @@ impl Pal4GameMenu {
             state.role,
             cells,
         );
-        for row in 0..page + 2 {
-            let index = state.first + row;
-            let id = self.row(state, tab, index);
-            if id <= 0 {
-                continue;
-            }
-            let bounds = Rect {
-                x: hit.x,
-                y: hit.y + index as f32 * 27. - state.scroll,
-                w: hit.w,
-                h: 27.,
-            };
-            if self.hit(
-                state,
-                2400 + row,
-                bounds,
-                !state.dragging && hit.contains(x, y),
-                x,
-                y,
-                press,
-                release,
-            ) {
-                let hovered = self.row(state, tab, state.hovered);
-                if hovered > 0 {
-                    self.open_actions(state, tab, hovered, x, y);
-                }
+        if row_clicked {
+            // Retail activates the hovered item, even if keyboard navigation moved it.
+            let hovered = self.row(state, tab, state.hovered);
+            if hovered > 0 {
+                self.open_actions(state, tab, hovered, x, y);
             }
         }
         let id = if portable {
@@ -1772,6 +1779,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_inventory_click_uses_hover_and_paints_cells_before_scrollbar() {
+        use super::super::common_dialog::MenuDialogs;
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
             openpal4::platforms::tests::UnrenderedFactory,
@@ -1799,10 +1807,14 @@ mod tests {
             UnrenderedFactory(false),
         ))));
         let load = |path: &str| {
-            ["PropertyWindow.xml", "EquipmentWindow.xml"]
-                .iter()
-                .any(|name| path.ends_with(name))
-                .then(|| UiLayoutHandle::try_create(&vfs, path, cache.clone()).unwrap())
+            [
+                "PropertyWindow.xml",
+                "EquipmentWindow.xml",
+                "CommonDialog.xml",
+            ]
+            .iter()
+            .any(|name| path.ends_with(name))
+            .then(|| UiLayoutHandle::try_create(&vfs, path, cache.clone()).unwrap())
         };
         let game = Pal4MenuState::create(session.clone());
         game.inner::<Pal4MenuState>().set_available(true);
@@ -1881,5 +1893,79 @@ mod tests {
                 assert_eq!((game.item_quantity(row0), game.item_quantity(row1)), (1, 1));
             }
         }
+
+        assert!(session.borrow().request_menu(1, false));
+        menu.tick();
+        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+        let list = panel.art(1).rect("PropertyList");
+        let move_pointer = |x, y| {
+            *recording.mouse_pos.borrow_mut() = (fitted.x + x * scale, fitted.y + y * scale);
+        };
+        let row_x = list.x + 30.;
+        let row_y = list.y + 38.;
+        move_pointer(row_x, row_y);
+        menu.render(ui.clone(), 0.);
+        let previous = panel.row(&panel.state.borrow(), 1, 0);
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        let added = catalog
+            .properties
+            .iter()
+            .find_map(|(&id, item)| {
+                (id > 0
+                    && id != 3067
+                    && item.droppable
+                    && item.category != 4
+                    && game.item_quantity(id) == 0)
+                    .then_some(id)
+            })
+            .unwrap();
+        session
+            .borrow_mut()
+            .state_mut()
+            .add_property(added, 1, &catalog)
+            .unwrap();
+        assert_ne!(previous, added);
+        assert_eq!(panel.row(&panel.state.borrow(), 1, 0), added);
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        assert!(
+            !panel.actions.active(),
+            "a rebound row cannot open the item popup"
+        );
+
+        recording.set_mouse_down(true);
+        menu.render(ui.clone(), 0.);
+        recording.set_mouse_down(false);
+        menu.render(ui.clone(), 0.);
+        assert!(panel.actions.active());
+        assert_eq!(panel.actions.item(), added);
+
+        let click = |x, y| {
+            move_pointer(x, y);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+        };
+        let dialogs =
+            MenuDialogs::from_layout(load("/gamedata/ui/layouts/CommonDialog.xml").unwrap())
+                .unwrap();
+        let answer = |name| {
+            let rect = dialogs.button_rect(name, [263.5, 230.], 1.).unwrap();
+            click(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        };
+        let discard = || click(row_x + 25., row_y + 40.);
+        discard();
+        assert_eq!(panel.actions.mode(), 2);
+        answer("BtNo");
+        assert_eq!(panel.actions.mode(), 0);
+        assert_eq!(game.item_quantity(added), 1);
+        discard();
+        answer("BtYes");
+        assert!(!panel.actions.active());
+        assert_eq!(game.item_quantity(added), 0);
+        menu.render(ui.clone(), 0.);
+        assert_eq!(panel.row(&panel.state.borrow(), 1, 0), previous);
     }
 }

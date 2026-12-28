@@ -164,7 +164,7 @@ impl Pal4MenuShell {
         )
     }
 
-    fn list_geometry(list: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
+    pub(super) fn list_geometry(list: Rect) -> (Rect, Rect, Rect, Rect, Rect) {
         let header = Rect {
             x: list.x + 2.,
             y: list.y + 2.,

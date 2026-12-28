@@ -3,7 +3,10 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiRect, UiTree, UiVisual, surface::draw_visual_scaled},
+    ui::{
+        ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual,
+        surface::draw_visual_scaled,
+    },
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -31,7 +34,6 @@ struct State {
     pointer_y: f32,
     pointer_ready: bool,
     target_keyboard: bool,
-    held: i32,
     message: String,
 }
 
@@ -52,7 +54,6 @@ impl Default for State {
             pointer_y: 0.,
             pointer_ready: false,
             target_keyboard: false,
-            held: -1,
             message: String::new(),
         }
     }
@@ -79,6 +80,7 @@ pub(crate) struct Pal4ItemActions {
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
     _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    popup_tree: RefCell<UiTree>,
     targets_tree: RefCell<Option<UiTree>>,
     dialogs: RefCell<Option<MenuDialogs>>,
     state: RefCell<State>,
@@ -96,6 +98,24 @@ impl Pal4ItemActions {
             input,
             art: RefCell::new(Artwork::default()),
             _dialog_owner: RefCell::new(None),
+            popup_tree: RefCell::new(UiTree::from_roots(
+                ["UseOrEquip", "Discard"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        UiNode::new(
+                            i as u32,
+                            name,
+                            UiRect::default(),
+                            ControlKind::Button {
+                                selected: false,
+                                hover_sound: None,
+                                click_sound: None,
+                            },
+                        )
+                    })
+                    .collect(),
+            )),
             targets_tree: RefCell::new(None),
             dialogs: RefCell::new(None),
             state: RefCell::new(State::default()),
@@ -113,16 +133,16 @@ impl Pal4ItemActions {
     }
 
     fn set_mode(&self, state: &mut State, mode: i32) {
+        self.popup_tree.borrow_mut().reset_pointer();
+        if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
         if state.mode >= 2 || mode >= 2 {
             if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
                 dialogs.reset();
             }
-            if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
-                tree.reset_pointer();
-            }
         }
         state.mode = mode;
-        state.held = -1;
     }
 
     fn finish(&self, state: &mut State, ok: bool, message: &str) {
@@ -165,7 +185,7 @@ impl Pal4ItemActions {
         state.rebuild = ok;
         self.finish(state, ok, "目前无法使用");
         if ok && self.game.item_quantity(state.item) > 0 {
-            state.mode = 1;
+            self.set_mode(state, 1);
             self.reset_target_focus(state);
         }
     }
@@ -183,8 +203,7 @@ impl Pal4ItemActions {
         }
         let target = self.game.item_target(state.item);
         if target == 1 || target == 3 {
-            state.mode = 1;
-            state.held = -1;
+            self.set_mode(state, 1);
             self.reset_target_focus(state);
             state.target_keyboard = false;
         } else {
@@ -193,22 +212,6 @@ impl Pal4ItemActions {
                 .use_item_in_category(state.role, state.item, state.category);
             self.finish(state, ok, "目前无法使用");
         }
-    }
-
-    fn hit(
-        state: &mut State,
-        key: i32,
-        r: Rect,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        let over = r.contains(x, y);
-        if press && over {
-            state.held = key;
-        }
-        release && over && state.held == key
     }
 
     fn target_count(&self) -> i32 {
@@ -410,16 +413,9 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
 
     fn reset(&self) {
         let mut state = self.state.borrow_mut();
-        state.mode = -1;
-        state.held = -1;
+        self.set_mode(&mut state, -1);
         state.rebuild = false;
         state.detail = 0;
-        if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
-        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
-            dialogs.reset();
-        }
     }
     fn active(&self) -> bool {
         self.state.borrow().mode >= 0
@@ -556,35 +552,43 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             state.pointer_x = x;
             state.pointer_y = y;
             state.pointer_ready = true;
-            for i in 0..2 {
-                let r = Rect {
-                    x: state.x + 6.,
-                    y: state.y + 5. + i as f32 * 28.,
-                    w: 63.,
-                    h: 28.,
-                };
-                let enabled = if i == 0 {
-                    self.enabled(&state)
-                } else {
-                    self.game.can_discard(state.item)
-                };
+            let buttons = [self.enabled(&state), self.game.can_discard(state.item)];
+            let rects = [0, 1].map(|i| Rect {
+                x: state.x + 6.,
+                y: state.y + 5. + i as f32 * 28.,
+                w: 63.,
+                h: 28.,
+            });
+            let mut tree = self.popup_tree.borrow_mut();
+            for (i, ((r, enabled), node)) in rects
+                .into_iter()
+                .zip(buttons)
+                .zip(tree.roots_mut())
+                .enumerate()
+            {
+                node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+                node.enabled = enabled;
                 if enabled && (moved || press) && r.contains(x, y) {
-                    state.focus = i;
+                    state.focus = i as i32;
                 }
             }
-            for i in 0..2 {
-                let r = Rect {
-                    x: state.x + 6.,
-                    y: state.y + 5. + i as f32 * 28.,
-                    w: 63.,
-                    h: 28.,
-                };
-                let enabled = if i == 0 {
-                    self.enabled(&state)
-                } else {
-                    self.game.can_discard(state.item)
-                };
-                let over = enabled && state.focus == i;
+            let (_, events) = tree.update_frame(
+                &ui,
+                [ox, oy],
+                [scale; 2],
+                UiPointer {
+                    x: ox + x * scale,
+                    y: oy + y * scale,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                None,
+            );
+            drop(tree);
+            for (i, (r, enabled)) in rects.into_iter().zip(buttons).enumerate() {
+                let over = enabled && state.focus == i as i32;
                 let image = if over {
                     if down { 2 } else { 1 }
                 } else if enabled {
@@ -617,17 +621,21 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     if enabled { 0. } else { 0.3 },
                     true,
                 );
-                if enabled && Self::hit(&mut state, i, r, x, y, press, release) {
-                    if i == 0 {
-                        self.use_item(&mut state);
-                    } else {
-                        self.set_mode(&mut state, 2);
+            }
+            if release {
+                for event in events {
+                    if let UiEvent::Clicked { id, .. } = event {
+                        if id == 0 {
+                            self.use_item(&mut state);
+                        } else {
+                            self.set_mode(&mut state, 2);
+                        }
+                        break;
                     }
                 }
             }
             if press && !panel.contains(x, y) {
-                state.mode = -1;
-                state.held = -1;
+                self.set_mode(&mut state, -1);
                 state.rebuild = false;
                 state.detail = 0;
             }
@@ -689,7 +697,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 }
             }
             for event in events {
-                if let UiEvent::Clicked { name, .. } = event {
+                if release && let UiEvent::Clicked { name, .. } = event {
                     if name == "BtnClose" {
                         self.cancel_state(&mut state);
                         break;
@@ -772,9 +780,6 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 _ => {}
             }
         }
-        if !down {
-            state.held = -1;
-        }
     }
 }
 
@@ -786,7 +791,9 @@ mod tests {
     use radiance_scripting::services::InputService;
 
     use super::super::{
-        gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
+        gameplay::{
+            CharacterStats, GameplayCatalog, LevelDefinition, PropertyDefinition, RoleDefinition,
+        },
         menu_state::Pal4MenuState,
         session::Pal4Session,
     };
@@ -802,7 +809,9 @@ mod tests {
         }
     }
 
-    fn setup() -> ComRc<IPal4ItemActions> {
+    const DISCARDABLE: i32 = 3000;
+
+    fn setup() -> (ComRc<IPal4ItemActions>, ComRc<IPal4MenuState>) {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -828,18 +837,51 @@ mod tests {
                 },
             );
         }
+        catalog.properties.insert(
+            DISCARDABLE,
+            PropertyDefinition {
+                id: DISCARDABLE,
+                name: "Material".into(),
+                description: String::new(),
+                detail: String::new(),
+                category: 3,
+                ai_cmd_type: 6,
+                target: 0,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [false; 4],
+                usable_in_menu: false,
+                droppable: true,
+                price: 0,
+                skill_id: 0,
+            },
+        );
+        let catalog = Rc::new(catalog);
         let session = Rc::new(RefCell::new(Pal4Session::new()));
-        session
-            .borrow_mut()
-            .install_catalog(Rc::new(catalog))
-            .unwrap();
+        {
+            let mut session = session.borrow_mut();
+            session.install_catalog(catalog.clone()).unwrap();
+            session
+                .state_mut()
+                .add_property(DISCARDABLE, 1, &catalog)
+                .unwrap();
+            session.set_menu_host_available(true);
+            assert!(session.request_menu(1, false));
+        }
         let game = Pal4MenuState::create(session);
-        Pal4ItemActions::create(game, InputService::create(Rc::new(RefCell::new(NoInput))))
+        game.inner::<Pal4MenuState>().set_available(true);
+        (
+            Pal4ItemActions::create(
+                game.clone(),
+                InputService::create(Rc::new(RefCell::new(NoInput))),
+            ),
+            game,
+        )
     }
 
     #[test]
     fn native_item_actions_lifecycle_and_rebuild_flags() {
-        let menu = setup();
+        let (menu, _) = setup();
         assert!(!menu.active());
         menu.open(2, 0, 42, 100., 200., -1);
         assert!(menu.active());
@@ -857,13 +899,46 @@ mod tests {
     }
 
     #[test]
+    fn popup_requires_an_enabled_press_in_the_current_action_mode() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (menu, game) = setup();
+        let (_, ui) = RecordingUiHost::create();
+        let frame = |y, down, press, release| {
+            menu.paint(ui.clone(), 20., 30., 1.5, 120., y, down, press, release);
+        };
+        let open = || menu.open(1, 0, DISCARDABLE, 100., 200., -1);
+        let use_y = 212.;
+        let discard_y = 240.;
+        open();
+        assert_eq!(menu.inner::<Pal4ItemActions>().state.borrow().focus, 1);
+        frame(use_y, true, true, false);
+        frame(discard_y, false, false, true);
+        assert_eq!(menu.mode(), 0);
+
+        frame(discard_y, true, true, false);
+        assert!(menu.cancel());
+        open();
+        frame(discard_y, false, false, true);
+        assert_eq!(menu.mode(), 0);
+
+        frame(discard_y, true, true, false);
+        frame(discard_y, false, false, false);
+        assert_eq!(menu.mode(), 0);
+        frame(discard_y, true, true, false);
+        frame(discard_y, false, false, true);
+        assert_eq!(menu.mode(), 2);
+        assert_eq!(game.item_quantity(DISCARDABLE), 1);
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 dialog assets; set PAL4_ASSET_ROOT"]
     fn shipped_discard_dialog_routes_no_yes_and_feedback_ok() {
         use radiance_scripting::services::ui_host_recording::RecordingUiHost;
 
         let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
         let vfs = packfs::init_virtual_fs(root, None);
-        let menu = setup();
+        let (menu, _) = setup();
         menu.install(
             None,
             None,

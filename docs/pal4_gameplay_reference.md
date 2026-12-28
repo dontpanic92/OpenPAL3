@@ -13524,9 +13524,11 @@ Without a hovered item, neither builds a popup; the Equipment builder
 also rejects the no-role sentinel. A left press can move the selected
 brush without changing the item used by the click callback. In particular,
 after keyboard navigation moves hover under a stationary pointer, the
-next admitted click opens actions for the keyboard-hovered item. The Rust
-presenter now keeps that item and its details on click, while retaining
-its completed-row-click latch and existing keyboard shortcuts.
+next admitted click opens actions for the keyboard-hovered item. Yaobow
+keeps that item and its details on click. Its retained row controls bind
+the pointer press to the item under the pointer, so a scroll or inventory
+update that rebinds that row invalidates the click instead of opening the
+popup on release. The keyboard shortcuts still use the hovered item.
 
 The popup creates `OiramLook/Button` windows and sets their enabled state
 at `0x004b4395`. Property gates Use separately from Discard: the latter
@@ -13538,6 +13540,12 @@ delegates to `0x004af140`. Enter dispatches the focused widget through
 `0x004aec00`, which calls its mouse-down and mouse-up handlers with
 synthetic button arguments. Enter on the list instead invokes its action
 builder without a list click.
+
+Yaobow keeps native popup painting and focus rules separate from
+retained pointer capture. Use/Equip and Discard require a press and
+release on the same enabled control. Moving between the popup, target
+picker, and confirmation clears capture so a release cannot activate
+the next surface.
 
 The native list requests `WA02` after the ordinary click callback only
 if a selected item and a window sound player remain. The popup's authored
