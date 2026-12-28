@@ -18,7 +18,7 @@
 //! [`Pal4Scene`]: super::scene::Pal4Scene
 
 use crosscom::ComRc;
-use fileformats::pal4::gob::{GobEntry, GobFixedProperty, GobProperty};
+use fileformats::pal4::gob::{GobEntry, GobFixedProperty, GobObjectType, GobProperty};
 use radiance::math::Mat44;
 
 use super::comdef::{IPal4ObjectComponent, IPal4ObjectComponentImpl};
@@ -142,6 +142,19 @@ impl Pal4ObjectComponent {
             },
             |rewards| rewards.borrow().has_remaining_research(),
         )
+    }
+
+    pub(super) fn generic_uses_camera_clip(&self) -> bool {
+        self.object_type == GobObjectType::GENERIC
+            && Self::generic_numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
+    }
+
+    fn generic_numeric_property(entry: &GobEntry, name: &str) -> Option<i32> {
+        entry.get_property(name).and_then(|property| {
+            property
+                .value_i32()
+                .or_else(|| property.value_f32().map(|value| value as i32))
+        })
     }
 
     pub(crate) fn ordered_float_motion(

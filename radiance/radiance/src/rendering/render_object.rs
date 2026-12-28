@@ -1,7 +1,42 @@
 use std::cell::RefMut;
 use std::rc::Rc;
 
-use super::VertexBuffer;
+use super::{BlendMode, VertexBuffer};
+use crate::math::{Mat44, Vec3};
+
+/// State transition for a registered shared-color clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedColorClipDecision {
+    pub latch: bool,
+    pub color: Option<[u8; 4]>,
+    pub culled: bool,
+}
+
+/// Optional less-equal, depth-writing base pass for the resolved instance color.
+#[derive(Clone, Copy)]
+pub enum SharedColorClipDepth {
+    Opaque,
+    Blended { alpha_ref: f32 },
+}
+
+pub type SharedColorClipEvaluator = fn(&Mat44, &Vec3, [f32; 3], f32, bool) -> SharedColorClipDecision;
+
+#[derive(Clone, Copy)]
+pub struct SharedColorClipPolicy {
+    /// State to install and RGBA to publish when attaching or removing the policy.
+    pub initial_latch: bool,
+    pub reset_color: [u8; 4],
+    pub evaluate: SharedColorClipEvaluator,
+    /// Evaluated only on materials that opt in to depth-writing clipping.
+    pub depth: fn(BlendMode, [u8; 4]) -> Option<SharedColorClipDepth>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SharedColorCameraClip {
+    pub center: [f32; 3],
+    pub distance: f32,
+    pub policy: SharedColorClipPolicy,
+}
 
 pub trait RenderObject {
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>));
@@ -57,6 +92,11 @@ pub trait RenderObject {
         clip.is_none()
     }
 
+    /// Camera clipping with a caller-provided sampler and shared instance RGBA.
+    fn set_camera_clip_shared_color(&self, clip: Option<SharedColorCameraClip>) -> bool {
+        clip.is_none()
+    }
+
     /// Instance-local model alpha; None restores the authored material.
     /// Unsupported backends/materials reject an override without mutation.
     fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
@@ -104,21 +144,20 @@ pub trait RenderObject {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum CameraClipSample {
+pub enum CameraClipSample {
     Near,
     Fade(u8),
     Culled,
 }
 
-pub(super) fn camera_clip_sample(distance: f32, cutoff: f32) -> CameraClipSample {
-    let remaining = f64::from(cutoff) - f64::from(distance);
+pub(super) fn camera_clip_sample(distance: f64, cutoff: f32) -> CameraClipSample {
+    let remaining = f64::from(cutoff) - distance;
     if remaining < 0. {
         return CameraClipSample::Culled;
     }
     if remaining > 50. {
         return CameraClipSample::Near;
     }
-    // Retail widens the stored 0.02f32 before multiplying and truncates after adding 0.5.
     let byte = (remaining * f64::from(0.02_f32) * 255. + 0.5) as u8;
     CameraClipSample::Fade(byte)
 }
@@ -130,11 +169,12 @@ mod tests {
     #[test]
     fn camera_clip_uses_a_fifty_unit_quantized_ramp() {
         for cutoff in [1200., 1800.] {
-            assert_eq!(camera_clip_sample(cutoff - 51., cutoff), Near);
-            assert_eq!(camera_clip_sample(cutoff - 50., cutoff), Fade(255));
-            assert_eq!(camera_clip_sample(cutoff - 25., cutoff), Fade(127));
-            assert_eq!(camera_clip_sample(cutoff, cutoff), Fade(0));
-            assert_eq!(camera_clip_sample(cutoff + 0.001, cutoff), Culled);
+            let distance = f64::from(cutoff);
+            assert_eq!(camera_clip_sample(distance - 51., cutoff), Near);
+            assert_eq!(camera_clip_sample(distance - 50., cutoff), Fade(255));
+            assert_eq!(camera_clip_sample(distance - 25., cutoff), Fade(127));
+            assert_eq!(camera_clip_sample(distance, cutoff), Fade(0));
+            assert_eq!(camera_clip_sample(distance + 0.001, cutoff), Culled);
         }
     }
 }

@@ -94,7 +94,7 @@ fn depth_for_blend(blend: BlendMode) -> DepthMode {
 pub struct MaterialParams {
     /// Also carries authored diffuse reflectance for the PAL3 lightmap shader.
     pub tint: [f32; 4],
-    /// Material ambient reflectance, consumed by PAL3 CVD lighting.
+    /// Material ambient reflectance, consumed by PAL3 CVD and PAL4 ordinary prop lighting.
     /// PAL5 lit shaders use ambient/diffuse gains, specular scale, and exponent.
     /// PAL5 rigid bump stores unshadowed scale/exponent in x/y, shadowed in z/w.
     /// PAL5 lit prelight uses z for the RenderWare material modulation flag.
@@ -106,6 +106,8 @@ pub struct MaterialParams {
     /// For alpha-blended draws: write coverage at this cutoff, then blend
     /// nonzero alpha with strict depth testing and no depth writes.
     pub strict_alpha_coverage: Option<u8>,
+    /// Keep a depth-writing base pass in the shared-color camera clip mode.
+    pub shared_clip_depth_write: bool,
     /// Material emissive RGB and its scene-dependent strength in the w lane.
     pub emissive: [f32; 4],
     /// PAL3 CVD's two selected lights; position.w marks an enabled entry.
@@ -174,6 +176,7 @@ impl Default for MaterialParams {
             ambient_override: None,
             two_pass_alpha_split: None,
             strict_alpha_coverage: None,
+            shared_clip_depth_write: false,
             emissive: [0.; 4],
             light_positions: [[0.; 4]; 2],
             light_colors: [[0.; 4]; 2],
@@ -242,6 +245,7 @@ pub struct MaterialDef {
     cull: CullMode,
     texture_animation: Option<TextureAnimation>,
     follow_up: Option<Arc<MaterialDef>>,
+    follow_up_requires_translucency: bool,
     /// Optional nonce that opts this material out of the renderer's
     /// `MaterialIdentity` cache. When `Some`, two `MaterialDef`s that
     /// are otherwise identical (same textures, same params) still
@@ -341,11 +345,23 @@ impl MaterialDef {
             material.program_desc().vertex_components
         );
         self.follow_up = Some(Arc::new(material));
+        self.follow_up_requires_translucency = false;
         self
+    }
+
+    /// Record the additional pass only when the base material's resolved alpha is below one.
+    pub fn with_translucent_follow_up(self, material: MaterialDef) -> Self {
+        let mut base = self.with_follow_up(material);
+        base.follow_up_requires_translucency = true;
+        base
     }
 
     pub fn follow_up(&self) -> Option<&MaterialDef> {
         self.follow_up.as_deref()
+    }
+
+    pub fn follow_up_requires_translucency(&self) -> bool {
+        self.follow_up_requires_translucency
     }
 
     /// Per-texture-binding sampler descriptions. Always the same length
@@ -602,6 +618,7 @@ impl MaterialDefBuilder {
             cull: self.cull,
             texture_animation: None,
             follow_up: None,
+            follow_up_requires_translucency: false,
             unique_nonce: None,
         }
     }

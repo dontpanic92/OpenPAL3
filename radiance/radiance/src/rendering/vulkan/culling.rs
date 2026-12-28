@@ -488,6 +488,17 @@ pub(super) struct FrameScratch {
     pub(super) primary_water: Option<(f32, bool)>,
 }
 
+#[derive(Default)]
+pub(super) struct CameraClipViewColors(Vec<Rc<VulkanRenderObject>>);
+
+impl Drop for CameraClipViewColors {
+    fn drop(&mut self) {
+        for object in &self.0 {
+            object.clear_camera_clip_view_color();
+        }
+    }
+}
+
 impl FrameScratch {
     pub(super) fn record_capture_draw_signatures(&self) {
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -656,6 +667,55 @@ impl FrameScratch {
         water_reflection_far_scale: f32,
         water_reflection_scope: crate::scene::WaterReflectionScope,
         shadow_volumes: Option<&[CascadeVolume]>,
+    ) {
+        self.bucketize(
+            source,
+            camera,
+            camera_distance_opt_enabled,
+            shadow_sun,
+            preparer,
+            water_reflection_far_scale,
+            water_reflection_scope,
+            shadow_volumes,
+            None,
+        );
+    }
+
+    pub(super) fn bucketize_auxiliary_view(
+        &mut self,
+        entities: &[ComRc<IEntity>],
+        camera: &Camera,
+        camera_distance_opt_enabled: bool,
+        preparer: &dyn ScenePreparer,
+        water_reflection_far_scale: f32,
+        water_reflection_scope: crate::scene::WaterReflectionScope,
+    ) -> CameraClipViewColors {
+        let mut view_colors = CameraClipViewColors::default();
+        self.bucketize(
+            CullSource::Visible(entities),
+            camera,
+            camera_distance_opt_enabled,
+            None,
+            Some(preparer),
+            water_reflection_far_scale,
+            water_reflection_scope,
+            None,
+            Some(&mut view_colors),
+        );
+        view_colors
+    }
+
+    fn bucketize(
+        &mut self,
+        source: CullSource<'_>,
+        camera: &Camera,
+        camera_distance_opt_enabled: bool,
+        shadow_sun: Option<Vec3>,
+        preparer: Option<&dyn ScenePreparer>,
+        water_reflection_far_scale: f32,
+        water_reflection_scope: crate::scene::WaterReflectionScope,
+        shadow_volumes: Option<&[CascadeVolume]>,
+        mut view_colors: Option<&mut CameraClipViewColors>,
     ) {
         self.clear_scene();
         let _alpha_index_view = super::render_object::AlphaIndexViewBudget::begin();
@@ -939,8 +999,16 @@ impl FrameScratch {
                     world
                 };
                 if camera_distance_opt_enabled {
-                    vro.update_camera_clip(&world, &eye);
-                    if vro.camera_clipped() {
+                    let (culled, temporary_color) = vro.prepare_camera_clip(
+                        &world,
+                        &eye,
+                        effective_preparer,
+                        view_colors.is_none(),
+                    );
+                    if temporary_color && let Some(view_colors) = view_colors.as_deref_mut() {
+                        view_colors.0.push(vro.clone());
+                    }
+                    if culled {
                         continue;
                     }
                 }

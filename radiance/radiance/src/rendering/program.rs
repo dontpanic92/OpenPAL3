@@ -79,6 +79,9 @@ pub enum ColorOverridePolicy {
     /// Runtime color overrides are not supported.
     #[default]
     Unsupported,
+    /// Replaces the material tint when authored alpha is opaque, leaving
+    /// shader-specific parameters unchanged.
+    MaterialTint,
     /// Supports color override on `Opaque | AlphaTest | AlphaBlend | Additive`
     /// when `params.tint[3] == 1.0`, setting `params.ambient[2] = 1.0` to flag
     /// tint multiplication in the fragment shader.

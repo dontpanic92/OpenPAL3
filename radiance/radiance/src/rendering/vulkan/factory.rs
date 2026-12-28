@@ -29,6 +29,7 @@ struct MaterialParamsBits {
     ambient_override: Option<[u32; 3]>,
     two_pass_alpha_split: Option<u8>,
     strict_alpha_coverage: Option<u8>,
+    shared_clip_depth_write: bool,
     emissive: [u32; 4],
     light_positions: [[u32; 4]; 2],
     light_colors: [[u32; 4]; 2],
@@ -59,6 +60,7 @@ impl From<&MaterialParams> for MaterialParamsBits {
             ambient_override,
             two_pass_alpha_split,
             strict_alpha_coverage,
+            shared_clip_depth_write,
             emissive,
             light_positions,
             light_colors,
@@ -86,6 +88,7 @@ impl From<&MaterialParams> for MaterialParamsBits {
             ambient_override: ambient_override.map(|rgb| rgb.map(f32::to_bits)),
             two_pass_alpha_split,
             strict_alpha_coverage,
+            shared_clip_depth_write,
             emissive: emissive.map(f32::to_bits),
             light_positions: light_positions.map(|pos| pos.map(f32::to_bits)),
             light_colors: light_colors.map(|c| c.map(f32::to_bits)),
@@ -287,8 +290,11 @@ impl ComponentFactory for VulkanComponentFactory {
         )
         .unwrap();
         let vro = if let Some(follow_up) = material_def.follow_up() {
-            vro.with_follow_up(self.get_or_create_material(follow_up))
-                .expect("allocate ordered material pass")
+            vro.with_follow_up(
+                self.get_or_create_material(follow_up),
+                material_def.follow_up_requires_translucency(),
+            )
+            .expect("allocate ordered material pass")
         } else {
             vro
         };

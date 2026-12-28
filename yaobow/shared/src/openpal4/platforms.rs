@@ -409,6 +409,18 @@ pub(crate) fn update_entity_camera_clip_distance(entity: &ComRc<IEntity>, distan
 }
 
 pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
+    configure_static_camera_clip(entity, Some(1200.), false)
+}
+
+pub(super) fn set_generic_camera_clip(entity: &ComRc<IEntity>, distance: Option<f32>) {
+    configure_static_camera_clip(entity, distance, true);
+}
+
+fn configure_static_camera_clip(
+    entity: &ComRc<IEntity>,
+    distance: Option<f32>,
+    shared_color: bool,
+) -> bool {
     use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
     fn collect(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStaticMeshComponent>>) -> bool {
         if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
@@ -426,11 +438,20 @@ pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
     if !collect(entity, &mut meshes) || meshes.is_empty() {
         return false;
     }
+    let Some(distance) = distance else {
+        for mesh in &meshes {
+            mesh.inner::<StaticMeshComponent>().disable_camera_clip();
+        }
+        return true;
+    };
     for mesh in &meshes {
-        if !mesh
-            .inner::<StaticMeshComponent>()
-            .enable_camera_clip(1200.)
-        {
+        let component = mesh.inner::<StaticMeshComponent>();
+        let enabled = if shared_color {
+            component.enable_camera_clip_shared_color(distance, super::field_clip::FIELD_CLIP_POLICY)
+        } else {
+            component.enable_camera_clip(distance)
+        };
+        if !enabled {
             log::debug!(
                 "Camera clipping unavailable for {}: missing sphere or unsupported renderer/material",
                 entity.name()

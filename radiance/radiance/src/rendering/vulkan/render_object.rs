@@ -3,7 +3,11 @@ use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
 use crate::components::mesh::skinned_mesh::{SkinMatrix, accumulate};
 use crate::math::{Mat44, Vec3};
-use crate::rendering::render_object::{CameraClipSample, camera_clip_sample};
+use crate::rendering::render_object::{
+    CameraClipSample, SharedColorCameraClip, SharedColorClipDepth, SharedColorClipPolicy,
+    camera_clip_sample,
+};
+use crate::rendering::ScenePreparer;
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use crate::rendering::{BlendMode, RenderObject, TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer};
@@ -31,6 +35,7 @@ pub struct VulkanRenderObject {
     index_buffer: Buffer,
     material: Rc<VulkanMaterial>,
     follow_up: Option<(Rc<VulkanMaterial>, vk::DescriptorSet)>,
+    follow_up_requires_translucency: bool,
     camera_clip: OnceCell<CameraClip>,
     actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
@@ -349,6 +354,9 @@ struct CameraClip {
     center: [f32; 3],
     distance: Cell<f32>,
     fade: Cell<Option<u8>>,
+    shared_color_policy: Cell<Option<SharedColorClipPolicy>>,
+    shared_color_latch: Cell<bool>,
+    view_color: Cell<Option<[u8; 4]>>,
     culled: Cell<bool>,
     enabled: Cell<bool>,
     translucent: Rc<VulkanMaterial>,
@@ -366,6 +374,8 @@ struct ColorOverride {
     color: Cell<Option<[u8; 4]>>,
     material: Rc<VulkanMaterial>,
     translucent: Rc<VulkanMaterial>,
+    opaque_depth_write: OnceCell<Rc<VulkanMaterial>>,
+    translucent_depth_write: OnceCell<Rc<VulkanMaterial>>,
 }
 
 impl RenderObject for VulkanRenderObject {
@@ -388,6 +398,8 @@ impl RenderObject for VulkanRenderObject {
             color: Cell::new(None),
             material: Rc::new((*self.material).clone()),
             translucent: Rc::new(self.material.alpha_blend_variant()),
+            opaque_depth_write: OnceCell::new(),
+            translucent_depth_write: OnceCell::new(),
         });
         state.color.set(Some(color));
         true
@@ -459,42 +471,14 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn set_camera_clip(&self, clip: Option<([f32; 3], f32)>) -> bool {
-        let Some((center, distance)) = clip else {
-            if let Some(clip) = self.camera_clip.get() {
-                clip.enabled.set(false);
-                clip.fade.set(None);
-                clip.culled.set(false);
-            }
-            return true;
-        };
-        if !center.iter().all(|v| v.is_finite())
-            || !distance.is_finite()
-            || distance < 0.
-            || self.material.key().program != &TEXTURED_NO_LIGHT_PROGRAM
-        {
-            log::debug!(
-                "Camera clipping rejected for material {} ({:?})",
-                self.material.debug_name(),
-                self.material.key()
-            );
-            return false;
-        }
-        let clip = self.camera_clip.get_or_init(|| CameraClip {
-            center,
-            distance: Cell::new(distance),
-            fade: Cell::new(None),
-            culled: Cell::new(false),
-            enabled: Cell::new(true),
-            translucent: Rc::new(self.material.alpha_blend_variant()),
-            white: OnceCell::new(),
-        });
-        if clip.center != center {
-            return false;
-        }
-        self.invalidate_rigid_group();
-        clip.distance.set(distance);
-        clip.enabled.set(true);
-        true
+        self.configure_camera_clip(clip, None)
+    }
+
+    fn set_camera_clip_shared_color(&self, clip: Option<SharedColorCameraClip>) -> bool {
+        self.configure_camera_clip(
+            clip.map(|clip| (clip.center, clip.distance)),
+            clip.map(|clip| clip.policy),
+        )
     }
 
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
@@ -553,6 +537,75 @@ impl RenderObject for VulkanRenderObject {
 }
 
 impl VulkanRenderObject {
+    fn configure_camera_clip(
+        &self,
+        clip: Option<([f32; 3], f32)>,
+        policy: Option<SharedColorClipPolicy>,
+    ) -> bool {
+        let Some((center, distance)) = clip else {
+            if let Some(clip) = self.camera_clip.get() {
+                if let Some(policy) = clip.shared_color_policy.take() {
+                    self.set_color_override(Some(policy.reset_color));
+                }
+                clip.enabled.set(false);
+                clip.fade.set(None);
+                clip.culled.set(false);
+            }
+            return true;
+        };
+        let supported = if policy.is_some() {
+            VulkanMaterial::supports_color_override(
+                self.material.program_spec(),
+                self.material.key().blend,
+                &self.material.params(),
+            )
+        } else {
+            self.material.key().program == &TEXTURED_NO_LIGHT_PROGRAM
+        };
+        if !center.iter().all(|v| v.is_finite())
+            || !distance.is_finite()
+            || distance < 0.
+            || !supported
+        {
+            log::debug!(
+                "Camera clipping rejected for material {} ({:?})",
+                self.material.debug_name(),
+                self.material.key()
+            );
+            return false;
+        }
+        let clip = self.camera_clip.get_or_init(|| CameraClip {
+            center,
+            distance: Cell::new(distance),
+            fade: Cell::new(None),
+            shared_color_policy: Cell::new(None),
+            shared_color_latch: Cell::new(false),
+            view_color: Cell::new(None),
+            culled: Cell::new(false),
+            enabled: Cell::new(true),
+            translucent: Rc::new(self.material.alpha_blend_variant()),
+            white: OnceCell::new(),
+        });
+        if clip.center != center
+            || (clip.enabled.get() && clip.shared_color_policy.get().is_some() && policy.is_none())
+        {
+            return false;
+        }
+        self.invalidate_rigid_group();
+        clip.distance.set(distance);
+        clip.enabled.set(true);
+        let previous = clip.shared_color_policy.replace(policy);
+        if let Some(policy) = policy
+            && previous.is_none()
+        {
+            self.set_color_override(Some(policy.reset_color));
+            clip.fade.set(None);
+            clip.culled.set(false);
+            clip.shared_color_latch.set(policy.initial_latch);
+        }
+        true
+    }
+
     pub fn new(
         vertices: VertexBuffer,
         indices: Vec<u32>,
@@ -593,6 +646,7 @@ impl VulkanRenderObject {
             _indices: indices,
             material,
             follow_up: None,
+            follow_up_requires_translucency: false,
             camera_clip: OnceCell::new(),
             actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
@@ -641,16 +695,20 @@ impl VulkanRenderObject {
     pub(super) fn with_follow_up(
         mut self,
         material: Rc<VulkanMaterial>,
+        requires_translucency: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let set = self
             .descriptor_manager
             .allocate_per_object_descriptor_set(&material)?;
         self.follow_up = Some((material, set));
+        self.follow_up_requires_translucency = requires_translucency;
         Ok(self)
     }
 
     pub(super) fn follow_up(&self) -> Option<&(Rc<VulkanMaterial>, vk::DescriptorSet)> {
-        self.follow_up.as_ref()
+        self.follow_up.as_ref().filter(|_| {
+            !self.follow_up_requires_translucency || self.material_rc().params().tint[3] < 1.
+        })
     }
 
     pub fn vertices(&self) -> Ref<'_, VertexBuffer> {
@@ -895,16 +953,36 @@ impl VulkanRenderObject {
         let clip = self.camera_clip.get().filter(|clip| clip.enabled.get());
         let fade = clip.and_then(|clip| clip.fade.get());
         if let Some(state) = self.color_override.get()
-            && let Some(color) = state.color.get()
+            && let Some(color) = clip
+                .and_then(|clip| clip.view_color.get())
+                .or_else(|| state.color.get())
         {
-            let material = if self.material.key().blend == BlendMode::Additive
-                || (color[3] == 255 && fade.unwrap_or(255) == 255)
-            {
+            let mut params = self.material.params();
+            let blend = self.material.key().blend;
+            let full_color = color[3] == 255 && fade.unwrap_or(255) == 255;
+            let depth_override = clip
+                .filter(|_| params.shared_clip_depth_write)
+                .and_then(|clip| clip.shared_color_policy.get())
+                .and_then(|policy| (policy.depth)(blend, color));
+            let material = if let Some(depth_override) = depth_override {
+                let depth = crate::rendering::DepthMode::TestWriteLessEqual;
+                match depth_override {
+                    SharedColorClipDepth::Opaque => state.opaque_depth_write.get_or_init(|| {
+                        Rc::new(self.material.pipeline_variant(BlendMode::Opaque, depth))
+                    }),
+                    SharedColorClipDepth::Blended { alpha_ref } => {
+                        params.alpha_ref = alpha_ref;
+                        state.translucent_depth_write.get_or_init(|| {
+                            Rc::new(self.material.pipeline_variant(BlendMode::AlphaBlend, depth))
+                        })
+                    }
+                }
+            } else if blend == BlendMode::Additive || full_color {
                 &state.material
             } else {
                 &state.translucent
             };
-            material.update_color(self.material.params(), color, fade);
+            material.update_color(params, color, fade);
             return material;
         }
         if let Some(state) = self.actor_override.get() {
@@ -947,25 +1025,56 @@ impl VulkanRenderObject {
         &self.material
     }
 
+    #[cfg(test)]
     pub(super) fn update_camera_clip(&self, world: &Mat44, camera: &Vec3) {
+        self.prepare_camera_clip(world, camera, &crate::rendering::DefaultScenePreparer, true);
+    }
+
+    /// Returns whether the draw is culled and whether it has a temporary view color.
+    pub(super) fn prepare_camera_clip(
+        &self,
+        world: &Mat44,
+        camera: &Vec3,
+        preparer: &dyn ScenePreparer,
+        persist_color: bool,
+    ) -> (bool, bool) {
         let Some(clip) = self.camera_clip.get().filter(|clip| clip.enabled.get()) else {
-            return;
+            return (false, false);
         };
+        let cutoff = clip.distance.get();
+        if let Some(policy) = clip.shared_color_policy.get() {
+            let decision = preparer.evaluate_shared_color_clip(
+                SharedColorCameraClip {
+                    center: clip.center,
+                    distance: cutoff,
+                    policy,
+                },
+                world,
+                camera,
+                clip.shared_color_latch.get(),
+            );
+            if persist_color {
+                clip.culled.set(decision.culled);
+                clip.shared_color_latch.set(decision.latch);
+                if let Some(color) = decision.color {
+                    self.color_override.get().unwrap().color.set(Some(color));
+                }
+            } else {
+                clip.view_color.set(decision.color);
+                return (decision.culled, decision.color.is_some());
+            }
+            return (decision.culled, false);
+        }
+        let [x, y, z] = clip.center;
+        let transform_row =
+            |[right, up, at, translation]: [f32; 4]| x * right + y * up + z * at + translation;
         let center = Vec3::new(
-            world[0][0] * clip.center[0]
-                + world[0][1] * clip.center[1]
-                + world[0][2] * clip.center[2]
-                + world[0][3],
-            world[1][0] * clip.center[0]
-                + world[1][1] * clip.center[1]
-                + world[1][2] * clip.center[2]
-                + world[1][3],
-            world[2][0] * clip.center[0]
-                + world[2][1] * clip.center[1]
-                + world[2][2] * clip.center[2]
-                + world[2][3],
+            transform_row(world[0]),
+            transform_row(world[1]),
+            transform_row(world[2]),
         );
-        let sample = camera_clip_sample(Vec3::sub(&center, camera).norm(), clip.distance.get());
+        let offset = Vec3::sub(&center, camera);
+        let sample = camera_clip_sample(f64::from(offset.norm()), cutoff);
         clip.culled.set(sample == CameraClipSample::Culled);
         // A skipped draw does not overwrite the last tint.
         match sample {
@@ -973,8 +1082,16 @@ impl VulkanRenderObject {
             CameraClipSample::Fade(byte) => clip.fade.set(Some(byte)),
             CameraClipSample::Culled => {}
         }
+        (clip.culled.get(), false)
     }
 
+    pub(super) fn clear_camera_clip_view_color(&self) {
+        if let Some(clip) = self.camera_clip.get() {
+            clip.view_color.set(None);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn camera_clipped(&self) -> bool {
         self.camera_clip.get().is_some_and(|clip| clip.culled.get())
     }

@@ -6470,6 +6470,265 @@ material color without sampling the camera distance.
 Entity visibility, actual-mesh collision, leader selection and movement remain
 independent.
 
+Ordinary type-0 GOBs use this registration path too. The property reader
+defaults an omitted `CLIP` to one (`0x00599628`), truncates numeric values,
+and world insertion/removal test the full nonzero word at `+0x1a8`.
+The packed type-0 census has 42 omissions, 192 explicit zeros and 116
+explicit ones. Twelve active M06 `temp0` records have a `CKI` model and
+use both the default clipping and the default examine fade.
+
+Both retail builds replayed the clump registration, fade manager and atomic
+draw against the same material. Clip installation and removal write opaque
+white. Once the atomic is already near, drawing preserves the latest
+examine-fade sample. A draw in the ramp replaces all four channels, not
+just RGB and not by multiplication; a culled draw preserves the current
+color but clears the near latch, so the first return to near writes white.
+With distance optimization disabled, the callback forwards the draw
+without changing color or latch. Unregistering and re-registering before a
+manager poll resets a clipped clump to white but leaves the queued fade;
+the next fade tick then writes its normal sample. The earlier unmodified
+Hide/Show tint result applies to the unclipped `light01_f` control, not
+every type-0 clump. The probe adapts the distance source and downstream draw
+but executes native writes to the shared material. It does not establish
+live pixel parity. Generic GOB registration selects the Vulkan shared RGBA
+mode for supported rigid materials, including the stock `CKI`
+bump-reflection material. Deferred mesh creation and setting changes
+preserve the mode.
+Existing platform clipping still composes color as before.
+
+The generic Vulkan path uses the retail field distance kernel. The D3D9
+camera BeginUpdate (`0x006975c0`) reapplies 24-bit x87 precision
+(`0x00841432`) before the field dispatcher. This rounds each square and sum
+in `0x006677a0` to binary32 precision, not just the final store. All 16,384
+initialized lookup entries in both dumps match binary32 square-root
+rounding before extracting the high mantissa bits; 1,056 differ if the
+root is kept in binary64. The lookup still retains the low word of the
+promoted squared distance, so compare its full result to the cutoff
+before rounding the subtraction and each ramp operation. At cutoff 1200,
+an injected distance of 1175 gives byte 128 in the field mode, versus
+127 in a widened replay. Conversely, an offset of
+`(-206.08545, 1101.5609, -429.0599)` is culled in the field mode but
+submits a zero-alpha base with widened products. Legacy platform sampling
+and other PAL4 math callers are unchanged.
+
+The clip callback dispatches the sphere-center transform through RenderWare
+(`0x00694610`). D3D9 startup replaces the default transform: the two SSE
+variants (`0x006acfa0`, `0x006acd80`) both round the products and each add
+to binary32, grouping the X contribution with translation and the Z and Y
+contributions together. The non-SSE variant (`0x008410ef`) is different.
+OpenPAL4 uses the SSE grouping for generic clipping regardless of host
+architecture; platform clipping keeps its original evaluation order.
+In both retail builds, replaying both SSE variants with rotations,
+nonuniform scale and translation gave two opposite cutoff differences
+relative to the old grouping: one sphere is culled rather than submitting
+at alpha zero, and another submits at alpha zero rather than being culled.
+Both decisions also hold with the field precision and the initialized
+lookup table; this is callback replay evidence, not a framebuffer comparison.
+
+The packed scene census found 158 type-0 records with effective `CLIP` and
+a named model, using 64 distinct DFF paths. All loaded as rigid models with
+atomic sphere centers. Before prelit support, the recording renderer
+admitted 43 models (100 records, 61 initially active and visible). The
+other 21 models used shader programs without RGBA override:
+`openpal4.prop_prelit` accounts for 10 models and 29 records (2 initially
+active and visible, including `JQF` in M06/4); `openpal4.environment` accounts
+for 11 models and 29 records (13 initially active and visible, all `OJ04` in
+Q02/Q02). None of the rejected models mixed a supported and an unsupported
+program. This is a material admission gap, not missing stock model geometry.
+
+Prelit props now use the same material tint path as authored modulation.
+Stock JQF supplies white prelight and material color, geometry flags
+`0x1003f`, and unit ambient/diffuse. The native clip writer (`0x006626e0`)
+sets `MODULATE_MATERIAL_COLOR` (`0x40`). Both retail builds replayed the
+lit default draw (`0x006bb080`) with those inputs: a ramp byte of 128 makes
+vertex prelight the ambient source and puts the tinted world ambient in
+emissive (`0x0069e8ad`); the diffuse material alpha becomes `128/255`.
+The base stage multiplies the resulting diffuse RGB and alpha by the
+texture. White restores the ordinary ambient/emissive sources. Vulkan
+therefore applies the clip tint to the sum of ambient and prelight
+**before** vertex clamp, not as a second fragment multiplier. This admits
+the 10 prelit models. The replay verifies state and material inputs, not
+retail pixels or depth ordering.
+
+The type-2 environment draw tests material alpha separately from texture
+alpha (`0x0079c680`–`0x0079c6a3`). Both retail builds replayed an opaque
+base with OJ04's authored coefficient (0.10, quantized to 26/255).
+Alpha 255 used the combined draw; clip alpha 128 and 0 both switched
+to a lit base followed by a separate `SRCALPHA/ONE` reflection. The
+overlay picks up the environment texture's alpha and the authored
+coefficient, not the clip byte, and disables lighting and depth writes.
+An already alpha-bearing base still uses two draws at material alpha
+255. Vulkan now selects the extra draw from resolved material alpha
+while keeping authored two-pass models unconditional. At the exact
+cutoff a zero-alpha base can therefore still show its reflection;
+beyond the cutoff neither draw is submitted. The same material rule
+admits the 11 surveyed environment models.
+
+A bounded field replay in both retail builds ran the camera preamble
+(`0x005c723f`), world dispatcher (`0x005197f0`), and sector atomic traversal
+(`0x00660ae0` → `0x006b3f70`) through the clip callback and MatFX packet
+submission. BSP drawing, sector enumeration, instancing, and unrelated
+field managers were adapted. The opaque and fading base both submitted
+with depth test and writes on at `LESSEQUAL`; the separate reflection
+inherited the test and comparison but disabled writes. The opaque pass
+disabled alpha testing; both ramp submissions enabled it without changing
+the current alpha function or reference. Startup `GREATER/0` and a
+synthetic inherited `GREATEREQUAL/128` both reached the draw unchanged.
+At cutoff the base is submitted, but `GREATER/0` rejects its zero alpha
+before a depth write; a nonzero reflection can still draw. Beyond cutoff
+there is no submission. OpenPAL4 keeps depth writes for the clipped
+opaque-base MatFX variant and rejects zero-alpha base fragments without
+suppressing the reflection. The replay does not establish which
+alpha function/reference every live field frame inherits.
+
+The same bounded field replay exercised JQF's lit prelight packet through
+the ordinary D3D9 callback (`0x006bb080`) and an authored alpha-raster
+MatFX base. Both retail builds kept `LESSEQUAL` depth writes on for the
+base while alpha blending was active. The already-alpha MatFX case kept
+both passes even near the camera, with only the base writing depth.
+OpenPAL4 opts these material paths into the same shared-color clip
+depth policy from their loader classification. With the startup
+`GREATER/0` rule, a zero-alpha base does not write depth; disabling clip
+restores the ordinary material policy. The unlit opaque-raster control
+did not enable blending or alpha testing merely because the clip byte
+fell, unlike the unlit alpha-raster control. That branch requires both
+D3D lighting off and no `PRELIT`; it selects black factor RGB and binds a
+texture only when its raster carries alpha. It does not describe the
+stock fallback shader: all 64 surveyed clips had the DFF `LIGHT` bit
+set, including the 29 models using `radiance.textured_no_light` for at
+least one draw. Ordinary textured OJ13 and OJ19 both supply `0x10037`
+(no `PRELIT`) and white material RGBA. With field lighting enabled and
+clip modulation applied, both retail builds blended and alpha-tested
+their ramp draws while retaining depth writes; an alpha raster enabled
+those states even at full clip alpha. The ordinary textured Vulkan
+fallback now selects that depth/coverage policy from the authored
+`LIGHT` bit within the ordinary PAL4 clump path, not its shader name
+alone. At zero clip alpha it rejects the whole draw's coverage, even
+though that fallback shader tests the texture sample before tinting.
+
+Both retail builds also replayed the ambient-only, non-prelit path.
+The atomic light collector (`0x006c1900`) requires DFF `LIGHT` and a
+current world and sums ambient RGB only from lights that affect atomics.
+For ordinary draws (`0x006bb080`), the surface setter (`0x0069e7e0`)
+clamps world ambient RGB times the authored material ambient coefficient
+and effective material RGB before stage zero modulates it by the texture.
+Ambient never scales coverage: alpha comes from the effective material
+alpha and texture. The normal field registers one white ambient light,
+and all 125 surveyed ordinary `0x10037` material groups had coefficient 1.
+With a synthetic ambient of `(1, 0.5, 0.25)` and coefficient `0.75`, both
+builds produced lit RGB `(0.75, 0.375, 0.1875)` near and scaled it by
+`128/255` at the ramp midpoint. An ambient light without the atomic-affect
+bit made no contribution.
+
+OpenPAL4 selects the ambient variant for ordinary lit, non-prelit,
+textured PAL4 clump materials without MatFX. It retains the existing
+premultiplied texture path, fog, and clip depth policy. This matches the
+ambient-only RGB path; it does not add support for non-unit authored
+material alpha in the fallback.
+Directional and local lights and live alpha-test inheritance are not
+established by this replay.
+
+OpenPAL4 registers its field clip policy with the static mesh. It owns
+the distance calculation, shared RGBA latch transitions, and base-pass
+depth and alpha coverage choices. Radiance evaluates the policy through
+the scene preparer before bucketing, using the effective draw transform
+and active view position. Auxiliary render targets use a temporary draw
+color without changing the persistent RGBA or latch. The legacy camera
+clip path keeps the renderer's default distance rule.
+
+The field ordering trace is separate from the depth-state replay.
+The regular field dispatcher (`0x005197f0`) visits the camera's
+visible-sector array through `0x00660ae0` → `0x006b3f50` →
+`0x006b5730`. Each sector callback (`0x006b3f70`) invokes the BSP
+draw first, then walks that sector's atomic ties. An admitted clipped
+atomic calls its saved draw callback directly through `0x00662720`;
+the ramp byte does not route it to a deferred transparency list.
+The render stamp suppresses a duplicate atomic in a later sector.
+
+Both retail builds replayed this path with two seeded visible sectors,
+a clipped atomic tied to both, and an ordinary atomic tied to the
+first. Reversing the first sector's tie list reversed its atomic
+submissions without changing the ramp byte. Reversing the sector
+array moved the shared atomic after the other sector's BSP and its
+first atomic. At cutoff the shared atomic still invoked its draw with
+alpha zero; beyond cutoff it skipped the draw. In these regular field
+controls, the GOB manager, actor primary passes, three arena queue
+drains, actor secondary passes, and EFT pass followed the sector
+traversal. The fixture traces callback order with adapted sphere tests
+and draw sinks; it does not identify individual BSP material packets
+or establish tie history for a stock frame.
+
+The BSP material order is itself authored. For world sectors the
+BinMesh stream callback (`0x006b5300` → `0x006c2da0`) reads plugin
+`0x50e` into the sector's mesh header. The sector pipeline
+(`0x006bb650` → `0x006babf0`) walks that mesh array in order and emits
+one packet row per mesh. The field lightmap callback (`0x0051d620`)
+then visits those rows in order. Both retail builds replayed BinMesh
+decoding and packet generation for all nonempty leaves of stock
+Q01 (31) and M01/1 (21). The draw loop visited every resulting row in
+order with the secondary texture path disabled and GPU calls adapted.
+BinMesh order differs from first-seen polygon material order in three
+Q01 leaves and eight M01/1 leaves. For example, zero-based Q01 leaf 56
+starts with materials `6, 5` in BinMesh and `5, 6` in the polygon
+array. The current BSP loader feeds polygons into a first-seen material
+grouper; that is not a valid native packet order for an ordered field
+pass. The audit does not establish a visible stock overlap or the
+GOB tie insertion history.
+
+Vulkan currently state-sorts opaque and cutout draws separately and
+orders depth-writing transparent entries ahead of ordinary depth-test-only
+transparency. This preserves neither cross-sector interleaving nor
+interleaving by atomic tie. Matching retail therefore needs the incoming
+sector/atomic stream across these material classes, not a new depth or
+distance bias for clipped props. The existing EFT queue sort represents
+a different native stage and must remain separate.
+
+OJ22's untextured groups carry flags `0x73` (`LIGHT` and material
+modulation, no prelight or texture), ambient coefficient 1, and nonwhite
+RGBA. Both retail builds replayed the stock colors through the field
+preamble and ordinary draw (`0x006bb080`). With stage zero unbound, color
+and alpha select the lit vertex diffuse; the surface upload carries
+material RGB times the ambient term and material alpha. Registration
+(`0x00662630`) overwrites authored RGBA with white; the ramp replaces all
+four bytes, going beyond cutoff only skips submission, and returning
+near writes white once. Removal (`0x006628e0`) restores the prior draw
+callback but writes white again rather than recovering authored colors.
+As with textured lit props, the ramp keeps `LESSEQUAL` depth writes and
+startup `GREATER/0` rejects the zero-alpha draw at cutoff. This is a
+packet witness, not evidence that these stock atomics reach that packet:
+all 17 untextured material records in the clipped-model census are on
+`hook_*` frames across five models. Their streamed atomic flags are
+`0x05` (render enabled before game setup). The GOB model loader calls
+`0x00662b40` (`0x005993fd`) before field registration. For each atomic,
+`0x00662b60` reads string-valued geometry UserData, selecting each array's
+value by its zero-based entry index, and matches case-sensitive `hook_`
+followed by at least one more byte. It leaves the render flag intact but
+installs `0x00662c20`, which services the frame and never draws. Field
+clip registration wraps that callback rather than replacing it with a
+mesh draw. Both retail builds suppressed all four OJ22 names through the
+field path, while `Hook_effectShape`, bare `hook_`, and a plain name reached
+the packet. OpenPAL4 field GOBs now use the same authored geometry
+criterion rather than testing frame names or texture presence; marker
+frames remain available for attachments.
+
+The companion-driven bump-reflection pipeline installs packet draw
+`0x007a6720` (`0x007a739e`). Both retail builds replayed CKI's
+base-modulated reflection (gain 0.25) through that packet with the field
+preamble and the atomic private-light callback (`0x007a6540`). The PS 1.4
+draw and its no-direct-light fallback (`0x007a7084`) keep `LESSEQUAL` depth
+test and writes. The packet's vertex-alpha flag or non-255 material alpha
+enables blend and alpha test; a synthetic base raster alpha flag alone
+did not. The shader uploads the shared clip RGB
+into both diffuse and ambient terms and the clip alpha into the base
+coverage term, without scaling the reflection gain. There is one draw at
+full opacity, in the ramp, and at cutoff; at cutoff its zero alpha fails
+startup `GREATER/0` without writing depth, and beyond cutoff nothing
+submits. The replay supplies the device and shader handles and does not
+establish live framebuffer or draw ordering. OpenPAL4 selects the same
+shared-clip depth policy from companion material admission. It leaves the
+loader's blend classification unchanged; the synthetic raster-only case
+at full opacity is not modeled separately.
+
 The DFF loader preserves each static atomic's native sphere center. Clipping
 registration must happen before scene publication, when render objects do not
 yet exist: static meshes retain a pending cutoff and apply it during loading.

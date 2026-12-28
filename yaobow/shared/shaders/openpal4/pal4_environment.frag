@@ -36,8 +36,12 @@ void main() {
     } else {
         outColor = texture(textures[0], baseUv) * diffuse;
         if (material.surface.y == 1.0) {
-            vec3 env = texture(textures[1], envUv).rgb * material.surface.z;
-            outColor.rgb = min(outColor.rgb + env, vec3(1.0));
+            if (material.tint.a == 1.0) {
+                vec3 env = texture(textures[1], envUv).rgb * material.surface.z;
+                outColor.rgb = min(outColor.rgb + env, vec3(1.0));
+            } else if (outColor.a <= 0.0) {
+                discard;
+            }
         }
     }
     if (outColor.a < material.misc.x) {

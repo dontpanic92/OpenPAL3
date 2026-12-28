@@ -2004,6 +2004,76 @@ fn gpu_pal4_ordinary_lighting_applies_ambient_and_prelight_before_texture() {
 #[cfg(feature = "pal4")]
 #[test]
 #[ignore]
+fn gpu_pal4_generic_clip_tints_prelight_before_clamp_and_multiplies_texture_alpha() {
+    use shared::programs::PAL4_PROP_PRELIT_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    scene.set_camera_distance_opt_enabled(true);
+    scene.set_lighting(SceneLighting::new([1.; 3], vec![]));
+    let texture = TextureStore::get_or_update_straight("gpu_pal4_clipped_prelit", || {
+        Some(solid_rgba(200, 160, 120, 128))
+    });
+    let material = MaterialDef::builder(&PAL4_PROP_PRELIT_PROGRAM)
+        .textures(vec![texture])
+        .params(MaterialParams {
+            ambient: [1., 0., 0., 0.],
+            shared_clip_depth_write: true,
+            ..Default::default()
+        })
+        .cull(CullMode::None)
+        .build()
+        .with_blend(BlendMode::AlphaBlend);
+    let (vertices, indices) = make_quad_pos_diffuse_uv(0., [255, 128, 0, 255], false);
+    let entity = attach_quad(
+        &renderer,
+        &scene,
+        "clipped field prop",
+        vertices,
+        indices,
+        &material,
+    );
+    let rendering = entity.get_rendering_component().unwrap();
+    let draw = rendering.render_objects()[0].as_dyn();
+    for (cutoff, expected) in [
+        (80., [100, 80, 60, 64]),
+        (45., [50, 30, 15, 16]),
+        (19., [0; 4]),
+        (80., [100, 80, 60, 64]),
+    ] {
+        assert!(draw.set_camera_clip_shared_color(Some(field_camera_clip(cutoff))));
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+        assert!(
+            pixel
+                .into_iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "{cutoff}: expected {expected:?}, got {pixel:?}"
+        );
+    }
+    add_pal4_clip_depth_control(&renderer, &scene, "gpu_pal4_prelit_depth_background");
+    for (cutoff, expected) in [
+        (Some(80.), [100, 80, 60]),
+        (Some(45.), [50, 30, 15]),
+        (Some(20.), [0, 255, 0]),
+        (None, [0, 255, 0]),
+    ] {
+        assert!(draw.set_camera_clip_shared_color(cutoff.map(field_camera_clip)));
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "{cutoff:?} with a later draw: expected {expected:?}, got {pixel:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
 fn gpu_pal4_environment_projects_camera_normals_and_keeps_alpha_pass_adjacent() {
     use radiance::{
         rendering::{FilterMode, MipmapMode, SamplerDef},
@@ -2160,6 +2230,266 @@ fn gpu_pal4_environment_projects_camera_normals_and_keeps_alpha_pass_adjacent() 
 }
 
 #[cfg(feature = "pal4")]
+fn field_camera_clip(distance: f32) -> radiance::rendering::SharedColorCameraClip {
+    radiance::rendering::SharedColorCameraClip {
+        center: [0.; 3],
+        distance,
+        policy: shared::openpal4::FIELD_CLIP_POLICY,
+    }
+}
+
+#[cfg(feature = "pal4")]
+fn add_pal4_clip_depth_control(
+    renderer: &HeadlessSceneRenderer,
+    scene: &ComRc<IScene>,
+    texture_name: &str,
+) {
+    use radiance::rendering::{
+        DepthPolicy, DrawListKind, FramePass, FramePlan, LoadOp, RenderTargetId,
+        TEXTURED_NO_LIGHT_PROGRAM,
+    };
+    struct InsertionOrder;
+    impl ScenePreparer for InsertionOrder {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            let mut draws: Vec<_> = (0..ctx.candidates.len()).collect();
+            draws.sort_by_key(|&index| ctx.candidates[index].entity_index);
+            let mut plan = FramePlan::new();
+            plan.push(FramePass::DrawRange {
+                label: "clipped_prop_depth",
+                target: RenderTargetId::PrimaryColor,
+                reads: Vec::new(),
+                load_op: LoadOp::Clear,
+                depth: DepthPolicy::Clear,
+                list: DrawListKind::Main,
+                range: 0..draws.len(),
+            });
+            PreparedView {
+                custom_draws: Some(
+                    draws
+                        .into_iter()
+                        .map(|candidate_index| PreparedDraw { candidate_index })
+                        .collect(),
+                ),
+                secondary_views: Vec::new(),
+                plan,
+            }
+        }
+    }
+
+    scene
+        .inner::<CoreScene>()
+        .set_scene_preparer(Rc::new(InsertionOrder));
+    let background = TextureStore::get_or_update_straight(texture_name, || {
+        Some(solid_rgba(0, 255, 0, 255))
+    });
+    let background = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
+        .textures(vec![background])
+        .cull(CullMode::None)
+        .build();
+    let (vertices, indices) = constant_edge_uv_quad(-1.);
+    attach_quad(
+        renderer,
+        scene,
+        "later, farther prop",
+        vertices,
+        indices,
+        &background,
+    );
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
+fn gpu_pal4_generic_clip_ordinary_textured_props_write_only_covered_depth() {
+    use shared::programs::PAL4_PROP_AMBIENT_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    for (
+        blend,
+        alpha,
+        ambient,
+        coefficient,
+        foreground_name,
+        background_name,
+        near_rgb,
+        ramp_rgb,
+    ) in [
+        (
+            BlendMode::Opaque,
+            255,
+            [1.; 3],
+            1.,
+            "gpu_pal4_ordinary_unit",
+            "gpu_pal4_ordinary_unit_back",
+            [200, 160, 120],
+            [50, 40, 30],
+        ),
+        (
+            BlendMode::Opaque,
+            255,
+            [1., 0.5, 0.25],
+            0.75,
+            "gpu_pal4_ordinary_opaque",
+            "gpu_pal4_ordinary_opaque_back",
+            [150, 60, 23],
+            [38, 15, 6],
+        ),
+        (
+            BlendMode::AlphaTest,
+            128,
+            [1., 0.5, 0.25],
+            0.75,
+            "gpu_pal4_ordinary_alpha",
+            "gpu_pal4_ordinary_alpha_back",
+            [75, 30, 11],
+            [19, 8, 3],
+        ),
+    ] {
+        let scene = CoreScene::create();
+        setup_camera(&scene);
+        scene.set_camera_distance_opt_enabled(true);
+        scene.set_lighting(SceneLighting::new(ambient, vec![]));
+        let texture = TextureStore::get_or_update(foreground_name, || {
+            Some(solid_rgba(200, 160, 120, alpha))
+        });
+        let material = MaterialDef::builder(&PAL4_PROP_AMBIENT_PROGRAM)
+            .textures(vec![texture])
+            .params(MaterialParams {
+                ambient: [coefficient, 0., 0., 0.],
+                tint: [0.8, 0.5, 0.25, 1.],
+                shared_clip_depth_write: true,
+                ..Default::default()
+            })
+            .cull(CullMode::None)
+            .build()
+            .with_blend(blend);
+        let (vertices, indices) = constant_edge_uv_quad(0.);
+        let entity = attach_quad(
+            &renderer,
+            &scene,
+            "ordinary field prop",
+            vertices,
+            indices,
+            &material,
+        );
+        if blend == BlendMode::AlphaTest {
+            let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+            assert!(
+                pixel
+                    .iter()
+                    .zip([60, 15, 3, 128])
+                    .all(|(got, want)| got.abs_diff(want) <= 1),
+                "expected ambient-modulated authored tint and unchanged coverage, got {pixel:?}"
+            );
+        }
+        add_pal4_clip_depth_control(&renderer, &scene, background_name);
+        let rendering = entity.get_rendering_component().unwrap();
+        let draw = rendering.render_objects()[0].as_dyn();
+        for (cutoff, expected) in [
+            (80., near_rgb),
+            (45., ramp_rgb),
+            (20., [0, 255, 0]),
+            (19., [0, 255, 0]),
+        ] {
+            assert!(draw.set_camera_clip_shared_color(Some(field_camera_clip(cutoff))));
+            let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+            assert!(
+                pixel[..3]
+                    .iter()
+                    .zip(expected)
+                    .all(|(got, want)| got.abs_diff(want) <= 1),
+                "{blend:?} at {cutoff}: expected {expected:?}, got {pixel:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "pal4")]
+#[test]
+#[ignore]
+fn gpu_pal4_generic_clip_switches_opaque_environment_to_an_independent_overlay() {
+    use shared::programs::PAL4_ENVIRONMENT_PROGRAM;
+
+    let mut renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+    let scene = CoreScene::create();
+    setup_camera(&scene);
+    scene.set_camera_distance_opt_enabled(true);
+    scene.set_lighting(SceneLighting::new([1.; 3], vec![]));
+    let base = TextureStore::get_or_update_straight("gpu_pal4_fade_env_base", || {
+        Some(solid_rgba(80, 120, 160, 255))
+    });
+    let reflection = TextureStore::get_or_update_straight("gpu_pal4_fade_env_map", || {
+        Some(solid_rgba(255, 0, 0, 255))
+    });
+    let params = MaterialParams {
+        ambient: [1., 1., 26. / 255., 0.],
+        alpha_ref: 0.,
+        ..Default::default()
+    };
+    let material = MaterialDef::builder(&PAL4_ENVIRONMENT_PROGRAM)
+        .textures(vec![base, reflection])
+        .params(params)
+        .cull(CullMode::None)
+        .build();
+    let overlay = material
+        .clone()
+        .with_blend(BlendMode::Additive)
+        .with_depth(DepthMode::TestOnlyLessEqual)
+        .with_params(MaterialParams {
+            ambient: [1., 2., 26. / 255., 0.],
+            ..params
+        });
+    let material = material
+        .with_depth(DepthMode::TestWriteLessEqual)
+        .with_params(MaterialParams {
+            shared_clip_depth_write: true,
+            ..params
+        })
+        .with_translucent_follow_up(overlay);
+    let (vertices, indices) = make_quad_pos_diffuse_uv(0., [255; 4], true);
+    let entity = attach_quad(
+        &renderer,
+        &scene,
+        "clipped environment prop",
+        vertices,
+        indices,
+        &material,
+    );
+    let rendering = entity.get_rendering_component().unwrap();
+    let draw = rendering.render_objects()[0].as_dyn();
+    for (cutoff, expected) in [
+        (80., [106, 120, 160]),
+        (45., [46, 30, 40]),
+        (20., [26, 0, 0]),
+        (19., [0; 3]),
+        (80., [106, 120, 160]),
+    ] {
+        assert!(draw.set_camera_clip_shared_color(Some(field_camera_clip(cutoff))));
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "{cutoff}: expected {expected:?}, got {pixel:?}"
+        );
+    }
+
+    add_pal4_clip_depth_control(&renderer, &scene, "gpu_pal4_env_depth_background");
+    for (cutoff, expected) in [(45., [46, 30, 40]), (20., [0, 255, 0]), (19., [0, 255, 0])] {
+        assert!(draw.set_camera_clip_shared_color(Some(field_camera_clip(cutoff))));
+        let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .all(|(got, want)| got.abs_diff(want) <= 1),
+            "{cutoff} with a later draw: expected {expected:?}, got {pixel:?}"
+        );
+    }
+}
+
+#[cfg(feature = "pal4")]
 #[test]
 #[ignore]
 fn gpu_pal4_bump_reflection_samples_authored_mips_and_combines_in_retail_order() {
@@ -2238,11 +2568,12 @@ fn gpu_pal4_bump_reflection_samples_authored_mips_and_combines_in_retail_order()
             )
             .params(MaterialParams {
                 ambient: [0.2, 1.5, 0.5, modulate],
+                shared_clip_depth_write: true,
                 ..Default::default()
             })
             .build()
             .with_cull(CullMode::None);
-        attach_quad(
+        let entity = attach_quad(
             &renderer,
             &scene,
             "bump",
@@ -2258,6 +2589,39 @@ fn gpu_pal4_bump_reflection_samples_authored_mips_and_combines_in_retail_order()
                 .all(|(got, want)| got.abs_diff(want) <= 1),
             "UV range {uv_range}, modulation {modulate}: expected {expected:?}, got {pixel:?}"
         );
+        let component = entity.get_rendering_component().unwrap();
+        let object = component.render_objects()[0].as_dyn();
+        assert!(object.set_color_override(Some([255, 255, 255, 128])));
+        let faded = center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64);
+        assert!(
+            faded[..3]
+                .iter()
+                .zip(expected)
+                .all(|(&got, want)| got.abs_diff(want.div_ceil(2)) <= 1),
+            "expected half opacity without changing reflectance: {pixel:?} -> {faded:?}"
+        );
+        assert!(object.set_color_override(Some([255; 4])));
+        assert_eq!(
+            center_pixel(&renderer.render_scene_rgba(&scene, [0.0; 4]), 64, 64),
+            pixel
+        );
+        if uv_range == 1.0 && modulate == 1.0 {
+            scene.set_camera_distance_opt_enabled(true);
+            assert!(object.set_camera_clip_shared_color(Some(field_camera_clip(45.))));
+            let ramp = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+            assert!(ramp[0] > 0 && ramp[0] < faded[0], "{ramp:?} vs {faded:?}");
+
+            add_pal4_clip_depth_control(&renderer, &scene, "gpu_pal4_bump_clip_back");
+            assert_eq!(
+                center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64),
+                ramp
+            );
+            for cutoff in [20., 19.] {
+                assert!(object.set_camera_clip_shared_color(Some(field_camera_clip(cutoff))));
+                let pixel = center_pixel(&renderer.render_scene_rgba(&scene, [0.; 4]), 64, 64);
+                assert_eq!(pixel, [0, 255, 0, 255], "cutoff {cutoff}");
+            }
+        }
     }
 }
 

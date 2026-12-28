@@ -43,9 +43,17 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
 };
 
 #[cfg(all(feature = "pal4", vulkan))]
+pub static PAL4_PROP_AMBIENT_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.prop_ambient",
+    color_override: ColorOverridePolicy::MaterialTint,
+    custom_spec_constants: &[(2, 1)],
+    ..radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM
+};
+
+#[cfg(all(feature = "pal4", vulkan))]
 pub static PAL4_PROP_PRELIT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.prop_prelit",
-    color_override: ColorOverridePolicy::Unsupported,
+    color_override: ColorOverridePolicy::MaterialTint,
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_prop_prelit.vert.spv")),
         frag: PAL4_EFFECT_FRAG,
@@ -135,7 +143,7 @@ pub static PAL4_BUMP_REFLECTION_PROGRAM: ProgramDesc = ProgramDesc {
     supports_actor_alpha_tint: false,
     uses_instance_lights: false,
     shadow_caster: ShadowCasterPolicy::CutoutTransformUv,
-    color_override: ColorOverridePolicy::Unsupported,
+    color_override: ColorOverridePolicy::MaterialTint,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
     #[cfg(vulkan)]

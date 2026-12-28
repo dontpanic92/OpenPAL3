@@ -2438,6 +2438,10 @@ impl Pal4SceneLoader {
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
                     let object = component.inner::<Pal4ObjectComponent>();
+                    if object.active.get() && entity.visible() && object.generic_uses_camera_clip()
+                    {
+                        super::platforms::set_generic_camera_clip(&entity, Some(1200.));
+                    }
                     if let Some(obstacle) = &object.obstacle {
                         let mut obstacle = obstacle.borrow_mut();
                         obstacle.model_radius = model_radius.unwrap_or(0.0);
@@ -5495,6 +5499,13 @@ impl Pal4Scene {
                     .obstacle
                     .as_ref()
                     .is_none_or(|o| o.borrow().self_visible);
+            if component.generic_uses_camera_clip() {
+                super::platforms::set_generic_camera_clip(&entity, None);
+                if visible {
+                    let distance = self.applied_clip_distance.get();
+                    super::platforms::set_generic_camera_clip(&entity, Some(distance));
+                }
+            }
             entity.set_visible(visible);
             entity.set_enabled(enable);
             return Some(entity);

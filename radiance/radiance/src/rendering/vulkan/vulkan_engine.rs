@@ -491,12 +491,11 @@ impl VulkanRenderingEngine {
         };
 
         // Editor render-target preview doesn't run a shadow pass.
-        self.scratch.bucketize_visible(
+        let _view_colors = self.scratch.bucketize_auxiliary_view(
             &entities,
             &scene.camera(),
             scene.camera_distance_opt_enabled(),
-            None,
-            Some(preparer.as_ref()),
+            preparer.as_ref(),
             scene.lighting().water_reflection_far_scale,
             scene.lighting().water_reflection_scope,
         );

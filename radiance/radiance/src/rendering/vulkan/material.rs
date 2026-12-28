@@ -140,17 +140,25 @@ impl VulkanMaterial {
         // An authored material alpha can itself determine the original blend key.
         match program.color_override_policy() {
             ColorOverridePolicy::PrelitMultiplyAlpha => true,
-            ColorOverridePolicy::PrelitTintFlag => params.tint[3] == 1.,
+            ColorOverridePolicy::MaterialTint | ColorOverridePolicy::PrelitTintFlag => {
+                params.tint[3] == 1.
+            }
             ColorOverridePolicy::Unsupported => false,
         }
     }
 
     pub(super) fn alpha_blend_variant(&self) -> Self {
+        let depth = match self.key.depth {
+            DepthMode::TestOnlyLessEqual => DepthMode::TestOnlyLessEqual,
+            _ => DepthMode::TestOnly,
+        };
+        self.pipeline_variant(BlendMode::AlphaBlend, depth)
+    }
+
+    pub(super) fn pipeline_variant(&self, blend: BlendMode, depth: DepthMode) -> Self {
         let mut key = self.key;
-        key.blend = BlendMode::AlphaBlend;
-        if key.depth != DepthMode::TestOnlyLessEqual {
-            key.depth = DepthMode::TestOnly;
-        }
+        key.blend = blend;
+        key.depth = depth;
         Self {
             debug_name: self.debug_name.clone(),
             key,

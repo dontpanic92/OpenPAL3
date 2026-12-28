@@ -677,6 +677,87 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));
 
+        let shared_clip = |distance| crate::rendering::SharedColorCameraClip {
+            center: [10., 20., 30.],
+            distance,
+            policy: crate::rendering::SharedColorClipPolicy {
+                initial_latch: true,
+                reset_color: [255; 4],
+                evaluate: |world, eye, center, cutoff, latch| {
+                    use crate::rendering::SharedColorClipDecision;
+                    let remaining = cutoff - (eye.z - (world[2][3] + center[2])).abs();
+                    SharedColorClipDecision {
+                        latch: remaining > 50.,
+                        color: if remaining > 50. {
+                            (!latch).then_some([255; 4])
+                        } else {
+                            (remaining >= 0.).then_some([128; 4])
+                        },
+                        culled: remaining < 0.,
+                    }
+                },
+                depth: |_, _| None,
+            },
+        };
+        assert!(clipped.set_camera_clip_shared_color(Some(shared_clip(1200.))));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
+        assert!(clipped.set_color_override(Some([191; 4])));
+        assert!(bucketize(1100., true));
+        assert_eq!(clipped.material().params().tint, [191. / 255.; 4]);
+        scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&crate::math::Vec3::new(10., 20., 30. + 1175.))
+            .look_at(&crate::math::Vec3::new(0., 0., 0.));
+        let mut auxiliary = super::super::culling::FrameScratch::new();
+        {
+            let _view_colors = auxiliary.bucketize_auxiliary_view(
+                std::slice::from_ref(&clip_entity),
+                &scene.camera(),
+                true,
+                &crate::rendering::DefaultScenePreparer,
+                1.,
+                crate::scene::WaterReflectionScope::Full,
+            );
+            assert!(
+                auxiliary
+                    .visible_for_prepare
+                    .iter()
+                    .any(|(object, _)| Rc::ptr_eq(object, &clipped))
+            );
+            assert_eq!(clipped.material().params().tint, [128. / 255.; 4]);
+        }
+        assert_eq!(clipped.material().params().tint, [191. / 255.; 4]);
+        assert!(bucketize(1100., true));
+        assert_eq!(clipped.material().params().tint, [191. / 255.; 4]);
+        assert!(bucketize(1175., true));
+        assert_eq!(clipped.material().params().tint, [128. / 255.; 4]);
+        assert!(clipped.set_color_override(Some([255, 255, 255, 128])));
+        assert!(bucketize(1175., false));
+        assert_eq!(clipped.material().params().tint, [1., 1., 1., 128. / 255.]);
+        assert!(!bucketize(1201., true));
+        assert_eq!(clipped.material().params().tint, [1., 1., 1., 128. / 255.]);
+        assert!(bucketize(1100., true));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
+        assert!(clipped.set_color_override(Some([64; 4])));
+        assert!(clipped.set_camera_clip_shared_color(Some(shared_clip(1800.))));
+        assert!(bucketize(1500., true));
+        assert_eq!(clipped.material().params().tint, [64. / 255.; 4]);
+        assert!(clipped.set_camera_clip_shared_color(None));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
+        assert!(clipped.set_color_override(Some([32; 4])));
+        assert!(clipped.set_camera_clip_shared_color(Some(shared_clip(1200.))));
+        assert!(bucketize(1100., true));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
+
+        assert!(clipped.set_camera_clip_shared_color(None));
+        assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1200.))));
+        let identity = Transform::new();
+        let diagonal_cutoff = crate::math::Vec3::new(10. - 20.942_888, 20. - 1199.817_3, 30.);
+        clipped.update_camera_clip(identity.matrix(), &diagonal_cutoff);
+        assert!(!clipped.camera_clipped());
+        assert_eq!(sibling.material().params(), base_params);
+
         use crate::rendering::{
             DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
         };

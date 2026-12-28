@@ -6,7 +6,10 @@ use super::frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FullscreenEffect, LoadOp,
     RenderTargetId,
 };
-use super::{BlendMode, CullMode, CustomFullscreenEffect, DepthMode, ProgramKey, SurfaceRole};
+use super::{
+    BlendMode, CullMode, CustomFullscreenEffect, DepthMode, ProgramKey, SharedColorCameraClip,
+    SharedColorClipDecision, SurfaceRole,
+};
 use crate::comdef::IEntity;
 use crate::math::{BoundingSphere, Mat44, Vec3};
 use crate::scene::{Camera, Frustum, SceneLightShading, SceneLighting};
@@ -218,6 +221,18 @@ pub trait ScenePreparer {
     /// Called once at the start of view culling/bucketing, before any entities
     /// are evaluated.
     fn begin_view_culling(&self, _camera: &Camera, _frustum: &Frustum) {}
+
+    /// Resolve registered per-object clipping before material selection, without
+    /// moving the object into a deferred queue.
+    fn evaluate_shared_color_clip(
+        &self,
+        clip: SharedColorCameraClip,
+        world: &Mat44,
+        eye: &Vec3,
+        latch: bool,
+    ) -> SharedColorClipDecision {
+        (clip.policy.evaluate)(world, eye, clip.center, clip.distance, latch)
+    }
 
     /// Optional per-entity deferred-draw evaluation. Returning `Some(decision)`
     /// overrides default per-render-object culling and groups the entity's

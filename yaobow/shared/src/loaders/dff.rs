@@ -500,7 +500,7 @@ impl DffHooks {
         }
     }
 
-    fn uses_pal4_prop_prelight(self) -> bool {
+    fn uses_pal4_ordinary_prop(self) -> bool {
         match self {
             #[cfg(all(feature = "pal4", vulkan))]
             Self::Pal4Object | Self::Pal4FieldWorldLayer => true,
@@ -1103,7 +1103,15 @@ fn load_clump(
                 .0
                 .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
         }
-        let hidden_hook = is_untextured_hook_marker(frame, geometry);
+        let hidden_hook = match hooks {
+            #[cfg(feature = "pal4")]
+            DffHooks::Pal4Object => geometry.extensions.iter().any(|extension| {
+                matches!(extension, Extension::UserDataPlugin(data) if data.indexed_strings()
+                    .iter()
+                    .any(|value| value.len() > 5 && value.starts_with("hook_")))
+            }),
+            _ => is_untextured_hook_marker(frame, geometry),
+        };
         let hidden_frame = frame_prt(frame).as_deref().is_some_and(|tag| {
             is_hidden_prt(tag) && (!config.pal5_material_rules || !tag.starts_with("[^"))
         });
@@ -1248,7 +1256,7 @@ fn load_clump(
             config.pal5_material_rules,
             config.pal5_clump_pipeline && !is_skinned && !pal5_skin_lighting && !billboard,
             reflection.as_ref().filter(|_| !is_skinned),
-            hooks.uses_pal4_prop_prelight() && !is_skinned && !atomic.matfx_enabled(),
+            hooks.uses_pal4_ordinary_prop() && !is_skinned && !atomic.matfx_enabled(),
             hooks.uses_pal4_field_skin_lighting() && is_skinned && !atomic.matfx_enabled(),
             captures().next().map(|_| &material_draw),
         );
@@ -1557,7 +1565,7 @@ fn create_foliage_geometry(
         false,
         None,
         None,
-        false,
+        None,
         None,
     );
 }
@@ -1698,7 +1706,7 @@ fn create_geometry(
     pal5_material_rules: bool,
     pal5_clump_pipeline: bool,
     reflection: Option<&Pal4Reflection>,
-    pal4_prop_prelight: bool,
+    pal4_ordinary_prop: bool,
     _pal4_skin_lighting: bool,
     face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
 ) {
@@ -1859,7 +1867,7 @@ fn create_geometry(
     let light = geometry
         .flags
         .contains(fileformats::rwbs::FormatFlag::LIGHT);
-    let pal4_prop_prelight = pal4_prop_prelight
+    let pal4_prop_prelight = pal4_ordinary_prop
         && light
         && geometry
             .flags
@@ -1970,7 +1978,7 @@ fn create_geometry(
         pal5_material_rules,
         gloss,
         geometry_reflection,
-        pal4_prop_prelight,
+        (pal4_ordinary_prop && light).then_some(geometry.flags),
         face_draw,
     );
     let target = &geometry.morph_targets[0];
@@ -2275,7 +2283,7 @@ pub(crate) fn create_geometry_internal(
     pal5_material_rules: bool,
     gloss: Option<Pal5RigidGloss>,
     reflection: Option<GeometryReflection<'_>>,
-    _pal4_prop_prelight: bool,
+    _pal4_lit_prop_flags: Option<fileformats::rwbs::FormatFlag>,
     face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
 ) {
     let bump = match reflection.as_ref() {
@@ -2417,8 +2425,9 @@ pub(crate) fn create_geometry_internal(
                             return None;
                         }
                         (flags, true)
-                    } else if _pal4_prop_prelight {
-                        (prelit?.1, false)
+                    } else if let Some(flags) = _pal4_lit_prop_flags {
+                        prelit?;
+                        (flags, false)
                     } else {
                         return None;
                     };
@@ -2788,6 +2797,28 @@ pub(crate) fn create_geometry_internal(
                 #[cfg(all(feature = "pal4", vulkan))]
                 if md.program() == &crate::programs::PAL4_ENVIRONMENT_PROGRAM {
                     md = pal4_reflection::Pal4Environment::finish_material(md);
+                }
+                #[cfg(all(feature = "pal4", vulkan))]
+                if let Some(flags) = _pal4_lit_prop_flags
+                    && material.matfx_type.is_none()
+                    && material.texture.is_some()
+                    && md.program() == &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM
+                {
+                    let mut params = *md.params();
+                    if !flags.contains(fileformats::rwbs::FormatFlag::PRELIT)
+                        && !texcoord_sets.is_empty()
+                    {
+                        params.ambient[0] = material.ambient;
+                        if flags.contains(fileformats::rwbs::FormatFlag::MODULATE_MATERIAL_COLOR) {
+                            let [red, green, blue, _] = material.color.to_le_bytes();
+                            params.tint[..3].copy_from_slice(
+                                &[red, green, blue].map(|value| f32::from(value) / 255.),
+                            );
+                        }
+                        md = md.with_program(&crate::programs::PAL4_PROP_AMBIENT_PROGRAM);
+                    }
+                    params.shared_clip_depth_write = true;
+                    md = md.with_params(params);
                 }
 
                 material_to_indices.push((
@@ -3760,6 +3791,8 @@ fn load_pal4_ordinary_lit_material(
             .params(MaterialParams {
                 tint,
                 ambient: [ambient, mode, 0.0, 0.0],
+                shared_clip_depth_write: !skin
+                    && flags.contains(fileformats::rwbs::FormatFlag::LIGHT),
                 ..Default::default()
             })
             .build()
@@ -4170,7 +4203,7 @@ mod lightmap_cache_key_tests {
                     !generated,
                     None,
                     None,
-                    false,
+                    None,
                     None,
                 );
                 let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -4547,6 +4580,73 @@ mod lightmap_cache_key_tests {
     #[cfg(all(feature = "pal4", vulkan))]
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn pal4_field_hook_draw_admission_follows_geometry_userdata() {
+        use crate::loaders::Pal4TextureResolver;
+        use radiance::rendering::StageZeroAddressing;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let path = Path::new("/gamedata/PALObject/OJ22/OJ22.dff");
+        let config = DffLoaderConfig::new(&Pal4TextureResolver);
+        let mut chunks = read_dff_model(&vfs, path).unwrap();
+        let draw_counts = |chunks: &[Clump]| {
+            let mut entities = vec![create_pal4_object_entity_from_dff_chunks(
+                &factory,
+                &vfs,
+                path,
+                "OJ22".into(),
+                &config,
+                chunks,
+            )];
+            let mut counts = (0, 0);
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                    for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
+                        if geometry.material.stage_zero_addressing() == StageZeroAddressing::Unbound
+                        {
+                            counts.0 += 1;
+                        } else {
+                            counts.1 += 1;
+                        }
+                    }
+                }
+            }
+            counts
+        };
+        assert_eq!(draw_counts(&chunks), (0, 2));
+        let clump = &mut chunks[0];
+        let hook = clump
+            .atomics
+            .iter()
+            .find(|atomic| {
+                clump.frames[atomic.frame as usize].name().as_deref() == Some("hook_hand")
+            })
+            .unwrap();
+        let hook_geometry = hook.geometry as usize;
+        let texture_geometry = clump
+            .geometries
+            .iter()
+            .position(|geometry| geometry.materials.iter().any(|mat| mat.texture.is_some()))
+            .unwrap();
+        let extensions = &mut clump.geometries[hook_geometry].extensions;
+        let userdata = extensions
+            .iter()
+            .position(|ext| matches!(ext, Extension::UserDataPlugin(_)))
+            .unwrap();
+        let hook_userdata = extensions.remove(userdata);
+        clump.geometries[texture_geometry]
+            .extensions
+            .retain(|ext| !matches!(ext, Extension::UserDataPlugin(_)));
+        clump.geometries[texture_geometry]
+            .extensions
+            .push(hook_userdata);
+        assert_eq!(draw_counts(&chunks), (1, 1));
+    }
+
+    #[cfg(all(feature = "pal4", vulkan))]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn pal4_stock_props_keep_authored_prelight_in_ordinary_field_draws() {
         use crate::{loaders::Pal4TextureResolver, programs::PAL4_PROP_PRELIT_PROGRAM};
         use radiance::rendering::VertexComponents;
@@ -4554,10 +4654,14 @@ mod lightmap_cache_key_tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let config = DffLoaderConfig::new(&Pal4TextureResolver);
-        for (model, expected) in [
-            ("OJ31", &PAL4_PROP_PRELIT_PROGRAM),
-            ("DFD", &PAL4_PROP_PRELIT_PROGRAM),
-            ("OQ20", &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM),
+        for (model, expected, has_nonwhite_prelight) in [
+            ("OJ31", &PAL4_PROP_PRELIT_PROGRAM, true),
+            ("DFD", &PAL4_PROP_PRELIT_PROGRAM, true),
+            ("JQF", &PAL4_PROP_PRELIT_PROGRAM, false),
+            ("CKI", &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM, false),
+            ("OQ20", &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM, false),
+            ("OJ13", &crate::programs::PAL4_PROP_AMBIENT_PROGRAM, false),
+            ("OJ19", &crate::programs::PAL4_PROP_AMBIENT_PROGRAM, false),
         ] {
             let path = format!("/gamedata/PALObject/{model}/{model}.dff");
             let path = Path::new(&path);
@@ -4583,6 +4687,25 @@ mod lightmap_cache_key_tests {
             let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
             let geometry = &geometries[0];
             assert_eq!(geometry.material.program(), expected, "{model}");
+            if matches!(model, "JQF" | "CKI" | "OQ20" | "OJ13" | "OJ19") {
+                assert!(geometry.material.params().shared_clip_depth_write, "{model}");
+            }
+            if matches!(model, "OJ13" | "OJ19") {
+                assert_eq!(geometry.material.params().ambient[0], 1., "{model}");
+                assert!(
+                    geometry
+                        .vertices
+                        .layout()
+                        .get_offset(VertexComponents::DIFFUSE_ARGB)
+                        .is_none(),
+                    "{model}: non-prelit prop must not acquire vertex colors"
+                );
+            }
+            match model {
+                "CKI" | "OJ13" => assert_eq!(geometry.material.blend(), BlendMode::Opaque),
+                "OJ19" => assert_eq!(geometry.material.blend(), BlendMode::AlphaTest),
+                _ => {}
+            }
             if expected != &PAL4_PROP_PRELIT_PROGRAM {
                 continue;
             }
@@ -4591,12 +4714,13 @@ mod lightmap_cache_key_tests {
                 .layout()
                 .get_offset(VertexComponents::DIFFUSE_ARGB)
                 .unwrap();
-            assert!(
+            assert_eq!(
                 vertices
                     .data()
                     .chunks_exact(vertices.layout().size())
                     .any(|v| v[offset..offset + 4] != [255; 4]),
-                "{model}: nonwhite authored colors were discarded"
+                has_nonwhite_prelight,
+                "{model}: unexpected authored vertex colors"
             );
         }
     }
@@ -4611,7 +4735,7 @@ mod lightmap_cache_key_tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let config = DffLoaderConfig::new(&Pal4TextureResolver);
-        for (model, two_pass) in [("CSD", false), ("DH08", true)] {
+        for (model, two_pass) in [("CSD", false), ("DH08", true), ("OJ04", false)] {
             let path = format!("/gamedata/PALObject/{model}/{model}.dff");
             let path = Path::new(&path);
             let chunks = read_dff_model(&vfs, path).unwrap();
@@ -4646,19 +4770,25 @@ mod lightmap_cache_key_tests {
                         geometry.vertices.components(),
                         PAL4_ENVIRONMENT_PROGRAM.vertex_components
                     );
-                    assert_eq!(base.follow_up().is_some(), two_pass, "{model}");
-                    if let Some(overlay) = base.follow_up() {
-                        assert_eq!(overlay.blend(), BlendMode::Additive);
-                        assert_eq!(overlay.depth(), DepthMode::TestOnlyLessEqual);
-                    } else {
+                    let overlay = base.follow_up().unwrap();
+                    assert!(base.params().shared_clip_depth_write, "{model}");
+                    assert!(!overlay.params().shared_clip_depth_write, "{model}");
+                    assert_eq!(base.follow_up_requires_translucency(), !two_pass, "{model}");
+                    assert_eq!(overlay.blend(), BlendMode::Additive);
+                    assert_eq!(overlay.depth(), DepthMode::TestOnlyLessEqual);
+                    if !two_pass {
+                        assert_eq!(base.depth(), DepthMode::TestWriteLessEqual, "{model}");
                         assert_eq!(base.textures()[0].alpha_kind(), AlphaKind::Opaque);
-                        assert!(
-                            base.textures()[1]
-                                .name()
-                                .to_ascii_lowercase()
-                                .ends_with("/office.png")
-                        );
-                        assert_eq!(base.params().ambient[2], 51.0 / 255.0);
+                        if model == "CSD" {
+                            assert!(
+                                base.textures()[1]
+                                    .name()
+                                    .to_ascii_lowercase()
+                                    .ends_with("/office.png")
+                            );
+                        }
+                        let gain = if model == "OJ04" { 26. } else { 51. };
+                        assert_eq!(base.params().ambient[2], gain / 255.0);
                     }
                 }
             }
@@ -5081,7 +5211,7 @@ mod lightmap_cache_key_tests {
                 false,
                 None,
                 None,
-                false,
+                None,
                 None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -5170,7 +5300,7 @@ mod lightmap_cache_key_tests {
                 false,
                 None,
                 None,
-                false,
+                None,
                 None,
             );
             let children = entity.children();
@@ -5247,7 +5377,7 @@ mod lightmap_cache_key_tests {
                 false,
                 None,
                 None,
-                false,
+                None,
                 None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -5614,7 +5744,7 @@ mod lightmap_cache_key_tests {
                 false,
                 None,
                 None,
-                false,
+                None,
                 None,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();

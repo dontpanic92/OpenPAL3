@@ -6,7 +6,10 @@ use crosscom::ComRc;
 use crate::{
     comdef::{IComponentImpl, IEntity},
     math::{BoundingSphere, Mat44, Vec3},
-    rendering::{ComponentFactory, MaterialDef, RenderingComponent, UploadBatchGuard},
+    rendering::{
+        ComponentFactory, MaterialDef, RenderingComponent, SharedColorCameraClip,
+        SharedColorClipPolicy, UploadBatchGuard,
+    },
 };
 
 use super::Geometry;
@@ -19,7 +22,7 @@ pub struct StaticMeshComponent {
     model_bounds: Cell<Option<(Vec3, Vec3)>>,
     model_oriented_bounds: Cell<Option<(Mat44, Vec3)>>,
     model_sphere: Cell<Option<BoundingSphere>>,
-    camera_clip_distance: Cell<Option<f32>>,
+    camera_clip: Cell<Option<(f32, Option<SharedColorClipPolicy>)>>,
     alpha_override: Cell<Option<f32>>,
     tint_override: Cell<Option<[f32; 3]>>,
     color_override: Cell<Option<[u8; 4]>>,
@@ -42,7 +45,7 @@ impl StaticMeshComponent {
             model_bounds: Cell::new(None),
             model_oriented_bounds: Cell::new(None),
             model_sphere: Cell::new(None),
-            camera_clip_distance: Cell::new(None),
+            camera_clip: Cell::new(None),
             alpha_override: Cell::new(None),
             tint_override: Cell::new(None),
             color_override: Cell::new(None),
@@ -196,6 +199,18 @@ impl StaticMeshComponent {
     }
 
     pub fn enable_camera_clip(&self, distance: f32) -> bool {
+        self.configure_camera_clip(distance, None)
+    }
+
+    pub fn enable_camera_clip_shared_color(
+        &self,
+        distance: f32,
+        policy: SharedColorClipPolicy,
+    ) -> bool {
+        self.configure_camera_clip(distance, Some(policy))
+    }
+
+    fn configure_camera_clip(&self, distance: f32, policy: Option<SharedColorClipPolicy>) -> bool {
         let Some(sphere) = self.model_sphere() else {
             return false;
         };
@@ -204,41 +219,55 @@ impl StaticMeshComponent {
             || !center.iter().all(|v| v.is_finite())
             || !distance.is_finite()
             || distance < 0.
-            || self.geometries.borrow().iter().any(|geometry| {
-                geometry.material.program() != &crate::rendering::TEXTURED_NO_LIGHT_PROGRAM
-            })
+            || if policy.is_some() {
+                !self.supports_color_override()
+            } else {
+                self.geometries.borrow().iter().any(|geometry| {
+                    geometry.material.program() != &crate::rendering::TEXTURED_NO_LIGHT_PROGRAM
+                })
+            }
         {
             return false;
         }
-        self.camera_clip_distance.set(Some(distance));
+        let previous = self.camera_clip.replace(Some((distance, policy)));
         if let Some(rendering) = self.entity.get_rendering_component() {
             for object in rendering.render_objects() {
-                if !object.as_dyn().set_camera_clip(Some((center, distance))) {
+                if !set_camera_clip(object.as_dyn(), Some((center, distance)), policy) {
                     self.disable_camera_clip();
                     return false;
                 }
             }
         }
+        if let Some(policy) = policy
+            && !previous.is_some_and(|(_, policy)| policy.is_some())
+        {
+            self.color_override.set(Some(policy.reset_color));
+        }
         true
     }
 
     pub fn camera_clip_distance(&self) -> Option<f32> {
-        self.camera_clip_distance.get()
+        self.camera_clip.get().map(|(distance, _)| distance)
     }
 
     pub fn update_camera_clip_distance(&self, distance: f32) -> bool {
-        if self.camera_clip_distance.get().is_none() || !distance.is_finite() || distance < 0. {
+        let Some((_, policy)) = self.camera_clip.get() else {
             return false;
-        }
-        self.enable_camera_clip(distance)
+        };
+        self.configure_camera_clip(distance, policy)
     }
 
     pub fn disable_camera_clip(&self) {
-        self.camera_clip_distance.set(None);
+        let Some((_, policy)) = self.camera_clip.take() else {
+            return;
+        };
         if let Some(rendering) = self.entity.get_rendering_component() {
             for object in rendering.render_objects() {
-                object.as_dyn().set_camera_clip(None);
+                set_camera_clip(object.as_dyn(), None, policy);
             }
+        }
+        if let Some(policy) = policy {
+            self.color_override.set(Some(policy.reset_color));
         }
     }
 
@@ -300,12 +329,17 @@ impl IComponentImpl for StaticMeshComponent {
             if !ro.as_dyn().set_tint_override(self.tint_override.get()) {
                 log::warn!("Static mesh backend rejected model tint");
             }
+            if let Some((distance, policy)) = self.camera_clip.get()
+                && !set_camera_clip(
+                    ro.as_dyn(),
+                    Some((self.model_sphere().unwrap().center, distance)),
+                    policy,
+                )
+            {
+                log::warn!("Static mesh backend rejected registered camera clipping");
+            }
             if !ro.as_dyn().set_color_override(self.color_override.get()) {
                 log::warn!("Static mesh backend rejected model color");
-            }
-            if let Some(distance) = self.camera_clip_distance.get() {
-                ro.as_dyn()
-                    .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
             }
 
             objects.push(ro);
@@ -326,6 +360,24 @@ impl IComponentImpl for StaticMeshComponent {
     }
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {}
+}
+
+fn set_camera_clip(
+    object: &dyn crate::rendering::RenderObject,
+    params: Option<([f32; 3], f32)>,
+    policy: Option<SharedColorClipPolicy>,
+) -> bool {
+    if let Some(policy) = policy {
+        object.set_camera_clip_shared_color(params.map(|(center, distance)| {
+            SharedColorCameraClip {
+                center,
+                distance,
+                policy,
+            }
+        }))
+    } else {
+        object.set_camera_clip(params)
+    }
 }
 
 #[cfg(test)]

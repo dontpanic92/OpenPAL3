@@ -122,9 +122,6 @@ impl Pal4Environment {
     pub(super) fn finish_material(base: MaterialDef) -> MaterialDef {
         use radiance::rendering::{BlendMode, DepthMode};
 
-        if base.params().ambient[1] != 0.0 {
-            return base;
-        }
         let mut params = *base.params();
         params.ambient[1] = 2.0;
         let overlay = base
@@ -132,7 +129,17 @@ impl Pal4Environment {
             .with_blend(BlendMode::Additive)
             .with_depth(DepthMode::TestOnlyLessEqual);
         params.alpha_ref = overlay.params().alpha_ref;
-        base.with_follow_up(overlay.with_params(params))
+        let overlay = overlay.with_params(params);
+        let mut base_params = *base.params();
+        base_params.shared_clip_depth_write = true;
+        let base = base.with_params(base_params);
+        if base.params().ambient[1] == 0.0 {
+            base.with_follow_up(overlay)
+        } else {
+            // A live alpha override moves the reflection out of the combined base shader.
+            base.with_depth(DepthMode::TestWriteLessEqual)
+                .with_translucent_follow_up(overlay)
+        }
     }
 }
 
@@ -170,6 +177,7 @@ impl Pal4BumpReflection {
                         self.gain,
                         f32::from(self.modulate_reflection),
                     ],
+                    shared_clip_depth_write: true,
                     ..Default::default()
                 })
                 .build(),

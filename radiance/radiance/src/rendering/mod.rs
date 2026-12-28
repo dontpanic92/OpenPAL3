@@ -47,7 +47,10 @@ pub use program::{
     FullscreenHistory, FullscreenSource, ProgramDesc, ProgramHandle, ProgramKey, ProgramSpec,
     ShadowCasterPolicy, SurfaceRole, VitaGlProgramArtifacts, VulkanProgramArtifacts,
 };
-pub use render_object::{RenderObject, RenderObjectHandle};
+pub use render_object::{
+    CameraClipSample, RenderObject, RenderObjectHandle, SharedColorCameraClip,
+    SharedColorClipDecision, SharedColorClipDepth, SharedColorClipEvaluator, SharedColorClipPolicy,
+};
 pub use render_target::RenderTarget;
 pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};

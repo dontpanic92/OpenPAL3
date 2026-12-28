@@ -1,4 +1,7 @@
-use radiance::math::Vec3;
+use radiance::{
+    math::{Mat44, Vec3},
+    rendering::CameraClipSample,
+};
 
 pub(super) fn advance_linear_clock(elapsed: &mut f32, duration: f32, delta: f32) -> bool {
     let updated = f64::from(*elapsed) + f64::from(delta);
@@ -35,27 +38,114 @@ pub(super) fn acos_approx(dot: f32) -> f64 {
 }
 
 pub(super) fn vector_length(vector: Vec3) -> f32 {
-    let (x, y, z) = (
-        f64::from(vector.x),
-        f64::from(vector.y),
-        f64::from(vector.z),
-    );
+    let x = f64::from(vector.x);
+    let y = f64::from(vector.y);
+    let z = f64::from(vector.z);
     sqrt_lookup((x * x + y * y + z * z) as f32)
 }
 
 pub(super) fn sqrt_lookup(squared: f32) -> f32 {
+    lookup_root(squared, f64::sqrt) as f32
+}
+
+fn field_vector_length(Vec3 { x, y, z }: Vec3) -> f64 {
+    // Both the field sum of squares and the lookup table use 24-bit precision.
+    lookup_root(x * x + y * y + z * z, |sample| {
+        f64::from(sample.sqrt() as f32)
+    })
+}
+
+fn lookup_root(squared: f32, table_root: impl FnOnce(f64) -> f64) -> f64 {
     if squared == 0. || !squared.is_finite() {
-        return squared;
+        return f64::from(squared);
     }
 
-    // Retail indexes its sqrt table by exponent parity and the top 13
-    // mantissa bits of the promoted squared length. It keeps the low word.
+    // The address uses exponent parity and the top 13 promoted mantissa bits.
+    // The result retains the input's low word.
     let bits = f64::from(squared).to_bits();
     let exponent = (bits >> 52) as i32 - 1023;
     let sample = (((1023 + (exponent & 1)) as u64) << 52) | (bits & 0x000f_ff80_0000_0000);
-    let mantissa = f64::from_bits(sample).sqrt().to_bits() & 0x000f_ffff_0000_0000;
+    let mantissa = table_root(f64::from_bits(sample)).to_bits() & 0x000f_ffff_0000_0000;
     let exponent = ((1023 + (exponent >> 1)) as u64) << 52;
-    f64::from_bits(exponent | mantissa | (bits & u64::from(u32::MAX))) as f32
+    f64::from_bits(exponent | mantissa | (bits & u64::from(u32::MAX)))
+}
+
+pub(super) fn sample_field_camera_clip(
+    world: &Mat44,
+    eye: &Vec3,
+    [x, y, z]: [f32; 3],
+    cutoff: f32,
+) -> CameraClipSample {
+    // RenderWare SSE adds translation to the X term first.
+    let row =
+        |[right, up, at, translation]: [f32; 4]| (x * right + translation) + (z * at + y * up);
+    let center = Vec3::new(row(world[0]), row(world[1]), row(world[2]));
+    let distance = field_vector_length(Vec3::sub(&center, eye));
+    // Compare the full lookup result before rounding the ramp subtraction.
+    if distance > f64::from(cutoff) {
+        return CameraClipSample::Culled;
+    }
+    let remaining = (f64::from(cutoff) - distance) as f32;
+    if remaining > 50. {
+        return CameraClipSample::Near;
+    }
+    CameraClipSample::Fade((remaining * 0.02 * 255. + 0.5) as u8)
+}
+
+#[cfg(test)]
+#[test]
+fn field_camera_clip_matches_retail_precision_and_ramp() {
+    use CameraClipSample::{Culled, Fade, Near};
+
+    let identity = Mat44::new_identity();
+    let center = [10., 20., 30.];
+    let sample = |x: f32, y: f32, z: f32| {
+        sample_field_camera_clip(
+            &identity,
+            &Vec3::new(10. - x, 20. - y, 30. - z),
+            center,
+            1200.,
+        )
+    };
+    assert_eq!(
+        field_vector_length(Vec3::new(1., 1. / 128., 1. / 128.)).to_bits(),
+        0x3ff0_0040_0000_0000
+    );
+    assert_eq!(sample(20.070_267, 1149.824_8, 0.), Near);
+    assert_eq!(sample(20.506_578, 1174.821, 0.), Fade(128));
+    assert_eq!(sample(1200., 0., 0.), Fade(0));
+    assert_eq!(sample(20.942_888, 1199.817_3, 0.), Culled);
+    assert_eq!(sample(-206.085_45, 1101.560_9, -429.059_9), Culled);
+
+    for (rows, eye, expected) in [
+        (
+            [
+                [0.328_561_66, 0.686_482_25, -0.328_469_96, 862.049_44],
+                [-1.239_198, 0.182_014_3, -0.087_090_716, 681.393_07],
+                [0., 0.242_480_67, 0.995_298_15, 148.591_66],
+            ],
+            Vec3::new(856.102_84, -528.861_6, 133.395_32),
+            Culled,
+        ),
+        (
+            [
+                [0.243_135_63, -0.628_749_1, 0.740_510_7, 140.014_04],
+                [1.655_531_2, 0.092_339_73, -0.108_753_34, 880.579_6],
+                [0., 0.689_107, 0.690_223_3, 58.678_398],
+            ],
+            Vec3::new(90.692_09, -302.630_58, 79.418_945),
+            Fade(0),
+        ),
+    ] {
+        let mut world = identity;
+        for (i, row) in rows.into_iter().enumerate() {
+            world[i] = row;
+        }
+        assert_eq!(
+            sample_field_camera_clip(&world, &eye, center, 1200.),
+            expected
+        );
+    }
 }
 
 pub(super) fn renderware_table_sqrt(squared: f32, inverse: bool) -> f32 {

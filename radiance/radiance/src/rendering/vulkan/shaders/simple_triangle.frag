@@ -12,6 +12,7 @@
 // pipeline (cutout) and `false` for every other mode, so opaque draws keep
 // early-Z (no `discard`).
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 2) const bool MATERIAL_AMBIENT = false;
 
 // Shared prefix of PerFrameUniformBuffer.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -35,6 +36,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 misc;       // x = alpha_ref (only consulted when ALPHA_TEST is true)
                      // w = fog_exempt
     vec4 uv_xform;   // reserved
+    vec4 ambient;
 } mat;
 
 layout(location = 0) in vec2 fragTexCoord;
@@ -49,7 +51,11 @@ void main() {
     // Premultiplied invariant: scale RGB *and* alpha by tint.a so the
     // resulting fragment is still premultiplied. Tinting the RGB by
     // tint.rgb (default white) is applied on top.
-    outColor = vec4(sampled.rgb * mat.tint.rgb * mat.tint.a, sampled.a * mat.tint.a);
+    vec3 tint = mat.tint.rgb;
+    if (MATERIAL_AMBIENT) {
+        tint = clamp(tint * (perFrameUbo.ambient.rgb * mat.ambient.x), 0.0, 1.0);
+    }
+    outColor = vec4(sampled.rgb * tint * mat.tint.a, sampled.a * mat.tint.a);
 
     // Distance fog (gated on scene fog + per-material exemption). The
     // skybox sets `fog_exempt` (misc.w) so it is never washed to fog color.

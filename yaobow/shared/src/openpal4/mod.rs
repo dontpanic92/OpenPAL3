@@ -29,6 +29,7 @@ pub mod effect_cylinder;
 pub mod effect_dust_tasks;
 pub mod effect_particles;
 pub mod effect_tasks;
+mod field_clip;
 mod field_pet;
 mod final_movie;
 mod flat_motion;
@@ -90,4 +91,6 @@ pub mod transition;
 mod traversal_controller;
 mod ui_action;
 pub use crate::loaders::uv_anim;
+#[doc(hidden)]
+pub use field_clip::FIELD_CLIP_POLICY;
 mod floor_audio;
