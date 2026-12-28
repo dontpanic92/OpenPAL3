@@ -9,11 +9,7 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, create_context, get_str};
-use crate::openpal4::{
-    scene::Pal4Scene,
-    session::{Pal4Session, PendingSceneLoad},
-    vm_context::Pal4VmContext,
-};
+use crate::openpal4::{scene::Pal4Scene, session::PendingSceneLoad, vm_context::Pal4VmContext};
 
 pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(
@@ -243,7 +239,7 @@ pub(super) fn gom_touch(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
 
 pub(super) fn open_movie_flag(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, flag_id: i32);
-    if let Err(error) = Pal4Session::unlock_movie(flag_id) {
+    if let Err(error) = vm.vm_context.session().unlock_movie(flag_id) {
         log::warn!("giOpenMovieFlag({flag_id}): {error:#}");
     }
     Pal4FunctionState::Completed

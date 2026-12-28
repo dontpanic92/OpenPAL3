@@ -11094,12 +11094,18 @@ add a slot, and a set bit cannot admit a missing row.
 OpenPAL4 now writes the slot-109 mask to its own `movie_unlocks.json`
 profile file. IDs 0–31 set bits, duplicate calls still write, and invalid
 IDs leave storage untouched. The mask is separate from the current
-session and is read back when setting another bit. The port does not
-read or write retail `pal4.set`, merge story slots, or expose movie
-unlocks to the title UI. The existing `PreviewInfo` loader still
-retains IDs 100 and above for the separate picture gallery. The
-offline probes do not verify live preview or playback, real retail
-settings writes, or whether the M19 calls for IDs 10–12 execute.
+session's story state. A story save snapshots the effective mask as
+`MovieFlag`; loading an older slot without that field contributes zero.
+Loading unions the slot's bits into the active profile without writing
+the profile file. Later story saves, explicit unlocks, and the title
+preview use that union, including after returning to the title in the
+same process. `BtnMovie` refreshes the 13 authored slots on each open.
+Locked or missing rows keep the layout's `nomovie` art and cannot
+dispatch. An admitted slot uses its row's thumbnail from `biaoti30`
+and sends the authored `FILE` to the Bink loader. Rows 100 and up
+still belong to the separate picture gallery. The port does not read
+or write retail `pal4.set`. The offline checks do not establish live
+preview or playback parity or whether the M19 calls for IDs 10–12 execute.
 
 ### Scripted music: play, fades and ownership
 

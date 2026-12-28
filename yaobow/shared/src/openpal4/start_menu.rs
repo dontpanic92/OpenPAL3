@@ -22,8 +22,10 @@ use super::{
     ui_action::ui_action,
 };
 
+mod movie_gallery;
 mod picture_gallery;
 mod title_quiz;
+use movie_gallery::MovieGallery;
 use picture_gallery::PictureGallery;
 use title_quiz::TitleQuiz;
 
@@ -45,6 +47,7 @@ enum Intent {
     None,
     NewGame,
     Exit,
+    ReplayMovie(String),
     Load {
         slot: i32,
         first: i32,
@@ -122,6 +125,7 @@ pub(crate) struct Pal4StartMenuDirector {
     main_tree: Rc<RefCell<Option<UiTree>>>,
     load_tree: Rc<RefCell<Option<UiTree>>>,
     gallery: Rc<RefCell<Option<PictureGallery>>>,
+    movies: Rc<RefCell<Option<MovieGallery>>>,
     quiz: Rc<RefCell<Option<TitleQuiz>>>,
     bgm: Option<ComRc<IAudioSource>>,
     rows: SaveRows,
@@ -187,6 +191,19 @@ impl Pal4StartMenuDirector {
                 None
             }
         };
+        let movies = match MovieGallery::load(&service) {
+            Ok(movies) => Some(movies),
+            Err(error) => {
+                log::warn!("PAL4 movie preview: {error:#}");
+                if let Some(node) = main_tree
+                    .as_mut()
+                    .and_then(|tree| tree.find_mut("BtnMovie"))
+                {
+                    node.enabled = false;
+                }
+                None
+            }
+        };
         let mut load_tree = load_layout.as_ref().map(build_ui_tree);
         if let Some(tree) = &mut load_tree {
             for hidden in ["ImgSelectMask", "StaticSelectMask"] {
@@ -209,6 +226,7 @@ impl Pal4StartMenuDirector {
             main_tree: Rc::new(RefCell::new(main_tree)),
             load_tree: Rc::new(RefCell::new(load_tree)),
             gallery: Rc::new(RefCell::new(gallery)),
+            movies: Rc::new(RefCell::new(movies)),
             quiz: Rc::new(RefCell::new(quiz)),
             bgm,
             rows,
@@ -238,6 +256,9 @@ impl IDirectorImpl for Pal4StartMenuDirector {
     }
 
     fn deactivate(&self) {
+        if let Some(movies) = self.movies.borrow_mut().as_mut() {
+            movies.close();
+        }
         if self.scene_pushed.replace(false) {
             self.scenes.pop_scene();
         }
@@ -251,6 +272,19 @@ impl IDirectorImpl for Pal4StartMenuDirector {
         match intent {
             Intent::None => None,
             Intent::NewGame => Some(self.service.enter_new_game(&self.asset_path)),
+            Intent::ReplayMovie(file) => {
+                if let Some(movies) = self.movies.borrow_mut().as_mut() {
+                    match self
+                        .service
+                        .inner::<Pal4Service>()
+                        .replay_title_movie(&file)
+                    {
+                        Ok(movie) => movies.play(movie),
+                        Err(error) => log::warn!("PAL4 title movie {file}: {error:#}"),
+                    }
+                }
+                None
+            }
             Intent::Load { slot, first } => {
                 {
                     let state = self.state.borrow();
@@ -284,6 +318,7 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         let main_tree = self.main_tree.clone();
         let load_tree = self.load_tree.clone();
         let gallery = self.gallery.clone();
+        let movies = self.movies.clone();
         let quiz = self.quiz.clone();
         let gallery_input = self.gallery_input.clone();
         let load_available = load_layout.is_some();
@@ -295,10 +330,16 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
             128,
             ui_action(move || {
                 let mut gallery = gallery.borrow_mut();
+                let mut movies = movies.borrow_mut();
                 let mut quiz = quiz.borrow_mut();
                 let load = state.borrow().load;
                 if let Some(gallery) = gallery.as_mut().filter(|gallery| gallery.is_open()) {
                     gallery.paint(&paint_ui, &service, &*gallery_input.borrow());
+                } else if let Some(movies) = movies.as_mut().filter(|movies| movies.is_open()) {
+                    if let Some(file) = movies.paint(&paint_ui, &service, &*gallery_input.borrow())
+                    {
+                        state.borrow_mut().intent = Intent::ReplayMovie(file);
+                    }
                 } else if let Some(quiz) = quiz.as_mut().filter(|quiz| quiz.is_open()) {
                     quiz.paint(&paint_ui, &service);
                 } else if load {
@@ -324,6 +365,11 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                         Some(TitlePanel::Quiz) => {
                             if let Some(quiz) = quiz.as_mut() {
                                 quiz.open();
+                            }
+                        }
+                        Some(TitlePanel::Movies) => {
+                            if let Some(movies) = movies.as_mut() {
+                                movies.open(service.inner::<Pal4Service>());
                             }
                         }
                         None => {}
@@ -419,6 +465,7 @@ fn play_button_click(layout: &ComRc<IUiLayoutHandle>, id: u32, service: &ComRc<I
 
 enum TitlePanel {
     Gallery,
+    Movies,
     Quiz,
 }
 
@@ -442,6 +489,7 @@ fn paint_main(
             }
             let panel = match name.as_str() {
                 "BtnPicture" => Some(TitlePanel::Gallery),
+                "BtnMovie" => Some(TitlePanel::Movies),
                 "BtnQuest" => Some(TitlePanel::Quiz),
                 _ => None,
             };

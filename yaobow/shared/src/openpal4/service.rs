@@ -36,12 +36,13 @@ use radiance::audio::{
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
 #[cfg(feature = "agent")]
 use radiance::input::{InputEngine, SyntheticInputBridge};
-use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
+use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle, IVideoHandle};
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
 
 use crate::loaders::cegui::layout as cegui_layout;
 use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+use crate::loaders::video_handle::VideoHandle;
 #[cfg(feature = "agent")]
 use crate::openpal4::agent::Pal4AgentBridge;
 use crate::openpal4::asset_loader::AssetLoader;
@@ -232,6 +233,32 @@ impl Pal4Service {
             .gameplay_catalog()
     }
 
+    pub(super) fn replay_title_movie(&self, file: &str) -> anyhow::Result<ComRc<IVideoHandle>> {
+        use anyhow::Context;
+
+        let loader = self.launch_loader.borrow();
+        let loader = loader.as_ref().context("no PAL4 title asset loader")?;
+        let cache = self
+            .texture_cache
+            .borrow()
+            .clone()
+            .context("no PAL4 UI texture cache")?;
+        let reader = loader.load_video(file)?;
+        let factory = loader.component_factory();
+        let mut player = factory.create_video_player();
+        let (width, height) = player
+            .play(
+                factory,
+                loader.audio_engine(),
+                reader,
+                radiance::video::Codec::Bik,
+                false,
+            )
+            .filter(|&(width, height)| width != 0 && height != 0)
+            .context("no playable video stream")?;
+        Ok(VideoHandle::create(cache, player, width, height))
+    }
+
     /// Start a fresh playthrough — replace the shared session in place
     /// so every existing handle observes the reset. Called when a new
     /// playthrough begins (New Game) or the player returns to title.
@@ -240,6 +267,7 @@ impl Pal4Service {
         let mut fresh = Pal4Session::new();
         fresh.save_browser = session.save_browser.clone();
         fresh.completed_rounds = session.completed_rounds;
+        fresh.loaded_movie_unlocks = session.loaded_movie_unlocks;
         if let Some(cache) = self.texture_cache.borrow().clone() {
             fresh.set_texture_cache(cache);
         }

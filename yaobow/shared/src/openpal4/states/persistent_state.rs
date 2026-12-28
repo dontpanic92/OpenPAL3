@@ -259,6 +259,8 @@ pub struct Pal4PersistentState {
     play_seconds: f64,
     #[serde(default)]
     pub(in crate::openpal4) ui_timer_save_data: i32,
+    #[serde(default, rename = "MovieFlag")]
+    pub(in crate::openpal4) movie_unlocks: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
 }
@@ -367,6 +369,7 @@ impl Pal4PersistentState {
             battle_grades: [0; 5],
             play_seconds: 0.0,
             ui_timer_save_data: 0,
+            movie_unlocks: 0,
             thumbnail_png: None,
         }
     }

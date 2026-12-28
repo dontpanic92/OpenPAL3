@@ -408,6 +408,7 @@ pub struct GameplayCatalog {
     scene_types: HashMap<(String, String), i32>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
+    pub(super) movie_previews: BTreeMap<i32, MoviePreview>,
     pub(super) picture_previews: Vec<PicturePreview>,
     pub(super) quiz_questions: [Vec<QuizQuestion>; 3],
     pub monster_species_count: usize,
@@ -419,6 +420,15 @@ pub(super) struct QuizQuestion {
     pub answers: [String; 3],
     pub correct: usize,
 }
+
+#[derive(Debug)]
+pub(super) struct MoviePreview {
+    pub thumbnail: String,
+    pub description: String,
+    pub file: String,
+}
+
+pub(super) const MOVIE_PREVIEW_SLOTS: usize = 13;
 
 #[derive(Debug)]
 pub(super) struct PicturePreview {
@@ -1154,7 +1164,16 @@ impl GameplayCatalog {
             for values in &table.rows {
                 let row = Row { table, values };
                 let id = row.integer("ID")?;
-                if id >= 100 {
+                if (0..MOVIE_PREVIEW_SLOTS as i32).contains(&id) {
+                    self.movie_previews.insert(
+                        id,
+                        MoviePreview {
+                            thumbnail: row.text("PREVIEW")?,
+                            description: row.text("DESC")?,
+                            file: row.text("FILE")?,
+                        },
+                    );
+                } else if id >= 100 {
                     self.picture_previews.push(PicturePreview {
                         id,
                         thumbnail: row.text("PREVIEW")?,

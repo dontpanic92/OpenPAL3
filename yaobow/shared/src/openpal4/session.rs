@@ -276,6 +276,7 @@ pub struct Pal4Session {
     goods_open_conditions: [i32; 20],
     pub(super) save_browser: Rc<BrowserMemory>,
     pub(super) completed_rounds: Option<i32>,
+    pub(super) loaded_movie_unlocks: u32,
     transient: Pal4SessionTransient,
     catalog: Option<Rc<GameplayCatalog>>,
     session_play_seconds: f64,
@@ -821,6 +822,7 @@ impl Pal4Session {
         let mut goods_open_conditions = [0; 20];
         goods_open_conditions[0] = 1;
         Self {
+            loaded_movie_unlocks: state.movie_unlocks,
             state,
             portrait_field_actions: Weak::new(),
             random_talk_candidates: Vec::new(),
@@ -875,6 +877,7 @@ impl Pal4Session {
     /// Overwrite the entire durable state (used when loading a slot via
     /// an external [`Pal4PersistentState`]).
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
+        self.loaded_movie_unlocks |= state.movie_unlocks;
         self.state = state;
         self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
         self.transient.pending_minimap_updates.get_mut().clear();
@@ -926,20 +929,35 @@ impl Pal4Session {
         Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&count)?)
     }
 
-    pub(super) fn unlock_movie(flag_id: i32) -> anyhow::Result<()> {
-        let path = crate::ydirs::save_dir()
-            .join(PAL4_APP_NAME)
-            .join("movie_unlocks.json");
-        Self::unlock_movie_at(&path, flag_id)
+    fn movie_unlocks_path(&self) -> std::path::PathBuf {
+        crate::ydirs::save_dir()
+            .join(self.app_name())
+            .join("movie_unlocks.json")
     }
 
-    fn unlock_movie_at(path: &std::path::Path, flag_id: i32) -> anyhow::Result<()> {
+    pub(super) fn unlock_movie(&self, flag_id: i32) -> anyhow::Result<()> {
+        self.unlock_movie_at(&self.movie_unlocks_path(), flag_id)
+    }
+
+    pub(super) fn movie_unlocks(&self) -> anyhow::Result<u32> {
+        self.movie_unlocks_at(&self.movie_unlocks_path())
+    }
+
+    fn unlock_movie_at(&self, path: &std::path::Path, flag_id: i32) -> anyhow::Result<()> {
         use anyhow::Context;
 
         let Some(bit) = 1u32.checked_shl(flag_id as u32) else {
             return Ok(());
         };
-        let mask: u32 = match std::fs::read(path) {
+        let mask = self.movie_unlocks_at(path)? | bit;
+        Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&mask)?)
+            .with_context(|| format!("could not update {}", path.display()))
+    }
+
+    fn movie_unlocks_at(&self, path: &std::path::Path) -> anyhow::Result<u32> {
+        use anyhow::Context;
+
+        let profile: u32 = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .with_context(|| format!("could not decode {}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
@@ -947,8 +965,7 @@ impl Pal4Session {
                 return Err(error).with_context(|| format!("could not read {}", path.display()));
             }
         };
-        Pal4PersistentState::write_save_data(path, &serde_json::to_vec(&(mask | bit))?)
-            .with_context(|| format!("could not update {}", path.display()))
+        Ok(profile | self.loaded_movie_unlocks)
     }
 
     fn title_quiz_results_path() -> std::path::PathBuf {
@@ -1354,11 +1371,9 @@ impl Pal4Session {
     /// Persist the current playthrough to `slot`. Scene / block /
     /// leader / player-locked already live in `state` (the session is
     /// their single source of truth — `Pal4VmContext` writes them here
-    /// directly), so save only needs to fold in the values that are
-    /// *derived from the live scene* at save time — the leader's
-    /// position + facing and the camera transform — plus the script
-    /// globals snapshot. Negative slots are ignored by
-    /// [`Pal4PersistentState::save`].
+    /// directly). Fold in the live scene values, script globals, timer,
+    /// and effective movie unlock mask at save time. Negative slots
+    /// fold in the runtime values without accessing the profile or disk.
     pub fn save_runtime(
         &mut self,
         slot: i32,
@@ -1367,12 +1382,13 @@ impl Pal4Session {
         camera: Option<Transform>,
         script_globals: Vec<u32>,
     ) {
-        self.state.set_position(position);
-        self.state.set_direction(direction);
-        self.state.set_camera(camera);
-        self.state.set_script_globals(script_globals);
-        self.state.ui_timer_save_data = self.transient.ui_timer.borrow().remaining();
-        self.state.save(slot);
+        let result = self.try_save_runtime(slot, position, direction, camera, script_globals);
+        if slot >= 0 {
+            match result {
+                Ok(()) => log::info!("Game saved to slot {slot}"),
+                Err(error) => log::error!("Cannot save slot {slot}: {error:#}"),
+            }
+        }
     }
 
     pub(crate) fn try_save_runtime(
@@ -1388,6 +1404,8 @@ impl Pal4Session {
         self.state.set_camera(camera);
         self.state.set_script_globals(script_globals);
         self.state.ui_timer_save_data = self.transient.ui_timer.borrow().remaining();
+        anyhow::ensure!(slot >= 0, "Invalid save slot");
+        self.state.movie_unlocks = self.movie_unlocks()?;
         self.state.try_save(slot)
     }
 
@@ -1417,6 +1435,9 @@ impl Pal4Session {
             player_locked: state.player_locked(),
             script_globals: state.script_globals().to_vec(),
         };
+        // Loading a story slot grants its bits to the active profile without
+        // writing the profile file. Explicit unlocks and later saves see the union.
+        self.loaded_movie_unlocks |= state.movie_unlocks;
         self.state = state;
         self.reset_transient();
         snapshot
@@ -1532,6 +1553,7 @@ mod tests {
 
     #[test]
     fn movie_unlocks_persist_and_duplicates_rewrite_the_profile() {
+        let session = Pal4Session::new();
         let path = std::env::temp_dir().join(format!(
             "pal4-movie-unlocks-{}-{}.json",
             std::process::id(),
@@ -1541,26 +1563,87 @@ mod tests {
                 .as_nanos()
         ));
         for id in [-1, 32, i32::MIN] {
-            Pal4Session::unlock_movie_at(&path, id).unwrap();
+            session.unlock_movie_at(&path, id).unwrap();
         }
         assert!(!path.exists());
 
         for id in [0, 1, 5, 31] {
-            Pal4Session::unlock_movie_at(&path, id).unwrap();
+            session.unlock_movie_at(&path, id).unwrap();
         }
         let mask = (1u32 << 31) | (1 << 5) | (1 << 1) | 1;
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mask.to_string());
         let padded = format!(" {mask}\n");
         std::fs::write(&path, &padded).unwrap();
-        Pal4Session::unlock_movie_at(&path, 32).unwrap();
+        session.unlock_movie_at(&path, 32).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), padded);
-        Pal4Session::unlock_movie_at(&path, 5).unwrap();
+        session.unlock_movie_at(&path, 5).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mask.to_string());
 
         std::fs::write(&path, "invalid").unwrap();
-        assert!(Pal4Session::unlock_movie_at(&path, 2).is_err());
+        assert!(session.unlock_movie_at(&path, 2).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn movie_unlocks_merge_when_loading_older_and_newer_story_slots() {
+        let dir = std::env::temp_dir().join(format!(
+            "pal4-movie-story-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let namespace = dir.to_str().unwrap().to_owned();
+        let mut session = Pal4Session::from_state(Pal4PersistentState::new(namespace.clone()));
+        let profile_path = session.movie_unlocks_path();
+        let slot = |index| Pal4PersistentState::slot_path(&namespace, index);
+
+        session.unlock_movie(5).unwrap();
+        session.unlock_movie(31).unwrap();
+        session
+            .try_save_runtime(1, None, None, None, vec![])
+            .unwrap();
+        let story_mask = (1u32 << 31) | (1 << 5);
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(slot(1)).unwrap()).unwrap();
+        assert_eq!(legacy["MovieFlag"], story_mask);
+        legacy.as_object_mut().unwrap().remove("MovieFlag");
+        std::fs::write(slot(0), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        // The profile and the loaded slot overlap on bit 5. Loading the
+        // legacy slot next must not revoke either source's unlocks.
+        let profile_mask = (1u32 << 9) | (1 << 5);
+        std::fs::write(&profile_path, profile_mask.to_string()).unwrap();
+        session.load_slot(1).unwrap();
+        session.load_slot(0).unwrap();
+        let merged = profile_mask | story_mask;
+        assert_eq!(session.movie_unlocks_at(&profile_path).unwrap(), merged);
+        assert_eq!(
+            std::fs::read_to_string(&profile_path).unwrap(),
+            profile_mask.to_string()
+        );
+        session
+            .try_save_runtime(2, None, None, None, vec![])
+            .unwrap();
+        assert_eq!(
+            Pal4PersistentState::load(&namespace, 2)
+                .unwrap()
+                .movie_unlocks,
+            merged
+        );
+        session.unlock_movie(2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&profile_path).unwrap(),
+            (merged | (1 << 2)).to_string()
+        );
+        for index in 0..=2 {
+            std::fs::remove_file(slot(index)).unwrap();
+        }
+        std::fs::remove_file(profile_path).unwrap();
+        std::fs::remove_dir(dir.join("Save")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
