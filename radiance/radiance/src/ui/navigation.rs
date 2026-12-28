@@ -58,7 +58,7 @@ pub enum UiModalRoute {
 
 /// Give a frame to either a single modal or its background, never both.
 /// A pointer gesture already in progress cannot cross the ownership boundary.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UiModalInput {
     modal: bool,
     suppress_gesture: bool,

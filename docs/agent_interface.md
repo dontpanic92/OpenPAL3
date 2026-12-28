@@ -1501,9 +1501,11 @@ stick Up/Down to select Chat, Rest, or Leave; the south button activates the
 selection and advances the innkeeper's dialogue, and east leaves. After the
 price prompt arms, Left/Right selects Yes or No, south confirms, and east
 declines. A stationary mouse cursor does not take focus back from the pad.
-The inn samples input in its game-thread frame adapter. Both retained panels
-use Radiance's opt-in device router, ordered button focus, and button commands;
-shortcut mappings and price readiness remain specific to the inn.
+The inn samples input in its game-thread frame adapter. Radiance routes each
+frame to either the choice panel or the price prompt, never both. A pointer
+gesture cannot carry over between panels. Both use the same split retained
+update and paint passes, device router, and ordered button focus. Shortcut
+mappings, price readiness, and script events remain specific to the inn.
 The same retained confirmation controls are used for save/load/delete,
 return-to-title (including the PAL3A journal), PAL3A New Game+ carryover,
 synthesis, Magic Sword purification, and PAL3A Ghost Hunt retry/next round.

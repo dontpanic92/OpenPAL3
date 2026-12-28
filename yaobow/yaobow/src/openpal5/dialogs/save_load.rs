@@ -1,6 +1,5 @@
-//! Shared `PlaneSLContent` Save/Load dialog controller driven by
-//! `OptionDlg{1280,1440}.xml` (used by both the start menu and in-game
-//! Save/Load).
+//! Shared PAL5/PAL5Q title picker driven by the `PlaneSLContent` subtree
+//! of the native `OptionDlg{1280,1440}.xml` Save/Load layouts.
 //!
 //! All layout, hit-testing, scrollbar interaction, and drawing are handled
 //! generically by [`UiTree`]; this controller only mutates named controls and
@@ -9,7 +8,7 @@
 use anyhow::{anyhow, bail};
 
 use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, parse_subtree};
-use crate::openpal5::ui::{ControlKind, UiCanvas, UiEvent, UiPointer, UiTree};
+use crate::openpal5::ui::{ControlKind, UiEvent, UiPointer, UiSurface, UiTree};
 
 /// View data for a single occupied save slot rendered in `PlaneSLContent`.
 pub struct SaveCardEntry<'a> {
@@ -192,7 +191,7 @@ impl SaveLoadDialog {
 
     /// Updates the retained [`UiTree`] controls to reflect `entries` and the
     /// current scroll position (applying any discrete `controller_step`).
-    pub fn sync(&mut self, entries: &[SaveCardEntry<'_>], controller_step: i32) {
+    fn sync(&mut self, entries: &[SaveCardEntry<'_>], controller_step: i32) {
         let row_count = self.rows.len() as i32;
         if row_count == 0 {
             return;
@@ -219,6 +218,7 @@ impl SaveLoadDialog {
             };
 
             if let Some(button) = self.tree.node_mut(row.button) {
+                button.binding_key = entry.map(|entry| entry.slot as u64);
                 button.state_visuals = Some(card_pictures.to_state_visuals());
                 button.set_enabled(true);
                 if let ControlKind::Button { click_sound, .. } = &mut button.kind {
@@ -286,7 +286,7 @@ impl SaveLoadDialog {
     /// returns the slot number if the user activated an occupied save card.
     pub fn render(
         &mut self,
-        canvas: &UiCanvas,
+        surface: &dyn UiSurface,
         rect: Rect,
         entries: &[SaveCardEntry<'_>],
         scale: f32,
@@ -294,28 +294,27 @@ impl SaveLoadDialog {
         controller_step: i32,
     ) -> Option<i32> {
         self.sync(entries, controller_step);
-        let events = self.tree.render(canvas, [rect.x, rect.y], scale, input);
+        let (frame, events) =
+            self.tree
+                .update_frame(surface, [rect.x, rect.y], [scale; 2], input, None);
 
-        let last = last_slot(entries);
-        let row_count = self.rows.len() as i32;
-        let scroll = self
-            .tree
-            .node(self.scrollbar)
-            .and_then(|node| node.scroll_value())
-            .unwrap_or(0.0);
-        let first_slot = visible_slots(scroll, last, row_count).start;
-
+        let mut activated_slot = None;
         for event in events {
-            if let UiEvent::Clicked { id, .. } = event
-                && let Some(row_index) = self.rows.iter().position(|row| row.button == id)
-            {
-                let slot = first_slot + row_index as i32;
-                if entries.iter().any(|entry| entry.slot == slot) {
-                    return Some(slot);
+            match event {
+                UiEvent::SoundRequested { sound_id } => surface.play_sound(sound_id),
+                UiEvent::Clicked { id, .. } => {
+                    // Resolve the card bound for this frame, not the updated scrollbar.
+                    activated_slot = self
+                        .tree
+                        .node(id)
+                        .and_then(|node| node.binding_key)
+                        .and_then(|slot| i32::try_from(slot).ok());
                 }
+                _ => {}
             }
         }
-        None
+        self.tree.paint_frame(surface, &frame);
+        activated_slot
     }
 }
 
@@ -347,6 +346,7 @@ fn play_time_label(seconds: Option<f32>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::openpal5::ui::UiVisual;
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
 
     const SAMPLE_SL_XML: &str = r#"
     <Head><Plane ID="0" Width="1280" Height="1024" Left="0" Top="0">
@@ -371,6 +371,40 @@ mod tests {
       </PlaneSLContent>
     </Plane></Head>
     "#;
+
+    #[test]
+    fn card_release_cannot_activate_a_slot_rebound_by_scrolling() {
+        let (_, surface) = RecordingUiHost::create();
+        let mut dialog = SaveLoadDialog::parse(SAMPLE_SL_XML.as_bytes()).unwrap();
+        let entries = [0, 1].map(|slot| SaveCardEntry {
+            slot,
+            summary: "Occupied",
+            play_time_seconds: None,
+            portraits: [None; 4],
+            thumbnail_com_id: None,
+        });
+        let rect = Rect::new(0.0, 0.0, 635.0, 356.0);
+        let press = UiPointer::new([10.0, 30.0], true, true);
+        let release = UiPointer::new([10.0, 30.0], false, false);
+        let mut frame = |pointer, step| dialog.render(&surface, rect, &entries, 1.0, pointer, step);
+
+        assert_eq!(frame(press, 0), None);
+        assert_eq!(frame(release, 0), Some(0));
+        assert_eq!(frame(press, 0), None);
+        assert_eq!(frame(release, 1), None); // The controller scrolls on the release frame.
+        assert_eq!(frame(press, 0), None);
+        assert_eq!(frame(release, 0), Some(1));
+
+        let wheel = UiPointer {
+            wheel: -1.0,
+            ..UiPointer::new([610.0, 100.0], false, false)
+        };
+        assert_eq!(frame(wheel, 0), None);
+        assert_eq!(frame(press, 0), None); // The wheel brought an empty slot into view.
+        assert_eq!(frame(release, 0), None);
+        assert_eq!(frame(press, 0), None);
+        assert_eq!(frame(release, -1), None); // An empty press cannot activate a new occupied slot.
+    }
 
     #[test]
     fn sync_binds_auto_slot_and_normal_slot_properties_onto_ui_tree() {

@@ -1,15 +1,13 @@
 use crosscom::ComRc;
 use radiance::ui::{
-    CaptionStyle, ControlKind, UiButtonCommand, UiButtonFocus, UiInputFrame, UiInputMode,
-    UiInputRouter, UiNode, UiRect, UiSurface, UiTree,
+    CaptionStyle, ControlKind, UiButtonCommand, UiButtonFocus, UiEvent, UiInputFrame, UiInputMode,
+    UiInputRouter, UiModalInput, UiModalRoute, UiNode, UiRect, UiSurface, UiTree, UiTreeFrame,
 };
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
 use super::{
     canvas::{sprite_button, sprite_visual},
-    confirmation::{
-        ANSWERS, ConfirmationArt, ConfirmationLayout, NO, YES, answer_id, pick_button, shortcut,
-    },
+    confirmation::{ANSWERS, ConfirmationArt, ConfirmationLayout, NO, YES, answer_id, shortcut},
     save_font::NATIVE_SIZE,
 };
 use crate::{GameType, openpal3::comdef::IPal3UiAtlas};
@@ -59,6 +57,7 @@ impl InnKeyboard {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct InnFrame<'a> {
     pub surface: &'a dyn UiSurface,
     pub origin: [f32; 2],
@@ -73,6 +72,7 @@ pub(crate) struct InnUiState {
     layout: Option<(GameType, bool)>,
     focus: UiButtonFocus,
     router: UiInputRouter,
+    modal_input: UiModalInput,
 }
 
 pub(super) struct InnArt {
@@ -106,7 +106,8 @@ impl InnArt {
         view: InnView<'_>,
         state: &mut InnUiState,
     ) -> Option<InnAction> {
-        let picked = state.update(frame, game, &view, self);
+        let (prepared, picked) = state.update(frame, game, &view, self);
+        state.tree.paint_frame(frame.surface, &prepared);
         match view {
             InnView::Choice(_) => {
                 picked.map(|id| [InnAction::Chat, InnAction::Rest, InnAction::Leave][id as usize])
@@ -178,10 +179,16 @@ impl InnUiState {
         game: GameType,
         view: &InnView<'_>,
         art: &InnArt,
-    ) -> Option<u32> {
+    ) -> (UiTreeFrame, Option<u32>) {
         use UiButtonCommand::*;
 
-        let price = matches!(view, InnView::Price { .. });
+        let (price, input) = match self
+            .modal_input
+            .route(matches!(view, InnView::Price { .. }), frame.input)
+        {
+            UiModalRoute::Background(input) => (false, input),
+            UiModalRoute::Modal(input) => (true, input),
+        };
         let ready = !matches!(view, InnView::Price { ready: false, .. });
         if self.layout != Some((game, price)) {
             self.layout = Some((game, price));
@@ -209,7 +216,7 @@ impl InnUiState {
             &[0, 1, 2]
         };
 
-        let routed = self.router.route(tree, frame.input, ready);
+        let routed = self.router.route(tree, input, ready);
         if let Some([x, y]) = routed.focus_pointer
             && let Some(id) = tree.pointer_target(frame.origin, frame.scale, x, y)
         {
@@ -276,14 +283,18 @@ impl InnUiState {
             order,
             matches!(routed.mode, Some(UiInputMode::Keyboard | UiInputMode::Pad)),
         );
-        pick_button(
-            tree,
+        let (prepared, events) = tree.update_frame(
             frame.surface,
             frame.origin,
-            frame.scale,
+            [frame.scale; 2],
             routed.pointer,
             activate,
-        )
+        );
+        let picked = events.into_iter().find_map(|event| match event {
+            UiEvent::Clicked { id, .. } => Some(id),
+            _ => None,
+        });
+        (prepared, picked)
     }
 }
 

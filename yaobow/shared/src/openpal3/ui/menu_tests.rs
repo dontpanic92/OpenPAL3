@@ -167,6 +167,9 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
         } else {
             [326., 278., 415., 303.]
         };
+        // Arming while the mouse is still held cannot turn the old press into Yes.
+        assert_eq!(frame(prompt(true), 370., yes_y, true), None);
+        assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes1.tga", yes_rect));
         assert_eq!(frame(prompt(true), 370., yes_y, false), None);
         assert!(draws("ui/GameMainUI/MUIDialog/Normal/Yes1.tga", yes_rect));
         assert_eq!(frame(prompt(true), 370., yes_y, true), None);
@@ -400,7 +403,9 @@ fn inn_pad_focus_ignores_a_parked_cursor_and_mouse_can_take_back_control() {
 
     let price = |ready| InnView::Price { text: "50", ready };
     let yes = (370., 310.);
-    assert_eq!(frame(price(false), yes, false, None), None);
+    // The price prompt takes ownership while a choice gesture is in progress.
+    assert_eq!(frame(choice(), chat, true, None), None);
+    assert_eq!(frame(price(false), yes, true, None), None);
     assert_eq!(
         frame(price(false), yes, false, Some(Key::GamePadSouth)),
         None

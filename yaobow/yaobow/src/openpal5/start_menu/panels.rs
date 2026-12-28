@@ -5,6 +5,7 @@ use crate::openpal5::ui::{
     ControlKind, ScrollTextMetrics, UiCanvas, UiEvent, UiNode, UiPointer, UiTree, UiVisual,
 };
 use layout::{MenuPanel, PictureStates};
+use radiance::ui::{UiInputFrame, UiModalInput, UiModalRoute};
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
@@ -113,6 +114,7 @@ pub(super) struct PanelState {
     cg_focus: Option<i32>,
     dlc_page: usize,
     confirming_slot: Option<i32>,
+    modal_input: UiModalInput,
 }
 
 fn first_scroll_text_node(node: &UiNode) -> Option<u32> {
@@ -142,13 +144,18 @@ impl Pal5StartMenuDirector {
     ) {
         let fit = |rect: Rect| rect.scaled([offset_x, offset_y], scale);
         let mut state = self.panel_state.borrow_mut();
-        let confirming = state.confirming_slot.is_some();
-        let live_pointer = UiPointer::sample_host(ui);
-        let panel_pointer = if confirming {
-            UiPointer::disabled()
-        } else {
-            live_pointer
+        let confirming_slot = state.confirming_slot.is_some();
+        let (panel_pointer, confirm_pointer) = match state.modal_input.route(
+            confirming_slot,
+            UiInputFrame {
+                pointer: UiPointer::sample_host(ui),
+                ..Default::default()
+            },
+        ) {
+            UiModalRoute::Background(input) => (input.pointer, None),
+            UiModalRoute::Modal(input) => (UiPointer::disabled(), Some(input.pointer)),
         };
+        let confirming = confirm_pointer.is_some();
         let input = self.input.borrow();
         let back = input.get_key_state(Key::GamePadEast).pressed();
         let accept = input.get_key_state(Key::GamePadSouth).pressed();
@@ -391,7 +398,7 @@ impl Pal5StartMenuDirector {
             }
         }
 
-        if confirming && let Some(template) = ask_box_template {
+        if let (Some(pointer), Some(template)) = (confirm_pointer, ask_box_template) {
             let prompt = self
                 .music_gallery
                 .as_ref()
@@ -404,7 +411,7 @@ impl Pal5StartMenuDirector {
             let result = state
                 .ask_box
                 .as_mut()
-                .and_then(|(_, dialog)| dialog.render(&canvas, prompt, fit, scale, live_pointer));
+                .and_then(|(_, dialog)| dialog.render(&canvas, prompt, fit, scale, pointer));
             if back || result == Some(AskBoxResult::Cancel) {
                 state.confirming_slot = None;
                 if let Some((_, dialog)) = state.ask_box.as_mut() {
