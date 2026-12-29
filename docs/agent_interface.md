@@ -92,7 +92,7 @@ appropriate HTTP status:
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). In PAL4, if a saved camera transform has no explicit aim point, `camera_target` is one unit forward on the live view axis. |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |
-| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered Status, Items, Equipment, Magic, Forging, or Mission inspector snapshot. |
+| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered main-menu or standalone save inspector snapshot. |
 | `POST` | `/v1/ui/highlight`                  | **PAL4**: set or clear a visual outline by inspector layer and node ID. |
 | `GET`  | `/v1/scene/triggers`                | EVF event records for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"`; this describes the vertex list, not whether the engine registers the record's collision mesh. |
 | `GET`  | `/v1/scene/objects`                 | GOB objects + NPCs for the current block. Each object carries `{name, kind, position, visible, active, research_function}`; each NPC carries `{name, position, visible}`. `position` reflects live world-space (post script teleports), not load-time values. `active` is native activation (what `giGetVisibleObject` reads), independent of rendering visibility; a hidden flag can be active. |
@@ -150,7 +150,7 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 menu inspection
 
-Start PAL4 with the agent server, then open Status, Items, Equipment, Magic, Forging, or Mission. The API
+Start PAL4 with the agent server, then open a main-menu tab or a standalone save browser. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -179,6 +179,20 @@ requests.
    Mission (tab 5) reports the Mission/Scenario tabs, scrollbar, and visible
    mission or story rows in `mission`. Row bounds are clipped to the list;
    the selected row and tab describe the details painted in that frame.
+   System (tab 6) reports its controls in `system` and visible confirmation
+   or feedback controls in `system_dialog`. `system.mode` is `save`, `load`,
+   `settings`, or `exit`; `system.operation` is `browsing`, `confirm`,
+   `waiting`, or `feedback`. Confirmation and waiting expose `action` and,
+   for save/load, `target_slot`. `page` and `first_row` are zero-based;
+   `selected_slot` and `target_slot` are one-based absolute slots. Compare
+   row bindings for identity within a mode using `binding_key_text`.
+   In Settings, `audio` gives the painted gains as `[music, sound]` on a
+   0–1 scale without integer-percent rounding. Feedback exposes its text in
+   `system.feedback`. These fields describe the painted frame, so a
+   confirmation is still present on the frame that submits it.
+   `portable_save` identifies a save browser painted over Items;
+   `field_save` identifies a standalone save browser without a toolbar.
+   Snapshots and highlights do not carry across these modes.
    Inventory uses `rows`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
    IDs are scoped to their layers. Disabled but visible nodes can still

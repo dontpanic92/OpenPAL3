@@ -23,6 +23,7 @@ pub use navigation::{
     UiInputRouter, UiLayeredPointer, UiModal, UiModalInput, UiModalRoute, UiNavigationFrame,
     UiNavigationKeys, UiOrderedNavigation, UiPadInput,
 };
+pub use scrollbar::ScrollBarPolicy;
 pub use surface::UiSurface;
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiControlState, UiEvent, UiNode, UiNodeInspection,

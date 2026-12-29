@@ -93,6 +93,7 @@ pub(super) struct WidgetInput {
     pub hovered: bool,
     pub pressed: bool,
     pub held: bool,
+    pub released: bool,
     pub double_clicked: bool,
 }
 
@@ -240,6 +241,7 @@ pub struct UiNode {
     pub press_on_hover_while_held: bool,
     /// Report a pointer-down edge in addition to the normal click on release.
     pub report_pointer_press: bool,
+    pub scrollbar_policy: super::ScrollBarPolicy,
     pub visual: UiVisual,
     pub state_visuals: Option<StateVisuals>,
     pub overlay: UiVisual,
@@ -270,6 +272,7 @@ impl UiNode {
             press_visual_requires_hover: false,
             press_on_hover_while_held: false,
             report_pointer_press: false,
+            scrollbar_policy: super::ScrollBarPolicy::default(),
             visual: UiVisual::None,
             state_visuals: None,
             overlay: UiVisual::None,
@@ -1057,10 +1060,19 @@ impl UiTree {
     }
 
     pub fn reset_pointer(&mut self) {
-        self.capture = None;
+        self.cancel_capture();
         self.suppress_held_entry |= self.prev_down;
         self.last_hovered_id = None;
         self.prev_down = false;
+    }
+
+    fn cancel_capture(&mut self) {
+        if let Some(capture) = self.capture.take()
+            && let Some(node) = self.node_mut(capture.id)
+            && let ControlKind::ScrollBar { active_part, .. } = &mut node.kind
+        {
+            *active_part = None;
+        }
     }
 
     /// Update interaction state, render the tree onto `surface`, and return all
@@ -1168,15 +1180,17 @@ impl UiTree {
         let hit = self.hit_test_pointer(origin, scale, pointer.x, pointer.y);
         let target = hit.and_then(|hit| hit.interactive);
         if self.capture.is_some_and(|capture| {
-            !self
-                .roots
-                .iter()
-                .find_map(|root| active_node(root, capture.id))
-                .is_some_and(|node| {
-                    is_interactive_kind(&node.kind) && node.binding_key == capture.binding_key
-                })
+            !pointer.x.is_finite()
+                || !pointer.y.is_finite()
+                || !self
+                    .roots
+                    .iter()
+                    .find_map(|root| active_node(root, capture.id))
+                    .is_some_and(|node| {
+                        is_interactive_kind(&node.kind) && node.binding_key == capture.binding_key
+                    })
         }) {
-            self.capture = None;
+            self.cancel_capture();
             self.suppress_held_entry = true;
         }
         let released = pointer.released || (self.prev_down && !pointer.down);
@@ -1221,16 +1235,15 @@ impl UiTree {
 
         self.prev_down = pointer.down;
 
-        let mut clicked_id = None;
-        if released {
-            if let Some(capture) = self.capture.take()
-                && Some(capture.id) == hovered_id
-            {
-                clicked_id = Some(capture.id);
-            }
+        let released_id = if released {
+            self.capture.take().map(|capture| capture.id)
         } else if !pointer.down {
-            self.capture = None;
-        }
+            self.cancel_capture();
+            None
+        } else {
+            None
+        };
+        let clicked_id = released_id.filter(|&id| Some(id) == hovered_id);
 
         // Scroll wheel routes to the topmost ScrollText / ScrollBar / ListBox under pointer.
         if pointer.wheel.abs() > f32::EPSILON {
@@ -1307,6 +1320,7 @@ impl UiTree {
             dt: surface.delta_time(),
             pointer,
             pressed,
+            released: released_id,
             clicked: clicked_id,
             events: &mut events,
             frame: &mut frame,
@@ -1484,6 +1498,7 @@ struct FrameUpdate<'a> {
     dt: f32,
     pointer: UiPointer,
     pressed: Option<u32>,
+    released: Option<u32>,
     clicked: Option<u32>,
     events: &'a mut Vec<UiEvent>,
     frame: &'a mut UiTreeFrame,
@@ -1504,6 +1519,7 @@ impl FrameUpdate<'_> {
             hovered: node.hovered,
             pressed: self.pressed == Some(node.id),
             held: self.frame.pressed == Some(node.id),
+            released: self.released == Some(node.id),
             double_clicked: node.hovered && self.pointer.double_clicked,
         };
         let clicked = node.enabled && self.clicked == Some(node.id);
@@ -1522,7 +1538,9 @@ impl FrameUpdate<'_> {
             ControlKind::ScrollBar { value, .. } => {
                 let prev_value = *value;
                 let frame = ScrollBarFrame::new(&node.kind, rect, scale, node.enabled, input);
-                if let Some(sound_id) = frame.update(&mut node.kind, input, self.dt) {
+                if let Some(sound_id) =
+                    frame.update(&mut node.kind, input, self.dt, node.scrollbar_policy)
+                {
                     self.events.push(UiEvent::SoundRequested { sound_id });
                 }
                 if let ControlKind::ScrollBar { value, .. } = node.kind
@@ -3023,22 +3041,51 @@ mod tests {
             &surface,
             [0.; 2],
             1.,
-            UiPointer::new([190., 50.], true, false),
+            UiPointer::new([120., 50.], true, false),
         );
-        assert_eq!(tree.scroll_value(2), Some(100.));
-        tree.render(
+        assert_eq!(tree.scroll_value(2), Some(62.));
+        let events = tree.render(
             &surface,
             [0.; 2],
             1.,
             UiPointer::new([190., 50.], false, false),
         );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, UiEvent::ScrollChanged { value: 100., .. }))
+        );
+        assert_eq!(tree.scroll_value(2), Some(100.));
+        for cancel in 0..3 {
+            tree.set_scroll(2, 50., 100., [1., 1.]);
+            tree.render(
+                &surface,
+                [0.; 2],
+                1.,
+                UiPointer::new([110., 10.], true, true),
+            );
+            let release = match cancel {
+                0 => {
+                    tree.reset_pointer();
+                    UiPointer::new([160., 10.], false, false)
+                }
+                1 => {
+                    tree.node_mut(2).unwrap().binding_key = Some(2);
+                    UiPointer::new([160., 10.], false, false)
+                }
+                _ => UiPointer::disabled(),
+            };
+            let events = tree.render(&surface, [0.; 2], 1., release);
+            assert!(events.is_empty());
+            assert_eq!(tree.scroll_value(2), Some(50.));
+        }
         tree.render(
             &surface,
             [0.; 2],
             1.,
             UiPointer::new([0., 50.], true, false),
         );
-        assert_eq!(tree.scroll_value(2), Some(100.));
+        assert_eq!(tree.scroll_value(2), Some(50.));
     }
 
     #[test]

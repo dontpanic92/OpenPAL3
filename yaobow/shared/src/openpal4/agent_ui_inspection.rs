@@ -4,15 +4,22 @@ use serde::Serialize;
 
 use super::native_ui::MenuFrameContext;
 
+pub(super) fn supports_inspection(tab: i32) -> bool {
+    matches!(tab, 0..=6)
+}
+
 #[derive(Serialize)]
 struct Snapshot {
     tab: i32,
     portable_save: bool,
+    field_save: bool,
     active_modal: Option<&'static str>,
     framebuffer_scale: Option<[f32; 2]>,
     nodes: Vec<Node>,
     #[serde(flatten)]
     inventory: Option<InventoryDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<SystemDetails>,
 }
 
 #[derive(Clone, Copy)]
@@ -25,21 +32,30 @@ pub(super) struct InspectionCollector<'a> {
     frame: MenuFrameContext<'a>,
     tab: i32,
     portable_save: bool,
+    field_save: bool,
     active_modal: Option<&'static str>,
     nodes: Vec<Node>,
     inventory: Option<InventoryDetails>,
+    system: Option<SystemDetails>,
     has_screen: bool,
 }
 
 impl<'a> InspectionCollector<'a> {
-    pub(super) fn new(frame: MenuFrameContext<'a>, tab: i32, portable_save: bool) -> Self {
+    pub(super) fn new(
+        frame: MenuFrameContext<'a>,
+        tab: i32,
+        portable_save: bool,
+        field_save: bool,
+    ) -> Self {
         Self {
             frame,
             tab,
             portable_save,
+            field_save,
             active_modal: None,
             nodes: Vec::new(),
             inventory: None,
+            system: None,
             has_screen: false,
         }
     }
@@ -112,23 +128,52 @@ impl<'a> InspectionCollector<'a> {
         self.inventory = Some(details);
     }
 
+    pub(super) fn set_system_details(&mut self, details: SystemDetails) {
+        self.system = Some(details);
+    }
+
     pub(super) fn publish(self, agent: &mut AgentUiInspection) {
         if !self.has_screen && self.inventory.is_none() {
             agent.clear_frame();
             return;
         }
+        let active_modal = if self.active_modal == Some("Help") {
+            self.active_modal
+        } else {
+            self.system
+                .as_ref()
+                .and_then(|system| system.modal)
+                .or(self.active_modal)
+        };
         agent.publish(
             Snapshot {
                 tab: self.tab,
                 portable_save: self.portable_save,
-                active_modal: self.active_modal,
+                field_save: self.field_save,
+                active_modal,
                 framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
                 nodes: self.nodes,
                 inventory: self.inventory,
+                system: self.system,
             },
             self.frame.ui,
         );
     }
+}
+
+#[derive(Serialize)]
+pub(super) struct SystemDetails {
+    pub mode: &'static str,
+    pub operation: &'static str,
+    pub action: Option<&'static str>,
+    pub target_slot: Option<i32>,
+    pub page: Option<i32>,
+    pub first_row: Option<i32>,
+    pub selected_slot: Option<i32>,
+    pub audio: Option<[Option<f32>; 2]>,
+    pub feedback: Option<String>,
+    #[serde(skip)]
+    pub modal: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +269,7 @@ struct Highlight {
     row_index: Option<i32>,
     tab: i32,
     portable: bool,
+    field_save: bool,
 }
 
 #[cfg(test)]
@@ -259,7 +305,7 @@ mod tests {
         };
         let mut agent = AgentUiInspection::default();
         let nodes = std::slice::from_ref(&node);
-        let mut collector = InspectionCollector::new(frame, 4, false);
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
         collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
         let adjacent = UiNodeInspection {
             binding_key: Some((1 << 63) + 2),
@@ -311,7 +357,7 @@ mod tests {
         );
         assert!(snapshot.get("scroll_offset").is_none());
 
-        let mut collector = InspectionCollector::new(frame, 4, false);
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
         collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
         collector.publish(&mut agent);
         assert!(matches!(
@@ -332,6 +378,7 @@ impl AgentUiInspection {
             if let Some(node) = snapshot.nodes.iter().find(|node| {
                 snapshot.tab == h.tab
                     && snapshot.portable_save == h.portable
+                    && snapshot.field_save == h.field_save
                     && node.layer == h.layer
                     && node.id == h.id
                     && node.binding_key == h.binding_key
@@ -359,13 +406,13 @@ impl AgentUiInspection {
             return AgentResponse::Ok;
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
-            !field_save
-                && (matches!(tab, 0..=5) || portable)
+            supports_inspection(tab)
                 && frame.tab == tab
                 && frame.portable_save == portable
+                && frame.field_save == field_save
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "open PAL4 Status, Items, Equipment, Magic, Forging, or Mission and wait for a rendered UI frame",
+                "open a PAL4 menu or standalone save and wait for a rendered UI frame",
             ));
         };
         match command {
@@ -390,6 +437,7 @@ impl AgentUiInspection {
                     row_index: node.row_index,
                     tab,
                     portable,
+                    field_save,
                 });
                 AgentResponse::Ok
             }

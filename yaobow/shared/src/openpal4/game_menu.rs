@@ -5,7 +5,7 @@ use radiance::{comdef::IUiHost, ui::UiPointer};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 #[cfg(feature = "agent")]
-use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector, supports_inspection};
 use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::{InventoryLayers, InventoryList},
@@ -918,6 +918,7 @@ impl Pal4GameMenu {
         let mut state = self.state.borrow_mut();
         let tab = self.game.active_tab();
         let portable = self.game.portable_save_active();
+        let field_save = self.game.field_save_active();
         if !matches!(tab, 1 | 2) && !portable {
             self.inventory_list.borrow_mut().inspect_modal(None);
         }
@@ -928,9 +929,10 @@ impl Pal4GameMenu {
             .ui_inspection;
         #[cfg(feature = "agent")]
         if agent_inspection.borrow().is_some() {
-            if (matches!(tab, 1 | 2) || portable) && !self.game.field_save_active() {
+            if (matches!(tab, 1 | 2) || portable) && !field_save {
                 self.inventory_list.borrow_mut().enable_inspection();
-            } else if (!matches!(tab, 3..=5) || self.game.field_save_active())
+            }
+            if !supports_inspection(tab)
                 && let Some(agent) = agent_inspection.borrow_mut().as_mut()
             {
                 agent.clear_frame();
@@ -963,11 +965,28 @@ impl Pal4GameMenu {
             ..
         } = pointer;
         state.guard = false;
-        if self.game.field_save_active() {
+        #[cfg(feature = "agent")]
+        let mut collector = (agent_inspection.borrow().is_some() && supports_inspection(tab))
+            .then(|| InspectionCollector::new(frame, tab, portable, field_save));
+        if field_save {
             self.toolbar.borrow_mut().reset();
             self.system
                 .inner::<super::system_menu::Pal4SystemMenu>()
-                .paint_screen(frame);
+                .paint_screen(
+                    frame,
+                    #[cfg(feature = "agent")]
+                    collector.as_mut(),
+                );
+            #[cfg(feature = "agent")]
+            if let Some(collector) = collector
+                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+            {
+                if self.game.field_save_active() {
+                    collector.publish(agent);
+                } else {
+                    agent.clear_frame();
+                }
+            }
             self.sync(&mut state);
             state.mouse = down;
             return;
@@ -1000,10 +1019,6 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
-            #[cfg(feature = "agent")]
-            let mut collector = (agent_inspection.borrow().is_some()
-                && (matches!(tab, 0..=5) || portable))
-                .then(|| InspectionCollector::new(frame, tab, portable));
             #[cfg(feature = "agent")]
             let agent_collecting = collector.is_some();
             #[cfg(not(feature = "agent"))]
@@ -1141,7 +1156,11 @@ impl Pal4GameMenu {
                     };
                     self.system
                         .inner::<super::system_menu::Pal4SystemMenu>()
-                        .paint_screen(system_frame);
+                        .paint_screen(
+                            system_frame,
+                            #[cfg(feature = "agent")]
+                            collector.as_mut(),
+                        );
                     self.sync(&mut state);
                     result
                 }
@@ -1558,6 +1577,7 @@ mod tests {
                 "SmithWindow.xml",
                 "MissionWindow.xml",
                 "SystemSetting.xml",
+                "savewindow.xml",
                 "sysToolBar.xml",
                 "frameToolbar.xml",
                 "gameInfo.xml",
@@ -1584,7 +1604,12 @@ mod tests {
                 .borrow_mut()
                 .as_mut()
                 .unwrap()
-                .dispatch(command, game.active_tab(), false, false)
+                .dispatch(
+                    command,
+                    game.active_tab(),
+                    game.portable_save_active(),
+                    game.field_save_active(),
+                )
         };
         #[cfg(feature = "agent")]
         let inspect = || {
@@ -1899,6 +1924,19 @@ mod tests {
             let target = status_node(&status, other);
             let [x, y, w, h] = bounds(&target);
             assert!(x > 120. && w > 0. && h > 0.);
+            assert!(matches!(
+                dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "status".into(),
+                    id: other as u32,
+                })),
+                AgentResponse::Ok
+            ));
+            recording.calls.borrow_mut().clear();
+            menu.render(ui.clone(), 0.);
+            assert!(recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::FillRect { x0, y0, r: 1., g: 0.2, b: 0.8, .. }
+                if (*x0 - x).abs() < 0.01 && (*y0 - y).abs() < 0.01
+            )));
             let card = (x + w * 0.5, y + h * 0.5);
             let items = status["nodes"]
                 .as_array()
@@ -1969,6 +2007,19 @@ mod tests {
         menu.tick();
         recording.set_display_size(1440, 900);
         menu.render(ui.clone(), 0.);
+        #[cfg(feature = "agent")]
+        {
+            let system = inspect();
+            assert_eq!(system["tab"], 6);
+            assert_eq!(system["system"]["operation"], "browsing");
+            let row = system["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "system" && node["name"] == "SaveRow0")
+                .unwrap();
+            assert_eq!(row["binding_key_text"], "1");
+        }
         let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
         let center = |rect: Rect| {
             assert!(rect.w > 0. && rect.h > 0.);
@@ -2009,9 +2060,115 @@ mod tests {
         system_pointer(exit, true);
         system_pointer(exit, false);
         assert!(panel.system.captures_input());
+        #[cfg(feature = "agent")]
+        {
+            assert_eq!(inspect()["system"]["operation"], "browsing");
+            menu.render(ui.clone(), 0.);
+            let confirmation = inspect();
+            assert_eq!(confirmation["active_modal"], "System confirmation");
+            assert_eq!(confirmation["system"]["action"], "title");
+            assert!(
+                confirmation["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|node| { node["layer"] == "system_dialog" && node["name"] == "BtYes" })
+            );
+        }
         assert!(panel.system.cancel());
         game.close();
         menu.tick();
+
+        #[cfg(feature = "agent")]
+        {
+            assert!(session.borrow().request_menu(1, false));
+            menu.tick();
+            assert!(session.borrow().request_portable_save());
+            assert!(matches!(
+                dispatch(AgentCommand::InspectUi),
+                AgentResponse::Error(_)
+            ));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let standalone = inspect();
+            assert_eq!(standalone["portable_save"], true);
+            assert_eq!(standalone["field_save"], false);
+            assert_eq!(standalone["system"]["mode"], "save");
+            assert_eq!(standalone["system"]["page"], 0);
+            assert_eq!(standalone["system"]["first_row"], 0);
+            assert_eq!(standalone["system"]["selected_slot"], 1);
+            let center = |snapshot: &serde_json::Value, layer: &str, name: &str| {
+                let bounds = snapshot["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["layer"] == layer && node["name"] == name)
+                    .unwrap()["bounds"]
+                    .as_array()
+                    .unwrap();
+                let axis = |i: usize| {
+                    (bounds[i].as_f64().unwrap() + bounds[i + 2].as_f64().unwrap() / 2.) as f32
+                };
+                (axis(0), axis(1))
+            };
+            let row = center(&standalone, "system", "SaveRow0");
+            system_pointer(row, true);
+            system_pointer(row, false);
+            system_pointer(row, false);
+            let portable = inspect();
+            assert_eq!(portable["active_modal"], "System confirmation");
+            assert_eq!(portable["system"]["target_slot"], 1);
+            let yes = center(&portable, "system_dialog", "BtYes");
+            system_pointer(yes, true);
+            system_pointer(yes, false);
+            assert_eq!(inspect()["system"]["operation"], "confirm");
+            system_pointer(yes, false);
+            let waiting = inspect();
+            assert_eq!(waiting["active_modal"], "System operation pending");
+            assert_eq!(waiting["system"]["operation"], "waiting");
+            assert_eq!(waiting["system"]["action"], "save");
+            assert_eq!(waiting["system"]["target_slot"], 1);
+            assert!(session.borrow().take_system_action().is_some());
+            session.borrow_mut().finish_system_action("Done.".into());
+            menu.tick();
+            system_pointer(yes, false);
+            let feedback = inspect();
+            assert_eq!(feedback["system"]["operation"], "feedback");
+            assert_eq!(feedback["system"]["feedback"], "Done.");
+            center(&feedback, "system_dialog", "BtOk");
+            assert!(panel.system.cancel());
+            game.close(); // returns to Items
+            game.close();
+            menu.tick();
+            let locked = session.borrow().state().player_locked();
+            {
+                let mut session = session.borrow_mut();
+                session.state_mut().set_player_locked(false);
+                session.advance_menu_input_frame();
+                session.advance_menu_input_frame();
+                assert!(session.request_field_save());
+            }
+            assert!(matches!(
+                dispatch(AgentCommand::InspectUi),
+                AgentResponse::Error(_)
+            ));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let field = inspect();
+            assert_eq!(field["field_save"], true);
+            assert_eq!(field["portable_save"], false);
+            assert_eq!(field["system"]["mode"], "save");
+            assert!(
+                field["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|node| node["layer"] == "system")
+            );
+            game.close();
+            session.borrow_mut().state_mut().set_player_locked(locked);
+            menu.tick();
+        }
 
         for (width, height) in [(800, 600), (1440, 900)] {
             recording.set_display_size(width, height);

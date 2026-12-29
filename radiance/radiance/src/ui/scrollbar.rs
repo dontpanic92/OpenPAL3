@@ -4,6 +4,23 @@ use super::{
     tree::WidgetInput,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollBarPolicy {
+    /// Keep fractional values during thumb motion instead of rounding up to a whole unit.
+    pub continuous_drag: bool,
+    /// Repeat track paging while the pointer is held. End buttons retain their own repeat.
+    pub repeat_track: bool,
+}
+
+impl Default for ScrollBarPolicy {
+    fn default() -> Self {
+        Self {
+            continuous_drag: false,
+            repeat_track: true,
+        }
+    }
+}
+
 /// Geometry and hover sampled before the scrollbar advances. The thumb is
 /// painted at the new value, but press admission uses where it was grabbed.
 pub(super) struct ScrollBarFrame {
@@ -186,6 +203,7 @@ impl ScrollBarFrame {
         kind: &mut ControlKind,
         input: WidgetInput,
         dt: f32,
+        policy: ScrollBarPolicy,
     ) -> Option<u32> {
         let ControlKind::ScrollBar {
             min,
@@ -204,6 +222,20 @@ impl ScrollBarFrame {
         };
         let cursor = if self.vertical { input.y } else { input.x };
         let thumb_pos = self.thumb_pos(*value);
+        if self.enabled
+            && *active_part == Some(ScrollBarPart::Thumb)
+            && (input.released || (input.held && !input.pressed))
+        {
+            let (grab, start_val) = *thumb_start;
+            let delta = f64::from(cursor - grab) * f64::from(self.range) / f64::from(self.travel);
+            let next = f64::from(start_val) + delta;
+            let next = if policy.continuous_drag {
+                next
+            } else {
+                next.ceil()
+            };
+            *value = next.clamp(f64::from(*min), f64::from(*max)) as f32;
+        }
         if !self.enabled || !input.held {
             *active_part = None;
         } else if input.pressed {
@@ -226,18 +258,12 @@ impl ScrollBarFrame {
             }
         } else if let Some(part) = *active_part {
             let (dir, increment) = match part {
-                ScrollBarPart::Thumb => {
-                    let (grab, start_val) = *thumb_start;
-                    let delta =
-                        f64::from(cursor - grab) * f64::from(self.range) / f64::from(self.travel);
-                    *value = (f64::from(start_val) + delta)
-                        .ceil()
-                        .clamp(f64::from(*min), f64::from(*max))
-                        as f32;
-                    return None;
-                }
+                ScrollBarPart::Thumb => return None,
                 ScrollBarPart::Step(dir) => (dir, *step),
                 ScrollBarPart::Page(dir) => {
+                    if !policy.repeat_track {
+                        return None;
+                    }
                     let (start, end) = if dir < 0 {
                         (self.track_origin, thumb_pos)
                     } else {
@@ -364,10 +390,14 @@ mod tests {
             hovered: true,
             pressed: true,
             held: true,
+            released: false,
             double_clicked: false,
         };
         let frame = ScrollBarFrame::new(&bar, frame_rect, 1.0, true, press);
-        assert_eq!(frame.update(&mut bar, press, 0.2), Some(5));
+        assert_eq!(
+            frame.update(&mut bar, press, 0.2, ScrollBarPolicy::default()),
+            Some(5)
+        );
 
         let surface = MockUiSurface::new();
         frame.paint_parts(&bar, &surface, false);
@@ -383,9 +413,31 @@ mod tests {
             ..press
         };
         let frame = ScrollBarFrame::new(&bar, frame_rect, 1.0, true, held);
-        assert_eq!(frame.update(&mut bar, held, 0.2), None);
+        assert_eq!(
+            frame.update(&mut bar, held, 0.2, ScrollBarPolicy::default()),
+            None
+        );
         assert!(matches!(bar, ControlKind::ScrollBar { value: 10.0, .. }));
-        assert_eq!(frame.update(&mut bar, held, 0.2), None);
+        assert_eq!(
+            frame.update(&mut bar, held, 0.2, ScrollBarPolicy::default()),
+            None
+        );
         assert!(matches!(bar, ControlKind::ScrollBar { value: 20.0, .. }));
+
+        let policy = ScrollBarPolicy {
+            repeat_track: false,
+            ..ScrollBarPolicy::default()
+        };
+        let track_press = WidgetInput { y: 82., ..press };
+        let frame = ScrollBarFrame::new(&bar, frame_rect, 1., true, track_press);
+        frame.update(&mut bar, track_press, 0., policy);
+        assert!(matches!(bar, ControlKind::ScrollBar { value: 40.0, .. }));
+        let held = WidgetInput {
+            pressed: false,
+            ..track_press
+        };
+        let frame = ScrollBarFrame::new(&bar, frame_rect, 1., true, held);
+        frame.update(&mut bar, held, 1., policy);
+        assert!(matches!(bar, ControlKind::ScrollBar { value: 40.0, .. }));
     }
 }
