@@ -901,7 +901,7 @@ mod tests {
             state.set_player_resource_percent(2, -1, 25);
             state.add_property(3000, 1, &catalog).unwrap();
         }
-        let game = Pal4MenuState::create(session);
+        let game = Pal4MenuState::create(session.clone());
         game.inner::<Pal4MenuState>().set_available(true);
         let menu = Pal4ItemActions::create(
             game.clone(),
@@ -969,6 +969,27 @@ mod tests {
         menu.open(1, 0, 3000, 100., 200., -1);
         click([120., 212.]);
         assert_eq!(menu.mode(), 1);
+        {
+            let mut session = session.borrow_mut();
+            session.state_mut().set_in_team(1, true);
+            session.state_mut().set_in_team(3, true);
+        }
+        recording.set_display_size(1200, 720);
+        recording.calls.borrow_mut().clear();
+        let context = MenuFrameContext::from_viewport(&ui, false, false, 0.).unwrap();
+        let (blocker, command) = panel.paint_screen(context, None);
+        assert_eq!(blocker, Some("Target selector"));
+        assert!(command.is_none());
+        let caption = format!("{}/{}", hp, game.member_value(2, 2));
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { x, y, s, .. }
+                if *x == 600. && (*y - 375.6).abs() < 0.001 && s == &caption
+        )));
+        {
+            let mut session = session.borrow_mut();
+            session.state_mut().set_in_team(1, false);
+            session.state_mut().set_in_team(3, false);
+        }
         frame(target("BtnRole2"), false, false, true);
         assert_eq!(menu.mode(), 1);
         frame(target("BtnRole0"), true, true, false);

@@ -5,7 +5,7 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{ActionCursor, IPal4MenuState, MenuFrameContext, NativeLayout, Rect};
-use crate::openpal4::native_ui::{NativePainter, group_nodes, paint_region};
+use crate::openpal4::native_ui::{group_nodes, paint_region};
 
 const FIRST_CARD: u32 = 0x10000;
 const FIRST_METER: u32 = FIRST_CARD + 4;
@@ -252,13 +252,16 @@ impl TargetSelector {
             tree.paint_frame_with(context.ui, controls, &|_, ctx| {
                 let i = (ctx.id - FIRST_METER) as usize;
                 if let Some((caption, fraction)) = &frame.meters[i / 6][i / 2 % 3] {
-                    let [w, h] = ctx.logical_size;
+                    let card = tree.node(FIRST_CARD + (i / 6) as u32).unwrap();
+                    let meter = card.node(ctx.id).unwrap().rect;
+                    // Compose before scaling so fractional viewports don't shift snapped text.
                     let rect = Rect {
-                        w,
-                        h,
-                        ..Rect::default()
+                        x: card.rect.x + meter.x,
+                        y: card.rect.y + meter.y,
+                        w: meter.width,
+                        h: meter.height,
                     };
-                    let painter = NativePainter::for_node(context.ui, ctx);
+                    let painter = context.painter();
                     if i % 2 == 0 {
                         painter.label(rect, caption, 0., false);
                     } else {
