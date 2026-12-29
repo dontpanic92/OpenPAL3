@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use radiance::ui::{
     UiEvent, UiFocusEntry, UiInputFrame, UiNavigationKeys, UiNodeInspection, UiOrderedNavigation,
-    UiPointer, UiRect, UiSurface, UiTree, UiVisual,
+    UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -76,6 +76,13 @@ impl MenuDialogs {
         match mode {
             DialogButtons::YesNo => &mut self.confirm,
             DialogButtons::Ok => &mut self.notice,
+        }
+    }
+
+    pub(super) fn get(&self, mode: DialogButtons) -> &CommonDialog {
+        match mode {
+            DialogButtons::YesNo => &self.confirm,
+            DialogButtons::Ok => &self.notice,
         }
     }
 
@@ -246,14 +253,8 @@ impl CommonDialog {
         let routed = self
             .navigation
             .route(&mut self.tree, origin, scale, input, keys, true);
-        let result = self.update_and_paint(
-            surface,
-            origin,
-            scale,
-            routed.pointer,
-            routed.activate,
-            None,
-        );
+        let (frame, result) = self.resolve(surface, origin, scale, routed.pointer, routed.activate);
+        self.present(surface, &frame, None);
         if routed.cancelled {
             Some(DialogResult::Cancel)
         } else {
@@ -261,50 +262,47 @@ impl CommonDialog {
         }
     }
 
-    pub(super) fn run_pointer_frame(
+    pub(super) fn resolve_pointer(
         &mut self,
         surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         pointer: UiPointer,
-    ) -> Option<DialogResult> {
-        self.run_pointer_frame_inspected(surface, origin, scale, pointer, None)
+    ) -> (UiTreeFrame, Option<DialogResult>) {
+        self.resolve(surface, origin, scale, pointer, None)
     }
 
-    pub(super) fn run_pointer_frame_inspected(
-        &mut self,
-        surface: &dyn UiSurface,
-        origin: [f32; 2],
-        scale: f32,
-        pointer: UiPointer,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> Option<DialogResult> {
-        self.update_and_paint(surface, origin, scale, pointer, None, inspection)
-    }
-
-    fn update_and_paint(
+    fn resolve(
         &mut self,
         surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         pointer: UiPointer,
         activate: Option<u32>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> Option<DialogResult> {
+    ) -> (UiTreeFrame, Option<DialogResult>) {
         let (frame, events) = self
             .tree
             .update_frame(surface, origin, [scale; 2], pointer, activate);
-        if let Some(nodes) = inspection {
-            *nodes = self.tree.inspect_frame(&frame);
-        }
-        self.tree.paint_frame(surface, &frame);
-        events.into_iter().find_map(|event| match event {
+        let result = events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id, .. } => self
                 .buttons
                 .iter()
                 .find_map(|&(button, result)| (button == id).then_some(result)),
             _ => None,
-        })
+        });
+        (frame, result)
+    }
+
+    pub(super) fn present(
+        &self,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        if let Some(nodes) = inspection {
+            *nodes = self.tree.inspect_frame(frame);
+        }
+        self.tree.paint_frame(surface, frame);
     }
 
     #[cfg(test)]

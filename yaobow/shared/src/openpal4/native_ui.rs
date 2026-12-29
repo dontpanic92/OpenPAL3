@@ -5,7 +5,7 @@ use radiance::{
     comdef::IUiHost,
     ui::{ControlKind, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame},
 };
-use radiance_scripting::comdef::services::IUiLayoutHandle;
+use radiance_scripting::comdef::services::{ISprite, IUiLayoutHandle};
 
 use crate::loaders::cegui::{
     layout::parse_image_ref,
@@ -88,6 +88,7 @@ pub(super) struct NativePainter<'a> {
     scale: f32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum NativeCellText {
     Wrapped,
     SnappedLeft,
@@ -193,7 +194,7 @@ impl<'a> NativePainter<'a> {
         self.draw_label(bounds, text, gray, false, false);
     }
 
-    fn font_label(
+    pub(super) fn font_label(
         self,
         [x, y]: [f32; 2],
         width: f32,
@@ -1137,6 +1138,22 @@ pub(super) struct SaveRow {
     pub bounds: Rect,
 }
 
+pub(super) struct PreparedSaveRows {
+    bounds: Rect,
+    rows: Vec<(SaveRow, SaveRowContent)>,
+}
+
+enum SaveRowContent {
+    Empty,
+    Unreadable,
+    Readable {
+        leader: i32,
+        level: String,
+        details: [String; 4],
+        thumbnail: Option<ComRc<ISprite>>,
+    },
+}
+
 impl SaveRowWindow {
     pub fn row(self, visible: i32) -> Option<SaveRow> {
         let index = self.first + visible;
@@ -1204,7 +1221,38 @@ impl SaveRows {
         slots: &ComRc<IPal4SaveSlots>,
         window: SaveRowWindow,
     ) {
-        painter.clipped(window.bounds, |painter| {
+        self.present(painter, &Self::prepare(slots, window));
+    }
+
+    pub(super) fn prepare(
+        slots: &ComRc<IPal4SaveSlots>,
+        window: SaveRowWindow,
+    ) -> PreparedSaveRows {
+        let rows = (0..4)
+            .filter_map(|index| window.row(index))
+            .map(|row| {
+                let slot = row.slot;
+                let content = match slots.status(slot) {
+                    1 => SaveRowContent::Readable {
+                        leader: slots.leader(slot),
+                        level: format!("{}级", slots.level(slot)),
+                        details: std::array::from_fn(|i| slots.detail(slot, i as i32).to_owned()),
+                        thumbnail: slots.thumbnail(slot),
+                    },
+                    2 => SaveRowContent::Unreadable,
+                    _ => SaveRowContent::Empty,
+                };
+                (row, content)
+            })
+            .collect();
+        PreparedSaveRows {
+            bounds: window.bounds,
+            rows,
+        }
+    }
+
+    pub(super) fn present(&self, painter: NativePainter<'_>, page: &PreparedSaveRows) {
+        painter.clipped(page.bounds, |painter| {
             let text = |x, y, width, value: &str| {
                 painter.clipped_label(
                     Rect {
@@ -1216,23 +1264,28 @@ impl SaveRows {
                     value,
                 )
             };
-            for SaveRow {
-                slot,
-                selected,
-                bounds: r,
-            } in (0..4).filter_map(|index| window.row(index))
-            {
-                let status = slots.status(slot);
+            for (row, content) in &page.rows {
+                let SaveRow {
+                    slot,
+                    selected,
+                    bounds: r,
+                } = *row;
                 if self.frames.len() == 3 {
-                    painter.sprite(&self.frames[usize::from(status == 1)], r);
+                    let readable = matches!(content, SaveRowContent::Readable { .. });
+                    painter.sprite(&self.frames[usize::from(readable)], r);
                     if selected {
                         painter.sprite(&self.frames[2], r);
                     }
                 }
                 text(r.x + 7., r.y + 35., 26., &slot.to_string());
-                if status == 1 {
-                    let leader = slots.leader(slot);
-                    if let Some(portrait) = usize::try_from(leader)
+                if let SaveRowContent::Readable {
+                    leader,
+                    level,
+                    details,
+                    thumbnail,
+                } = content
+                {
+                    if let Some(portrait) = usize::try_from(*leader)
                         .ok()
                         .and_then(|i| self.portraits.get(i))
                     {
@@ -1246,17 +1299,12 @@ impl SaveRows {
                             },
                         );
                     }
-                    text(
-                        r.x + 42.,
-                        r.y + 73.,
-                        90.,
-                        &format!("{}级", slots.level(slot)),
-                    );
-                    text(r.x + 258., r.y + 10., 228., slots.detail(slot, 0));
-                    text(r.x + 258., r.y + 37., 65., slots.detail(slot, 2));
-                    text(r.x + 324., r.y + 37., 162., slots.detail(slot, 1));
-                    text(r.x + 258., r.y + 64., 228., slots.detail(slot, 3));
-                    if let Some(image) = slots.thumbnail(slot) {
+                    text(r.x + 42., r.y + 73., 90., level);
+                    text(r.x + 258., r.y + 10., 228., &details[0]);
+                    text(r.x + 258., r.y + 37., 65., &details[2]);
+                    text(r.x + 324., r.y + 37., 162., &details[1]);
+                    text(r.x + 258., r.y + 64., 228., &details[3]);
+                    if let Some(image) = thumbnail {
                         painter.texture(
                             image.com_id(),
                             Rect {
@@ -1267,14 +1315,14 @@ impl SaveRows {
                             },
                         );
                     }
-                } else if status == 2 {
+                } else if matches!(content, SaveRowContent::Unreadable) {
                     text(r.x + 258., r.y + 37., 228., "存档损坏或无法读取");
                 }
             }
         });
         if self.arrows.len() == 2 {
             for (direction, arrow) in self.arrows.iter().enumerate() {
-                painter.sprite(arrow, Self::arrow(window.bounds, direction as i32));
+                painter.sprite(arrow, Self::arrow(page.bounds, direction as i32));
             }
         }
     }

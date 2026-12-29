@@ -1,5 +1,5 @@
 use crosscom::ComRc;
-use radiance::ui::{UiEvent, UiNodeInspection, UiRect, UiTree};
+use radiance::ui::{UiEvent, UiNodeInspection, UiRect, UiTree, UiTreeFrame};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::build_ui_tree;
@@ -9,6 +9,11 @@ use super::{ActionCursor, IPal4MenuState, MenuFrameContext, NativeLayout, Rect};
 pub(super) enum TargetAction {
     Close,
     Choose(i32),
+}
+
+pub(super) struct TargetFrame {
+    controls: Option<UiTreeFrame>,
+    meters: Vec<(Rect, String, Rect, f32)>,
 }
 
 pub(super) struct TargetSelector {
@@ -80,14 +85,13 @@ impl TargetSelector {
         TargetLayout::new(&self.art, game).rect(name)
     }
 
-    pub(super) fn paint(
+    pub(super) fn prepare(
         &mut self,
         context: MenuFrameContext<'_>,
         game: &ComRc<IPal4MenuState>,
         item: i32,
         cursor: &mut ActionCursor,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> Option<TargetAction> {
+    ) -> (TargetFrame, Option<TargetAction>) {
         let MenuFrameContext {
             ui,
             origin,
@@ -97,7 +101,6 @@ impl TargetSelector {
         } = context;
         let layout = TargetLayout::new(&self.art, game);
         let moved = cursor.move_pointer(pointer.x, pointer.y);
-        let painter = context.painter();
         let meters: Vec<_> = (0..4)
             .filter(|&role| layout.present[role])
             .flat_map(|role| {
@@ -123,8 +126,7 @@ impl TargetSelector {
                 })
             })
             .collect();
-        let mut events = Vec::new();
-        if let (Some(tree), Some(handle)) = (&mut self.tree, &self.art.0) {
+        let (controls, events) = if let (Some(tree), Some(handle)) = (&mut self.tree, &self.art.0) {
             for node in tree.roots_mut() {
                 let mut ancestor = node.id as i32;
                 node.visible = true;
@@ -157,39 +159,54 @@ impl TargetSelector {
                 node.focused =
                     self.keyboard && target_role(&node.name) == Some(cursor.focus as usize);
             }
-            if let Some(nodes) = inspection {
-                *nodes = tree.inspect_frame(&frame);
-            }
             for event in &frame_events {
                 if let UiEvent::SoundRequested { sound_id } = event {
                     radiance::ui::UiSurface::play_sound(ui, *sound_id);
                 }
             }
-            tree.paint_frame(ui, &frame);
-            events = frame_events;
-        }
-        for (label, caption, gauge, fraction) in meters {
-            painter.label(label, &caption, 0., false);
-            painter.mask_gauge(gauge, fraction);
-        }
-        if !pointer.released {
-            return None;
-        }
-        events.into_iter().find_map(|event| {
-            let UiEvent::Clicked { name, .. } = event else {
-                return None;
-            };
-            if name == "BtnClose" {
-                return Some(TargetAction::Close);
+            (Some(frame), frame_events)
+        } else {
+            (None, Vec::new())
+        };
+        let action = if pointer.released {
+            events.into_iter().find_map(|event| {
+                let UiEvent::Clicked { name, .. } = event else {
+                    return None;
+                };
+                if name == "BtnClose" {
+                    return Some(TargetAction::Close);
+                }
+                let role = target_role(&name)?;
+                if layout.present.get(role) == Some(&true) && game.can_target(role as i32, item) {
+                    self.keyboard = false;
+                    Some(TargetAction::Choose(role as i32))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        (TargetFrame { controls, meters }, action)
+    }
+
+    pub(super) fn present(
+        &self,
+        context: MenuFrameContext<'_>,
+        frame: &TargetFrame,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        if let (Some(tree), Some(controls)) = (&self.tree, &frame.controls) {
+            if let Some(nodes) = inspection {
+                *nodes = tree.inspect_frame(controls);
             }
-            let role = target_role(&name)?;
-            if layout.present.get(role) == Some(&true) && game.can_target(role as i32, item) {
-                self.keyboard = false;
-                Some(TargetAction::Choose(role as i32))
-            } else {
-                None
-            }
-        })
+            tree.paint_frame(context.ui, controls);
+        }
+        let painter = context.painter();
+        for (label, caption, gauge, fraction) in &frame.meters {
+            painter.label(*label, caption, 0., false);
+            painter.mask_gauge(*gauge, *fraction);
+        }
     }
 }
 

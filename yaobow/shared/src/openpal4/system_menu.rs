@@ -5,7 +5,7 @@ use radiance::{
     comdef::IUiHost,
     ui::{
         ControlKind, ScrollBarPolicy, StateVisuals, ThumbVisual, UiEvent, UiNode, UiPointer,
-        UiRect, UiTree,
+        UiRect, UiTree, UiTreeFrame,
     },
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
@@ -18,7 +18,7 @@ use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
-        MenuFrameContext, NativeCellText, NativeLayout, NativePainter, Rect, SaveRowWindow,
+        MenuFrameContext, NativeCellText, NativeLayout, PreparedSaveRows, Rect, SaveRowWindow,
         SaveRows, confirmation_text, hit_button,
     },
     save_slots::Pal4SaveSlots,
@@ -64,6 +64,47 @@ enum Flow {
     Confirm(Confirmation),
     Waiting(Confirmation),
     Feedback(String),
+}
+
+enum SystemAction {
+    Close,
+    Mode(i32),
+    Setting(usize),
+    Row(i32),
+    Scroll(i32),
+    Page(i32),
+    Submit(Confirmation),
+    Dismiss,
+}
+
+#[derive(Default)]
+pub(super) struct SystemCommand {
+    action: Option<SystemAction>,
+    save_audio: bool,
+}
+
+struct SystemLabel {
+    bounds: Rect,
+    style: NativeCellText,
+    color: [f32; 4],
+    text: String,
+}
+
+struct SystemDialog {
+    buttons: DialogButtons,
+    controls: Option<UiTreeFrame>,
+    bounds: Rect,
+    prompt: Option<&'static str>,
+    text: String,
+}
+
+struct SystemPage {
+    portable: bool,
+    controls: Option<UiTreeFrame>,
+    labels: Vec<SystemLabel>,
+    rows: Option<PreparedSaveRows>,
+    dialog: Option<SystemDialog>,
+    waiting: bool,
 }
 
 struct State {
@@ -318,24 +359,23 @@ impl Pal4SystemMenu {
         true
     }
 
-    fn paint_controls(
+    fn resolve_controls(
         &self,
         frame: MenuFrameContext<'_>,
         layout: &ComRc<IUiLayoutHandle>,
         window: SaveRowWindow,
         state: &State,
-        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
-    ) -> Vec<UiEvent> {
-        let mut tree_guard = if self.standalone_save_active() {
+        portable: bool,
+    ) -> (Option<UiTreeFrame>, Vec<UiEvent>) {
+        let mut tree_guard = if portable {
             self.portable_tree.borrow_mut()
         } else {
             self.tree.borrow_mut()
         };
         let Some(tree) = tree_guard.as_mut() else {
-            return Vec::new();
+            return (None, Vec::new());
         };
         let interactive = state.flow == Flow::Browsing;
-        let portable = self.standalone_save_active();
         let native = NativeLayout(Some(layout.clone()));
         let prefix = if portable { "BtnLoad" } else { "BtnData" };
         let marker_rect = if state.mode < 2 {
@@ -422,21 +462,7 @@ impl Pal4SystemMenu {
                 radiance::ui::UiSurface::play_sound(frame.ui, *sound_id);
             }
         }
-        #[cfg(feature = "agent")]
-        if let Some(inspection) = inspection {
-            let mut nodes = tree.inspect_frame(&resolved);
-            if !interactive {
-                for node in &mut nodes {
-                    if node.interactive {
-                        node.enabled = false;
-                    }
-                }
-            }
-            inspection.add_screen_layer("system", &nodes, BoundsSpace::Screen);
-            inspection.set_system_details(Self::inspect_state(tree, state, portable));
-        }
-        tree.paint_frame(frame.ui, &resolved);
-        events
+        (Some(resolved), events)
     }
 
     #[cfg(feature = "agent")]
@@ -486,17 +512,14 @@ impl Pal4SystemMenu {
         }
     }
 
-    fn page_text(&self, painter: NativePainter<'_>, page: i32, state: &State) {
-        let art = self.art.borrow();
-        let portable = self.standalone_save_active();
-        let art = NativeLayout(if portable {
-            art.portable.clone()
-        } else {
-            art.layout.clone()
-        });
+    fn page_label(
+        art: &NativeLayout,
+        page: i32,
+        selected: bool,
+        portable: bool,
+    ) -> Option<SystemLabel> {
         let name = format!("{}{}", if portable { "BtnLoad" } else { "BtnData" }, page);
         let button = art.rect(&name);
-        let selected = page == state.page;
         let label_name = if portable {
             "StaticMask"
         } else {
@@ -519,7 +542,7 @@ impl Pal4SystemMenu {
             button
         };
         if r.w <= 0. || r.h <= 0. {
-            return;
+            return None;
         }
         let authored = art.property(&name, "Text");
         let value = if authored.is_empty() {
@@ -533,12 +556,12 @@ impl Pal4SystemMenu {
         } else {
             NativeCellText::Centered
         };
-        painter.cell_label(
-            r,
-            mode,
-            std::array::from_fn(|i| art.color(color, i as i32)),
-            &value,
-        );
+        Some(SystemLabel {
+            bounds: r,
+            style: mode,
+            color: std::array::from_fn(|i| art.color(color, i as i32)),
+            text: value,
+        })
     }
 }
 
@@ -821,7 +844,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         press: bool,
         release: bool,
     ) {
-        self.paint_screen(
+        let command = self.paint_screen(
             MenuFrameContext {
                 ui: &ui,
                 origin: [ox, oy],
@@ -840,6 +863,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             #[cfg(feature = "agent")]
             None,
         );
+        self.commit(command);
     }
 }
 
@@ -849,7 +873,7 @@ impl Pal4SystemMenu {
         frame: MenuFrameContext<'_>,
         modal_pointer: UiPointer,
         #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
-    ) {
+    ) -> SystemCommand {
         let frame = if self.standalone_save_active() || self.captures_input() {
             frame.with_pointer(modal_pointer)
         } else {
@@ -859,22 +883,33 @@ impl Pal4SystemMenu {
             frame,
             #[cfg(feature = "agent")]
             inspection,
-        );
+        )
     }
 
     pub(super) fn paint_screen(
         &self,
         frame: MenuFrameContext<'_>,
-        #[cfg(feature = "agent")] mut inspection: Option<&mut InspectionCollector<'_>>,
-    ) {
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
-        } = frame;
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) -> SystemCommand {
         let mut state = self.state.borrow_mut();
+        let (page, command) = self.prepare_page(frame, &mut state);
+        self.present_page(
+            frame,
+            &page,
+            #[cfg(feature = "agent")]
+            &state,
+            #[cfg(feature = "agent")]
+            inspection,
+        );
+        command
+    }
+
+    fn prepare_page(
+        &self,
+        frame: MenuFrameContext<'_>,
+        state: &mut State,
+    ) -> (SystemPage, SystemCommand) {
+        let pointer = frame.pointer;
         let art = self.art.borrow();
         let portable = self.standalone_save_active();
         let layout = if portable {
@@ -883,17 +918,13 @@ impl Pal4SystemMenu {
             art.layout.clone()
         };
         let layout = NativeLayout(layout);
-        let rows = if portable {
-            &art.portable_rows
-        } else {
-            &art.rows
-        };
+        drop(art);
         let list = layout.rect("List");
         if state.flow == Flow::Browsing && state.mode < 2 && list.contains(pointer.x, pointer.y) {
             if pointer.wheel > 0. {
-                Self::scroll_rows(&mut state, -1);
+                Self::scroll_rows(state, -1);
             } else if pointer.wheel < 0. {
-                Self::scroll_rows(&mut state, 1);
+                Self::scroll_rows(state, 1);
             }
         }
         let window = SaveRowWindow {
@@ -902,45 +933,181 @@ impl Pal4SystemMenu {
             first: state.first,
             selected: state.selected,
         };
-        let events = if let Some(handle) = &layout.0 {
-            self.paint_controls(
-                frame,
-                handle,
-                window,
-                &state,
-                #[cfg(feature = "agent")]
-                inspection.as_deref_mut(),
-            )
+        let (controls, events) = layout.0.as_ref().map_or_else(
+            || (None, Vec::new()),
+            |handle| self.resolve_controls(frame, handle, window, state, portable),
+        );
+        let waiting = matches!(state.flow, Flow::Waiting(_));
+        let (dialog, command) = if state.flow == Flow::Browsing {
+            (None, self.resolve_events(state, portable, pointer, events))
         } else {
-            Vec::new()
+            self.prepare_dialog(frame, &state.flow, portable, layout.0.is_some())
         };
-        let painter = frame.painter();
-        if state.mode < 2 {
-            for page in 0..10 {
-                self.page_text(painter, page, &state);
-            }
-            rows.paint(painter, &self.game.save_slots(), window);
-        }
-        if state.mode == 2 {
-            for i in 0..12 {
-                let name = format!("StaticInfo{}", i + 1);
-                let r = layout.rect(&name);
-                if r.w <= 0. || r.h <= 0. {
-                    continue;
-                }
-                let value = self.game.game_stat_text(i);
-                if value.is_empty() {
-                    continue;
-                }
-                painter.cell_label(
-                    r,
-                    NativeCellText::Wrapped,
-                    std::array::from_fn(|i| layout.color(&name, i as i32)),
-                    value,
+        let (labels, rows) = if state.mode < 2 {
+            let labels = (0..10)
+                .filter_map(|page| Self::page_label(&layout, page, page == state.page, portable))
+                .collect();
+            (
+                labels,
+                Some(SaveRows::prepare(&self.game.save_slots(), window)),
+            )
+        } else if state.mode == 2 {
+            let labels = (0..12)
+                .filter_map(|i| {
+                    let name = format!("StaticInfo{}", i + 1);
+                    let r = layout.rect(&name);
+                    if r.w <= 0. || r.h <= 0. {
+                        return None;
+                    }
+                    let value = self.game.game_stat_text(i);
+                    if value.is_empty() {
+                        return None;
+                    }
+                    Some(SystemLabel {
+                        bounds: r,
+                        style: NativeCellText::Wrapped,
+                        color: std::array::from_fn(|i| layout.color(&name, i as i32)),
+                        text: value.to_owned(),
+                    })
+                })
+                .collect();
+            (labels, None)
+        } else {
+            (Vec::new(), None)
+        };
+        (
+            SystemPage {
+                portable,
+                controls,
+                labels,
+                rows,
+                dialog,
+                waiting,
+            },
+            command,
+        )
+    }
+
+    fn prepare_dialog(
+        &self,
+        frame: MenuFrameContext<'_>,
+        flow: &Flow,
+        portable: bool,
+        installed: bool,
+    ) -> (Option<SystemDialog>, SystemCommand) {
+        let (prompt, text) = match flow {
+            Flow::Confirm(Confirmation::Save(slot)) if portable => (
+                Some("确定要"),
+                if self.game.slot_state(*slot) == 0 {
+                    "储存进度"
+                } else {
+                    "覆盖这个进度"
+                },
+            ),
+            Flow::Confirm(Confirmation::Title) => (Some("确定要返回"), "标题界面"),
+            Flow::Confirm(Confirmation::Save(_)) => (None, "覆盖此存档？"),
+            Flow::Confirm(Confirmation::Load(_)) => (None, "读取存档？\n未保存的进度将丢失。"),
+            Flow::Feedback(text) => (None, text.as_str()),
+            _ => return (None, SystemCommand::default()),
+        };
+        let [dx, dy] = if *flow == Flow::Confirm(Confirmation::Title) {
+            [240., 240.]
+        } else {
+            [263.5, 230.]
+        };
+        let buttons = if matches!(flow, Flow::Feedback(_)) {
+            DialogButtons::Ok
+        } else {
+            DialogButtons::YesNo
+        };
+        let (controls, result) =
+            if installed && let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
+                let [ox, oy] = frame.origin;
+                let (controls, result) = dialogs.get_mut(buttons).resolve_pointer(
+                    frame.ui,
+                    [ox + dx * frame.scale, oy + dy * frame.scale],
+                    frame.scale,
+                    frame.screen_pointer(),
                 );
+                (Some(controls), result)
+            } else {
+                (None, None)
+            };
+        let action = match (result, flow) {
+            (Some(DialogResult::Yes), Flow::Confirm(confirmation)) => {
+                Some(SystemAction::Submit(*confirmation))
             }
+            (Some(DialogResult::No | DialogResult::Ok), _) => Some(SystemAction::Dismiss),
+            _ => None,
+        };
+        (
+            Some(SystemDialog {
+                buttons,
+                controls,
+                bounds: Rect {
+                    x: dx + 22.,
+                    y: dy + 18.,
+                    w: 232.,
+                    h: 45.,
+                },
+                prompt,
+                text: text.to_owned(),
+            }),
+            SystemCommand {
+                action,
+                save_audio: false,
+            },
+        )
+    }
+
+    fn present_page(
+        &self,
+        frame: MenuFrameContext<'_>,
+        page: &SystemPage,
+        #[cfg(feature = "agent")] state: &State,
+        #[cfg(feature = "agent")] mut inspection: Option<&mut InspectionCollector<'_>>,
+    ) {
+        let tree = if page.portable {
+            &self.portable_tree
+        } else {
+            &self.tree
+        };
+        if let (Some(tree), Some(controls)) = (tree.borrow().as_ref(), page.controls.as_ref()) {
+            #[cfg(feature = "agent")]
+            if let Some(inspection) = inspection.as_deref_mut() {
+                let mut nodes = tree.inspect_frame(controls);
+                if state.flow != Flow::Browsing {
+                    for node in &mut nodes {
+                        if node.interactive {
+                            node.enabled = false;
+                        }
+                    }
+                }
+                inspection.add_screen_layer("system", &nodes, BoundsSpace::Screen);
+                inspection.set_system_details(Self::inspect_state(tree, state, page.portable));
+            }
+            tree.paint_frame(frame.ui, controls);
         }
-        if matches!(state.flow, Flow::Confirm(_) | Flow::Feedback(_)) {
+        let painter = frame.painter();
+        for label in &page.labels {
+            painter.cell_label(label.bounds, label.style, label.color, &label.text);
+        }
+        if let Some(rows) = &page.rows {
+            let art = self.art.borrow();
+            let artwork = if page.portable {
+                &art.portable_rows
+            } else {
+                &art.rows
+            };
+            artwork.present(painter, rows);
+        }
+        if let Some(dialog) = &page.dialog {
+            let MenuFrameContext {
+                ui,
+                origin: [ox, oy],
+                scale,
+                ..
+            } = frame;
             ui.fill_rect(
                 ox,
                 oy,
@@ -951,77 +1118,30 @@ impl Pal4SystemMenu {
                 0.,
                 0.35,
             );
-            let [dx, dy] = if state.flow == Flow::Confirm(Confirmation::Title) {
-                [240., 240.]
-            } else {
-                [263.5, 230.]
-            };
-            let mode = if matches!(state.flow, Flow::Feedback(_)) {
-                DialogButtons::Ok
-            } else {
-                DialogButtons::YesNo
-            };
             #[cfg(feature = "agent")]
             let mut nodes = inspection.is_some().then(Vec::new);
-            let result = if layout.0.is_some() {
-                self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
-                    dialogs.get_mut(mode).run_pointer_frame_inspected(
-                        ui,
-                        [ox + dx * scale, oy + dy * scale],
-                        scale,
-                        frame.screen_pointer(),
-                        #[cfg(feature = "agent")]
-                        nodes.as_mut(),
-                        #[cfg(not(feature = "agent"))]
-                        None,
-                    )
-                })
-            } else {
-                None
-            };
+            if let (Some(dialogs), Some(controls)) =
+                (self.dialogs.borrow().as_ref(), dialog.controls.as_ref())
+            {
+                dialogs.get(dialog.buttons).present(
+                    ui,
+                    controls,
+                    #[cfg(feature = "agent")]
+                    nodes.as_mut(),
+                    #[cfg(not(feature = "agent"))]
+                    None,
+                );
+            }
             #[cfg(feature = "agent")]
             if let (Some(inspection), Some(nodes)) = (inspection, nodes) {
                 inspection.add_layer("system_dialog", &nodes, BoundsSpace::Screen);
             }
-            let message = Rect {
-                x: dx + 22.,
-                y: dy + 18.,
-                w: 232.,
-                h: 45.,
-            };
-            match &state.flow {
-                Flow::Confirm(Confirmation::Save(slot)) if portable => confirmation_text(
-                    painter,
-                    message,
-                    "确定要",
-                    if self.game.slot_state(*slot) == 0 {
-                        "储存进度"
-                    } else {
-                        "覆盖这个进度"
-                    },
-                ),
-                Flow::Confirm(Confirmation::Title) => {
-                    confirmation_text(painter, message, "确定要返回", "标题界面");
-                }
-                Flow::Confirm(Confirmation::Save(_)) => {
-                    painter.wrapped_label(message, 0, [1.; 4], "覆盖此存档？");
-                }
-                Flow::Confirm(Confirmation::Load(_)) => {
-                    painter.wrapped_label(message, 0, [1.; 4], "读取存档？\n未保存的进度将丢失。");
-                }
-                Flow::Feedback(text) => painter.wrapped_label(message, 0, [1.; 4], text),
-                _ => {}
+            if let Some(prompt) = dialog.prompt {
+                confirmation_text(painter, dialog.bounds, prompt, &dialog.text);
+            } else {
+                painter.wrapped_label(dialog.bounds, 0, [1.; 4], &dialog.text);
             }
-            match (result, &state.flow) {
-                (Some(DialogResult::Yes), &Flow::Confirm(confirmation)) => {
-                    self.submit(&mut state, confirmation);
-                }
-                (Some(DialogResult::No | DialogResult::Ok), _) => {
-                    self.set_flow(&mut state, Flow::Browsing);
-                }
-                _ => {}
-            }
-        } else if matches!(state.flow, Flow::Waiting(_)) {
+        } else if page.waiting {
             painter.wrapped_label(
                 Rect {
                     x: 290.,
@@ -1033,8 +1153,6 @@ impl Pal4SystemMenu {
                 [0.08, 0.08, 0.08, 1.],
                 "正在处理，请稍候……",
             );
-        } else {
-            self.apply_events(&mut state, portable, pointer, events);
         }
     }
 
@@ -1042,52 +1160,50 @@ impl Pal4SystemMenu {
         state.first = (state.first + direction).clamp(0, 6);
     }
 
-    fn apply_events(
+    fn resolve_events(
         &self,
         state: &mut State,
         portable: bool,
         pointer: UiPointer,
         events: Vec<UiEvent>,
-    ) {
+    ) -> SystemCommand {
         let settings = state.mode == 2 && !portable;
         let prefix = if portable { "BtnLoad" } else { "BtnData" };
-        let mut save_audio = false;
+        let mut command = SystemCommand::default();
         for event in events {
             match event {
                 UiEvent::Clicked { id, name, .. } if pointer.released => {
                     if portable && name == "BtnClose" {
-                        self.game.close();
-                        return;
+                        return SystemCommand {
+                            action: Some(SystemAction::Close),
+                            save_audio: false,
+                        };
                     }
                     if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name)
                     {
-                        self.set_mode(state, i as i32);
-                        return;
+                        return SystemCommand {
+                            action: Some(SystemAction::Mode(i as i32)),
+                            save_audio: false,
+                        };
                     }
                     if settings
                         && state.dragging < 0
                         && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
                     {
-                        self.game
-                            .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
+                        command.action = Some(SystemAction::Setting(i));
                     } else if state.mode < 2 {
                         if (SLOT_ROW..SLOT_ARROW).contains(&id) {
-                            let row = state.first + (id - SLOT_ROW) as i32;
-                            if row == state.selected {
-                                self.choose_slot(state);
-                            } else {
-                                state.selected = row;
-                            }
+                            command.action =
+                                Some(SystemAction::Row(state.first + (id - SLOT_ROW) as i32));
                         } else if (SLOT_ARROW..SLOT_ARROW + 2).contains(&id) {
-                            Self::scroll_rows(state, if id == SLOT_ARROW { -1 } else { 1 });
+                            command.action =
+                                Some(SystemAction::Scroll(if id == SLOT_ARROW { -1 } else { 1 }));
                         } else if let Some(page) = name
                             .strip_prefix(prefix)
                             .and_then(|s| s.parse::<i32>().ok())
                             .filter(|page| (0..10).contains(page))
                         {
-                            state.page = page;
-                            state.selected = 0;
-                            state.first = 0;
+                            command.action = Some(SystemAction::Page(page));
                         }
                     }
                 }
@@ -1098,6 +1214,7 @@ impl Pal4SystemMenu {
                     }
                 }
                 UiEvent::ScrollChanged { name, value, .. } if settings => {
+                    // Preview the resolved gain now; only persistence waits for presentation.
                     if let Some(index) = AUDIO_NAMES.iter().position(|slider| *slider == name)
                         && self
                             .game
@@ -1106,7 +1223,7 @@ impl Pal4SystemMenu {
                         if pointer.down {
                             state.audio_dirty = true;
                         } else {
-                            save_audio = true;
+                            command.save_audio = true;
                         }
                     }
                 }
@@ -1115,10 +1232,45 @@ impl Pal4SystemMenu {
         }
         if !pointer.down && state.dragging >= 0 {
             state.dragging = -1;
-            save_audio |= std::mem::take(&mut state.audio_dirty);
+            command.save_audio |= std::mem::take(&mut state.audio_dirty);
         }
-        if save_audio && !self.game.save_audio_settings() {
-            self.set_flow(state, Flow::Feedback("音量已应用，但设定保存失败。".into()));
+        command
+    }
+
+    pub(super) fn commit(&self, command: SystemCommand) {
+        let mut state = self.state.borrow_mut();
+        match command.action {
+            Some(SystemAction::Close) => self.game.close(),
+            Some(SystemAction::Mode(mode)) => self.set_mode(&mut state, mode),
+            Some(SystemAction::Setting(i)) => {
+                self.game
+                    .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
+            }
+            Some(SystemAction::Row(row)) if state.selected == row => self.choose_slot(&mut state),
+            Some(SystemAction::Row(row)) => state.selected = row,
+            Some(SystemAction::Scroll(direction)) => Self::scroll_rows(&mut state, direction),
+            Some(SystemAction::Page(page)) => {
+                state.page = page;
+                state.selected = 0;
+                state.first = 0;
+            }
+            Some(SystemAction::Submit(confirmation))
+                if state.flow == Flow::Confirm(confirmation) =>
+            {
+                self.submit(&mut state, confirmation);
+            }
+            Some(SystemAction::Dismiss)
+                if matches!(state.flow, Flow::Confirm(_) | Flow::Feedback(_)) =>
+            {
+                self.set_flow(&mut state, Flow::Browsing);
+            }
+            _ => {}
+        }
+        if command.save_audio && !self.game.save_audio_settings() {
+            self.set_flow(
+                &mut state,
+                Flow::Feedback("音量已应用，但设定保存失败。".into()),
+            );
         }
     }
 }
@@ -1269,6 +1421,24 @@ mod tests {
         let panel = menu.inner::<Pal4SystemMenu>();
         panel.game.inner::<Pal4MenuState>().set_available(true);
         let (recording, ui) = RecordingUiHost::create();
+        let release_deferred = |[x, y]: [f32; 2]| {
+            panel.paint_screen(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [fitted.x, fitted.y],
+                    scale,
+                    pointer: UiPointer {
+                        x,
+                        y,
+                        released: true,
+                        ..UiPointer::default()
+                    },
+                    clock: 0.,
+                },
+                #[cfg(feature = "agent")]
+                None,
+            )
+        };
         let frame = |[x, y]: [f32; 2], down, press, release| {
             panel.paint(
                 ui.clone(),
@@ -1345,7 +1515,19 @@ mod tests {
         assert_eq!(panel.state.borrow().flow, Flow::Browsing);
         assert_eq!(session.borrow().take_system_action(), None);
         click(row);
-        click(button("BtYes", [263.5, 230.]));
+        let load = button("BtYes", [263.5, 230.]);
+        frame(load, true, true, false);
+        recording.calls.borrow_mut().clear();
+        let command = release_deferred(load);
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Confirm(Confirmation::Load(1))
+        );
+        assert!(!session.borrow().system_busy());
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s.starts_with("读取存档？")
+        )));
+        panel.commit(command);
         assert_eq!(
             panel.state.borrow().flow,
             Flow::Waiting(Confirmation::Load(1))
@@ -1370,7 +1552,9 @@ mod tests {
         let option = center(settings.rect("BtnSeq2"));
         frame(option, true, true, false);
         assert_eq!(panel.game.gameplay_setting(1), 0);
-        frame(option, false, false, true);
+        let command = release_deferred(option);
+        assert_eq!(panel.game.gameplay_setting(1), 0);
+        panel.commit(command);
         assert_eq!(panel.game.gameplay_setting(1), 1);
         let volume = panel.game.audio_volume(true);
         let slider = settings.rect(AUDIO_NAMES[0]);
@@ -1408,13 +1592,10 @@ mod tests {
         check_volume(0.5);
         frame([grab + travel * 0.1, start[1]], true, false, false);
         check_volume(0.6);
-        frame(
-            [grab + travel * 0.2, slider.y + slider.h + 10.],
-            false,
-            false,
-            true,
-        );
+        let command = release_deferred([grab + travel * 0.2, slider.y + slider.h + 10.]);
         check_volume(0.7);
+        assert_eq!(panel.state.borrow().flow, Flow::Browsing);
+        panel.commit(command);
         assert!(matches!(panel.state.borrow().flow, Flow::Feedback(_)));
         assert!(menu.cancel());
 

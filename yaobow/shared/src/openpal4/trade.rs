@@ -24,9 +24,10 @@ use crate::{
 use super::{
     comdef::{IPal4ForgingMenu, IPal4MenuShell, IPal4MenuState},
     common_dialog::{self, DialogButtons, DialogResult, MenuDialogs},
+    forging_menu::{ForgingCommand, Pal4ForgingMenu},
     gameplay::{GameplayCatalog, ShopCatalog, ShopGoodsKind},
     menu_state::Pal4MenuState,
-    native_ui::{NativeLayout, Rect},
+    native_ui::{MenuFrameContext, NativeLayout, Rect},
     session::Pal4Session,
     states::persistent_state::{PLAYER_COUNT, Pal4PersistentState},
     vm_context::Pal4VmContext,
@@ -124,6 +125,74 @@ enum TradeAction {
     Task,
 }
 
+type TaskCallback = (Rc<RefCell<ScriptModule>>, String);
+type TradeEntry = (i32, Option<u64>, usize);
+type SelectedTrade = (i32, Option<u64>);
+
+pub(super) struct TradeCommand(TradeIntent);
+
+enum TradeIntent {
+    Selector(String),
+    Back,
+    Smith(SmithCommand),
+    Answer(bool),
+    Category(i32, Option<Key>),
+    List(ListCommand),
+}
+
+struct ListCommand {
+    arrow_focus: Option<Key>,
+    select: Option<usize>,
+    steps: [Option<QuantityStep>; 2],
+    equipment: Option<u64>,
+    request: Option<ConfirmationRequest>,
+    repeat: Option<(usize, QuantityStep)>,
+}
+
+struct ConfirmationRequest {
+    mode: TradeList,
+    has_rows: bool,
+    selected: Option<SelectedTrade>,
+}
+
+struct QuantityStep {
+    id: i32,
+    delta: i32,
+    limit: i32,
+}
+
+struct TradeRows {
+    entries: Vec<TradeEntry>,
+    ends: Vec<usize>,
+    groups: Vec<i32>,
+    arrows_enabled: bool,
+}
+
+impl TradeRows {
+    fn len(&self) -> usize {
+        self.ends.last().copied().unwrap_or(self.entries.len())
+    }
+
+    fn row(&self, index: usize) -> Option<SelectedTrade> {
+        trade_row(&self.entries, &self.ends, index)
+    }
+}
+
+struct TradeListFrame {
+    controls: UiTreeFrame,
+    spins: Vec<SpinRow>,
+    spin_hover: Option<SpinTarget>,
+    scale: f32,
+    dialog: Option<TradeDialogFrame>,
+}
+
+struct TradeDialogFrame {
+    mode: DialogButtons,
+    controls: UiTreeFrame,
+    origin: [f32; 2],
+    text: String,
+}
+
 #[derive(Default)]
 struct TradeFlow {
     list: Option<TradeList>,
@@ -154,42 +223,79 @@ struct ShopSmith {
     role: i32,
 }
 
+struct SmithCommand {
+    forging: Option<ForgingCommand>,
+    role_delta: i32,
+    close: bool,
+}
+
 impl ShopSmith {
     fn enter(&mut self) {
         self.menu.reset();
         self.frame.reset_pointer();
     }
 
-    fn draw(&mut self, ui: &ComRc<IUiHost>, screen: Rect, scale: f32, pointer: UiPointer) -> bool {
+    fn draw(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        screen: Rect,
+        scale: f32,
+        pointer: UiPointer,
+    ) -> TradeIntent {
         if self.input.key_pressed(Key::Escape as i32) && !self.menu.cancel() {
-            return true;
+            return TradeIntent::Back;
         }
         let captured = self.menu.captures_input();
         self.menu.tick(self.role);
-        let direction = self.menu.paint(
-            ui.clone(),
-            screen.x,
-            screen.y,
-            scale,
-            (pointer.x - screen.x) / scale,
-            (pointer.y - screen.y) / scale,
-            pointer.down,
-            pointer.clicked,
-            pointer.released,
+        let pointer_in_menu = UiPointer {
+            x: (pointer.x - screen.x) / scale,
+            y: (pointer.y - screen.y) / scale,
+            wheel: ui.mouse_wheel(),
+            down: pointer.down,
+            clicked: pointer.clicked,
+            released: pointer.released,
+            ..UiPointer::default()
+        };
+        let (result, forging) = self.menu.inner::<Pal4ForgingMenu>().paint_screen(
+            MenuFrameContext {
+                ui,
+                origin: [screen.x, screen.y],
+                scale,
+                pointer: pointer_in_menu,
+                clock: 0.,
+            },
+            pointer_in_menu,
             self.role,
+            #[cfg(feature = "agent")]
+            None,
         );
-        if direction != 0 {
-            self.role = self.shell.next_role(self.role, direction);
-        }
         let frame_pointer = if captured || self.menu.captures_input() {
             UiPointer::default()
         } else {
             pointer
         };
-        self.frame
+        let close = self
+            .frame
             .render(ui, [screen.x, screen.y], scale, frame_pointer)
             .into_iter()
-            .any(|event| matches!(event, UiEvent::Clicked { name, .. } if name == "btnClose"))
+            .any(|event| matches!(event, UiEvent::Clicked { name, .. } if name == "btnClose"));
+        TradeIntent::Smith(SmithCommand {
+            forging,
+            close,
+            role_delta: result.role_delta(),
+        })
+    }
+
+    fn commit(&mut self, command: SmithCommand) -> bool {
+        if let Some(command) = command.forging {
+            self.menu
+                .inner::<Pal4ForgingMenu>()
+                .commit(self.role, command);
+        }
+        if command.role_delta != 0 {
+            self.role = self.shell.next_role(self.role, command.role_delta);
+        }
+        command.close && !self.menu.captures_input()
     }
 }
 
@@ -321,7 +427,7 @@ impl HeldSpin {
 pub(super) struct TradeWindow {
     shops: ShopCatalog,
     shop: String,
-    callback: Option<(Rc<RefCell<ScriptModule>>, String)>,
+    callback: Option<TaskCallback>,
     flow: TradeFlow,
     _layouts: [ComRc<IUiLayoutHandle>; 2],
     selector: UiTree,
@@ -521,10 +627,7 @@ impl TradeWindow {
         }
     }
 
-    pub(super) fn selector_click(
-        &mut self,
-        name: &str,
-    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+    pub(super) fn selector_click(&mut self, name: &str) -> Option<TaskCallback> {
         if self.closed()
             || self.flow.list.is_some()
             || !self
@@ -718,7 +821,7 @@ impl TradeWindow {
         self.open_dialog(TradeDialog::Notice(message));
     }
 
-    fn draw_dialog(
+    fn prepare_dialog(
         &mut self,
         ui: &ComRc<IUiHost>,
         screen: Rect,
@@ -726,7 +829,7 @@ impl TradeWindow {
         pointer: UiPointer,
         key: Option<Key>,
         catalog: &GameplayCatalog,
-    ) -> Option<bool> {
+    ) -> Option<(TradeDialogFrame, Option<TradeIntent>)> {
         let (string, confirm) = match self.dialog.as_ref()? {
             TradeDialog::Confirm(_) => (0x2c, true),
             TradeDialog::Notice(id) => (*id, false),
@@ -736,11 +839,11 @@ impl TradeWindow {
         } else {
             DialogButtons::Ok
         };
-        let [x, y] = dialog_origin(screen, scale, confirm);
-        let result = self
+        let origin = dialog_origin(screen, scale, confirm);
+        let (controls, result) = self
             .dialogs
             .get_mut(mode)
-            .run_pointer_frame(ui, [x, y], scale, pointer);
+            .resolve_pointer(ui, origin, scale, pointer);
         let fallback = match string {
             0x2c => "确定交易？",
             0x76 | 0x77 => "未选择交易数量。",
@@ -751,7 +854,29 @@ impl TradeWindow {
         let text = catalog
             .game_strings
             .get(&string)
-            .map_or(fallback, String::as_str);
+            .map_or(fallback, String::as_str)
+            .to_owned();
+        let action = if key == Some(Key::Escape) || !confirm && key == Some(Key::Enter) {
+            Some(false)
+        } else {
+            result.map(|answer| answer == DialogResult::Yes)
+        };
+        Some((
+            TradeDialogFrame {
+                mode,
+                controls,
+                origin,
+                text,
+            },
+            action.map(TradeIntent::Answer),
+        ))
+    }
+
+    fn present_dialog(&self, ui: &ComRc<IUiHost>, scale: f32, dialog: &TradeDialogFrame) {
+        let [x, y] = dialog.origin;
+        self.dialogs
+            .get(dialog.mode)
+            .present(ui, &dialog.controls, None);
         ui.text_at_native(
             0,
             x + 22. * scale,
@@ -763,24 +888,17 @@ impl TradeWindow {
             1.,
             1.,
             1.,
-            text,
+            &dialog.text,
         );
-        if key == Some(Key::Escape) {
-            return Some(false);
-        }
-        if !confirm && key == Some(Key::Enter) {
-            return Some(false);
-        }
-        result.map(|answer| answer == DialogResult::Yes)
     }
 
-    pub(super) fn draw(
+    pub(super) fn paint_screen(
         &mut self,
         ui: &ComRc<IUiHost>,
         imgui: &imgui::Ui,
         session: &Rc<RefCell<Pal4Session>>,
         globals: &[u32],
-    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+    ) -> Option<TradeCommand> {
         use imgui::MouseButton::Left;
         let [x, y] = imgui.io().mouse_pos;
         let pointer = UiPointer {
@@ -803,10 +921,10 @@ impl TradeWindow {
         ]
         .into_iter()
         .find_map(|(key, raw)| imgui.is_key_pressed_no_repeat(raw).then_some(key));
-        self.draw_input(ui, session, globals, pointer, key, imgui.io().delta_time)
+        self.paint_input(ui, session, globals, pointer, key, imgui.io().delta_time)
     }
 
-    fn draw_input(
+    fn paint_input(
         &mut self,
         ui: &ComRc<IUiHost>,
         session: &Rc<RefCell<Pal4Session>>,
@@ -814,7 +932,7 @@ impl TradeWindow {
         pointer: UiPointer,
         key: Option<Key>,
         delta: f32,
-    ) -> Option<(Rc<RefCell<ScriptModule>>, String)> {
+    ) -> Option<TradeCommand> {
         if self.closed() {
             return None;
         }
@@ -827,20 +945,33 @@ impl TradeWindow {
                 let UiEvent::Clicked { name, .. } = event else {
                     continue;
                 };
-                return self.selector_click(&name);
+                return Some(TradeCommand(TradeIntent::Selector(name)));
             }
             return None;
         };
         if mode == TradeList::Smith {
-            if let Some(smith) = &mut self.smith
-                && smith.draw(ui, screen, scale, pointer)
-            {
-                self.close_child();
-            }
-            return None;
+            return self
+                .smith
+                .as_mut()
+                .map(|smith| TradeCommand(smith.draw(ui, screen, scale, pointer)));
         }
 
         let mut session = session.borrow_mut();
+        let rows = self.prepare_rows(mode, &mut session, globals);
+        let (frame, command) = self.prepare_list(
+            ui, screen, scale, pointer, key, delta, mode, &rows, &session,
+        );
+        drop(session);
+        self.present_list(ui, &frame);
+        command.map(TradeCommand)
+    }
+
+    fn prepare_rows(
+        &mut self,
+        mode: TradeList,
+        session: &mut Pal4Session,
+        globals: &[u32],
+    ) -> TradeRows {
         let catalog = session.catalog();
         let mut entries: Vec<_> = match mode {
             TradeList::Buy(kind) => self
@@ -1012,6 +1143,27 @@ impl TradeWindow {
         if let Some(node) = self.child.node_by_name_mut("StaticNeedMoney") {
             node.set_caption(property_mode.then(|| total.to_string()));
         }
+        TradeRows {
+            entries,
+            ends: row_ends,
+            groups,
+            arrows_enabled,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_list(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        screen: Rect,
+        scale: f32,
+        pointer: UiPointer,
+        key: Option<Key>,
+        delta: f32,
+        mode: TradeList,
+        rows: &TradeRows,
+        session: &Pal4Session,
+    ) -> (TradeListFrame, Option<TradeIntent>) {
         let dialog_was_open = self.dialog.is_some();
         let child_pointer = if dialog_was_open {
             UiPointer::disabled()
@@ -1022,8 +1174,8 @@ impl TradeWindow {
         let (frame, events) = self
             .child
             .update_frame(ui, origin, [scale; 2], child_pointer, None);
-        let spins = if property_mode {
-            self.prepare_spins(&frame, mode, &entries, session.state())
+        let spins = if mode.has_quantities() {
+            self.prepare_spins(&frame, mode, &rows.entries, session.state())
         } else {
             Vec::new()
         };
@@ -1033,43 +1185,91 @@ impl TradeWindow {
                 ui.play_sound(*sound_id);
             }
         }
-        self.child.paint_frame(ui, &frame);
-        for spin in &spins {
-            spin.paint(ui, scale, spin_hover);
+        let mut frame = TradeListFrame {
+            controls: frame,
+            spins,
+            spin_hover,
+            scale,
+            dialog: None,
+        };
+        if let Some((dialog, action)) =
+            self.prepare_dialog(ui, screen, scale, pointer, key, &session.catalog())
+        {
+            frame.dialog = Some(dialog);
+            return (frame, action);
         }
+        let action = self.resolve_list(
+            child_pointer,
+            origin,
+            scale,
+            spin_hover,
+            events,
+            key,
+            delta,
+            mode,
+            rows,
+            session.state(),
+        );
+        (frame, Some(action))
+    }
+
+    fn present_list(&self, ui: &ComRc<IUiHost>, frame: &TradeListFrame) {
+        self.child.paint_frame(ui, &frame.controls);
+        for spin in &frame.spins {
+            spin.paint(ui, frame.scale, frame.spin_hover);
+        }
+        if let Some(dialog) = &frame.dialog {
+            self.present_dialog(ui, frame.scale, dialog);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_list(
+        &mut self,
+        child_pointer: UiPointer,
+        origin: [f32; 2],
+        scale: f32,
+        spin_hover: Option<SpinTarget>,
+        events: Vec<UiEvent>,
+        key: Option<Key>,
+        delta: f32,
+        mode: TradeList,
+        rows: &TradeRows,
+        state: &Pal4PersistentState,
+    ) -> TradeIntent {
+        let property_mode = mode.has_quantities();
+        let mut arrow_focus = self.arrow_focus;
         if child_pointer.clicked
             && self
                 .child
                 .screen_rect(self.list_id, origin, scale)
                 .is_some_and(|rect| rect.contains(child_pointer.x, child_pointer.y))
         {
-            self.arrow_focus = None;
-        }
-        if dialog_was_open {
-            if let Some(yes) = self.draw_dialog(ui, screen, scale, pointer, key, &catalog) {
-                self.answer_dialog(yes, &catalog, session.state_mut(), globals);
-            }
-            return None;
+            arrow_focus = None;
         }
         if child_pointer.clicked {
             self.held_spin = spin_hover.map(HeldSpin::new);
         }
+        let mut steps = [None, None];
         if (child_pointer.released || !child_pointer.down)
             && let Some(held) = self.held_spin.take()
             && child_pointer.released
             && spin_hover == Some(held.target)
         {
             let SpinTarget { id, delta, .. } = held.target;
-            self.arrow_focus = None;
-            self.step_quantity(id, delta, quantity_limit(mode, session.state(), id));
+            arrow_focus = None;
+            steps[0] = Some(QuantityStep {
+                id,
+                delta,
+                limit: quantity_limit(mode, state, id),
+            });
         }
         let mut request = false;
         let mut filter_step = None;
         for event in events {
             match event {
                 UiEvent::Clicked { name, .. } if name == "BtnClose" || name == "BtnCancel" => {
-                    self.close_child();
-                    return None;
+                    return TradeIntent::Back;
                 }
                 UiEvent::Clicked { name, .. } if name == "BtnOk" => request = true,
                 UiEvent::Clicked { name, .. } if name == "BtnLeftArrow" => {
@@ -1079,7 +1279,7 @@ impl TradeWindow {
                     filter_step = Some(1);
                 }
                 UiEvent::ListSelectionChanged { name, .. } if name == "List" => {
-                    self.arrow_focus = None;
+                    arrow_focus = None;
                 }
                 UiEvent::ListActivated { name, .. } if name == "List" && !property_mode => {
                     request = true;
@@ -1087,65 +1287,136 @@ impl TradeWindow {
                 _ => {}
             }
         }
+        let mut select = None;
+        let selected = self.selected_row();
         match key {
-            Some(Key::Escape) => {
-                self.close_child();
-                return None;
-            }
+            Some(Key::Escape) => return TradeIntent::Back,
             Some(Key::Enter) => request = true,
-            Some(Key::Up) if self.arrow_focus.is_none() => match self.selected_row() {
-                Some(0) if arrows_enabled => self.arrow_focus = Some(Key::Right),
-                Some(row) if row > 0 => self.select_row(row - 1),
+            Some(Key::Up) if arrow_focus.is_none() => match selected {
+                Some(0) if rows.arrows_enabled => arrow_focus = Some(Key::Right),
+                Some(row) if row > 0 => select = Some(row - 1),
                 _ => {}
             },
-            Some(Key::Down) if self.arrow_focus.take().is_some() => self.select_row(0),
+            Some(Key::Down) if arrow_focus.take().is_some() => select = Some(0),
             Some(Key::Down) => {
-                if let Some(row) = self.selected_row().filter(|row| row + 1 < row_count) {
-                    self.select_row(row + 1);
+                if let Some(row) = selected.filter(|row| row + 1 < rows.len()) {
+                    select = Some(row + 1);
                 }
             }
-            Some(direction @ (Key::Left | Key::Right)) if self.arrow_focus.is_some() => {
-                self.arrow_focus = Some(direction);
+            Some(direction @ (Key::Left | Key::Right)) if arrow_focus.is_some() => {
+                arrow_focus = Some(direction);
             }
             Some(direction @ (Key::Left | Key::Right)) if property_mode => {
-                if let Some((id, _, _)) = self.selected_row().and_then(|row| entries.get(row)) {
+                if let Some(&(id, _, _)) = selected.and_then(|row| rows.entries.get(row)) {
                     let delta = if direction == Key::Right { 1 } else { -1 };
-                    self.step_quantity(*id, delta, quantity_limit(mode, session.state(), *id));
+                    steps[1] = Some(QuantityStep {
+                        id,
+                        delta,
+                        limit: quantity_limit(mode, state, id),
+                    });
                 }
             }
             _ => {}
         }
         if let Some(step) = filter_step
-            && arrows_enabled
-            && let Some(index) = groups
+            && rows.arrows_enabled
+            && let Some(index) = rows
+                .groups
                 .iter()
                 .position(|group| Some(*group) == self.category)
         {
-            let next = (index as isize + step).rem_euclid(groups.len() as isize) as usize;
-            self.category = Some(groups[next]);
-            self.cart.clear();
-            self.reset_selection();
-            return None;
+            let next = (index as isize + step).rem_euclid(rows.groups.len() as isize) as usize;
+            return TradeIntent::Category(rows.groups[next], arrow_focus);
         }
-        let selected = self
-            .selected_row()
-            .and_then(|row| trade_row(&entries, &row_ends, row));
-        self.selected_equipment = selected.and_then(|(_, handle)| handle);
-        if request {
-            self.request_confirmation(mode, row_count > 0, selected, session.state());
-        }
+        let selected = select.or(selected).and_then(|row| rows.row(row));
+        let mut repeat = None;
         if let Some(held) = self.held_spin.as_mut() {
             let SpinTarget {
                 row,
                 id,
                 delta: step,
             } = held.target;
-            if !property_mode || entries.get(row).is_none_or(|entry| entry.0 != id) {
+            if !property_mode || rows.entries.get(row).is_none_or(|entry| entry.0 != id) {
                 self.held_spin = None;
             } else if held.tick(delta) {
-                self.arrow_focus = None;
-                self.step_quantity(id, step, quantity_limit(mode, session.state(), id));
-                self.select_row(row);
+                repeat = Some((
+                    row,
+                    QuantityStep {
+                        id,
+                        delta: step,
+                        limit: quantity_limit(mode, state, id),
+                    },
+                ));
+            }
+        }
+        TradeIntent::List(ListCommand {
+            arrow_focus,
+            select,
+            steps,
+            equipment: selected.and_then(|(_, handle)| handle),
+            request: request.then_some(ConfirmationRequest {
+                mode,
+                has_rows: rows.len() > 0,
+                selected,
+            }),
+            repeat,
+        })
+    }
+
+    pub(super) fn commit(
+        &mut self,
+        TradeCommand(intent): TradeCommand,
+        session: &Rc<RefCell<Pal4Session>>,
+        globals: &[u32],
+    ) -> Option<TaskCallback> {
+        match intent {
+            TradeIntent::Selector(name) => return self.selector_click(&name),
+            TradeIntent::Back => self.close_child(),
+            TradeIntent::Smith(command) => {
+                if self
+                    .smith
+                    .as_mut()
+                    .is_some_and(|smith| smith.commit(command))
+                {
+                    self.close_child();
+                }
+            }
+            TradeIntent::Answer(yes) => {
+                let mut session = session.borrow_mut();
+                let catalog = session.catalog();
+                self.answer_dialog(yes, &catalog, session.state_mut(), globals);
+            }
+            TradeIntent::Category(category, arrow_focus) => {
+                self.arrow_focus = arrow_focus;
+                self.category = Some(category);
+                self.cart.clear();
+                self.reset_selection();
+            }
+            TradeIntent::List(command) => {
+                self.arrow_focus = command.arrow_focus;
+                if let Some(row) = command.select {
+                    self.select_row(row);
+                }
+                for step in command.steps.into_iter().flatten() {
+                    self.step_quantity(step.id, step.delta, step.limit);
+                }
+                self.selected_equipment = command.equipment;
+                if let Some(request) = command.request {
+                    self.request_confirmation(
+                        request.mode,
+                        request.has_rows,
+                        request.selected,
+                        session.borrow().state(),
+                    );
+                }
+                // Opening a dialog cancels the hold before a repeat can change the order.
+                if self.dialog.is_none()
+                    && let Some((row, step)) = command.repeat
+                {
+                    self.arrow_focus = None;
+                    self.step_quantity(step.id, step.delta, step.limit);
+                    self.select_row(row);
+                }
             }
         }
         None
@@ -1200,7 +1471,7 @@ mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
     use radiance::input::{Axis, AxisState, InputEngine, KeyState};
-    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
     struct NoInput;
 
@@ -1235,6 +1506,7 @@ mod tests {
         catalog: Rc<GameplayCatalog>,
         session: Rc<RefCell<Pal4Session>>,
         ui: ComRc<IUiHost>,
+        recording: Rc<RecordingUiHost>,
         globals: [u32; 34],
     }
 
@@ -1255,6 +1527,7 @@ mod tests {
                 catalog,
                 session: Rc::new(RefCell::new(session)),
                 ui,
+                recording,
                 globals: [0; 34],
             }
         }
@@ -1264,11 +1537,23 @@ mod tests {
         }
 
         fn timed_frame(&mut self, pointer: UiPointer, key: Option<Key>, delta: f32) {
-            assert!(
-                self.window
-                    .draw_input(&self.ui, &self.session, &self.globals, pointer, key, delta)
-                    .is_none()
-            );
+            if let Some(command) = self.paint(pointer, key, delta) {
+                assert!(
+                    self.window
+                        .commit(command, &self.session, &self.globals)
+                        .is_none()
+                );
+            }
+        }
+
+        fn paint(
+            &mut self,
+            pointer: UiPointer,
+            key: Option<Key>,
+            delta: f32,
+        ) -> Option<TradeCommand> {
+            self.window
+                .paint_input(&self.ui, &self.session, &self.globals, pointer, key, delta)
         }
 
         fn key(&mut self, key: Key) {
@@ -1587,7 +1872,39 @@ mod tests {
         fixture.click("BtOk");
         fixture.click("BtnOk");
         assert_eq!(fixture.money(), price);
-        fixture.click("BtYes");
+        fixture.frame(UiPointer::new(yes_pos, true, true), None);
+        let [x, y] = yes_pos;
+        fixture.recording.calls.borrow_mut().clear();
+        let command = fixture
+            .paint(
+                UiPointer {
+                    x,
+                    y,
+                    released: true,
+                    ..Default::default()
+                },
+                None,
+                0.,
+            )
+            .expect("trade confirmation release command");
+        assert!(matches!(
+            fixture.window.dialog,
+            Some(TradeDialog::Confirm(_))
+        ));
+        assert_eq!(fixture.window.cart, [(id, 1)]);
+        assert_eq!(fixture.owned(id), 98);
+        assert_eq!(fixture.money(), price);
+        let confirmation = fixture
+            .catalog
+            .game_strings
+            .get(&0x2c)
+            .map_or("确定交易？", String::as_str);
+        assert!(fixture.recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s == confirmation
+        )));
+        fixture
+            .window
+            .commit(command, &fixture.session, &fixture.globals);
         assert!(matches!(
             fixture.window.dialog,
             Some(TradeDialog::Notice(0x108))
@@ -1742,7 +2059,14 @@ mod tests {
         assert_eq!(fixture.window.selected_row(), Some(1));
         fixture.timed_frame(over_second, None, 0.05);
         assert_eq!(fixture.window.quantity(first), 1);
-        fixture.timed_frame(over_second, None, 0.125);
+        let command = fixture
+            .paint(over_second, None, 0.125)
+            .expect("held repeat command");
+        assert_eq!(fixture.window.selected_row(), Some(1));
+        assert_eq!(fixture.window.cart, [(first, 1)]);
+        fixture
+            .window
+            .commit(command, &fixture.session, &fixture.globals);
         assert_eq!(fixture.window.selected_row(), Some(0));
         assert_eq!(fixture.window.cart, [(first, 2)]);
         fixture.timed_frame(release, None, 0.25);
@@ -1959,7 +2283,43 @@ mod tests {
         trade.close_child();
         assert!(trade.cart.is_empty());
         assert!(!trade.closed());
-        let (queued_module, queued_task) = trade.selector_click("BtnTask").unwrap();
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
+        let task_button = trade.selector.node_by_name("BtnTask").unwrap().rect;
+        let [x, y] = [
+            task_button.x + task_button.width / 2.,
+            task_button.y + task_button.height / 2.,
+        ];
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        assert!(
+            trade
+                .paint_input(
+                    &ui,
+                    &session,
+                    &[],
+                    UiPointer::new([x, y], true, true),
+                    None,
+                    0.
+                )
+                .is_none()
+        );
+        let command = trade
+            .paint_input(
+                &ui,
+                &session,
+                &[],
+                UiPointer {
+                    x,
+                    y,
+                    released: true,
+                    ..Default::default()
+                },
+                None,
+                0.,
+            )
+            .expect("task release command");
+        assert!(!trade.closed());
+        let (queued_module, queued_task) = trade.commit(command, &session, &[]).unwrap();
         assert!(Rc::ptr_eq(&queued_module, &module));
         assert_eq!(queued_task, task);
         assert!(trade.closed());

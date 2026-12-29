@@ -4,14 +4,14 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiTreeFrame, UiVisual},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::nine_slice_visual;
 
 mod target_selector;
-use target_selector::{TargetAction, TargetSelector};
+use target_selector::{TargetAction, TargetFrame, TargetSelector};
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
@@ -19,6 +19,55 @@ use super::{
     inventory_list::InventoryLayers,
     native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
 };
+
+enum ItemAction {
+    Use,
+    AskDiscard,
+    ChooseTarget(i32),
+    Cancel,
+    Discard,
+    Close,
+}
+
+pub(super) struct ItemActionCommand(ItemAction);
+
+struct PopupButton {
+    bounds: Rect,
+    image: usize,
+    text: &'static str,
+    enabled: bool,
+}
+
+enum ItemActionPage {
+    Popup {
+        bounds: Rect,
+        controls: UiTreeFrame,
+        focus: i32,
+        buttons: [PopupButton; 2],
+    },
+    Targets(TargetFrame),
+    Dialog {
+        buttons: DialogButtons,
+        controls: Option<UiTreeFrame>,
+        prompt: Option<&'static str>,
+        text: String,
+    },
+}
+
+impl ItemActionPage {
+    fn blocker(&self) -> &'static str {
+        match self {
+            Self::Popup { .. } => "Item action popup",
+            Self::Targets(_) => "Target selector",
+            Self::Dialog {
+                prompt: Some(_), ..
+            } => "Discard confirmation",
+            Self::Dialog { .. } => "Item action feedback",
+        }
+    }
+}
+
+const DIALOG_ORIGIN: [f32; 2] = [263.5, 230.];
 
 struct State {
     mode: i32,
@@ -210,6 +259,30 @@ impl Pal4ItemActions {
             self.finish(state, ok, "目前无法使用");
         }
     }
+
+    fn apply_action(&self, state: &mut State, action: ItemAction) {
+        match action {
+            ItemAction::Use if state.mode == 0 => self.use_item(state),
+            ItemAction::AskDiscard if state.mode == 0 && self.game.can_discard(state.item) => {
+                self.set_mode(state, 2);
+            }
+            ItemAction::ChooseTarget(role) if state.mode == 1 => self.confirm_target(state, role),
+            ItemAction::Cancel => {
+                self.cancel_state(state);
+            }
+            ItemAction::Discard if state.mode == 2 => {
+                let ok = self.game.discard(state.item);
+                state.rebuild = ok;
+                self.finish(state, ok, "当前无法操作");
+            }
+            ItemAction::Close => {
+                self.set_mode(state, -1);
+                state.rebuild = false;
+                state.detail = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl IPal4ItemActionsImpl for Pal4ItemActions {
@@ -296,7 +369,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 .borrow_mut()
                 .tick(&self.game, &self.input, &mut state.cursor);
             if let Some(role) = role {
-                self.confirm_target(&mut state, role);
+                self.apply_action(&mut state, ItemAction::ChooseTarget(role));
             }
             return;
         }
@@ -319,12 +392,12 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         }
         if self.input.key_pressed(51) {
             if state.cursor.focus == 0 {
-                self.use_item(&mut state);
-            } else if state.cursor.focus == 1 && self.game.can_discard(state.item) {
-                self.set_mode(&mut state, 2);
+                self.apply_action(&mut state, ItemAction::Use);
+            } else if state.cursor.focus == 1 {
+                self.apply_action(&mut state, ItemAction::AskDiscard);
             }
         } else if self.input.key_pressed(0) || self.input.key_pressed(44) {
-            self.use_item(&mut state);
+            self.apply_action(&mut state, ItemAction::Use);
         }
     }
 
@@ -340,7 +413,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         press: bool,
         release: bool,
     ) {
-        self.paint_inspected(
+        let (_, command) = self.paint_screen(
             MenuFrameContext {
                 ui: &ui,
                 origin: [ox, oy],
@@ -357,6 +430,9 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             },
             None,
         );
+        if let Some(command) = command {
+            self.commit(command);
+        }
     }
 }
 
@@ -365,26 +441,25 @@ impl Pal4ItemActions {
         &self,
         frame: MenuFrameContext<'_>,
         inspection: Option<&mut InventoryLayers>,
-    ) -> Option<&'static str> {
-        if !self.active() {
-            return None;
-        }
-        let name = match self.mode() {
-            0 => "Item action popup",
-            1 => "Target selector",
-            2 => "Discard confirmation",
-            _ => "Item action feedback",
+    ) -> (Option<&'static str>, Option<ItemActionCommand>) {
+        let Some((page, action)) = self.prepare_page(frame, &mut self.state.borrow_mut()) else {
+            return (None, None);
         };
+        let name = page.blocker();
         let nodes = inspection.map(|layers| &mut layers.modal.insert((name, Vec::new())).1);
-        self.paint_inspected(frame, nodes);
-        Some(name)
+        self.present_page(frame, &page, nodes);
+        (Some(name), action.map(ItemActionCommand))
     }
 
-    fn paint_inspected(
+    pub(super) fn commit(&self, ItemActionCommand(action): ItemActionCommand) {
+        self.apply_action(&mut self.state.borrow_mut(), action);
+    }
+
+    fn prepare_page(
         &self,
         context: MenuFrameContext<'_>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
+        state: &mut State,
+    ) -> Option<(ItemActionPage, Option<ItemAction>)> {
         let MenuFrameContext {
             ui,
             origin: [ox, oy],
@@ -399,10 +474,8 @@ impl Pal4ItemActions {
                 },
             ..
         } = context;
-        let mut state = self.state.borrow_mut();
         let mode = state.mode;
         if mode == 0 {
-            let painter = context.painter();
             let panel = Rect {
                 x: state.x,
                 y: state.y,
@@ -410,7 +483,7 @@ impl Pal4ItemActions {
                 h: 66.,
             };
             let moved = state.cursor.move_pointer(x, y);
-            let buttons = [self.enabled(&state), self.game.can_discard(state.item)];
+            let buttons = [self.enabled(state), self.game.can_discard(state.item)];
             let rects = [0, 1].map(|i| Rect {
                 x: state.x + 6.,
                 y: state.y + 5. + i as f32 * 28.,
@@ -436,16 +509,8 @@ impl Pal4ItemActions {
                 state.cursor.focus = control.id as i32;
             }
             let captured = controls.iter().any(|control| control.pressed);
-            if let Some(nodes) = inspection {
-                *nodes = tree.inspect_frame(&frame);
-                for node in nodes {
-                    node.focused = node.enabled && node.id as i32 == state.cursor.focus;
-                }
-            }
-            drop(tree);
-            let art = self.art.borrow();
-            painter.visual(&art.popup_panel, panel);
-            for (i, (r, control)) in rects.into_iter().zip(controls).enumerate() {
+            let buttons = std::array::from_fn(|i| {
+                let control = controls[i];
                 let image = if !control.enabled || control.pressed {
                     2
                 } else if !captured && state.cursor.focus == i as i32 {
@@ -453,115 +518,169 @@ impl Pal4ItemActions {
                 } else {
                     0
                 };
-                if art.buttons.len() == 3 {
-                    painter.sprite(&art.buttons[image], r);
-                }
-                painter.label(
-                    Rect {
-                        x: r.x,
-                        y: r.y + 7.,
-                        w: r.w,
-                        h: 18.,
-                    },
-                    if i == 1 {
+                PopupButton {
+                    bounds: rects[i],
+                    image,
+                    text: if i == 1 {
                         "丢弃"
                     } else if state.tab == 1 {
                         "使用"
                     } else {
                         "装备"
                     },
-                    if control.enabled { 0. } else { 0.3 },
-                    true,
-                );
-            }
-            drop(art);
-            if release {
-                for event in events {
-                    if let UiEvent::Clicked { id, .. } = event {
-                        if id == 0 {
-                            self.use_item(&mut state);
-                        } else {
-                            self.set_mode(&mut state, 2);
-                        }
-                        break;
-                    }
+                    enabled: control.enabled,
                 }
-            }
-            if press && !panel.contains(x, y) {
-                self.set_mode(&mut state, -1);
-                state.rebuild = false;
-                state.detail = 0;
-            }
+            });
+            let action = if press && !panel.contains(x, y) {
+                Some(ItemAction::Close)
+            } else if release {
+                events.into_iter().find_map(|event| match event {
+                    UiEvent::Clicked { id: 0, .. } => Some(ItemAction::Use),
+                    UiEvent::Clicked { id: 1, .. } => Some(ItemAction::AskDiscard),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            Some((
+                ItemActionPage::Popup {
+                    bounds: panel,
+                    controls: frame,
+                    focus: state.cursor.focus,
+                    buttons,
+                },
+                action,
+            ))
         } else if mode == 1 {
-            let action = self.targets.borrow_mut().paint(
+            let (frame, action) = self.targets.borrow_mut().prepare(
                 context,
                 &self.game,
                 state.item,
                 &mut state.cursor,
-                inspection,
             );
-            match action {
-                Some(TargetAction::Close) => {
-                    self.cancel_state(&mut state);
-                }
-                Some(TargetAction::Choose(role)) => self.confirm_target(&mut state, role),
-                None => {}
-            }
+            let action = action.map(|action| match action {
+                TargetAction::Close => ItemAction::Cancel,
+                TargetAction::Choose(role) => ItemAction::ChooseTarget(role),
+            });
+            Some((ItemActionPage::Targets(frame), action))
         } else if mode == 2 || mode == 3 {
-            let dx = 263.5;
-            let dy = 230.;
+            let [dx, dy] = DIALOG_ORIGIN;
             let buttons = if mode == 3 {
                 DialogButtons::Ok
             } else {
                 DialogButtons::YesNo
             };
-            let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
-                dialogs.get_mut(buttons).run_pointer_frame_inspected(
-                    ui,
-                    [ox + dx * scale, oy + dy * scale],
-                    scale,
-                    context.screen_pointer(),
-                    inspection,
-                )
-            });
-            let text = Rect {
-                x: dx + 22.,
-                y: dy + 18.,
-                w: 232.,
-                h: 37.,
-            };
-            if mode == 3 {
-                context
-                    .painter()
-                    .wrapped_label(text, 0, [1.; 4], &state.message);
+            let (controls, result) =
+                self.dialogs
+                    .borrow_mut()
+                    .as_mut()
+                    .map_or((None, None), |dialogs| {
+                        let (frame, result) = dialogs.get_mut(buttons).resolve_pointer(
+                            ui,
+                            [ox + dx * scale, oy + dy * scale],
+                            scale,
+                            context.screen_pointer(),
+                        );
+                        (Some(frame), result)
+                    });
+            let (prompt, text) = if mode == 3 {
+                (None, state.message.clone())
             } else {
-                let prefix = if state.tab == 1 {
-                    "确定要丢弃所有"
-                } else {
-                    "确定要丢弃"
-                };
-                confirmation_text(
-                    context.painter(),
+                (
+                    Some(if state.tab == 1 {
+                        "确定要丢弃所有"
+                    } else {
+                        "确定要丢弃"
+                    }),
+                    self.game.item_name(state.item).to_owned(),
+                )
+            };
+            let action = match result {
+                Some(DialogResult::Yes) => Some(ItemAction::Discard),
+                Some(DialogResult::Ok) => Some(ItemAction::Close),
+                Some(DialogResult::No) => Some(ItemAction::Cancel),
+                _ => None,
+            };
+            Some((
+                ItemActionPage::Dialog {
+                    buttons,
+                    controls,
+                    prompt,
                     text,
-                    prefix,
-                    self.game.item_name(state.item),
-                );
+                },
+                action,
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn present_page(
+        &self,
+        context: MenuFrameContext<'_>,
+        page: &ItemActionPage,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        let painter = context.painter();
+        match page {
+            ItemActionPage::Popup {
+                bounds,
+                controls,
+                focus,
+                buttons,
+            } => {
+                if let Some(nodes) = inspection {
+                    *nodes = self.popup_tree.borrow().inspect_frame(controls);
+                    for node in nodes {
+                        node.focused = node.enabled && node.id as i32 == *focus;
+                    }
+                }
+                let art = self.art.borrow();
+                painter.visual(&art.popup_panel, *bounds);
+                for button in buttons {
+                    let r = button.bounds;
+                    if art.buttons.len() == 3 {
+                        painter.sprite(&art.buttons[button.image], r);
+                    }
+                    painter.label(
+                        Rect {
+                            y: r.y + 7.,
+                            h: 18.,
+                            ..r
+                        },
+                        button.text,
+                        if button.enabled { 0. } else { 0.3 },
+                        true,
+                    );
+                }
             }
-            match result {
-                Some(DialogResult::Yes) => {
-                    let ok = self.game.discard(state.item);
-                    state.rebuild = ok;
-                    self.finish(&mut state, ok, "当前无法操作");
+            ItemActionPage::Targets(frame) => {
+                self.targets.borrow().present(context, frame, inspection)
+            }
+            ItemActionPage::Dialog {
+                buttons,
+                controls,
+                prompt,
+                text,
+            } => {
+                if let (Some(dialogs), Some(controls)) = (self.dialogs.borrow().as_ref(), controls)
+                {
+                    dialogs
+                        .get(*buttons)
+                        .present(context.ui, controls, inspection);
                 }
-                Some(DialogResult::Ok) => {
-                    self.set_mode(&mut state, -1);
-                    state.rebuild = false;
-                    state.detail = 0;
+                let [dx, dy] = DIALOG_ORIGIN;
+                let bounds = Rect {
+                    x: dx + 22.,
+                    y: dy + 18.,
+                    w: 232.,
+                    h: 37.,
+                };
+                if let Some(prompt) = prompt {
+                    confirmation_text(painter, bounds, prompt, text);
+                } else {
+                    painter.wrapped_label(bounds, 0, [1.; 4], text);
                 }
-                Some(DialogResult::No) => {
-                    self.cancel_state(&mut state);
-                }
-                _ => {}
             }
         }
     }
@@ -713,7 +832,25 @@ mod tests {
         frame(discard_y, false, false, false);
         assert_eq!(menu.mode(), 0);
         frame(discard_y, true, true, false);
-        frame(discard_y, false, false, true);
+        let panel = menu.inner::<Pal4ItemActions>();
+        let (blocker, command) = panel.paint_screen(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [20., 30.],
+                scale: 1.5,
+                pointer: UiPointer {
+                    x: 120.,
+                    y: discard_y,
+                    released: true,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            None,
+        );
+        assert_eq!(blocker, Some("Item action popup"));
+        assert_eq!(menu.mode(), 0);
+        panel.commit(command.expect("discard popup release command"));
         assert_eq!(menu.mode(), 2);
         assert_eq!(game.item_quantity(DISCARDABLE), 1);
     }
@@ -832,8 +969,8 @@ mod tests {
         assert_eq!(menu.mode(), 0);
         click([120., 212.]);
         let [x, y] = target("BtnRole2");
-        let mut nodes = Vec::new();
-        panel.paint_inspected(
+        let mut layers = InventoryLayers::default();
+        let (blocker, command) = panel.paint_screen(
             MenuFrameContext {
                 ui: &ui,
                 origin: [20., 30.],
@@ -847,12 +984,35 @@ mod tests {
                 },
                 clock: 0.,
             },
-            Some(&mut nodes),
+            Some(&mut layers),
         );
+        assert_eq!(blocker, Some("Target selector"));
+        assert!(command.is_none());
+        let (_, nodes) = layers.modal.take().unwrap();
         let role = nodes.iter().find(|node| node.name == "BtnRole2").unwrap();
         assert!(role.captured && role.bounds.contains(20. + x * 1.5, 30. + y * 1.5));
         assert_eq!(game.item_quantity(3000), 1);
-        frame([x, y], false, false, true);
+        let (blocker, command) = panel.paint_screen(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [20., 30.],
+                scale: 1.5,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    released: true,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            Some(&mut layers),
+        );
+        assert_eq!(blocker, Some("Target selector"));
+        assert_eq!(layers.modal.unwrap().0, "Target selector");
+        assert_eq!(menu.mode(), 1);
+        assert_eq!(game.item_quantity(3000), 1);
+        assert_eq!(game.member_value(2, 1), hp);
+        panel.commit(command.expect("target release command"));
         assert!(!menu.active());
         assert_eq!(game.item_quantity(3000), 0);
         assert!(game.member_value(2, 1) > hp);
@@ -865,7 +1025,7 @@ mod tests {
 
         let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
         let vfs = packfs::init_virtual_fs(root, None);
-        let (menu, _) = setup();
+        let (menu, game) = setup();
         menu.install(
             None,
             None,
@@ -908,5 +1068,34 @@ mod tests {
         assert_eq!(menu.mode(), 3);
         click(ok);
         assert!(!menu.active());
+
+        menu.open(1, 0, DISCARDABLE, 100., 200., -1);
+        click([120., 240.]);
+        assert_eq!(menu.mode(), 2);
+        frame(yes, true, true, false);
+        let [x, y] = yes;
+        let (blocker, command) = panel.paint_screen(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [20., 30.],
+                scale: 1.5,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    released: true,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            None,
+        );
+        assert_eq!(blocker, Some("Discard confirmation"));
+        assert_eq!(menu.mode(), 2);
+        assert_eq!(game.item_quantity(DISCARDABLE), 1);
+        assert!(!menu.rebuild_list());
+        panel.commit(command.expect("discard release command"));
+        assert_eq!(game.item_quantity(DISCARDABLE), 0);
+        assert!(!menu.active());
+        assert!(menu.rebuild_list());
     }
 }

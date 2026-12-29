@@ -1956,7 +1956,9 @@ impl IUiLayerImpl for OpenPAL4Director {
                 let session = vm.vm_context.session_handle();
                 let ui_manager = vm.vm_context.ui.clone();
                 if let Some(window) = vm.vm_context.trade.as_mut() {
-                    let callback = window.draw(&ui, ui_manager.ui(), &session, &globals);
+                    let callback = window
+                        .paint_screen(&ui, ui_manager.ui(), &session, &globals)
+                        .and_then(|command| window.commit(command, &session, &globals));
                     if let Some((module, name)) = callback
                         && !vm.start_task_script(module, &name)
                     {

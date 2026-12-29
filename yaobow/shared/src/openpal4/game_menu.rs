@@ -981,13 +981,12 @@ impl Pal4GameMenu {
                 .inner::<super::menu_shell::Pal4MenuShell>()
                 .cancel_preview_gesture();
             self.toolbar.borrow_mut().reset();
-            self.system
-                .inner::<super::system_menu::Pal4SystemMenu>()
-                .paint_screen(
-                    frame,
-                    #[cfg(feature = "agent")]
-                    collector.as_mut(),
-                );
+            let system = self.system.inner::<super::system_menu::Pal4SystemMenu>();
+            let command = system.paint_screen(
+                frame,
+                #[cfg(feature = "agent")]
+                collector.as_mut(),
+            );
             #[cfg(feature = "agent")]
             if let Some(collector) = collector
                 && let Some(agent) = agent_inspection.borrow_mut().as_mut()
@@ -997,6 +996,9 @@ impl Pal4GameMenu {
                 } else {
                     agent.clear_frame();
                 }
+            }
+            if self.game.field_save_active() {
+                system.commit(command);
             }
             self.sync(&mut state);
             state.mouse = down;
@@ -1161,6 +1163,8 @@ impl Pal4GameMenu {
             } else {
                 (screen, pointer)
             };
+            let mut forging_command = None;
+            let mut system_command = None;
             let result = match tab {
                 6 => {
                     let result = if portable {
@@ -1168,15 +1172,16 @@ impl Pal4GameMenu {
                     } else {
                         MenuScreenResult::default()
                     };
-                    self.system
-                        .inner::<super::system_menu::Pal4SystemMenu>()
-                        .paint_in_menu(
-                            help_routed_screen,
-                            modal_pointer,
-                            #[cfg(feature = "agent")]
-                            collector.as_mut(),
-                        );
-                    self.sync(&mut state);
+                    system_command = Some(
+                        self.system
+                            .inner::<super::system_menu::Pal4SystemMenu>()
+                            .paint_in_menu(
+                                help_routed_screen,
+                                modal_pointer,
+                                #[cfg(feature = "agent")]
+                                collector.as_mut(),
+                            ),
+                    );
                     result
                 }
                 3 => self
@@ -1188,16 +1193,20 @@ impl Pal4GameMenu {
                         #[cfg(feature = "agent")]
                         collector.as_mut(),
                     ),
-                4 => self
-                    .forging
-                    .inner::<super::forging_menu::Pal4ForgingMenu>()
-                    .paint_screen(
-                        screen,
-                        modal_pointer,
-                        state.role,
-                        #[cfg(feature = "agent")]
-                        collector.as_mut(),
-                    ),
+                4 => {
+                    let (result, command) = self
+                        .forging
+                        .inner::<super::forging_menu::Pal4ForgingMenu>()
+                        .paint_screen(
+                            screen,
+                            modal_pointer,
+                            state.role,
+                            #[cfg(feature = "agent")]
+                            collector.as_mut(),
+                        );
+                    forging_command = command;
+                    result
+                }
                 5 => self
                     .mission
                     .inner::<super::mission_menu::Pal4MissionMenu>()
@@ -1228,7 +1237,7 @@ impl Pal4GameMenu {
                     .borrow()
                     .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
             }
-            let item_modal = self
+            let (item_modal, item_command) = self
                 .actions
                 .inner::<super::item_actions::Pal4ItemActions>()
                 .paint_screen(
@@ -1275,6 +1284,27 @@ impl Pal4GameMenu {
                     collector.publish(agent);
                 }
                 // Commit control actions only after painting and inspecting the old model.
+                if let Some(command) = item_command {
+                    self.actions
+                        .inner::<super::item_actions::Pal4ItemActions>()
+                        .commit(command);
+                }
+                if let Some(command) = system_command {
+                    self.system
+                        .inner::<super::system_menu::Pal4SystemMenu>()
+                        .commit(command);
+                    self.sync(&mut state);
+                }
+                if self.game.active_tab() != tab {
+                    state.mouse = down;
+                    state.pointer = [x, y];
+                    return;
+                }
+                if let Some(command) = forging_command {
+                    self.forging
+                        .inner::<super::forging_menu::Pal4ForgingMenu>()
+                        .commit(state.role, command);
+                }
                 if let Some(controls) = controls {
                     self.apply_inventory_controls(
                         &mut state,

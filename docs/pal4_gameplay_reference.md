@@ -184,6 +184,11 @@ strictly positive property quantities enter its batch. A successful
 property order rebuilds its rows and clears the quantities; rejecting or
 declining it does not consume the order.
 
+Yaobow paints the prepared Trade list and any open dialog before committing
+cart changes or a transaction. The confirmation release therefore still shows
+the old balance and cart; the success or failure notice appears on the next
+frame. Held quantity repeats keep their original delay and row ownership.
+
 The property cell wrapper follows `+0x1a8` to its spin control, where
 `+0x1b8` holds the selected quantity (`0x4b15d0`). It starts at zero, with
 bounds `[0, 99 - owned]` when buying (`0x49529d`), or `[0, owned]` when
@@ -862,12 +867,19 @@ hover brushes, separators, and labels. Mission keeps its 27-pixel rows and
 separate selection brush. Help keeps its 24-pixel rows, uses the hover brush
 for selection, and indents labels when an unread icon is present.
 Forging and Inventory share table headers, column dividers, and row brushes.
-Forging retains its mode-specific columns and unavailable-recipe tint;
+Forging retains its mode-specific columns and unavailable-recipe tint.
+Its prepared page and dialog are painted and inspected before the host
+commits pointer commands. A release therefore shows the old mode or
+confirmation, and Smithery rechecks the equipment instance before spending.
+Keyboard confirmation still runs during the input tick.
 Inventory retains pixel-aligned columns and draws all row separators before
 selection and item text. System's regular and portable save browsers share
 one slot window for row identities, clipped hit bounds, and painting. Save
 cards keep their 91-pixel pitch, portraits, and thumbnails, and the title
-load browser uses the same drawing primitives.
+load browser uses the same drawing primitives. System paints and inspects
+the prepared save rows, settings, and confirmation before committing pointer
+commands, including for field saves. Slider gain previews remain live through
+the release sample; writing the audio settings happens after presentation.
 
 Status prepares the visible party cards from the same retained frame used
 for inspection. Its labels keep the authored font, color, alignment, and
@@ -3241,9 +3253,10 @@ paints their retail artwork, plus the active modal. An inventory row drag
 cannot light up a toolbar button or category it crosses. A modal blocks
 pointer feedback without clearing the selected tab or category. The
 item-action popup, party target selector, and discard/feedback dialogs
-also show their interactive nodes,
-including focus and capture, from the frame actually painted. On the frame
-that changes modes, the painted modal can differ from the newly active one.
+also show their interactive nodes, including focus and capture, from the
+frame actually painted. The menu publishes that frame before applying the
+popup or dialog action, so the release still shows the outgoing modal and
+its pre-transaction values. Keyboard actions still run during the input tick.
 Item details and the preview show their item IDs separately as custom paint,
 not retained nodes. Help and portable save are identified as blockers only. The inspector is
 off by default and does not handle input.
