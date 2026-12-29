@@ -150,7 +150,7 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 menu inspection
 
-Start PAL4 with the agent server, then open Items, Equipment, or Magic. The API
+Start PAL4 with the agent server, then open Items, Equipment, Magic, or Forging. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -164,6 +164,12 @@ requests.
    `magic` layer and the shared toolbar in `toolbar`. `selected` marks both
    the active category and the spell-name or stunt row whose details are
    displayed. Magic row binding keys change with the active role or skill.
+   Forging (tab 4) reports mode buttons, recipe and equipment rows,
+   scrollbars, and the action button in `forging`. Recipe rows are clipped
+   to the list viewport and their bindings change as they scroll. A visible
+   confirmation or feedback dialog appears in `forging_dialog` and blocks
+   body input. Selection changes and dialog opening appear on the next
+   painted frame; a dialog remains in the snapshot on its dismissal frame.
    Inventory uses `rows`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
    IDs are scoped to their layers. Disabled but visible nodes can still

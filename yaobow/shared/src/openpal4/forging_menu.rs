@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiPointer, UiRect, UiTree},
+    ui::{ControlKind, UiBoundList, UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -14,7 +14,7 @@ use crate::loaders::cegui::ui_tree::{
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{ListChrome, NativeLayout, Rect, Sprite},
+    native_ui::{ListChrome, NativeLayout, Rect, Sprite, hit_button},
     ui_action::ui_action,
 };
 
@@ -26,6 +26,43 @@ const HEADER_LABELS: [&str; 5] = [
     "xuyaolingxu",
 ];
 const MODES: [&str; 3] = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
+const RECIPE_ROW: u32 = 0x10000;
+const EQUIPMENT_ROW: u32 = 0x20000;
+const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
+
+enum ForgingAction {
+    Mode(i32),
+    Role(i32),
+    Recipe(i32),
+    Equipment(i32),
+    Activate,
+}
+
+#[derive(Default)]
+pub(super) struct ForgingInspection {
+    pub controls: Vec<UiNodeInspection>,
+    pub modal: Option<(&'static str, Vec<UiNodeInspection>)>,
+}
+
+fn list_body(list: Rect) -> Rect {
+    Rect {
+        x: list.x + 2.,
+        y: list.y + 28.,
+        w: (list.w - 34.).max(0.),
+        h: (list.h - 30.).max(0.),
+    }
+}
+
+fn row_bounds(body: Rect, row: i32, scroll: f32) -> UiRect {
+    let top = body.y + row as f32 * 27. - scroll;
+    let y = top.max(body.y);
+    UiRect::new(
+        body.x,
+        y,
+        body.w,
+        ((top + 27.).min(body.y + body.h) - y).max(0.),
+    )
+}
 
 struct State {
     mode: i32,
@@ -34,7 +71,9 @@ struct State {
     scroll: f32,
     hovered_rx: i32,
     hovered_eq: i32,
-    held: i32,
+    role: Option<i32>,
+    activation: Option<(i32, i32, i32, Option<u64>)>,
+    activation_version: u64,
     pending: i32,
     feedback: String,
 }
@@ -48,7 +87,9 @@ impl Default for State {
             scroll: 0.,
             hovered_rx: -1,
             hovered_eq: -1,
-            held: -1,
+            role: None,
+            activation: None,
+            activation_version: 0,
             pending: 0,
             feedback: String::new(),
         }
@@ -60,6 +101,7 @@ pub(crate) struct Pal4ForgingMenu {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
+    recipes: RefCell<UiBoundList>,
     dialogs: RefCell<Option<MenuDialogs>>,
     chrome: RefCell<ListChrome>,
     headers: RefCell<[Sprite; 5]>,
@@ -78,6 +120,7 @@ impl Pal4ForgingMenu {
             input,
             layout: RefCell::new(None),
             tree: RefCell::new(None),
+            recipes: RefCell::new(UiBoundList::new([])),
             dialogs: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
@@ -110,7 +153,6 @@ impl Pal4ForgingMenu {
             self.game.forge(id);
         } else if state.mode == 1 {
             self.reset_capture();
-            state.held = -1;
             state.pending = id;
         } else {
             self.game.apply_smith(role, state.equip, id);
@@ -132,7 +174,6 @@ impl Pal4ForgingMenu {
         }
         state.pending = 0;
         state.feedback.clear();
-        state.held = -1;
         self.reset_capture();
         true
     }
@@ -143,25 +184,6 @@ impl Pal4ForgingMenu {
         if id > 0 && !self.game.apply_smith(role, state.equip, id) {
             state.feedback = "锻造失败。".into();
         }
-    }
-
-    fn hit(
-        state: &mut State,
-        key: i32,
-        rect: Rect,
-        enabled: bool,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        if !enabled {
-            return false;
-        }
-        if press && rect.contains(x, y) {
-            state.held = key;
-        }
-        release && state.held == key && rect.contains(x, y)
     }
 
     fn visible(&self, id: i32, mode: i32, has_eq_caption: bool) -> bool {
@@ -182,33 +204,43 @@ impl Pal4ForgingMenu {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_layout(
+    fn prepare_layout(
         &self,
         ui: &ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
+        origin: [f32; 2],
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        pointer: UiPointer,
         can_act: bool,
         has_eq_caption: bool,
-        mode: i32,
+        state: &mut State,
+        role: i32,
         rx_list: Rect,
-        rx_content: f32,
-        rx_scroll: f32,
+        count: i32,
         eq_list: Rect,
-    ) -> Vec<UiEvent> {
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> Option<ForgingAction> {
         let mut tree_guard = self.tree.borrow_mut();
-        let Some(tree) = tree_guard.as_mut() else {
-            return Vec::new();
-        };
-        for node in tree.roots_mut() {
-            if node.name == "__rx_scrollbar" || node.name == "__eq_scrollbar" {
-                continue;
-            }
+        let tree = tree_guard.as_mut()?;
+        let mode = state.mode;
+        let handles = self
+            .game
+            .inner::<super::menu_state::Pal4MenuState>()
+            .equipped_handles(role);
+        let activation = (
+            mode,
+            state.equip,
+            self.game.prescription_id(mode, state.selected),
+            handles[state.equip as usize],
+        );
+        if state.activation != Some(activation) {
+            state.activation = Some(activation);
+            state.activation_version = state.activation_version.wrapping_add(1);
+        }
+        for node in tree
+            .roots_mut()
+            .iter_mut()
+            .take_while(|node| node.id < RECIPE_ROW)
+        {
             node.visible = self.visible(node.id as i32, mode, has_eq_caption);
             let mut enabled = true;
             let mut sel = false;
@@ -218,6 +250,7 @@ impl Pal4ForgingMenu {
             }
             if node.name == "anniu1" {
                 enabled = can_act;
+                node.binding_key = Some(state.activation_version);
             }
             node.enabled = enabled;
             if let ControlKind::Button { selected, .. } = &mut node.kind {
@@ -229,8 +262,8 @@ impl Pal4ForgingMenu {
             "__rx_scrollbar",
             UiRect::new(rx_list.x + rx_list.w - 34., rx_list.y, 34., rx_list.h),
             (rx_list.h - 26.).max(1.),
-            rx_content,
-            rx_scroll,
+            count as f32 * 27.,
+            state.scroll,
             rx_list.w > 34. && rx_list.h > 58.,
         );
         sync_pal4_scrollbar(
@@ -242,15 +275,107 @@ impl Pal4ForgingMenu {
             0.,
             mode > 0 && eq_list.w > 34. && eq_list.h > 58.,
         );
-        let pointer = UiPointer {
-            x: ox + x * scale,
-            y: oy + y * scale,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
-        };
-        tree.render(ui, [ox, oy], scale, pointer)
+        let eq_body = list_body(eq_list);
+        for (slot, handle) in handles.into_iter().enumerate() {
+            let id = self.game.equipped_item(role, slot as i32);
+            let node = tree
+                .node_mut(EQUIPMENT_ROW + slot as u32)
+                .expect("installed equipment row");
+            node.rect = row_bounds(eq_body, slot as i32, 0.);
+            node.visible = mode > 0 && id > 0 && node.rect.width > 0. && node.rect.height > 0.;
+            node.binding_key = node
+                .visible
+                .then(|| handle.unwrap_or((1 << 63) | id as u64));
+            node.set_selected(state.equip == slot as i32);
+        }
+        let rx_body = list_body(rx_list);
+        let first = self.bind_recipes(tree, rx_body, state, count);
+        let (frame, events) = tree.update_frame(
+            ui,
+            origin,
+            [scale; 2],
+            UiPointer {
+                x: origin[0] + pointer.x * scale,
+                y: origin[1] + pointer.y * scale,
+                wheel: 0.,
+                ..pointer
+            },
+            None,
+        );
+        state.hovered_eq = -1;
+        state.hovered_rx = -1;
+        for node in tree
+            .roots()
+            .iter()
+            .filter(|node| (RECIPE_ROW..EQUIPMENT_ROW + 6).contains(&node.id))
+        {
+            if frame.root_control_state(node).hovered {
+                if node.id >= EQUIPMENT_ROW {
+                    state.hovered_eq = (node.id - EQUIPMENT_ROW) as i32;
+                } else {
+                    state.hovered_rx = first + (node.id - RECIPE_ROW) as i32;
+                }
+            }
+        }
+        let mut action = None;
+        for event in events {
+            match event {
+                UiEvent::Clicked { id, name, .. } if pointer.released => {
+                    action = match name.as_str() {
+                        "ButtonLeft" if mode > 0 => Some(ForgingAction::Role(-1)),
+                        "ButtonRight" if mode > 0 => Some(ForgingAction::Role(1)),
+                        "anniu1" => Some(ForgingAction::Activate),
+                        _ if (EQUIPMENT_ROW..EQUIPMENT_ROW + 6).contains(&id) => {
+                            Some(ForgingAction::Equipment((id - EQUIPMENT_ROW) as i32))
+                        }
+                        _ if (RECIPE_ROW..EQUIPMENT_ROW).contains(&id) => {
+                            Some(ForgingAction::Recipe(first + (id - RECIPE_ROW) as i32))
+                        }
+                        _ => MODES
+                            .iter()
+                            .position(|button| *button == name)
+                            .map(|mode| ForgingAction::Mode(mode as i32)),
+                    };
+                }
+                UiEvent::ScrollChanged {
+                    id: RECIPE_SCROLLBAR,
+                    value,
+                    ..
+                } => {
+                    state.scroll = value;
+                    self.clamp(state);
+                    self.bind_recipes(tree, rx_body, state, count);
+                }
+                _ => {}
+            }
+        }
+        tree.paint_frame(ui, &frame);
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(&frame);
+        }
+        action
+    }
+
+    fn bind_recipes(&self, tree: &mut UiTree, body: Rect, state: &State, count: i32) -> i32 {
+        let first = (state.scroll / 27.).floor() as i32;
+        let end = (((state.scroll + body.h) / 27.).ceil() as i32).min(count);
+        self.recipes
+            .borrow()
+            .bind_range(tree, first as usize..end as usize, |tree, row| {
+                let node = tree.node_mut(row.control).expect("installed recipe row");
+                let index = row.item.map(|item| item as i32).unwrap_or(-1);
+                let id = if index >= 0 {
+                    self.game.prescription_id(state.mode, index)
+                } else {
+                    0
+                };
+                node.rect = row_bounds(body, index, state.scroll);
+                node.visible = id > 0 && node.rect.width > 0. && node.rect.height > 0.;
+                node.set_selected(state.selected == index);
+                node.visible
+                    .then_some((state.mode as u64) << 32 | id as u64)
+            });
+        first
     }
 
     fn clamp(&self, state: &mut State) {
@@ -403,13 +528,10 @@ impl Pal4ForgingMenu {
         ox: f32,
         oy: f32,
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        pointer: UiPointer,
         role: i32,
         state: &mut State,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         let dx = 263.5;
         let dy = 230.;
@@ -431,17 +553,18 @@ impl Pal4ForgingMenu {
             DialogButtons::YesNo
         };
         let pointer = UiPointer {
-            x: ox + x * scale,
-            y: oy + y * scale,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
+            x: ox + pointer.x * scale,
+            y: oy + pointer.y * scale,
+            ..pointer
         };
         let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
-            dialogs
-                .get_mut(mode)
-                .run_pointer_frame(ui, [left, top], scale, pointer)
+            dialogs.get_mut(mode).run_pointer_frame_inspected(
+                ui,
+                [left, top],
+                scale,
+                pointer,
+                inspection,
+            )
         });
         let message = if state.pending == 0 {
             state.feedback.clone()
@@ -472,9 +595,6 @@ impl Pal4ForgingMenu {
             }
             _ => {}
         }
-        if !down {
-            state.held = -1;
-        }
     }
 
     fn paint_tab(
@@ -483,15 +603,11 @@ impl Pal4ForgingMenu {
         ox: f32,
         oy: f32,
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        pointer: UiPointer,
         role: i32,
         state: &mut State,
-    ) -> i32 {
-        let mut role_delta = 0;
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> (i32, i32) {
         let art = self.art();
         let count = self.game.prescription_count(state.mode);
         if state.selected >= count {
@@ -499,6 +615,11 @@ impl Pal4ForgingMenu {
         }
         let selected = if count > 0 {
             self.game.prescription_id(state.mode, state.selected)
+        } else {
+            0
+        };
+        let product = if state.mode == 0 && selected > 0 {
+            self.game.prescription_product(selected)
         } else {
             0
         };
@@ -550,49 +671,26 @@ impl Pal4ForgingMenu {
         }
         let rx_list = art.rect("ListPrescription");
         let eq_list = art.rect("ListEquipment");
-        let mut action_clicked = false;
-        for event in self.draw_layout(
+        if rx_list.contains(pointer.x, pointer.y) && pointer.wheel != 0. {
+            state.scroll -= pointer.wheel * ((rx_list.h - 26.) * 0.1).max(1.);
+        }
+        self.clamp(state);
+        let action = self.prepare_layout(
             ui,
-            ox,
-            oy,
+            [ox, oy],
             scale,
-            x,
-            y,
-            down,
-            press,
-            release,
+            pointer,
             can_act,
             has_eq_caption,
-            state.mode,
+            state,
+            role,
             rx_list,
-            count as f32 * 27.,
-            state.scroll,
+            count,
             eq_list,
-        ) {
-            match event {
-                UiEvent::Clicked { name, .. } => match name.as_str() {
-                    "ButtonLeft" if state.mode > 0 => role_delta = -1,
-                    "ButtonRight" if state.mode > 0 => role_delta = 1,
-                    "anniu1" => action_clicked = true,
-                    other => {
-                        if let Some(m) = MODES.iter().position(|button| *button == other) {
-                            state.mode = m as i32;
-                            state.selected = 0;
-                            state.scroll = 0.;
-                            state.hovered_rx = -1;
-                            state.hovered_eq = -1;
-                        }
-                    }
-                },
-                UiEvent::ScrollChanged { name, value, .. } if name == "__rx_scrollbar" => {
-                    state.scroll = value;
-                    self.clamp(state);
-                }
-                _ => {}
-            }
-        }
+            inspection,
+        );
         if state.mode == 0 && selected > 0 {
-            let prod = self.game.prescription_product(selected);
+            let prod = product;
             if prod > 0 {
                 let cap = art.rect("StaticEquipmentCaption");
                 if cap.w > 0. && cap.h > 0. {
@@ -623,41 +721,8 @@ impl Pal4ForgingMenu {
                 oy,
                 scale,
             );
-            let body = Rect {
-                x: eq_list.x + 2.,
-                y: eq_list.y + 28.,
-                w: (eq_list.w - 34.).max(0.),
-                h: (eq_list.h - 30.).max(0.),
-            };
+            let body = list_body(eq_list);
             if body.w > 0. && body.h > 0. {
-                state.hovered_eq = -1;
-                for slot in 0..6 {
-                    let id = self.game.equipped_item(role, slot);
-                    if id <= 0 {
-                        continue;
-                    }
-                    let row = Rect {
-                        x: body.x,
-                        y: body.y + slot as f32 * 27.,
-                        w: body.w,
-                        h: 27.,
-                    };
-                    if body.contains(x, y) && row.contains(x, y) {
-                        state.hovered_eq = slot;
-                    }
-                    if Self::hit(
-                        state,
-                        6400 + slot,
-                        row,
-                        body.contains(x, y),
-                        x,
-                        y,
-                        press,
-                        release,
-                    ) {
-                        state.equip = slot;
-                    }
-                }
                 let paint_ui = ui.clone();
                 let game = self.game.clone();
                 let chrome = self.chrome.borrow().clone();
@@ -786,52 +851,8 @@ impl Pal4ForgingMenu {
             oy,
             scale,
         );
-        let body = Rect {
-            x: list.x + 2.,
-            y: list.y + 28.,
-            w: (list.w - 34.).max(0.),
-            h: (list.h - 30.).max(0.),
-        };
-        if list.contains(x, y) {
-            let wheel = ui.mouse_wheel();
-            if wheel != 0. {
-                state.scroll -= wheel * ((list.h - 26.) * 0.1).max(1.);
-                self.clamp(state);
-            }
-        }
-        let count = self.game.prescription_count(state.mode);
-        if state.selected >= count {
-            state.selected = (count - 1).max(0);
-        }
+        let body = list_body(list);
         if body.w > 0. && body.h > 0. {
-            state.hovered_rx = -1;
-            for index in 0..count {
-                let row_y = body.y + index as f32 * 27. - state.scroll;
-                if row_y + 27. < body.y || row_y > body.y + body.h {
-                    continue;
-                }
-                let row = Rect {
-                    x: body.x,
-                    y: row_y,
-                    w: body.w,
-                    h: 27.,
-                };
-                if body.contains(x, y) && row.contains(x, y) {
-                    state.hovered_rx = index;
-                }
-                if Self::hit(
-                    state,
-                    6200 + index,
-                    row,
-                    body.contains(x, y),
-                    x,
-                    y,
-                    press,
-                    release,
-                ) {
-                    state.selected = index;
-                }
-            }
             let paint_ui = ui.clone();
             let game = self.game.clone();
             let chrome = self.chrome.borrow().clone();
@@ -944,17 +965,6 @@ impl Pal4ForgingMenu {
                 }),
             );
         }
-        let selected = if count > 0 {
-            self.game.prescription_id(state.mode, state.selected)
-        } else {
-            0
-        };
-        let can_act = selected > 0
-            && if state.mode == 0 {
-                self.game.can_forge(selected)
-            } else {
-                self.game.can_apply_smith(role, state.equip, selected)
-            };
         if selected > 0 {
             self.formatted(
                 ui,
@@ -974,26 +984,23 @@ impl Pal4ForgingMenu {
                 format!("{effect}\n费用：{price}")
             };
             self.formatted(ui, "EditPrescriptionAttr", &attr, ox, oy, scale);
-            if state.mode == 0 {
-                let product = self.game.prescription_product(selected);
-                if product > 0 {
-                    self.formatted(
-                        ui,
-                        "EditEquipmentInfo",
-                        self.game.item_description(product),
-                        ox,
-                        oy,
-                        scale,
-                    );
-                    self.formatted(
-                        ui,
-                        "EditEquipmentAttr",
-                        self.game.item_effect(product),
-                        ox,
-                        oy,
-                        scale,
-                    );
-                }
+            if product > 0 {
+                self.formatted(
+                    ui,
+                    "EditEquipmentInfo",
+                    self.game.item_description(product),
+                    ox,
+                    oy,
+                    scale,
+                );
+                self.formatted(
+                    ui,
+                    "EditEquipmentAttr",
+                    self.game.item_effect(product),
+                    ox,
+                    oy,
+                    scale,
+                );
             }
         }
         let button = art.rect("anniu1");
@@ -1017,14 +1024,64 @@ impl Pal4ForgingMenu {
                 1.,
                 label,
             );
-            if action_clicked {
-                self.activate(state, role, selected);
+        }
+        match action {
+            Some(ForgingAction::Role(direction)) => return (direction, product),
+            Some(ForgingAction::Mode(mode)) => {
+                state.mode = mode;
+                state.selected = 0;
+                state.scroll = 0.;
             }
+            Some(ForgingAction::Recipe(index)) => state.selected = index,
+            Some(ForgingAction::Equipment(slot)) => state.equip = slot,
+            Some(ForgingAction::Activate) if can_act => self.activate(state, role, selected),
+            _ => {}
         }
-        if !down {
-            state.held = -1;
+        (0, product)
+    }
+
+    pub(super) fn paint_native(
+        &self,
+        ui: &ComRc<IUiHost>,
+        [ox, oy]: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        dialog_pointer: UiPointer,
+        role: i32,
+        mut inspection: Option<&mut ForgingInspection>,
+    ) -> (i32, i32) {
+        let mut state = self.state.borrow_mut();
+        if state.role != Some(role) {
+            self.reset_capture();
+            state.role = Some(role);
         }
-        role_delta
+        let modal = state.pending != 0 || !state.feedback.is_empty();
+        let result = self.paint_tab(
+            ui,
+            ox,
+            oy,
+            scale,
+            if modal {
+                UiPointer::disabled()
+            } else {
+                pointer
+            },
+            role,
+            &mut state,
+            inspection.as_mut().map(|frame| &mut frame.controls),
+        );
+        if modal {
+            let nodes = inspection.map(|frame| {
+                let name = if state.pending != 0 {
+                    "Forging confirmation"
+                } else {
+                    "Forging feedback"
+                };
+                &mut frame.modal.insert((name, Vec::new())).1
+            });
+            self.dialog(ui, ox, oy, scale, dialog_pointer, role, &mut state, nodes);
+        }
+        result
     }
 }
 
@@ -1051,8 +1108,26 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         art.image("zuozi", 0, "zi0", "zhuzao");
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
         *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
+        let recipe_slots = (list_body(art.rect("ListPrescription")).h / 27.).ceil() as u32 + 1;
+        let recipes = RECIPE_ROW..RECIPE_ROW + recipe_slots;
+        *self.recipes.borrow_mut() = UiBoundList::new(recipes.clone());
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
+            // Some authored controls, including anniu1, have bounds but no draw command.
+            for name in MODES
+                .into_iter()
+                .chain(["ButtonLeft", "ButtonRight", "anniu1"])
+            {
+                if let Some(node) = tree.node_by_name_mut(name) {
+                    if !matches!(node.kind, ControlKind::Button { .. }) {
+                        node.kind = hit_button(node.id, name, Rect::default()).kind;
+                    }
+                } else if let Some(id) = art.find(name) {
+                    tree.push_root(hit_button(id as u32, name, art.rect(name)));
+                } else {
+                    log::warn!("PAL4 forging layout is missing {name}");
+                }
+            }
             for (idx, (node_name, win_name)) in [
                 ("__rx_scrollbar", "ListPrescription"),
                 ("__eq_scrollbar", "ListEquipment"),
@@ -1064,7 +1139,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 attach_pal4_scrollbar(
                     &mut tree,
                     l,
-                    u32::MAX - 10 - idx as u32,
+                    RECIPE_SCROLLBAR - idx as u32,
                     node_name,
                     "ListPrescription",
                     UiRect::new(r.x + r.w - 34., r.y, 34., r.h),
@@ -1074,6 +1149,24 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                     11.,
                     27.,
                 );
+            }
+            for row in recipes
+                .map(|id| {
+                    hit_button(
+                        id,
+                        &format!("RecipeRow{}", id - RECIPE_ROW),
+                        Rect::default(),
+                    )
+                })
+                .chain((0..6).map(|slot| {
+                    hit_button(
+                        EQUIPMENT_ROW + slot,
+                        &format!("EquipmentRow{slot}"),
+                        Rect::default(),
+                    )
+                }))
+            {
+                tree.push_root(row);
             }
             tree
         });
@@ -1104,6 +1197,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             return;
         }
         let count = self.game.prescription_count(state.mode);
+        let previous = state.selected;
         if state.selected >= count {
             state.selected = (count - 1).max(0);
         }
@@ -1125,10 +1219,12 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 self.activate(&mut state, role, id);
             }
         }
-        let list = self.art().rect("ListPrescription");
-        let page = (list.h - 26.).max(27.);
-        let top = state.selected as f32 * 27.;
-        state.scroll = state.scroll.min(top).max(top + 27. - page);
+        if state.selected != previous {
+            let list = self.art().rect("ListPrescription");
+            let page = (list.h - 26.).max(27.);
+            let top = state.selected as f32 * 27.;
+            state.scroll = state.scroll.min(top).max(top + 27. - page);
+        }
         self.clamp(&mut state);
     }
     fn paint(
@@ -1144,21 +1240,17 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         release: bool,
         role: i32,
     ) -> i32 {
-        let mut state = self.state.borrow_mut();
-        if state.pending != 0 || !state.feedback.is_empty() {
-            let held = state.held;
-            self.paint_tab(
-                &ui, ox, oy, scale, -1., -1., false, false, false, role, &mut state,
-            );
-            state.held = held;
-            self.dialog(
-                &ui, ox, oy, scale, x, y, down, press, release, role, &mut state,
-            );
-            return 0;
-        }
-        self.paint_tab(
-            &ui, ox, oy, scale, x, y, down, press, release, role, &mut state,
-        )
+        let pointer = UiPointer {
+            x,
+            y,
+            down,
+            clicked: press,
+            released: release,
+            wheel: ui.mouse_wheel(),
+            ..UiPointer::default()
+        };
+        self.paint_native(&ui, [ox, oy], scale, pointer, pointer, role, None)
+            .0
     }
 }
 
@@ -1219,6 +1311,202 @@ mod tests {
             .unwrap();
         let game = Pal4MenuState::create(session);
         Pal4ForgingMenu::create(game, InputService::create(Rc::new(RefCell::new(NoInput))))
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_forging_routes_bound_rows_and_commits_after_paint() {
+        use crate::{
+            loaders::cegui::ui_layout_handle::UiLayoutHandle,
+            openpal4::{gameplay::PrescriptionDefinition, platforms::tests::UnrenderedFactory},
+        };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
+        };
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let mut catalog = GameplayCatalog::load(&vfs).unwrap();
+        let weapon = catalog
+            .equipment
+            .values()
+            .find(|item| item.kind as usize == 0)
+            .unwrap()
+            .id;
+        let hat = catalog
+            .equipment
+            .values()
+            .find(|item| item.kind as usize == 3 && item.forge_potential >= 1)
+            .unwrap()
+            .id;
+        let recipe = |id, kind, product_id| PrescriptionDefinition {
+            id,
+            name: format!("Recipe-{id}"),
+            description: format!("Details-{id}"),
+            property: String::new(),
+            kind,
+            equip_types: [true; 7],
+            product_id,
+            need_potential: 1,
+            skill_id: 0,
+            price: 5,
+            materials: [(3000, 1), (0, 0), (0, 0), (0, 0)],
+            bonus_stats: CharacterStats::default(),
+        };
+        for id in 9000..9012 {
+            catalog.prescriptions.insert(id, recipe(id, 0, weapon));
+        }
+        catalog.prescriptions.insert(9100, recipe(9100, 1, 0));
+        let catalog = Rc::new(catalog);
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        {
+            let mut session = session.borrow_mut();
+            session.install_catalog(catalog.clone()).unwrap();
+            session.set_menu_host_available(true);
+            let state = session.state_mut();
+            state.set_in_team(0, true);
+            state.set_in_team(3, true);
+            state.grant_smith_system(true, true, true, true);
+            for id in (9000..9012).chain([9100]) {
+                state.add_prescription(id);
+            }
+            state.add_money(20);
+            state.add_property(3000, 2, &catalog).unwrap();
+            state.add_player_equip(0, hat, &catalog).unwrap();
+        }
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = |name| {
+            UiLayoutHandle::try_create(
+                &vfs,
+                &format!("/gamedata/ui/layouts/{name}.xml"),
+                cache.clone(),
+            )
+            .unwrap()
+        };
+        let art = NativeLayout(Some(layout("SmithWindow")));
+        let game = Pal4MenuState::create(session.clone());
+        game.inner::<Pal4MenuState>().set_available(true);
+        assert!(session.borrow().request_menu(4, false));
+        let menu = Pal4ForgingMenu::create(
+            game.clone(),
+            InputService::create(Rc::new(RefCell::new(NoInput))),
+        );
+        menu.install(art.0.clone(), Some(layout("CommonDialog")));
+        let panel = menu.inner::<Pal4ForgingMenu>();
+        let (recording, ui) = RecordingUiHost::create();
+        let render = |[x, y]: [f32; 2], down, clicked, released, wheel| {
+            recording.calls.borrow_mut().clear();
+            let pointer = UiPointer {
+                x,
+                y,
+                down,
+                clicked,
+                released,
+                wheel,
+                ..UiPointer::default()
+            };
+            let mut frame = ForgingInspection::default();
+            let (_, product) =
+                panel.paint_native(&ui, [0.; 2], 1., pointer, pointer, 0, Some(&mut frame));
+            (frame, product)
+        };
+        let click = |point| {
+            render(point, true, true, false, 0.);
+            render(point, false, false, true, 0.)
+        };
+        let center = |name| {
+            let r = art.rect(name);
+            assert!(r.w > 0. && r.h > 0., "{name}");
+            [r.x + r.w * 0.5, r.y + r.h * 0.5]
+        };
+        let named = |frame: &ForgingInspection, name| {
+            frame
+                .controls
+                .iter()
+                .find(|node| node.name == name)
+                .cloned()
+                .unwrap()
+        };
+        let recipes = list_body(art.rect("ListPrescription"));
+        let row = [recipes.x + 12., recipes.y + 35.];
+        let (pressed, _) = render(row, true, true, false, 0.);
+        assert!(named(&pressed, "RecipeRow1").captured);
+        let old_binding = named(&pressed, "RecipeRow1").binding_key;
+        let (released, _) = render(row, false, false, true, -3.);
+        assert_ne!(named(&released, "RecipeRow1").binding_key, old_binding);
+        assert_eq!(
+            panel.state.borrow().selected,
+            0,
+            "scrolling cancels the rebound row"
+        );
+        let scroll = panel.state.borrow().scroll;
+        menu.tick(0);
+        assert_eq!(panel.state.borrow().scroll, scroll);
+        let action = center("anniu1");
+        let stock = game.item_quantity(weapon);
+        assert!(game.can_forge(9000), "fixture must allow Founding");
+        let (held, _) = render(action, true, true, false, 0.);
+        assert!(
+            named(&held, "anniu1").captured,
+            "captured: {:?}",
+            held.controls
+                .iter()
+                .filter(|n| n.captured)
+                .map(|n| &n.name)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(game.item_quantity(weapon), stock);
+        assert_eq!(game.item_quantity(3000), 2);
+        assert_eq!(game.money(), 20);
+        render(action, false, false, true, 0.);
+        assert_eq!(game.item_quantity(weapon), stock + 1);
+        assert_eq!(game.item_quantity(3000), 1);
+        assert_eq!(game.money(), 15);
+
+        let mode = center("ButtonSmithery");
+        let (old, product) = click(mode);
+        assert_eq!(product, weapon);
+        assert!(named(&old, "ButtonFound").selected && !named(&old, "ButtonSmithery").selected);
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s.starts_with("Recipe-90")
+        )));
+        assert_eq!(panel.state.borrow().mode, 1);
+        let equip = list_body(art.rect("ListEquipment"));
+        let (_, product) = click([equip.x + 14., equip.y + 35.]);
+        assert_eq!(product, 0);
+        assert_eq!(panel.state.borrow().equip, 1);
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s == "Recipe-9100"
+        )));
+        let (opening, _) = click(action);
+        assert!(opening.modal.is_none());
+        assert_eq!(game.item_quantity(3000), 1);
+        let (open, _) = render(action, false, false, false, 0.);
+        let (name, nodes) = open.modal.unwrap();
+        assert_eq!(name, "Forging confirmation");
+        assert!(
+            open.controls
+                .iter()
+                .all(|node| !node.hovered && !node.captured)
+        );
+        let yes = nodes
+            .iter()
+            .find(|node| node.name == "BtYes")
+            .unwrap()
+            .bounds;
+        let (confirm, _) = click([yes.x + yes.width * 0.5, yes.y + yes.height * 0.5]);
+        assert_eq!(confirm.modal.unwrap().0, "Forging confirmation");
+        assert_eq!(game.equipped_forged_count(0, 1), 1);
+        assert_eq!(game.item_quantity(3000), 0);
+
+        let (closed, _) = click(center("ButtonFound"));
+        assert!(closed.modal.is_none());
+        let (unavailable, _) = click(action);
+        assert!(!named(&unavailable, "anniu1").enabled);
+        assert_eq!(game.item_quantity(weapon), stock + 1);
+        assert_eq!(game.money(), 15);
     }
 
     #[test]

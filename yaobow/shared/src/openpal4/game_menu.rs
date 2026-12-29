@@ -925,7 +925,7 @@ impl Pal4GameMenu {
         if agent_inspection.borrow().is_some() {
             if (matches!(tab, 1 | 2) || portable) && !self.game.field_save_active() {
                 self.inventory_list.borrow_mut().enable_inspection();
-            } else if (tab != 3 || self.game.field_save_active())
+            } else if (!matches!(tab, 3 | 4) || self.game.field_save_active())
                 && let Some(agent) = agent_inspection.borrow_mut().as_mut()
             {
                 agent.clear_frame();
@@ -990,18 +990,24 @@ impl Pal4GameMenu {
             let mut magic_nodes = (tab == 3 && agent_inspection.borrow().is_some()).then(Vec::new);
             #[cfg(not(feature = "agent"))]
             let mut magic_nodes = None;
+            #[cfg(feature = "agent")]
+            let mut forging_inspection = (tab == 4 && agent_inspection.borrow().is_some())
+                .then(super::forging_menu::ForgingInspection::default);
+            #[cfg(not(feature = "agent"))]
+            let mut forging_inspection = None;
+            let pointer = UiPointer {
+                x,
+                y,
+                down,
+                clicked: press,
+                released: release,
+                wheel: ui.mouse_wheel(),
+                ..UiPointer::default()
+            };
             let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
-                UiPointer {
-                    x,
-                    y,
-                    down,
-                    clicked: press,
-                    released: release,
-                    wheel: ui.mouse_wheel(),
-                    ..UiPointer::default()
-                },
+                pointer,
                 tab,
                 toolbar_blocked,
                 portable,
@@ -1025,11 +1031,12 @@ impl Pal4GameMenu {
                     [x, y] != state.pointer,
                 )
             });
-            let toolbar_nodes = if inspection.is_some() || magic_nodes.is_some() {
-                self.toolbar.borrow().inspect(&toolbar_frame)
-            } else {
-                Vec::new()
-            };
+            let toolbar_nodes =
+                if inspection.is_some() || magic_nodes.is_some() || forging_inspection.is_some() {
+                    self.toolbar.borrow().inspect(&toolbar_frame)
+                } else {
+                    Vec::new()
+                };
             if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
                 layers.controls = self
                     .inventory_controls
@@ -1127,7 +1134,7 @@ impl Pal4GameMenu {
                     .borrow()
                     .paint_labels(ui, &self.game, [ox, oy], scale);
             }
-            let mut magic_role_delta = 0;
+            let mut role_delta = 0;
             match tab {
                 6 => {
                     if portable {
@@ -1150,7 +1157,7 @@ impl Pal4GameMenu {
                     self.sync(&mut state);
                 }
                 3 => {
-                    magic_role_delta = self
+                    role_delta = self
                         .magic
                         .inner::<super::magic_menu::Pal4MagicMenu>()
                         .paint_inspected(
@@ -1163,22 +1170,23 @@ impl Pal4GameMenu {
                         );
                 }
                 4 => {
-                    let d = self.forging.paint(
-                        ui.clone(),
-                        ox,
-                        oy,
-                        scale,
-                        x,
-                        y,
-                        down,
-                        press,
-                        release,
-                        state.role,
-                    );
-                    if d != 0 {
-                        self.next_role(&mut state, d);
-                    }
-                    let id = self.forging.preview_product_id();
+                    let (direction, id) = self
+                        .forging
+                        .inner::<super::forging_menu::Pal4ForgingMenu>()
+                        .paint_native(
+                            ui,
+                            [ox, oy],
+                            scale,
+                            body_pointer,
+                            if self.help.active() {
+                                UiPointer::disabled()
+                            } else {
+                                pointer
+                            },
+                            state.role,
+                            forging_inspection.as_mut(),
+                        );
+                    role_delta = direction;
                     if id > 0 {
                         let art = NativeLayout(self.art(2).0.clone());
                         let r = art.rect("ListEquipment");
@@ -1188,10 +1196,10 @@ impl Pal4GameMenu {
                             ox,
                             oy,
                             scale,
-                            x,
-                            y,
-                            press,
-                            down,
+                            body_pointer.x,
+                            body_pointer.y,
+                            body_pointer.clicked,
+                            body_pointer.down,
                             state.clock,
                             r.x,
                             r.y,
@@ -1287,6 +1295,40 @@ impl Pal4GameMenu {
                     agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
                 }
             }
+            #[cfg(feature = "agent")]
+            if let Some(frame) = forging_inspection.as_ref()
+                && self.game.active_tab() == tab
+                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+            {
+                use super::agent_ui_inspection::{Node, Snapshot};
+
+                if frame.controls.is_empty() {
+                    agent.clear_frame();
+                } else {
+                    let mut nodes: Vec<_> =
+                        Node::from_layer("toolbar", &toolbar_nodes, [ox, oy], scale)
+                            .chain(
+                                frame
+                                    .controls
+                                    .iter()
+                                    .map(|node| Node::new("forging", node, node.bounds)),
+                            )
+                            .collect();
+                    if let Some((_, modal)) = &frame.modal {
+                        nodes.extend(
+                            modal
+                                .iter()
+                                .map(|node| Node::new("forging_dialog", node, node.bounds)),
+                        );
+                    }
+                    let blocker = if help_painted {
+                        Some("Help")
+                    } else {
+                        frame.modal.as_ref().map(|(name, _)| *name)
+                    };
+                    agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
+                }
+            }
             let inspecting = inspection.is_some();
             if let Some(mut layers) = inspection {
                 layers.toolbar = toolbar_nodes;
@@ -1329,8 +1371,8 @@ impl Pal4GameMenu {
                         inspecting,
                     );
                 }
-                if magic_role_delta != 0 {
-                    self.next_role(&mut state, magic_role_delta);
+                if role_delta != 0 {
+                    self.next_role(&mut state, role_delta);
                 }
                 match click {
                     Some(ToolbarAction::Close) => {
@@ -1586,6 +1628,7 @@ mod tests {
                 "EquipmentWindow.xml",
                 "CommonDialog.xml",
                 "magicWindow.xml",
+                "SmithWindow.xml",
                 "sysToolBar.xml",
                 "frameToolbar.xml",
                 "gameInfo.xml",
@@ -1780,8 +1823,66 @@ mod tests {
                 }
             )));
 
+            let original_smith_role = game.member_present(3);
+            {
+                let mut session = session.borrow_mut();
+                session.state_mut().set_in_team(3, true);
+                session
+                    .state_mut()
+                    .grant_smith_system(true, true, true, true);
+            }
+            assert!(session.borrow().request_menu(4, false));
+            assert!(matches!(
+                dispatch(AgentCommand::InspectUi),
+                AgentResponse::Error(_)
+            ));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let forging = inspect();
+            assert_eq!(forging["tab"], 4);
+            let nodes = forging["nodes"].as_array().unwrap();
+            let founding = nodes
+                .iter()
+                .find(|node| node["layer"] == "forging" && node["name"] == "ButtonFound")
+                .unwrap();
+            assert_eq!(founding["selected"], true);
+            assert!(matches!(
+                dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "forging".into(),
+                    id: founding["id"].as_u64().unwrap() as u32,
+                })),
+                AgentResponse::Ok
+            ));
+            let [x, y, w, h] = bounds(founding);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            assert!(inspect()["nodes"].as_array().unwrap().iter().any(|node| {
+                node["layer"] == "forging"
+                    && node["name"] == "ButtonFound"
+                    && node["captured"] == true
+            }));
+            let items = nodes
+                .iter()
+                .find(|node| node["layer"] == "toolbar" && node["name"] == "Property")
+                .unwrap();
+            let [x, y, w, h] = bounds(items);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            assert_eq!(
+                game.active_tab(),
+                4,
+                "toolbar must not borrow a Forging press"
+            );
+            *recording.mouse_pos.borrow_mut() = (0., 0.);
+
             game.close();
             menu.tick();
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_in_team(3, original_smith_role);
             for (role, present) in original_team.into_iter().enumerate() {
                 session.borrow_mut().state_mut().set_in_team(role, present);
             }
