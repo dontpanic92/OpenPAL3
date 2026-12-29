@@ -1460,7 +1460,7 @@ impl Pal4MenuShell {
             }
         });
         if let Some(nodes) = inspection {
-            nodes.extend(tree.inspect_frame(&frame));
+            tree.append_inspection(&frame, nodes);
         }
     }
 

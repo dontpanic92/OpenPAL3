@@ -77,7 +77,7 @@ impl UiBoundList {
             );
             tree.node_mut(control)
                 .expect("bound list requires its authored row control")
-                .binding_key = item.and(key);
+                .set_binding_key(item.and(key));
         }
     }
 
@@ -86,7 +86,7 @@ impl UiBoundList {
         if !self.controls.contains(&control) {
             return None;
         }
-        tree.node(control)?.binding_key
+        tree.node(control)?.binding_key()
     }
 }
 
@@ -103,7 +103,7 @@ mod tests {
                 .to_vec(),
         );
         let list = UiBoundList::new([10, 20]);
-        tree.node_mut(30).unwrap().binding_key = Some(999);
+        tree.node_mut(30).unwrap().set_binding_key(Some(999));
 
         let mut synced = Vec::new();
         list.bind(&mut tree, usize::MAX, 4, |_, row| {

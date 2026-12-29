@@ -76,7 +76,7 @@ impl ItemDetails {
                 }
             });
             if let Some(nodes) = inspection {
-                nodes.extend(tree.inspect_frame(&resolved));
+                tree.append_inspection(&resolved, nodes);
             }
         }
     }
@@ -116,7 +116,7 @@ impl ItemDetails {
                 blocks[index].paint_retained(frame.ui, ctx, &texts[index]);
             });
             if let Some(nodes) = details {
-                nodes.extend(tree.inspect_frame(&resolved));
+                tree.append_inspection(&resolved, nodes);
             }
         }
         if equipment {

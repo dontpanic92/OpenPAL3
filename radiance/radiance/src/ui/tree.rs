@@ -225,7 +225,8 @@ pub struct UiNode {
     pub id: u32,
     /// Identity of the currently bound data, independent of the widget ID.
     /// Changing it invalidates a pointer gesture started with the old binding.
-    pub binding_key: Option<u64>,
+    binding_key: Option<u64>,
+    binding_revision: u64,
     pub name: String,
     pub rect: UiRect,
     pub visible: bool,
@@ -266,6 +267,7 @@ impl UiNode {
         Self {
             id,
             binding_key: None,
+            binding_revision: 0,
             name: name.into(),
             rect,
             visible: true,
@@ -295,6 +297,19 @@ impl UiNode {
 
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+    }
+
+    pub fn binding_key(&self) -> Option<u64> {
+        self.binding_key
+    }
+
+    /// Rebinding invalidates a gesture even if the previous key is restored
+    /// before the next update or refresh.
+    pub fn set_binding_key(&mut self, key: Option<u64>) {
+        if self.binding_key != key {
+            self.binding_key = key;
+            self.binding_revision = self.binding_revision.wrapping_add(1);
+        }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -711,6 +726,7 @@ pub struct UiTree {
 struct PointerCapture {
     id: u32,
     binding_key: Option<u64>,
+    binding_revision: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -746,6 +762,8 @@ pub struct UiControlState {
 pub struct UiNodeInspection {
     pub id: u32,
     pub parent: Option<u32>,
+    /// Source tree index within the inspection assembled by the caller.
+    pub tree_index: usize,
     pub name: String,
     pub bounds: UiRect,
     pub binding_key: Option<u64>,
@@ -773,8 +791,8 @@ impl UiTreeFrame {
             id: node.id,
             visible,
             enabled,
-            hovered: self.hovered == Some(node.id),
-            pressed: self.pressed == Some(node.id),
+            hovered: visible && enabled && self.hovered == Some(node.id),
+            pressed: visible && enabled && self.pressed == Some(node.id),
             focused: visible && enabled && node.focused,
             selected: matches!(
                 node.kind,
@@ -909,11 +927,17 @@ impl UiTree {
         if let Some(node) = self.node_mut(id) {
             node.visible = visible;
         }
+        if !visible {
+            self.invalidate_inactive_capture();
+        }
     }
 
     pub fn set_enabled(&mut self, id: u32, enabled: bool) {
         if let Some(node) = self.node_mut(id) {
             node.enabled = enabled;
+        }
+        if !enabled {
+            self.invalidate_inactive_capture();
         }
     }
 
@@ -1083,6 +1107,25 @@ impl UiTree {
         }
     }
 
+    fn invalidate_inactive_capture(&mut self) {
+        if self.capture.is_some_and(|capture| {
+            !self.roots.iter().any(|root| {
+                active_node(root, capture.id).is_some_and(|node| {
+                    is_interactive_kind(&node.kind)
+                        && node.binding_key == capture.binding_key
+                        && node.binding_revision == capture.binding_revision
+                })
+            })
+        }) {
+            self.invalidate_capture();
+        }
+    }
+
+    fn invalidate_capture(&mut self) {
+        self.cancel_capture();
+        self.suppress_held_entry = true;
+    }
+
     /// Update interaction state, render the tree onto `surface`, and return all
     /// semantic [`UiEvent`]s produced this frame.
     pub fn render(
@@ -1199,20 +1242,10 @@ impl UiTree {
 
         let hit = self.hit_test_pointer(origin, scale, pointer.x, pointer.y);
         let target = hit.and_then(|hit| hit.interactive);
-        if self.capture.is_some_and(|capture| {
-            !pointer.x.is_finite()
-                || !pointer.y.is_finite()
-                || !self
-                    .roots
-                    .iter()
-                    .find_map(|root| active_node(root, capture.id))
-                    .is_some_and(|node| {
-                        is_interactive_kind(&node.kind) && node.binding_key == capture.binding_key
-                    })
-        }) {
-            self.cancel_capture();
-            self.suppress_held_entry = true;
+        if self.capture.is_some() && (!pointer.x.is_finite() || !pointer.y.is_finite()) {
+            self.invalidate_capture();
         }
+        self.invalidate_inactive_capture();
         let released = pointer.released || (self.prev_down && !pointer.down);
         if pointer.clicked || !pointer.down {
             self.suppress_held_entry = false;
@@ -1250,6 +1283,7 @@ impl UiTree {
             self.capture = Some(PointerCapture {
                 id: node.id,
                 binding_key: node.binding_key,
+                binding_revision: node.binding_revision,
             });
         }
 
@@ -1351,7 +1385,7 @@ impl UiTree {
         };
         let use_local_offset = self.root_uses_local_offset;
         for root in &mut self.roots {
-            update.node(root, origin, use_local_offset);
+            update.node(root, origin, use_local_offset, true);
         }
 
         // Synchronize radio-button groups if a radio button was clicked.
@@ -1370,26 +1404,18 @@ impl UiTree {
 
     /// Resolve the current layout after rebinding a frame's presentation.
     /// Use the same screen-space pointer sample sent to `update_frame`.
-    /// Capture is read, not modified; this never emits events or advances timers.
+    /// Invalidates capture if its control or binding is no longer active.
+    /// Otherwise leaves interaction untouched: no input edges, events, or timers.
     pub fn refresh_frame(
-        &self,
+        &mut self,
         surface: &dyn UiSurface,
         previous: &UiTreeFrame,
         pointer: [f32; 2],
     ) -> UiTreeFrame {
         let [x, y] = pointer;
         let (origin, scale) = (previous.origin, previous.scale);
-        let pressed = self
-            .capture
-            .filter(|capture| {
-                self.roots
-                    .iter()
-                    .find_map(|root| active_node(root, capture.id))
-                    .is_some_and(|node| {
-                        is_interactive_kind(&node.kind) && node.binding_key == capture.binding_key
-                    })
-            })
-            .map(|capture| capture.id);
+        self.invalidate_inactive_capture();
+        let pressed = self.capture.map(|capture| capture.id);
         let hovered = self
             .hit_test_pointer(origin, scale, x, y)
             .and_then(|hit| hit.interactive)
@@ -1407,6 +1433,7 @@ impl UiTree {
                 surface,
                 origin,
                 self.root_uses_local_offset,
+                true,
                 pointer,
                 &mut frame,
             );
@@ -1425,7 +1452,19 @@ impl UiTree {
     /// this requires the tree and layout used to prepare the frame.
     pub fn inspect_frame(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
         let mut nodes = Vec::new();
-        let mut paint_order = 0;
+        self.append_inspection(frame, &mut nodes);
+        nodes
+    }
+
+    /// Append another painted tree to a layer's inspection. Call in paint
+    /// order; node and parent IDs remain scoped to their source tree.
+    pub fn append_inspection(&self, frame: &UiTreeFrame, nodes: &mut Vec<UiNodeInspection>) {
+        let mut paint_order = nodes
+            .iter()
+            .rev()
+            .find_map(|node| node.paint_order)
+            .map_or(0, |n| n + 1);
+        let tree_index = nodes.last().map_or(0, |node| node.tree_index + 1);
         for root in &self.roots {
             inspect_node(
                 root,
@@ -1433,11 +1472,11 @@ impl UiTree {
                 frame.origin,
                 self.root_uses_local_offset,
                 None,
+                tree_index,
                 &mut paint_order,
-                &mut nodes,
+                nodes,
             );
         }
-        nodes
     }
 
     /// Paint marked custom nodes after their own visuals and before their
@@ -1463,6 +1502,7 @@ impl UiTree {
                 surface,
                 frame.origin,
                 self.root_uses_local_offset,
+                true,
                 frame,
                 painter,
             );
@@ -1575,14 +1615,21 @@ struct FrameUpdate<'a> {
 }
 
 impl FrameUpdate<'_> {
-    fn node(&mut self, node: &mut UiNode, origin: [f32; 2], local_offset: bool) {
+    fn node(
+        &mut self,
+        node: &mut UiNode,
+        origin: [f32; 2],
+        local_offset: bool,
+        parent_enabled: bool,
+    ) {
         if !node.visible {
             return;
         }
         let scale_xy = self.frame.scale;
         let scale = scale_xy[0].min(scale_xy[1]);
         let rect = frame_rect(node, origin, local_offset, scale_xy);
-        node.hovered = self.frame.hovered == Some(node.id);
+        let enabled = parent_enabled && node.enabled;
+        node.hovered = enabled && self.frame.hovered == Some(node.id);
         let input = WidgetInput {
             x: self.pointer.x,
             y: self.pointer.y,
@@ -1592,7 +1639,7 @@ impl FrameUpdate<'_> {
             released: self.released == Some(node.id),
             double_clicked: node.hovered && self.pointer.double_clicked,
         };
-        let clicked = node.enabled && self.clicked == Some(node.id);
+        let clicked = enabled && self.clicked == Some(node.id);
         match &mut node.kind {
             ControlKind::Button { click_sound, .. } if clicked => {
                 if let Some(sound_id) = *click_sound {
@@ -1607,7 +1654,7 @@ impl FrameUpdate<'_> {
             ControlKind::RadioButton { .. } if clicked => self.clicked(node),
             ControlKind::ScrollBar { value, .. } => {
                 let prev_value = *value;
-                let frame = ScrollBarFrame::new(&node.kind, rect, scale, node.enabled, input);
+                let frame = ScrollBarFrame::new(&node.kind, rect, scale, enabled, input);
                 if let Some(sound_id) =
                     frame.update(&mut node.kind, input, self.dt, node.scrollbar_policy)
                 {
@@ -1627,7 +1674,7 @@ impl FrameUpdate<'_> {
                     .insert(node.id, WidgetFrame::ScrollBar(frame));
             }
             ControlKind::ListBox { .. } => {
-                let frame = ListBoxFrame::update(node, rect, scale, input, self.events);
+                let frame = ListBoxFrame::update(node, rect, scale, enabled, input, self.events);
                 self.frame
                     .widgets
                     .insert(node.id, WidgetFrame::ListBox(frame));
@@ -1636,7 +1683,7 @@ impl FrameUpdate<'_> {
                 let frame = ScrollTextFrame::layout(node, self.surface, rect, scale);
                 frame.update_before_children(node);
                 for child in &mut node.children {
-                    self.node(child, [rect.x, rect.y], true);
+                    self.node(child, [rect.x, rect.y], true, enabled);
                 }
                 ScrollTextFrame::update_after_children(node);
                 self.frame
@@ -1647,7 +1694,7 @@ impl FrameUpdate<'_> {
             _ => {}
         }
         for child in &mut node.children {
-            self.node(child, [rect.x, rect.y], true);
+            self.node(child, [rect.x, rect.y], true, enabled);
         }
     }
 
@@ -1683,6 +1730,7 @@ fn inspect_node(
     origin: [f32; 2],
     use_local_offset: bool,
     parent: Option<(u32, bool, bool)>,
+    tree_index: usize,
     next_order: &mut usize,
     nodes: &mut Vec<UiNodeInspection>,
 ) {
@@ -1698,6 +1746,7 @@ fn inspect_node(
     nodes.push(UiNodeInspection {
         id: state.id,
         parent: parent.map(|(id, _, _)| id),
+        tree_index,
         name: node.name.clone(),
         bounds,
         binding_key: node.binding_key,
@@ -1718,6 +1767,7 @@ fn inspect_node(
             [bounds.x, bounds.y],
             true,
             Some((node.id, visible, enabled)),
+            tree_index,
             next_order,
             nodes,
         );
@@ -1729,6 +1779,7 @@ fn resolve_node(
     surface: &dyn UiSurface,
     origin: [f32; 2],
     local_offset: bool,
+    parent_enabled: bool,
     [x, y]: [f32; 2],
     frame: &mut UiTreeFrame,
 ) {
@@ -1736,23 +1787,20 @@ fn resolve_node(
         return;
     }
     let rect = frame_rect(node, origin, local_offset, frame.scale);
+    let enabled = parent_enabled && node.enabled;
     let scale = frame.scale[0].min(frame.scale[1]);
     let input = WidgetInput {
         x,
         y,
-        hovered: frame.hovered == Some(node.id),
+        hovered: enabled && frame.hovered == Some(node.id),
         ..WidgetInput::default()
     };
     let widget = match &node.kind {
         ControlKind::ScrollBar { .. } => Some(WidgetFrame::ScrollBar(ScrollBarFrame::new(
-            &node.kind,
-            rect,
-            scale,
-            node.enabled,
-            input,
+            &node.kind, rect, scale, enabled, input,
         ))),
         ControlKind::ListBox { .. } => Some(WidgetFrame::ListBox(ListBoxFrame::layout(
-            node, rect, scale, input,
+            node, rect, scale, enabled, input,
         ))),
         ControlKind::ScrollText { .. } => Some(WidgetFrame::ScrollText(ScrollTextFrame::layout(
             node, surface, rect, scale,
@@ -1763,7 +1811,15 @@ fn resolve_node(
         frame.widgets.insert(node.id, widget);
     }
     for child in &node.children {
-        resolve_node(child, surface, [rect.x, rect.y], true, [x, y], frame);
+        resolve_node(
+            child,
+            surface,
+            [rect.x, rect.y],
+            true,
+            enabled,
+            [x, y],
+            frame,
+        );
     }
 }
 
@@ -1772,6 +1828,7 @@ fn paint_node(
     surface: &dyn UiSurface,
     origin: [f32; 2],
     use_local_offset: bool,
+    parent_enabled: bool,
     frame: &UiTreeFrame,
     painter: Option<&UiPainter<'_>>,
 ) {
@@ -1781,8 +1838,14 @@ fn paint_node(
     let scale_xy = frame.scale;
     let scale = scale_xy[0].min(scale_xy[1]);
     let rect = frame_rect(node, origin, use_local_offset, scale_xy);
-    let hovered = frame.hovered == Some(node.id);
-    let pressed = frame.pressed == Some(node.id);
+    let state = frame.control_state(node, true, parent_enabled && node.enabled);
+    let UiControlState {
+        enabled,
+        hovered,
+        pressed,
+        focused,
+        ..
+    } = state;
     let pressed_visual = pressed && (!node.press_visual_requires_hover || hovered);
     let paint_custom = || {
         if node.custom_paint
@@ -1796,10 +1859,10 @@ fn paint_node(
                         bounds: rect,
                         logical_size: [node.rect.width, node.rect.height],
                         scale: scale_xy,
-                        enabled: node.enabled,
+                        enabled,
                         hovered,
                         pressed: pressed_visual,
-                        focused: node.focused,
+                        focused,
                     },
                 )
             };
@@ -1811,7 +1874,7 @@ fn paint_node(
                 draw();
             }
         }
-        if node.focused && node.enabled {
+        if focused {
             draw_visual_scaled(surface, &node.focus_visual, rect, scale);
         }
     };
@@ -1819,7 +1882,7 @@ fn paint_node(
     match &node.kind {
         ControlKind::Panel | ControlKind::Static | ControlKind::ScrollArea { .. } => {
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, false, false, node.focused);
+                let visual = states.pick(enabled, false, false, focused);
                 draw_visual_scaled(surface, visual, rect, scale);
             } else {
                 draw_visual_scaled(surface, &node.visual, rect, scale);
@@ -1827,10 +1890,10 @@ fn paint_node(
         }
         ControlKind::Button { selected, .. } => {
             if let Some(states) = &node.state_visuals {
-                let visual = if *selected && node.enabled {
+                let visual = if *selected && enabled {
                     states.pick(true, true, hovered, true)
                 } else {
-                    states.pick(node.enabled, pressed_visual, hovered || node.focused, false)
+                    states.pick(enabled, pressed_visual, hovered || focused, false)
                 };
                 draw_visual_scaled(surface, visual, rect, scale);
             } else {
@@ -1839,7 +1902,7 @@ fn paint_node(
         }
         ControlKind::CheckBox { checked } => {
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, pressed || *checked, hovered, *checked);
+                let visual = states.pick(enabled, pressed || *checked, hovered, *checked);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
@@ -1847,7 +1910,7 @@ fn paint_node(
         }
         ControlKind::RadioButton { selected, .. } => {
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, pressed || *selected, hovered, *selected);
+                let visual = states.pick(enabled, pressed || *selected, hovered, *selected);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
@@ -1856,7 +1919,7 @@ fn paint_node(
         ControlKind::ScrollBar { .. } => {
             if let Some(WidgetFrame::ScrollBar(bar)) = frame.widgets.get(&node.id) {
                 draw_visual(surface, &node.visual, bar.track);
-                bar.paint_parts(&node.kind, surface, node.focused);
+                bar.paint_parts(&node.kind, surface, focused);
             }
         }
         ControlKind::ListBox { .. } => {
@@ -1867,14 +1930,22 @@ fn paint_node(
         }
         ControlKind::ScrollText { .. } => {
             if let Some(states) = &node.state_visuals {
-                let visual = states.pick(node.enabled, false, false, false);
+                let visual = states.pick(enabled, false, false, false);
                 draw_visual(surface, visual, rect);
             } else {
                 draw_visual(surface, &node.visual, rect);
             }
             paint_custom();
             for child in &node.children {
-                paint_node(child, surface, [rect.x, rect.y], true, frame, painter);
+                paint_node(
+                    child,
+                    surface,
+                    [rect.x, rect.y],
+                    true,
+                    enabled,
+                    frame,
+                    painter,
+                );
             }
             if let Some(WidgetFrame::ScrollText(text)) = frame.widgets.get(&node.id) {
                 text.paint(node, surface);
@@ -1957,7 +2028,15 @@ fn paint_node(
 
     paint_custom();
     for child in &node.children {
-        paint_node(child, surface, [rect.x, rect.y], true, frame, painter);
+        paint_node(
+            child,
+            surface,
+            [rect.x, rect.y],
+            true,
+            enabled,
+            frame,
+            painter,
+        );
     }
 }
 
@@ -2298,7 +2377,7 @@ mod tests {
                 click_sound: None,
             },
         );
-        button.binding_key = Some(3001);
+        button.set_binding_key(Some(3001));
         button.focused = true;
         let mut hidden = UiNode::new(3, "hidden", rect, ControlKind::Panel);
         hidden.visible = false;
@@ -2802,6 +2881,134 @@ mod tests {
     }
 
     #[test]
+    fn disabled_parent_controls_prepared_widget_art_and_custom_state() {
+        let rect = UiRect::new(0., 0., 20., 100.);
+        let mut parent = UiNode::new(1, "parent", rect, ControlKind::Panel);
+        let mut child = UiNode::new(
+            2,
+            "scroll",
+            rect,
+            ControlKind::ScrollBar {
+                vertical: true,
+                min: 0.,
+                max: 10.,
+                value: 0.,
+                step: 1.,
+                page: 2.,
+                up: Some(StateVisuals::from_symbols(1, 2, 3, 4)),
+                down: None,
+                end_size: 10.,
+                thumb: ThumbVisual::Single(StateVisuals::from_symbols(5, 6, 7, 8)),
+                thumb_len: 20.,
+                click_sound: None,
+                active_part: None,
+                repeat_timer: 0.,
+                thumb_start: (0., 0.),
+                track_pad_start: 0.,
+                track_pad_end: 0.,
+                track_cross: None,
+                thumb_cross: None,
+            },
+        );
+        child.custom_paint = true;
+        child.focused = true;
+        child.focus_visual = UiVisual::Symbol(9);
+        parent.children.push(child);
+        let mut tree = UiTree::from_roots(vec![parent]);
+        let surface = MockUiSurface {
+            dt: 1.,
+            ..MockUiSurface::new()
+        };
+        let point = [10., 5.];
+        let (before, _) = tree.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new(point, true, true),
+            None,
+        );
+        assert!(tree.inspect_frame(&before)[1].captured);
+        let active_repeat = |tree: &UiTree| match tree.node(2).unwrap().kind {
+            ControlKind::ScrollBar {
+                active_part,
+                repeat_timer,
+                ..
+            } => (active_part, repeat_timer),
+            _ => unreachable!(),
+        };
+        let repeat = active_repeat(&tree);
+        assert!(repeat.0.is_some());
+        let held = tree.refresh_frame(&surface, &before, point);
+        assert!(tree.inspect_frame(&held)[1].captured);
+        assert_eq!(active_repeat(&tree), repeat);
+        assert!(surface.ops().is_empty());
+        tree.set_enabled(1, false);
+        assert_eq!(tree.pointer_target([0.; 2], 1., point[0], point[1]), None);
+        let refreshed = tree.refresh_frame(&surface, &before, point);
+        let (updated, events) = tree.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new(point, false, false),
+            None,
+        );
+        assert!(events.is_empty());
+        for frame in [&refreshed, &updated] {
+            let child = &tree.inspect_frame(frame)[1];
+            assert!(
+                child.visible
+                    && !child.enabled
+                    && !child.focused
+                    && !child.hovered
+                    && !child.captured
+            );
+            surface.ops.borrow_mut().clear();
+            tree.paint_frame_with(&surface, frame, &|_, ctx| {
+                assert_eq!(ctx.id, 2);
+                assert!(!ctx.enabled && !ctx.focused && !ctx.hovered && !ctx.pressed);
+            });
+            assert_eq!(
+                surface.ops(),
+                [
+                    DrawOp::Symbol(4, UiRect::new(0., 0., 20., 10.)),
+                    DrawOp::Symbol(8, UiRect::new(0., 10., 20., 20.)),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn appended_inspection_keeps_tree_identity_and_composed_order() {
+        let make_tree = || {
+            let mut root = UiNode::new(1, "root", UiRect::default(), ControlKind::Panel);
+            root.children.push(UiNode::new(
+                2,
+                "child",
+                UiRect::default(),
+                ControlKind::Static,
+            ));
+            UiTree::from_roots(vec![root])
+        };
+        let first = make_tree();
+        let mut second = make_tree();
+        second.set_visible(2, false);
+        let mut nodes = first.inspect_frame(&first.artwork_frame([0.; 2], 1., None, None));
+        second.append_inspection(&second.artwork_frame([0.; 2], 1., None, None), &mut nodes);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| (n.tree_index, n.id, n.parent, n.paint_order))
+                .collect::<Vec<_>>(),
+            [
+                (0, 1, None, Some(0)),
+                (0, 2, Some(1), Some(1)),
+                (1, 1, None, Some(2)),
+                (1, 2, Some(1), None),
+            ],
+        );
+    }
+
+    #[test]
     fn disabled_ancestors_and_rebinding_cancel_capture_until_a_new_press() {
         let rect = UiRect::new(0., 0., 100., 40.);
         let mut parent = UiNode::new(1, "parent", rect, ControlKind::Panel);
@@ -2816,7 +3023,7 @@ mod tests {
             },
         );
         button.press_on_hover_while_held = true;
-        button.binding_key = Some(10);
+        button.set_binding_key(Some(10));
         parent.children.push(button);
         let mut tree = UiTree::from_roots(vec![parent]);
         let surface = MockUiSurface::new();
@@ -2844,21 +3051,26 @@ mod tests {
             assert!(update(&mut tree, true, false).is_empty());
             assert!(update(&mut tree, false, false).is_empty());
         }
-        let (pressed, _) = tree.update_frame(
-            &surface,
-            [0.; 2],
-            [1.; 2],
-            UiPointer::new([10., 25.], true, true),
-            None,
-        );
-        assert!(tree.inspect_frame(&pressed)[1].captured);
-        tree.node_mut(2).unwrap().binding_key = Some(11);
-        let refreshed = tree.refresh_frame(&surface, &pressed, [10., 25.]);
-        let rows = tree.inspect_frame(&refreshed);
-        assert!(rows[1].hovered);
-        assert!(!rows[1].captured);
-        assert!(update(&mut tree, true, false).is_empty());
-        assert!(update(&mut tree, false, false).is_empty());
+        for refresh_while_rebound in [true, false] {
+            let (pressed, _) = tree.update_frame(
+                &surface,
+                [0.; 2],
+                [1.; 2],
+                UiPointer::new([10., 25.], true, true),
+                None,
+            );
+            assert!(tree.inspect_frame(&pressed)[1].captured);
+            tree.node_mut(2).unwrap().set_binding_key(Some(11));
+            if refresh_while_rebound {
+                let refreshed = tree.refresh_frame(&surface, &pressed, [10., 25.]);
+                let rows = tree.inspect_frame(&refreshed);
+                assert!(rows[1].hovered);
+                assert!(!rows[1].captured);
+            }
+            tree.node_mut(2).unwrap().set_binding_key(Some(10));
+            assert!(update(&mut tree, true, false).is_empty());
+            assert!(update(&mut tree, false, false).is_empty());
+        }
         update(&mut tree, true, true);
         assert_eq!(
             update(&mut tree, false, false),
@@ -3258,7 +3470,7 @@ mod tests {
                     UiPointer::new([160., 10.], false, false)
                 }
                 1 => {
-                    tree.node_mut(2).unwrap().binding_key = Some(2);
+                    tree.node_mut(2).unwrap().set_binding_key(Some(2));
                     UiPointer::new([160., 10.], false, false)
                 }
                 _ => UiPointer::disabled(),

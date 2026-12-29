@@ -476,7 +476,7 @@ impl Pal4ForgingMenu {
             }
             if node.name == "anniu1" {
                 enabled = can_act;
-                node.binding_key = Some(state.activation_version);
+                node.set_binding_key(Some(state.activation_version));
             }
             node.enabled = enabled;
             if let ControlKind::Button { selected, .. } = &mut node.kind {
@@ -495,9 +495,10 @@ impl Pal4ForgingMenu {
                 .expect("installed equipment row");
             node.rect = row_bounds(equipment, slot, 0.);
             node.visible = mode > 0 && id > 0 && node.rect.width > 0. && node.rect.height > 0.;
-            node.binding_key = node
-                .visible
-                .then(|| handle.unwrap_or((1 << 63) | id as u64));
+            node.set_binding_key(
+                node.visible
+                    .then(|| handle.unwrap_or((1 << 63) | id as u64)),
+            );
             node.set_selected(state.equip == slot as i32);
         }
         let mut first = self.bind_recipes(tree, recipes, state, count);

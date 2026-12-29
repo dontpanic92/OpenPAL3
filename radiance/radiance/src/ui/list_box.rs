@@ -19,7 +19,13 @@ pub(super) struct ListBoxFrame {
 }
 
 impl ListBoxFrame {
-    pub(super) fn layout(node: &UiNode, rect: UiRect, scale: f32, input: WidgetInput) -> Self {
+    pub(super) fn layout(
+        node: &UiNode,
+        rect: UiRect,
+        scale: f32,
+        enabled: bool,
+        input: WidgetInput,
+    ) -> Self {
         let ControlKind::ListBox {
             items,
             row_ends,
@@ -49,7 +55,7 @@ impl ListBoxFrame {
             has_fixed_pitch: row_pitch.is_some(),
             hovered: None,
         };
-        if node.enabled {
+        if enabled {
             let hovered = frame
                 .rows()
                 .find_map(|(index, bounds)| input.over(bounds).then_some(index));
@@ -62,10 +68,11 @@ impl ListBoxFrame {
         node: &mut UiNode,
         rect: UiRect,
         scale: f32,
+        enabled: bool,
         input: WidgetInput,
         events: &mut Vec<UiEvent>,
     ) -> Self {
-        let frame = Self::layout(node, rect, scale, input);
+        let frame = Self::layout(node, rect, scale, enabled, input);
         let ControlKind::ListBox {
             selected,
             scroll,

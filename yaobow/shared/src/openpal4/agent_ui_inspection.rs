@@ -198,6 +198,7 @@ struct Node {
     id: u32,
     name: String,
     parent: Option<u32>,
+    tree_index: usize,
     bounds: [f32; 4],
     binding_key: Option<u64>,
     #[serde(serialize_with = "Node::serialize_binding_key_text")]
@@ -222,6 +223,7 @@ impl Node {
             id: node.id,
             name: node.name.clone(),
             parent: node.parent,
+            tree_index: node.tree_index,
             bounds: rect_array(bounds),
             binding_key: node.binding_key,
             binding_key_text: node.binding_key,
@@ -293,6 +295,7 @@ mod tests {
         let node = UiNodeInspection {
             id: 1,
             parent: None,
+            tree_index: 0,
             name: "Button".into(),
             bounds: UiRect::new(4., 8., 10., 12.),
             binding_key: Some((1 << 63) + 1),

@@ -417,10 +417,10 @@ impl Pal4SystemMenu {
                     let r = if child.id < SLOT_ARROW {
                         let Some(row) = window.row((child.id - SLOT_ROW) as i32) else {
                             child.visible = false;
-                            child.binding_key = None;
+                            child.set_binding_key(None);
                             continue;
                         };
-                        child.binding_key = Some(((state.mode as u64) << 32) | row.slot as u64);
+                        child.set_binding_key(Some(((state.mode as u64) << 32) | row.slot as u64));
                         child.set_selected(row.selected);
                         row.bounds
                     } else {

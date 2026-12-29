@@ -847,7 +847,10 @@ mod tests {
         {
             let tree = help.tree.borrow();
             let tree = tree.as_ref().unwrap();
-            assert_eq!(tree.node(FIRST_HELP_TIP + 1).unwrap().binding_key, Some(3));
+            assert_eq!(
+                tree.node(FIRST_HELP_TIP + 1).unwrap().binding_key(),
+                Some(3)
+            );
             assert!(matches!(
                 tree.find("__info_scrollbar").unwrap().kind,
                 ControlKind::ScrollBar {

@@ -118,7 +118,7 @@ impl EquippedSlots {
             let current = node.enabled.then_some(EquippedSlot { id, handle });
             if *previous != current {
                 // Version both tracked copies and legacy slots without a handle.
-                node.binding_key = Some(node.binding_key.unwrap_or(0).wrapping_add(1));
+                node.set_binding_key(Some(node.binding_key().unwrap_or(0).wrapping_add(1)));
                 *previous = current;
             }
         }

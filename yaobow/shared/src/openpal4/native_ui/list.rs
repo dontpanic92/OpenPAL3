@@ -200,7 +200,7 @@ mod tests {
 
         state.scroll += 24.;
         bind(&mut tree, &state);
-        assert_eq!(tree.node(10).unwrap().binding_key, Some(102));
+        assert_eq!(tree.node(10).unwrap().binding_key(), Some(102));
         let (_, events) = InteractiveList::resolve_tree(
             &mut tree,
             frame(UiPointer {

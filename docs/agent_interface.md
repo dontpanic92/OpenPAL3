@@ -216,8 +216,11 @@ requests.
    Equipment also reports the role-name artwork or text in `equipment_role`
    and the prepared stat labels in `equipment_stats`. The `preview` layer
    reports the preview bounds and capture state only when a texture was drawn.
-   IDs are scoped to their layers. Disabled but visible nodes can still
-   be highlighted.
+   Node IDs are scoped to their layers and source `tree_index`; `parent`
+   refers to the source tree. `paint_order` follows the visible node traversal
+   within a layer (not draw calls), and is null for hidden nodes or input-only
+   controls, such as Magic's separate hit targets. Disabled but visible nodes
+   can still be highlighted.
    Multiply x and width by `framebuffer_scale[0]`, and y and height by
    `framebuffer_scale[1]`, to compare any bounds against `/v1/screenshot`
    or send positions to `/v1/input/mouse`. The bounds already include

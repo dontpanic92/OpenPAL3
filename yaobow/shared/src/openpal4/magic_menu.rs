@@ -205,7 +205,9 @@ impl MagicControls {
                 _ => true,
             };
             node.set_selected(action == MagicAction::Element(page.element));
-            node.binding_key = row.map(|row| (u64::from(page.role as u32) << 32) | row.id as u64);
+            node.set_binding_key(
+                row.map(|row| (u64::from(page.role as u32) << 32) | row.id as u64),
+            );
         }
         let (frame, events) = self.tree.update_frame(
             context.ui,
@@ -570,6 +572,9 @@ impl Pal4MagicMenu {
                 );
                 if let Some(nodes) = inspection {
                     *nodes = controls.tree.inspect_frame(resolved);
+                    for node in nodes.iter_mut() {
+                        node.paint_order = None;
+                    }
                     for node in nodes.iter_mut().filter(|node| node.visible) {
                         node.selected |= matches!(
                             controls.actions[node.id as usize],
@@ -577,11 +582,8 @@ impl Pal4MagicMenu {
                                 if row == prepared.page.selected
                         );
                     }
-                    nodes.extend(
-                        tree.inspect_frame(&artwork_frame)
-                            .into_iter()
-                            .filter(|node| node.custom_paint),
-                    );
+                    tree.append_inspection(&artwork_frame, nodes);
+                    nodes.retain(|node| node.tree_index == 0 || node.custom_paint);
                 }
             } else {
                 let artwork_frame = tree.artwork_frame(frame.origin, frame.scale, None, None);

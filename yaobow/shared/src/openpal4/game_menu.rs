@@ -1783,6 +1783,10 @@ mod tests {
                 }))
             };
             let fire = node("BtnMagicFire");
+            let points = node("MagicPoints0");
+            assert!(fire["paint_order"].is_null());
+            assert!(points["paint_order"].is_number());
+            assert_ne!(fire["tree_index"], points["tree_index"]);
             let [x, y, w, h] = bounds(fire);
             assert!(w > 0. && h > 0.);
             assert!(matches!(set_magic(fire), AgentResponse::Ok));
