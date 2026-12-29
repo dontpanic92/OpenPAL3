@@ -905,7 +905,9 @@ impl Pal4GameMenu {
         if agent_inspection.borrow().is_some() {
             if (matches!(tab, 1 | 2) || portable) && !self.game.field_save_active() {
                 self.inventory_list.borrow_mut().enable_inspection();
-            } else if let Some(agent) = agent_inspection.borrow_mut().as_mut() {
+            } else if (tab != 3 || self.game.field_save_active())
+                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+            {
                 agent.clear_frame();
             }
         }
@@ -914,6 +916,10 @@ impl Pal4GameMenu {
         }
         let (fitted, scale) = Rect::viewport(ui).fit(800., 600.);
         if scale <= 0. {
+            #[cfg(feature = "agent")]
+            if let Some(agent) = agent_inspection.borrow_mut().as_mut() {
+                agent.clear_frame();
+            }
             return;
         }
         let ox = fitted.x;
@@ -960,6 +966,10 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
+            #[cfg(feature = "agent")]
+            let mut magic_nodes = (tab == 3 && agent_inspection.borrow().is_some()).then(Vec::new);
+            #[cfg(not(feature = "agent"))]
+            let mut magic_nodes = None;
             let (body_pointer, click, toolbar_nodes) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
@@ -1111,18 +1121,17 @@ impl Pal4GameMenu {
                     self.sync(&mut state);
                 }
                 3 => {
-                    let d = self.magic.paint(
-                        ui.clone(),
-                        ox,
-                        oy,
-                        scale,
-                        body_pointer.x,
-                        body_pointer.y,
-                        body_pointer.down,
-                        body_pointer.clicked,
-                        body_pointer.released,
-                        state.role,
-                    );
+                    let d = self
+                        .magic
+                        .inner::<super::magic_menu::Pal4MagicMenu>()
+                        .paint_inspected(
+                            ui,
+                            [ox, oy],
+                            scale,
+                            body_pointer,
+                            state.role,
+                            magic_nodes.as_mut(),
+                        );
                     if d != 0 {
                         self.next_role(&mut state, d);
                     }
@@ -1229,6 +1238,23 @@ impl Pal4GameMenu {
             if self.help.active() {
                 self.help
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+            }
+            #[cfg(feature = "agent")]
+            if let Some(nodes) = magic_nodes.as_ref()
+                && self.game.active_tab() == tab
+                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+            {
+                use super::agent_ui_inspection::{Node, Snapshot};
+
+                if nodes.is_empty() {
+                    agent.clear_frame();
+                } else {
+                    let nodes = Node::from_layer("toolbar", &toolbar_nodes, [ox, oy], scale)
+                        .chain(Node::from_layer("magic", nodes, [ox, oy], scale))
+                        .collect();
+                    let blocker = self.help.active().then_some("Help");
+                    agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
+                }
             }
             if let Some(mut layers) = inspection {
                 layers.toolbar = toolbar_nodes;
@@ -1472,7 +1498,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn stock_inventory_preserves_hover_paint_and_control_routing() {
+    fn stock_retained_menu_preserves_hover_paint_and_control_routing() {
         use super::super::common_dialog::MenuDialogs;
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
@@ -1505,6 +1531,7 @@ mod tests {
                 "PropertyWindow.xml",
                 "EquipmentWindow.xml",
                 "CommonDialog.xml",
+                "magicWindow.xml",
                 "sysToolBar.xml",
                 "frameToolbar.xml",
                 "gameInfo.xml",
@@ -1536,7 +1563,7 @@ mod tests {
         #[cfg(feature = "agent")]
         let inspect = || {
             let AgentResponse::UiInspection(frame) = dispatch(AgentCommand::InspectUi) else {
-                panic!("expected inventory snapshot");
+                panic!("expected rendered menu snapshot");
             };
             frame
         };
@@ -1595,8 +1622,110 @@ mod tests {
             recording.calls.borrow_mut().clear();
             menu.render(ui.clone(), 0.);
             assert!(!highlighted());
+
+            let original_role = panel.state.borrow().role;
+            let original_team = [game.member_present(0), game.member_present(1)];
+            {
+                let mut session = session.borrow_mut();
+                session.state_mut().grant_magic_system(true, true);
+                for role in 0..2 {
+                    session.state_mut().set_in_team(role, true);
+                }
+            }
+            assert!(session.borrow().request_menu(3, false));
+            assert!(matches!(
+                dispatch(AgentCommand::InspectUi),
+                AgentResponse::Error(_)
+            ));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let magic = inspect();
+            assert_eq!(magic["tab"], 3);
+            assert!(magic.get("scroll_offset").is_none());
+            let magic_nodes = magic["nodes"].as_array().unwrap();
+            assert!(magic_nodes.iter().any(|node| {
+                node["layer"] == "toolbar" && node["name"] == "Magic" && node["selected"] == true
+            }));
+            let node = |name| {
+                magic_nodes
+                    .iter()
+                    .find(|node| node["layer"] == "magic" && node["name"] == name)
+                    .unwrap()
+            };
+            let bounds = |node: &serde_json::Value| {
+                std::array::from_fn(|i| node["bounds"][i].as_f64().unwrap() as f32)
+            };
+            let set_magic = |node: &serde_json::Value| {
+                dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "magic".into(),
+                    id: node["id"].as_u64().unwrap() as u32,
+                }))
+            };
+            let fire = node("BtnMagicFire");
+            let [x, y, w, h] = bounds(fire);
+            assert!(w > 0. && h > 0.);
+            assert!(matches!(set_magic(fire), AgentResponse::Ok));
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            menu.render(ui.clone(), 0.);
+            recording.calls.borrow_mut().clear();
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            assert!(inspect()["nodes"].as_array().unwrap().iter().any(|node| {
+                node["layer"] == "magic"
+                    && node["name"] == "BtnMagicFire"
+                    && node["hovered"] == true
+                    && node["captured"] == true
+            }));
+            assert!(recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::FillRect { x0, y0, r: 1., g: 0.2, b: 0.8, .. }
+                    if (*x0 - x).abs() < 0.01 && (*y0 - y).abs() < 0.01
+            )));
+            assert!(recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::ImageRect { x0, y0, x1, y1, .. }
+                    if (*x0 - x).abs() < 0.01 && (*y0 - y).abs() < 0.01
+                        && (*x1 - x - w).abs() < 0.01 && (*y1 - y - h).abs() < 0.01
+            )));
+            *recording.mouse_pos.borrow_mut() = (0., 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+
+            let spell = node("StaticMagicName0");
+            let old_binding = spell["binding_key"].as_u64().unwrap();
+            assert!(matches!(set_magic(spell), AgentResponse::Ok));
+            let [x, y, w, h] = bounds(node("BtnRight"));
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            recording.calls.borrow_mut().clear();
+            menu.render(ui.clone(), 0.);
+            let rebound = inspect();
+            let binding = rebound["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "magic" && node["name"] == "StaticMagicName0")
+                .unwrap()["binding_key"]
+                .as_u64()
+                .unwrap();
+            assert_ne!(binding, old_binding);
+            assert!(!recording.calls.borrow().iter().any(|call| matches!(
+                call,
+                UiCall::FillRect {
+                    r: 1.,
+                    g: 0.2,
+                    b: 0.8,
+                    ..
+                }
+            )));
+
             game.close();
             menu.tick();
+            for (role, present) in original_team.into_iter().enumerate() {
+                session.borrow_mut().state_mut().set_in_team(role, present);
+            }
+            panel.state.borrow_mut().role = original_role;
             assert!(matches!(
                 dispatch(AgentCommand::InspectUi),
                 AgentResponse::Error(_)

@@ -29,7 +29,7 @@ use super::{
 
 pub struct Pal4MenuState {
     #[cfg(feature = "agent")]
-    pub(super) ui_inspection: RefCell<Option<super::inventory_list::AgentUiInspection>>,
+    pub(super) ui_inspection: RefCell<Option<super::agent_ui_inspection::AgentUiInspection>>,
     session: Rc<RefCell<Pal4Session>>,
     catalog: Rc<GameplayCatalog>,
     random: Rc<Pal4CrtRandom>,

@@ -13,11 +13,9 @@ use super::{
     native_ui::Rect,
 };
 
-#[cfg(feature = "agent")]
-mod agent_inspection;
 mod inspector;
 #[cfg(feature = "agent")]
-pub(super) use agent_inspection::AgentUiInspection;
+use super::agent_ui_inspection::AgentUiInspection;
 use inspector::InventoryInspector;
 pub(super) use inspector::InventoryLayers;
 

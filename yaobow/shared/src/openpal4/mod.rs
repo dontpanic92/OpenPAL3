@@ -19,6 +19,8 @@ pub mod comdef {
 pub mod actor;
 #[cfg(feature = "agent")]
 pub mod agent;
+#[cfg(feature = "agent")]
+mod agent_ui_inspection;
 mod camera_collision;
 mod camera_quake;
 mod cg_effect;

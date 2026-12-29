@@ -349,6 +349,34 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         release: bool,
         role: i32,
     ) -> i32 {
+        self.paint_inspected(
+            &ui,
+            [ox, oy],
+            scale,
+            UiPointer {
+                x,
+                y,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            },
+            role,
+            None,
+        )
+    }
+}
+
+impl Pal4MagicMenu {
+    pub(super) fn paint_inspected(
+        &self,
+        ui: &ComRc<IUiHost>,
+        [ox, oy]: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        role: i32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> i32 {
         let mut state = self.state.borrow_mut();
         let mut role_delta = 0;
         let art = self.art();
@@ -360,21 +388,16 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         {
             set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
         }
-        let pointer = UiPointer {
-            x,
-            y,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
-        };
         let (controls, action) = self
             .controls
             .borrow_mut()
             .as_mut()
-            .map(|controls| controls.prepare(&ui, &self.game, role, state.element, pointer))
+            .map(|controls| controls.prepare(ui, &self.game, role, state.element, pointer))
             .unwrap_or_default();
-        self.draw_layout(&ui, ox, oy, scale, role, state.element, &controls);
+        self.draw_layout(ui, ox, oy, scale, role, state.element, &controls);
+        if let Some(nodes) = inspection {
+            *nodes = controls;
+        }
         match action {
             Some(MagicAction::Role(direction)) => role_delta = direction,
             Some(MagicAction::Element(element)) => {
@@ -393,7 +416,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         }
         if art.0.is_none() {
             Self::text(
-                &ui,
+                ui,
                 art.rect("StaticRoleName"),
                 self.game.member_name(role),
                 ox,
@@ -417,7 +440,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                 }
                 let r = art.rect(&format!("BtnStunt{row}"));
                 Self::text(
-                    &ui,
+                    ui,
                     Rect {
                         x: r.x + 4.,
                         y: r.y + 4.,
@@ -434,18 +457,18 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
             let id = self.game.stunt_id(role, state.selected);
             if id > 0 {
                 self.formatted(
-                    &ui,
+                    ui,
                     "EditInfo",
                     self.game.stunt_description(id),
                     ox,
                     oy,
                     scale,
                 );
-                self.formatted(&ui, "EditProp", self.game.stunt_effect(id), ox, oy, scale);
+                self.formatted(ui, "EditProp", self.game.stunt_effect(id), ox, oy, scale);
             }
         } else {
             Self::text(
-                &ui,
+                ui,
                 art.rect("zi1"),
                 &self
                     .game
@@ -457,7 +480,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                 0.,
             );
             Self::text(
-                &ui,
+                ui,
                 art.rect("zia"),
                 &self.game.magic_total_points(role).to_string(),
                 ox,
@@ -466,7 +489,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                 0.,
             );
             Self::text(
-                &ui,
+                ui,
                 art.rect("zib"),
                 &self.game.magic_remaining_points(role).to_string(),
                 ox,
@@ -492,7 +515,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                 let point = art.rect(&format!("BtnMagicPoint{row}"));
                 let gray = if learned || can_learn { 0. } else { 0.5 };
                 Self::text(
-                    &ui,
+                    ui,
                     Rect {
                         x: name.x + 4.,
                         y: name.y + 4.,
@@ -511,7 +534,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                     self.game.magic_need_point(id).to_string()
                 };
                 Self::text(
-                    &ui,
+                    ui,
                     Rect {
                         x: point.x + 28.,
                         y: point.y + 4.,
@@ -528,14 +551,14 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
             let id = self.game.magic_id(state.element, state.selected);
             if id > 0 {
                 self.formatted(
-                    &ui,
+                    ui,
                     "EditInfo",
                     self.game.magic_description(id),
                     ox,
                     oy,
                     scale,
                 );
-                self.formatted(&ui, "EditProp", self.game.magic_effect(id), ox, oy, scale);
+                self.formatted(ui, "EditProp", self.game.magic_effect(id), ox, oy, scale);
             }
         }
         role_delta

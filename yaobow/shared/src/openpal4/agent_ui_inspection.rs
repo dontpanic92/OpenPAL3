@@ -4,22 +4,47 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub(super) struct Snapshot {
-    pub tab: i32,
-    pub portable_save: bool,
+    tab: i32,
+    portable_save: bool,
+    active_modal: Option<&'static str>,
+    framebuffer_scale: Option<[f32; 2]>,
+    nodes: Vec<Node>,
+    #[serde(flatten)]
+    inventory: Option<InventoryDetails>,
+}
+
+impl Snapshot {
+    pub(super) fn new(
+        tab: i32,
+        portable_save: bool,
+        active_modal: Option<&'static str>,
+        nodes: Vec<Node>,
+        inventory: Option<InventoryDetails>,
+    ) -> Self {
+        Self {
+            tab,
+            portable_save,
+            active_modal,
+            framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
+            nodes,
+            inventory,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct InventoryDetails {
     pub browsed_row: i32,
     pub scroll_offset: f32,
     pub scroll_limit: f32,
     pub scrollbar_captured: bool,
-    pub active_modal: Option<&'static str>,
     pub painted_modal: Option<&'static str>,
     pub equipment_focus: Option<i32>,
     pub details_item: Option<i32>,
     pub preview_item: Option<i32>,
-    pub framebuffer_scale: Option<[f32; 2]>,
     pub hover_bounds: [f32; 4],
     pub activation_bounds: [f32; 4],
     pub paint_clip: [f32; 4],
-    pub nodes: Vec<Node>,
     pub events: Vec<String>,
 }
 
@@ -44,6 +69,17 @@ pub(super) struct Node {
 }
 
 impl Node {
+    pub(super) fn from_layer<'a>(
+        layer: &'static str,
+        controls: &'a [UiNodeInspection],
+        origin: [f32; 2],
+        scale: f32,
+    ) -> impl Iterator<Item = Self> + 'a {
+        controls
+            .iter()
+            .map(move |node| Self::new(layer, node, node.bounds.scaled(origin, scale)))
+    }
+
     pub(super) fn new(layer: &'static str, node: &UiNodeInspection, bounds: UiRect) -> Self {
         Self {
             layer,
@@ -128,12 +164,12 @@ impl AgentUiInspection {
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
             !field_save
-                && (matches!(tab, 1 | 2) || portable)
+                && (matches!(tab, 1..=3) || portable)
                 && frame.tab == tab
                 && frame.portable_save == portable
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "open PAL4 Items or Equipment and wait for an inventory frame",
+                "open PAL4 Items, Equipment, or Magic and wait for a rendered UI frame",
             ));
         };
         match command {

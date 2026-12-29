@@ -91,8 +91,8 @@ impl InventoryInspector {
         origin: [f32; 2],
         scale: f32,
         hovered: i32,
-    ) -> super::agent_inspection::Snapshot {
-        use super::agent_inspection::{Node, Snapshot, rect_array};
+    ) -> super::super::agent_ui_inspection::Snapshot {
+        use super::super::agent_ui_inspection::{InventoryDetails, Node, Snapshot, rect_array};
         let scaled = |r: Rect| rect_array(UiRect::new(r.x, r.y, r.w, r.h).scaled(origin, scale));
         let mut nodes = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
@@ -104,11 +104,7 @@ impl InventoryInspector {
             nodes.push(out);
         }
         for (layer, controls) in [("toolbar", &layers.toolbar), ("controls", &layers.controls)] {
-            nodes.extend(
-                controls
-                    .iter()
-                    .map(|node| Node::new(layer, node, node.bounds.scaled(origin, scale))),
-            );
+            nodes.extend(Node::from_layer(layer, controls, origin, scale));
         }
         if let Some((name, controls)) = &layers.modal {
             let layer = match *name {
@@ -123,25 +119,26 @@ impl InventoryInspector {
                     .map(|node| Node::new(layer, node, node.bounds)),
             );
         }
-        Snapshot {
+        Snapshot::new(
             tab,
-            portable_save: portable,
-            browsed_row: hovered,
-            scroll_offset: self.offset.unwrap_or_default(),
-            scroll_limit: self.limit,
-            scrollbar_captured: self.dragging,
-            active_modal: layers.input_blocker,
-            painted_modal: layers.modal.as_ref().map(|(name, _)| *name),
-            equipment_focus: layers.equipment_focus,
-            details_item: layers.details_item,
-            preview_item: layers.preview_item,
-            framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
-            hover_bounds: scaled(self.hover),
-            activation_bounds: scaled(self.activation),
-            paint_clip: scaled(self.paint_clip),
+            portable,
+            layers.input_blocker,
             nodes,
-            events: self.events.iter().cloned().collect(),
-        }
+            Some(InventoryDetails {
+                browsed_row: hovered,
+                scroll_offset: self.offset.unwrap_or_default(),
+                scroll_limit: self.limit,
+                scrollbar_captured: self.dragging,
+                painted_modal: layers.modal.as_ref().map(|(name, _)| *name),
+                equipment_focus: layers.equipment_focus,
+                details_item: layers.details_item,
+                preview_item: layers.preview_item,
+                hover_bounds: scaled(self.hover),
+                activation_bounds: scaled(self.activation),
+                paint_clip: scaled(self.paint_clip),
+                events: self.events.iter().cloned().collect(),
+            }),
+        )
     }
 
     pub(super) fn record<'a>(
