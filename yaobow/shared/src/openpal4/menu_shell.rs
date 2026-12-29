@@ -552,6 +552,233 @@ impl Pal4MenuShell {
     }
 }
 
+impl Pal4MenuShell {
+    pub(super) fn paint_retained_art(
+        &self,
+        ui: &ComRc<IUiHost>,
+        layout: &ComRc<IUiLayoutHandle>,
+        kind: i32,
+        origin: [f32; 2],
+        scale: f32,
+        clock: f32,
+        controls: &[radiance::ui::UiNodeInspection],
+    ) {
+        self.draw_menu_art(
+            ui,
+            layout,
+            kind,
+            0,
+            -1,
+            0,
+            -1,
+            -1,
+            origin,
+            scale,
+            clock,
+            Some(controls),
+            UiPointer::disabled(),
+        );
+    }
+
+    fn draw_menu_art(
+        &self,
+        ui: &ComRc<IUiHost>,
+        layout: &ComRc<IUiLayoutHandle>,
+        kind: i32,
+        role: i32,
+        category: i32,
+        header: i32,
+        focus: i32,
+        highlight: i32,
+        origin: [f32; 2],
+        scale: f32,
+        clock: f32,
+        controls: Option<&[radiance::ui::UiNodeInspection]>,
+        pointer: UiPointer,
+    ) {
+        layout.set_animation_time(clock);
+        let properties = [
+            "NewProp",
+            "PropCure",
+            "Attack",
+            "Auxiliary",
+            "PropMaterial",
+            "PropScenario",
+        ];
+        let equipment = [
+            "BtnEquipmentClass5",
+            "BtnEquipmentClass0",
+            "BtnEquipmentClass1",
+            "BtnEquipmentClass2",
+            "BtnEquipmentClass3",
+            "BtnEquipmentClass4",
+        ];
+        let layout_key = &**layout as *const IUiLayoutHandle as usize;
+        let mut trees = self.trees.borrow_mut();
+        let entry = trees
+            .entry(kind)
+            .or_insert_with(|| (layout_key, build_ui_tree(layout)));
+        if entry.0 != layout_key {
+            *entry = (layout_key, build_ui_tree(layout));
+        }
+        let tree = &mut entry.1;
+
+        let mut hovered = None;
+        let mut pressed = None;
+        for node in tree.roots_mut() {
+            let id = node.id as i32;
+            let name = node.name.as_str();
+            let mut visible = true;
+            if kind == 3
+                && ![
+                    "youshang",
+                    "xuecao",
+                    "BtnSystem",
+                    "ImgHpMask",
+                    "ImgRageMask",
+                ]
+                .contains(&name)
+            {
+                visible = false;
+            } else if kind == 7 && ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
+                visible = false;
+            } else if kind == 2
+                && (name == "StaticRoleName" || (0..4).any(|i| name == format!("ImgRole{i}")))
+            {
+                visible = false;
+            } else if kind == 1
+                && [
+                    "PropertyText",
+                    "PropertyLeftArrowButton",
+                    "PropertyRightArrowButton",
+                ]
+                .contains(&name)
+            {
+                visible = false;
+            } else if kind == 0 {
+                if (1..=4).any(|i| name == format!("baise{i}") || name == format!("RoleName{i}")) {
+                    visible = false;
+                } else {
+                    let mut cur = id;
+                    while cur >= 0 {
+                        let ancestor = layout.window_name(cur);
+                        for i in 0..4 {
+                            if ancestor == format!("RolePanel{}", i + 1)
+                                || ancestor == format!("xiakuang{}", i + 1)
+                            {
+                                visible = self.game.member_present(i);
+                                cur = -1;
+                                break;
+                            }
+                            if ancestor == format!("ImgCurtain{}", i + 1) {
+                                visible = !self.game.member_present(i);
+                                cur = -1;
+                                break;
+                            }
+                        }
+                        if cur >= 0 {
+                            cur = layout.window_parent(cur);
+                        }
+                    }
+                }
+            }
+            node.visible = visible;
+            if !visible {
+                continue;
+            }
+
+            let mut enabled = true;
+            let mut sel = false;
+            let mut slot_hover = false;
+            if controls.is_none() && kind == 2 {
+                for control in 0..6 {
+                    if name == format!("ImageRoleEquip{}", control + 1) {
+                        enabled = self.equipment_enabled(role, control);
+                        slot_hover = focus >= 0 && highlight == control;
+                    }
+                }
+            }
+            if controls.is_none() && kind == 4 {
+                for (tab, button) in TAB_NAMES.iter().enumerate() {
+                    if name == *button {
+                        enabled = self.game.tab_enabled(tab as i32);
+                        sel = (if self.game.portable_save_active() {
+                            1
+                        } else {
+                            self.game.active_tab()
+                        }) == tab as i32;
+                    }
+                }
+            }
+            if controls.is_none() && matches!(kind, 1 | 2) {
+                let buttons = if kind == 1 { &properties } else { &equipment };
+                for (index, button) in buttons.iter().enumerate() {
+                    if name == *button {
+                        sel = category == index as i32 - 1;
+                    }
+                }
+            }
+            let header_hover = kind == 2
+                && ((name == "BtnLeftArrow" && header == 1)
+                    || (name == "BtnRightArrow" && header == 2));
+            node.enabled = enabled;
+            node.focused = header_hover || slot_hover;
+            if let Some(control) =
+                controls.and_then(|nodes| nodes.iter().find(|control| control.name == name))
+            {
+                node.enabled = control.enabled;
+                node.focused = control.focused;
+                sel = control.selected;
+                if control.hovered {
+                    hovered = Some(node.id);
+                }
+                if control.captured {
+                    pressed = Some(node.id);
+                }
+            }
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = sel;
+            }
+
+            if kind == 0 {
+                for r in 0..4 {
+                    let (field, maximum) = if name == format!("ImgHp{}", r + 1) {
+                        (1, 2)
+                    } else if name == format!("ImgMp{}", r + 1) {
+                        (3, 4)
+                    } else if name == format!("ImgRage{}", r + 1) {
+                        (16, 17)
+                    } else {
+                        continue;
+                    };
+                    let max = self.game.member_value(r, maximum);
+                    let fraction = if max <= 0 {
+                        0.
+                    } else {
+                        (self.game.member_value(r, field) as f32 / max as f32).clamp(0., 1.)
+                    };
+                    if let ControlKind::ProgressBar { value, .. } = &mut node.kind {
+                        *value = fraction;
+                    } else {
+                        let fill = std::mem::replace(&mut node.visual, UiVisual::None);
+                        node.kind = ControlKind::ProgressBar {
+                            value: fraction,
+                            max: 1.0,
+                            fill,
+                            horizontal: true,
+                        };
+                    }
+                }
+            }
+        }
+        if controls.is_some() {
+            tree.paint_artwork(ui, origin, scale, hovered, pressed);
+        } else {
+            tree.render(ui, origin, scale, pointer);
+        }
+    }
+}
+
 impl IPal4MenuShellImpl for Pal4MenuShell {
     fn state(&self, field: i32) -> i32 {
         usize::try_from(field)
@@ -700,168 +927,21 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         down: bool,
         clock: f32,
     ) {
-        layout.set_animation_time(clock);
-        let properties = [
-            "NewProp",
-            "PropCure",
-            "Attack",
-            "Auxiliary",
-            "PropMaterial",
-            "PropScenario",
-        ];
-        let equipment = [
-            "BtnEquipmentClass5",
-            "BtnEquipmentClass0",
-            "BtnEquipmentClass1",
-            "BtnEquipmentClass2",
-            "BtnEquipmentClass3",
-            "BtnEquipmentClass4",
-        ];
-        let layout_key = &*layout as *const IUiLayoutHandle as usize;
-        let mut trees = self.trees.borrow_mut();
-        let entry = trees
-            .entry(kind)
-            .or_insert_with(|| (layout_key, build_ui_tree(&layout)));
-        if entry.0 != layout_key {
-            *entry = (layout_key, build_ui_tree(&layout));
-        }
-        let tree = &mut entry.1;
-
-        for node in tree.roots_mut() {
-            let id = node.id as i32;
-            let name = node.name.as_str();
-            let mut visible = true;
-            if kind == 3
-                && ![
-                    "youshang",
-                    "xuecao",
-                    "BtnSystem",
-                    "ImgHpMask",
-                    "ImgRageMask",
-                ]
-                .contains(&name)
-            {
-                visible = false;
-            } else if kind == 7 && ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
-                visible = false;
-            } else if kind == 2
-                && (name == "StaticRoleName" || (0..4).any(|i| name == format!("ImgRole{i}")))
-            {
-                visible = false;
-            } else if kind == 1
-                && [
-                    "PropertyText",
-                    "PropertyLeftArrowButton",
-                    "PropertyRightArrowButton",
-                ]
-                .contains(&name)
-            {
-                visible = false;
-            } else if kind == 0 {
-                if (1..=4).any(|i| name == format!("baise{i}") || name == format!("RoleName{i}")) {
-                    visible = false;
-                } else {
-                    let mut cur = id;
-                    while cur >= 0 {
-                        let ancestor = layout.window_name(cur);
-                        for i in 0..4 {
-                            if ancestor == format!("RolePanel{}", i + 1)
-                                || ancestor == format!("xiakuang{}", i + 1)
-                            {
-                                visible = self.game.member_present(i);
-                                cur = -1;
-                                break;
-                            }
-                            if ancestor == format!("ImgCurtain{}", i + 1) {
-                                visible = !self.game.member_present(i);
-                                cur = -1;
-                                break;
-                            }
-                        }
-                        if cur >= 0 {
-                            cur = layout.window_parent(cur);
-                        }
-                    }
-                }
-            }
-            node.visible = visible;
-            if !visible {
-                continue;
-            }
-
-            let mut enabled = true;
-            let mut sel = false;
-            let mut slot_hover = false;
-            if kind == 2 {
-                for control in 0..6 {
-                    if name == format!("ImageRoleEquip{}", control + 1) {
-                        enabled = self.equipment_enabled(role, control);
-                        slot_hover = focus >= 0 && highlight == control;
-                    }
-                }
-            }
-            if kind == 4 {
-                for (tab, button) in TAB_NAMES.iter().enumerate() {
-                    if name == *button {
-                        enabled = self.game.tab_enabled(tab as i32);
-                        sel = (if self.game.portable_save_active() {
-                            1
-                        } else {
-                            self.game.active_tab()
-                        }) == tab as i32;
-                    }
-                }
-            }
-            if kind == 1 || kind == 2 {
-                let buttons = if kind == 1 { &properties } else { &equipment };
-                for (index, button) in buttons.iter().enumerate() {
-                    if name == *button {
-                        sel = category == index as i32 - 1;
-                    }
-                }
-            }
-            let header_hover = kind == 2
-                && ((name == "BtnLeftArrow" && header == 1)
-                    || (name == "BtnRightArrow" && header == 2));
-            node.enabled = enabled;
-            node.focused = header_hover || slot_hover;
-            if let ControlKind::Button { selected, .. } = &mut node.kind {
-                *selected = sel;
-            }
-
-            if kind == 0 {
-                for r in 0..4 {
-                    let (field, maximum) = if name == format!("ImgHp{}", r + 1) {
-                        (1, 2)
-                    } else if name == format!("ImgMp{}", r + 1) {
-                        (3, 4)
-                    } else if name == format!("ImgRage{}", r + 1) {
-                        (16, 17)
-                    } else {
-                        continue;
-                    };
-                    let max = self.game.member_value(r, maximum);
-                    let fraction = if max <= 0 {
-                        0.
-                    } else {
-                        (self.game.member_value(r, field) as f32 / max as f32).clamp(0., 1.)
-                    };
-                    if let ControlKind::ProgressBar { value, .. } = &mut node.kind {
-                        *value = fraction;
-                    } else {
-                        let fill = std::mem::replace(&mut node.visual, UiVisual::None);
-                        node.kind = ControlKind::ProgressBar {
-                            value: fraction,
-                            max: 1.0,
-                            fill,
-                            horizontal: true,
-                        };
-                    }
-                }
-            }
-        }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(&ui, [ox, oy], scale, pointer);
+        self.draw_menu_art(
+            &ui,
+            &layout,
+            kind,
+            role,
+            category,
+            header,
+            focus,
+            highlight,
+            [ox, oy],
+            scale,
+            clock,
+            None,
+            UiPointer::new([ox + x * scale, oy + y * scale], down, false),
+        );
     }
 
     fn route(

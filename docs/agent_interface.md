@@ -158,7 +158,7 @@ requests.
 1. `GET /v1/ui/inspect` returns `{"type":"ui_inspection","data":{…}}`.
    The snapshot contains node names, IDs, layers, screen-space bounds
    `[x, y, width, height]`, binding keys, row indices, visibility, enabled
-   state, hover, capture, focus, and paint order within each tree. It also
+   state, hover, capture, focus, selection, and paint order within each tree. It also
    reports scroll and modal state and recent events. Node IDs are scoped
    to `rows`, `controls`, `toolbar`, `popup`, `targets`, `confirmation`,
    or `feedback`. Disabled but visible nodes can still be highlighted.

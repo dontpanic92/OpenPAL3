@@ -119,14 +119,12 @@ impl EquippedSlots {
             }
         }
     }
+}
 
-    fn hovered(&self, pointer: UiPointer) -> Option<i32> {
-        self.bounds
-            .iter()
-            .zip(self.bindings)
-            .rposition(|(rect, binding)| binding.is_some() && rect.contains(pointer.x, pointer.y))
-            .map(|i| i as i32)
-    }
+pub(super) struct EquipmentControlsState {
+    pub(super) role: i32,
+    pub(super) header: i32,
+    pub(super) focused_slot: i32,
 }
 
 pub(super) struct InventoryControlsFrame {
@@ -134,6 +132,7 @@ pub(super) struct InventoryControlsFrame {
     pub(super) controls_pointer: UiPointer,
     pub(super) click: Option<InventoryClick>,
     pub(super) hovered_slot: Option<i32>,
+    pub(super) nodes: Vec<UiNodeInspection>,
 }
 
 pub(super) struct InventoryControls {
@@ -188,26 +187,42 @@ impl InventoryControls {
         ui: &ComRc<IUiHost>,
         pointer: UiPointer,
         game: &ComRc<IPal4MenuState>,
-        equipment_role: Option<i32>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
+        category: i32,
+        equipment: Option<EquipmentControlsState>,
+        pointer_moved: bool,
     ) -> InventoryControlsFrame {
-        let tree = if let Some(role) = equipment_role {
+        let tree = if let Some(state) = &equipment {
             self.slots.bind(
                 &mut self.equipment.roots_mut()[FIRST_SLOT as usize..],
                 game,
-                role,
+                state.role,
             );
             &mut self.equipment
         } else {
             &mut self.property
         };
+        for node in tree.roots_mut() {
+            node.set_selected(node.id < LEFT && node.id as i32 - 1 == category);
+            node.focused = equipment.as_ref().is_some_and(|state| match node.id {
+                LEFT => state.header == 1,
+                RIGHT => state.header == 2,
+                id if id >= FIRST_SLOT => (id - FIRST_SLOT) as i32 == state.focused_slot,
+                _ => false,
+            });
+        }
         let over = tree
             .pointer_target([0.; 2], 1., pointer.x, pointer.y)
             .is_some();
         let (list_pointer, controls_pointer) = self.pointer.route(pointer, over);
         let (frame, events) = tree.update_frame(ui, [0.; 2], [1.; 2], controls_pointer, None);
-        if let Some(nodes) = inspection {
-            *nodes = tree.inspect_frame(&frame);
+        let mut nodes = tree.inspect_frame(&frame);
+        let hovered_slot = nodes.iter().find_map(|node| {
+            (node.hovered && node.id >= FIRST_SLOT).then(|| (node.id - FIRST_SLOT) as i32)
+        });
+        if hovered_slot.is_some() && pointer_moved {
+            for node in nodes.iter_mut().filter(|node| node.id >= FIRST_SLOT) {
+                node.focused = false;
+            }
         }
         let click = if controls_pointer.released {
             events.into_iter().find_map(|event| match event {
@@ -228,7 +243,8 @@ impl InventoryControls {
             list_pointer,
             controls_pointer,
             click,
-            hovered_slot: equipment_role.and_then(|_| self.slots.hovered(controls_pointer)),
+            hovered_slot,
+            nodes,
         }
     }
 }

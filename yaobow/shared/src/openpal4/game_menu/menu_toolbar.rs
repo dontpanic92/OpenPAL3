@@ -6,7 +6,7 @@ use radiance::{
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use super::{NativeLayout, hit_button, ui_action};
-use crate::openpal4::comdef::{IPal4MenuShell, IPal4MenuState};
+use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell};
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
     "Role",
@@ -80,20 +80,23 @@ impl MenuToolbar {
         pointer: UiPointer,
         tab: i32,
         blocked: bool,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> (UiPointer, Option<ToolbarAction>) {
+        portable: bool,
+    ) -> (UiPointer, Option<ToolbarAction>, Vec<UiNodeInspection>) {
         if blocked {
             self.reset();
-            return (UiPointer::disabled(), None);
         }
+        let selected_tab = if portable { 1 } else { tab };
         for node in self.tree.roots_mut() {
             node.enabled = match node.id {
                 HELP => tab != 6,
                 CLOSE => true,
                 id => game.tab_enabled(id as i32),
             };
+            node.set_selected(node.id as i32 == selected_tab);
         }
-        let (inventory_pointer, toolbar_pointer) = if matches!(tab, 1 | 2) {
+        let (inventory_pointer, toolbar_pointer) = if blocked {
+            (UiPointer::disabled(), UiPointer::disabled())
+        } else if matches!(tab, 1 | 2) {
             let over = self
                 .tree
                 .pointer_target([0.; 2], 1., pointer.x, pointer.y)
@@ -105,9 +108,6 @@ impl MenuToolbar {
         let (frame, events) =
             self.tree
                 .update_frame(surface, [0.; 2], [1.; 2], toolbar_pointer, None);
-        if let Some(nodes) = inspection {
-            *nodes = self.tree.inspect_frame(&frame);
-        }
         let action = if toolbar_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: HELP, .. } => Some(ToolbarAction::Help),
@@ -118,7 +118,7 @@ impl MenuToolbar {
         } else {
             None
         };
-        (inventory_pointer, action)
+        (inventory_pointer, action, self.tree.inspect_frame(&frame))
     }
 
     pub(super) fn art(&self, layer: ToolbarLayer) -> &NativeLayout {
@@ -128,31 +128,15 @@ impl MenuToolbar {
     pub(super) fn paint(
         &self,
         ui: &ComRc<IUiHost>,
-        shell: &ComRc<IPal4MenuShell>,
+        shell: &Pal4MenuShell,
         layer: ToolbarLayer,
         origin: [f32; 2],
         scale: f32,
-        pointer: UiPointer,
         clock: f32,
+        controls: &[UiNodeInspection],
     ) {
         if let Some(layout) = &self.art(layer).0 {
-            shell.draw_layout(
-                ui.clone(),
-                layout.clone(),
-                layer as i32,
-                0,
-                0,
-                0,
-                -1,
-                -1,
-                origin[0],
-                origin[1],
-                scale,
-                pointer.x,
-                pointer.y,
-                pointer.down,
-                clock,
-            );
+            shell.paint_retained_art(ui, layout, layer as i32, origin, scale, clock, controls);
         }
     }
 

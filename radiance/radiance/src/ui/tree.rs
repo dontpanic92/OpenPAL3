@@ -732,6 +732,7 @@ pub struct UiNodeInspection {
     pub captured: bool,
     pub focused: bool,
     pub interactive: bool,
+    pub selected: bool,
     /// Position in the visible node traversal, not a renderer draw-call index.
     pub paint_order: Option<usize>,
 }
@@ -1063,6 +1064,28 @@ impl UiTree {
         activate: Option<u32>,
     ) -> Vec<UiEvent> {
         self.render_frame(surface, origin, [scale, scale], pointer, activate)
+    }
+
+    /// Paint an artwork tree using pointer IDs mapped from a resolved input frame.
+    /// This does not perform input processing or prepare stateful widgets.
+    pub fn paint_artwork(
+        &self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        hovered: Option<u32>,
+        pressed: Option<u32>,
+    ) {
+        self.paint_frame(
+            surface,
+            &UiTreeFrame {
+                origin,
+                scale: [scale; 2],
+                hovered,
+                pressed,
+                widgets: HashMap::new(),
+            },
+        );
     }
 
     /// Hovered interactive control at a screen position, using render order.
@@ -1560,6 +1583,11 @@ fn inspect_node(
         captured: frame.pressed == Some(node.id),
         focused: visible && enabled && node.focused,
         interactive: is_interactive_kind(&node.kind),
+        selected: matches!(
+            node.kind,
+            ControlKind::Button { selected: true, .. }
+                | ControlKind::RadioButton { selected: true, .. }
+        ),
         paint_order,
     });
     for child in &node.children {

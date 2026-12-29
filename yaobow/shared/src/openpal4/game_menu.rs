@@ -18,7 +18,9 @@ use super::{
 mod inventory_controls;
 mod inventory_details;
 pub(super) mod menu_toolbar;
-use inventory_controls::{InventoryClick, InventoryControls, InventoryControlsFrame};
+use inventory_controls::{
+    EquipmentControlsState, InventoryClick, InventoryControls, InventoryControlsFrame,
+};
 use inventory_details::{InventoryPreview, ItemDetails};
 use menu_toolbar::{MenuToolbar, ToolbarAction, ToolbarLayer};
 
@@ -385,7 +387,7 @@ impl Pal4GameMenu {
         ui: &ComRc<IUiHost>,
         state: &mut State,
         tab: i32,
-        pointer: UiPointer,
+        controls: InventoryControlsFrame,
         ox: f32,
         oy: f32,
         scale: f32,
@@ -397,13 +399,11 @@ impl Pal4GameMenu {
             controls_pointer,
             click,
             hovered_slot,
-        } = self.inventory_controls.borrow_mut().update(
-            ui,
-            pointer,
-            &self.game,
-            (tab == 2).then_some(state.role),
-            inspection.as_mut().map(|layers| &mut layers.controls),
-        );
+            nodes,
+        } = controls;
+        if let Some(layers) = inspection.as_mut() {
+            layers.controls = nodes;
+        }
         if let Some(slot) = hovered_slot {
             if [controls_pointer.x, controls_pointer.y] != state.pointer {
                 state.highlight = -1;
@@ -963,7 +963,7 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
-            let (inventory_pointer, click) = self.toolbar.borrow_mut().update(
+            let (inventory_pointer, click, toolbar_nodes) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
                 UiPointer {
@@ -977,19 +977,36 @@ impl Pal4GameMenu {
                 },
                 tab,
                 toolbar_blocked,
-                inspection.as_mut().map(|layers| &mut layers.toolbar),
+                portable,
             );
-            let ix = if toolbar_blocked { -1. } else { x };
-            let toolbar_paint_pointer = UiPointer::new([ix, y], down && !toolbar_blocked, false);
+            let shell = self.shell.inner::<Pal4MenuShell>();
+            let controls = (matches!(tab, 1 | 2) || portable).then(|| {
+                self.inventory_controls.borrow_mut().update(
+                    ui,
+                    inventory_pointer,
+                    &self.game,
+                    state.category,
+                    (tab == 2).then(|| EquipmentControlsState {
+                        role: state.role,
+                        header: state.header,
+                        focused_slot: if state.focus >= 0 {
+                            self.shell.equipment_position(state.highlight)
+                        } else {
+                            -1
+                        },
+                    }),
+                    [x, y] != state.pointer,
+                )
+            });
             if tab != 6 || portable {
                 self.toolbar.borrow().paint(
                     ui,
-                    &self.shell,
+                    shell,
                     ToolbarLayer::Info,
                     [ox, oy],
                     scale,
-                    toolbar_paint_pointer,
                     state.clock,
+                    &toolbar_nodes,
                 );
                 if click == Some(ToolbarAction::Help) {
                     self.help.open(match tab {
@@ -1005,12 +1022,12 @@ impl Pal4GameMenu {
             }
             self.toolbar.borrow().paint(
                 ui,
-                &self.shell,
+                shell,
                 ToolbarLayer::Frame,
                 [ox, oy],
                 scale,
-                toolbar_paint_pointer,
                 state.clock,
+                &toolbar_nodes,
             );
             if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 let index = if tab == 0 {
@@ -1021,34 +1038,46 @@ impl Pal4GameMenu {
                     2
                 };
                 if let Some(layout) = &self.layouts[index] {
-                    self.shell.draw_layout(
-                        ui.clone(),
-                        layout.clone(),
-                        if portable { 1 } else { tab },
-                        state.role,
-                        state.category,
-                        state.header,
-                        state.focus,
-                        state.highlight,
-                        ox,
-                        oy,
-                        scale,
-                        ix,
-                        y,
-                        down && !toolbar_blocked,
-                        state.clock,
-                    );
+                    if let Some(controls) = &controls {
+                        shell.paint_retained_art(
+                            ui,
+                            layout,
+                            index as i32,
+                            [ox, oy],
+                            scale,
+                            state.clock,
+                            &controls.nodes,
+                        );
+                    } else {
+                        self.shell.draw_layout(
+                            ui.clone(),
+                            layout.clone(),
+                            if portable { 1 } else { tab },
+                            state.role,
+                            state.category,
+                            state.header,
+                            state.focus,
+                            state.highlight,
+                            ox,
+                            oy,
+                            scale,
+                            if toolbar_blocked { -1. } else { x },
+                            y,
+                            down && !toolbar_blocked,
+                            state.clock,
+                        );
+                    }
                 }
             }
             if tab != 2 {
                 self.toolbar.borrow().paint(
                     ui,
-                    &self.shell,
+                    shell,
                     ToolbarLayer::Tabs,
                     [ox, oy],
                     scale,
-                    toolbar_paint_pointer,
                     state.clock,
+                    &toolbar_nodes,
                 );
             }
             if tab != 6 || portable {
@@ -1073,7 +1102,7 @@ impl Pal4GameMenu {
                             ui,
                             &mut state,
                             1,
-                            UiPointer::disabled(),
+                            controls.expect("portable save prepares Items controls"),
                             ox,
                             oy,
                             scale,
@@ -1160,7 +1189,7 @@ impl Pal4GameMenu {
                     ui,
                     &mut state,
                     tab,
-                    inventory_pointer,
+                    controls.expect("inventory tab prepares controls"),
                     ox,
                     oy,
                     scale,
@@ -1170,12 +1199,12 @@ impl Pal4GameMenu {
             if tab == 2 {
                 self.toolbar.borrow().paint(
                     ui,
-                    &self.shell,
+                    shell,
                     ToolbarLayer::Tabs,
                     [ox, oy],
                     scale,
-                    toolbar_paint_pointer,
                     state.clock,
+                    &toolbar_nodes,
                 );
             }
             if self.actions.active() {
@@ -1205,6 +1234,7 @@ impl Pal4GameMenu {
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
             }
             if let Some(mut layers) = inspection {
+                layers.toolbar = toolbar_nodes;
                 if self.game.active_tab() == tab {
                     layers.input_blocker = if self.help.active() {
                         Some("Help")
@@ -1534,9 +1564,13 @@ mod tests {
             let AgentResponse::UiInspection(frame) = dispatch(AgentCommand::InspectUi) else {
                 panic!("expected inventory snapshot");
             };
-            let control = frame["nodes"]
-                .as_array()
-                .unwrap()
+            let nodes = frame["nodes"].as_array().unwrap();
+            for name in ["Property", "NewProp"] {
+                assert!(nodes.iter().any(|node| {
+                    node["name"] == name && node["selected"] == true && node["captured"] == false
+                }));
+            }
+            let control = nodes
                 .iter()
                 .find(|node| node["name"] == "PropCure")
                 .unwrap();
@@ -1766,6 +1800,66 @@ mod tests {
             (r.x + r.w * 0.5, r.y + r.h * 0.5)
         };
         let (filter_x, filter_y) = center(1, "PropCure");
+        for (index, name) in [(6, "btnHelp"), (1, "PropCure")] {
+            let layout = if index == 6 {
+                panel.toolbar.borrow().art(ToolbarLayer::Info).0.clone()
+            } else {
+                panel.art(index).0
+            }
+            .unwrap();
+            let draw = (0..layout.draw_count())
+                .find(|&i| layout.window_name(layout.draw_window_id(i)) == name)
+                .unwrap();
+            let record_art = || {
+                recording.calls.borrow_mut().clear();
+                menu.render(ui.clone(), 0.);
+                let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                let expected_x = fitted.x + layout.draw_x(draw) * scale;
+                let expected_y = fitted.y + layout.draw_y(draw) * scale;
+                let sprites: Vec<_> = recording
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter(|call| {
+                        matches!(
+                            call, UiCall::ImageRect { x0, y0, x1, y1, .. }
+                                if near(*x0, expected_x) && near(*y0, expected_y)
+                                    && near(*x1 - *x0, layout.draw_w(draw) * scale)
+                                    && near(*y1 - *y0, layout.draw_h(draw) * scale)
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                assert!(!sprites.is_empty(), "missing {name} artwork");
+                sprites
+            };
+            let (x, y) = center(index, name);
+            let check_hover = |expected| {
+                if panel.inventory_list.borrow().overlay_enabled() {
+                    let flags = if expected { "VEH--" } else { "VE---" };
+                    let prefix = format!("{name} {flags} key=");
+                    assert!(recording.calls.borrow().iter().any(|call| matches!(
+                        call, UiCall::TextAt { s, .. } if s.starts_with(&prefix)
+                    )));
+                }
+            };
+            move_pointer(row_x, row_y);
+            let idle = record_art();
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            move_pointer(x, y);
+            assert_eq!(record_art(), idle, "a row drag must not light up {name}");
+            check_hover(false);
+            recording.set_mouse_down(false);
+            assert_eq!(record_art(), idle, "the release still belongs to the row");
+            assert!(!panel.actions.active() && !panel.help.active());
+            assert_ne!(
+                record_art(),
+                idle,
+                "ordinary pointer hover must light up {name}"
+            );
+            check_hover(true);
+        }
         move_pointer(row_x, row_y);
         recording.set_mouse_down(true);
         menu.render(ui.clone(), 0.);

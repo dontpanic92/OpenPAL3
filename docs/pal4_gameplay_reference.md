@@ -3162,10 +3162,12 @@ history survives pointer resets, so a row click remains visible after it
 opens a popup. The listed
 order is the visible retained-node traversal, not the order of all native
 artwork draw calls. The right column shows the toolbar and category,
-role-arrow, and equipped-slot controls from their input frames, plus the
-equipment keyboard focus and active modal. Toolbar outlines are absent when
-no toolbar input frame is prepared. The item-action popup, party target
-selector, and discard/feedback dialogs also show their interactive nodes,
+role-arrow, and equipped-slot controls from the same resolved state that
+paints their retail artwork, plus the active modal. An inventory row drag
+cannot light up a toolbar button or category it crosses. A modal blocks
+pointer feedback without clearing the selected tab or category. The
+item-action popup, party target selector, and discard/feedback dialogs
+also show their interactive nodes,
 including focus and capture, from the frame actually painted. On the frame
 that changes modes, the painted modal can differ from the newly active one.
 Item details and the preview show their item IDs separately as custom paint,

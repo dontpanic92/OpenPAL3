@@ -363,7 +363,13 @@ impl InventoryInspector {
             }
             for node in nodes {
                 layer_line(
-                    &format!("{} {} key={:?}", node.name, flags(node), node.binding_key,),
+                    &format!(
+                        "{} {} key={:?}{}",
+                        node.name,
+                        flags(node),
+                        node.binding_key,
+                        if node.selected { " selected" } else { "" },
+                    ),
                     if node.captured { amber } else { green },
                 );
             }
