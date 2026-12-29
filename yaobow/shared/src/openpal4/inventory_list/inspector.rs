@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 use radiance::ui::{UiEvent, UiNodeInspection, UiRect, UiSurface};
 
 use super::InventoryListFrame;
+#[cfg(feature = "agent")]
+use crate::openpal4::agent_ui_inspection::{BoundsSpace, InspectionCollector, InventoryDetails};
 use crate::openpal4::native_ui::Rect;
 
 const EVENT_LIMIT: usize = 5;
@@ -83,28 +85,23 @@ mod tests {
 
 impl InventoryInspector {
     #[cfg(feature = "agent")]
-    pub(super) fn snapshot(
+    pub(super) fn collect(
         &self,
+        collector: &mut InspectionCollector<'_>,
         layers: &InventoryLayers,
-        tab: i32,
-        portable: bool,
-        origin: [f32; 2],
-        scale: f32,
         hovered: i32,
-    ) -> super::super::agent_ui_inspection::Snapshot {
-        use super::super::agent_ui_inspection::{InventoryDetails, Node, Snapshot, rect_array};
-        let scaled = |r: Rect| rect_array(UiRect::new(r.x, r.y, r.w, r.h).scaled(origin, scale));
-        let mut nodes = Vec::new();
+    ) {
+        let ui_rect = |r: Rect| UiRect::new(r.x, r.y, r.w, r.h);
         for (index, node) in self.nodes.iter().enumerate() {
-            let mut out = Node::new("rows", node, node.bounds.scaled(origin, scale));
-            if let Some(&(row, hover)) = self.rows.get(index) {
-                out.row_index = Some(row);
-                out.hover_bounds = Some(scaled(hover));
-            }
-            nodes.push(out);
+            collector.add_inventory_row(
+                node,
+                self.rows
+                    .get(index)
+                    .map(|&(row, hover)| (row, ui_rect(hover))),
+            );
         }
         for (layer, controls) in [("toolbar", &layers.toolbar), ("controls", &layers.controls)] {
-            nodes.extend(Node::from_layer(layer, controls, origin, scale));
+            collector.add_layer(layer, controls, BoundsSpace::MenuLocal);
         }
         if let Some((name, controls)) = &layers.modal {
             let layer = match *name {
@@ -113,32 +110,25 @@ impl InventoryInspector {
                 "Discard confirmation" => "confirmation",
                 _ => "feedback",
             };
-            nodes.extend(
-                controls
-                    .iter()
-                    .map(|node| Node::new(layer, node, node.bounds)),
-            );
+            collector.add_modal(layer, name, controls);
         }
-        Snapshot::new(
-            tab,
-            portable,
-            layers.input_blocker,
-            nodes,
-            Some(InventoryDetails {
-                browsed_row: hovered,
-                scroll_offset: self.offset.unwrap_or_default(),
-                scroll_limit: self.limit,
-                scrollbar_captured: self.dragging,
-                painted_modal: layers.modal.as_ref().map(|(name, _)| *name),
-                equipment_focus: layers.equipment_focus,
-                details_item: layers.details_item,
-                preview_item: layers.preview_item,
-                hover_bounds: scaled(self.hover),
-                activation_bounds: scaled(self.activation),
-                paint_clip: scaled(self.paint_clip),
-                events: self.events.iter().cloned().collect(),
-            }),
-        )
+        if let Some(name) = layers.input_blocker {
+            collector.set_blocker(name);
+        }
+        collector.set_inventory_details(InventoryDetails {
+            browsed_row: hovered,
+            scroll_offset: self.offset.unwrap_or_default(),
+            scroll_limit: self.limit,
+            scrollbar_captured: self.dragging,
+            painted_modal: layers.modal.as_ref().map(|(name, _)| *name),
+            equipment_focus: layers.equipment_focus,
+            details_item: layers.details_item,
+            preview_item: layers.preview_item,
+            hover_bounds: collector.local_bounds(ui_rect(self.hover)),
+            activation_bounds: collector.local_bounds(ui_rect(self.activation)),
+            paint_clip: collector.local_bounds(ui_rect(self.paint_clip)),
+            events: self.events.iter().cloned().collect(),
+        });
     }
 
     pub(super) fn record<'a>(

@@ -2,8 +2,10 @@ use agent_server::{AgentCommand, AgentError, AgentResponse, protocol::UiHighligh
 use radiance::ui::{UiNodeInspection, UiRect, UiSurface};
 use serde::Serialize;
 
+use super::native_ui::MenuFrameContext;
+
 #[derive(Serialize)]
-pub(super) struct Snapshot {
+struct Snapshot {
     tab: i32,
     portable_save: bool,
     active_modal: Option<&'static str>,
@@ -13,22 +15,119 @@ pub(super) struct Snapshot {
     inventory: Option<InventoryDetails>,
 }
 
-impl Snapshot {
-    pub(super) fn new(
-        tab: i32,
-        portable_save: bool,
-        active_modal: Option<&'static str>,
-        nodes: Vec<Node>,
-        inventory: Option<InventoryDetails>,
-    ) -> Self {
+#[derive(Clone, Copy)]
+pub(super) enum BoundsSpace {
+    MenuLocal,
+    Screen,
+}
+
+pub(super) struct InspectionCollector<'a> {
+    frame: MenuFrameContext<'a>,
+    tab: i32,
+    portable_save: bool,
+    active_modal: Option<&'static str>,
+    nodes: Vec<Node>,
+    inventory: Option<InventoryDetails>,
+    has_screen: bool,
+}
+
+impl<'a> InspectionCollector<'a> {
+    pub(super) fn new(frame: MenuFrameContext<'a>, tab: i32, portable_save: bool) -> Self {
         Self {
+            frame,
             tab,
             portable_save,
-            active_modal,
-            framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
-            nodes,
-            inventory,
+            active_modal: None,
+            nodes: Vec::new(),
+            inventory: None,
+            has_screen: false,
         }
+    }
+
+    fn project(&self, bounds: UiRect, space: BoundsSpace) -> UiRect {
+        match space {
+            BoundsSpace::MenuLocal => bounds.scaled(self.frame.origin, self.frame.scale),
+            BoundsSpace::Screen => bounds,
+        }
+    }
+
+    pub(super) fn local_bounds(&self, bounds: UiRect) -> [f32; 4] {
+        rect_array(self.project(bounds, BoundsSpace::MenuLocal))
+    }
+
+    pub(super) fn add_layer(
+        &mut self,
+        layer: &'static str,
+        nodes: &[UiNodeInspection],
+        space: BoundsSpace,
+    ) {
+        for node in nodes {
+            self.nodes
+                .push(Node::new(layer, node, self.project(node.bounds, space)));
+        }
+    }
+
+    pub(super) fn add_screen_layer(
+        &mut self,
+        layer: &'static str,
+        nodes: &[UiNodeInspection],
+        space: BoundsSpace,
+    ) {
+        self.has_screen |= !nodes.is_empty();
+        self.add_layer(layer, nodes, space);
+    }
+
+    pub(super) fn add_modal(
+        &mut self,
+        layer: &'static str,
+        name: &'static str,
+        nodes: &[UiNodeInspection],
+    ) {
+        self.set_blocker(name);
+        self.add_layer(layer, nodes, BoundsSpace::Screen);
+    }
+
+    pub(super) fn set_blocker(&mut self, name: &'static str) {
+        self.active_modal = Some(name);
+    }
+
+    pub(super) fn add_inventory_row(
+        &mut self,
+        node: &UiNodeInspection,
+        row: Option<(i32, UiRect)>,
+    ) {
+        let mut out = Node::new(
+            "rows",
+            node,
+            self.project(node.bounds, BoundsSpace::MenuLocal),
+        );
+        if let Some((index, hover)) = row {
+            out.row_index = Some(index);
+            out.hover_bounds = Some(self.local_bounds(hover));
+        }
+        self.nodes.push(out);
+    }
+
+    pub(super) fn set_inventory_details(&mut self, details: InventoryDetails) {
+        self.inventory = Some(details);
+    }
+
+    pub(super) fn publish(self, agent: &mut AgentUiInspection) {
+        if !self.has_screen && self.inventory.is_none() {
+            agent.clear_frame();
+            return;
+        }
+        agent.publish(
+            Snapshot {
+                tab: self.tab,
+                portable_save: self.portable_save,
+                active_modal: self.active_modal,
+                framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
+                nodes: self.nodes,
+                inventory: self.inventory,
+            },
+            self.frame.ui,
+        );
     }
 }
 
@@ -49,7 +148,7 @@ pub(super) struct InventoryDetails {
 }
 
 #[derive(Serialize)]
-pub(super) struct Node {
+struct Node {
     layer: &'static str,
     id: u32,
     name: String,
@@ -64,23 +163,12 @@ pub(super) struct Node {
     selected: bool,
     interactive: bool,
     paint_order: Option<usize>,
-    pub row_index: Option<i32>,
-    pub hover_bounds: Option<[f32; 4]>,
+    row_index: Option<i32>,
+    hover_bounds: Option<[f32; 4]>,
 }
 
 impl Node {
-    pub(super) fn from_layer<'a>(
-        layer: &'static str,
-        controls: &'a [UiNodeInspection],
-        origin: [f32; 2],
-        scale: f32,
-    ) -> impl Iterator<Item = Self> + 'a {
-        controls
-            .iter()
-            .map(move |node| Self::new(layer, node, node.bounds.scaled(origin, scale)))
-    }
-
-    pub(super) fn new(layer: &'static str, node: &UiNodeInspection, bounds: UiRect) -> Self {
+    fn new(layer: &'static str, node: &UiNodeInspection, bounds: UiRect) -> Self {
         Self {
             layer,
             id: node.id,
@@ -106,7 +194,7 @@ impl Node {
     }
 }
 
-pub(super) fn rect_array(rect: UiRect) -> [f32; 4] {
+fn rect_array(rect: UiRect) -> [f32; 4] {
     [rect.x, rect.y, rect.width, rect.height]
 }
 
@@ -125,13 +213,84 @@ struct Highlight {
     portable: bool,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::ui::UiPointer;
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+    #[test]
+    fn collector_projects_local_layers_once_and_requires_a_screen() {
+        let (_, ui) = RecordingUiHost::create();
+        let frame = MenuFrameContext {
+            ui: &ui,
+            origin: [100., 50.],
+            scale: 2.,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let node = UiNodeInspection {
+            id: 1,
+            parent: None,
+            name: "Button".into(),
+            bounds: UiRect::new(4., 8., 10., 12.),
+            binding_key: Some(17),
+            visible: true,
+            enabled: true,
+            hovered: false,
+            captured: false,
+            focused: false,
+            interactive: true,
+            selected: false,
+            paint_order: Some(0),
+        };
+        let mut agent = AgentUiInspection::default();
+        let nodes = std::slice::from_ref(&node);
+        let mut collector = InspectionCollector::new(frame, 4, false);
+        collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
+        collector.add_screen_layer("forging", nodes, BoundsSpace::Screen);
+        collector.add_modal("forging_dialog", "Forging confirmation", nodes);
+        collector.set_blocker("Help");
+        collector.publish(&mut agent);
+
+        let AgentResponse::UiInspection(snapshot) =
+            agent.dispatch(AgentCommand::InspectUi, 4, false, false)
+        else {
+            panic!("expected the collected screen");
+        };
+        assert_eq!(snapshot["active_modal"], "Help");
+        assert_eq!(
+            snapshot["nodes"][0]["bounds"],
+            serde_json::json!([108., 66., 20., 24.])
+        );
+        assert_eq!(
+            snapshot["nodes"][1]["bounds"],
+            serde_json::json!([4., 8., 10., 12.])
+        );
+        assert_eq!(snapshot["nodes"][2]["layer"], "forging_dialog");
+        assert_eq!(
+            snapshot["nodes"][2]["bounds"],
+            snapshot["nodes"][1]["bounds"]
+        );
+        assert!(snapshot.get("scroll_offset").is_none());
+
+        let mut collector = InspectionCollector::new(frame, 4, false);
+        collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
+        collector.publish(&mut agent);
+        assert!(matches!(
+            agent.dispatch(AgentCommand::InspectUi, 4, false, false),
+            AgentResponse::Error(_)
+        ));
+    }
+}
+
 impl AgentUiInspection {
     pub(in crate::openpal4) fn clear_frame(&mut self) {
         self.latest = None;
         self.highlight = None;
     }
 
-    pub(super) fn publish(&mut self, snapshot: Snapshot, surface: &dyn UiSurface) {
+    fn publish(&mut self, snapshot: Snapshot, surface: &dyn UiSurface) {
         if let Some(h) = &self.highlight {
             if let Some(node) = snapshot.nodes.iter().find(|node| {
                 snapshot.tab == h.tab

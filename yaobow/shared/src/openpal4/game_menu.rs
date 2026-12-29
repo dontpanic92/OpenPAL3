@@ -4,6 +4,8 @@ use crosscom::ComRc;
 use radiance::{comdef::IUiHost, ui::UiPointer};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::{InventoryLayers, InventoryList},
@@ -998,14 +1000,13 @@ impl Pal4GameMenu {
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
             #[cfg(feature = "agent")]
-            let mut magic_nodes = (tab == 3 && agent_inspection.borrow().is_some()).then(Vec::new);
-            #[cfg(not(feature = "agent"))]
-            let mut magic_nodes = None;
+            let mut collector = (agent_inspection.borrow().is_some()
+                && (matches!(tab, 1..=4) || portable))
+                .then(|| InspectionCollector::new(frame, tab, portable));
             #[cfg(feature = "agent")]
-            let mut forging_inspection = (tab == 4 && agent_inspection.borrow().is_some())
-                .then(super::forging_menu::ForgingInspection::default);
+            let agent_collecting = collector.is_some();
             #[cfg(not(feature = "agent"))]
-            let mut forging_inspection = None;
+            let agent_collecting = false;
             let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
@@ -1038,12 +1039,17 @@ impl Pal4GameMenu {
                     .as_ref()
                     .map_or(body_pointer, |controls| controls.list_pointer),
             );
-            let toolbar_nodes =
-                if inspection.is_some() || magic_nodes.is_some() || forging_inspection.is_some() {
-                    self.toolbar.borrow().inspect(&toolbar_frame)
-                } else {
-                    Vec::new()
-                };
+            let toolbar_nodes = if inspection.is_some() || agent_collecting {
+                self.toolbar.borrow().inspect(&toolbar_frame)
+            } else {
+                Vec::new()
+            };
+            #[cfg(feature = "agent")]
+            if inspection.is_none()
+                && let Some(collector) = collector.as_mut()
+            {
+                collector.add_layer("toolbar", &toolbar_nodes, BoundsSpace::MenuLocal);
+            }
             if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
                 layers.controls = self
                     .inventory_controls
@@ -1130,23 +1136,47 @@ impl Pal4GameMenu {
                     self.sync(&mut state);
                     result
                 }
-                3 => self
-                    .magic
-                    .inner::<super::magic_menu::Pal4MagicMenu>()
-                    .paint_inspected(screen, state.role, magic_nodes.as_mut()),
-                4 => self
-                    .forging
-                    .inner::<super::forging_menu::Pal4ForgingMenu>()
-                    .paint_native(
-                        screen,
-                        if self.help.active() {
-                            UiPointer::disabled()
-                        } else {
-                            pointer
-                        },
-                        state.role,
-                        forging_inspection.as_mut(),
-                    ),
+                3 => {
+                    let mut nodes = agent_collecting.then(Vec::new);
+                    let result = self
+                        .magic
+                        .inner::<super::magic_menu::Pal4MagicMenu>()
+                        .paint_inspected(screen, state.role, nodes.as_mut());
+                    #[cfg(feature = "agent")]
+                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
+                        collector.add_screen_layer("magic", &nodes, BoundsSpace::MenuLocal);
+                    }
+                    result
+                }
+                4 => {
+                    let mut inspection =
+                        agent_collecting.then(super::forging_menu::ForgingInspection::default);
+                    let result = self
+                        .forging
+                        .inner::<super::forging_menu::Pal4ForgingMenu>()
+                        .paint_native(
+                            screen,
+                            if self.help.active() {
+                                UiPointer::disabled()
+                            } else {
+                                pointer
+                            },
+                            state.role,
+                            inspection.as_mut(),
+                        );
+                    #[cfg(feature = "agent")]
+                    if let (Some(collector), Some(inspection)) = (collector.as_mut(), inspection) {
+                        collector.add_screen_layer(
+                            "forging",
+                            &inspection.controls,
+                            BoundsSpace::Screen,
+                        );
+                        if let Some((name, nodes)) = inspection.modal {
+                            collector.add_modal("forging_dialog", name, &nodes);
+                        }
+                    }
+                    result
+                }
                 5 => {
                     self.mission
                         .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
@@ -1205,61 +1235,10 @@ impl Pal4GameMenu {
                 self.help
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
             }
-            #[cfg(feature = "agent")]
-            if let Some(nodes) = magic_nodes.as_ref()
-                && self.game.active_tab() == tab
-                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
-            {
-                use super::agent_ui_inspection::{Node, Snapshot};
-
-                if nodes.is_empty() {
-                    agent.clear_frame();
-                } else {
-                    let nodes = Node::from_layer("toolbar", &toolbar_nodes, [ox, oy], scale)
-                        .chain(Node::from_layer("magic", nodes, [ox, oy], scale))
-                        .collect();
-                    let blocker = help_painted.then_some("Help");
-                    agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
-                }
-            }
-            #[cfg(feature = "agent")]
-            if let Some(frame) = forging_inspection.as_ref()
-                && self.game.active_tab() == tab
-                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
-            {
-                use super::agent_ui_inspection::{Node, Snapshot};
-
-                if frame.controls.is_empty() {
-                    agent.clear_frame();
-                } else {
-                    let mut nodes: Vec<_> =
-                        Node::from_layer("toolbar", &toolbar_nodes, [ox, oy], scale)
-                            .chain(
-                                frame
-                                    .controls
-                                    .iter()
-                                    .map(|node| Node::new("forging", node, node.bounds)),
-                            )
-                            .collect();
-                    if let Some((_, modal)) = &frame.modal {
-                        nodes.extend(
-                            modal
-                                .iter()
-                                .map(|node| Node::new("forging_dialog", node, node.bounds)),
-                        );
-                    }
-                    let blocker = if help_painted {
-                        Some("Help")
-                    } else {
-                        frame.modal.as_ref().map(|(name, _)| *name)
-                    };
-                    agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
-                }
-            }
             let inspecting = inspection.is_some();
-            if let Some(mut layers) = inspection {
-                layers.toolbar = toolbar_nodes;
-                if self.game.active_tab() == tab {
+            if self.game.active_tab() == tab {
+                if let Some(mut layers) = inspection {
+                    layers.toolbar = toolbar_nodes;
                     layers.input_blocker = if help_painted {
                         Some("Help")
                     } else if portable {
@@ -1274,22 +1253,20 @@ impl Pal4GameMenu {
                     let list = self.inventory_list.borrow();
                     list.paint_inspector(ui, [ox, oy], scale, state.hovered, &layers);
                     #[cfg(feature = "agent")]
-                    if let Some(agent) = agent_inspection.borrow_mut().as_mut() {
-                        list.publish_inspection(
-                            agent,
-                            &layers,
-                            ui,
-                            tab,
-                            portable,
-                            [ox, oy],
-                            scale,
-                            state.hovered,
-                        );
+                    if let Some(collector) = collector.as_mut() {
+                        list.collect_inspection(collector, &layers, state.hovered);
                     }
                 }
-            }
-            // Commit control actions only after painting and inspecting the old model.
-            if self.game.active_tab() == tab {
+                #[cfg(feature = "agent")]
+                if let Some(mut collector) = collector
+                    && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+                {
+                    if help_painted {
+                        collector.set_blocker("Help");
+                    }
+                    collector.publish(agent);
+                }
+                // Commit control actions only after painting and inspecting the old model.
                 if let Some(controls) = controls {
                     self.apply_inventory_controls(
                         &mut state,

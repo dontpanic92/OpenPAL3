@@ -15,7 +15,7 @@ use super::{
 
 mod inspector;
 #[cfg(feature = "agent")]
-use super::agent_ui_inspection::AgentUiInspection;
+use super::agent_ui_inspection::InspectionCollector;
 use inspector::InventoryInspector;
 pub(super) use inspector::InventoryLayers;
 
@@ -229,22 +229,14 @@ impl InventoryList {
     }
 
     #[cfg(feature = "agent")]
-    pub(super) fn publish_inspection(
+    pub(super) fn collect_inspection(
         &self,
-        agent: &mut AgentUiInspection,
+        collector: &mut InspectionCollector<'_>,
         layers: &InventoryLayers,
-        surface: &dyn UiSurface,
-        tab: i32,
-        portable: bool,
-        origin: [f32; 2],
-        scale: f32,
         hovered: i32,
     ) {
         if let Some(inspector) = &self.inspector {
-            agent.publish(
-                inspector.snapshot(layers, tab, portable, origin, scale, hovered),
-                surface,
-            );
+            inspector.collect(collector, layers, hovered);
         }
     }
 
