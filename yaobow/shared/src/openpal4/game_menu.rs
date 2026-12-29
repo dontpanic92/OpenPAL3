@@ -8,7 +8,7 @@ use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::{InventoryLayers, InventoryList},
     menu_shell::Pal4MenuShell,
-    native_ui::{MenuFrameContext, NativeLayout, Rect},
+    native_ui::{MenuFrameContext, MenuPreview, MenuScreenResult, NativeLayout, Rect},
     ui_action::ui_action,
 };
 
@@ -137,6 +137,9 @@ impl Pal4GameMenu {
         help.install(layout("HelpWindow"));
         let properties = NativeLayout(layouts[1].clone());
         let equipment = NativeLayout(layouts[2].clone());
+        forging
+            .inner::<super::forging_menu::Pal4ForgingMenu>()
+            .install_preview(&equipment);
         let inventory_controls = InventoryControls::new(&properties, &equipment);
         let native_shell = shell.inner::<Pal4MenuShell>();
         toolbar.install_art(native_shell);
@@ -474,7 +477,7 @@ impl Pal4GameMenu {
         state: &mut State,
         tab: i32,
         mut inspection: Option<&mut InventoryLayers>,
-    ) {
+    ) -> MenuScreenResult {
         let MenuFrameContext {
             ui,
             origin,
@@ -582,7 +585,7 @@ impl Pal4GameMenu {
             origin,
             scale,
         );
-        if !portable {
+        let preview = if !portable {
             let preview = if id > 0 {
                 id
             } else if tab == 2 {
@@ -593,8 +596,13 @@ impl Pal4GameMenu {
             if let Some(layers) = inspection {
                 layers.preview_item = (preview > 0).then_some(preview);
             }
-            self.inventory_preview
-                .paint(frame, &self.shell, tab == 2, preview);
+            self.inventory_preview.resolve(tab == 2, preview)
+        } else {
+            None
+        };
+        MenuScreenResult {
+            preview,
+            ..MenuScreenResult::default()
         }
     }
 }
@@ -1006,7 +1014,6 @@ impl Pal4GameMenu {
                 toolbar_blocked,
                 portable,
             );
-            let body = frame.with_pointer(body_pointer);
             let shell = self.shell.inner::<Pal4MenuShell>();
             let controls = (matches!(tab, 1 | 2) || portable).then(|| {
                 self.inventory_controls.borrow_mut().update(
@@ -1026,6 +1033,11 @@ impl Pal4GameMenu {
                     [x, y] != state.pointer,
                 )
             });
+            let screen = frame.with_pointer(
+                controls
+                    .as_ref()
+                    .map_or(body_pointer, |controls| controls.list_pointer),
+            );
             let toolbar_nodes =
                 if inspection.is_some() || magic_nodes.is_some() || forging_inspection.is_some() {
                     self.toolbar.borrow().inspect(&toolbar_frame)
@@ -1106,71 +1118,40 @@ impl Pal4GameMenu {
             if tab != 6 || portable {
                 self.toolbar.borrow().paint_labels(frame, &self.game);
             }
-            let mut role_delta = 0;
-            match tab {
+            let result = match tab {
                 6 => {
-                    if portable {
-                        self.paint_items(
-                            frame.with_pointer(
-                                controls
-                                    .as_ref()
-                                    .expect("portable save prepares Items controls")
-                                    .list_pointer,
-                            ),
-                            &mut state,
-                            1,
-                            inspection.as_mut(),
-                        );
-                    }
+                    let result = if portable {
+                        self.paint_items(screen, &mut state, 1, inspection.as_mut())
+                    } else {
+                        MenuScreenResult::default()
+                    };
                     self.system
                         .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
                     self.sync(&mut state);
+                    result
                 }
-                3 => {
-                    role_delta = self
-                        .magic
-                        .inner::<super::magic_menu::Pal4MagicMenu>()
-                        .paint_inspected(body, state.role, magic_nodes.as_mut());
+                3 => self
+                    .magic
+                    .inner::<super::magic_menu::Pal4MagicMenu>()
+                    .paint_inspected(screen, state.role, magic_nodes.as_mut()),
+                4 => self
+                    .forging
+                    .inner::<super::forging_menu::Pal4ForgingMenu>()
+                    .paint_native(
+                        screen,
+                        if self.help.active() {
+                            UiPointer::disabled()
+                        } else {
+                            pointer
+                        },
+                        state.role,
+                        forging_inspection.as_mut(),
+                    ),
+                5 => {
+                    self.mission
+                        .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                    MenuScreenResult::default()
                 }
-                4 => {
-                    let (direction, id) = self
-                        .forging
-                        .inner::<super::forging_menu::Pal4ForgingMenu>()
-                        .paint_native(
-                            body,
-                            if self.help.active() {
-                                UiPointer::disabled()
-                            } else {
-                                pointer
-                            },
-                            state.role,
-                            forging_inspection.as_mut(),
-                        );
-                    role_delta = direction;
-                    if id > 0 {
-                        let art = NativeLayout(self.art(2).0.clone());
-                        let r = art.rect("ListEquipment");
-                        self.shell.preview(
-                            ui.clone(),
-                            id,
-                            ox,
-                            oy,
-                            scale,
-                            body_pointer.x,
-                            body_pointer.y,
-                            body_pointer.clicked,
-                            body_pointer.down,
-                            state.clock,
-                            r.x,
-                            r.y,
-                            r.w,
-                            r.h,
-                        );
-                    }
-                }
-                5 => self
-                    .mission
-                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release),
                 0 => {
                     if self.shell.paint_status(
                         ui.clone(),
@@ -1184,18 +1165,12 @@ impl Pal4GameMenu {
                     ) {
                         state.role = self.game.leader();
                     }
+                    MenuScreenResult::default()
                 }
-                _ => self.paint_items(
-                    frame.with_pointer(
-                        controls
-                            .as_ref()
-                            .expect("inventory tab prepares controls")
-                            .list_pointer,
-                    ),
-                    &mut state,
-                    tab,
-                    inspection.as_mut(),
-                ),
+                _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
+            };
+            if let Some(preview) = result.preview {
+                preview.paint(screen, &self.shell);
             }
             if tab == 2 {
                 self.toolbar
@@ -1323,8 +1298,8 @@ impl Pal4GameMenu {
                         inspecting,
                     );
                 }
-                if role_delta != 0 {
-                    self.next_role(&mut state, role_delta);
+                if result.role_delta != 0 {
+                    self.next_role(&mut state, result.role_delta);
                 }
                 match click {
                     Some(ToolbarAction::Close) => {

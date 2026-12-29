@@ -11,7 +11,9 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
-    native_ui::{ArtworkBindings, MenuFrameContext, NativeLayout, Rect, hit_button},
+    native_ui::{
+        ArtworkBindings, MenuFrameContext, MenuScreenResult, NativeLayout, Rect, hit_button,
+    },
     ui_action::ui_action,
 };
 
@@ -393,6 +395,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
             role,
             None,
         )
+        .role_delta
     }
 }
 
@@ -402,7 +405,7 @@ impl Pal4MagicMenu {
         frame: MenuFrameContext<'_>,
         role: i32,
         inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> i32 {
+    ) -> MenuScreenResult {
         let MenuFrameContext {
             ui,
             origin: [ox, oy],
@@ -595,7 +598,12 @@ impl Pal4MagicMenu {
         }
         // The entire release frame describes the state before its action.
         match action {
-            Some(MagicAction::Role(direction)) => return direction,
+            Some(MagicAction::Role(role_delta)) => {
+                return MenuScreenResult {
+                    role_delta,
+                    ..MenuScreenResult::default()
+                };
+            }
             Some(MagicAction::Element(element)) => {
                 state.element = element;
                 state.selected = 0;
@@ -610,7 +618,7 @@ impl Pal4MagicMenu {
             }
             None => {}
         }
-        0
+        MenuScreenResult::default()
     }
 }
 

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crosscom::ComRc;
 use radiance::{
@@ -14,7 +14,10 @@ use crate::loaders::cegui::ui_tree::{
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{ListChrome, MenuFrameContext, NativeLayout, Rect, Sprite, hit_button},
+    native_ui::{
+        ListChrome, MenuFrameContext, MenuPreview, MenuScreenResult, NativeLayout, Rect, Sprite,
+        hit_button,
+    },
     ui_action::ui_action,
 };
 
@@ -105,6 +108,7 @@ pub(crate) struct Pal4ForgingMenu {
     dialogs: RefCell<Option<MenuDialogs>>,
     chrome: RefCell<ListChrome>,
     headers: RefCell<[Sprite; 5]>,
+    preview_area: Cell<Rect>,
     state: RefCell<State>,
 }
 
@@ -124,12 +128,17 @@ impl Pal4ForgingMenu {
             dialogs: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
+            preview_area: Cell::new(Rect::default()),
             state: RefCell::new(State::default()),
         })
     }
 
     fn art(&self) -> NativeLayout {
         NativeLayout(self.layout.borrow().clone())
+    }
+
+    pub(super) fn install_preview(&self, equipment: &NativeLayout) {
+        self.preview_area.set(equipment.rect("ListEquipment"));
     }
 
     fn product(&self, state: &State) -> i32 {
@@ -595,7 +604,7 @@ impl Pal4ForgingMenu {
         role: i32,
         state: &mut State,
         inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> (i32, i32) {
+    ) -> MenuScreenResult {
         let MenuFrameContext {
             ui,
             origin: [ox, oy],
@@ -1017,8 +1026,15 @@ impl Pal4ForgingMenu {
                 label,
             );
         }
+        let mut result = MenuScreenResult {
+            preview: (product > 0).then(|| MenuPreview::Show {
+                item: product,
+                area: self.preview_area.get(),
+            }),
+            ..MenuScreenResult::default()
+        };
         match action {
-            Some(ForgingAction::Role(direction)) => return (direction, product),
+            Some(ForgingAction::Role(direction)) => result.role_delta = direction,
             Some(ForgingAction::Mode(mode)) => {
                 state.mode = mode;
                 state.selected = 0;
@@ -1029,7 +1045,7 @@ impl Pal4ForgingMenu {
             Some(ForgingAction::Activate) if can_act => self.activate(state, role, selected),
             _ => {}
         }
-        (0, product)
+        result
     }
 
     pub(super) fn paint_native(
@@ -1038,7 +1054,7 @@ impl Pal4ForgingMenu {
         dialog_pointer: UiPointer,
         role: i32,
         mut inspection: Option<&mut ForgingInspection>,
-    ) -> (i32, i32) {
+    ) -> MenuScreenResult {
         let mut state = self.state.borrow_mut();
         if state.role != Some(role) {
             self.reset_capture();
@@ -1251,7 +1267,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             role,
             None,
         )
-        .0
+        .role_delta
     }
 }
 
@@ -1396,6 +1412,9 @@ mod tests {
         );
         menu.install(art.0.clone(), Some(layout("CommonDialog")));
         let panel = menu.inner::<Pal4ForgingMenu>();
+        let equipment_art = NativeLayout(Some(layout("EquipmentWindow")));
+        let preview_area = equipment_art.rect("ListEquipment");
+        panel.install_preview(&equipment_art);
         let (recording, ui) = RecordingUiHost::create();
         let render = |[x, y]: [f32; 2], down, clicked, released, wheel| {
             recording.calls.borrow_mut().clear();
@@ -1409,7 +1428,7 @@ mod tests {
                 ..UiPointer::default()
             };
             let mut frame = ForgingInspection::default();
-            let (_, product) = panel.paint_native(
+            let result = panel.paint_native(
                 MenuFrameContext {
                     ui: &ui,
                     origin: [0.; 2],
@@ -1421,6 +1440,13 @@ mod tests {
                 0,
                 Some(&mut frame),
             );
+            let product = match result.preview {
+                Some(MenuPreview::Show { item, area }) => {
+                    assert_eq!(area, preview_area);
+                    item
+                }
+                _ => 0,
+            };
             (frame, product)
         };
         let click = |point| {

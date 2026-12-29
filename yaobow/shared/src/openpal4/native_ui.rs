@@ -13,7 +13,10 @@ use crate::loaders::cegui::{
     ui_tree::{build_ui_tree, layout_visual},
 };
 
-use super::{comdef::IPal4SaveSlots, ui_action::ui_action};
+use super::{
+    comdef::{IPal4MenuShell, IPal4SaveSlots},
+    ui_action::ui_action,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct MenuFrameContext<'a> {
@@ -63,6 +66,45 @@ impl<'a> MenuFrameContext<'a> {
             x: self.origin[0] + self.pointer.x * self.scale,
             y: self.origin[1] + self.pointer.y * self.scale,
             ..self.pointer
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MenuScreenResult {
+    /// Applied by the host after it presents and inspects the current role.
+    pub role_delta: i32,
+    /// Preview of the model painted this frame. `None` leaves preview state alone.
+    pub preview: Option<MenuPreview>,
+}
+
+pub(super) enum MenuPreview {
+    Show { item: i32, area: Rect },
+    Reset,
+}
+
+impl MenuPreview {
+    pub fn paint(self, frame: MenuFrameContext<'_>, shell: &ComRc<IPal4MenuShell>) {
+        match self {
+            Self::Show { item, area } => {
+                shell.preview(
+                    frame.ui.clone(),
+                    item,
+                    frame.origin[0],
+                    frame.origin[1],
+                    frame.scale,
+                    frame.pointer.x,
+                    frame.pointer.y,
+                    frame.pointer.clicked,
+                    frame.pointer.down,
+                    frame.clock,
+                    area.x,
+                    area.y,
+                    area.w,
+                    area.h,
+                );
+            }
+            Self::Reset => shell.reset_preview(),
         }
     }
 }
