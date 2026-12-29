@@ -1,14 +1,17 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiNode, UiPointer, UiTree, UiTreeFrame},
+    ui::{
+        ControlKind, UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiRect,
+        UiTree, UiTreeFrame,
+    },
 };
 
 use super::{NativeLayout, Rect};
 use crate::openpal4::{
     comdef::IPal4MenuState,
     menu_state::Pal4MenuState,
-    native_ui::{Sprite, hit_button},
+    native_ui::{MenuFrameContext, Sprite, hit_button},
 };
 
 const PROPERTY: [&str; 6] = [
@@ -53,7 +56,7 @@ struct EquippedSlot {
 }
 
 struct CategorySelector {
-    title_rect: Rect,
+    title: UiTree,
     titles: [Sprite; PROPERTY.len()],
 }
 
@@ -61,8 +64,14 @@ impl CategorySelector {
     fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
         property.image("PropertyClassImage", 0, "zi0", "wupin");
         equipment.image("PropertyClassImage", 0, "zi0", "zhuangbei");
+        let r = property.rect("PropertyText");
         Self {
-            title_rect: property.rect("PropertyText"),
+            title: UiTree::from_roots(vec![UiNode::new(
+                0,
+                "InventoryCategoryTitle",
+                UiRect::new(r.x, r.y, r.w, r.h),
+                ControlKind::Static,
+            )]),
             titles: [
                 "xinzenga",
                 "huifu",
@@ -177,14 +186,20 @@ impl InventoryControls {
     }
 
     pub(super) fn paint_category_title(
-        &self,
-        ui: &ComRc<IUiHost>,
+        &mut self,
+        frame: MenuFrameContext<'_>,
         category: i32,
-        [ox, oy]: [f32; 2],
-        scale: f32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        if let Some(sprite) = self.categories.titles.get((category + 1) as usize) {
-            sprite.draw(ui, self.categories.title_rect, ox, oy, scale);
+        let title = &mut self.categories.title;
+        let sprite = self.categories.titles.get((category + 1) as usize);
+        let node = &mut title.roots_mut()[0];
+        node.visible = sprite.is_some_and(|sprite| sprite.texture() != 0);
+        node.visual = sprite.map(Sprite::to_ui_visual).unwrap_or_default();
+        let resolved = title.artwork_frame(frame.origin, frame.scale, None, None);
+        title.paint_frame(frame.ui, &resolved);
+        if let Some(nodes) = inspection {
+            *nodes = title.inspect_frame(&resolved);
         }
     }
 

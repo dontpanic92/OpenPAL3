@@ -219,6 +219,7 @@ requests.
    `InventoryListContent` clip. Inventory row parent IDs refer to that
    content region; the row activation bounds can extend below its paint
    clip, as in retail.
+   `inventory_category` exposes the retained Inventory category title;
    `details` exposes retained Inventory description and effect text.
    Equipment also reports the role-name artwork or text in `equipment_role`
    and the prepared stat labels in `equipment_stats`. The `preview` layer
@@ -226,22 +227,26 @@ requests.
    Node IDs are scoped to their layers and source `tree_index`; `parent`
    refers to the source tree. `paint_order` follows the visible node traversal
    within a layer (not draw calls), and is null for hidden nodes or input-only
-   controls. Disabled but visible nodes can still be highlighted.
+   controls. `menu_shade` and the shade node in `help` use full viewport
+   bounds rather than the fitted menu canvas. Disabled but visible nodes
+   can still be highlighted.
    Multiply x and width by `framebuffer_scale[0]`, and y and height by
    `framebuffer_scale[1]`, to compare any bounds against `/v1/screenshot`
    or send positions to `/v1/input/mouse`. The bounds already include
    letterboxing. `framebuffer_scale` is `null` if there is no framebuffer
    backing the UI host.
-2. `POST /v1/ui/highlight` with `{"action":"set","layer":"controls","id":0}`
-   selects an outline. Use the layer and ID from the latest snapshot. Wait
-   for another rendered frame before reading `GET /v1/screenshot`; the
+2. `POST /v1/ui/highlight` with `{"action":"set","layer":"controls","tree_index":0,"id":0}`
+   selects an outline. Use all three identity fields from the latest snapshot.
+   `tree_index` may be omitted only if the layer and ID identify a single
+   highlightable node. Wait for another rendered frame before reading
+   `GET /v1/screenshot`; the
    acknowledgement means the outline was requested, not yet presented.
 3. Use `{"action":"clear"}` on the same endpoint to remove the outline.
    The game clears it when its control disappears, the row is rebound, or
    the inspected screen closes.
 
 Inspection and setting a highlight return **409** before a supported UI
-frame is available, and setting an unknown or hidden node returns **400**.
+frame is available, and setting an unknown, hidden, or ambiguous node returns **400**.
 These routes neither send input nor change focus. Bounds describe the
 latest rendered UI, not a guarantee that a control can receive input
 through a modal. Category and role changes, spell learning, and equipment

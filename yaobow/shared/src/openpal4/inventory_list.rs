@@ -194,7 +194,7 @@ impl InventoryList {
             self.tree
                 .update_frame(frame.ui, frame.origin, [frame.scale; 2], pointer, None);
         if let Some(inspector) = &mut self.inspector {
-            let mut nodes = self.tree.inspect_frame(&resolved);
+            let mut nodes = self.tree.inspect_input_frame(&resolved);
             for node in &mut nodes {
                 let bounds = &mut node.bounds;
                 bounds.x = (bounds.x - frame.origin[0]) / frame.scale;

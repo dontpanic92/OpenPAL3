@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use radiance::comdef::IUiHost;
@@ -34,8 +36,39 @@ pub(super) fn modal_shade(id: u32, name: &str) -> radiance::ui::UiNode {
 }
 
 pub(super) fn paint_modal_shade(ui: &ComRc<IUiHost>, ctx: UiPaintContext) {
+    paint_shade(ui, ctx, 0.35);
+}
+
+fn paint_shade(ui: &ComRc<IUiHost>, ctx: UiPaintContext, opacity: f32) {
     let r = ctx.bounds;
-    ui.fill_rect(r.x, r.y, r.x + r.width, r.y + r.height, 0., 0., 0., 0.35);
+    ui.fill_rect(r.x, r.y, r.x + r.width, r.y + r.height, 0., 0., 0., opacity);
+}
+
+pub(super) struct ViewportShade {
+    tree: RefCell<UiTree>,
+    opacity: f32,
+}
+
+impl ViewportShade {
+    pub fn new(name: &str, opacity: f32) -> Self {
+        let mut node = paint_region(0, name, Rect::default());
+        node.clip_custom_paint = false;
+        Self {
+            tree: RefCell::new(UiTree::from_roots(vec![node])),
+            opacity,
+        }
+    }
+
+    pub fn paint(&self, ui: &ComRc<IUiHost>, inspection: Option<&mut Vec<UiNodeInspection>>) {
+        let mut tree = self.tree.borrow_mut();
+        let viewport = Rect::viewport(ui);
+        tree.roots_mut()[0].rect = UiRect::new(0., 0., viewport.w, viewport.h);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        tree.paint_frame_with(ui, &frame, &|_, ctx| paint_shade(ui, ctx, self.opacity));
+        if let Some(nodes) = inspection {
+            tree.append_inspection(&frame, nodes);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

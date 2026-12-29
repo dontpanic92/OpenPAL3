@@ -410,24 +410,29 @@ impl Pal4SystemMenu {
                 };
                 continue;
             }
-            if matches!(node.id, SAVE_LIST | SAVE_ARROWS) {
+            if node.id == SAVE_LIST {
                 let viewport = window.bounds.w > 34. && window.bounds.h > 0.;
                 node.visible = viewport && state.mode < 2;
                 for child in &mut node.children {
-                    let r = if child.id < SLOT_ARROW {
-                        let Some(row) = window.row((child.id - SLOT_ROW) as i32) else {
-                            child.visible = false;
-                            child.set_binding_key(None);
-                            continue;
-                        };
-                        child.set_binding_key(Some(((state.mode as u64) << 32) | row.slot as u64));
-                        child.set_selected(row.selected);
-                        row.bounds
-                    } else {
-                        SaveRows::arrow(window.bounds, (child.id - SLOT_ARROW) as i32)
+                    if child.id == SAVE_ARROWS {
+                        child.rect = UiRect::new(0., 0., window.bounds.w, window.bounds.h);
+                        for arrow in &mut child.children {
+                            let r = SaveRows::arrow(window.bounds, (arrow.id - SLOT_ARROW) as i32);
+                            arrow.rect = window.hit_bounds(r);
+                            arrow.rect.x -= window.bounds.x;
+                            arrow.rect.y -= window.bounds.y;
+                        }
+                        continue;
+                    }
+                    let Some(row) = window.row((child.id - SLOT_ROW) as i32) else {
+                        child.visible = false;
+                        child.set_binding_key(None);
+                        continue;
                     };
+                    child.set_binding_key(Some(((state.mode as u64) << 32) | row.slot as u64));
+                    child.set_selected(row.selected);
                     child.visible = true;
-                    child.rect = window.hit_bounds(r);
+                    child.rect = window.hit_bounds(row.bounds);
                     child.rect.x -= window.bounds.x;
                     child.rect.y -= window.bounds.y;
                 }
@@ -624,7 +629,7 @@ fn attach_save_controls(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
         tree.push_root(node);
     }
     let mut list = paint_region(SAVE_LIST, "SystemSaveList", bounds);
-    let mut arrows = paint_region(SAVE_ARROWS, "SystemSaveScroll", bounds);
+    let mut arrows = paint_region(SAVE_ARROWS, "SystemSaveScroll", bounds.relative_to(bounds));
     arrows.clip_custom_paint = false;
     for row in 0..4 {
         list.children.push(hit_button(
@@ -640,8 +645,8 @@ fn attach_save_controls(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
             Rect::default(),
         ));
     }
+    list.children.push(arrows);
     tree.push_root(list);
-    tree.push_root(arrows);
     tree.push_root(modal_shade(MODAL_SHADE, "SystemModalShade"));
     let mut waiting = paint_region(
         WAITING_LABEL,
@@ -983,8 +988,35 @@ impl Pal4SystemMenu {
         };
         let layout = NativeLayout(layout);
         drop(art);
-        let list = layout.rect("List");
-        if state.flow == Flow::Browsing && state.mode < 2 && list.contains(pointer.x, pointer.y) {
+        let (list, list_enabled) = {
+            let tree = if portable {
+                &self.portable_tree
+            } else {
+                &self.tree
+            };
+            tree.borrow()
+                .as_ref()
+                .and_then(|tree| tree.node(SAVE_LIST))
+                .map_or((Rect::default(), false), |node| {
+                    let r = node.rect;
+                    (
+                        Rect {
+                            x: r.x,
+                            y: r.y,
+                            w: r.width,
+                            h: r.height,
+                        },
+                        node.enabled,
+                    )
+                })
+        };
+        if list_enabled
+            && list.w > 34.
+            && list.h > 0.
+            && state.flow == Flow::Browsing
+            && state.mode < 2
+            && list.contains(pointer.x, pointer.y)
+        {
             if pointer.wheel > 0. {
                 Self::scroll_rows(state, -1);
             } else if pointer.wheel < 0. {
@@ -1548,7 +1580,29 @@ mod tests {
         let settings = NativeLayout(panel.art.borrow().layout.clone());
 
         let list = settings.rect("List");
-        let row = center(SaveRows::row(list, 0));
+        let move_list = |y| {
+            panel
+                .tree
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .node_mut(SAVE_LIST)
+                .unwrap()
+                .rect
+                .y = y;
+        };
+        let stock_row = center(SaveRows::row(list, 0));
+        let moved = Rect {
+            y: list.y + list.h,
+            ..list
+        };
+        move_list(moved.y);
+        recording.set_mouse_wheel(-1.);
+        frame(stock_row, false, false, false);
+        recording.set_mouse_wheel(0.);
+        assert_eq!(panel.state.borrow().first, 0);
+
+        let row = center(SaveRows::row(moved, 0));
         frame(row, true, true, false);
         recording.set_mouse_wheel(-1.);
         frame(row, false, false, true);
@@ -1562,8 +1616,10 @@ mod tests {
         assert_eq!(session.borrow().take_system_action(), None);
         click(row);
         assert_eq!(panel.state.borrow().selected, 1);
-        click(center(SaveRows::arrow(list, 1)));
+        click(center(SaveRows::arrow(moved, 1)));
         assert_eq!(panel.state.borrow().first, 2);
+        move_list(list.y);
+        let row = stock_row;
 
         click(center(settings.rect("BtnLoadData")));
         click(row);

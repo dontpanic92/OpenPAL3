@@ -13,6 +13,7 @@ const EVENT_LIMIT: usize = 5;
 pub(in crate::openpal4) struct InventoryLayers {
     pub(in crate::openpal4) toolbar: Vec<UiNodeInspection>,
     pub(in crate::openpal4) controls: Vec<UiNodeInspection>,
+    pub(in crate::openpal4) category_title: Vec<UiNodeInspection>,
     pub(in crate::openpal4) role_name: Vec<UiNodeInspection>,
     pub(in crate::openpal4) details: Vec<UiNodeInspection>,
     pub(in crate::openpal4) equipment_stats: Vec<UiNodeInspection>,
@@ -156,6 +157,7 @@ impl InventoryInspector {
             collector.add_layer(layer, controls, BoundsSpace::MenuLocal);
         }
         for (layer, nodes) in [
+            ("inventory_category", &layers.category_title),
             ("equipment_role", &layers.role_name),
             ("details", &layers.details),
             ("equipment_stats", &layers.equipment_stats),

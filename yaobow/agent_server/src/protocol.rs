@@ -215,7 +215,12 @@ pub enum AgentResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiHighlightParams {
-    Set { layer: String, id: u32 },
+    Set {
+        layer: String,
+        id: u32,
+        #[serde(default)]
+        tree_index: Option<usize>,
+    },
     Clear,
 }
 

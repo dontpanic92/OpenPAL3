@@ -29,6 +29,7 @@ struct State {
 }
 
 pub(crate) struct Pal4HelpWindow {
+    shade: super::common_dialog::ViewportShade,
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
@@ -47,6 +48,7 @@ impl Pal4HelpWindow {
         input: ComRc<IInputService>,
     ) -> ComRc<IPal4HelpWindow> {
         ComRc::from_object(Self {
+            shade: super::common_dialog::ViewportShade::new("HelpViewportShade", 0.45),
             game,
             input,
             layout: RefCell::new(None),
@@ -339,23 +341,14 @@ impl Pal4HelpWindow {
     fn paint_native(
         &self,
         frame: MenuFrameContext<'_>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
+        mut inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         let MenuFrameContext { ui, pointer, .. } = frame;
         let mut state = self.state.borrow_mut();
         if !state.active {
             return;
         }
-        ui.fill_rect(
-            0.,
-            0.,
-            ui.display_size_x() as f32,
-            ui.display_size_y() as f32,
-            0.,
-            0.,
-            0.,
-            0.45,
-        );
+        self.shade.paint(ui, inspection.as_deref_mut());
         let mut tree_guard = self.tree.borrow_mut();
         let rows_guard = self.rows.borrow();
         let (Some(tree), Some([categories, tips])) = (tree_guard.as_mut(), rows_guard.as_ref())
@@ -549,7 +542,7 @@ impl Pal4HelpWindow {
             _ => {}
         });
         if let Some(nodes) = inspection {
-            *nodes = tree.inspect_frame(&resolved);
+            tree.append_inspection(&resolved, nodes);
         }
         if close {
             drop(tree_guard);
@@ -666,6 +659,45 @@ mod tests {
         let game = Pal4MenuState::create(session.clone());
         let panel = Pal4HelpWindow::create(game, InputService::create(input.clone()));
         (panel, session, input)
+    }
+
+    #[test]
+    fn help_shade_covers_the_viewport_without_layout_assets() {
+        use radiance::ui::UiRect;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (panel, _, _) = setup();
+        panel.open(0);
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(1200, 720);
+        let mut nodes = Vec::new();
+        panel.inner::<Pal4HelpWindow>().paint_native(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [120., 0.],
+                scale: 1.2,
+                clock: 0.,
+                pointer: UiPointer::disabled(),
+            },
+            Some(&mut nodes),
+        );
+        assert!(matches!(
+            recording.calls.borrow().as_slice(),
+            [UiCall::FillRect {
+                x0: 0.,
+                y0: 0.,
+                x1: 1200.,
+                y1: 720.,
+                r: 0.,
+                g: 0.,
+                b: 0.,
+                a: 0.45
+            }]
+        ));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "HelpViewportShade");
+        assert_eq!(nodes[0].bounds, UiRect::new(0., 0., 1200., 720.));
+        assert_eq!(nodes[0].paint_order, Some(0));
     }
 
     #[test]

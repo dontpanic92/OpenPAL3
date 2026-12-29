@@ -269,6 +269,7 @@ pub(in crate::openpal4) struct AgentUiInspection {
 struct Highlight {
     layer: &'static str,
     id: u32,
+    tree_index: usize,
     binding_key: Option<u64>,
     row_index: Option<i32>,
     tab: i32,
@@ -321,7 +322,11 @@ mod tests {
             binding_key: None,
             ..node.clone()
         };
-        collector.add_screen_layer("forging", &[adjacent], BoundsSpace::Screen);
+        collector.add_screen_layer(
+            "forging",
+            std::slice::from_ref(&adjacent),
+            BoundsSpace::Screen,
+        );
         collector.add_modal("forging_dialog", "Forging confirmation", &[unbound]);
         collector.set_blocker("Help");
         collector.publish(&mut agent);
@@ -363,6 +368,39 @@ mod tests {
         );
         assert!(snapshot.get("scroll_offset").is_none());
 
+        let selection = |tree_index| {
+            AgentCommand::HighlightUi(UiHighlightParams::Set {
+                layer: "forging".into(),
+                id: node.id,
+                tree_index,
+            })
+        };
+        assert!(matches!(
+            agent.dispatch(selection(None), 4, false, false),
+            AgentResponse::Ok
+        ));
+        assert!(matches!(
+            agent.dispatch(selection(Some(9)), 4, false, false),
+            AgentResponse::Error(_)
+        ));
+
+        let mut duplicate = Node::new("forging", &adjacent, adjacent.bounds);
+        duplicate.tree_index = 1;
+        agent.latest.as_mut().unwrap().nodes.push(duplicate);
+        assert!(matches!(
+            agent.dispatch(selection(None), 4, false, false),
+            AgentResponse::Error(_)
+        ));
+        assert!(matches!(
+            agent.dispatch(selection(Some(1)), 4, false, false),
+            AgentResponse::Ok
+        ));
+        assert_eq!(agent.highlight.as_ref().unwrap().tree_index, 1);
+        let mut next = agent.latest.take().unwrap();
+        next.nodes.pop();
+        agent.publish(next, frame.ui);
+        assert!(agent.highlight.is_none(), "must not fall back to tree 0");
+
         let mut collector = InspectionCollector::new(frame, 4, false, false);
         collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
         collector.publish(&mut agent);
@@ -387,6 +425,7 @@ impl AgentUiInspection {
                     && snapshot.field_save == h.field_save
                     && node.layer == h.layer
                     && node.id == h.id
+                    && node.tree_index == h.tree_index
                     && node.binding_key == h.binding_key
                     && node.row_index == h.row_index
                     && node.highlightable()
@@ -426,19 +465,32 @@ impl AgentUiInspection {
                 Ok(value) => AgentResponse::UiInspection(value),
                 Err(error) => AgentResponse::err(AgentError::internal(error.to_string())),
             },
-            AgentCommand::HighlightUi(UiHighlightParams::Set { layer, id }) => {
-                let Some(node) = snapshot
-                    .nodes
-                    .iter()
-                    .find(|node| node.layer == layer && node.id == id && node.highlightable())
-                else {
+            AgentCommand::HighlightUi(UiHighlightParams::Set {
+                layer,
+                id,
+                tree_index,
+            }) => {
+                let mut matches = snapshot.nodes.iter().filter(|node| {
+                    node.layer == layer
+                        && node.id == id
+                        && tree_index.is_none_or(|index| node.tree_index == index)
+                        && node.highlightable()
+                });
+                let node = matches.next();
+                if matches.next().is_some() {
                     return AgentResponse::err(AgentError::bad_request(
-                        "layer/id is not a visible control in the latest UI frame",
+                        "layer/id is ambiguous; specify tree_index from the latest UI frame",
+                    ));
+                }
+                let Some(node) = node else {
+                    return AgentResponse::err(AgentError::bad_request(
+                        "node identity is not a visible control in the latest UI frame",
                     ));
                 };
                 self.highlight = Some(Highlight {
                     layer: node.layer,
                     id,
+                    tree_index: node.tree_index,
                     binding_key: node.binding_key,
                     row_index: node.row_index,
                     tab,

@@ -71,6 +71,7 @@ impl Default for State {
 }
 
 pub(crate) struct Pal4GameMenu {
+    shade: super::common_dialog::ViewportShade,
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layouts: [Option<ComRc<IUiLayoutHandle>>; 4],
@@ -168,6 +169,7 @@ impl Pal4GameMenu {
             toolbar.art(ToolbarLayer::Tabs).rect("Role").y,
         );
         ComRc::from_object(Self {
+            shade: super::common_dialog::ViewportShade::new("MenuViewportShade", 0.55),
             game,
             input,
             layouts,
@@ -483,18 +485,17 @@ impl Pal4GameMenu {
     ) -> MenuScreenResult {
         let MenuFrameContext {
             ui,
-            origin,
-            scale,
             pointer: list_pointer,
             ..
         } = frame;
         let art = if tab == 1 { self.art(1) } else { self.art(2) };
         if tab == 1 {
-            self.inventory_controls.borrow().paint_category_title(
-                ui,
+            self.inventory_controls.borrow_mut().paint_category_title(
+                frame,
                 state.category,
-                origin,
-                scale,
+                inspection
+                    .as_deref_mut()
+                    .map(|layers| &mut layers.category_title),
             );
         } else {
             self.item_details.paint_role_name(
@@ -1023,16 +1024,20 @@ impl Pal4GameMenu {
             if tab != 6 {
                 self.ensure(&mut state);
             }
-            ui.fill_rect(
-                0.,
-                0.,
-                ui.display_size_x() as f32,
-                ui.display_size_y() as f32,
-                0.,
-                0.,
-                0.,
-                0.55,
-            );
+            #[cfg(feature = "agent")]
+            if let Some(collector) = collector.as_mut() {
+                let mut nodes = Vec::new();
+                self.shade.paint(ui, Some(&mut nodes));
+                collector.add_layer(
+                    "menu_shade",
+                    &nodes,
+                    super::agent_ui_inspection::BoundsSpace::Screen,
+                );
+            } else {
+                self.shade.paint(ui, None);
+            }
+            #[cfg(not(feature = "agent"))]
+            self.shade.paint(ui, None);
             let blocked = self.help.active()
                 || self.actions.active()
                 || (tab == 4 && self.forging.captures_input())
@@ -1087,7 +1092,7 @@ impl Pal4GameMenu {
                     .inventory_controls
                     .borrow()
                     .tree(tab == 2)
-                    .inspect_frame(&controls.frame);
+                    .inspect_input_frame(&controls.frame);
             }
             if tab != 6 || portable {
                 self.toolbar
@@ -1683,6 +1688,7 @@ mod tests {
                 AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: layer.into(),
                     id: control["id"].as_u64().unwrap() as u32,
+                    tree_index: None,
                 })
             };
             assert!(matches!(dispatch(set("unknown")), AgentResponse::Error(_)));
@@ -1753,6 +1759,7 @@ mod tests {
                 dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: "magic".into(),
                     id: node["id"].as_u64().unwrap() as u32,
+                    tree_index: node["tree_index"].as_u64().map(|index| index as usize),
                 }))
             };
             let fire = node("BtnMagicFire");
@@ -1871,6 +1878,7 @@ mod tests {
                 dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: "forging".into(),
                     id: founding["id"].as_u64().unwrap() as u32,
+                    tree_index: None,
                 })),
                 AgentResponse::Ok
             ));
@@ -1917,6 +1925,7 @@ mod tests {
                 dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: "mission".into(),
                     id: scenario["id"].as_u64().unwrap() as u32,
+                    tree_index: None,
                 })),
                 AgentResponse::Ok
             ));
@@ -2028,6 +2037,7 @@ mod tests {
                 dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: "status".into(),
                     id: other as u32,
+                    tree_index: None,
                 })),
                 AgentResponse::Ok
             ));
@@ -2718,6 +2728,28 @@ mod tests {
         #[cfg(feature = "agent")]
         {
             let nodes = before_filter["nodes"].as_array().unwrap();
+            let title = nodes
+                .iter()
+                .find(|node| node["layer"] == "inventory_category")
+                .unwrap();
+            assert_eq!(title["name"], "InventoryCategoryTitle");
+            assert_eq!(title["paint_order"], 0);
+            for layer in ["controls", "rows"] {
+                let mut controls = nodes
+                    .iter()
+                    .filter(|node| node["layer"] == layer)
+                    .peekable();
+                assert!(controls.peek().is_some());
+                assert!(controls.all(|node| node["paint_order"].is_null()));
+            }
+            let shade = nodes
+                .iter()
+                .find(|node| node["layer"] == "menu_shade")
+                .unwrap();
+            assert_eq!(
+                shade["bounds"],
+                serde_json::json!([0., 0., f64::from(width), f64::from(height)])
+            );
             let body = nodes
                 .iter()
                 .find(|node| node["layer"] == "list" && node["name"] == "InventoryListContent")

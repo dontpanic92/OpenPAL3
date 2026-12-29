@@ -164,19 +164,30 @@ fn ui_routes_validate_and_round_trip_through_the_command_queue() {
     let addr = server.local_addr();
     wait_for_server(&addr);
     let worker = thread::spawn(move || {
-        for expected in 0..3 {
+        for expected in 0..4 {
             consumer
                 .drain_with_timeout(Duration::from_secs(2), |env| {
                     let result = match (&env.command, expected) {
                         (AgentCommand::InspectUi, 0) => {
                             AgentResponse::UiInspection(serde_json::json!({"nodes": []}))
                         }
-                        (AgentCommand::HighlightUi(UiHighlightParams::Set { layer, id: 7 }), 1)
-                            if layer == "rows" =>
-                        {
-                            AgentResponse::Ok
-                        }
-                        (AgentCommand::HighlightUi(UiHighlightParams::Clear), 2) => {
+                        (
+                            AgentCommand::HighlightUi(UiHighlightParams::Set {
+                                layer,
+                                id: 7,
+                                tree_index: Some(2),
+                            }),
+                            1,
+                        ) if layer == "rows" => AgentResponse::Ok,
+                        (
+                            AgentCommand::HighlightUi(UiHighlightParams::Set {
+                                layer,
+                                id: 7,
+                                tree_index: None,
+                            }),
+                            2,
+                        ) if layer == "rows" => AgentResponse::Ok,
+                        (AgentCommand::HighlightUi(UiHighlightParams::Clear), 3) => {
                             AgentResponse::Ok
                         }
                         (cmd, _) => panic!("unexpected command: {cmd:?}"),
@@ -203,6 +214,7 @@ fn ui_routes_validate_and_round_trip_through_the_command_queue() {
         serde_json::json!([])
     );
     for body in [
+        r#"{"action":"set","layer":"rows","id":7,"tree_index":2}"#,
         r#"{"action":"set","layer":"rows","id":7}"#,
         r#"{"action":"clear"}"#,
     ] {

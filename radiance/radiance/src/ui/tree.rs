@@ -822,6 +822,8 @@ impl UiTreeFrame {
 pub struct UiPaintContext {
     pub id: u32,
     pub bounds: UiRect,
+    /// Bounds in the tree's coordinate space, before the frame origin and scale.
+    pub logical_bounds: UiRect,
     pub logical_size: [f32; 2],
     pub scale: [f32; 2],
     pub enabled: bool,
@@ -1456,6 +1458,15 @@ impl UiTree {
         nodes
     }
 
+    /// Inspect input state for a tree that was not traversed for painting.
+    pub fn inspect_input_frame(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
+        let mut nodes = self.inspect_frame(frame);
+        for node in &mut nodes {
+            node.paint_order = None;
+        }
+        nodes
+    }
+
     /// Append another painted tree to a layer's inspection. Call in paint
     /// order; node and parent IDs remain scoped to their source tree.
     pub fn append_inspection(&self, frame: &UiTreeFrame, nodes: &mut Vec<UiNodeInspection>) {
@@ -1504,6 +1515,7 @@ impl UiTree {
                 root,
                 surface,
                 frame.origin,
+                [0.; 2],
                 self.root_uses_local_offset,
                 true,
                 frame,
@@ -1523,6 +1535,7 @@ impl UiTree {
                 root,
                 surface,
                 frame.origin,
+                [0.; 2],
                 self.root_uses_local_offset,
                 true,
                 frame,
@@ -1849,6 +1862,7 @@ fn paint_node(
     node: &UiNode,
     surface: &dyn UiSurface,
     origin: [f32; 2],
+    logical_origin: [f32; 2],
     use_local_offset: bool,
     parent_enabled: bool,
     frame: &UiTreeFrame,
@@ -1860,6 +1874,7 @@ fn paint_node(
     let scale_xy = frame.scale;
     let scale = scale_xy[0].min(scale_xy[1]);
     let rect = frame_rect(node, origin, use_local_offset, scale_xy);
+    let logical_bounds = frame_rect(node, logical_origin, use_local_offset, [1.; 2]);
     let state = frame.control_state(node, true, parent_enabled && node.enabled);
     let UiControlState {
         enabled,
@@ -1879,6 +1894,7 @@ fn paint_node(
                     UiPaintContext {
                         id: node.id,
                         bounds: rect,
+                        logical_bounds,
                         logical_size: [node.rect.width, node.rect.height],
                         scale: scale_xy,
                         enabled,
@@ -1963,6 +1979,7 @@ fn paint_node(
                     child,
                     surface,
                     [rect.x, rect.y],
+                    [logical_bounds.x, logical_bounds.y],
                     true,
                     enabled,
                     frame,
@@ -2054,6 +2071,7 @@ fn paint_node(
             child,
             surface,
             [rect.x, rect.y],
+            [logical_bounds.x, logical_bounds.y],
             true,
             enabled,
             frame,
@@ -2846,6 +2864,43 @@ mod tests {
             DrawOp::Symbol(3, UiRect::new(28., 80., 40., 30.)),
         ];
         assert_eq!(surface.ops(), [&expected[..], &expected[..]].concat());
+    }
+
+    #[test]
+    fn custom_paint_accumulates_nested_logical_offsets_before_scaling() {
+        let mut root = UiNode::new(
+            1,
+            "root",
+            UiRect::new(153., 19., 700., 500.),
+            ControlKind::Panel,
+        );
+        let mut group = UiNode::new(
+            2,
+            "group",
+            UiRect::new(151., 23., 300., 200.),
+            ControlKind::Panel,
+        );
+        let mut leaf = UiNode::new(
+            3,
+            "leaf",
+            UiRect::new(96., 7., 13., 11.),
+            ControlKind::Static,
+        );
+        leaf.custom_paint = true;
+        group.children.push(leaf);
+        root.children.push(group);
+        let mut tree = UiTree::from_roots(vec![root]);
+        let surface = MockUiSurface::new();
+        for (x, expected) in [(151., 400.), (159., 408.)] {
+            tree.node_mut(2).unwrap().rect.x = x;
+            let frame = tree.artwork_frame([120., 0.], 1.2, None, None);
+            let painted = std::cell::Cell::new(false);
+            tree.paint_frame_with(&surface, &frame, &|_, ctx| {
+                assert_eq!(ctx.logical_bounds, UiRect::new(expected, 49., 13., 11.));
+                painted.set(true);
+            });
+            assert!(painted.get());
+        }
     }
 
     #[test]

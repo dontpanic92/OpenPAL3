@@ -252,12 +252,10 @@ impl TargetSelector {
             tree.paint_frame_with(context.ui, controls, &|_, ctx| {
                 let i = (ctx.id - FIRST_METER) as usize;
                 if let Some((caption, fraction)) = &frame.meters[i / 6][i / 2 % 3] {
-                    let card = tree.node(FIRST_CARD + (i / 6) as u32).unwrap();
-                    let meter = card.node(ctx.id).unwrap().rect;
-                    // Compose before scaling so fractional viewports don't shift snapped text.
+                    let meter = ctx.logical_bounds;
                     let rect = Rect {
-                        x: card.rect.x + meter.x,
-                        y: card.rect.y + meter.y,
+                        x: meter.x,
+                        y: meter.y,
                         w: meter.width,
                         h: meter.height,
                     };
