@@ -1281,6 +1281,11 @@ impl Pal4GameMenu {
                 }
                 match result.action {
                     Some(MenuScreenAction::CycleRole(delta)) => self.next_role(&mut state, delta),
+                    Some(MenuScreenAction::Magic(action)) => {
+                        self.magic
+                            .inner::<super::magic_menu::Pal4MagicMenu>()
+                            .apply_action(state.role, action);
+                    }
                     Some(MenuScreenAction::SelectLeader(role)) if self.game.set_leader(role) => {
                         state.role = role;
                     }
@@ -1785,6 +1790,26 @@ mod tests {
                     ..
                 }
             )));
+
+            let [x, y, w, h] = bounds(fire);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            let fire_selected = || {
+                inspect()["nodes"].as_array().unwrap().iter().any(|node| {
+                    node["layer"] == "magic"
+                        && node["name"] == "BtnMagicFire"
+                        && node["selected"] == true
+                })
+            };
+            assert!(!fire_selected(), "the release snapshot still shows Water");
+            menu.render(ui.clone(), 0.);
+            assert!(
+                fire_selected(),
+                "the host applies the Magic action after painting"
+            );
 
             let original_smith_role = game.member_present(3);
             {

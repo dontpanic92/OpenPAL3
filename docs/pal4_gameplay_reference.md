@@ -845,6 +845,12 @@ drag takes its last position from the release, even outside the list, but
 a cancelled drag does not apply another sample.
 `NativePainter` handles authored coordinates, clipping, and typography for
 the popup labels and inventory detail text without changing their layout.
+Magic is the reference for separating input, presentation, and actions.
+It prepares one page and retained control frame for drawing and inspection;
+painting does not read or change gameplay state. Pointer and keyboard
+selection and learning use the same commands. The native menu applies
+pointer commands after publishing the painted snapshot, so the release
+frame still shows the old selection, spell cost, and point totals.
 
 Native runtime menu IDs were verified independently of the database `UI` enum:
 

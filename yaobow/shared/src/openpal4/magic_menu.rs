@@ -14,10 +14,9 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
     native_ui::{
-        ArtworkBindings, MenuFrameContext, MenuScreenAction, MenuScreenResult, NativeLayout, Rect,
-        hit_button,
+        ArtworkBindings, MenuFrameContext, MenuScreenAction, MenuScreenResult, NativeLayout,
+        NativeTextBlock, Rect, hit_button,
     },
-    ui_action::ui_action,
 };
 
 const PICS: [&str; 5] = ["PicWater", "PicFire", "PicThurder", "PicWind", "PicEarth"];
@@ -31,12 +30,36 @@ const BUTTONS: [&str; 5] = [
 const ROLES: [&str; 4] = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MagicAction {
+pub(super) enum MagicAction {
     Role(i32),
     Element(i32),
     Stunt(i32),
     Spell(i32),
     Learn(i32),
+}
+
+struct MagicRow {
+    id: i32,
+    name: String,
+    learned: bool,
+    can_learn: bool,
+    cost: i32,
+}
+
+struct MagicPage {
+    role: i32,
+    element: i32,
+    selected: i32,
+    stunts_granted: bool,
+    elements_granted: bool,
+    rows: Vec<MagicRow>,
+    points: Option<[i32; 3]>,
+    details: Option<[String; 2]>,
+}
+
+struct MagicFrame {
+    page: MagicPage,
+    controls: Option<UiTreeFrame>,
 }
 
 struct MagicControls {
@@ -107,33 +130,32 @@ impl MagicControls {
     fn prepare(
         &mut self,
         ui: &ComRc<IUiHost>,
-        game: &ComRc<IPal4MenuState>,
-        role: i32,
-        element: i32,
+        page: &MagicPage,
         pointer: UiPointer,
     ) -> (UiTreeFrame, Option<MagicAction>) {
         for (node, &action) in self.tree.roots_mut().iter_mut().zip(&self.actions) {
-            let id = match action {
-                MagicAction::Stunt(row) if element == -1 => game.stunt_id(role, row),
-                MagicAction::Spell(row) | MagicAction::Learn(row) if element >= 0 => {
-                    game.magic_id(element, row)
+            let row = match action {
+                MagicAction::Stunt(row) if page.element == -1 => page.rows.get(row as usize),
+                MagicAction::Spell(row) | MagicAction::Learn(row) if page.element >= 0 => {
+                    page.rows.get(row as usize)
                 }
-                _ => 0,
-            };
+                _ => None,
+            }
+            .filter(|row| row.id > 0);
             node.visible = match action {
-                MagicAction::Stunt(_) | MagicAction::Spell(_) | MagicAction::Learn(_) => id > 0,
+                MagicAction::Stunt(_) | MagicAction::Spell(_) | MagicAction::Learn(_) => {
+                    row.is_some()
+                }
                 _ => true,
             };
             node.enabled = match action {
-                MagicAction::Element(-1) => game.magic_learn_granted(),
-                MagicAction::Element(_) => game.magic_elements_granted(),
-                MagicAction::Learn(_) => {
-                    id > 0 && (game.magic_learned(role, id) || game.can_learn_magic(role, id))
-                }
+                MagicAction::Element(-1) => page.stunts_granted,
+                MagicAction::Element(_) => page.elements_granted,
+                MagicAction::Learn(_) => row.is_some_and(|row| row.learned || row.can_learn),
                 _ => true,
             };
-            node.set_selected(action == MagicAction::Element(element));
-            node.binding_key = (id > 0).then_some((u64::from(role as u32) << 32) | id as u64);
+            node.set_selected(action == MagicAction::Element(page.element));
+            node.binding_key = row.map(|row| (u64::from(page.role as u32) << 32) | row.id as u64);
         }
         let (frame, events) = self.tree.update_frame(ui, [0.; 2], [1.; 2], pointer, None);
         let action = if pointer.released {
@@ -199,29 +221,22 @@ impl Pal4MagicMenu {
         }
     }
 
-    fn visible(&self, id: i32, role: i32, element: i32) -> bool {
-        let Some(layout) = self.layout.borrow().clone() else {
-            return true;
-        };
+    fn artwork_visible(layout: &ComRc<IUiLayoutHandle>, id: i32, page: &MagicPage) -> bool {
         let name = layout.window_name(id);
+        let element = page.element;
+        let count = page.rows.len();
         if let Some(i) = PICS.iter().position(|pic| *pic == name) {
             return element == i as i32;
         }
-        let stunts = self.game.stunt_count(role);
         for row in 0..7 {
             if name == format!("Stuntpic{row}") || name == format!("BtnStunt{row}") {
-                if element != -1 || row >= stunts {
+                if element != -1 || row >= count {
                     return false;
                 }
             }
         }
-        let magics = if element >= 0 {
-            self.game.magic_count(element)
-        } else {
-            0
-        };
         for row in 0..6 {
-            if name == format!("Magicpic{row}") && (element < 0 || row >= magics) {
+            if name == format!("Magicpic{row}") && (element < 0 || row >= count) {
                 return false;
             }
         }
@@ -237,97 +252,97 @@ impl Pal4MagicMenu {
         true
     }
 
-    fn draw_layout(
-        &self,
-        ui: &ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        role: i32,
-        element: i32,
-        controls: Option<(&MagicControls, &UiTreeFrame)>,
-    ) {
-        let mut tree_guard = self.tree.borrow_mut();
-        let Some(tree) = tree_guard.as_mut() else {
-            return;
+    fn prepare_page(&self, role: i32) -> MagicPage {
+        let mut state = self.state.borrow_mut();
+        let element = state.element;
+        let stunts = element == -1;
+        let game = &self.game;
+        let count = self.count(element, role);
+        state.selected = state.selected.min((count - 1).max(0));
+        let id_at = |row| {
+            if stunts {
+                game.stunt_id(role, row)
+            } else {
+                game.magic_id(element, row)
+            }
         };
-        for node in tree.roots_mut() {
-            node.visible = self.visible(node.id as i32, role, element);
-        }
-        if let Some((controls, frame)) = controls {
-            controls
-                .artwork
-                .paint(tree, ui, [ox, oy], scale, &controls.tree, frame);
-        } else {
-            tree.paint_artwork(ui, [ox, oy], scale, None, None);
+        let rows = (0..count.min(if stunts { 7 } else { 6 }))
+            .map(|row| {
+                let id = id_at(row);
+                MagicRow {
+                    id,
+                    name: if id <= 0 {
+                        String::new()
+                    } else if stunts {
+                        game.stunt_name(id).to_owned()
+                    } else {
+                        game.magic_name(id).to_owned()
+                    },
+                    learned: !stunts && id > 0 && game.magic_learned(role, id),
+                    can_learn: !stunts && id > 0 && game.can_learn_magic(role, id),
+                    cost: if !stunts && id > 0 {
+                        game.magic_need_point(id)
+                    } else {
+                        0
+                    },
+                }
+            })
+            .collect();
+        let id = id_at(state.selected);
+        MagicPage {
+            role,
+            element,
+            selected: state.selected,
+            stunts_granted: game.magic_learn_granted(),
+            elements_granted: game.magic_elements_granted(),
+            rows,
+            points: (!stunts).then(|| {
+                [
+                    game.magic_element_used_points(role, element),
+                    game.magic_total_points(role),
+                    game.magic_remaining_points(role),
+                ]
+            }),
+            details: (id > 0).then(|| {
+                if stunts {
+                    [
+                        game.stunt_description(id).to_owned(),
+                        game.stunt_effect(id).to_owned(),
+                    ]
+                } else {
+                    [
+                        game.magic_description(id).to_owned(),
+                        game.magic_effect(id).to_owned(),
+                    ]
+                }
+            }),
         }
     }
 
-    fn text(ui: &ComRc<IUiHost>, rect: Rect, value: &str, ox: f32, oy: f32, scale: f32, gray: f32) {
-        if rect.w <= 0. || rect.h <= 0. {
-            return;
+    pub(super) fn apply_action(&self, role: i32, action: MagicAction) -> MenuScreenResult {
+        let mut state = self.state.borrow_mut();
+        match action {
+            MagicAction::Role(delta) => {
+                return MenuScreenResult {
+                    action: Some(MenuScreenAction::CycleRole(delta)),
+                    ..MenuScreenResult::default()
+                };
+            }
+            MagicAction::Element(element) => {
+                state.element = element;
+                state.selected = 0;
+            }
+            MagicAction::Stunt(row) | MagicAction::Spell(row) => state.selected = row,
+            MagicAction::Learn(row) if state.element >= 0 => {
+                let id = self.game.magic_id(state.element, row);
+                if id > 0 && self.game.can_learn_magic(role, id) {
+                    state.selected = row;
+                    self.game.learn_magic(role, id);
+                }
+            }
+            MagicAction::Learn(_) => {}
         }
-        let paint_ui = ui.clone();
-        let value = value.to_owned();
-        ui.clip_rect(
-            ox + rect.x * scale,
-            oy + rect.y * scale,
-            ox + (rect.x + rect.w) * scale,
-            oy + (rect.y + rect.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    1,
-                    ox + rect.x * scale,
-                    oy + rect.y * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    gray,
-                    gray,
-                    gray,
-                    1.,
-                    &value,
-                )
-            }),
-        );
-    }
-
-    fn formatted(
-        &self,
-        ui: &ComRc<IUiHost>,
-        name: &str,
-        value: &str,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-    ) {
-        let rect = self.art().rect(name);
-        if rect.w <= 0. || rect.h <= 0. {
-            return;
-        }
-        let paint_ui = ui.clone();
-        let value = value.to_owned();
-        ui.clip_rect(
-            ox + rect.x * scale,
-            oy + rect.y * scale,
-            ox + (rect.x + rect.w) * scale,
-            oy + (rect.y + rect.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native_sc(
-                    1,
-                    ox + rect.x * scale,
-                    oy + rect.y * scale,
-                    13. * scale,
-                    rect.w * scale,
-                    10. * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    &value,
-                )
-            }),
-        );
+        MenuScreenResult::default()
     }
 }
 
@@ -348,22 +363,28 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
     }
 
     fn tick(&self, role: i32) {
-        let mut state = self.state.borrow_mut();
-        let count = self.count(state.element, role);
-        if state.selected >= count {
-            state.selected = (count - 1).max(0);
+        let (element, current) = {
+            let state = self.state.borrow();
+            (state.element, state.selected)
+        };
+        let count = self.count(element, role);
+        let mut selected = current.min((count - 1).max(0));
+        if self.input.key_pressed(40) && selected > 0 {
+            selected -= 1;
         }
-        if self.input.key_pressed(40) && state.selected > 0 {
-            state.selected -= 1;
+        if self.input.key_pressed(42) && selected + 1 < count {
+            selected += 1;
         }
-        if self.input.key_pressed(42) && state.selected + 1 < count {
-            state.selected += 1;
+        if selected != current {
+            let action = if element == -1 {
+                MagicAction::Stunt(selected)
+            } else {
+                MagicAction::Spell(selected)
+            };
+            self.apply_action(role, action);
         }
-        if state.element >= 0 && (self.input.key_pressed(51) || self.input.key_pressed(0)) {
-            let id = self.game.magic_id(state.element, state.selected);
-            if id > 0 && self.game.can_learn_magic(role, id) {
-                self.game.learn_magic(role, id);
-            }
+        if element >= 0 && (self.input.key_pressed(51) || self.input.key_pressed(0)) {
+            self.apply_action(role, MagicAction::Learn(selected));
         }
     }
 
@@ -380,7 +401,7 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         release: bool,
         role: i32,
     ) -> i32 {
-        self.paint_inspected(
+        let action = self.paint_inspected(
             MenuFrameContext {
                 ui: &ui,
                 origin: [ox, oy],
@@ -397,8 +418,8 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
             },
             role,
             None,
-        )
-        .role_delta()
+        );
+        action.map_or(0, |action| self.apply_action(role, action).role_delta())
     }
 }
 
@@ -409,14 +430,24 @@ impl Pal4MagicMenu {
         role: i32,
         #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
     ) -> MenuScreenResult {
+        #[cfg(not(feature = "agent"))]
+        let action = self.paint_inspected(frame, role, None);
         #[cfg(feature = "agent")]
-        if let Some(inspection) = inspection {
+        let action = if let Some(inspection) = inspection {
             let mut nodes = Vec::new();
-            let result = self.paint_inspected(frame, role, Some(&mut nodes));
+            let action = self.paint_inspected(frame, role, Some(&mut nodes));
             inspection.add_screen_layer("magic", &nodes, BoundsSpace::MenuLocal);
-            return result;
+            action
+        } else {
+            self.paint_inspected(frame, role, None)
+        };
+        MenuScreenResult {
+            action: action.map(|action| match action {
+                MagicAction::Role(delta) => MenuScreenAction::CycleRole(delta),
+                action => MenuScreenAction::Magic(action),
+            }),
+            ..MenuScreenResult::default()
         }
-        self.paint_inspected(frame, role, None)
     }
 
     fn paint_inspected(
@@ -424,220 +455,116 @@ impl Pal4MagicMenu {
         frame: MenuFrameContext<'_>,
         role: i32,
         inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> MenuScreenResult {
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
-        } = frame;
-        let mut state = self.state.borrow_mut();
-        state.selected = state
-            .selected
-            .min((self.count(state.element, role) - 1).max(0));
-        let art = self.art();
-        if let Some(image) = usize::try_from(role).ok().and_then(|i| ROLES.get(i))
-            && let (Some(layout), Some(tree)) = (
-                self.layout.borrow().as_ref(),
-                self.tree.borrow_mut().as_mut(),
-            )
-        {
-            set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
+    ) -> Option<MagicAction> {
+        let (prepared, action) = self.prepare_frame(frame, role);
+        self.present(frame, &prepared, inspection);
+        action
+    }
+
+    fn prepare_frame(
+        &self,
+        frame: MenuFrameContext<'_>,
+        role: i32,
+    ) -> (MagicFrame, Option<MagicAction>) {
+        let page = self.prepare_page(role);
+        if let (Some(layout), Some(tree)) = (
+            self.layout.borrow().as_ref(),
+            self.tree.borrow_mut().as_mut(),
+        ) {
+            if let Some(image) = ROLES.get(role as usize) {
+                set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
+            }
+            for node in tree.roots_mut() {
+                node.visible = Self::artwork_visible(layout, node.id as i32, &page);
+            }
         }
-        let action = {
-            let mut controls = self.controls.borrow_mut();
-            if let Some(controls) = controls.as_mut() {
-                let (frame, action) =
-                    controls.prepare(ui, &self.game, role, state.element, pointer);
-                self.draw_layout(
-                    ui,
-                    ox,
-                    oy,
-                    scale,
-                    role,
-                    state.element,
-                    Some((controls, &frame)),
+        let (controls, action) =
+            self.controls
+                .borrow_mut()
+                .as_mut()
+                .map_or((None, None), |controls| {
+                    let (resolved, action) = controls.prepare(frame.ui, &page, frame.pointer);
+                    (Some(resolved), action)
+                });
+        (MagicFrame { page, controls }, action)
+    }
+
+    fn present(
+        &self,
+        frame: MenuFrameContext<'_>,
+        prepared: &MagicFrame,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            if let (Some(controls), Some(resolved)) =
+                (self.controls.borrow().as_ref(), prepared.controls.as_ref())
+            {
+                controls.artwork.paint(
+                    tree,
+                    frame.ui,
+                    frame.origin,
+                    frame.scale,
+                    &controls.tree,
+                    resolved,
                 );
                 if let Some(nodes) = inspection {
-                    *nodes = controls.tree.inspect_frame(&frame);
+                    *nodes = controls.tree.inspect_frame(resolved);
                     for node in nodes.iter_mut().filter(|node| node.visible) {
                         node.selected |= matches!(
                             controls.actions[node.id as usize],
-                            MagicAction::Stunt(row) | MagicAction::Spell(row) if row == state.selected
+                            MagicAction::Stunt(row) | MagicAction::Spell(row)
+                                if row == prepared.page.selected
                         );
                     }
                 }
-                action
             } else {
-                self.draw_layout(ui, ox, oy, scale, role, state.element, None);
-                None
+                tree.paint_artwork(frame.ui, frame.origin, frame.scale, None, None);
             }
-        };
-        if art.0.is_none() {
-            Self::text(
-                ui,
-                art.rect("StaticRoleName"),
-                self.game.member_name(role),
-                ox,
-                oy,
-                scale,
-                0.,
-            );
         }
-        if state.element == -1 {
-            let count = self.game.stunt_count(role);
-            for row in 0..7 {
-                if row >= count {
-                    continue;
-                }
-                let id = self.game.stunt_id(role, row);
-                if id <= 0 {
-                    continue;
-                }
-                let r = art.rect(&format!("BtnStunt{row}"));
-                Self::text(
-                    ui,
-                    Rect {
-                        x: r.x + 4.,
-                        y: r.y + 4.,
-                        w: r.w - 4.,
-                        h: r.h,
-                    },
-                    self.game.stunt_name(id),
-                    ox,
-                    oy,
-                    scale,
-                    0.,
-                );
+        prepared.page.paint(frame, &self.art());
+    }
+}
+
+impl MagicPage {
+    fn paint(&self, frame: MenuFrameContext<'_>, art: &NativeLayout) {
+        let painter = frame.painter();
+        if let Some(points) = self.points {
+            for (name, value) in ["zi1", "zia", "zib"].into_iter().zip(points) {
+                painter.single_line_label(art.rect(name), &value.to_string(), 0.);
             }
-            let id = self.game.stunt_id(role, state.selected);
-            if id > 0 {
-                self.formatted(
-                    ui,
-                    "EditInfo",
-                    self.game.stunt_description(id),
-                    ox,
-                    oy,
-                    scale,
-                );
-                self.formatted(ui, "EditProp", self.game.stunt_effect(id), ox, oy, scale);
-            }
-        } else {
-            Self::text(
-                ui,
-                art.rect("zi1"),
-                &self
-                    .game
-                    .magic_element_used_points(role, state.element)
-                    .to_string(),
-                ox,
-                oy,
-                scale,
-                0.,
-            );
-            Self::text(
-                ui,
-                art.rect("zia"),
-                &self.game.magic_total_points(role).to_string(),
-                ox,
-                oy,
-                scale,
-                0.,
-            );
-            Self::text(
-                ui,
-                art.rect("zib"),
-                &self.game.magic_remaining_points(role).to_string(),
-                ox,
-                oy,
-                scale,
-                0.,
-            );
-            let count = self.game.magic_count(state.element);
-            for row in 0..6 {
-                if row >= count {
-                    continue;
-                }
-                let id = self.game.magic_id(state.element, row);
-                if id <= 0 {
-                    continue;
-                }
-                let learned = self.game.magic_learned(role, id);
-                let can_learn = self.game.can_learn_magic(role, id);
-                let name = art.rect(&format!("StaticMagicName{row}"));
-                let point = art.rect(&format!("BtnMagicPoint{row}"));
-                let gray = if learned || can_learn { 0. } else { 0.5 };
-                Self::text(
-                    ui,
-                    Rect {
-                        x: name.x + 4.,
-                        y: name.y + 4.,
-                        w: name.w - 4.,
-                        h: name.h,
-                    },
-                    self.game.magic_name(id),
-                    ox,
-                    oy,
-                    scale,
-                    gray,
-                );
-                let points = if learned {
+        }
+        let inset = |r: Rect, left| Rect {
+            x: r.x + left,
+            y: r.y + 4.,
+            w: r.w - left,
+            h: r.h,
+        };
+        for (index, row) in self.rows.iter().enumerate().filter(|(_, row)| row.id > 0) {
+            if self.element == -1 {
+                let bounds = art.rect(&format!("BtnStunt{index}"));
+                painter.single_line_label(inset(bounds, 4.), &row.name, 0.);
+            } else {
+                let gray = if row.learned || row.can_learn {
+                    0.
+                } else {
+                    0.5
+                };
+                let name = art.rect(&format!("StaticMagicName{index}"));
+                let point = art.rect(&format!("BtnMagicPoint{index}"));
+                painter.single_line_label(inset(name, 4.), &row.name, gray);
+                let points = if row.learned {
                     "已学会".to_owned()
                 } else {
-                    self.game.magic_need_point(id).to_string()
+                    row.cost.to_string()
                 };
-                Self::text(
-                    ui,
-                    Rect {
-                        x: point.x + 28.,
-                        y: point.y + 4.,
-                        w: point.w - 28.,
-                        h: point.h,
-                    },
-                    &points,
-                    ox,
-                    oy,
-                    scale,
-                    gray,
-                );
-            }
-            let id = self.game.magic_id(state.element, state.selected);
-            if id > 0 {
-                self.formatted(
-                    ui,
-                    "EditInfo",
-                    self.game.magic_description(id),
-                    ox,
-                    oy,
-                    scale,
-                );
-                self.formatted(ui, "EditProp", self.game.magic_effect(id), ox, oy, scale);
+                painter.single_line_label(inset(point, 28.), &points, gray);
             }
         }
-        // The entire release frame describes the state before its action.
-        match action {
-            Some(MagicAction::Role(role_delta)) => {
-                return MenuScreenResult {
-                    action: Some(MenuScreenAction::CycleRole(role_delta)),
-                    ..MenuScreenResult::default()
-                };
+        if let Some(details) = &self.details {
+            for (name, text) in ["EditInfo", "EditProp"].into_iter().zip(details) {
+                NativeTextBlock::new(art.rect(name), 1, 10.).paint(painter, text);
             }
-            Some(MagicAction::Element(element)) => {
-                state.element = element;
-                state.selected = 0;
-            }
-            Some(MagicAction::Stunt(row) | MagicAction::Spell(row)) => state.selected = row,
-            Some(MagicAction::Learn(row)) => {
-                let id = self.game.magic_id(state.element, row);
-                if self.game.can_learn_magic(role, id) {
-                    state.selected = row;
-                    self.game.learn_magic(role, id);
-                }
-            }
-            None => {}
         }
-        MenuScreenResult::default()
     }
 }
 
@@ -780,31 +707,33 @@ mod tests {
         let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
             RefCell::new(NoInput),
         ))));
-        let menu = Pal4MagicMenu::create(game.clone(), InputService::create(input));
+        let menu = Pal4MagicMenu::create(game.clone(), InputService::create(input.clone()));
         menu.install(Some(layout));
         let panel = menu.inner::<Pal4MagicMenu>();
         let (recording, ui) = RecordingUiHost::create();
         let inspected = RefCell::new(Vec::new());
-        let paint = |[x, y]: [f32; 2], down, press, release, role| {
+        let frame = |[x, y]: [f32; 2], down, press, release| MenuFrameContext {
+            ui: &ui,
+            origin: [fitted.x, fitted.y],
+            scale,
+            pointer: UiPointer {
+                x,
+                y,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            },
+            clock: 0.,
+        };
+        let paint = |point, down, press, release, role| {
             recording.calls.borrow_mut().clear();
-            panel.paint_inspected(
-                MenuFrameContext {
-                    ui: &ui,
-                    origin: [fitted.x, fitted.y],
-                    scale,
-                    pointer: UiPointer {
-                        x,
-                        y,
-                        down,
-                        clicked: press,
-                        released: release,
-                        ..UiPointer::default()
-                    },
-                    clock: 0.,
-                },
+            let action = panel.paint_inspected(
+                frame(point, down, press, release),
                 role,
                 Some(&mut inspected.borrow_mut()),
-            )
+            );
+            action.map(|action| panel.apply_action(role, action))
         };
         let selected = |name: &str| {
             inspected
@@ -897,9 +826,20 @@ mod tests {
         paint(point, false, false, true, 1);
         assert!(!game.magic_learned(0, id) && !game.magic_learned(1, id));
         paint(point, true, true, false, 0);
-        paint(point, false, false, true, 0);
+        let release = frame(point, false, false, true);
+        let (prepared, action) = panel.prepare_frame(release, 0);
+        assert_eq!(action, Some(MagicAction::Learn(row)));
+        let render_release = || {
+            recording.calls.borrow_mut().clear();
+            panel.present(release, &prepared, Some(&mut inspected.borrow_mut()));
+            recording.calls.borrow().clone()
+        };
+        let before = render_release();
+        assert!(!game.magic_learned(0, id) && !painted_text("已学会"));
+        assert_eq!(game.magic_remaining_points(0), remaining);
+        panel.apply_action(0, action.unwrap());
         assert!(game.magic_learned(0, id));
-        assert!(!painted_text("已学会"));
+        assert_eq!(render_release(), before);
         assert_eq!(
             game.magic_remaining_points(0),
             remaining - game.magic_need_point(id)
@@ -907,6 +847,16 @@ mod tests {
         paint(point, false, false, false, 0);
         assert!(painted_text("已学会"));
         assert!(selected(&format!("StaticMagicName{row}")));
+
+        let remaining = game.magic_remaining_points(1);
+        input.borrow().tap(Key::Enter);
+        menu.tick(1);
+        input.borrow().end_frame();
+        assert!(game.magic_learned(1, id));
+        assert_eq!(
+            game.magic_remaining_points(1),
+            remaining - game.magic_need_point(id)
+        );
 
         let water = game.magic_name(game.magic_id(0, 0)).to_string();
         let fire_spell = game.magic_name(game.magic_id(1, 0)).to_string();

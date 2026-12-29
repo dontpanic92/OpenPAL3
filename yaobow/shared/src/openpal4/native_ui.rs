@@ -135,6 +135,14 @@ impl<'a> NativePainter<'a> {
     }
 
     pub fn label(self, bounds: Rect, text: &str, gray: f32, centered: bool) {
+        self.draw_label(bounds, text, gray, centered, !centered);
+    }
+
+    pub fn single_line_label(self, bounds: Rect, text: &str, gray: f32) {
+        self.draw_label(bounds, text, gray, false, false);
+    }
+
+    fn draw_label(self, bounds: Rect, text: &str, gray: f32, centered: bool, wrap: bool) {
         let offset = if centered {
             ((bounds.w - self.ui.text_width_native(1, 13., text)) / 2.).max(0.)
         } else {
@@ -148,11 +156,7 @@ impl<'a> NativePainter<'a> {
                 x,
                 y,
                 13. * painter.scale,
-                if centered {
-                    0.
-                } else {
-                    bounds.w * painter.scale
-                },
+                if wrap { bounds.w * painter.scale } else { 0. },
                 0.,
                 gray,
                 gray,
@@ -171,6 +175,14 @@ pub(super) struct NativeTextBlock {
 }
 
 impl NativeTextBlock {
+    pub fn new(bounds: Rect, font: i32, spacing: f32) -> Self {
+        Self {
+            bounds,
+            font,
+            spacing,
+        }
+    }
+
     pub fn from_layout(art: &NativeLayout, name: &str, spacing: f32) -> Self {
         Self {
             bounds: art.rect(name),
@@ -216,6 +228,7 @@ pub(super) struct MenuScreenResult {
 pub(super) enum MenuScreenAction {
     CycleRole(i32),
     SelectLeader(i32),
+    Magic(super::magic_menu::MagicAction),
 }
 
 impl MenuScreenResult {
