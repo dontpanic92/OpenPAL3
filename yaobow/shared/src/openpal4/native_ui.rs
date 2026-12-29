@@ -12,13 +12,10 @@ use crate::loaders::cegui::{
     ui_tree::{attach_pal4_scrollbar, build_ui_tree, layout_visual, sync_pal4_scrollbar},
 };
 
-use super::{
-    comdef::{IPal4MenuShell, IPal4SaveSlots},
-    ui_action::ui_action,
-};
+use super::comdef::{IPal4MenuShell, IPal4SaveSlots};
 
 mod list;
-pub(super) use list::{ListPainter, NativeList, NativeListRow, NativeListStyle, NativeTable};
+pub(super) use list::{NativeList, NativeListRow, NativeListStyle, NativeTable};
 
 #[derive(Clone, Copy)]
 pub(super) struct MenuFrameContext<'a> {
@@ -75,9 +72,10 @@ impl<'a> MenuFrameContext<'a> {
     }
 
     pub fn screen_pointer(self) -> UiPointer {
+        let [x, y] = self.painter().point(self.pointer.x, self.pointer.y);
         UiPointer {
-            x: self.origin[0] + self.pointer.x * self.scale,
-            y: self.origin[1] + self.pointer.y * self.scale,
+            x,
+            y,
             ..self.pointer
         }
     }
@@ -90,23 +88,27 @@ pub(super) struct NativePainter<'a> {
     scale: f32,
 }
 
+pub(super) enum NativeCellText {
+    Wrapped,
+    SnappedLeft,
+    Centered,
+}
+
 impl<'a> NativePainter<'a> {
     pub fn new(ui: &'a ComRc<IUiHost>, origin: [f32; 2], scale: f32) -> Self {
         Self { ui, origin, scale }
     }
 
     pub fn sprite(self, sprite: &Sprite, bounds: Rect) {
-        sprite.draw(self.ui, bounds, self.origin[0], self.origin[1], self.scale);
+        self.visual(&sprite.to_ui_visual(), bounds);
     }
 
     pub fn visual(self, visual: &radiance::ui::UiVisual, bounds: Rect) {
-        let [x, y] = self.point(bounds.x, bounds.y);
-        radiance::ui::surface::draw_visual_scaled(
-            self.ui,
-            visual,
-            UiRect::new(x, y, bounds.w * self.scale, bounds.h * self.scale),
-            self.scale,
-        );
+        radiance::ui::surface::draw_visual_scaled(self.ui, visual, self.rect(bounds), self.scale);
+    }
+
+    pub fn texture(self, id: i32, bounds: Rect) {
+        self.ui.draw_texture(id, self.rect(bounds));
     }
 
     pub fn mask_gauge(self, bounds: Rect, fraction: f32) {
@@ -122,22 +124,65 @@ impl<'a> NativePainter<'a> {
         ]
     }
 
-    fn clipped(self, bounds: Rect, draw: impl Fn(NativePainter<'_>) + 'static) {
-        if bounds.w <= 0. || bounds.h <= 0. {
-            return;
+    fn rect(self, bounds: Rect) -> UiRect {
+        let [x, y] = self.point(bounds.x, bounds.y);
+        UiRect::new(x, y, bounds.w * self.scale, bounds.h * self.scale)
+    }
+
+    pub fn clipped(self, bounds: Rect, mut draw: impl FnMut(Self)) {
+        if bounds.w > 0. && bounds.h > 0. {
+            UiSurface::clip_rect(self.ui, self.rect(bounds), &mut || draw(self));
         }
-        let [x0, y0] = self.point(bounds.x, bounds.y);
-        let [x1, y1] = self.point(bounds.x + bounds.w, bounds.y + bounds.h);
-        let ui = self.ui.clone();
-        let (origin, scale) = (self.origin, self.scale);
-        IUiHost::clip_rect(
-            self.ui,
-            x0,
-            y0,
-            x1,
-            y1,
-            ui_action(move || draw(NativePainter::new(&ui, origin, scale))),
-        );
+    }
+
+    fn list_label(self, x: f32, y: f32, gray: f32, text: &str) {
+        self.font_label([x, y], 0., 1, [gray, gray, gray, 1.], text);
+    }
+
+    fn clipped_label(self, bounds: Rect, text: &str) {
+        self.clipped(bounds, |painter| {
+            painter.list_label(bounds.x, bounds.y, 0., text)
+        });
+    }
+
+    pub fn wrapped_label(self, bounds: Rect, font: i32, color: [f32; 4], text: &str) {
+        self.clipped(bounds, |painter| {
+            painter.font_label([bounds.x, bounds.y], bounds.w, font, color, text);
+        });
+    }
+
+    pub fn cell_label(
+        self,
+        bounds: Rect,
+        mode: NativeCellText,
+        [r, g, b, a]: [f32; 4],
+        text: &str,
+    ) {
+        self.clipped(bounds, |painter| {
+            let rect = painter.rect(bounds);
+            let ui = painter.ui;
+            let size = 13. * painter.scale;
+            let x = match mode {
+                NativeCellText::Wrapped => rect.x,
+                NativeCellText::SnappedLeft => ui.pixel_aligned_native(rect.x),
+                NativeCellText::Centered => {
+                    let [right, _] = painter.point(bounds.x + bounds.w, bounds.y);
+                    ui.pixel_aligned_native(
+                        (ui.pixel_aligned_native(rect.x) + ui.pixel_aligned_native(right)
+                            - ui.text_width_native(1, size, text))
+                            / 2.,
+                    )
+                }
+            };
+            let y = rect.y
+                + ui.pixel_aligned_native((rect.height - ui.text_line_height_native(1, size)) / 2.);
+            let width = if matches!(mode, NativeCellText::Wrapped) {
+                rect.width
+            } else {
+                0.
+            };
+            ui.text_at_native(1, x, y, size, width, 0., r, g, b, a, text);
+        });
     }
 
     pub fn label(self, bounds: Rect, text: &str, gray: f32, centered: bool) {
@@ -148,19 +193,26 @@ impl<'a> NativePainter<'a> {
         self.draw_label(bounds, text, gray, false, false);
     }
 
-    fn draw_native_label(self, x: f32, y: f32, width: f32, gray: f32, text: &str) {
+    fn font_label(
+        self,
+        [x, y]: [f32; 2],
+        width: f32,
+        font: i32,
+        [r, g, b, a]: [f32; 4],
+        text: &str,
+    ) {
         let [x, y] = self.point(x, y);
         self.ui.text_at_native(
-            1,
+            font,
             x,
             y,
             13. * self.scale,
             width * self.scale,
             0.,
-            gray,
-            gray,
-            gray,
-            1.,
+            r,
+            g,
+            b,
+            a,
             text,
         );
     }
@@ -171,14 +223,13 @@ impl<'a> NativePainter<'a> {
         } else {
             0.
         };
-        let text = text.to_owned();
-        self.clipped(bounds, move |painter| {
-            painter.draw_native_label(
-                bounds.x + offset,
-                bounds.y,
+        self.clipped(bounds, |painter| {
+            painter.font_label(
+                [bounds.x + offset, bounds.y],
                 if wrap { bounds.w } else { 0. },
-                gray,
-                &text,
+                1,
+                [gray, gray, gray, 1.],
+                text,
             );
         });
     }
@@ -205,23 +256,20 @@ impl NativeAuthoredLabel {
         }
     }
 
-    pub fn paint(&self, painter: NativePainter<'_>, text: String) {
+    pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
         let Self {
             bounds,
             font,
             alignment,
-            color: [r, g, b, a],
+            color,
         } = *self;
         if bounds.w <= 0. || bounds.h <= 0. {
             return;
         }
-        let width = painter.ui.text_width_native(font, 13., &text);
+        let width = painter.ui.text_width_native(font, 13., text);
         let x = bounds.x + ((bounds.w - width) * alignment).max(0.);
-        painter.clipped(bounds, move |painter| {
-            let [x, y] = painter.point(x, bounds.y);
-            painter
-                .ui
-                .text_at_native(font, x, y, 13. * painter.scale, 0., 0., r, g, b, a, &text);
+        painter.clipped(bounds, |painter| {
+            painter.font_label([x, bounds.y], 0., font, color, text);
         });
     }
 }
@@ -254,10 +302,27 @@ impl NativeTextBlock {
     }
 
     pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
+        self.paint_scrolled(painter, text, 0.);
+    }
+
+    pub fn height(&self, painter: NativePainter<'_>, text: &str) -> f32 {
+        let scale = painter.scale;
+        if scale <= 0. {
+            return 0.;
+        }
+        painter.ui.text_height_native_sc(
+            self.font,
+            13. * scale,
+            self.bounds.w * scale,
+            self.spacing * scale,
+            text,
+        ) / scale
+    }
+
+    pub fn paint_scrolled(&self, painter: NativePainter<'_>, text: &str, scroll: f32) {
         let (bounds, font, spacing) = (self.bounds, self.font, self.spacing);
-        let text = text.to_owned();
-        painter.clipped(bounds, move |painter| {
-            let [x, y] = painter.point(bounds.x, bounds.y);
+        painter.clipped(bounds, |painter| {
+            let [x, y] = painter.point(bounds.x, bounds.y - scroll);
             let scale = painter.scale;
             painter.ui.text_at_native_sc(
                 font,
@@ -270,7 +335,7 @@ impl NativeTextBlock {
                 0.,
                 0.,
                 1.,
-                &text,
+                text,
             );
         });
     }
@@ -913,86 +978,51 @@ pub(crate) fn bitmap_level(
     true
 }
 
-pub(crate) fn confirmation_text(
-    ui: &ComRc<IUiHost>,
-    r: Rect,
-    prefix: &str,
-    name: &str,
-    ox: f32,
-    oy: f32,
-    scale: f32,
-) {
-    if r.w <= 0. || r.h <= 0. || scale <= 0. {
+pub(super) fn confirmation_text(painter: NativePainter<'_>, r: Rect, prefix: &str, name: &str) {
+    if r.w <= 0. || r.h <= 0. || painter.scale <= 0. {
         return;
     }
-    let line_height = ui.text_line_height_native(0, 13.);
+    let line_height = painter.ui.text_line_height_native(0, 13.);
     if line_height <= 0. {
         return;
     }
-    let segments = [prefix.to_owned(), name.to_owned(), "吗？".to_owned()];
-    let paint_ui = ui.clone();
-    IUiHost::clip_rect(
-        ui,
-        ox + r.x * scale,
-        oy + r.y * scale,
-        ox + (r.x + r.w) * scale,
-        oy + (r.y + r.h) * scale,
-        ui_action(move || {
-            let (mut x, mut y) = (0., 0.);
-            for (index, value) in segments.iter().enumerate() {
-                let (mut run, mut width) = (String::new(), 0.);
-                for ch in value.chars() {
-                    let advance = paint_ui.text_width_native(0, 13., &ch.to_string());
-                    if ch == '\n' || (x + width > 0. && x + width + advance > r.w) {
-                        if !run.is_empty() {
-                            let color = if index == 1 { 187. / 255. } else { 1. };
-                            paint_ui.text_at_native(
-                                0,
-                                ox + (r.x + x) * scale,
-                                oy + (r.y + y) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                1.,
-                                color,
-                                if index == 1 { 0. } else { 1. },
-                                1.,
-                                &run,
-                            );
-                        }
-                        x = 0.;
-                        y += line_height;
-                        run.clear();
-                        width = 0.;
+    painter.clipped(r, |painter| {
+        let (mut x, mut y) = (0., 0.);
+        for (index, value) in [prefix, name, "吗？"].into_iter().enumerate() {
+            let color = if index == 1 {
+                [1., 187. / 255., 0., 1.]
+            } else {
+                [1.; 4]
+            };
+            let (mut run, mut width) = (String::new(), 0.);
+            for ch in value.chars() {
+                let mut glyph = [0; 4];
+                let advance = painter
+                    .ui
+                    .text_width_native(0, 13., ch.encode_utf8(&mut glyph));
+                if ch == '\n' || (x + width > 0. && x + width + advance > r.w) {
+                    if !run.is_empty() {
+                        painter.font_label([r.x + x, r.y + y], 0., 0, color, &run);
                     }
-                    if y >= r.h {
-                        break;
-                    }
-                    if ch != '\n' {
-                        run.push(ch);
-                        width += advance;
-                    }
+                    x = 0.;
+                    y += line_height;
+                    run.clear();
+                    width = 0.;
                 }
-                if !run.is_empty() {
-                    let color = if index == 1 { 187. / 255. } else { 1. };
-                    paint_ui.text_at_native(
-                        0,
-                        ox + (r.x + x) * scale,
-                        oy + (r.y + y) * scale,
-                        13. * scale,
-                        0.,
-                        0.,
-                        1.,
-                        color,
-                        if index == 1 { 0. } else { 1. },
-                        1.,
-                        &run,
-                    );
+                if y >= r.h {
+                    break;
                 }
-                x += width;
+                if ch != '\n' {
+                    run.push(ch);
+                    width += advance;
+                }
             }
-        }),
-    );
+            if !run.is_empty() {
+                painter.font_label([r.x + x, r.y + y], 0., 0, color, &run);
+            }
+            x += width;
+        }
+    });
 }
 
 #[derive(Clone, Default)]
@@ -1170,7 +1200,7 @@ impl SaveRows {
 
     pub fn paint(
         &self,
-        painter: ListPainter<'_>,
+        painter: NativePainter<'_>,
         slots: &ComRc<IPal4SaveSlots>,
         window: SaveRowWindow,
     ) {
@@ -1253,6 +1283,48 @@ impl SaveRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolled_text_block_shares_scaled_wrapping_and_keeps_its_viewport_fixed() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let painter = NativePainter::new(&ui, [17., 23.], 1.5);
+        let block = NativeTextBlock::new(
+            Rect {
+                x: 10.,
+                y: 20.,
+                w: 13.,
+                h: 35.,
+            },
+            1,
+            8.,
+        );
+        let text = String::from("ABC\nD");
+        assert_eq!(block.height(painter, &text), 55.);
+        block.paint_scrolled(painter, &text, 10.);
+        let calls = recording.calls.borrow();
+        assert!(matches!(
+            calls.first(),
+            Some(UiCall::ClipRect {
+                x0: 32.,
+                y0: 53.,
+                x1: 51.5,
+                y1: 105.5,
+            })
+        ));
+        let lines: Vec<_> = calls
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [(32., 38., "AB"), (32., 69.5, "C"), (32., 101., "D")]
+        );
+    }
 
     #[test]
     fn installed_artwork_uses_live_control_state_in_authored_order() {

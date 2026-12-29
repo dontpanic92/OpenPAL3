@@ -12,10 +12,9 @@ use crate::loaders::cegui::ui_tree::{attach_pal4_scrollbar, build_ui_tree, sync_
 use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
     native_ui::{
-        ListChrome, ListPainter, MenuFrameContext, NativeLayout, NativeList, NativeListRow,
-        NativeListStyle, Rect, Sprite, hit_button,
+        ListChrome, MenuFrameContext, NativeLayout, NativeList, NativeListRow, NativeListStyle,
+        NativePainter, NativeTextBlock, Rect, Sprite, hit_button,
     },
-    ui_action::ui_action,
 };
 
 #[derive(Default)]
@@ -177,7 +176,6 @@ fn list_body(list: Rect) -> Rect {
 
 const HELP_ROW_HEIGHT: f32 = 24.;
 const HELP_FONT: i32 = 1;
-const HELP_TEXT_SIZE: f32 = 13.;
 const HELP_LINE_SPACE: f32 = 8.;
 const HELP_ROW_STYLE: NativeListStyle = NativeListStyle {
     brush_top: 1.,
@@ -200,18 +198,8 @@ fn clamp_scroll(rect: Rect, count: i32, scroll: f32) -> f32 {
     scroll.clamp(0., limit)
 }
 
-fn clip(ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32, body: impl Fn() + 'static) {
-    ui.clip_rect(
-        ox + r.x * scale,
-        oy + r.y * scale,
-        ox + (r.x + r.w) * scale,
-        oy + (r.y + r.h) * scale,
-        ui_action(body),
-    );
-}
-
 fn paint_list(
-    painter: ListPainter<'_>,
+    painter: NativePainter<'_>,
     game: &ComRc<IPal4MenuState>,
     chrome: &ListChrome,
     unread_icon: &Sprite,
@@ -420,11 +408,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
 impl Pal4HelpWindow {
     pub(super) fn paint_screen(&self, frame: MenuFrameContext<'_>) {
         let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
+            ui, scale, pointer, ..
         } = frame;
         let mut state = self.state.borrow_mut();
         if !state.active {
@@ -499,14 +483,10 @@ impl Pal4HelpWindow {
         } else {
             String::new()
         };
-        let content_h = ui.text_height_native_sc(
-            HELP_FONT,
-            HELP_TEXT_SIZE * scale,
-            text_rect.w * scale,
-            HELP_LINE_SPACE * scale,
-            &text,
-        ) / scale;
-        let detail_page = text_rect.h.max(1.);
+        let painter = frame.painter();
+        let detail = NativeTextBlock::new(text_rect, HELP_FONT, HELP_LINE_SPACE);
+        let content_h = detail.height(painter, &text);
+        let detail_page = detail.bounds.h.max(1.);
         state.info_scroll =
             (state.info_scroll - wheel(edit) * 36.).clamp(0., (content_h - detail_page).max(0.));
         let before = [state.cat_scroll, state.tip_scroll];
@@ -581,7 +561,7 @@ impl Pal4HelpWindow {
             return;
         }
         paint_list(
-            ListPainter::new(ui, [ox, oy], scale),
+            painter,
             &self.game,
             &self.chrome.borrow(),
             &self.unread_icon.borrow(),
@@ -599,7 +579,7 @@ impl Pal4HelpWindow {
         );
 
         paint_list(
-            ListPainter::new(ui, [ox, oy], scale),
+            painter,
             &self.game,
             &self.chrome.borrow(),
             &self.unread_icon.borrow(),
@@ -616,25 +596,7 @@ impl Pal4HelpWindow {
             state.tip_scroll,
         );
 
-        if text_rect.w > 0. && text_rect.h > 0. {
-            let text_ui = ui.clone();
-            let scroll = state.info_scroll;
-            clip(ui, text_rect, ox, oy, scale, move || {
-                text_ui.text_at_native_sc(
-                    HELP_FONT,
-                    ox + text_rect.x * scale,
-                    oy + (text_rect.y - scroll) * scale,
-                    HELP_TEXT_SIZE * scale,
-                    text_rect.w * scale,
-                    HELP_LINE_SPACE * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    &text,
-                );
-            });
-        }
+        detail.paint_scrolled(painter, &text, state.info_scroll);
     }
 }
 
@@ -923,10 +885,7 @@ mod tests {
                 panic!("missing Help detail scrollbar")
             };
             assert_eq!(page, edit.h - 8.);
-            assert_eq!(
-                max,
-                HELP_TEXT_SIZE + 60. * (HELP_TEXT_SIZE + HELP_LINE_SPACE) - page
-            );
+            assert_eq!(max, 13. + 60. * (13. + HELP_LINE_SPACE) - page);
             assert_eq!(value, expected);
             assert_eq!(help.state.borrow().info_scroll, expected);
             max

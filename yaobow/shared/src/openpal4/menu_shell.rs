@@ -22,9 +22,9 @@ use super::{
     },
     menu_preview::PreviewGesture,
     native_ui::{
-        ArtworkBindings, ListChrome, ListPainter, MenuFrameContext, MenuScreenAction,
-        MenuScreenResult, NativeAuthoredLabel, NativeLayout, NativeTable, Rect, Sprite,
-        bitmap_level, hit_button,
+        ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
+        NativeAuthoredLabel, NativeLayout, NativePainter, NativeTable, Rect, Sprite, bitmap_level,
+        hit_button,
     },
     ui_action::ui_action,
 };
@@ -445,7 +445,7 @@ impl Pal4MenuShell {
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
         let column1 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
-        let painter = ListPainter::new(ui, [ox, oy], scale);
+        let painter = NativePainter::new(ui, [ox, oy], scale);
         let table = NativeTable {
             columns: [column0, column1],
         };
@@ -1529,7 +1529,7 @@ impl Pal4MenuShell {
                 painter.sprite(sprite, art.name);
             }
             if !bitmap_level(&levels, ui, card.level, art.level.bounds, ox, oy, scale) {
-                art.level.paint(painter, card.level.to_string());
+                art.level.paint(painter, &card.level.to_string());
             }
             for (label, text) in art
                 .resources
@@ -1538,7 +1538,7 @@ impl Pal4MenuShell {
                 .chain(art.stats.iter().zip(card.stats))
                 .chain(art.elements.iter().zip(card.elements))
             {
-                label.paint(painter, text);
+                label.paint(painter, &text);
             }
         }
         #[cfg(feature = "agent")]

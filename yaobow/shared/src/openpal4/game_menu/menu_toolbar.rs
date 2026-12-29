@@ -1,14 +1,15 @@
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree, UiTreeFrame},
-};
+use radiance::ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree, UiTreeFrame};
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use super::{MenuFrameContext, NativeLayout, ui_action};
+use super::{MenuFrameContext, NativeLayout};
 #[cfg(feature = "agent")]
 use crate::openpal4::agent_ui_inspection::{BoundsSpace, InspectionCollector};
-use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell, native_ui::hit_button};
+use crate::openpal4::{
+    comdef::IPal4MenuState,
+    menu_shell::Pal4MenuShell,
+    native_ui::{NativeAuthoredLabel, NativePainter, hit_button},
+};
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
     "Role",
@@ -170,73 +171,15 @@ impl MenuToolbar {
         }
     }
 
-    pub(super) fn paint_labels(&self, frame: MenuFrameContext<'_>, game: &ComRc<IPal4MenuState>) {
-        let MenuFrameContext {
-            ui, origin, scale, ..
-        } = frame;
-        self.label(ui, "staticMoney", &game.money().to_string(), origin, scale);
-        self.label(
-            ui,
-            "staticTimeInfo",
-            &play_time(game.play_seconds(false)),
-            origin,
-            scale,
-        );
-        self.label(
-            ui,
-            "staticGameTimeInfo",
-            &play_time(game.play_seconds(true)),
-            origin,
-            scale,
-        );
-    }
-
-    fn label(&self, ui: &ComRc<IUiHost>, name: &str, text: &str, [ox, oy]: [f32; 2], scale: f32) {
+    pub(super) fn paint_labels(&self, painter: NativePainter<'_>, game: &ComRc<IPal4MenuState>) {
         let art = self.art(ToolbarLayer::Info);
-        let r = art.rect(name);
-        if r.w <= 0. || r.h <= 0. {
-            return;
+        for (name, value) in [
+            ("staticMoney", game.money().to_string()),
+            ("staticTimeInfo", play_time(game.play_seconds(false))),
+            ("staticGameTimeInfo", play_time(game.play_seconds(true))),
+        ] {
+            NativeAuthoredLabel::from_layout(art, name).paint(painter, &value);
         }
-        let font = if art.property(name, "Font") == "systemBold" {
-            0
-        } else {
-            1
-        };
-        let width = ui.text_width_native(font, 13., text);
-        let offset = match art.property(name, "HorzFormatting").as_str() {
-            "RightAligned" => (r.w - width).max(0.),
-            "HorzCentred" => ((r.w - width) / 2.).max(0.),
-            _ => 0.,
-        };
-        let colors = [
-            art.color(name, 0),
-            art.color(name, 1),
-            art.color(name, 2),
-            art.color(name, 3),
-        ];
-        let paint_ui = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    font,
-                    ox + (r.x + offset) * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    colors[0],
-                    colors[1],
-                    colors[2],
-                    colors[3],
-                    &text,
-                )
-            }),
-        );
     }
 
     #[cfg(test)]

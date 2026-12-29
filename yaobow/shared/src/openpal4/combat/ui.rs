@@ -29,7 +29,7 @@ use super::{
     },
 };
 use crate::loaders::cegui::imageset as cegui_imageset;
-use crate::openpal4::native_ui::{ListChrome, ListPainter, Rect, hit_button};
+use crate::openpal4::native_ui::{ListChrome, NativePainter, Rect, hit_button};
 use crate::openpal4::states::persistent_state::Pal4PersistentState;
 
 /// Uploaded PAL4 combat portrait atlas (`zhangdouxiaotouxiang_0.imageset`).
@@ -4756,7 +4756,7 @@ fn render_scrollable_list(
         y: y + h - up.h,
         ..up
     };
-    let list_painter = ListPainter::new(ui, [0.; 2], 1.);
+    let list_painter = NativePainter::new(ui, [0.; 2], 1.);
     let mut arrow_states = [0; 2];
     if let Some(chrome) = chrome {
         let body = Rect { x, y, w: item_w, h };

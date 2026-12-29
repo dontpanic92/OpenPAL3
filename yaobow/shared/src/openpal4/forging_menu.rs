@@ -15,9 +15,9 @@ use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
-        ListChrome, ListPainter, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
+        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
         MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
-        NativeListStyle, NativeTable, Rect, Sprite, hit_button,
+        NativeListStyle, NativePainter, NativeTable, Rect, Sprite, hit_button,
     },
     ui_action::ui_action,
 };
@@ -449,7 +449,7 @@ impl Pal4ForgingMenu {
 
     fn header(
         &self,
-        painter: ListPainter<'_>,
+        painter: NativePainter<'_>,
         list: Rect,
         table: &NativeTable<3>,
         labels: [usize; 3],
@@ -658,7 +658,7 @@ impl Pal4ForgingMenu {
                 }
             }
         }
-        let painter = ListPainter::new(ui, context.origin, scale);
+        let painter = context.painter();
         if state.mode > 0 {
             let table = NativeTable {
                 columns: [0.50, 0.395, 0.].map(|width| width * eq_list.w),

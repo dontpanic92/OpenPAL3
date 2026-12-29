@@ -15,9 +15,9 @@ use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
     menu_state::Pal4MenuState,
     native_ui::{
-        ListChrome, ListPainter, MenuFrameContext, MenuListGeometry, MenuListState,
-        MenuScreenResult, NativeLayout, NativeList, NativeListRow, NativeListStyle,
-        NativeTextBlock, Rect, Sprite, hit_button,
+        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuScreenResult,
+        NativeLayout, NativeList, NativeListRow, NativeListStyle, NativeTextBlock, Rect, Sprite,
+        hit_button,
     },
 };
 
@@ -334,10 +334,7 @@ impl Pal4MissionMenu {
                 })
                 .collect(),
         }
-        .paint(
-            ListPainter::new(frame.ui, frame.origin, frame.scale),
-            &self.chrome.borrow(),
-        );
+        .paint(frame.painter(), &self.chrome.borrow());
         if !items.is_empty() {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");

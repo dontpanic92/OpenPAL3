@@ -1148,7 +1148,9 @@ impl Pal4GameMenu {
                     .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
             }
             if tab != 6 || portable {
-                self.toolbar.borrow().paint_labels(frame, &self.game);
+                self.toolbar
+                    .borrow()
+                    .paint_labels(frame.painter(), &self.game);
             }
             let help_active = self.help.active();
             let (help_routed_screen, modal_pointer) = if help_active {

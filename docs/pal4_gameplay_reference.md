@@ -834,6 +834,11 @@ with the shared inspector in the screen's own coordinate space. The host routes
 input, presents previews, and publishes one snapshot before applying actions
 that span screens, such as changing the active role or field leader. The old
 selection therefore remains visible and inspectable on the release frame.
+One PAL4 native painter projects authored bounds and handles scoped clipping
+for sprites, list and table cells, and text. Toolbar captions use their
+authored font, alignment, and color; System page labels retain framebuffer
+pixel alignment. Help measures and paints its scrolling SC text through
+the same text block.
 The menu's first-frame transition guard suppresses pointer edges before
 routing. Item and equipment previews rotate from captured, routed pointer
 movement rather than the backend's global drag state. An explicit release

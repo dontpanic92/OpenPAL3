@@ -18,10 +18,10 @@ use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
-        ListPainter, MenuFrameContext, NativeLayout, Rect, SaveRowWindow, SaveRows, hit_button,
+        MenuFrameContext, NativeCellText, NativeLayout, NativePainter, Rect, SaveRowWindow,
+        SaveRows, confirmation_text, hit_button,
     },
     save_slots::Pal4SaveSlots,
-    ui_action::ui_action,
 };
 
 const BUTTONS: [&str; 4] = ["BtnSaveData", "BtnLoadData", "BtnSystemSetting", "BtnExit"];
@@ -486,54 +486,7 @@ impl Pal4SystemMenu {
         }
     }
 
-    fn text(
-        ui: &ComRc<IUiHost>,
-        rect: Rect,
-        value: &str,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        white: bool,
-    ) {
-        if rect.w <= 0. || rect.h <= 0. {
-            return;
-        }
-        let ui = ui.clone();
-        let value = value.to_owned();
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + rect.x * scale,
-            oy + rect.y * scale,
-            ox + (rect.x + rect.w) * scale,
-            oy + (rect.y + rect.h) * scale,
-            ui_action(move || {
-                let color = if white { 1. } else { 0.08 };
-                paint_ui.text_at_native(
-                    if white { 0 } else { 1 },
-                    ox + rect.x * scale,
-                    oy + rect.y * scale,
-                    13. * scale,
-                    rect.w * scale,
-                    0.,
-                    color,
-                    color,
-                    color,
-                    1.,
-                    &value,
-                );
-            }),
-        );
-    }
-
-    fn page_text(
-        &self,
-        ui: &ComRc<IUiHost>,
-        page: i32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        state: &State,
-    ) {
+    fn page_text(&self, painter: NativePainter<'_>, page: i32, state: &State) {
         let art = self.art.borrow();
         let portable = self.standalone_save_active();
         let art = NativeLayout(if portable {
@@ -575,52 +528,17 @@ impl Pal4SystemMenu {
             authored
         };
         let color = if selected { label_name } else { &name };
-        let left = ox + r.x * scale;
-        let top = oy + r.y * scale;
-        let right = ox + (r.x + r.w) * scale;
-        let bottom = oy + (r.y + r.h) * scale;
-        let size = 13. * scale;
-        let x = if selected && portable {
-            ui.pixel_aligned_native(left)
+        let mode = if selected && portable {
+            NativeCellText::SnappedLeft
         } else {
-            ui.pixel_aligned_native(
-                (ui.pixel_aligned_native(left) + ui.pixel_aligned_native(right)
-                    - ui.text_width_native(1, size, &value))
-                    / 2.,
-            )
+            NativeCellText::Centered
         };
-        let y =
-            top + ui.pixel_aligned_native((r.h * scale - ui.text_line_height_native(1, size)) / 2.);
-        let colors = [
-            art.color(color, 0),
-            art.color(color, 1),
-            art.color(color, 2),
-            art.color(color, 3),
-        ];
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            left,
-            top,
-            right,
-            bottom,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    1, x, y, size, 0., 0., colors[0], colors[1], colors[2], colors[3], &value,
-                )
-            }),
+        painter.cell_label(
+            r,
+            mode,
+            std::array::from_fn(|i| art.color(color, i as i32)),
+            &value,
         );
-    }
-
-    fn confirmation(
-        ui: &ComRc<IUiHost>,
-        r: Rect,
-        prefix: &str,
-        name: &str,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-    ) {
-        super::native_ui::confirmation_text(ui, r, prefix, name, ox, oy, scale);
     }
 }
 
@@ -996,15 +914,12 @@ impl Pal4SystemMenu {
         } else {
             Vec::new()
         };
+        let painter = frame.painter();
         if state.mode < 2 {
             for page in 0..10 {
-                self.page_text(ui, page, ox, oy, scale, &state);
+                self.page_text(painter, page, &state);
             }
-            rows.paint(
-                ListPainter::new(ui, frame.origin, scale),
-                &self.game.save_slots(),
-                window,
-            );
+            rows.paint(painter, &self.game.save_slots(), window);
         }
         if state.mode == 2 {
             for i in 0..12 {
@@ -1013,46 +928,15 @@ impl Pal4SystemMenu {
                 if r.w <= 0. || r.h <= 0. {
                     continue;
                 }
-                let value = self.game.game_stat_text(i).to_owned();
+                let value = self.game.game_stat_text(i);
                 if value.is_empty() {
                     continue;
                 }
-                let size = 13. * scale;
-                let left = ox + r.x * scale;
-                let top = oy + r.y * scale;
-                let right = ox + (r.x + r.w) * scale;
-                let bottom = oy + (r.y + r.h) * scale;
-                let ty = top
-                    + ui.pixel_aligned_native(
-                        (r.h * scale - ui.text_line_height_native(1, size)) / 2.,
-                    );
-                let colors = [
-                    layout.color(&name, 0),
-                    layout.color(&name, 1),
-                    layout.color(&name, 2),
-                    layout.color(&name, 3),
-                ];
-                let paint_ui = ui.clone();
-                ui.clip_rect(
-                    left,
-                    top,
-                    right,
-                    bottom,
-                    ui_action(move || {
-                        paint_ui.text_at_native(
-                            1,
-                            left,
-                            ty,
-                            size,
-                            r.w * scale,
-                            0.,
-                            colors[0],
-                            colors[1],
-                            colors[2],
-                            colors[3],
-                            &value,
-                        )
-                    }),
+                painter.cell_label(
+                    r,
+                    NativeCellText::Wrapped,
+                    std::array::from_fn(|i| layout.color(&name, i as i32)),
+                    value,
                 );
             }
         }
@@ -1106,8 +990,8 @@ impl Pal4SystemMenu {
                 h: 45.,
             };
             match &state.flow {
-                Flow::Confirm(Confirmation::Save(slot)) if portable => Self::confirmation(
-                    ui,
+                Flow::Confirm(Confirmation::Save(slot)) if portable => confirmation_text(
+                    painter,
                     message,
                     "确定要",
                     if self.game.slot_state(*slot) == 0 {
@@ -1115,28 +999,17 @@ impl Pal4SystemMenu {
                     } else {
                         "覆盖这个进度"
                     },
-                    ox,
-                    oy,
-                    scale,
                 ),
                 Flow::Confirm(Confirmation::Title) => {
-                    Self::confirmation(ui, message, "确定要返回", "标题界面", ox, oy, scale);
+                    confirmation_text(painter, message, "确定要返回", "标题界面");
                 }
                 Flow::Confirm(Confirmation::Save(_)) => {
-                    Self::text(ui, message, "覆盖此存档？", ox, oy, scale, true);
+                    painter.wrapped_label(message, 0, [1.; 4], "覆盖此存档？");
                 }
                 Flow::Confirm(Confirmation::Load(_)) => {
-                    Self::text(
-                        ui,
-                        message,
-                        "读取存档？\n未保存的进度将丢失。",
-                        ox,
-                        oy,
-                        scale,
-                        true,
-                    );
+                    painter.wrapped_label(message, 0, [1.; 4], "读取存档？\n未保存的进度将丢失。");
                 }
-                Flow::Feedback(text) => Self::text(ui, message, text, ox, oy, scale, true),
+                Flow::Feedback(text) => painter.wrapped_label(message, 0, [1.; 4], text),
                 _ => {}
             }
             match (result, &state.flow) {
@@ -1149,19 +1022,16 @@ impl Pal4SystemMenu {
                 _ => {}
             }
         } else if matches!(state.flow, Flow::Waiting(_)) {
-            Self::text(
-                ui,
+            painter.wrapped_label(
                 Rect {
                     x: 290.,
                     y: 70.,
                     w: 300.,
                     h: 30.,
                 },
+                1,
+                [0.08, 0.08, 0.08, 1.],
                 "正在处理，请稍候……",
-                ox,
-                oy,
-                scale,
-                false,
             );
         } else {
             self.apply_events(&mut state, portable, pointer, events);

@@ -18,7 +18,6 @@ use super::{
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     inventory_list::InventoryLayers,
     native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
-    ui_action::ui_action,
 };
 
 struct State {
@@ -210,32 +209,6 @@ impl Pal4ItemActions {
                 .use_item_in_category(state.role, state.item, state.category);
             self.finish(state, ok, "目前无法使用");
         }
-    }
-
-    fn message(ui: &ComRc<IUiHost>, r: Rect, value: &str, ox: f32, oy: f32, scale: f32) {
-        let value = value.to_owned();
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    0,
-                    ox + r.x * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    r.w * scale,
-                    0.,
-                    1.,
-                    1.,
-                    1.,
-                    1.,
-                    &value,
-                )
-            }),
-        );
     }
 }
 
@@ -558,7 +531,9 @@ impl Pal4ItemActions {
                 h: 37.,
             };
             if mode == 3 {
-                Self::message(ui, text, &state.message, ox, oy, scale);
+                context
+                    .painter()
+                    .wrapped_label(text, 0, [1.; 4], &state.message);
             } else {
                 let prefix = if state.tab == 1 {
                     "确定要丢弃所有"
@@ -566,13 +541,10 @@ impl Pal4ItemActions {
                     "确定要丢弃"
                 };
                 confirmation_text(
-                    ui,
+                    context.painter(),
                     text,
                     prefix,
                     self.game.item_name(state.item),
-                    ox,
-                    oy,
-                    scale,
                 );
             }
             match result {
