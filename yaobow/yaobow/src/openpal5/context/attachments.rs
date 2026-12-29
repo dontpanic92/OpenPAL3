@@ -1,5 +1,8 @@
+use std::{cell::Cell, rc::Rc};
+
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use fileformats::pal5::special_effect::indexed_model_effect_record;
 use radiance::{
     comdef::{IEntity, IEntityExt, ISceneExt},
     math::{Transform, Vec3},
@@ -122,6 +125,13 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: invalid npc.CreateScaledSE scale {scale_percent}");
             return;
         };
+        let probe_recovery_particles = handle as i32 == 150
+            && id == 2259
+            && scale == 1.0
+            && self.game == shared::GameType::PAL5
+            && self.current_scene_name() == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_SHUSHAN_RECOVERY_PARTICLE_PROBE")
+                .is_some_and(|value| value == "1");
         let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
             log::warn!("PAL5: npc.CreateSE({handle}, {id}) has no NPC");
             return;
@@ -137,7 +147,30 @@ impl Pal5ScriptContext {
             },
         };
         match MountedModelEffect::load_scaled(&self.asset_loader, &npc.entity, table, id, scale) {
-            Ok(effect) => {
+            Ok(mut effect) => {
+                if probe_recovery_particles && npc.source_id == 3049 {
+                    if let (Some(scene), Some(record)) =
+                        (self.scene.as_mut(), indexed_model_effect_record(table, id))
+                    {
+                        let visible = Rc::new(Cell::new(false));
+                        match scene.start_recovery_particles(
+                            &self.asset_loader,
+                            &npc.entity,
+                            &record.particle_children,
+                            &visible,
+                        ) {
+                            Ok(()) => {
+                                effect.track_particles(visible);
+                                log::debug!(
+                                    "PAL5: Shushan recovery particle probe loaded all four emitters"
+                                );
+                            }
+                            Err(error) => {
+                                log::warn!("PAL5: Shushan recovery particle probe: {error:#}");
+                            }
+                        }
+                    }
+                }
                 npc.effects.push(effect);
                 sync_npc_visibility(npc);
             }

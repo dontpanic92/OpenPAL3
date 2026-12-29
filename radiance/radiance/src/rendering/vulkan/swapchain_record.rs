@@ -168,7 +168,7 @@ impl SwapChain {
                     &[],
                 );
             }
-            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+            device.cmd_draw_indexed(command_buffer, object.active_index_count(), 1, 0, 0, 0);
         }
 
         device.cmd_end_render_pass(command_buffer);
@@ -446,7 +446,7 @@ impl SwapChain {
                     &[],
                 );
             }
-            let index_count = index_buffer.element_count();
+            let index_count = object.active_index_count();
             device.cmd_draw_indexed(command_buffer, index_count, 1, 0, 0, 0);
             on_draw(object, object_material, split_tail, index_count);
         };

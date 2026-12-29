@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use anyhow::{Context, Result, bail, ensure};
 use crosscom::ComRc;
 use fileformats::{
@@ -39,19 +41,20 @@ impl Effect {
         record: ModelEffectRecord,
         attach_to_actor: bool,
     ) -> Result<Self> {
+        let skipped_children = record.other_children + record.particle_children.len();
         ensure!(
             !record.children.is_empty(),
             "type-3 effect {id} has no model children (skipped {} non-model children)",
-            record.skipped_children,
+            skipped_children,
         );
         // Retail `SEManager::SetEventCallback` registers an empty no-op callback in both
         // PAL5 (`0x81eb50` via `0x81d4ba`) and PAL5Q (`0x851c00` via `0x85052a`), so
         // `record.trailing_events` has no runtime effect.
-        if record.skipped_children > 0 {
+        if skipped_children > 0 {
             log::debug!(
                 "PAL5: type-3 effect {id} playing {} model child(ren); skipped {} non-model child(ren)",
                 record.children.len(),
-                record.skipped_children,
+                skipped_children,
             );
         }
         let children = record
@@ -106,9 +109,12 @@ enum MountedEffectKind {
 }
 
 struct MountedType3Effect {
+    #[cfg(feature = "agent")]
+    id: u32,
     effect: Effect,
     mounts: Vec<(ComRc<IEntity>, ComRc<IEntity>)>,
     elapsed: f32,
+    particle_visibility: Option<Rc<Cell<bool>>>,
 }
 
 struct MountedProjectileEffect {
@@ -191,6 +197,41 @@ impl ProjectileFlight {
 }
 
 impl MountedModelEffect {
+    #[cfg(feature = "agent")]
+    pub(super) fn shushan_recovery_children(
+        &self,
+    ) -> Option<anyhow::Result<Vec<(u16, bool, &ComRc<IEntity>)>>> {
+        let MountedEffectKind::Model(model) = &self.0 else {
+            return None;
+        };
+        (model.id == 2259).then(|| {
+            let mut children = Vec::new();
+            for child in &model.effect.0 {
+                let [instance] = child.instances.as_slice() else {
+                    anyhow::bail!("recovery effect has multiple instances per child");
+                };
+                ensure!(
+                    instance.spawn.is_some()
+                        && instance.entity.visible()
+                        && instance.entity.enabled(),
+                    "recovery effect child {} is not active",
+                    child.spec.model_id
+                );
+                if child.spec.model_id == 8399
+                    && instance.entity.has_tag(PAL5_HIDDEN_HELPER_MODEL_TAG)
+                {
+                    continue;
+                }
+                children.push((
+                    child.spec.model_id,
+                    child.spec.additive_blend,
+                    &instance.entity,
+                ));
+            }
+            Ok(children)
+        })
+    }
+
     pub(super) fn load_scaled(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
@@ -218,6 +259,9 @@ impl MountedModelEffect {
     pub(super) fn set_visible(&self, visible: bool) {
         match &self.0 {
             MountedEffectKind::Model(effect) => {
+                if let Some(state) = &effect.particle_visibility {
+                    state.set(visible);
+                }
                 for (_, mount) in &effect.mounts {
                     mount.set_visible(visible);
                 }
@@ -227,6 +271,12 @@ impl MountedModelEffect {
                     slot.mount.set_visible(visible);
                 }
             }
+        }
+    }
+
+    pub(super) fn track_particles(&mut self, visible: Rc<Cell<bool>>) {
+        if let MountedEffectKind::Model(effect) = &mut self.0 {
+            effect.particle_visibility = Some(visible);
         }
     }
 
@@ -240,9 +290,12 @@ impl MountedModelEffect {
     #[cfg(test)]
     pub(super) fn for_test_mounts(mounts: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) -> Self {
         Self(MountedEffectKind::Model(MountedType3Effect {
+            #[cfg(feature = "agent")]
+            id: 0,
             effect: Effect(Vec::new(), 0.),
             mounts,
             elapsed: 0.,
+            particle_visibility: None,
         }))
     }
 }
@@ -274,9 +327,12 @@ impl MountedType3Effect {
         sample_socket_mounts(&mounts);
         effect.update(0.);
         Ok(Self {
+            #[cfg(feature = "agent")]
+            id,
             effect,
             mounts,
             elapsed: 0.,
+            particle_visibility: None,
         })
     }
 

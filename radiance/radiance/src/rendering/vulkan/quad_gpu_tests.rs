@@ -2224,6 +2224,7 @@ fn check_actor_alpha(
         struct TestDeferredPreparer {
             visible: bool,
             reverse_pass: bool,
+            main_order: Option<[usize; 2]>,
         }
         impl ScenePreparer for TestDeferredPreparer {
             fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
@@ -2255,11 +2256,30 @@ fn check_actor_alpha(
                 entries.reverse();
                 true
             }
+
+            fn main_transparent_order(
+                &self,
+                _camera: &Camera,
+                draws: &mut dyn ExactSizeIterator<Item = crate::rendering::MainTransparentDraw<'_>>,
+            ) -> Option<Vec<usize>> {
+                let order = self.main_order?;
+                assert_eq!(
+                    draws
+                        .map(|draw| (draw.entity.unwrap().name(), draw.object_index))
+                        .collect::<Vec<_>>(),
+                    [
+                        ("alpha GPU".to_owned(), None),
+                        ("second deferred atomic".to_owned(), None),
+                    ],
+                );
+                Some(order.to_vec())
+            }
         }
 
         let culled_preparer = TestDeferredPreparer {
             visible: false,
             reverse_pass: false,
+            main_order: None,
         };
         scratch.bucketize_visible(
             &[entity.clone()],
@@ -2276,6 +2296,7 @@ fn check_actor_alpha(
         let visible_preparer = TestDeferredPreparer {
             visible: true,
             reverse_pass: false,
+            main_order: None,
         };
         scratch.bucketize_visible(
             &[entity.clone()],
@@ -2320,6 +2341,7 @@ fn check_actor_alpha(
         let reversed_preparer = TestDeferredPreparer {
             visible: true,
             reverse_pass: true,
+            main_order: None,
         };
         scratch.bucketize_visible(
             &entities,
@@ -2334,6 +2356,48 @@ fn check_actor_alpha(
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
+
+        for (main_order, expected) in [
+            ([1, 0], [&other_draw, &fading, &sibling]),
+            ([1, 1], [&fading, &sibling, &other_draw]),
+        ] {
+            let preparer = TestDeferredPreparer {
+                visible: true,
+                reverse_pass: false,
+                main_order: Some(main_order),
+            };
+            scratch.bucketize_visible(
+                &entities,
+                &camera,
+                true,
+                None,
+                Some(&preparer),
+                1.0,
+                full_scope,
+            );
+            assert_eq!(scratch.transparent_ordered.len(), expected.len());
+            for (actual, expected) in scratch.transparent_ordered.iter().zip(expected) {
+                assert!(Rc::ptr_eq(actual, expected));
+            }
+        }
+
+        let main_only_preparer = TestDeferredPreparer {
+            visible: true,
+            reverse_pass: false,
+            main_order: Some([1, 0]),
+        };
+        let _view_colors = scratch.bucketize_auxiliary_view(
+            &entities,
+            &camera,
+            true,
+            &main_only_preparer,
+            1.0,
+            full_scope,
+        );
+        assert_eq!(scratch.transparent_ordered.len(), 3);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &other_draw));
 
         entity
             .transform()

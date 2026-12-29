@@ -1,10 +1,17 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
+use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use fileformats::{
     pal5::particle::{
-        ParticleTable, SpriteAppearance, SpriteEmission, SpriteEmitterShape, SpriteRotation,
+        ParticleSpline, ParticleSplineSample, ParticleTable, SplinePointSelection,
+        SpriteAppearance, SpriteEmission, SpriteEmitterShape, SpriteRotation, read_particle_spline,
     },
+    pal5::special_effect::ParticleEffectChild,
     role_bin::RoleAttachment,
     rwbs::{
         clump::Clump,
@@ -12,10 +19,10 @@ use fileformats::{
     },
 };
 use radiance::{
-    comdef::{IEntity, IEntityExt, IScene},
-    math::{Mat44, Vec2, Vec3},
+    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
-        BlendMode, CullMode, MaterialDef, MaterialParams, TextureStore, VertexBuffer,
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, TextureStore, VertexBuffer,
         VertexComponents,
     },
     scene::CoreEntity,
@@ -26,21 +33,93 @@ use crate::loaders::dff::DFF_ATOMIC_TAG;
 
 struct SpriteTemplate {
     emission: SpriteEmission,
-    shape: SpriteEmitterShape,
+    shape: SpawnShape,
     appearance: SpriteAppearance,
     size_keys: Vec<SizeKey>,
     material: MaterialDef,
     frames: Vec<[f32; 4]>,
     rotation: SpriteRotation,
     capacity: usize,
+    cadence: SpriteCadence,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpriteCadence {
+    CatchUp,
+    RetailTick,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RetailBurstClock {
+    elapsed: f32,
+    deadline: f32,
+}
+
+impl RetailBurstClock {
+    fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt;
+        self.elapsed >= self.deadline
+    }
+
+    fn reschedule(&mut self, interval: f32, bias: f32, random: f32) {
+        self.deadline = (f64::from(self.elapsed)
+            + f64::from(interval)
+            + f64::from(bias) * f64::from(random)) as f32;
+    }
+}
+
+enum SpawnShape {
+    Billboard(SpriteEmitterShape),
+    Spline(Vec<ParticleSplineSample>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SpriteDrawStyle {
+    Stock(Option<DepthMode>),
+    RetailPtank,
+}
+
+const BILLBOARD_CORNERS: [(bool, bool); 4] =
+    [(false, true), (true, true), (true, false), (false, false)];
+
+impl SpriteDrawStyle {
+    fn quad_indices(self) -> [u32; 6] {
+        match self {
+            Self::Stock(_) => [0, 1, 2, 0, 2, 3],
+            // PTank emits bottom-left first, with a bottom-left/top-right diagonal.
+            Self::RetailPtank => [3, 2, 1, 3, 1, 0],
+        }
+    }
+
+    fn material_override(self, material: &MaterialDef) -> Option<MaterialDef> {
+        match self {
+            Self::Stock(depth) => depth.map(|depth| material.clone().with_depth(depth)),
+            Self::RetailPtank => Some(
+                material
+                    .clone()
+                    .with_depth(DepthMode::TestOnlyLessEqual)
+                    .with_cull(CullMode::Back),
+            ),
+        }
+    }
 }
 
 impl SpriteTemplate {
-    fn load(loader: &AssetLoader, table: &ParticleTable<'_>, id: u32) -> Option<Self> {
+    fn load_shape(
+        loader: &AssetLoader,
+        table: &ParticleTable<'_>,
+        id: u32,
+        shape: SpriteEmitterShape,
+        cadence: SpriteCadence,
+    ) -> Option<Self> {
         let emission = table.sprite_emission(id)?;
-        let shape = table.sprite_emitter_shape(id)?;
         let appearance = table.sprite_appearance(id)?;
         let frames = table.sprite_frames(id, loader.sprite_uvlist()?)?;
+        if cadence == SpriteCadence::RetailTick
+            && (!matches!(shape, SpriteEmitterShape::Standard) || frames.len() != 1)
+        {
+            return None;
+        }
         let atlas = &frames.first()?.atlas;
         if frames.iter().any(|frame| &frame.atlas != atlas)
             || (frames.len() > 1 && !table.sprite_randomizes_atlas(id)?)
@@ -58,6 +137,7 @@ impl SpriteTemplate {
             table.sprite_rotation(id)?,
             path,
             &bytes,
+            cadence,
         )
     }
 
@@ -70,6 +150,7 @@ impl SpriteTemplate {
         rotation: SpriteRotation,
         texture_key: String,
         bytes: &[u8],
+        cadence: SpriteCadence,
     ) -> Option<Self> {
         let blend = match appearance.blend {
             [5, 6] => BlendMode::AlphaBlend,
@@ -85,18 +166,25 @@ impl SpriteTemplate {
             .burst_count
             .checked_add(emission.burst_count_bias.checked_abs()?)?;
         if !min_interval.is_finite()
-            || min_interval <= 0.0
+            || (cadence == SpriteCadence::RetailTick
+                && !(emission.interval + emission.interval_bias.abs()).is_finite())
             || !max_life.is_finite()
             || max_life <= 0.0
             || max_burst <= 0
         {
             return None;
         }
-        // The serialized batch size is an allocation granularity, not a live-particle limit.
-        let capacity = ((max_life / min_interval).ceil() as usize)
-            .checked_add(1)?
-            .checked_mul(max_burst as usize)?;
-        if capacity > 4096 {
+        let capacity = match cadence {
+            // Catch-up needs a positive interval to bound the number of bursts.
+            SpriteCadence::CatchUp if min_interval > 0.0 => ((max_life / min_interval).ceil()
+                as usize)
+                .checked_add(1)?
+                .checked_mul(max_burst as usize)?,
+            SpriteCadence::CatchUp => return None,
+            // This table-backed profile also uses the batch size as its PTank capacity.
+            SpriteCadence::RetailTick => emission.batch_size as usize,
+        };
+        if capacity == 0 || capacity > 4096 {
             return None;
         }
         let image = image::load_from_memory(bytes).ok()?.to_rgba8();
@@ -115,21 +203,226 @@ impl SpriteTemplate {
             .build();
         Some(Self {
             emission,
-            shape,
+            shape: SpawnShape::Billboard(shape),
             appearance,
             size_keys,
             material,
             frames,
             rotation,
             capacity,
+            cadence,
         })
     }
+
+    fn load_mounted(loader: &AssetLoader, table: &ParticleTable<'_>, id: u32) -> Option<Self> {
+        if let Some(shape) = table.sprite_emitter_shape(id) {
+            return matches!(shape, SpriteEmitterShape::Standard)
+                .then(|| Self::load_shape(loader, table, id, shape, SpriteCadence::CatchUp))?;
+        }
+        let profile = table.spline_point_list(id)?;
+        if !profile.use_directions
+            || profile.selection != SplinePointSelection::Random
+            || profile.sample_count > 4096
+        {
+            return None;
+        }
+        let bytes = loader
+            .read_file(&format!("/Model/spline/{}", profile.filename))
+            .ok()?;
+        let fitted = ParticleSpline::fit(&read_particle_spline(&bytes)?)?;
+        let mut template = Self::load_shape(
+            loader,
+            table,
+            id,
+            SpriteEmitterShape::Standard,
+            SpriteCadence::CatchUp,
+        )?;
+        template.shape = SpawnShape::Spline(fitted.point_list(profile.sample_count).collect());
+        Some(template)
+    }
+}
+
+pub(super) struct MountedSprites {
+    emitters: Vec<MountedSprite>,
+    owner: Option<ComRc<IEntity>>,
+    visible: Weak<Cell<bool>>,
+    last_visible: bool,
+    first_update: bool,
+}
+
+struct MountedSprite {
+    emitter: SpriteEmitter,
+    offset: Vec3,
+    full_matrix: bool,
+    #[cfg(feature = "agent")]
+    particle_id: u16,
+}
+
+impl MountedSprites {
+    pub fn spawn(
+        loader: &AssetLoader,
+        scene: &ComRc<IScene>,
+        owner: &ComRc<IEntity>,
+        specs: &[ParticleEffectChild],
+        visible: Weak<Cell<bool>>,
+    ) -> Result<Self> {
+        ensure!(specs.len() == 4, "expected four recovery particle children");
+        ensure!(
+            specs
+                .iter()
+                .map(|spec| spec.particle_id)
+                .eq([2174, 2175, 2218, 2219]),
+            "unexpected recovery particle sequence",
+        );
+        let bytes = loader.read_file("/Config/Particle.tb")?;
+        let table = ParticleTable::read(&bytes).context("invalid particle table")?;
+        let profiles = specs
+            .iter()
+            .map(|spec| {
+                ensure!(
+                    spec.socket.is_none()
+                        && spec.follow
+                        && !spec.delete_immediately
+                        && spec.start_delay == 0.0
+                        && spec.duration == 0.0
+                        && spec.repeat_interval == 0.0
+                        && spec.offset.iter().all(|v| v.is_finite()),
+                    "unsupported recovery particle mount for {}",
+                    spec.particle_id,
+                );
+                let template =
+                    SpriteTemplate::load_mounted(loader, &table, u32::from(spec.particle_id))
+                        .with_context(|| {
+                            format!("unsupported recovery particle {}", spec.particle_id)
+                        })?;
+                Ok((spec, Rc::new(template)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let factory = ParticleTemplates::new(loader);
+        let basis = *owner.world_transform().matrix();
+        let emitters = profiles
+            .into_iter()
+            .map(|(spec, template)| {
+                let offset = vec3(spec.offset);
+                let origin = Vec3::add(&matrix_origin(&basis), &offset);
+                let mut emitter = factory.spawn(
+                    scene,
+                    origin,
+                    basis,
+                    template,
+                    u32::from(spec.particle_id),
+                    SpriteDrawStyle::RetailPtank,
+                );
+                emitter.world_origin = Some(origin);
+                emitter.entity.set_name(&format!(
+                    "PAL5 Shushan recovery particle {}",
+                    spec.particle_id
+                ));
+                emitter.entity.update_world_transform(&Transform::new());
+                emitter.entity.set_visible(false);
+                MountedSprite {
+                    emitter,
+                    offset,
+                    full_matrix: spec.full_matrix,
+                    #[cfg(feature = "agent")]
+                    particle_id: spec.particle_id,
+                }
+            })
+            .collect();
+        Ok(Self {
+            emitters,
+            owner: Some(owner.clone()),
+            visible,
+            last_visible: true,
+            first_update: true,
+        })
+    }
+
+    pub fn update(&mut self, scene: &ComRc<IScene>, dt: f32, right: Vec3, up: Vec3) -> bool {
+        let state = self.visible.upgrade();
+        let emitting = state.is_some();
+        if let Some(state) = state {
+            self.last_visible = state.get();
+        }
+        if !emitting {
+            self.owner = None;
+        }
+        let basis = self
+            .owner
+            .as_ref()
+            .map(|owner| *owner.world_transform().matrix());
+        for MountedSprite {
+            emitter,
+            offset,
+            full_matrix,
+            ..
+        } in &mut self.emitters
+        {
+            if let Some(basis) = basis.filter(|_| !self.first_update) {
+                let offset = if *full_matrix {
+                    emitter.mount = basis;
+                    transform_vector(&basis, *offset)
+                } else {
+                    *offset
+                };
+                let origin = Vec3::add(&matrix_origin(&basis), &offset);
+                emitter.world_origin = Some(origin);
+                emitter
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&origin);
+                emitter.entity.update_world_transform(&Transform::new());
+            }
+            emitter.update_emission(dt, right, up, emitting);
+            emitter
+                .entity
+                .set_visible(self.last_visible && !emitter.particles.is_empty());
+        }
+        self.first_update = false;
+        let live = emitting
+            || self
+                .emitters
+                .iter()
+                .any(|sprite| !sprite.emitter.particles.is_empty());
+        if !live {
+            for sprite in &self.emitters {
+                scene.remove_entity(&sprite.emitter.entity);
+            }
+        }
+        live
+    }
+
+    #[cfg(feature = "agent")]
+    pub fn capture<'a>(
+        &'a self,
+        main: &'a radiance::scene::MainDrawOwners,
+        frustum: radiance::scene::Frustum,
+    ) -> impl Iterator<Item = agent_server::protocol::ShushanRecoveryParticle> + 'a {
+        self.emitters.iter().map(move |sprite| {
+            let emitter = &sprite.emitter;
+            let origin = emitter.entity.transform().borrow().position();
+            agent_server::protocol::ShushanRecoveryParticle {
+                particle_id: sprite.particle_id,
+                origin: [origin.x, origin.y, origin.z],
+                visible: emitter.entity.visible(),
+                emitting: self.visible.strong_count() > 0,
+                live_particles: emitter.particles.len(),
+                main_draws: emitter.capture_main_draws(main),
+                cull_sample: emitter.capture_cull_sample(&frustum),
+            }
+        })
+    }
+}
+
+fn matrix_origin(matrix: &Mat44) -> Vec3 {
+    Vec3::crossed_mat(&Vec3::new_zeros(), matrix)
 }
 
 pub(super) struct ParticleTemplates<'a> {
     loader: &'a AssetLoader,
     bytes: Option<Vec<u8>>,
-    templates: HashMap<u32, Option<Rc<SpriteTemplate>>>,
+    templates: HashMap<(u32, bool), Option<Rc<SpriteTemplate>>>,
     embedded: HashMap<String, Vec<(String, Rc<SpriteTemplate>)>>,
 }
 
@@ -186,6 +479,7 @@ impl<'a> ParticleTemplates<'a> {
                         matrix,
                         template.clone(),
                         seed.wrapping_mul(17).wrapping_add(i as u32),
+                        SpriteDrawStyle::Stock(None),
                     ));
                 }
             }
@@ -214,6 +508,7 @@ impl<'a> ParticleTemplates<'a> {
             SpriteRotation::default(),
             format!("{path}::{}", texture.name),
             &bytes,
+            SpriteCadence::CatchUp,
         )
     }
 
@@ -223,6 +518,8 @@ impl<'a> ParticleTemplates<'a> {
         model: &ComRc<IEntity>,
         attachment: &RoleAttachment,
         seed: u32,
+        mut draw_style: SpriteDrawStyle,
+        retail_tick: bool,
     ) -> Option<SpriteEmitter> {
         let (origin, emission_basis) = resolve_attachment_transform(model, attachment)?;
         let bytes = self.bytes.get_or_insert_with(|| {
@@ -232,17 +529,43 @@ impl<'a> ParticleTemplates<'a> {
         });
         let template = self
             .templates
-            .entry(attachment.resource_id)
+            .entry((attachment.resource_id, retail_tick))
             .or_insert_with(|| {
-                SpriteTemplate::load(
+                let table = ParticleTable::read(bytes)?;
+                SpriteTemplate::load_shape(
                     self.loader,
-                    &ParticleTable::read(bytes)?,
+                    &table,
                     attachment.resource_id,
+                    table.sprite_emitter_shape(attachment.resource_id)?,
+                    if retail_tick {
+                        SpriteCadence::RetailTick
+                    } else {
+                        SpriteCadence::CatchUp
+                    },
                 )
                 .map(Rc::new)
             })
             .clone()?;
-        Some(self.spawn(scene, origin, emission_basis, template, seed))
+        if matches!(draw_style, SpriteDrawStyle::RetailPtank)
+            && (template.material.blend() != BlendMode::Additive
+                || self.map_sprite_appends_to_alpha_queue(attachment.resource_id) != Some(true))
+        {
+            log::warn!(
+                "PAL5 map PTank probe declined particle {}: expected a direct additive append",
+                attachment.resource_id
+            );
+            draw_style = SpriteDrawStyle::Stock(None);
+        }
+        Some(self.spawn(scene, origin, emission_basis, template, seed, draw_style))
+    }
+
+    pub fn map_sprite_appends_to_alpha_queue(&mut self, resource_id: u32) -> Option<bool> {
+        let bytes = self.bytes.get_or_insert_with(|| {
+            self.loader
+                .read_file("/Config/Particle.tb")
+                .unwrap_or_default()
+        });
+        ParticleTable::read(bytes)?.sprite_appends_to_alpha_queue(resource_id)
     }
 
     fn spawn(
@@ -252,6 +575,7 @@ impl<'a> ParticleTemplates<'a> {
         mount: Mat44,
         template: Rc<SpriteTemplate>,
         seed: u32,
+        draw_style: SpriteDrawStyle,
     ) -> SpriteEmitter {
         let vertices = VertexBuffer::new(
             VertexComponents::POSITION
@@ -260,12 +584,18 @@ impl<'a> ParticleTemplates<'a> {
             template.capacity * 4,
         );
         let mut indices = Vec::with_capacity(template.capacity * 6);
+        let quad = draw_style.quad_indices();
         for i in 0..template.capacity as u32 {
-            let a = i * 4;
-            indices.extend_from_slice(&[a, a + 1, a + 2, a, a + 2, a + 3]);
+            indices.extend(quad.map(|j| i * 4 + j));
         }
         let factory = self.loader.component_factory();
-        let render = factory.create_render_object(vertices, indices, &template.material, true);
+        let material = draw_style.material_override(&template.material);
+        let render = factory.create_render_object(
+            vertices,
+            indices,
+            material.as_ref().unwrap_or(&template.material),
+            true,
+        );
         let entity = CoreEntity::create("PAL5 sprite emitter".to_string(), true);
         entity.transform().borrow_mut().set_position(&origin);
         entity.set_rendering_component(Some(
@@ -274,11 +604,15 @@ impl<'a> ParticleTemplates<'a> {
         scene.add_entity(entity.clone());
         SpriteEmitter {
             particles: Vec::with_capacity(template.capacity),
+            retail_clock: (template.cadence == SpriteCadence::RetailTick)
+                .then(RetailBurstClock::default),
             template,
             entity,
             mount,
             seed,
             until_burst: 0.0,
+            world_origin: None,
+            use_live_index_prefix: matches!(draw_style, SpriteDrawStyle::RetailPtank),
         }
     }
 }
@@ -362,21 +696,117 @@ pub(super) struct SpriteEmitter {
     particles: Vec<Particle>,
     seed: u32,
     until_burst: f32,
+    retail_clock: Option<RetailBurstClock>,
+    world_origin: Option<Vec3>,
+    use_live_index_prefix: bool,
 }
 
 impl SpriteEmitter {
+    #[cfg(feature = "agent")]
+    fn capture_cull_sample(
+        &self,
+        frustum: &radiance::scene::Frustum,
+    ) -> Option<agent_server::protocol::ShushanParticleCullSample> {
+        let component = self.entity.get_rendering_component()?;
+        let [object] = component.render_objects() else {
+            return None;
+        };
+        let (min, max) = object.as_dyn().local_aabb()?;
+        let world = self.entity.world_transform();
+        let (min, max) = radiance::math::transform_aabb(min, max, world.matrix());
+        min.into_iter()
+            .zip(max)
+            .all(|(min, max)| min.is_finite() && max.is_finite() && min <= max)
+            .then(|| agent_server::protocol::ShushanParticleCullSample {
+                world_bounds: (min, max),
+                intersects_main_frustum: radiance::math::aabb_visible(min, max, frustum),
+            })
+    }
+
+    #[cfg(feature = "agent")]
+    fn capture_main_draws(
+        &self,
+        main: &radiance::scene::MainDrawOwners,
+    ) -> Vec<agent_server::protocol::ShushanParticleDraw> {
+        [
+            ("opaque", &main.opaque),
+            ("cutout", &main.cutout),
+            ("transparent", &main.transparent),
+        ]
+        .into_iter()
+        .flat_map(|(bucket, draws)| {
+            draws
+                .iter()
+                .enumerate()
+                .filter_map(move |(bucket_index, draw)| {
+                    (draw.entity.ptr_value() == self.entity.ptr_value()).then(|| {
+                        agent_server::protocol::ShushanParticleDraw {
+                            bucket: bucket.into(),
+                            bucket_index,
+                            index_count: draw.index_count,
+                            material_blend: format!("{:?}", draw.material.blend),
+                            material_depth: format!("{:?}", draw.material.depth),
+                            material_cull: format!("{:?}", draw.material.cull),
+                        }
+                    })
+                })
+        })
+        .collect()
+    }
+
+    #[cfg(feature = "agent")]
+    pub fn capture_map_sprite(
+        &self,
+        main: &radiance::scene::MainDrawOwners,
+        frustum: &radiance::scene::Frustum,
+        eye: [f32; 3],
+        appends: Option<bool>,
+    ) -> agent_server::protocol::ShushanMapSprite {
+        let origin = self.entity.transform().borrow().position();
+        let origin = [origin.x, origin.y, origin.z];
+        let live_particles = self.particles.len();
+        let distance = (appends == Some(false) && live_particles != 0)
+            .then(|| super::alpha_queue::SortKey::from_point(0, origin, eye).distance());
+        let main_draws = self.capture_main_draws(main);
+        agent_server::protocol::ShushanMapSprite {
+            origin,
+            live_particles,
+            visible: self.entity.visible(),
+            distance,
+            main_transparent_draws: main_draws
+                .iter()
+                .filter_map(|draw| (draw.bucket == "transparent").then_some(draw.bucket_index))
+                .collect(),
+            main_draws,
+            cull_sample: self.capture_cull_sample(frustum),
+        }
+    }
+
     pub fn update(&mut self, dt: f32, right: Vec3, up: Vec3) {
+        self.update_emission(dt, right, up, true);
+    }
+
+    fn update_emission(&mut self, dt: f32, right: Vec3, up: Vec3, emitting: bool) {
         let dt = dt.clamp(0.0, 0.1);
         for particle in &mut self.particles {
             particle.age += dt;
         }
         self.particles.retain(|p| p.age < p.life);
-        self.until_burst -= dt;
-        while self.until_burst <= 0.0 {
-            self.emit(-self.until_burst);
-            let e = &self.template.emission;
-            self.until_burst +=
-                (e.interval + random_signed(&mut self.seed) * e.interval_bias).max(0.001);
+        if let Some(mut clock) = self.retail_clock {
+            if clock.advance(dt) && emitting {
+                self.emit(0.0);
+                let e = &self.template.emission;
+                clock.reschedule(e.interval, e.interval_bias, random_signed(&mut self.seed));
+            }
+            self.retail_clock = Some(clock);
+        } else {
+            self.until_burst -= dt;
+            while emitting && self.until_burst <= 0.0 {
+                self.emit(-self.until_burst);
+                let e = &self.template.emission;
+                self.until_burst +=
+                    (e.interval + random_signed(&mut self.seed) * e.interval_bias).max(0.001);
+            }
         }
         let Some(component) = self.entity.get_rendering_component() else {
             return;
@@ -394,19 +824,18 @@ impl SpriteEmitter {
                     &Vec3::add(&p.position, &Vec3::scalar_mul(p.age, &p.velocity)),
                     &Vec3::scalar_mul(0.5 * p.age * p.age, &acceleration),
                 );
+                let position = self
+                    .world_origin
+                    .map_or(position, |origin| Vec3::sub(&position, &origin));
                 let [width, height] = p.size_at(&template.size_keys, t);
                 let (rotated_right, rotated_up) = rotate_billboard_axes(right, up, p.angle_at(t));
                 let right = Vec3::scalar_mul(0.5 * width, &rotated_right);
                 let up = Vec3::scalar_mul(0.5 * height, &rotated_up);
                 let [u0, u1, v0, v1] = template.frames[p.frame];
-                let quad = [
-                    (false, true, u0, v0),
-                    (true, true, u1, v0),
-                    (true, false, u1, v1),
-                    (false, false, u0, v1),
-                ];
-                for (j, (x, y, u, v)) in quad.into_iter().enumerate() {
+                for (j, (x, y)) in BILLBOARD_CORNERS.into_iter().enumerate() {
                     let index = i * 4 + j;
+                    let u = if x { u1 } else { u0 };
+                    let v = if y { v0 } else { v1 };
                     let p = if x {
                         Vec3::add(&position, &right)
                     } else {
@@ -436,6 +865,14 @@ impl SpriteEmitter {
                 });
             }
         });
+        if self.use_live_index_prefix
+            && !render
+                .as_dyn()
+                .set_active_index_count((self.particles.len() * 6) as u32)
+        {
+            log::warn!("PAL5 PTank probe rejected its live index count");
+            self.use_live_index_prefix = false;
+        }
     }
 
     fn emit(&mut self, age: f32) {
@@ -448,11 +885,17 @@ impl SpriteEmitter {
             if life <= age || self.particles.len() == self.template.capacity {
                 continue;
             }
-            let (position, velocity) = sample_spawn(e, self.template.shape, &mut self.seed);
+            let (position, velocity) = match &self.template.shape {
+                SpawnShape::Billboard(shape) => sample_spawn(e, *shape, &mut self.seed),
+                SpawnShape::Spline(samples) => sample_spline_spawn(e, samples, &mut self.seed),
+            };
+            let position = transform_vector(&self.mount, position);
             let (start_angle, delta_angle) =
                 sample_rotation(self.template.rotation, life, &mut self.seed);
             self.particles.push(Particle {
-                position: transform_vector(&self.mount, position),
+                position: self
+                    .world_origin
+                    .map_or(position, |origin| Vec3::add(&origin, &position)),
                 velocity: transform_vector(&self.mount, velocity),
                 age,
                 life,
@@ -586,6 +1029,25 @@ fn sample_spawn(
     }
 }
 
+fn sample_spline_spawn(
+    emission: &SpriteEmission,
+    samples: &[ParticleSplineSample],
+    seed: &mut u32,
+) -> (Vec3, Vec3) {
+    let fraction = ((random_word(seed) as i32) as f64 / 4_294_967_296.0 + 0.5) as f32;
+    let sample = samples[((fraction * samples.len() as f32) as usize).min(samples.len() - 1)];
+    let position = vec3(biased(seed, sample.position, emission.spawn_half_extents));
+    let direction = vec3(biased(seed, sample.direction, emission.direction_bias));
+    let squared = Vec3::dot(&direction, &direction);
+    let speed = emission.speed + random_signed(seed) * emission.speed_bias;
+    let velocity = if squared > 0.0 {
+        Vec3::scalar_mul(speed / squared.sqrt(), &direction)
+    } else {
+        Vec3::new_zeros()
+    };
+    (position, velocity)
+}
+
 fn sample_rotation(rotation: SpriteRotation, life: f32, seed: &mut u32) -> (f32, f32) {
     if !rotation.is_dynamic() {
         return (rotation.start, 0.0);
@@ -636,6 +1098,81 @@ fn transform_vector(m: &Mat44, v: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retail_burst_clock_restarts_from_the_current_tick_after_overdue_or_negative_delay() {
+        let mut clock = RetailBurstClock::default();
+        assert!(clock.advance(0.25));
+        clock.reschedule(0.0625, 0.125, -1.0);
+        assert_eq!(clock.deadline, 0.1875);
+        assert!(clock.advance(0.125));
+        clock.reschedule(0.0625, 0.125, 0.5);
+        assert_eq!(clock.deadline, 0.5);
+        assert!(!clock.advance(0.0625));
+        assert!(clock.advance(0.0625));
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn recovery_billboard_back_cull_keeps_the_rasterized_quad() {
+        use radiance::{rendering::HeadlessSceneRenderer, scene::CoreScene};
+
+        let mut renderer = HeadlessSceneRenderer::try_new(64, 64).unwrap();
+        let factory = renderer.factory();
+        let scene = CoreScene::create();
+        scene.camera_mut().set_aspect(1.);
+        scene.camera_mut().set_orthographic(2.);
+        scene.camera_mut().set_clip_planes(0.1, 10.);
+        let texture = TextureStore::get_or_update_straight("pal5 recovery winding test", || {
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+        });
+        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+            .textures(vec![texture])
+            .blend(BlendMode::Additive)
+            .cull(CullMode::None)
+            .build();
+        let (right, up) =
+            rotate_billboard_axes(Vec3::new(0.5, 0., 0.), Vec3::new(0., 0.3, 0.), 0.37);
+        let mut render = |style: SpriteDrawStyle, material: &MaterialDef| {
+            let mut vertices =
+                VertexBuffer::new(crate::programs::PAL4_EFFECT_PROGRAM.vertex_components, 4);
+            for (i, (x, y)) in BILLBOARD_CORNERS.into_iter().enumerate() {
+                let position = Vec3::add(
+                    &Vec3::scalar_mul(if x { 1. } else { -1. }, &right),
+                    &Vec3::scalar_mul(if y { 1. } else { -1. }, &up),
+                );
+                vertices.set_component(i, VertexComponents::POSITION, |out: &mut Vec3| {
+                    *out = Vec3::new(position.x, position.y, -2.)
+                });
+                vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |out: &mut u32| {
+                    *out = 0xff20_6020;
+                });
+            }
+            let object = factory.create_render_object(
+                vertices,
+                style.quad_indices().to_vec(),
+                material,
+                false,
+            );
+            let entity = CoreEntity::create("particle winding".into(), true);
+            entity.set_rendering_component(Some(
+                factory.create_rendering_component(vec![object]).into(),
+            ));
+            scene.add_entity(entity.clone());
+            let pixels = renderer.render_scene_rgba(&scene, [0., 0., 0., 1.]);
+            scene.remove_entity(&entity);
+            pixels
+        };
+        let stock = render(
+            SpriteDrawStyle::Stock(None),
+            &material.clone().with_depth(DepthMode::TestOnlyLessEqual),
+        );
+        let recovery = SpriteDrawStyle::RetailPtank;
+        let culled = render(recovery, &recovery.material_override(&material).unwrap());
+        assert!(stock[(32 * 64 + 32) * 4 + 1] > 0);
+        assert!(culled == stock, "back culling changed the visible quad");
+    }
 
     #[test]
     fn duplicate_mounts_follow_atomic_order_not_frame_order() {
@@ -819,6 +1356,7 @@ mod tests {
                 SpriteRotation::default(),
                 format!("test/sprite_blend_{}_{}", blend[0], blend[1]),
                 &png,
+                SpriteCadence::CatchUp,
             )
         };
 
@@ -902,6 +1440,41 @@ mod tests {
         );
         assert!(rr.x.abs() < 1e-6 && (rr.y + 1.0).abs() < 1e-6 && rr.z.abs() < 1e-6);
         assert!((ru.x - 1.0).abs() < 1e-6 && ru.y.abs() < 1e-6 && ru.z.abs() < 1e-6);
+    }
+
+    #[test]
+    fn spline_spawn_pairs_position_and_direction_using_the_retail_random_index() {
+        let emission = SpriteEmission {
+            spawn_half_extents: [0.0; 3],
+            batch_size: 4,
+            burst_count: 1,
+            burst_count_bias: 0,
+            interval: 0.1,
+            interval_bias: 0.0,
+            lifetime: 1.0,
+            lifetime_bias: 0.0,
+            speed: 10.0,
+            speed_bias: 0.0,
+            direction: [0.0, 0.0, 1.0],
+            direction_bias: [0.0; 3],
+            acceleration: [0.0; 3],
+        };
+        let samples = [
+            ParticleSplineSample {
+                position: [1.0, 2.0, 3.0],
+                direction: [1.0, 0.0, 0.0],
+            },
+            ParticleSplineSample {
+                position: [4.0, 5.0, 6.0],
+                direction: [0.0, 1.0, 0.0],
+            },
+        ];
+        let (position, velocity) = sample_spline_spawn(&emission, &samples, &mut 0);
+        assert_eq!([position.x, position.y, position.z], [4.0, 5.0, 6.0]);
+        assert_eq!([velocity.x, velocity.y, velocity.z], [0.0, 10.0, 0.0]);
+        let (position, velocity) = sample_spline_spawn(&emission, &samples, &mut 8);
+        assert_eq!([position.x, position.y, position.z], [1.0, 2.0, 3.0]);
+        assert_eq!([velocity.x, velocity.y, velocity.z], [10.0, 0.0, 0.0]);
     }
 
     #[test]

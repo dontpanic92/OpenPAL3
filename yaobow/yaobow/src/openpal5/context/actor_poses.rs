@@ -6,15 +6,23 @@ use std::{
 
 use agent_server::protocol::{
     ActorPose, ActorPoseStructure, ActorPoseWork, ActorSkinAtomic, ActorSkinClump,
-    CapturedBucketDraw, CapturedPlanarDraw, PoseNode, SkinClumpPlacementInputs,
-    SkinClumpRootInputs, SkinDrawSource,
+    CapturedBucketDraw, CapturedPlanarDraw, PoseNode, RigidAtomicSource, RigidSortSphere,
+    ShushanMapRigidMesh, ShushanMapRigidSource, ShushanRecoveryArrival, ShushanRecoveryReplay,
+    ShushanSkinPacket, SkinClumpPlacementInputs, SkinClumpRootInputs, SkinDrawSource,
 };
 use crosscom::ComRc;
 use radiance::{
-    comdef::{IArmatureComponent, IEntity, IEntityExt},
-    components::mesh::skinned_mesh::ArmatureComponent,
+    comdef::{IArmatureComponent, IEntity, IEntityExt, IStaticMeshComponent},
+    components::mesh::{skinned_mesh::ArmatureComponent, static_mesh::StaticMeshComponent},
+    math::Mat44,
 };
-use shared::loaders::dff::{Pal5SkinAtomicSource, Pal5SkinClumpSource};
+use shared::loaders::dff::{Pal5RigidAtomicSource, Pal5SkinAtomicSource, Pal5SkinClumpSource};
+use shared::openpal5::alpha_queue::{
+    AlphaQueue, ClumpOrder, LiveSortKey, ModelAtomic, ModelListMode, PacketAtomicRouting,
+    SkinDrawPhase, SkinPacketLead, SkinPacketLists, SkinPacketPoint, SortKey, rigid_sort_point,
+};
+
+use super::super::model_effects::MountedModelEffect;
 
 type Bucket = HashMap<*const c_void, Vec<CapturedBucketDraw>>;
 type CaptureBounds = ([f32; 3], [f32; 3]);
@@ -246,6 +254,269 @@ pub(super) fn capture_actor(
     }
 }
 
+fn rigid_sort_sphere(entity: &ComRc<IEntity>, world: &Mat44) -> Option<RigidSortSphere> {
+    let mesh = entity.get_component(IStaticMeshComponent::uuid())?;
+    let local_center = mesh.inner::<StaticMeshComponent>().model_sphere()?.center;
+    let columns = std::array::from_fn(|i| [world[0][i], world[1][i], world[2][i]]);
+    let world_center = rigid_sort_point(local_center, columns);
+    if local_center
+        .iter()
+        .chain(&world_center)
+        .all(|v| v.is_finite())
+    {
+        Some(RigidSortSphere {
+            local_center,
+            world_center,
+            source: entity
+                .inner::<radiance::scene::CoreEntity>()
+                .user_data::<Pal5RigidAtomicSource>()
+                .map(|source| RigidAtomicSource {
+                    clump_index: source.clump_index,
+                    atomic_index: source.atomic_index,
+                    frame_index: source.frame_index,
+                    geometry_index: source.geometry_index,
+                    authored_flags: source.authored_flags,
+                    authored_secondary_flags: Some(source.authored_secondary_flags),
+                }),
+        })
+    } else {
+        None
+    }
+}
+
+pub(super) fn shushan_skin_packets(
+    actors: &[ActorPose],
+    eye: [f32; 3],
+) -> anyhow::Result<Vec<ShushanSkinPacket>> {
+    anyhow::ensure!(eye.into_iter().all(f32::is_finite), "nonfinite camera");
+    [
+        ("npc", 201, 592, "/Model/NpcP5/shushan/092.dff", 5),
+        ("player", 2, 2, "/Model/NpcP5/tangyoyo/tangyurou.dff", 27),
+    ]
+    .into_iter()
+    .map(|(kind, id, role, path, count)| {
+        let mut matches = actors
+            .iter()
+            .filter(|actor| actor.kind == kind && actor.id == id);
+        let actor = matches
+            .next()
+            .filter(|actor| {
+                actor.root.visible
+                    && actor.root.enabled
+                    && actor.root.name.eq_ignore_ascii_case(path)
+                    && (kind != "npc" || actor.model_id == Some(role))
+            })
+            .ok_or_else(|| anyhow::anyhow!("unknown or inactive {kind} {id}"))?;
+        anyhow::ensure!(matches.next().is_none(), "ambiguous {kind} {id}");
+        let mut clumps = actor.skin_clumps.iter().filter(|clump| {
+            clump.dff_clump_index == 0
+                && clump
+                    .placement_inputs
+                    .as_ref()
+                    .is_some_and(|p| p.container_is_actor == Some(true))
+        });
+        let clump = clumps
+            .next()
+            .filter(|clump| clump.atomics.len() == count)
+            .ok_or_else(|| anyhow::anyhow!("unsupported clump for {kind} {id}"))?;
+        anyhow::ensure!(clumps.next().is_none(), "ambiguous clump for {kind} {id}");
+        let Some(placement) = &clump.placement_inputs else {
+            anyhow::bail!("missing placement for {kind} {id}");
+        };
+        let (Some(container), Some(root)) = (placement.container_local, &placement.modelling_root)
+        else {
+            anyhow::bail!("missing modelling transforms for {kind} {id}");
+        };
+        let identity = *Mat44::new_identity().floats();
+        anyhow::ensure!(
+            root.frame_index == 0
+                && root.authored_local == identity
+                && root.current_local == Some(identity)
+                && actor.root.world == container
+                && container.into_iter().flatten().all(f32::is_finite),
+            "unsupported placement for {kind} {id}"
+        );
+        let point = SkinPacketPoint::from_translation(std::array::from_fn(|i| container[i][3]));
+        // The captured ordinary, fully opaque stock clones use these binding and routing inputs.
+        let atomics = clump
+            .atomics
+            .iter()
+            .map(|atomic| ModelAtomic {
+                has_skin_binding: atomic.has_skin_geometry,
+                skinned: atomic.has_skin_geometry,
+                flags: atomic.authored_flags,
+                opacity: 1.0,
+            })
+            .collect::<Vec<_>>();
+        let order = ClumpOrder::CloneOfStreamRead;
+        let mode = ModelListMode::Ordinary;
+        let lead = SkinPacketLead::from_clump_atomics(&atomics, order, mode)
+            .ok_or_else(|| anyhow::anyhow!("missing replay lead for {kind} {id}"))?;
+        let distance = lead
+            .replay_key(1.0, point, eye)
+            .map(|key| key.distance())
+            .filter(|distance| distance.is_finite())
+            .ok_or_else(|| anyhow::anyhow!("unsupported replay key for {kind} {id}"))?;
+        let lists =
+            SkinPacketLists::from_clump_atomics(&atomics, order, mode, |i| PacketAtomicRouting {
+                first_material_matfx: clump.atomics[i].first_material_matfx,
+                has_particle_binding: false,
+                ready: true,
+            });
+        Ok(ShushanSkinPacket {
+            actor_id: id,
+            role_id: role,
+            lead_atomic: lead.atomic_index,
+            flags: lead.flags(),
+            point: point.translation(),
+            distance,
+            immediate_atomics: lists
+                .draw_candidates(false, SkinDrawPhase::Immediate)
+                .collect(),
+            replay_atomics: lists
+                .draw_candidates(false, SkinDrawPhase::Replay)
+                .collect(),
+        })
+    })
+    .collect()
+}
+
+pub(super) fn shushan_map_rigids(
+    roots: &[shared::openpal5::scene::ShushanRigidRoot],
+    eye: [f32; 3],
+    buckets: &PoseBuckets,
+) -> Vec<ShushanMapRigidSource> {
+    roots
+        .iter()
+        .map(|root| {
+            let mut meshes = Vec::new();
+            let mut pending = root.entity.iter().cloned().collect::<Vec<_>>();
+            while let Some(node) = pending.pop() {
+                pending.extend(node.children().into_iter().rev());
+                if node.get_component(IStaticMeshComponent::uuid()).is_none() {
+                    continue;
+                }
+                let world = node.world_transform();
+                let position = world.position();
+                let sphere = rigid_sort_sphere(&node, world.matrix());
+                let distance = sphere
+                    .as_ref()
+                    .map(|sphere| SortKey::from_point(0, sphere.world_center, eye).distance())
+                    .filter(|value| value.is_finite());
+                meshes.push(ShushanMapRigidMesh {
+                    frame_origin: [position.x, position.y, position.z],
+                    sphere,
+                    distance,
+                    main_transparent_draws: buckets
+                        .transparent
+                        .get(&node.ptr_value())
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+            }
+            ShushanMapRigidSource {
+                record_index: root.record_index,
+                node_id: root.node_id,
+                role_id: root.role_id,
+                loaded: root.entity.is_some(),
+                meshes,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn shushan_recovery_replay(
+    effects: &[MountedModelEffect],
+    eye: [f32; 3],
+    buckets: &PoseBuckets,
+) -> anyhow::Result<ShushanRecoveryReplay> {
+    anyhow::ensure!(
+        eye.into_iter().all(f32::is_finite),
+        "invalid Shushan main eye"
+    );
+    let mut effects = effects
+        .iter()
+        .filter_map(MountedModelEffect::shushan_recovery_children);
+    let children = effects
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing SE 2259"))??;
+    anyhow::ensure!(
+        effects.next().is_none(),
+        "multiple mounted SE 2259 instances"
+    );
+    let expected = [(11757, 3), (11756, 1), (11758, 1), (11758, 1), (11759, 1)];
+    anyhow::ensure!(
+        children.len() == expected.len(),
+        "unexpected SE 2259 model roster"
+    );
+
+    let mut queue = AlphaQueue::default();
+    let mut arrivals = Vec::new();
+    for ((model_id, additive, root), (expected_model, count)) in children.into_iter().zip(expected)
+    {
+        anyhow::ensure!(model_id == expected_model, "unexpected SE 2259 model order");
+        let mut atomics = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(node) = pending.pop() {
+            pending.extend(node.children());
+            if node.get_component(IStaticMeshComponent::uuid()).is_none() {
+                continue;
+            }
+            let sphere =
+                rigid_sort_sphere(&node, node.world_transform().matrix()).ok_or_else(|| {
+                    anyhow::anyhow!("missing rigid sphere for SE 2259 model {model_id}")
+                })?;
+            let source = sphere.source.ok_or_else(|| {
+                anyhow::anyhow!("missing rigid atomic for SE 2259 model {model_id}")
+            })?;
+            atomics.push((source, sphere.world_center, node));
+        }
+        atomics.sort_unstable_by_key(|(source, ..)| source.atomic_index);
+        anyhow::ensure!(
+            atomics.len() == count
+                && atomics
+                    .iter()
+                    .enumerate()
+                    .all(|(ordinal, (source, ..))| source.clump_index == 0
+                        && source.atomic_index == ordinal
+                        && source.authored_flags == 0x24000000),
+            "unexpected SE 2259 atomic roster for model {model_id}"
+        );
+        for (source, world_center, entity) in atomics {
+            let flags = source.authored_flags | if additive { 0x01000000 } else { 0 };
+            let key = SortKey::from_point(flags, world_center, eye);
+            anyhow::ensure!(key.distance().is_finite(), "invalid SE 2259 comparison key");
+            queue.submit_sorted(&LiveSortKey::new(SortKey::new(0, 0.)), key, arrivals.len());
+            arrivals.push(ShushanRecoveryArrival {
+                model_id,
+                atomic_index: source.atomic_index,
+                world_center,
+                distance: key.distance(),
+                flags,
+                main_transparent_draws: buckets
+                    .transparent
+                    .get(&entity.ptr_value())
+                    .into_iter()
+                    .flatten()
+                    .map(|draw| draw.bucket_index)
+                    .collect(),
+            });
+        }
+    }
+    let replay: Vec<_> = queue.drain().collect();
+    let main_transparent_survivors = replay
+        .iter()
+        .copied()
+        .filter(|&i| !arrivals[i].main_transparent_draws.is_empty())
+        .collect();
+    Ok(ShushanRecoveryReplay {
+        eye,
+        arrivals,
+        replay,
+        main_transparent_survivors,
+    })
+}
+
 fn capture_node(
     entity: &ComRc<IEntity>,
     bone_ids: &HashSet<*const c_void>,
@@ -263,6 +534,7 @@ fn capture_node(
             .inner::<radiance::scene::CoreEntity>()
             .user_data::<Pal5SkinAtomicSource>()
             .map(|source| sources.register(&source)),
+        rigid_sort_sphere: rigid_sort_sphere(entity, transform.matrix()),
         main_opaque_draws: draws(&buckets.opaque),
         main_cutout_draws: draws(&buckets.cutout),
         main_transparent_draws: draws(&buckets.transparent),
@@ -316,6 +588,7 @@ mod tests {
                 clump_index: 0,
                 placement: Some(Pal5ClumpPlacementSource {
                     container: Rc::downgrade(&owner.transform()),
+                    skin_in_modelling_space: true,
                     root: Some(Pal5ClumpRootSource {
                         frame_index: 0,
                         authored_local: authored,
@@ -358,6 +631,12 @@ mod tests {
                 object_index,
                 world_bounds,
                 camera_distance_sq,
+                index_count: 0,
+                material: radiance::rendering::MaterialDef::builder(
+                    &shared::programs::PAL4_EFFECT_PROGRAM,
+                )
+                .build()
+                .key(),
             }
         };
         let main = [

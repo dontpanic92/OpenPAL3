@@ -37,13 +37,17 @@ type CasterCandidate = (
 );
 
 fn supports_immediate_alpha(object: &VulkanRenderObject, alpha_ref: Option<u8>) -> bool {
-    let material = object.material();
-    let params = material.params();
     let blend = if alpha_ref.is_some() {
         BlendMode::AlphaBlend
     } else {
         BlendMode::AlphaTest
     };
+    supports_immediate_material(object, blend)
+}
+
+fn supports_immediate_material(object: &VulkanRenderObject, blend: BlendMode) -> bool {
+    let material = object.material();
+    let params = material.params();
     material.key().blend == blend
         && object.follow_up().is_none()
         && params.strict_alpha_coverage.is_none()
@@ -212,31 +216,62 @@ fn reflection_bounds_visible(
 }
 
 fn reflection_height_visible(world_clip_y: Option<f32>, upper: f32) -> bool {
-    world_clip_y.is_none_or(|y| upper + y.abs().max(1.0) * (8.0 * f32::EPSILON) >= y)
+    world_clip_y.is_none_or(|y| reflection_clip_support(y, upper) >= y)
 }
 
-fn aabb_fully_inside((min, max): WorldAabb, frustum: &Frustum) -> bool {
-    frustum.planes.iter().all(|&[nx, ny, nz, d]| {
-        let x = if nx >= 0. { min[0] } else { max[0] };
-        let y = if ny >= 0. { min[1] } else { max[1] };
-        let z = if nz >= 0. { min[2] } else { max[2] };
-        let distance = nx * x + ny * y + nz * z + d;
-        distance.is_finite() && distance >= 0.
-    })
+fn reflection_clip_support(y: f32, height: f32) -> f32 {
+    height + y.abs().max(1.0) * (8.0 * f32::EPSILON)
 }
 
-fn bounds_verdict(outside: bool, inside: impl FnOnce() -> bool) -> Option<bool> {
+fn valid_proof_bounds((min, max): WorldAabb) -> bool {
+    (0..3).all(|axis| min[axis].is_finite() && max[axis].is_finite() && min[axis] <= max[axis])
+}
+
+fn proof_support((min, max): WorldAabb, [nx, ny, nz, d]: [f32; 4]) -> Option<(f32, f32)> {
+    let extreme = |axis: usize, normal: f32| {
+        if normal >= 0. {
+            (min[axis], max[axis])
+        } else {
+            (max[axis], min[axis])
+        }
+    };
+    let (xmin, xmax) = extreme(0, nx);
+    let (ymin, ymax) = extreme(1, ny);
+    let (zmin, zmax) = extreme(2, nz);
+    // Keep the same association as the exact frustum and cascade tests.
+    let low = nx * xmin + ny * ymin + nz * zmin + d;
+    let high = nx * xmax + ny * ymax + nz * zmax + d;
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+fn bounds_verdict(outside: bool, inside: bool) -> Option<bool> {
     if outside {
         Some(false)
     } else {
-        inside().then_some(true)
+        inside.then_some(true)
     }
 }
 
 fn view_bounds_verdict(frustum: &Frustum, clip_y: Option<f32>, bounds: WorldAabb) -> Option<bool> {
-    bounds_verdict(!reflection_bounds_visible(frustum, clip_y, bounds), || {
-        reflection_height_visible(clip_y, bounds.0[1]) && aabb_fully_inside(bounds, frustum)
-    })
+    if !valid_proof_bounds(bounds) {
+        return None;
+    }
+    let (mut outside, mut inside) = if let Some(y) = clip_y {
+        let low = reflection_clip_support(y, bounds.0[1]);
+        let high = reflection_clip_support(y, bounds.1[1]);
+        if !y.is_finite() || !low.is_finite() || !high.is_finite() {
+            return None;
+        }
+        (high < y, low >= y)
+    } else {
+        (false, true)
+    };
+    for &plane in &frustum.planes {
+        let (low, high) = proof_support(bounds, plane)?;
+        outside |= high < 0.;
+        inside &= low >= 0.;
+    }
+    bounds_verdict(outside, inside)
 }
 
 fn bounds_enclose((lo, hi): WorldAabb, (min, max): WorldAabb) -> bool {
@@ -249,16 +284,28 @@ fn bounds_enclose((lo, hi): WorldAabb, (min, max): WorldAabb) -> bool {
     })
 }
 
-fn shadow_bounds_verdict(volume: &CascadeVolume, (lo, hi): WorldAabb) -> Option<bool> {
-    bounds_verdict(!volume.intersects_world_aabb(lo, hi), || {
-        let (light_min, light_max) = crate::math::transform_aabb(lo, hi, &volume.view);
-        light_min.iter().chain(&light_max).all(|x| x.is_finite())
-            && light_min[0] >= -volume.radius
-            && light_max[0] <= volume.radius
-            && light_min[1] >= -volume.radius
-            && light_max[1] <= volume.radius
-            && light_min[2] >= -volume.far
-    })
+fn shadow_bounds_verdict(volume: &CascadeVolume, bounds: WorldAabb) -> Option<bool> {
+    if !valid_proof_bounds(bounds)
+        || !volume.radius.is_finite()
+        || volume.radius < 0.
+        || !volume.far.is_finite()
+        || volume.far < 0.
+    {
+        return None;
+    }
+    let view = volume.view.floats();
+    let (xmin, xmax) = proof_support(bounds, view[0])?;
+    let (ymin, ymax) = proof_support(bounds, view[1])?;
+    let (zmin, zmax) = proof_support(bounds, view[2])?;
+    let radius = volume.radius;
+    let outside =
+        xmax < -radius || xmin > radius || ymax < -radius || ymin > radius || zmax < -volume.far;
+    let inside = xmin >= -radius
+        && xmax <= radius
+        && ymin >= -radius
+        && ymax <= radius
+        && zmin >= -volume.far;
+    bounds_verdict(outside, inside)
 }
 
 struct BoundsAdmissionSample {
@@ -586,6 +633,10 @@ impl TransparentDrawKey {
         )
     }
 
+    fn same_main_phase(&self, other: &Self) -> bool {
+        self.pass() == other.pass() && self.after_water == other.after_water
+    }
+
     fn compare(&self, other: &Self) -> std::cmp::Ordering {
         other
             .depth_writing
@@ -658,16 +709,57 @@ fn order_transparent<T: Clone>(
     }
 }
 
+fn apply_main_transparent_order<T: Clone>(
+    draws: &mut [(TransparentDrawKey, T)],
+    indices: &[usize],
+) -> bool {
+    if indices.len() != draws.len() {
+        return false;
+    }
+    let mut seen = vec![false; draws.len()];
+    for (dst, &src) in indices.iter().enumerate() {
+        let Some((source, _)) = draws.get(src) else {
+            return false;
+        };
+        if std::mem::replace(&mut seen[src], true) || !draws[dst].0.same_main_phase(source) {
+            return false;
+        }
+    }
+    let ordered: Vec<_> = indices.iter().map(|&src| draws[src].clone()).collect();
+    draws.clone_from_slice(&ordered);
+    true
+}
+
 fn closed_replay_span(
-    order: &[usize],
+    order: &[(usize, bool)],
     in_replay_lane: impl FnMut(usize) -> bool,
 ) -> Option<RangeInclusive<usize>> {
-    let mut membership = order.to_vec();
+    let mut membership: Vec<_> = order.iter().map(|&(index, _)| index).collect();
     membership.sort_unstable();
     let span = *membership.first()?..=*membership.last()?;
     // Unknown draws are barriers: preserving only their relative order with
     // one another would still let the attributed packet cross them.
     (membership.into_iter().eq(span.clone()) && span.clone().all(in_replay_lane)).then_some(span)
+}
+
+fn apply_packet_neighbor_order<T: Clone, M: Copy>(
+    draws: &mut [T],
+    metadata: &mut [M],
+    span: RangeInclusive<usize>,
+    order: Vec<(usize, bool)>,
+    mut mark_untested_head: impl FnMut(&T),
+) {
+    let reordered: Vec<_> = order
+        .into_iter()
+        .map(|(i, untested)| (draws[i].clone(), metadata[i], untested))
+        .collect();
+    for (i, (draw, meta, untested)) in span.zip(reordered) {
+        if untested {
+            mark_untested_head(&draw);
+        }
+        draws[i] = draw;
+        metadata[i] = meta;
+    }
 }
 
 fn world_point(world: &Mat44, local: [f32; 3]) -> [f32; 3] {
@@ -1190,7 +1282,7 @@ impl FrameScratch {
                 .is_some_and(|probe| probe(entity, camera, None).is_some())
                 || immediate_probe.is_some_and(|probe| probe(entity, camera, None).is_some());
             let mut allow_shadow = producer_passes.is_none_or(|passes| passes.shadow());
-            let mut scanned_coarse_bounds = None;
+            let mut scanned_local_envelope = None;
             let mut bracket_skin = None;
             if rendering.draw_gated_skinning
                 && let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid())
@@ -1261,8 +1353,7 @@ impl FrameScratch {
                     gpu_bounds,
                 );
                 if wrote_weighted_pose && bounds_admission_samples.is_some() {
-                    scanned_coarse_bounds =
-                        gpu_bounds.map(|(min, max)| crate::math::transform_aabb(min, max, &world));
+                    scanned_local_envelope = gpu_bounds;
                 }
             }
             let first_atomic_draw = self.deferred_atomic_draws.len();
@@ -1354,7 +1445,7 @@ impl FrameScratch {
                         .inner::<SkinnedMeshComponent>()
                         .draw_bounds_for_palette(&palette)
                 {
-                    let coarse = crate::math::transform_aabb(lo, hi, &world);
+                    let coarse = wind_bounds(&world, lo, hi, wind, grass_wind);
                     if bounds_enclose(coarse, exact) {
                         log::info!(
                             "skin bounds bracket sample: object={:p} palette={:p} proof={:?} exact={} coarse={coarse:?} bounds={exact:?}",
@@ -1370,13 +1461,13 @@ impl FrameScratch {
                     mirror_packet.push((entity, vro.clone(), bounds, world, visible));
                 }
                 let admission_sample = if let Some(samples) = &mut bounds_admission_samples
-                    && let (Some(coarse), Some(exact)) = (scanned_coarse_bounds, world_aabb)
+                    && let (Some((lo, hi)), Some(exact)) = (scanned_local_envelope, world_aabb)
                     && vro.weighted_skin_needs_exact_bounds()
                     && let Some(vertices) = vro.weighted_skin_vertex_count()
                 {
                     samples.push(BoundsAdmissionSample {
                         object: vro.clone(),
-                        coarse,
+                        coarse: wind_bounds(&world, lo, hi, wind, grass_wind),
                         exact,
                         vertices: vertices as u64,
                         shadow_bounds: None,
@@ -1743,6 +1834,26 @@ impl FrameScratch {
         crate::perf::gauge("vulkan.render.cutout_draws", self.cutout.len() as u64);
 
         order_transparent(&mut self.transparent, preparer);
+        if view_colors.is_none()
+            && let Some(preparer) = preparer
+        {
+            let mut candidates =
+                self.transparent
+                    .iter()
+                    .map(|(key, draw)| crate::rendering::MainTransparentDraw {
+                        entity_index: key.entity,
+                        entity: source.entity(key.entity),
+                        object_index: match draw {
+                            TransparentDraw::Single(_, meta) => Some(meta.object_index),
+                            TransparentDraw::Atomic(_) => None,
+                        },
+                    });
+            if let Some(indices) = preparer.main_transparent_order(camera, &mut candidates)
+                && !apply_main_transparent_order(&mut self.transparent, &indices)
+            {
+                log::debug!("Rejected main transparent order; retaining fallback order");
+            }
+        }
         for (_, draw) in &self.transparent {
             match draw {
                 TransparentDraw::Single(ro, meta) => {
@@ -2113,10 +2224,14 @@ impl FrameScratch {
         crate::perf::gauge("vulkan.probe.main_immediate_draws", 0);
         let mut candidates = Vec::new();
         let mut identity = None;
-        for (transparent, draws, metadata) in [
-            (false, &self.cutout, &self.cutout_meta),
-            (true, &self.transparent_ordered, &self.transparent_meta),
-        ] {
+        for (bucket, (draws, metadata)) in [
+            (&self.opaque, &self.opaque_meta),
+            (&self.cutout, &self.cutout_meta),
+            (&self.transparent_ordered, &self.transparent_meta),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for (index, (object, meta)) in draws.iter().zip(metadata).enumerate() {
                 let Some(member) = source
                     .entity(meta.entity_index)
@@ -2125,8 +2240,15 @@ impl FrameScratch {
                     continue;
                 };
                 let key = (member.packet, member.count);
-                if identity.get_or_insert(key) != &key
-                    || !supports_immediate_alpha(object, member.alpha_ref)
+                let supported = if bucket == 0 {
+                    member.alpha_ref.is_none()
+                        && supports_immediate_material(object, BlendMode::Opaque)
+                } else {
+                    supports_immediate_alpha(object, member.alpha_ref)
+                };
+                if member.opaque_source != (bucket == 0)
+                    || identity.get_or_insert(key) != &key
+                    || !supported
                     || object.material().params().after_water
                     || candidates
                         .iter()
@@ -2134,7 +2256,7 @@ impl FrameScratch {
                 {
                     return;
                 }
-                candidates.push((transparent, index, member, Rc::as_ptr(object)));
+                candidates.push((bucket, index, member, Rc::as_ptr(object)));
             }
         }
         candidates.sort_unstable_by_key(|&(_, _, member, _)| member.rank);
@@ -2147,15 +2269,13 @@ impl FrameScratch {
             return;
         }
 
-        candidates.sort_unstable_by_key(|&(transparent, index, ..)| {
-            std::cmp::Reverse((transparent, index))
-        });
+        candidates.sort_unstable_by_key(|&(bucket, index, ..)| std::cmp::Reverse((bucket, index)));
         let mut ordered = Vec::with_capacity(candidates.len());
-        for (transparent, index, member, ptr) in candidates {
-            let (draws, metadata) = if transparent {
-                (&mut self.transparent_ordered, &mut self.transparent_meta)
-            } else {
-                (&mut self.cutout, &mut self.cutout_meta)
+        for (bucket, index, member, ptr) in candidates {
+            let (draws, metadata) = match bucket {
+                0 => (&mut self.opaque, &mut self.opaque_meta),
+                1 => (&mut self.cutout, &mut self.cutout_meta),
+                _ => (&mut self.transparent_ordered, &mut self.transparent_meta),
             };
             ordered.push((member, ptr, draws.remove(index), metadata.remove(index)));
         }
@@ -2261,11 +2381,14 @@ impl FrameScratch {
                 })
             };
             let (span, order) = if probe.require_closed_span {
-                let mut order: Vec<_> = packet.into_iter().map(|(i, ..)| i).collect();
+                let mut order: Vec<_> = packet
+                    .into_iter()
+                    .map(|(index, _, untested)| (index, untested))
+                    .collect();
                 if packet_first {
-                    order.push(rigid);
+                    order.push((rigid, false));
                 } else {
-                    order.insert(0, rigid);
+                    order.insert(0, (rigid, false));
                 }
                 let Some(span) = closed_replay_span(&order, in_replay_lane) else {
                     crate::perf::gauge("vulkan.probe.transparent_replay_span_rejected", 1);
@@ -2282,7 +2405,7 @@ impl FrameScratch {
                                 "Closed replay span: index={i} claimed={} eligible={} source={owner:?} \
                                  entity={} program={} blend={:?} depth={:?} split={:?} \
                                  follow_up={} textures={:?} bounds={:?}",
-                                order.contains(&i),
+                                order.iter().any(|&(index, _)| index == i),
                                 in_replay_lane(i),
                                 meta.entity_index,
                                 material.program_spec().desc().id,
@@ -2306,22 +2429,27 @@ impl FrameScratch {
                 let mut order: Vec<_> = span
                     .clone()
                     .filter(|&i| !packet.iter().any(|&(draw, ..)| draw == i))
+                    .map(|i| (i, false))
                     .collect();
-                let Some(slot) = order.iter().position(|&i| i == rigid) else {
+                let Some(slot) = order.iter().position(|&(i, _)| i == rigid) else {
                     return;
                 };
                 let slot = slot + usize::from(!packet_first);
-                order.splice(slot..slot, packet.into_iter().map(|(i, ..)| i));
+                order.splice(
+                    slot..slot,
+                    packet
+                        .into_iter()
+                        .map(|(index, _, untested)| (index, untested)),
+                );
                 (span, order)
             };
-            let reordered: Vec<_> = order
-                .into_iter()
-                .map(|i| (draws[i].clone(), self.transparent_meta[i]))
-                .collect();
-            for (i, (draw, meta)) in span.zip(reordered) {
-                self.transparent_ordered[i] = draw;
-                self.transparent_meta[i] = meta;
-            }
+            apply_packet_neighbor_order(
+                &mut self.transparent_ordered,
+                &mut self.transparent_meta,
+                span,
+                order,
+                |draw| self.untested_alpha_heads.push(Rc::as_ptr(draw)),
+            );
             crate::perf::gauge("vulkan.probe.transparent_packet_draws", count as u64);
             for (name, distance) in [
                 (
@@ -2954,19 +3082,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closed_replay_span_accepts_out_of_order_members_in_one_lane() {
-        assert_eq!(closed_replay_span(&[9, 7, 8], |_| true), Some(7..=9));
+    fn closed_replay_span_preserves_raster_and_metadata_in_both_orders() {
+        for (order, expected, expected_metadata) in [
+            (
+                vec![(3, true), (1, false), (2, false)],
+                ["before", "head", "tail", "rigid", "after"],
+                [0, 3, 1, 2, 4],
+            ),
+            (
+                vec![(2, false), (3, true), (1, false)],
+                ["before", "rigid", "head", "tail", "after"],
+                [0, 2, 3, 1, 4],
+            ),
+        ] {
+            let mut draws = ["before", "tail", "rigid", "head", "after"];
+            let mut metadata = [0, 1, 2, 3, 4];
+            let mut untested_heads = Vec::new();
+            let span = closed_replay_span(&order, |i| (1..=3).contains(&i)).unwrap();
+            apply_packet_neighbor_order(&mut draws, &mut metadata, span, order, |draw| {
+                untested_heads.push(*draw);
+            });
+            assert_eq!(draws, expected);
+            assert_eq!(metadata, expected_metadata);
+            assert_eq!(untested_heads, ["head"]);
+        }
     }
 
     #[test]
     fn closed_replay_span_rejects_unattributed_draws_and_duplicate_claims() {
-        assert_eq!(closed_replay_span(&[9, 7], |_| true), None);
-        assert_eq!(closed_replay_span(&[9, 7, 9], |_| true), None);
+        assert_eq!(closed_replay_span(&[(9, true), (7, false)], |_| true), None);
+        assert_eq!(
+            closed_replay_span(&[(9, true), (7, false), (9, false)], |_| true),
+            None
+        );
     }
 
     #[test]
     fn closed_replay_span_cannot_cross_a_replay_lane_boundary() {
-        assert_eq!(closed_replay_span(&[9, 7, 8], |i| i != 8), None);
+        assert_eq!(
+            closed_replay_span(&[(9, true), (7, false), (8, false)], |i| i != 8),
+            None
+        );
     }
 
     #[test]
@@ -3078,6 +3234,22 @@ mod tests {
             skin_passes(([f32::NAN, 0., 0.], bounds.1), &main, &[], |_| false),
             (true, true)
         );
+    }
+
+    #[test]
+    fn main_transparent_override_cannot_cross_raster_phases_or_partially_apply() {
+        let early = TransparentDrawKey::deferred_atomic((0, 0), 0.0, 0, 0);
+        let late = TransparentDrawKey {
+            after_water: true,
+            ..early
+        };
+        let mut draws = [(early, 'a'), (early, 'b'), (late, 'c')];
+        for invalid in [&[1, 0][..], &[1, 1, 2], &[1, 3, 0], &[1, 2, 0]] {
+            assert!(!apply_main_transparent_order(&mut draws, invalid));
+            assert_eq!(draws.map(|(_, draw)| draw), ['a', 'b', 'c']);
+        }
+        assert!(apply_main_transparent_order(&mut draws, &[1, 0, 2]));
+        assert_eq!(draws.map(|(_, draw)| draw), ['b', 'a', 'c']);
     }
 
     #[test]
@@ -3218,6 +3390,54 @@ mod tests {
     }
 
     #[test]
+    fn invalid_or_overflowing_bounds_proofs_require_exact_fallback() {
+        let bounds = ([2., -1., -3.], [3., 1., -2.]);
+        let mut frustum = Frustum {
+            planes: [[0., 0., 0., 1.]; 6],
+        };
+        let mut volume = CascadeVolume {
+            view: Mat44::new_identity(),
+            radius: 1.,
+            near: 0.1,
+            far: 10.,
+        };
+        for invalid in [(bounds.1, bounds.0), (bounds.0, [f32::INFINITY; 3])] {
+            assert_eq!(view_bounds_verdict(&frustum, None, invalid), None);
+            assert_eq!(shadow_bounds_verdict(&volume, invalid), None);
+        }
+        assert_eq!(view_bounds_verdict(&frustum, Some(f32::NAN), bounds), None);
+        let high = ([0., f32::MAX, 0.], [1., f32::MAX, 1.]);
+        assert_eq!(view_bounds_verdict(&frustum, Some(f32::MAX), high), None);
+
+        assert_eq!(view_bounds_verdict(&frustum, None, bounds), Some(true));
+        frustum.planes[0] = [-f32::MAX, 0., 0., 0.];
+        assert_eq!(view_bounds_verdict(&frustum, None, bounds), None);
+        assert_eq!(shadow_bounds_verdict(&volume, bounds), Some(false));
+        volume.view[0][0] = -f32::MAX;
+        assert_eq!(shadow_bounds_verdict(&volume, bounds), None);
+    }
+
+    #[test]
+    fn proof_envelope_must_include_admissions_wind_padding() {
+        let model = Mat44::new_identity();
+        let frustum = Frustum {
+            planes: [[-1., 0., 0., 5.]; 6],
+        };
+        let exact_local = ([1., 1., -3.], [2., 2., -2.]);
+        let coarse_local = ([0., 0., -4.], [3., 3., -1.]);
+        let exact = wind_bounds(&model, exact_local.0, exact_local.1, None, 4.);
+        let coarse = wind_bounds(&model, coarse_local.0, coarse_local.1, None, 4.);
+
+        assert_eq!(
+            view_bounds_verdict(&frustum, None, coarse_local),
+            Some(true)
+        );
+        assert!(!bounds_enclose(coarse_local, exact));
+        assert!(bounds_enclose(coarse, exact));
+        assert_eq!(view_bounds_verdict(&frustum, None, coarse), None);
+    }
+
+    #[test]
     fn shadow_color_bound_fallback_distinguishes_casters_inside_one_coarse_box() {
         let volume = CascadeVolume {
             view: Mat44::new_identity(),
@@ -3232,6 +3452,50 @@ mod tests {
         assert_eq!(shadow_bounds_verdict(&volume, (inside.0, outside.1)), None);
         assert!(shadow_intersects(Some(inside), &volume));
         assert!(!shadow_intersects(Some(outside), &volume));
+    }
+
+    #[test]
+    fn rotated_shadow_proof_agrees_with_exact_caster_subsets() {
+        let mut view = Mat44::new_identity();
+        view[0][0] = 0.6;
+        view[0][2] = 0.8;
+        view[2][0] = -0.8;
+        view[2][2] = 0.6;
+        let volume = CascadeVolume {
+            view,
+            radius: 5.,
+            near: 1.,
+            far: 12.,
+        };
+        let mut verdicts = [0; 3];
+        for x in -18..=18 {
+            for z in -24..=2 {
+                let (x, z) = (x as f32, z as f32);
+                let bounds = ([x, -1., z], [x + 2., 1., z + 2.]);
+                let proof = shadow_bounds_verdict(&volume, bounds);
+                verdicts[match proof {
+                    Some(false) => 0,
+                    Some(true) => 1,
+                    None => 2,
+                }] += 1;
+                let mut visible = 0;
+                for dx in [0., 1.5] {
+                    for dz in [0., 1.5] {
+                        let min = [x + dx, -0.5, z + dz];
+                        let max = [x + dx + 0.5, 0.5, z + dz + 0.5];
+                        let exact = volume.intersects_world_aabb(min, max);
+                        visible += usize::from(exact);
+                        if let Some(predicted) = proof {
+                            assert_eq!(predicted, exact, "{bounds:?} contains {min:?}..{max:?}");
+                        }
+                    }
+                }
+                if (1..4).contains(&visible) {
+                    assert_eq!(proof, None);
+                }
+            }
+        }
+        assert!(verdicts.into_iter().all(|count| count > 0));
     }
 
     #[test]

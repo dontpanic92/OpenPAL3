@@ -1122,7 +1122,14 @@ impl Pal5ScriptContext {
     }
 
     #[cfg(feature = "agent")]
-    pub(super) fn capture_actor_poses(&self) -> Vec<agent_server::protocol::ActorPose> {
+    pub(super) fn capture_actor_poses(
+        &self,
+    ) -> (
+        Vec<agent_server::protocol::ActorPose>,
+        Option<agent_server::protocol::ShushanRecoveryReplay>,
+        Vec<agent_server::protocol::ShushanMapRigidSource>,
+        Vec<agent_server::protocol::ShushanSkinPacket>,
+    ) {
         let buckets = self
             .scene
             .as_ref()
@@ -1134,7 +1141,7 @@ impl Pal5ScriptContext {
         players.sort_unstable_by_key(|(id, _)| **id);
         let mut npcs: Vec<_> = self.npcs.iter().collect();
         npcs.sort_unstable_by_key(|(id, _)| **id);
-        players
+        let actors: Vec<_> = players
             .into_iter()
             .map(|(&id, entity)| {
                 actor_poses::capture_actor("player", id, None, None, entity, &buckets)
@@ -1149,7 +1156,77 @@ impl Pal5ScriptContext {
                     &buckets,
                 )
             }))
-            .collect()
+            .collect();
+        let recovery_replay = if self.game == GameType::PAL5
+            && self.current_scene_name() == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_RIGID_SOURCE_CAPTURE").is_some_and(|v| v == "1")
+        {
+            let result = self
+                .scene
+                .as_ref()
+                .zip(self.npcs.get(&150))
+                .map(|(scene, npc)| {
+                    let eye = scene.scene.camera().transform().position();
+                    actor_poses::shushan_recovery_replay(
+                        &npc.effects,
+                        [eye.x, eye.y, eye.z],
+                        &buckets,
+                    )
+                });
+            match result {
+                Some(Ok(replay)) => Some(replay),
+                Some(Err(error)) => {
+                    log::warn!("PAL5 Shushan recovery replay capture declined: {error:#}");
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let map_rigids = self.scene.as_ref().map_or_else(Vec::new, |scene| {
+            let eye = scene.scene.camera().transform().position();
+            actor_poses::shushan_map_rigids(
+                scene.shushan_rigid_roots(),
+                [eye.x, eye.y, eye.z],
+                &buckets,
+            )
+        });
+        let skin_packets = self
+            .scene
+            .as_ref()
+            .filter(|scene| !scene.shushan_rigid_roots().is_empty())
+            .map_or_else(Vec::new, |scene| {
+                let eye = scene.scene.camera().transform().position();
+                match actor_poses::shushan_skin_packets(&actors, [eye.x, eye.y, eye.z]) {
+                    Ok(packets) => packets,
+                    Err(error) => {
+                        log::warn!("PAL5 Shushan skin packet capture declined: {error:#}");
+                        Vec::new()
+                    }
+                }
+            });
+        (actors, recovery_replay, map_rigids, skin_packets)
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn capture_recovery_particles(
+        &self,
+    ) -> Vec<agent_server::protocol::ShushanRecoveryParticle> {
+        self.scene.as_ref().map_or_else(
+            Vec::new,
+            shared::openpal5::scene::Pal5Scene::capture_recovery_particles,
+        )
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn capture_map_sprites(
+        &self,
+    ) -> Vec<agent_server::protocol::ShushanMapSpriteSource> {
+        self.scene.as_ref().map_or_else(
+            Vec::new,
+            shared::openpal5::scene::Pal5Scene::capture_map_sprites,
+        )
     }
 
     /// Leader (first party member, falling back to role 1) world position for

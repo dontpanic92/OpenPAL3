@@ -379,6 +379,93 @@ matrices. Expired transform sources are reported as `null`.
 `container_is_actor` distinguishes the captured actor's own transform
 from a different model container even when both matrices match.
 
+For static meshes with a finite authored model sphere, a node also
+reports `rigid_sort_sphere.local_center` and `.world_center`. The world
+center uses the node's published transform and PAL5 rigid-sort arithmetic,
+independently of the last draw buckets. A sphere identifies a possible
+sort input, not a native producer, its arrival order, or replay admission.
+Set `YAOBOW_PAL5_RIGID_SOURCE_CAPTURE=1` before loading a scene to also
+record `rigid_sort_sphere.source` for non-billboard rigid DFF frames
+with one serialized source atomic. It reports the file's clump, atomic,
+frame, and geometry indices and both authored flag words
+(`authored_flags` and `authored_secondary_flags`), not the live flags
+assigned by the native effect manager. An omitted secondary word in an
+older capture is unknown, not zero. Separate instances can share these
+file indices.
+
+On original PAL5 `sn_shushan`, the same flag can also add
+`shushan_recovery_replay` to a paused snapshot. It lists the seven
+attributed live mounted-effect arrivals, their reconstructed replay
+order, and its projection onto the last main transparent bucket.
+Both order lists index `arrivals`. An unrecognized or inactive block
+is omitted. This is diagnostic only and does not change rendering.
+
+The same flag adds `shushan_map_rigids` for the seven authored roots
+attributed to the leading Shushan rigid lane. Roots are listed in
+serialized map order, not queue arrival order. A root that could not
+be loaded remains in the list with `loaded: false`. Loaded roots report
+static meshes, their current frame origins, available sort spheres and
+candidate distances, and matching last main transparent bucket draws.
+The list includes meshes that are not native replay producers; missing
+metadata or an empty bucket list does not establish native admission.
+
+For the same fixture, `shushan_skin_packets` reports candidate keys
+for NPC handle 201 and player role 2 in native arrival order. It uses
+their live container transforms and checks for the two known actor
+clumps and identity modelling roots; it does not use posed bounds.
+The immediate and replay lists are reference callback candidates for
+the qualified ordinary stock-clone layout, not actual Vulkan draws.
+The field is omitted if either source or placement is unsupported.
+
+With `YAOBOW_PAL5_SHUSHAN_RECOVERY_PARTICLE_PROBE=1`, the paused snapshot
+also includes `shushan_recovery_particles` while that probe has active or
+draining groups. Each emitter reports its world origin, visibility, live
+particle count, and whether it is still emitting. `main_draws` lists its
+entries in the last paused Vulkan main buckets, including the selected
+material's blend, depth and cull modes and the active index count. On
+Vulkan the mounted probe draws six indices per live particle. An empty
+list on an active, visible emitter means no main-bucket admission at
+that camera; it does not mean the emitter has stopped. When supported,
+`cull_sample` reports the backend object's transformed vertex AABB and
+whether it intersects the current main frustum. The bound can include
+unused vertex slots; it is not an authored emitter envelope or a
+retail particle bound. This is
+main-bucket evidence, not proof of device execution, pixel parity or
+retail replay membership.
+
+With `YAOBOW_PAL5_SHUSHAN_MAP_SPRITE_CAPTURE=1`, original PAL5
+`sn_shushan` also reports `shushan_map_sprites` in authored record
+and attachment order, before Vulkan frustum filtering. `appends`
+reports the authored queue selector (`null` if unrecognized);
+`emitter: null` identifies a source that did not create an emitter.
+An instantiated emitter reports its frame origin, live count,
+visibility, candidate retail distance for live sorted submissions,
+and matching indices in the last Vulkan main transparent bucket.
+It also reports `main_draws` and `cull_sample` as for mounted
+emitters, including admitted blend, depth, cull and index count.
+An empty bucket list alone does not disqualify a replay producer.
+The diagnostic does not change rendering or qualify particle timing.
+In the same original PAL5 fixture, the separate
+`YAOBOW_PAL5_SHUSHAN_SPRITE_TIMING_PROBE=1` opts node 64 / particle 2182
+into the retail once-per-update burst schedule so its live sort key can
+be audited. It does not enable production sorting.
+
+`YAOBOW_PAL5_SHUSHAN_APPEND_PTANK_PROBE=1` opts the 12 attributed
+original-PAL5 Shushan map appends into the same raster control as the
+mounted PTanks: six indices per live particle, `LESS_OR_EQUAL` without
+depth writes, and the retail-facing triangle winding and back cull.
+The source must still be authored as a direct additive append.
+This changes probe raster and index count, not timing or queue order;
+it has no effect on PAL5Q or when disabled.
+
+The agent returns the captured inputs, not an assembled mixed replay.
+The `yaobow` integration test `shushan_replay` reconstructs the scoped
+70-entry queue offline from saved original PAL5 Shushan snapshots. Its
+expected output includes the arrival order, the projection onto Vulkan
+transparent bucket indices, and holes between the first and last
+claimed indices. This projection does not qualify those commands for
+movement or establish material parity.
+
 On windowed Vulkan, `main_opaque_draws`, `main_cutout_draws`, and
 `main_transparent_draws` link an actor node to the corresponding bucket
 in the last paused main view. `bucket_index` is the zero-based
@@ -510,6 +597,16 @@ draws retain their posed bounds and per-instance data, but use the
 traced order and immediate depth, alpha-test, and blend state. Incomplete
 or unsupported sets keep the legacy buckets. The
 `vulkan.probe.main_immediate_draws` gauge reports the staged count.
+
+`YAOBOW_PAL5_SHUSHAN_MAIN_IMMEDIATE_PROBE=1` applies the same
+complete-block control at the original PAL5 `sn_shushan` role-2
+fixture. It is independent of sprite and queue probes and does not
+reorder or qualify NPC callbacks.
+
+`YAOBOW_PAL5_SHUSHAN_COMBINED_IMMEDIATE_PROBE=1` selects the larger
+fixture instead: two attributed NPC 201 draws followed by the same
+ten player draws. It is opt-in and stages nothing unless the entire
+block is admitted with the expected source materials.
 
 `projectile_socket_reads` and `light_anchor_reads` count two explicitly
 instrumented world-transform reads on registered mirrored frames.

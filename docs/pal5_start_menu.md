@@ -82,7 +82,7 @@ Yaobow tests reflected world bounds against the mirrored camera even when the ma
 
 Rigid PAL5/PAL5Q map props cache their transformed submesh bounds in a spatial tree. The main camera, mirrored camera, and each shadow volume query it independently before the existing per-draw tests. Prop changes refresh the bounds; animated, billboard, wind-deformed, and unbounded draws stay on the ordinary path. The tree does not merge draw calls or change distance cutoffs, materials, or shadow quality.
 
-Retail PAL5 and PAL5Q both recurse over four children in exterior spatial traversal (`0x6fa729` → `0x6fa2e0`, `0x6fc1cb` → `0x6fbda0`). Their node tests call the camera sphere test (`0x6faae1` and `0x6fc581` → `0x457950`). This is separate from NPC draw admission: both NPC producers can test an actor sphere before calling the draw routine (`0x7e8637` → `0x7adc00`, `0x813628` → `0x7b34b0`). In PAL5Q the main pass and water reflection call the same NPC producer (`0x857381` and `0x85d436` → `0x813570`), with pass-specific branches; main-view rejection alone does not establish that a role is rejected in reflection or shadows.
+Retail PAL5 and PAL5Q both recurse over four children in exterior spatial traversal (`0x6fa729` → `0x6fa2e0`, `0x6fc1cb` → `0x6fbda0`). Their node tests call the camera sphere test (`0x6faae1` and `0x6fc581` → `0x457950`). This is separate from NPC draw admission: both NPC producers can test an actor sphere before calling the draw routine (`0x7e8637` → `0x7adc00`, `0x813628` → `0x7b34b0`). In PAL5Q the main pass and water reflection call the same NPC producer (`0x857381` and `0x85d436` → `0x813570`) with the active camera; the water reflection passes zero for the producer's branch argument. Main-view rejection alone does not establish that a role is rejected in reflection or shadows.
 
 The exterior node's bound at `+0x20` is two XYZ corners. Both titles
 construct a sphere from their midpoint and half-diagonal length and add
@@ -101,10 +101,896 @@ the pre-gate insertion instead of ordinary insertion (PAL5
 insertion takes XZ from the record's `+0x44` XYZ, substitutes the
 node's vertical midpoint for Y, and checks containment against the
 node box at `+0x08` before appending (PAL5 `0x778ab0`–`0x778b44`,
-PAL5Q `0x77aa70`–`0x77ab04`, common containment `0x4759b0`). The
-authored source of `0x80` is not established. This is a bypass for
-records at the visited node, not for the whole subtree: a rejected
-parent still prevents descent to its children.
+PAL5Q `0x77aa70`–`0x77ab04`, common containment `0x4759b0`). This is
+a bypass for records at the visited node, not for the whole subtree:
+a rejected parent still prevents descent to its children.
+
+The bypass tests the **primary live DFF atomic extension word**, not
+a NOD flag (getters PAL5 `0x698d60`, PAL5Q `0x699fb0`). Authored
+`g/G` in the bracketed tag parser sets this primary `0x80`; `y/Y`
+sets `0x80` in the second word and is not this bypass (PAL5
+`0x55e3ec`–`0x55e412`, `0x55e5e8`–`0x55e610`; PAL5Q
+`0x55eb3c`–`0x55eb62`, `0x55ed38`–`0x55ed60`). The setup
+aggregates frame and material User Data tags into the atomic extension
+(PAL5 `0x55e830`–`0x55e920`; PAL5Q `0x55ef80`–`0x55f070`).
+These are authored inputs to the live word, not a guarantee that every
+loaded atomic retains its authored flags unchanged.
+
+Registration walks the clump's intrusive atomic list in link order
+(PAL5 `0x6bcca0`, PAL5Q `0x6be730`). The registration loop skips
+atomics whose primary word has `0x80000000`. While the shared
+insertion-success flag is clear, the current atomic selects either
+the pre-gate insertion (`0x80` set) or ordinary insertion. After
+either attempt succeeds, later atomics cannot reinsert the same
+record in this scan (PAL5 `0x7722c8`–`0x77233b`; PAL5Q
+`0x774288`–`0x7742fb`). In particular, OR-ing `g/G` across the whole
+model would let a later atomic override an earlier successful ordinary
+insertion, which retail does not do.
+
+The same registration function also looks up an XZ grid cell while
+the shared flag is clear. It writes the tree ID and cell ID to the
+record and records the model ID, but the grid lookup sets only the
+function's local return value, not the shared atomic-insertion flag
+(PAL5 `0x7721fd`–`0x772279`; PAL5Q `0x7741bd`–`0x774239`).
+The grid lookup uses half-open outer bounds and advances an axis
+index only when the coordinate is strictly greater than that cell's
+upper edge (PAL5 `0x771e10`–`0x771f9e`; PAL5Q `0x773dd0`–`0x773f5e`).
+It is not a substitute for the atomic-dependent insertion.
+
+Ordinary insertion first tests the record's XZ placement against
+the partition box with Y set to the box midpoint. On a hit it expands
+the node's content box with both record corners plus placement. It
+appends to the current node's `+0x4c` list if the node is terminal or
+the record exceeds either horizontal half-span. Otherwise it tries
+children 0 through 3, stopping on the first successful insertion
+(PAL5 `0x7784b0`–`0x778681`; PAL5Q `0x77a470`–`0x77a641`).
+This is **tree construction**, not the later per-camera walk.
+
+On the synchronous cold-import path for NOD v9+, the reader visits
+serialized `0xd4` rows in file order. A row with a successfully created
+model appends the world record and calls spatial registration inline
+before the reader advances (PAL5 `0x77b1a4`–`0x77b1bb`,
+`0x758b72`–`0x758b89`; PAL5Q `0x77d164`–`0x77d17b`,
+`0x75abd2`–`0x75abe9`). This establishes order within one file on this
+path, not ordering across separately registered trees or other load paths.
+
+The spatial record copies the NOD row's `+0xa0` minimum and `+0xac`
+maximum into its `+0x20` and `+0x14` corners, respectively, and copies
+the row's `+0x64` translation into `+0x44` (PAL5
+`0x758a42`–`0x758a9d`, `0x757044`–`0x75708b`; PAL5Q
+`0x75aaa2`–`0x75aafd`, `0x759134`–`0x75917b`). Ordinary insertion
+adds translation to the authored corners; it does not rotate them or
+rescale them again. A read-only check of the shipped Shushan NODs
+found ordered finite corners in all 111 PAL5 and 68 PAL5Q rows,
+including degenerate boxes in PAL5. The per-record camera test reads
+a **different** field, the sphere at record `+0x04`: initialization
+tries the model sphere first and, if its radius is smaller than one,
+uses the translated NOD midpoint and half-diagonal instead
+(PAL5 `0x7570d0`–`0x757213`, `0x6fa3e4`–`0x6fa3ef`; PAL5Q
+`0x7591be`–`0x759303`, `0x6fbe85`–`0x6fbe90`).
+
+Spatial registration iterates the registered tree list with one shared
+insertion-success flag. If no tree inserts the record on the first
+pass, it retries in tree-list order using the clump frame's world
+translation for the grid and containment lookups while keeping the
+NOD geometry inputs for content bounds. This fallback skips primary
+`0x80000000` atomics but uses ordinary insertion, not the `g/G`
+bypass; it stops at the first successful tree (PAL5
+`0x700f70`–`0x701092`, `0x772360`–`0x772484`, `0x7786e0`;
+PAL5Q `0x702990`–`0x702ab2`, `0x774320`–`0x774447`,
+`0x77a6a0`; shared frame matrix getter `0x45d7c0`).
+
+**Partition construction and tree order.** The cold loader creates
+the sector's tree from its `.mp` before importing the NOD. The `.mp`
+header supplies the signed dimension factors at `+0x1c` and `+0x20`
+and the world unit at `+0x2c`. The horizontal sector span is their
+product. X/Z root minima are the sector coordinates passed by the
+loader times that span; the maxima add one span. The sector loader
+passes Y origin zero, and the root's height is five world units in
+the header's scale (PAL5 `0x78433d` → `0x77b4e0`, `0x77b640`–`0x77b695`
+→ `0x700660` → `0x76f5a0`; PAL5Q `0x78633d` → `0x77d4a0`,
+`0x77d600`–`0x77d655` → `0x702080` → `0x771560`). The nominal grid
+width is the product of the dimension factors divided by the second
+factor. The builder chooses the smallest depth whose power of two
+reaches that width, then splits X/Z at each midpoint, keeping the
+entire Y interval. The child order is low X/low Z, high X/low Z,
+low X/high Z, high X/high Z. Each child's initial content box is a
+copy of its partition box, not an empty union of resident props.
+The node constructor marks it terminal; the split clears that flag
+only below the target depth (PAL5 `0x6ff0f4`, `0x6fb190` → `0x7000a0`;
+PAL5Q `0x700bc4`, `0x6fcc30` → `0x701b10`).
+A header-only check in both Shushan installations and all four
+Prequel Mingzhou sectors gives span 5120, Y range 0–100, and depth 4.
+These are derived fixture values, not renderer constants.
+
+The tree registry does **not** order by sector coordinate, tree ID,
+or an insertion ordinal. It inserts the newly allocated tree pointer
+itself as the key in an ordered container (PAL5 `0x7006ea`–`0x700758`;
+PAL5Q `0x70210a`–`0x702178`). The key comparator is unsigned address
+less-than (PAL5 `0x704510`–`0x704549`; PAL5Q
+`0x705f30`–`0x705f69`). Registration and the main camera walk use the
+same iterator order, from the first key through in-order successors
+(PAL5 `0x700fac`–`0x701000`, `0x78a083`–`0x78a0cf`; PAL5Q
+`0x7029cc`–`0x702a20`, `0x78c0d3`–`0x78c11f`, successor
+`0x705d00`).
+
+**Sector creation order is not tree traversal order.** The synchronous
+scene-load callers (`0x80cacb` / `0x83f1bb`) enter `0x7846f0` /
+`0x7866f0`. This loader uses increasing file X in the outer loop and
+increasing file Z in the inner loop, bounded by the map dimensions at
+`+0x180` and `+0x184`. For each tile it tries the loose `.mp`, falling
+back to the packed member when the loose file cannot be opened; both
+success paths pass the same file coordinates to the sector constructor
+(`0x784842`–`0x7849f4` / `0x786842`–`0x7869f4`). The temporary
+coordinate subtraction by the selected sector at loader-object `+4/+8`
+is not what these constructor calls pass. This establishes the sequence
+of synchronous creation requests, not their returned addresses.
+
+The registered root is a fresh `0x128`-byte allocation (`0x7006ef` /
+`0x70210f`). The paired C++ allocation wrappers (`0x8f1390` /
+`0x93da90`) reach Win32 `HeapAlloc` (`0x92f7be` / `0x97c45e`) using
+the CRT heap handle initialized by `GetProcessHeap` (`0x945be3` /
+`0x992883`). There is no sector-order index or dedicated root pool on
+this path. Both binaries retain staged loading code, but the paired
+periodic scheduler unconditionally returns: `xor eax,eax` and the
+immediately following `je` at `0x785a6c` / `0x787a6c` jump past the
+entire body to the epilogue. Its unreachable interior contains the
+only located call to the staged root allocator (`0x785dc5` /
+`0x787dc5`). That allocator would allocate and initialize a
+`0x128`-byte tree before publishing the job to a worker
+(`0x7864d9`–`0x7865d0` / `0x7884d9`–`0x7885d0`). The worker callback
+receives that same root and prepares it in place (`0x786815` /
+`0x788815`); that call is not a registry insertion. The separate
+radius-one synchronous loader bodies (`0x785040` / `0x787040`) have
+no located direct or literal-pointer references. Do not model worker
+completion as a source of active tree order for the traced retail
+scene-load path.
+
+Retirement also separates marking from freeing. The scene cleanup
+calls at `0x80ed55` / `0x841445` enter `0x7004f0` / `0x701f10`,
+zero the pointer-keyed entry's value and ultimately mark the tree at
+`+0x11c`; that function does not free the root. The separate removal
+path (`0x7007d0` / `0x7021f0`) erases the registry entry and then
+calls the deleting destructor (`0x704550` / `0x705f70`). Staged-job
+cleanup can also delete a pending root directly (`0x7857b6` /
+`0x7877b6`). The root destructor returns the allocation to the process
+heap via `HeapFree` (`0x92f768` / `0x97c408`). These are concrete
+sources of heap history; the binaries do not establish which addresses
+were reused in any particular recorded run.
+
+Authored `.mp`/`.nod` data therefore cannot specify exact retail
+cross-tree order even when synchronous creation order is known. Do
+not copy captured addresses or use Yaobow pointers as a cross-engine
+surrogate. A single registered tree avoids this dependency; a multi-tree
+scope requires proof that varying root order preserves first-success
+registration and the relevant queue result, including off-view key
+writes. The early direct list has no sort to erase input-order changes
+and needs its own proof.
+
+Main collection and dispatch are separate calls. The outer world
+walk clears the prop manager's vector at `+0x10` once
+(`0x7596e0` / `0x75b5e0`). Each tree clears its own `+0x110`
+scratch list, traverses, then appends that list in index order to
+the shared vector (`0x759710` → `0x73fd20` /
+`0x75b610` → `0x741e30`). The append writes at the current
+count and increments it; it does not sort or deduplicate.
+After the last tree, the next main render-loop call
+(`0x82240d` → `0x759140` / `0x857314` → `0x75afb0`)
+reads the shared vector in index order and calls record virtual
+`+0x20` for each eligible entry. In this main consumer PAL5
+skips model ID 29001; PAL5Q skips 29001–29100 inclusive.
+None of the four authored Mingzhou NOD files has an ID in the
+excluded range. Capture the shared vector after collection and
+the current record at manager `+0x24` during dispatch to separate
+tree-order changes from changes in the record or model callbacks.
+
+**Single-tree prop admission.** One tree fixes the inter-tree order,
+but a depth-first walk with a sphere test alone does not reproduce
+its candidate stream. The retail walker has two distinct output
+lists. The tree wrapper clears `tree +0x110`, passes it as the third
+argument, and concatenates only that list into the world model
+roster. The pre-gate and ordinary model lists append there. The
+terminal node's separate `node +0x44` entry is camera-tested and
+appended to the second argument (`tree +0x0c`); it is not an extra
+world model to emit between the node's ordinary records and the next
+sibling (PAL5 `0x76fe62`–`0x76feee`, `0x6fa5e8`–`0x6fa6f5`;
+PAL5Q `0x771e22`–`0x771eae`, `0x6fc08a`–`0x6fc197`).
+
+After an ordinary record passes the six-plane sphere test, a nonzero
+live record field at `+0x394` enables a second test on just camera
+frustum plane index 1. In that case the signed plane distance must
+be at most `-0.1f * radius`. This is an actual candidate-list reject,
+not the sort depth or a tighter sphere used throughout the walk
+(PAL5 `0x6fa3ef`–`0x6fa4b8`; PAL5Q `0x6fbe90`–`0x6fbf5a`;
+shared six-plane routine `0x457950`).
+
+Cold model initialization zeros `+0x394`, then sets it if any of the
+first 16 live atomics in clump link order has **secondary** bit
+`0x1000`. The bracketed User Data tag `?` sets that bit; it is
+independent of primary `g/G`. In particular this is a capped
+any-match scan, not the first-success scan used for spatial
+insertion. Use the resulting live flag (or derived authored flags
+with verified live order and no overrides), not a map or role
+allowlist (PAL5 `0x756bf5`, `0x757715`–`0x757777`, `0x698d40`,
+`0x55e6a8`–`0x55e6c3`; PAL5Q `0x758ce5`,
+`0x759776`–`0x7597d7`, `0x699f90`, `0x55edf8`–`0x55ee13`).
+
+The authored Shushan inventory resolves every cold NOD row through
+its own title's role directory and DFF. Applying the frame and
+material User Data lookup to **all** serialized atomics, not just
+16, found no bracketed `?` tag: 111/111 rows, 38 distinct role IDs
+and 703 atomics in PAL5; 68/68 rows, 25 distinct role IDs and 90
+atomics in PAL5Q (atomics counted per distinct role ID). This
+eliminates authored `?` for these static props regardless of the
+live link order. It does not certify script-created models or a
+runtime override of an atomic's secondary extension word.
+
+Another branch, gated by settings bytes `+0x9c`, `+0x40` and the
+world traversal mode byte `+0x1e`, can update record `+0x318`
+bit `0x1`. It takes the large-X-extent branch when the difference
+between the two bounds returned by the record's virtual `+0x18`
+exceeds `150.0f`; otherwise it queries a visibility table using
+the current grid state. The query checks up to five nonnegative
+record indices at `+0x398`. A large extent or a positive query
+clears bit `0x1` unless bit `0x100` protects it; a negative query
+sets bit `0x1`. All these branches still append the record to
+`tree +0x110`. In contrast, the optional visibility query in the
+terminal branch can suppress the append to the *other* list
+(PAL5 `0x6fa4be`–`0x6fa5ef`, `0x758070`, `0x707fc0`;
+PAL5Q `0x6fbf60`–`0x6fc091`, `0x75a0d0`, `0x7099e0`).
+Do not treat the visibility query as a model-list filter. The
+ordinary record's virtual `+0x20` callbacks (`0x756c40` / `0x758d30`,
+vtables `0x977018` / `0x9c5220`) gate main dispatch on live opacity
+strictly above `0.01f`. Their base helpers also require the model and
+its `+0x1c` pointer, forward the opacity, and pass a flag based on
+record state `+0x314 > 1` into the clump draw
+(`0x735970` → `0x53a6e0` / `0x7373c0` → `0x53ae20`).
+Neither directly reads the transient bit `0x1`. The record update
+that prepares the state tests `0x10000` for initialization and
+`0x100` for the protected branch, not `0x1` (PAL5
+`0x7581a5`–`0x7583c6`; PAL5Q `0x75a205`–`0x75a459`).
+This rules out a direct ordinary main-prop submission gate on the
+visibility bit in these routines. The ordinary tick does use that
+bit to fade the record, which can later affect admission and
+queue routing (see below). A cold
+NOD tree reconstruction still needs the successfully loaded live
+clumps and their registration flags, followed by the live opacity
+and clump-draw state, before comparing arrivals.
+
+**Shushan held-out root prefix.** An offline structural reconstruction
+uses the shipped `.mp` partition and cold NOD row order, resolves each
+row to its DFF clump, and applies the first eligible atomic's authored
+`^` exclusion and `g/G` bypass. The native registration scan requests
+up to 256 atomics (PAL5 `0x772286`–`0x77229c`; PAL5Q
+`0x774246`–`0x77425c`). The reference does not assume which of the
+fresh-stream or one-clone paths built a live model: it tries both
+reverse and forward serialized order. All 111 PAL5 and 68 PAL5Q
+rows place inside the root without the frame-position fallback under
+these inputs. Both atomic orders yield identical list membership,
+node paths, and structural traversal order in each title. The root
+pre-gate list contains five PAL5 rows and 15 PAL5Q rows. These are
+authored predictions, not live registration counts; this pass does
+not rebuild expanded node bounds or apply the ordinary camera gates.
+
+The five predicted PAL5 root pre-gate node IDs, in order, are
+`65, 69, 67, 68, 70`. Only after building the structural prediction,
+join the first five rigid queue arrivals to unique NOD translations
+using their captured `sphereLtm` translation. The exact prefix
+matches in 166 complete main flushes across seven retained captures.
+Two attaches with 62 arrivals and 70 drained entries lack the
+prefix and are excluded as incomplete, not counted as matches.
+These captures all share the same eye `(4403, 86, 2654)`; they
+establish repeated agreement for one PAL5 fixture, not multiple
+views. Prequel's prediction and PAL5's ordinary subtree survivors
+are not qualified by this check. Do not publish this root prefix
+alone as a production alpha stream: ordinary records and later
+producers can still publish keys and affect queue order.
+
+**Ordinary subtree, before per-record admission.** Extend the
+structural reference by starting each content box at its partition
+box and expanding the destination node *and every ancestor* with the
+ordinary record's two NOD corners plus its placement. The root
+pre-gate list does not expand those boxes. At the retained PAL5
+camera and main traversal mode 0 (PAL5 `0x8223f8`–`0x822401`,
+PAL5Q `0x8572ff`–`0x857308`), the camera-derived six-plane reference
+visits 65 nodes and passes 41. The closest visited node-test
+boundary is about 2.07 world units away. The boxes expand in
+56 of 341 PAL5 nodes and 33 of 341 PAL5Q nodes. The resulting
+ordinary **candidates**, in traversal order, are:
+
+- PAL5: `26, 1, 45, 76, 2, 43, 77, 30, 27`.
+- PAL5Q, evaluated at that same PAL5 camera: `1, 76, 2, 77`.
+
+The independently attributed PAL5 building (node 1, arrivals 5–7)
+and marker (node 43, arrival 8) survive this coarse gate in the
+observed relative order. This neither predicts the exact draws
+from each prop nor accounts for the native rejection or immediate
+rendering of intervening candidates. The fixture camera gives the
+same coarse output with partition-only bounds, but that is not an
+equivalence: translating the probe eye 250 units along its right
+basis, with direction and projection fixed, loses PAL5 node 4
+if expansion is omitted. This is a synthetic geometry witness,
+not a second retail capture.
+
+**Source of the ordinary record sphere.** Both cold initializers
+request a clump sphere before applying the fallback at radius
+strictly below `1.0f` (PAL5 `0x7570ce`–`0x7570f2`; PAL5Q
+`0x7591c4`–`0x7591e2`). The clump helper enumerates up to 256 live
+atomics in link order and folds their **world** spheres from
+`0x42dcb0`. It does not filter this scan by the atomic flags used
+for tree insertion. That getter uses the live local sphere cache,
+refreshing a dirty morph sphere and the world cache as needed;
+the world radius uses the longest live frame basis vector unless
+the matrix flags take the unit-length shortcut. The clump fold
+copies the first sphere, then uses the ordered enclosing-sphere
+update, including retail's strict containment and near-coincident
+branches. A live model flag at `+0x74` adds a final transform:
+transform the merged center by model matrix `+0xc8` and multiply
+the radius by the length of the transformed normalized diagonal,
+not by that matrix's longest basis vector (PAL5 `0x508300` →
+`0x50f930`; PAL5Q `0x5088a0` → `0x510020`; shared atomic world
+sphere `0x42dcb0`–`0x42de5f`). The ordered fold and optional
+matrix path are why local DFF morph sphere zero, a union of
+NOD boxes, and the transparency sort point are not interchangeable
+with the live record sphere. Exact per-record admission still needs
+those live initialization inputs or a verified reconstruction.
+
+**Cold authored sphere check.** The cold model setup scales the
+clump root's existing frame before post-appending NOD rotations in
+Y, X, Z order and then translation (PAL5 `0x757580`–`0x757667`;
+PAL5Q `0x759670`–`0x759757`). Do not discard the DFF root's
+authored translation. An offline reconstruction for the nine/four
+ordinary candidates follows the authored frame hierarchy, uses
+the single rigid morph target in each atomic, then folds the first
+256 world spheres. It evaluates both serialized and reversed live
+order assumptions and takes the translated NOD fallback below
+radius 1. This is the base cold state without the optional model
+correction or runtime changes; the native model constructor
+initializes the correction flag clear (`0x50a041` / `0x50a731`).
+
+At the retained PAL5 camera, both order assumptions admit ordinary
+nodes `26, 1, 76, 2, 43, 77, 27` and reject `45, 30`. Evaluated
+with that same camera, PAL5Q admits `1, 76, 2, 77` in both orders.
+Nodes 76 and 77 use the NOD fallback in both releases. The
+nearest predicted ordinary-record test to the boundary is over
+30 world units away in each reconstruction. This does not make
+the sphere fold order-independent: PAL5's building at node 1 has
+320 authored atomics, so the two capped inputs predict signed
+plane margins of approximately -231 and -174, respectively. Neither
+reaches the rejection boundary in this view.
+
+Held-out PAL5 atomics at arrivals 5–7 independently validate the
+node 1 transform: all basis components match, and each reconstructed
+world origin is within `0.001` units of the native capture. The
+animated node 43 marker's basis also matches, but its captured Z
+is about 2.05 units beyond the cold authored origin. That placement
+is not an exact live sphere check. The ordinary candidate list is
+therefore a prediction plus a partial capture join, not a census
+of live admissions or atomic submissions; PAL5Q has no comparable
+held-out ordinary-prop trace at this camera.
+
+**From an admitted record to a rigid arrival.** The ordinary main
+record callback reaches PAL5 `0x53a6e0` → `0x506270` and PAL5Q
+`0x53ae20` → `0x506800`. Descriptor word `+0x08` or `+0x18` must
+equal 1 for the standard clump branch. This branch runs the skin
+path, the separate `+0x44` path when requested by the caller, then
+the rigid loop, and recurses into linked child models at `+0x230`.
+Do not treat the alternate descriptor branches as the same
+producer. The PAL5 clump selector can pick an alternate live model
+through `+0x1c4` (`0x507450`); a reused model is also not a fresh
+stream-and-clone input.
+
+The rigid loop reads model `+0x28` in index order (`0x5094c0` /
+`0x509bb0`), not the capped sphere array. Its collector walks live
+clump links and appends eligible atomics (`0x507b78` → `0x50f870`,
+`0x508118` → `0x50ff60`). Ordinary mode rejects primary mask
+`0xc00c803f`, and the collector additionally excludes `l/L`
+(`0x00100000`), which belongs to the separate `+0x44` list. The
+alternate mode tests primary `0x80000000` instead. A model with
+`+0x74` set dispatches a separate path before this loop. In the
+loop, secondary `<` (`0x400`) saves the current atomic at manager
+`+0xfc` and exits the **whole rigid loop**, before the current
+atomic's ordinary callback and before updating model `+0x60`.
+Do not skip just that atomic and continue. Secondary `u/U`
+(`0x2`) adds to a separate collection and continues. Primary `&`
+(`0x08000000`) requests atomic fade target `1.0f` before the
+ordinary callback (`0x509525`–`0x5095f5`,
+`0x509c15`–`0x509ce5`). Neither `<` nor `&` occurs among the
+projected ordinary-list atomics at the retained Shushan view in
+either title; adding these branches leaves the prediction intact.
+
+The ordinary callback (`0x53a710` / `0x53ae50`) rechecks primary
+eligibility. Secondary `o/O` (`0x8`) then wins over the sorted
+test: it appends the atomic to manager `+0x11c`, whose separate
+drain draws directly in list order and clears the list
+(`0x53a970` / `0x53b0b0`, called at `0x822340` / `0x857247`).
+Otherwise, primary `*` (`0x04000000`), a nonnull live particle
+emitter list, or live opacity below `0.99f` takes ordinary
+sorted insertion (`0x53a890` / `0x53afd0`). With none of those
+conditions and finite opacity at or above the threshold, the
+callback draws immediately. Both threshold operands contain
+`0x3f7d70a4`. The shared `0x4917c0` reads the atomic's plugin slot
+registered as `0x130` at `0x491070`; it does not inspect texture
+alpha, material blend mode, or the number of particle draw calls.
+The slot starts null and the particle stream reader can populate
+it. The opacity getter reads the live atomic extension, not the
+authored material alpha.
+
+**Record fade and atomic opacity are distinct.** The ordinary NOD
+constructor starts record `+0x31c` at `1.0f` and `+0x318` at
+`0x10000` (`0x756ba0` / `0x758c90`). The tick calls virtual
+`+0x74` with frame delta, before refreshing the distance at
+`+0x310` and running `+0x78` state selection
+(`0x756e46`–`0x756f41`, `0x758f36`–`0x759031`). The fade
+step at `0x737db0` / `0x739800` tests either low bit of `+0x318`.
+With one set, a positive opacity steps down at 2 per second and
+snaps to zero at or below `0.01f`. Otherwise bit `0x10`, if set,
+steps toward the requested `+0x320` value at 5 per second,
+clamping at the target. Without those flags, opacity below one
+steps up at 2 per second and snaps to one at or above `0.99f`.
+The constants are identical in both executables. Thus a visibility
+query that only sets bit `0x1` can indirectly change later queue
+arrivals, without removing that record from the current tree list.
+Recomputing a camera's tree walk alone does not reproduce this
+history-dependent state.
+
+**Prop draw-state hysteresis.** In both titles the ordinary record's
+`+0x78` method (`0x758110` / `0x75a170`) compares the cached 3D
+distance at `+0x310` against a per-model limit. The distance comes
+from the record translation at `+0x44` and the selected camera
+frame position (`0x756eb5`–`0x756f2e` / `0x758fa5`–`0x75901e`),
+not from an atomic sort point. The limit multiplies model descriptor
+`+0x48` by the truncated product of `VisibleRange`, `0.01f`, and
+the current map distance scale. Prequel's regular map load reads
+`VisLenScale` into `+0x34c`, defaults zero to 5000, and copies
+it to the live range input (`0x730f0e`–`0x730f40`, `0x854f6f`–
+`0x854f7d`, `0x76acc0`; PAL5 range helper `0x768db0`).
+
+For descriptor `+0x4c` zero, an unprotected record enters the
+protected fade branch (`+0x318` bits `0x101`) strictly beyond the
+limit plus 50 and leaves at or within the limit minus 50. The
+first update (`0x10000`) uses the unsplit limit and writes opacity
+directly. Outside that protected branch, states 0/1 switch to the
+alternate branch strictly beyond half the limit; an existing
+alternate state returns at or within 40 percent of the limit.
+The offset for newly assigned states is zero when `ModelLOD == 1`
+and one otherwise: the protected branch writes offset plus 3,
+and the distance-selected alternate branch writes offset plus 2.
+Descriptor `+0x4c` nonzero reverses the steady protection tests
+and writes offset plus 1 regardless of distance state. The
+thresholds and branch directions match in both executables.
+
+The draw callback first tests **record** opacity strictly above
+`0.01f`. It then forwards the value to the model helper
+(`0x7359dc` → `0x50c740`, `0x73742c` → `0x50ce30`). Before
+the current rigid loop, that helper uses the list already selected
+at model `+0x60`, and also the optional atomic at `+0x74`. The
+normal loop selects `+0x28` on completion; other draw paths can
+select `+0x44`. If `+0x60` is unset, the helper instead walks
+model clump `+0x1c` when `+0x13c` is present. The atomic setter
+(`0x697940` / `0x698b90`) skips the write when extension control
+bit `0x10` is set or its material table is absent. Otherwise this
+mode copies the opacity to the atomic extension `+0x10` and updates
+material alpha from the original material bytes. The atomic getter
+reads the float at `+0x10`, not the quantized material byte.
+
+The separate `&` path writes a fade **target** at extension
+`+0x14` and sets control bits `0x11` when the target needs changing.
+It does not set the current opacity to one before the queue test.
+The model tick advances that fade on both atomic lists
+(`0x50994b`, `0x5099df` / `0x50a03b`, `0x50a0cf`); the
+completion branch clears the active bit `0x1`, not the setter
+interlock `0x10`. A rigid arrival therefore cannot be classified
+from the record fade or raw DFF material alpha alone.
+
+**The special routes are not sorted-queue submissions.** The
+`<` write targets the `RwGlow` instance returned by `0x517660` /
+`0x517d50`, not the model queue manager. This is a single slot:
+later writes replace the previous pointer. The main loop calls
+the screen-effect pass after sorted replay (`0x8225ba` →
+`0x69b510`, `0x8574c6` → `0x69c760`). In the saved-atomic arm,
+the pass sets up the screen texture/material path, calls the
+atomic's live render callback at `+0x48` directly, and clears the
+slot (`0x69ba08`–`0x69bd53`, `0x69cc58`–`0x69cfa3`).
+Do not count that draw as replay or assume this arm always runs:
+the `RwGlow +0x58` full-screen distortion branch takes precedence.
+
+The `u/U` collection is independent of `RwGlow` and additive to
+normal dispatch. Its late consumer (`0x822622` → `0x6a3530`,
+`0x85752e` → `0x6a4a00`) reads the atomic list at its own `+0x0c`.
+The inspected draw arm installs an alternate material callback and
+calls the atomic's live `+0x48` render callback directly
+(`0x6a39a0`–`0x6a3ccd`, `0x6a4e70`–`0x6a519d`).
+It is a separate draw opportunity, not a second insertion into
+the main sorted list.
+
+The `o/O` direct-list drain is **earlier** than the ordinary
+main world walk: `0x822340` precedes `0x822401`, and `0x857247`
+precedes `0x857308`. The later sorted flush is a different
+call. The ordinary main world walk's writes therefore cannot
+appear at that earlier drain in the same invocation; they are
+available to the next eligible drain unless cleared first.
+The known explicit clears outside the draining routine are in
+record/scene teardown (`0x7585e4`, `0x80eae5` /
+`0x75a644`, `0x8411d5`). The trace does not assign all entries
+at an early drain to the preceding main view: producers before
+the drain can contribute too. Keep this list distinct from the
+view-local sorted queue.
+
+In both titles, full reflected-world traversal is one such
+producer. The mirror consumers (`0x827440` → `0x759240` /
+`0x85d41c` → `0x75b100`) call the reflected prop wrappers
+(`0x756c80` / `0x758d70`). These require record `+0x3ac == 0`
+and record opacity strictly above `0.99f`, not the ordinary
+main-view `0.01f` admission threshold. They then call the same
+rigid render path as main (`0x735970` / `0x7373c0`), including
+the `o/O` append to `+0x11c`. The reflection exit flush
+(`0x827485` / `0x85d461`) drains only sorted list `+0x10c`,
+leaving those direct entries available to the following main
+drain. A full mirror traversal can therefore contribute in the
+same frame, or append another slot for an atomic already queued
+by the previous main traversal. Both append helpers store the
+atomic pointer at the current count and increment it without
+testing for duplicates (`0x53ef10`–`0x53ef2d` /
+`0x53f660`–`0x53f67d`). Do not deduplicate across views or infer
+the source of a slot from its device draw alone.
+
+The reflection veto is authored for cold placed props: both
+native NOD construction paths copy the raw row word at `+0x9c`
+to record `+0x3ac` (PAL5 `0x75884b`, `0x758aba`; PAL5Q
+`0x75a8ab`, `0x75ab1a`). Across the four Mingzhou sectors,
+799 of the 810 rows set it to `1`; the other 11 set it to
+zero. All five placements of roles carrying any authored
+`o/O` atomic set it to `1`: one each of 12795 and 13122,
+and all three placements of 21302. The ordinary reflected
+prop wrapper therefore cannot append these witnesses with
+their cold flags, even at full opacity. The 111 PAL5 Shushan
+rows likewise all set the veto. This removes the ordinary
+mirror path as a cold source for these fixtures, not from
+the general list model; the archive does not read the live
+record or prove which prior invocation appended the slot.
+
+The direct drain re-reads the live primary flags for each entry
+and invokes the immediate draw helper (`0x53a970` → `0x6bcd20` /
+`0x53b0b0` → `0x6be7b0`). The helper re-reads atomic opacity
+and skips a finite value below `0.01f`. Exactly `0.01f` passes
+that check, unlike the strict record-opacity gate earlier in
+main world dispatch. An append or even a drained slot does not
+therefore prove a device draw. Observe live atomic opacity and the
+callback at drain time in addition to the append.
+
+**Cold authored forced-sort projection.** Following the tree
+order, fresh-clump atomic order, role descriptor words and DFF
+tags predicts five forced PAL5 arrivals from nodes
+`65, 69, 67, 68, 70`, three more from node 1 (atomic indices
+`4, 5, 6`), then node 43's atomic 0. None of the 703 PAL5 or
+90 PAL5Q atomics in the Shushan DFF census carries the authored
+`0x130` extension. These nine predictions match the first nine
+rigid arrivals in 142 complete retained PAL5 main flushes across
+six captures at the same eye. The comparison uses local sphere
+centers and frame bases, and checks cold origins within `0.001`
+units except for the animated marker. These are placement and
+arrival checks, not bit-exact key parity.
+
+At the same camera PAL5Q predicts the five root `*` arrivals,
+but the ten other visited pre-gate rows route to `+0x11c` by
+authored `o/O`; neither ordinary building contributes an
+authored `*` arrival. This PAL5Q result is unverified against
+retail captures. At this view, 354 remaining PAL5 and seven
+remaining PAL5Q projected ordinary-list atomics have neither
+an authored force-sort tag nor the authored separate-list tag.
+Their live opacity or a runtime-installed emitter can still
+change the route. The retained flush data does not record either
+opacity at dispatch. The next comparison needs record identity,
+flags and opacity before and after the tick, the model's selected
+opacity list, then atomic identity, flag words, opacity after
+the setter, particle-list presence and actual route. Include a
+visibility fade crossing as well as a steady camera; a queue-only
+probe misses both immediate routes and rejected records. The
+authored projection does not authorize replacing production order.
+
+**A Prequel harbor capture target.** The authored census covers
+all 810 placed rows in the four loose Mingzhou sectors, 76
+resolved role IDs and 903 DFF atomics. It finds no authored `<`,
+`u/U`, `&`, or `0x130` atomic extension. Of twelve `o/O` atomics
+across three roles, only role 21302 atomic 0 also satisfies the
+authored standard descriptor and ordinary primary mask. It has
+both `o/O` and `*`, so it specifically distinguishes diversion
+precedence from a forced-sort implementation. Its placements
+are nodes 19 and 805 in `mingzhou_1_0.nod` and node 808 in
+`mingzhou_1_1.nod`. These are capture targets, not verified
+admissions or draw counts; the live clump, camera and cross-tree
+registry still determine which records submit.
+
+**Retained Mingzhou main arrivals.** The offline join matches the
+local sphere center exactly, the three composed frame basis vectors
+within `1e-5` per component, and the composed atomic origin within
+`0.003` units. It uniquely identifies 282 of 2,594 rigid arrivals
+across 143 complete main flushes with those fields. This is a
+partial join, not a reconstruction of every world submission.
+At the same recorded eye `(6396, 346, 4310)` and view direction,
+`mingzhou_0_0` node 419 (role 27020, atomic 1) arrives before
+`mingzhou_0_1` node 2 (role 21250, atomic 3) in all 24 steady
+flushes. Their arrival order reverses in all 24 main flushes of
+the separate reflected-rigid-source capture, but they still drain
+at zero-based slots 25 and 26 respectively. Fixed authored sector
+order alone cannot explain both arrival sequences; this comparison
+does not identify the live tree registry order in either run. The
+offline Rust queue model reproduces all 48 complete drain sequences
+when fed the recorded arrivals and sort points. That verifies replay,
+not independent generation of the arrivals or points.
+
+As an order-sensitivity check, replay the same 48 queues with their
+arrival arrays reversed, keeping the recorded eye, points, and flags
+fixed. The recorded-order control matches every native drain; the
+reversed replay changes the drain order in all 48. Each input queue
+has unique atomics, so repeated key publication is not needed to
+produce this result: same-priority distance ties retain arrival order.
+The changed draw pairs include main-world rigid arrivals, but their
+fingerprints do not uniquely identify authored sectors. A full
+reversal also changes within-tree order, so this rejects arbitrary
+arrival order, not a sector-only permutation. It does not show
+whether any changed pair overlaps on screen or alters pixels.
+
+**Whole-tree test.** Check all 24 permutations of the four Mingzhou
+roots. All 810 authored NOD points are strictly off shared seams and
+inside exactly one inclusive root box. Even adding the cold translated
+root-frame fallback positions of eligible authored clumps gives no
+row with two possible roots. Changing the tree order cannot change
+cold geometric ownership in this fixture. This does not census
+runtime-created/moved records or test other maps.
+
+For the sorted queue, permute contiguous blocks of the seven observed
+world-prop arrivals without reordering within a block or moving any
+later producer. The 24 steady frames expose that boundary in their
+producer chains; the other 24 lack chains, so applying the same boundary
+there is a corroborating reconstruction, not direct attribution.
+Preserve both exact authored sector joins in every partition. With
+unknown ownership left unconstrained, some candidate cuts change the
+drain; every such change splits adjacent arrivals with identical live
+atomic XZ origins. Keeping those arrivals together leaves **zero
+drain changes in 2,064 block permutations**. An independent assignment
+using live atomic XZ origins as a sector proxy qualifies 36 of the 48
+frames and also leaves all 120 permutations unchanged. It declines 12
+frames with out-of-root atomic origins. Neither origin rule is a
+native tree-ownership proof; the retained capture does not expose
+tree IDs for the remaining tied arrivals.
+
+The early direct witness is a confirmed ordering exception at the
+command level: changing the relative root order yields `19,805,808`
+or `808,19,805`. In all four archived frames, node 808 is entirely
+clipped. In the chapter's line-147 static camera projection, nodes
+19 and 808 are both in view, but no clipped triangle from one overlaps
+a triangle from the other. Thus neither check demonstrates a
+cross-tree pixel difference for this witness. The archived test only
+covers these draws, not every direct-list or interleaved producer.
+
+In the 47 flushes with producer chains at this eye, both props go
+through the main world's record callback, but not the same model
+branch. Node 419 reaches the return at `0x509f48` via `0x5068a5`:
+record `+0x314 > 1` selected `0x509d40`, with model `+0x74` null
+and no entries in `+0x44`, so the routine dispatched from `+0x28`.
+Node 2 reaches `0x509cd4` via `0x5068af` and uses the ordinary
+`0x509bb0` loop over `+0x28`. A `+0x28` atomic alone is therefore
+not proof that the ordinary branch ran. The reversal capture lacks
+these producer chains; its placement and queue evidence does not
+give the two live record states or the tree addresses.
+
+The static Mingzhou map range does not predict those live branches.
+A cold comparison using the recorded render eye,
+the installed `VisibleRange=100` and `ModelLOD=1`, and map
+`VisLenScale=2800` gives node 419 a limit of 1680 and puts it in
+the zero-opacity protected branch. It gives node 2 state 2 at a
+distance of about 2420 against a limit of 2800. Retail instead
+submitted both, and node 2 used the ordinary branch.
+
+The shipped Prequel chapter explains the mismatch. `m001_1.lua`
+lines 332–333 change to Mingzhou (map 1065) and call script 7002
+(`m001_2.lua` in `scriptlist.ini`). Line 85 queues
+`map.SetViewRange(7000)`, and line 101 sets the exact retained eye
+`(6396, 346, 4310)`; its look direction agrees within `0.0001`
+per component after normalization. The next range writes, 10000
+and 2500, are later at lines 151 and 168. The binding
+`0x8b3390` queues the range assignment, whose handler at
+`0x8b3340` writes the live base at `+0x424` and uses `0x76acc0`
+to update camera far clip. The ordinary prop state reads that
+same range helper. It is not a camera-only command in retail.
+
+At 100 percent visible range, replaying the scripted limit with
+the recorded eye gives node 419 limit 4200 and unprotected state
+2, and node 2 limit 7000 and unprotected state 0 or 1. These
+predictions match the two retained branch stacks and hold across
+the modeled prior states. This identifies a content-backed range
+override, not a measurement of the live tick inputs. A capture
+should record the queued range write, selected camera position,
+cached distance, descriptor words, and pre/post flags, state and
+opacity. Yaobow's camera-only `map.SetViewRange` implementation
+does not model this prop-state input; leave rendering unchanged
+until the producer has been qualified.
+
+None of the 2,594 rigid arrivals carries role 21302 atomic 0's
+local sphere center. Its composed atomic origins are approximately
+`(8848.596, 397.321, 4727.773)`, `(6331.304, 635.247, 594.497)`,
+and `(6866.651, 94.164, 8915.811)` for nodes 19, 805, and 808
+respectively. The retained `atomicDraws` samples are all marked
+`main-replay` and carry skin packet state; the reflected `immediate`
+field is a counter by route, not a per-atomic record. Neither observes
+the main `+0x11c` drain. Absence from the sorted queue is therefore
+not evidence of admission or a direct draw. A positive test must
+identify one of these placements at the ordinary dispatcher and
+observe both its append and a subsequent direct-list drain.
+With the static map range only node 19 projects to the ordinary
+model branch at that eye. With the scripted 7000 range, the
+role's limit is 14000 and all three placements project to the
+ordinary branch. This does not establish tree admission, the
+atomic's live tag bits, or a direct draw at any of the placements.
+
+The witness's sole atomic uses frame 2, whose first User Data
+string has the tag `[*XOG]`. In Prequel the tag contributes
+primary `0x04020080` and secondary `0x8`: `G` selects pre-gate
+registration, `X` would give sorted priority, and `O` diverts
+before the `*` forced-sort branch. The authored XZ for each
+placement is strictly inside exactly one root. Nodes 19 and 805
+are NOD rows 154 and 192 in `mingzhou_1_0`; node 808 is row 48
+in `mingzhou_1_1` (zero-based). With successful synchronous
+registration of this clump, these records go on their roots'
+pre-gate lists. Neither their individual spheres nor the root's
+own frustum test gates that candidate emission.
+
+Among just these three witnesses, if all reach the direct
+append through main world dispatch, the cold relative order is
+`19, 805, 808` or `808, 19, 805`, depending on live tree order.
+The two `mingzhou_1_0` entries should not reverse relative to
+one another under that registration path. Other props and
+other passes may contribute slots, so compare this as a
+subsequence and tag the producer. This sharpens the capture
+target without claiming that the append or the draw was observed.
+
+For an entry with this witness's `*` and `X` bits still set at
+drain time, the immediate helper has a paired raster path in
+both titles. It invokes the same atomic callback first with
+depth writes on and alpha comparison `GREATEREQUAL`, then with
+depth writes off and `LESSEQUAL`. The shared reference is the
+truncated product of 200 and live atomic opacity
+(`0x6bcfbe`–`0x6bd0c3` / `0x6bea4e`–`0x6beb53`).
+These are the states requested by the wrapper; record the actual
+device states for each callback rather than taking one draw per
+drained slot or assuming the callback preserves every state.
+Both helpers also have an earlier callback site for non-emitter
+atomics with a missing resource entry. They check geometry
+`+0x58` for a single morph target and atomic `+0x14` otherwise.
+If the selected entry is null, the helper enables its setup
+states, invokes the same saved callback and continues into the
+normal path (`0x6bcd71`–`0x6bcdef` / `0x6be801`–`0x6be87f`).
+A cold witness can therefore reach three callback sites; the
+retail device draw count is still a separate observation.
+
+The authored mesh is one rigid material, 36 vertices and 30
+triangles. Its Bin Mesh has one strip of 43 indices (41
+assembled primitives, including degenerates) and the material
+names `jz_mingzhou_yuanshan` as its texture. A device trace
+search for exactly 30 primitives would miss the original
+strip if it is submitted unchanged. Offline triangle clipping at
+the retained eye uses
+the recorded forward direction and assumes an unrolled, 16:9
+camera, near/far 10/7000 and vertical view window 0.375. None of
+the three placements has projected area there. At the wider
+0.80625 sensitivity setting, only node 808 has any projected
+area. The retained queue capture does not record the lens, so a
+pixel comparison at that eye is not a reliable direct-draw check.
+At the same assumed ordinary lens, the chapter's next camera
+at line 122 of `m001_2.lua` puts 20 triangles of node 805 inside
+or across the frustum; line 144 exposes 20 of node 19 and 10
+of node 805. These poses are better pixel-capture candidates,
+not evidence of unoccluded pixels or live submissions.
+
+The retained Prequel D3D9 archive independently confirms the
+six early main-view device submissions in frame 65000 (Present
+call `135120901`). The fixed-function world matrices and shader
+constants join to the authored transforms, in order: node 19
+(`135104647`, `135104656`), node 805 (`135104666`, `135104675`),
+then node 808 (`135104685`, `135104694`). The three world matrices
+agree with the cold reconstruction to within 0.001 per element.
+All six submit the original 36-vertex, 41-primitive strip. At
+the device, each pair uses source-alpha blending, `LESSEQUAL`
+depth testing, and alpha reference 200. The first draw writes
+depth with `GREATEREQUAL` alpha; the second has depth writes off
+with `LESSEQUAL` alpha. After these pairs, call `135104698`
+clears depth and stencil but **not color**, before the game
+restores its shorter world projection. Their depth writes can
+affect other draws in the early pass but cannot order the later
+world pass. Identical strip dimensions elsewhere in the frame
+are not this fingerprint; for example, the atlas issues
+same-size pairs that change cull mode, not the main alpha/depth
+pair.
+
+The three draws immediately before those pairs (`135104628`,
+`135104630`, `135104632`) independently join to the map's
+authored sky: `envinfo.env` selects role 2016,
+`_skybox_guanmuyuanye.dff`, whose three strips have
+vertex/primitive counts `20/37`, `141/258`, and `120/218`.
+The aligned main loop calls the sky wrapper, then the
+`+0x11c` drain, then the camera clear (`0x822319`, `0x822340`,
+`0x82236b` / `0x857221`, `0x857247`, `0x857272`); the sky
+wrapper's optional flush consumes `+0x10c`, not `+0x11c`.
+This places the six world-space witness draws in the direct
+drain window rather than in the sky's sorted flush.
+
+The actual early main projection has view window `2/3` by
+`0.375` and a farther clip than the later world projection.
+Using its recorded view and projection, the three submitted
+strips clip to no projected triangle area at this particular
+pose. Thus the archived draw calls are positive evidence even
+though a screenshot cannot show these meshes here. This confirms
+the Prequel device-stage order and state at one pose, not the
+CPU append's invocation or origin, prior opacity history,
+live root pointers, or the corresponding PAL5 device sequence.
+
+Two held-out archive frames repeat the same ordered six draws:
+frame 66000 at calls `145064300`–`145064347`, and frame 67000
+at `153363622`–`153363669`. The three shapes again match the
+authored transforms, share alpha reference 200, and follow the
+sky immediately before a depth/stencil-only clear. The view
+matrices give different eyes, approximately `(6359, 567, 5100)`
+and `(5459, 593, 5022)`, but the strips still have no projected
+area in either recorded projection. This extends the device
+evidence to three poses, not to a fade crossing or a placement
+with visible pixel coverage.
+
+An archive transform scan from call `127448629` through the
+last complete line at `149118490` matched the three witness
+matrices in 1,079 long-perspective frames each. Only node 805
+had projected triangle area, in 247 of those frames. Frame
+65455 is a strong candidate: 20 projected triangles at eye
+approximately `(6574.38, 420.55, 4370.15)`, from its world
+matrix at call `139901028`. A transform identifies a camera and
+placement, not a device draw or an unoccluded pixel. The
+bounded draw dump of this frame independently confirms the
+same six submissions. Node 805's draws at `139901035` and
+`139901044` have the same paired states and alpha reference
+200 as the off-screen frames. The preceding color baseline
+can be sampled after `139901025`; all three pairs precede the
+depth/stencil-only clear at `139901067`.
+
+Headless replay of the archived calls confirms a real color
+contribution from node 805. Comparing the 1280×720 early color
+target after `139901025`, `139901035`, and `139901044` leaves
+1,174 changed RGB pixels after the depth-writing draw and
+2,212 more changes across the second comparison; the pair's
+net change covers 3,385 RGB pixels. Its bounds, X `859..1143`
+and Y `268..291` inclusive, are inside the projected strip
+envelope. These are replay readbacks, not an original live
+framebuffer dump or a Vulkan comparison. The replayer warned
+that the requested driver module was unsupported, so the
+counts do not establish parity across D3D9 backends. They do
+show that merging or dropping either pass can change color;
+the later clear removes only its depth and stencil writes.
+
+**PAL5 controls and the port boundary.** An offline sweep of the
+installed PAL5 `Map` NOD files decoded 41,342 rows in 197 files
+and 11,738 atomics across 1,321 referenced roles. It found 68
+authored `o/O` atomics across 15 roles; none also sets `X`.
+This is not a negative result for runtime-generated flags or
+non-NOD producers. There is no identical cold placed-prop
+counterpart to Mingzhou role 21302 in that sweep. Outdoor
+`shushan` (not `sn_shushan`) does have ordinary `*`/`O`
+single-pass controls: role 3857 has five placements with
+the reflection veto; role 11069 at `shushan_1_0` node 1 has
+no veto. Both use the standard clump descriptor and pass the
+authored ordinary atomic mask. This gives separate main and
+potential mirror controls for PAL5; admission and actual
+device submissions still need a native capture.
+
+Yaobow's rigid atomic capture exposes both authored flag words
+as `authored_flags` and `authored_secondary_flags`. Older captures
+omit the latter; treat an omitted word as unknown, not zero.
+This is provenance, not live queue state. The DFF loader does not
+route `o/O` into an early phase, and Vulkan's main transparency
+hook reorders only surviving transparency groups. It cannot
+recover an off-view direct slot, insert a draw before the world
+depth clear, or reproduce a separate depth-writing head and
+read-only tail merely by changing sort order. Keep the early
+direct path separate from the sorted queue replacement.
 
 PAL5Q's main and reflection entry points reach `0x78c060` from
 `0x857308` and `0x85d1cb`; that wrapper reaches the tree through
@@ -1490,6 +2376,1104 @@ sum matched only 355 of 432 centers. Keep this transform separate
 from skin placement and from posed bounds. The measured Mingzhou
 camera did not invoke the mirror flush or submit any direct append.
 
+**Offline Mingzhou producer trace.**
+
+The Prequel main-world call order establishes queue producer stages before
+consulting the captured arrival list: world models (`0x857314`), NPCs
+(`0x857381`), players (`0x857397`), active model
+effects (`0x8573cb` on the normal branch), then particles
+(`0x8573d9`). Phase-2 water and the queue flush follow. Within the first
+stage, the renderer consumes the **current pass's tree output**, not
+the persistent map roster. The spatial wrapper clears the world draw
+list at manager `+0x10` once, then visits each registered tree. Each
+tree first collects into its own `+0x110` candidate list, then appends
+those candidates in index order to the world list, without sorting or
+deduplicating. The append stores at the current count and increments
+it (PAL5 `0x78a076`, `0x76feee` → `0x759710` → `0x73fd20`;
+PAL5Q `0x78c0c6`, `0x771eae` → `0x75b610` → `0x741e30`).
+`0x75afb0` consumes the result in index order, skipping nulls and
+IDs 29001–29100. The Prequel mirror queries the trees again with its
+own camera and wrapper argument 1 (`0x85d1c2`–`0x85d1cb`), then uses
+`0x75b100`, whose downstream prop admission checks suppression and
+opacity strictly above `0.99f` (`0x758d70`). That is not the main prop
+raster path. An ordinary model processes its own clump before the
+linked children at model `+0x230` (`0x5068af`–`0x50694a`), recursing
+before advancing to the next child.
+
+The NPC manager uses a different two-pass process. It scans its
+persistent actor array in ascending index order, appends admitted
+actors to a freshly cleared draw list (PAL5 manager `+0x14`, PAL5Q
+`+0x18`), then invokes virtual `+0x80` in that compacted order. The
+append helpers are `0x7f0dc0` / `0x81eaa0`; the dispatches are
+`0x7e87ab` / `0x813858`. The ordinary admission test checks opacity
+strictly above `0.01f`, then camera-tests a sphere with radius at
+actor `+0x10` and center equal to actor translation plus the local
+offset at `+0x44`. This is neither a posed AABB nor the queue sort
+point (`0x7adc00` / `0x7b34b0`). Mode 2 bypasses that sphere gate.
+On the zero-argument branch, mode 3 skips actors with the nonzero
+field at `+0xd5c` / `+0xda4` and disables their attached effects.
+Prequel first grants four model IDs (`0x508`, `0x2f95`–`0x2f97`)
+admission before both checks; PAL5 has no equivalent test in this
+routine. Prequel also has a manager-wide disable byte at `+0x10`.
+
+The standard water mirror calls both actor managers with **zero** in
+both titles (`0x827451`–`0x827468`, `0x85d42d`–`0x85d444`). It
+does not select the nonzero-argument actor allowlist branch. The
+main passes forward scene field `+0x16c` / `+0x304` instead. For
+ordinary zero-argument player rendering, an override actor replaces
+the normal player list when present; otherwise players dispatch in
+list order. Prequel also has scene-state `0xd` and mode-2 player
+branches, so that ordinary rule is not a generic player fallback
+(`0x7fb6b9`–`0x7fb77e`, `0x82ad2c`–`0x82b022`). The mirror
+dispatches props, scene effects, NPCs, players, and the sun before
+flushing; it does not call the main branch's two effect managers
+between the actor dispatch and flush.
+
+The persistent NPC roster and the temporary draw list are distinct.
+The common factory appends to the persistent roster only after actor
+initialization succeeds (PAL5 `0x7e7aac`–`0x7e7b34`, PAL5Q
+`0x812a7c`–`0x812b04`). The append helpers write at the current count
+and then increment it (`0x7f0e60`–`0x7f0e7d`,
+`0x81eb40`–`0x81eb5d`). In PAL5Q the `map.CreateData` callback's
+initializer at `0x862a80` walks the authored NPC list by ascending
+index and calls that same
+factory on both the authored-Y and ground-sampled branches
+(`0x862b6a`, `0x862c15`). So does scripted `npc.CreateFloat`
+(`0x8ae76b`); successful script-created actors follow whatever is
+already registered. The PAL5 ground-sampled script entry also uses
+the common factory (`0x871fab`). The retail binding tables identify
+two other script-driven producers in both titles: `CreateChest`
+and `CreateObject` (PAL5 `0x97d3e8`/`0x97d3f0`, PAL5Q
+`0x9ca7d8`/`0x9ca7e0`). `CreateChest` appends after successful
+initialization, then looks up the supplied key to select a state;
+lookup result `1` does not suppress the append. `CreateObject`
+instead checks its supplied key **before** allocation: result `1`
+returns without appending, otherwise successful initialization
+appends when its callback executes. PAL5 anchors: `0x87232b` →
+`0x7e7e36`–`0x7e7e4e`, `0x8725df` → `0x7e7f44`–`0x7e7f63`
+and `0x7e8065`. PAL5Q anchors: `0x8aea2b` → `0x812e03`–`0x812e1b`,
+`0x8aecdf` → `0x812f14`–`0x812f2e` and `0x813035`.
+
+**Field-monster roster producers.** Both titles rebuild a monster
+group by cleaning up its previous actors, attempting the base actor,
+then looking it up. A failed base lookup exits before the companion
+loop. The base appends on successful initialization; the loop tries
+companion ordinals 1 then 2 and appends each success immediately.
+A failed companion does not suppress the next attempt (PAL5 rebuild
+`0x7e2960`, base append `0x7e7b34`, companion call `0x7e2a97` and
+append `0x7e7cd2`; PAL5Q rebuild `0x80c570`, base append `0x812b04`,
+companion call `0x80c6b8` and append `0x812ca2`). The three direct
+rebuild paths in each title have different ordering inputs:
+
+- **Creation:** `npc.CreateMonster` queues opcode `0x3e7`, not an
+  inline rebuild (PAL5 binding `0x877770` → callback `0x877670` →
+  factory `0x7e2f00`; PAL5Q `0x8b6610` → `0x8b6510` → `0x80cb80`).
+  PAL5Q's `map.CreateData` is also a queued command, not an
+  unconditional load phase. Its initializer completes the ordinary
+  authored NPC pass first, then walks authored monster rows in order.
+  The flag-range check rejects a monster row before calling the
+  same factory as `npc.CreateMonster` (`0x862e38`–`0x862f96`).
+  Within that callback there is no separate batch that delays
+  successful groups until after later rows.
+- **Restore:** Both loaders clear and rebuild ordinary NPCs from the
+  save before clearing and restoring the field-monster registry
+  (PAL5 `0x828b04`–`0x828b37`; PAL5Q `0x85ecc7`–`0x85ecfa`).
+  The monster loop walks serialized records in stream order. It
+  registers the owner record before testing the saved countdown:
+  a positive countdown restores the wait without adding actors
+  to the NPC roster; a zero or negative countdown goes directly
+  to rebuild (PAL5 `0x7e361a`–`0x7e36f0`; PAL5Q
+  `0x80d39a`–`0x80d473`). Do not treat all restored monster owners
+  as immediately registered NPC groups.
+- **Timed respawn:** The regular scene first drains queued commands
+  (PAL5 `0x8218a5`, PAL5Q `0x8566f9`). Later, the monster manager
+  visits its owner slots in ascending index, before the particle
+  tick (PAL5 scene call `0x821b66`, loop `0x7e3291`–`0x7e32e6`;
+  PAL5Q scene call `0x856a43`, loop `0x80cf3c`–`0x80cf91`).
+  An eligible expired owner takes the rebuild branch only when its
+  configured respawn duration is strictly above `0.001f` (PAL5
+  `0x7e1754`–`0x7e176a`; PAL5Q `0x80b2e9`–`0x80b2fd`). This
+  branch returns zero to the manager, so a timed respawn by itself
+  does not cut off the remaining owner slots.
+
+These call paths establish the local order for creation, restore,
+and timed respawn; they do not supply the actual command execution
+and countdown history of a captured frame.
+
+Pointer removal in both titles searches for the matching actor,
+cleans it up, erases its slot, and clears the temporary draw list
+(PAL5 `0x7e8246`–`0x7e82db`, PAL5Q `0x813226`–`0x8132c2`).
+The erase shifts the suffix left, or only decrements the count for a
+tail removal (`0x7f0820`–`0x7f08e8`, `0x81e2f0`–`0x81e3b8`).
+Neither removal nor later admission reorders the surviving actors.
+
+The normal model-effect pass walks the active `+0x118` list in
+ascending index order (`0x6763a4`–`0x676424` in PAL5Q). The alternate
+branch uses the same list order but dispatches only kind 7 (PAL5
+`0x67554e`–`0x6755dd`, PAL5Q `0x67654e`–`0x6765dd`). NPC admission
+can toggle attached effect visibility before either branch: the
+actor's `+0x38c` attachment list is walked by `0x7ae600` / `0x7b3fa0`,
+which looks up effect instances by handle in that manager. The ordinary
+Prequel kind-3 render handler skips state `-1`, state `2`, or set
+byte `+0x98`, then walks its `+0xc` child list in ascending index
+order. A child with zero `+0xb8` takes the ordinary clump path; a
+nonzero value takes a separate renderer (`0x66b206`–`0x66b293`,
+`0x66e260`–`0x66e2bd`). This is why the active effect list must be
+evaluated after the actor passes, rather than replayed from the
+authored attachment list alone.
+
+Both constructors copy descriptor `+0xb8` into the runtime model
+child on the branch that supports the alternate renderer
+(PAL5 `0x66b084`–`0x66b0a0`, PAL5Q `0x66c044`–`0x66c060`); the
+other setup branch clears the runtime selector (`0x66b23a`,
+`0x66c1fa`). For a nonzero runtime selector the child walks its
+clump with a dedicated callback, not the ordinary alpha wrappers.
+It checks the first material's raster format and pipeline node,
+installs a temporary node render callback, calls the atomic's render
+callback synchronously, then restores the node callback (PAL5
+`0x636d90` → `0x6371f0`, PAL5Q `0x637b70` → `0x637fd0`).
+The installed callback issues device draw calls through `0x46ba00`
+or `0x46ba50` (PAL5 `0x637145`, `0x637164`; PAL5Q `0x637f25`,
+`0x637f44`). If the checks fail, this path skips the atomic; it
+does not retry the ordinary clump path. These draws are immediate
+on the traced pipeline and contribute no model replay slots.
+An unrecognized atomic callback or pipeline is not qualified by
+this classification.
+
+Prequel effect creation appends new instances at the tail of `+0x118`
+(`0x67565c`, `0x675960` → `0x67c1a0`); the expiration path erases the
+current index and continues at that index (`0x676865`, `0x6768cf`).
+The erase helper shifts the surviving suffix left (`0x67c420`).
+This preserves activation order among surviving instances, not
+descriptor or owner order. Some expiration paths can create another
+instance before the loop tests the current count again. In the
+traced PAL5Q path an update result of `-1` triggers the erase.
+Only kind 7 supplies a successor index (descriptor payload `+0x08`);
+if nonnegative, the manager tries to activate it using a copy of the
+expiring instance's data, then calls the optional follow-up when
+instance payload `+0x58` was nonzero (`0x6767f5`–`0x6768cf`).
+The activation routine rejects missing/non-kind-7 descriptors
+(`0x67582b`–`0x675873`). The resulting list must be evaluated after
+the update; inserting a successor into the expired slot would change
+the order.
+
+The ordinary rigid callback in both titles (`0x53a710`, `0x53ae50`)
+first checks the common render predicate. Second-word bit `0x8` routes
+to a separate queue. Otherwise the atomic goes to sorted replay if the
+first word has `0x04000000`, its override pointer is non-null, or its
+opacity is strictly below `0.99f`; the remaining ordinary path draws
+immediately. The skin wrapper instead sorts a packet if the lead's
+opacity is below `0.99f` or its first word has either `0x04000000` or
+`0x10000000` (PAL5 `0x53a7f0`, PAL5Q `0x53af30`). The wrapper's
+immediate setup is separate from that decision. Both titles use the
+same threshold bits. Particle submissions bypass the ordinary rigid
+classification: the manager walks `+0x8` in ascending index order,
+skips kind 2, requires a live count above zero, and checks emitter
+`+0x50` only when the pass argument is zero. It selects append or
+sorted submission with `+0x4c`. Then the manager walks `+0x18`, where
+non-kind-2 entries always use sorted submission and do not go through
+those first-list count and selector checks (PAL5 `0x661827`–`0x66194a`,
+PAL5Q `0x66264c`–`0x66276f`). PAL5Q also has an extra manager-level
+admission branch at `0x662632` when neither regular mode nor quality
+qualifies; the top-level conditions are not identical between builds.
+The creation routines copy runtime descriptor `+0x04` to instance
+`+0x10`, then put category 0 in the `+0x8` live list and category 1
+in the `+0x18` list. A newly allocated or reused emitter goes to the
+tail of its live list, independent of its slot in the per-descriptor
+reuse pool (PAL5 `0x660ef6`–`0x660fd5`, PAL5Q
+`0x661cd6`–`0x661db5`, `0x661efd`, `0x661fc4`). In Prequel the
+update retires from both lists by shifting the surviving suffix
+left (`0x6622f7`, `0x662447` → `0x663d30`), not swapping the tail
+forward. List category and the emitter's sorted/append selector are
+therefore separate decisions. Both loaders copy the first word of
+each `Particle.tb` record (`+0x00`) to the runtime descriptor's
+`+0x04`, then advance past the word before reading the shape/body
+(PAL5 `0x660a2d`–`0x660a7d`, PAL5Q `0x66180d`–`0x66185d`).
+All 2,797 PAL5 and 5,232 PAL5Q records in the installed loose tables
+have category 0 and length `0x268`; the directory offsets agree
+with the sequential loader's record boundaries. The secondary list
+is a real code path, but these authored records populate the primary
+list regardless of shape or direct-append selector. This check does
+not cover dynamically supplied descriptors or additional tables.
+
+The map model loader walks its authored attachment range forward.
+At each runtime attachment with kind `2` at `+0x1c`, it calls the
+particle factory immediately with the low 16 bits of the ID and the
+attachment position. Other nonnegative IDs recursively load a model
+before the loop advances. This is depth-first registration, not a
+late scan of visible nodes or a particle-ID sort (PAL5
+`0x53a325`–`0x53a513`, PAL5Q `0x53aa65`–`0x53ac53`). The type-3
+effect constructor also calls the particle factory synchronously for
+kind-3 child records, at the child visit, after computing the
+placement and before setting matrix/position and scale (PAL5
+`0x669b53`–`0x669dc9`, PAL5Q `0x66aa93`–`0x66ad09`). These rules
+relate source visitation to registration; they do not imply that
+every authored particle exists or has a positive live count at draw
+time.
+
+**Particle lifetime is separate from draw admission.** In both titles
+the factory returns no instance if the table is unavailable, the
+requested ID has no descriptor or does not match that descriptor's
+ID, or descriptor `+0x08` is null (PAL5 `0x660e1e`–`0x660e79`,
+PAL5Q `0x661bfe`–`0x661c59`). Reuse tests only slot zero of the
+descriptor's retired pool: the pool must be nonempty, creation's
+third argument must be zero, and that slot's emitter pointer must be
+nonnull. It removes that slot, resets the instance, and appends it to
+the appropriate live list. Otherwise the factory attempts fresh
+creation (PAL5 `0x660e96`–`0x660fe3`, PAL5Q `0x661c76`–`0x661dc3`).
+The retired-list removal shifts the suffix left (PAL5 `0x662e50`,
+PAL5Q `0x663d30`); it does not swap with the tail or scan beyond
+slot zero. On reuse, the factory clears the delete marker and
+restores the instance's first two words to `1`, removes it from
+the pool, dispatches reset with argument `1` for category 0 or
+`2` for category 1, then appends to the corresponding live list.
+An unsupported category on this branch returns without appending.
+
+Fresh creation is distinct from retired-emitter reuse even when
+an address repeats. The staging wrapper prepares records
+before the inner call and refills them after it returns (PAL5
+`0x660d50`, PAL5Q `0x661b30`). The world attachment loop instead calls
+the forwarding entry (`0x53a4c5` → `0x660db0`, `0x53ac05` →
+`0x661b90`), which reaches the same inner factory without the two
+staging calls. The fresh branch consumes the manager
+`+0x130` instance record and clears its emitter pointer. Category
+0 also consumes the staged emitter record at `+0x134`, clears its
+`+0x34` and `+0x3c` before initialization, and uses the fresh
+create/setup pair; category 1 allocates a separate emitter record.
+Only successful setup appends (PAL5 `0x660fe3`–`0x66122f`, PAL5Q
+`0x661dc3`–`0x662012`). Trace the branch and creation generation,
+not pointer identity alone, when selecting fresh versus retained
+standard seed/clock state.
+
+The mode/quality check at the common successful exit adjusts the
+emitter's emission bit after registration; it does not reject the
+instance or change its slot (PAL5 `0x66122f`–`0x661284`, PAL5Q
+`0x662012`–`0x66207d`). At the manager boundary, both update and draw
+first require nonzero `+0x12c`, then admit mode 2, mode 3, or quality
+`+0x128 >= 2` (PAL5 `0x66135f`–`0x6613a0`, `0x6617e6`–`0x661827`;
+PAL5Q `0x66215f`–`0x6621b5`, `0x6625f6`–`0x66264c`). PAL5Q has a
+fourth alternative at both sites: a keyed lookup of `0x27af` must
+return nonzero (`0x7e39a0` returns zero for a missing key). The
+earlier interpretation that PAL5 mode 2 admits only draw missed the
+first branch at `0x661379`–`0x66137c`. Draw admission still does not
+prove simulation advanced: the field owner and field update have
+separate guards before the manager is called.
+
+The manager updates the secondary list `+0x18` **before** the
+primary list `+0x8`, the opposite of render submission. Both update
+loops shift the tail left on removal and revisit the vacated index
+(PAL5 `0x66147c`–`0x66179f`, PAL5Q `0x662291`–`0x6625b4`).
+The operation previously called `DeleteImmediate` is immediate
+from the effect owner's perspective: it sets the instance's
+16-bit delete marker at `+0x0c` but does not unlink it (PAL5
+`0x662600`, PAL5Q `0x663430`). The next admitted manager update
+checks that marker before simulating the instance; the secondary
+path returns it to its retired pool, whereas the primary path
+destroys it. `StopAndDrain` instead clears instance `+0x04` and
+the emitter's emission bit `0x08`; on the primary path it also
+clears bit `0x40` when the standard emitter's base lifespan is below
+`0.0001f` (PAL5 `0x662540`, PAL5Q `0x663370`).
+The primary path, after updating, retires a draining instance
+when instance `+0x04` is zero, emission is off, and either the live
+count is below one or bit `0x40` is clear. It pools that instance
+only if the **emitter wrapper's** `+0x34` is zero and the base
+lifespan is strictly above `0.0001f`; otherwise it destroys it
+(PAL5 `0x661725`–`0x661757`, PAL5Q `0x66253a`–`0x66256c`).
+The secondary path instead requires emission off, live count below
+one, and instance `+0x04 == 1` for its unmarked retirement branch.
+
+The primary decision reads the RenderWare standard property at
+`[emitter + 0x28] + 0x54`, not a same-offset disk or descriptor
+field. The primary constructor passes `descriptor payload + 0x20`
+as source to the property copy, which reads another `+0x20` for
+that field (PAL5 `0x65a3b2`–`0x65a3c0`, `0x65c9a8`–`0x65c9b1`;
+PAL5Q `0x65b192`–`0x65b1a0`, `0x65d788`–`0x65d791`). The table
+loader skips the four-byte category before copying the payload,
+so this is disk `+0x44`, the base lifespan. Stock Shushan 2182 has
+`1.20f` in both titles. Both the world attachment loop (PAL5
+`0x53a4a0`–`0x53a4c5`, PAL5Q `0x53abe0`–`0x53ac05`) and the
+ordinary model loader (`0x539bf7`–`0x539c1c`, `0x53a33e`–`0x53a363`)
+pass zero as factory argument three. A primary instance of 2182 can
+therefore be reused after an eligible drain; the marked primary delete path
+still destroys it. Neither the asset alone nor a repeated pointer
+establishes that a particular creation reused one.
+
+**Pool history boundaries.** The world factories, regular update,
+and initialized model-effect factories use the same particle
+manager (PAL5 getter `0x500230`, effect binding `0x81d485`–
+`0x81d498` → `0x6677c0`; PAL5Q getter `0x5007c0`, effect binding
+`0x8504f5`–`0x850508` → `0x6686c0`). They do not have isolated
+retired pools for the same descriptor. The full clear destroys
+the secondary, then primary instances, then every descriptor's
+retired entries, and frees the descriptor table (PAL5 `0x661b50`,
+PAL5Q `0x662980`). Both the engine teardown and a particle-table
+reload replacing an existing table reach it (PAL5 `0x81d997`,
+`0x660926`; PAL5Q `0x8509f5`, `0x661706`). Do not assume a
+generic map or save transition calls this full clear.
+
+**Normal save and map transitions.** The normal save branch calls the
+field transition with one map ID and the final flag set (`0x828ac6` →
+`0x81ff50`, `0x85ec75` → `0x854a90`). The two traced script transition
+callers in each title pass that flag clear (`0x87c37f`, `0x87c57f`;
+`0x8bc3bf`, `0x8bc5bf`). On save load, ordinary NPC and monster
+deserialization is downstream of the transition's return. The transition
+calls scene-effect cleanup before world selection (`0x81ff8b`,
+`0x854adf`). This clears the scene-owned effect, not the particle
+descriptor table. The transition also skips its conditional loading
+screen start/end calls when the final flag is set (`0x8200ea`,
+`0x820759`; `0x854c3e`, `0x8552ea`); the normal save branch starts
+its loading presentation before calling the transition.
+
+The map selector (`0x80c160`, `0x83e850`) returns success immediately
+if the requested ID is the active ID at `+0x420`. This bypasses that
+selector's world replacement, not the outer transition's cleanup or
+the later save restore. Otherwise the transition forwards its final
+flag to the selector (`0x8201ab`–`0x8201c6`,
+`0x854d2f`–`0x854d4a`). The normal-save flag `1` skips the cached
+target search (`0x80c1b0`, `0x83e8a0`), runs the retained-map purge
+loop, and selects cold creation (`0x80c323`, `0x83ea13`). With a
+nonnegative outgoing map ID it first detaches that map with flag `1`
+(`0x80c2fb`, `0x83e9eb`). The cached-target branch is available
+with flag `0`: it can detach the outgoing map and apply retained
+data (`0x80c221` then `0x80c236`; `0x83e911` then `0x83e926`).
+Thus a changed-map normal restore is cold at the map level even
+when the target was cached. It need not start with a cold model
+cache or an empty particle manager.
+
+On the initial sector path, the regular `rb` open is tried before
+the resource-manager lookup (`0x784c01` then `0x784c8c`,
+`0x786c01` then `0x786c8c`). The loose-open success flag is set
+after invoking the importer and bypasses the packed retry; it is
+not the importer's return value. Both installs provide loose
+`sn_shushan_0_0.nod`. Neither provides loose `sn_shushan\SE.ini`:
+that miss leaves the packed lookup eligible, so it does not prove
+the scene-effect handler has no rows.
+
+In the outgoing map's flag-0 path, the model lifecycle helper checks flags
+`0x10000` and `0x10` at model `+0x7e4` (`0x80ea21` → `0x50e090`,
+`0x841111` → `0x50e780`). With `0x10000` clear and `0x10` set, it
+disables emission on existing attachments and clears model bit `0x10`.
+For categories 0 and 1 the particle setter clears only emission bit
+`0x08` in that mode; it does not clear instance `+0x04`, write the
+delete marker, or move a live slot (`0x50dd90` → `0x662640`,
+`0x50e480` → `0x663470`). The paired enable branch can resume an
+existing instance with emission enabled and instance `+0x04 = 1`,
+without taking a new slot, or call the factory for a missing instance.
+This is distinct from `StopAndDrain`. The same outgoing map path also
+hard-releases its separate two-slot model holder (`0x80eb30` →
+`0x762f50` → `0x761ac0`, `0x841220` → `0x764e80` → `0x7639e0`).
+The release flag is zero on those model releases; destruction walks
+attached children and sets the particle delete marker rather than
+clearing the manager (`0x53aaa6` → `0x506c10`, `0x53b1ed` →
+`0x5071b0`). A marked primary cannot supply a retired slot to a
+replacement factory. An already retired instance can.
+
+With flag `1`, outgoing detach takes a different node path:
+`0x80e99d` → `0x758510` / `0x84108d` → `0x75a570` calls each
+nonnull node's virtual `+0x2c` before deleting the node. For the
+dynamic NOD class that slot resolves to `0x736160` / `0x737bb0`.
+It clears the node's model pointer and forwards the node's
+`+0x2cc` as the model-release flag (`0x7361ff`, `0x737c4f`).
+This makes outgoing dynamic NODs a direct source of reusable
+models in PAL5: the default flag `1` takes the release branch
+that clears requested enable, deactivates the model and appends
+it to the reuse list (`0x53aa75`–`0x53aa9c`). PAL5Q forces this
+release flag to zero at `0x53b17a`, bypassing the append and taking
+the hard release even when the node requests caching. The
+outgoing helpers at `0x80eae5` / `0x8411d5` clear model-manager
+lists `+0x10c` and `+0x11c`, not the reuse list at `+0x12c`.
+
+The cold loader imports the initial sector `.nod` before returning
+(`0x80cacb` → `0x7846f0` → `0x77b0e0`, `0x83f1bb` →
+`0x7866f0` → `0x77d0a0`; the loose-file fallback uses the same import).
+The live initial reader can construct models inline; that path is
+distinct from streaming. For version 9 and newer, it walks the `0xd4`
+rows by file index (`0x77b1a4`–`0x77b1bb`,
+`0x77d164`–`0x77d17b`). In PAL5 the row calls `0x758900` →
+`0x757000` → `0x757510`; in PAL5Q it calls `0x75a960` →
+`0x7590f0` → `0x759600`. The row constructor installs vtable
+`0x977018`/`0x9c5220`, whose `+0x54` slot resolves to
+`0x735780`/`0x7371b0`. Those implementations call the ordinary
+model loader synchronously (`0x7357db` → `0x539080`,
+`0x73722b` → `0x5397c0`). In its regular attachment walk, kind `2`
+calls the staging particle wrapper with the attachment ID and third
+argument zero (`0x539bf1`–`0x539c1c`, `0x53a338`–`0x53a363`);
+the other branch can recurse into a child model. This happens before
+the initial reader advances to the next row, not on a worker.
+Descriptor and model admission still matter: an authored attachment
+is a candidate, not proof of a successful registration or a live draw.
+
+**Shushan source-only roster.** Original PAL5 slot 27 contains map
+ID 104 (`sn_shushan`). Joining the shipped v20
+`sn_shushan_0_0.nod` rows to the owned `role_00.bin`–`role_05.bin`
+directories gives 39 of 111 PAL5 rows with 48 direct kind-2 attachment
+candidates. In PAL5, row 66 (zero-based), node 64, role 11777 has one
+attachment, particle 2182; it comes after the 1400 attachments on
+rows 56–61 and before the 2504/2505 pairs on rows 72–75. The PAL5Q
+v21 NOD has 68 total rows, 36 with 42 direct kind-2 candidates:
+the 2594/2595 pairs are absent, and node 64 is row 17, before the
+first 1400 row (25). Do not carry PAL5's map-row order to PAL5Q.
+These are cold-import candidate orders computed only from authored
+files and the loader; no captured arrivals or particle counts enter
+the join. They precede the cold loader's `SE.ini` work and the save
+restore when the fixture enters by that branch.
+
+**Model and particle admission.** The node constructor sets its
+model cache-lookup argument (`+0x2cc`) to `1` in both titles
+(`0x7356e7`, `0x737117`). PAL5 honors the argument: the ordinary
+loader can remove the first matching role ID from its model reuse
+list (`0x539104` → `0x537f90`, removal at `0x537ff9`) and return
+that model without executing the fresh descriptor attachment walk
+(`0x539240`). PAL5Q explicitly overwrites the argument with zero
+at `0x539804` before testing it, so that ordinary-loader reuse
+branch cannot run there. This is separate from cached **maps** and
+from the particle factory's own retired-slot reuse in either title.
+Repeated DFF filenames are not model-cache hits: lookup is by role
+ID and consumes the matching cached entry.
+
+The PAL5 reuse list starts empty on model-manager construction
+(`0x538d5a` → `0x53cbf0` → `0x53c950`, count zeroed at
+`0x53c975`). On cacheable release the list checks its count against
+the capacity derived from integer setting index 2
+(`0x537ee0`–`0x537f41`). At or above that threshold it hard-releases
+and removes the oldest entry when present, then appends the
+incoming model (`0x537f48`–`0x537f71`). Lookup removes its first
+ID match by shifting the suffix. This bounds what the save
+fixture must supply: if no map or earlier cacheable release
+has run, replay with an empty list; if restoring from a running
+field, include previous cache contents and releases during
+purge/detach before walking Shushan's NOD rows. Slot 27 by itself
+does not identify the pre-load state.
+
+For fresh loads, both ordinary loaders reject nonpositive role
+IDs and `0x4e28`, and require a role descriptor (`0x5390d0`–
+`0x5390e8`, lookup `0x539250`; `0x539817`–`0x53982f`, lookup
+`0x539997`). The Shushan candidate rows use 12 distinct role IDs
+in PAL5 and 10 in PAL5Q; all pass those authored ID checks, are
+regular DFF descriptors, and name existing loose `Model` files with
+a top-level RenderWare clump (four distinct paths in PAL5, two in
+PAL5Q). All 14 distinct PAL5 and 12 distinct PAL5Q particle IDs
+also have a unique directory entry in the respective loose
+`Particle.tb`, with 616-byte standard-shape records and positive
+sprite IDs. These checks do not prove the actual model load or
+emitter creation succeeded. The runtime factory additionally
+requires a live table and a populated, ID-matching slot with a
+non-null template (`0x660e1e`–`0x660e74`, `0x661bfe`–`0x661c54`).
+The table directory ID is not the first word of the on-disk
+emitter record. For this fixture, PAL5 model-cache provenance,
+packed scene effects and runtime template admission remain separate
+inputs before counting registrations.
+
+The streaming owners install separate model-load callbacks (PAL5
+`0x783df9` and `0x6f6b3d`; PAL5Q `0x785df9` and `0x6f85fd`).
+If dispatched, the streamed NOD reader walks its requests in record order and calls
+the terrain model submission helper (`0x786e77` → `0x7861b0`,
+`0x788ec7` → `0x7881b0`). That helper appends the request under a
+critical section and starts a worker if needed (`0x7862a9`/`0x7862b7`,
+`0x7882a9`/`0x7882b7`; `CreateThread` at `0x77cfc2`/`0x77efc2`).
+The running worker reads index zero, calls its registered `+0x30`
+callback, then shifts the queue suffix to remove the completed request
+(`0x77d198`–`0x77d1d4`, `0x77f198`–`0x77f1d4`). That fixes order
+within this queue, not its interleaving with the field thread.
+The terrain callback reaches the world attachment loop via
+`0x787212` → `0x757ab0` → `0x539ea0` or `0x789262` →
+`0x759b10` → `0x53a5e0`. The other callback reaches the same loader
+once per visited model record (`0x6f884a` → `0x6f5560` → `0x539ea0`,
+`0x6fa30a` → `0x6f7020` → `0x53a5e0`). Both callers pass zero for the
+loader's cache-lookup flag.
+
+The presence of those terrain callbacks does not make them producers
+on the traced cold-load path. In both audited unpacked images, the
+terrain scheduler entries `0x785a50`/`0x787a50` and
+`0x785040`/`0x787040` start with a zeroing `xor eax, eax` followed by
+`je` to their epilogues (`0x785a6e`/`0x787a6e` and
+`0x78506e`/`0x78706e`). The first hides the sector queue's append/start
+(`0x785dc5` → `0x786420`, `0x787dc5` → `0x788420`); both hide calls
+to the terrain processing helper `0x785df0`/`0x787df0`. The initial
+NOD import calls `0x77b0e0`/`0x77d0a0`, not the streamed sector
+callback `0x786f30`/`0x788f80`. The field tick's live terrain virtual
+entry resolves to `0x789b90`/`0x78bbe0`, not either skipped scheduler.
+Do not assume a worker race at save load unless another reachable
+scheduling route is identified.
+
+The successful cold path has a separate synchronous particle source
+after terrain creation: the map `SE.ini` handler iterates its stored
+rows. The loose and packed reads converge before the row walk
+(`0x80cee9` → `0x6db020`, `0x83f5d9` → `0x6dcae0`). The walk skips
+rows whose lookup returns `1`; other rows call the effect creation
+helper with mode `3` (`0x6db166` → `0x674550`, `0x6dcc26` →
+`0x675550`). The effect path can reach its particle attachment factory
+inline (`0x67471c` → `0x6677e0` → `0x668760` → `0x660d50`,
+`0x67571c` → `0x6686e0` → `0x6696a0` → `0x661b30`). For a
+normal save taking this successful cold branch, those registrations
+precede ordinary NPC and monster restore. The row handler runs even if the packed lookup misses
+(`0x80ceb7` → `0x80cee2`, `0x83f5a7` → `0x83f5d2`); that miss
+skips the parser. Outgoing detach calls the scene-effect reset
+(`0x80eb54` → `0x6db270`, `0x841244` → `0x6dcd30`), which
+releases prior effect handles and zeroes the parsed row count
+at `+4` (`0x6db375`, `0x6dce35`). The handler uses that count
+as its loop bound. After such a reset, a miss on both file routes
+therefore creates no `SE.ini` effects. A successful lookup is
+still a conditional producer, not a rule that each row creates a
+particle.
+
+The cached-map activation path also runs the `SE.ini` row handler
+(`0x80f074`, `0x841764`) and only later reads `envinfo.env`
+(`0x80f149`, `0x841839`). Affected environment slots can construct
+models through the ordinary loader (`0x76159a`/`0x7615de`/`0x761605`
+→ `0x539080`; `0x7634ba`/`0x7634fe`/`0x763525` → `0x5397c0`).
+That loader has its own synchronous particle registration call
+(`0x539501` → `0x660d50`, `0x539c48` → `0x661b30`). Replacement
+can also enter the old-model release helper before loading the new
+model (`0x76157b`, `0x76349b`). A cached map is therefore not
+equivalent to a same-map no-op, nor does each environment row
+necessarily construct a new model.
+
+Do not confuse cached-map activation with **preloading** additional
+maps. After selecting the first map, the transition starts this loop
+at index 1 and compares against the map count (`0x820224`–`0x820254`,
+`0x854d87`–`0x854db7`). The preload helpers call the synchronous
+`.nod` readers `0x80d240`/`0x83f930`. Their `0xd4` rows create model
+records in order; a nonnull model at `+0x2c8` gets flags `(0, 0)`
+before the enable/disable helper (`0x80d75a`–`0x80d7b3`,
+`0x83fe4a`–`0x83fea3`). A zero first argument clears requested
+enable bit `0x10000` (`0x50d6c4`, `0x50ddb4`); this later call is
+not itself the attachment-enable route. The normal save passes
+map count 1, so it does not execute this preload loop.
+
+Save restoration is itself a synchronous emitter producer, not
+only a source of roster order. Before restoring NPCs, the normal
+save reader restores the player roster (`0x828aee` → `0x802310`,
+`0x85ecb1` → `0x832cf0`). Both titles walk a party list and then
+an additional player-actor list; each actor reads a count and
+`0x3c`-byte effect rows. Both lists can request mode-1 effects
+inline (`0x80254c`, `0x80272a`; `0x832f2d`, `0x8331b2`).
+These calls precede ordinary NPC restore, not the next simulation
+tick. The ordinary NPC restore walks
+serialized rows and calls actor restore before advancing
+(`0x7eaded`/`0x7eae0a`, `0x816453`/`0x816470`); the actor restore
+can create effects with mode `1` (`0x7e74ea`, `0x812245`). A
+nonpositive monster countdown can also create effects through the
+base/companion initialization path (`0x7e5405` → `0x7a90a0` →
+`0x674550`, `0x80f7cb` → `0x7ad110` → `0x675550`). PAL5Q has a
+further guarded mode-1 effect-row loop after its immediate monster
+rebuild (`0x80d473`, `0x80d693`–`0x80d7d1`); the corresponding PAL5
+restore tail has no such call. These effects use the same factory
+when their descriptors have particle attachments. Model/actor
+admission and effect-row inputs, not merely NPC append order, are
+required to predict those particle registrations.
+
+**Original PAL5 slot 27, serialized actors.** The save dispatch
+consumes `0x68` bytes before calling the normal reader (`0x8b77c6`,
+`0x8b77e0`, `0x8b7831`, `0x8b7856`, then `0x8b788c`). The saved
+map is 104 at `+0x20`; the normal reader consumes version 19 at
+`+0x68` and skips the version-20 preflight fields. Walking its
+player reader from `+0x6c` yields party IDs `2, 1, 8, 4` in file
+order, each with zero serialized effects, and zero additional
+player actors. The ordinary NPC count is 32 at `+0x1775`.
+For version 19, each NPC has a `0x28`-byte header, `0x860`
+bytes before its effect count, then `0x3c` bytes per effect and a
+four-byte suffix. Do not consume the extra suffix byte: the
+reader only does so at version 22 or later (`0x7e7546`–`0x7e755e`).
+The first NPC handles are `204, 201, 202, 203, 101, 150`, not
+numeric order. Monster count at `+0x129b5` is zero.
+
+Exactly one saved actor effect row is present: the sixth NPC,
+template 3049 / handle 150, has effect 2259 at `+0x4ad5`. Its
+binding kind is 1, so it skips the kind-3 coordinate remap and
+requests mode 1 during restore (`0x7e748d`–`0x7e74ea`).
+Joining that ID to the installed `SETable.tb` in both titles gives
+six model children and four particle children, interleaved in the
+table. The zero-based particle indices are `2, 4, 8, 9`, with IDs
+`2174, 2175, 2218, 2219` in that order. All four have zero start
+delay, duration and repeat interval. Thus the original slot
+supplies those four ordered particle candidates through a saved
+NPC effect, without needing to assume that the map script
+replays its `CreateSE` call. No captured draws or arrivals enter
+this join. This accounts only for serialized effect rows, not
+actor model attachments, successful runtime admission or the
+first frame's live draws.
+
+The original PAL5 NPC constructor takes its base model from the
+resolved template (`+0x244` → virtual `+0x54` at `0x7e50ef`),
+and party actor initialization uses the same slot (`0x7f3a5f`).
+Both vtables resolve it to `0x7a7360`, which calls the ordinary
+model-load entry `0x735780` at `0x7a7394`. Joining the saved party
+and NPC IDs to the loose `cdata.xml` and `npcdata.xml`, then
+to the role tables, gives four party base roles (`2, 1, 4, 8`)
+and nine distinct NPC base roles across the 32 rows. None of
+these base-role records has a regular attachment row. The same
+is true of the five distinct model roles used by SE 2259's six
+model children. No extra role-table particle candidates come
+from those base models or these SE model children. This does
+not cover separate equipment or script-driven model changes.
+
+Normal save restore starts a fresh **logical party roster** in
+both titles, even when map selection keeps the current map. Before
+reading any party rows, PAL5 resets the counts of the lists at
+`+0xdc` and `+0xec` (`0x80235c`, `0x80236a` → `0x80ac30`); PAL5Q
+does the same at `+0xf0` and `+0x100` (`0x832d3d`, `0x832d4b` →
+`0x83cab0`). The reset writes only the count at list `+0xc`, which
+is also what the insertion helpers read as their loop bound
+(`0x79c100`/`0x79fce0`). Therefore the duplicate checks in
+`0x7fbfd0`/`0x82b8a0` do not reuse an old party actor: a matching
+ID in either *current* list makes insertion return false, and
+the restore caller separately looks up the actor by saved ID.
+Slot 27 has four distinct party IDs and no additional actors.
+This roster reset does not itself destroy old models or clear
+the model or particle cache.
+
+PAL5Q party initialization likewise reads the resolved template's
+model field at `+0x244` and calls actor vtable `+0x54`
+(`0x82189d`–`0x8218af`). Vtable `0x9c7b90` resolves that slot
+to `0x7ab000` → `0x7371b0` → `0x5397c0`, the ordinary model
+loader. Both titles forward the instance's cache-permission field
+at `+0x2cc` through that common loader wrapper
+(`0x7357c9`–`0x7357db`, `0x737219`–`0x73722b`); the previously
+traced PAL5Q loader override still disables model-cache lookup.
+Thus new actor allocation is not evidence of fresh model
+allocation in PAL5. The render-instance key is independent of
+these roster and resource decisions.
+
+The other PAL5 NPC-init virtual call at `0x7e5170` is distinct
+from base-model selection. It forwards nonzero template `+0x36c`
+to vtable `+0x5c` (`0x735b20`, debug label `SetAnimID  %d`);
+the initialization branch passes zero for force. It uses the
+existing model at `+0x2c8`, updates its animation speed, and
+requests animation selection through `0x53a5e0` → `0x50a310`
+when the animation ID differs. It does not go through ordinary
+model construction to create role-table attachments. Animation
+evaluation or later events are separate from this model-load
+admission path.
+
+#### Equipped weapons are a separate save-restore producer
+
+The four-byte word after each party actor's `0xc8` payload is
+read into a local, but it does not supply the model ID or even
+the movement-mode argument at this call site. Both readers look
+the actor up by its saved ID, then pass literal `1` to the move
+mode setter (`0x80243b`–`0x802462`, `0x832e1c`–`0x832e43`).
+That already equals the newly constructed map player's mode
+(`0x7f3889`/`0x8216d9`); the setters return without notifying
+the movement controller when the mode is unchanged. The actual
+equipped weapon selection is in a separate counted table.
+
+PAL5 reads each `0x1c` equipment/inventory record after the
+actor lists and eight earlier counted tails (`0x802d0b`). If
+the signed owner at record `+8` is positive, it looks up that
+actor and applies the record (`0x802d2b`–`0x802d5c`).
+Record kind `1` stores the selection and resolves the item ID
+at `+4` to two authored weapon-model IDs (`0x7ff655`–
+`0x7ff6a1`). It passes them to the **separate combat object**
+of the field actor (`0x799460` reads actor `+0x434`).
+PAL5Q has a corresponding branch for saves through version 21
+that converts `0x1c` rows to `0x20` records and skips kind `5`
+on this owner route (`0x833770`–`0x833929`). Newer saves read
+`0x20` rows directly and also exclude kind `6` from that
+ordinary owner route (`0x8339bb`–`0x833a50`); kind `6` has a
+separate branch. Kind `1` still resolves the item record and
+targets the combat object (`0x82f755`–`0x82f7a1`, `0x79cf20`
+reads actor `+0x454`).
+
+Even a combat-only model can produce a particle during a field
+save load. In both titles the rebuild releases old weapon models
+first, then calls the ordinary model loader for each positive
+model ID, first column before second (`0x81b502`, `0x81b5c5`;
+`0x84e572`, `0x84e635`). Both pass zero for model-cache lookup
+and one for the following loader argument. Regular role-table
+attachments can therefore reach the shared particle factory
+before the caller finishes weapon setup. That does not imply
+that the combat mesh or its particles draw in the field.
+
+In original PAL5 Shushan slot 27, the table begins at `+0x14c4`
+and contains 23 records. Of five kind-1 rows, one has signed
+owner `-1` and does not take this route. Joining the four
+equipped rows in file order to the installed `weapon.xml` and
+role records gives:
+
+| Row | Item / owner | Ordered model roles | Direct particle candidates |
+|---|---|---|---|
+| 0 | 2013 / 1 | 6013, 6023 | 2132, 2133 |
+| 1 | 2046 / 4 | 6046 | none |
+| 3 | 2080 / 2 | 6080 | 2141, 2142, 2143, 2144 |
+| 4 | 2099 / 8 | 6099 | none |
+
+These six candidates precede NPC effect restore. The fixture
+IDs are evidence of the save/table join, not admission rules.
+The same item IDs map to different model IDs in the Prequel
+table. Factory admission, post-load enable state, and first
+draw eligibility remain separate checks.
+
+The group owner binds two callbacks, at worker offset zero and `+0x38`
+(`0x6f6b3d`–`0x6f6b55`, `0x6f85fd`–`0x6f8615`). The second callback
+walks the group's records for teardown, not model construction
+(`0x6f8870` → `0x6f57c0` → `0x53aa20`, `0x6fa330` → `0x6f7280` →
+`0x53b160`). The group sweep, gated by owner `+0x134 == 0`, walks
+the list at `+0x88` in index order before a second pass over that list
+(`0x6f7a00`, `0x6f94c0`). Its first pass calls `0x6f4050`/`0x6f5b10`.
+In the audited unpacked images, that function returns early for group
+state `+0x84 > 1` (unsigned); otherwise `xor ecx, ecx` makes the `je`
+at `0x6f4088`/`0x6f5b48` always taken. The intervening append/start
+calls (`0x6f40dd`/`0x6f40e9`, `0x6f5b9d`/`0x6f5ba9`) are therefore
+not evidence that this sweep runs the group model-build callback.
+The later `+0x324` path calls `0x6f8160`/`0x6f9c20` and clears the
+field; it is not a fallthrough into the skipped enqueue. Do not admit
+the group worker as a producer without a reachable submission path.
+The taken branch can still be a synchronous producer: when group
+`+0x74` is nonzero it calls `0x6f5da0`/`0x6f7860`. Its model-list
+walk invokes `0x50e090`/`0x50e780` at `0x6f6066`/`0x6f7b26`.
+For a model with `+0x7e4` bit `0x10000` set and bit `0x10` clear,
+that helper enables attachments; a missing instance can then register
+through the staging wrapper. This accounts for registration without
+dispatching the worker model-build callback. No direct relative
+call/jump or embedded absolute entry address for the sweep was found
+in the audited images. That does not rule out computed dispatch, but
+the synchronous branch is not evidence that the sweep runs on normal
+save load.
+
+The common stop/cancel helper (`0x77cea0`, `0x77eea0`) stops the
+worker, then optionally visits pending entries with a cancellation
+callback and clears the queue. It does not dispatch those entries
+through the normal worker callback. Stop sets running or idle state
+1/2 to 3 and waits for exit state 4; an already dispatched callback
+can finish before that exit. Each wait iteration before `Sleep` calls
+`0x787370`/`0x7893c0`, which refills particle and model-loader staging
+(`0x662980` and `0x538fa0`, `0x6637b0` and `0x5396e0`). This can
+unblock a callback waiting for a staged record, and is not an admitted
+particle simulation tick. For example, the world attachment loader
+waits for its staging slot `+0x170` under its `+0x154` critical section,
+takes the record, clears the slot and releases the lock before the
+attachment registration (`0x53a369`–`0x53a3c8`, `0x53aaa9`–`0x53ab08`).
+
+Full terrain cleanup stops and cancels the sector worker at `+0xa0`
+before the model worker at `+0xd8` (`0x7858a8`/`0x7858bb`,
+`0x7878a8`/`0x7878bb`). The sector cancellation frees the request;
+the model cancellation also releases any object at request `+0xc`.
+The group cleanup stops its two workers in offset order with no
+per-entry cancellation callback (`0x6f77b0`/`0x6f77bd`,
+`0x6f9270`/`0x6f927d`). Do not apply these full teardown rules just
+because the map selector calls detach: the conditional terrain call
+inside detach (`0x80e93b` → `0x789a70`, `0x84102b` →
+`0x78bac0`) is distinct from the terrain vtable's `+0xc` full cleanup
+(`0x789930` → `0x7856c0`, `0x78b980` → `0x7876c0`). Which
+transition branches reach cancellation through other helpers remains
+to be established.
+
+The field tick calls staging refill, terrain virtual update (vtable
+`+4`), and monster update before particle simulation
+(`0x821b06`, `0x821b34`, `0x821b66`, `0x821bab`; `0x8569e3`,
+`0x856a11`, `0x856a43`, `0x856a88`). The PAL5Q branch that calls
+`0x861ec0` at `0x85615f` then jumps directly to the field-tick epilogue
+at `0x856dcc`; that invocation does not reach the regular particle call.
+Neither the staging refill nor that early exit establishes the full
+incoming registration interval relative to the first admitted
+particle update. A QPC reset on successful
+transition (`0x820781`, `0x855312`) stamps the scene-manager timer; it
+does not reset emitter seed/clock or establish the first manager delta.
+Keep separate records for sector import, model-load callback execution,
+particle factory registration, and first simulation. None can be
+reconstructed from deferred arrivals alone.
+
+Periodic pruning is a separate path. A pool insertion stamps
+instance `+0x18` with `timeGetTime`, not the frame's QPC clock
+(e.g. PAL5 `0x6614e9`–`0x661511`, PAL5Q `0x6622fe`–`0x662326`).
+On an admitted manager tick, the shared accumulator adds the
+capped simulation delta. At `>= 30.0f` it resets to zero and
+prunes **before** the live updates. The cutoff is the 32-bit
+`timeGetTime` sample minus `trunc(f32(setting_2) / 100.0f *
+300000.0f)`, with each float operation rounded separately
+(PAL5 `0x6613da`–`0x661477`; PAL5Q `0x6621ef`–`0x66228c`).
+The prune loop removes entries whose stored timestamp is strictly
+less than the cutoff by unsigned comparison; it keeps equality,
+shifts the suffix left, and revisits the index. It does not prune
+live submission lists (`0x661dc0`, `0x662bf0`). A trace that starts
+from a known-empty manager and runs before its first sweep can
+avoid recording these clock inputs only if it also rules out a
+nonzero starting accumulator and an intervening table reload.
+
+Neither the delete marker nor the drain state is a direct draw
+filter. An instance still in the live list can submit if it passes
+the draw-time gates above. In particular, do not treat the
+emission toggle used by mounted effects as the render pass's
+separate `emitter+0x50` test. In both regular scene updates the
+SE tick precedes the gated particle tick (PAL5 `0x82193c` before
+`0x821bab`, PAL5Q `0x856790` before `0x856a88`), so a particle
+stopped or created by that SE tick can be processed before
+submission. This does not establish the same timing for every
+script dispatch or alternate scene update.
+
+**Standard emitter counts at submission.** In both titles the
+admitted particle tick caps positive frame deltas at `0.1` seconds
+(PAL5 `0x6613a0`–`0x6613cd`, PAL5Q `0x6621b5`–`0x6621e2`).
+Before calling RenderWare, the primary wrapper checks the separate
+game-side emission window: a duration above `0.001f` enables the
+test. If elapsed is strictly greater than duration **at tick entry**,
+it clears the emission bit; otherwise it adds the capped delta and
+does not check the window again that tick (PAL5 `0x65ca60`,
+PAL5Q `0x65d840`). This can admit a last burst on the tick that
+crosses the duration. The wrapper still advances the atomic after
+the emission bit is cleared (`0x65aa82`, `0x65b862` → `0x491840`).
+
+For the shared standard callbacks, the atomic emitter runner
+(`0x493210`) runs begin-update, then updates existing batches and
+rebuilds the emitter count from the surviving batch counts, then
+dispatches emission if bit `0x08` is set, and finally runs end-update.
+Begin-update increments the standard emitter's clock
+(`0x498500`–`0x498514`). A particle survives this batch update if
+its age **at entry** is strictly less than its lifetime, then its
+age is incremented (`0x495b1b`–`0x495b4a`). Crossing the lifetime
+during the step does not remove it until the next eligible step.
+Batch totals are committed before emission (`0x493485`–`0x4934d0`).
+Births start at age zero and draw their lifetime from the authored
+base plus signed bias (`0x496bbd`–`0x496c27`); they are not aged
+in the step that created them.
+
+The standard emit callback (`0x4966f0`) runs at most once per
+update. It is due at `clock >= deadline`, computes the requested
+burst count as the base plus the signed count-bias sample truncated
+toward zero, and limits the request to available tank space if a
+tank is attached (`0x496821`–`0x4968f4`). A successful append
+increments both the batch and emitter counts (`0x498029`–`0x498065`).
+The standard end-update callback uses the same due test and writes
+the next deadline from the advanced clock plus interval and a
+signed interval-bias sample (`0x498600`–`0x498696`). Its dispatch is
+separate from the emission-bit branch, so the deadline can advance
+even when emission was skipped or no particles were born
+(`0x493581`–`0x4935ed`, `0x493657`–`0x4936b8`). It does not replay
+missed bursts or clamp a sampled negative interval. These standard
+count and clock slices agree between the two executable builds.
+
+Two consequences for a source-driven predictor: a last particle
+crossing its lifespan still makes the emitter eligible for this
+frame's queue, and a stopped but still-ticking emitter does not
+freeze its burst deadline. The port's Shushan timing probe uses
+the once-per-update schedule but still ages then retains particles
+and only reschedules when emitting. It is therefore not a general
+native live-count oracle. The standard formulas also do not replace
+the seed draws made by shape or optional callbacks. To predict an
+actual exterior frame independently, the remaining inputs include
+the emitter's creation/reset state, callback configuration, random
+draw history, and the admitted tick sequence. No live count or
+captured queue entry was used to derive these rules.
+
+For the standard property, a fresh emitter and a recycled one do not
+start from the same state. The allocator at `0x492bb0` clears the
+emitter and plugin storage before invoking create callbacks. The
+standard create callback (`0x498090` in both builds) sets seed `+0x00`
+to `1` and enables low flags `0x7f`; the standard clock `+0x08` and
+deadline `+0x40` remain zero. The game property copy (PAL5 `0x65c950`,
+PAL5Q `0x65d730`) leaves those three fields alone. It copies batch
+capacity, count/bias, interval/bias and lifetime/bias from disk
+`+0x30/+0x34/+0x38/+0x3c/+0x40/+0x44/+0x48` to standard property
+`+0x04/+0x44/+0x48/+0x34/+0x38/+0x54/+0x58`, respectively. The
+traced pool reset methods instead zero the **game wrapper's** elapsed
+`+0x08`, set standard deadline to the retained **standard** clock,
+and leave the standard seed unchanged (PAL5 `0x65aeb9`–`0x65af3e`;
+PAL5Q `0x65bc99`–`0x65bd1e`). Attaching the single-frame tank changes
+tank-side state, not the seed (PAL5Q `0x65b23a`–`0x65b314`).
+
+The standard RNG has the same wrapping recurrence as the port's
+`random_word`: multiply by `0x0bb38435`, then add `0x3619636b`. The
+signed sample converts the unsigned word using scale `2^-32`, doubles
+it, subtracts one, then stores an f32. Matching that primitive does
+not match the seed history. Standard emit takes the count sample from
+a local seed; a nonpositive request after limiting or failure to get
+a batch returns without publishing that sample (`0x496993`–`0x4969ab`).
+The successful path publishes its final seed after committing the
+births (`0x498029`–`0x49806e`). The due end-update callback samples
+from the stored seed, even if the emit callback did not publish
+anything (`0x498639`–`0x49868f`).
+
+Standard births sample lifetime first (`0x496bbd`), then take draws
+according to installed properties, not whether an authored bias
+happens to be zero. The standard size block consumes two draws for
+start size and two more if the particle size-interpolation property
+exists (`0x497058`–`0x49722f`). The analogous color blocks consume
+four each (`0x49724d`–`0x497589`), and the atlas-coordinate blocks
+consume four each (`0x4976dd`–`0x4979e6`). Separately, the optional
+2D rotate emit callback (`0x49f9f0`) consumes two draws for each new
+particle in a valid batch span and writes back to the same standard
+seed. Thus even rendering properties can change subsequent lifetime
+and deadline samples. The counted standard and rotate instruction
+slices agree in both builds. These slices are not yet a complete
+per-class schedule: the position/shape path and other optional
+callbacks must be resolved from the actual property tables and
+callback bindings before predicting a full history.
+
+Both loose tables give Shushan particle 2182 category 0, shape 0 and
+sprite class 0, batch capacity 100, burst count/bias 3/1, interval/bias
+0.05/0.10, and lifetime/bias 1.20/0.20 seconds. Its four rotation fields
+and random-atlas flag are zero, so it is not a dynamic-rotation
+case. This is a useful first profile for an independent count
+prediction, but its authored values alone do not establish which
+additional callbacks ran or the seed and clock history at a sampled
+frame.
+
+Following the ordinary box constructor narrows that callback
+configuration. PAL5 `0x6591f0` and PAL5Q `0x659fd0` select the
+standard shape branch. The class-0 profile's three color keys
+install both standard color and advanced multikey color, not one
+or the other (PAL5Q `0x65a1ad`–`0x65a1e2`, `0x65dbbb`,
+`0x65aace`–`0x65ab05`). Its unequal start/end sizes install standard
+size and size interpolation; its equal rotation fields omit the
+dynamic rotation callbacks. For an ordinary nonmatrix billboard,
+the standard birth path samples lifetime, three direction
+components, speed, and three box position components, in that order
+(`0x496bbd`–`0x496f65`). Standard size follows, then standard color
+and UV if those properties are installed. For 2182, the installed
+standard properties account for 28 draws per birth: eight for
+lifetime/direction/speed/position, four for size, eight for color,
+and eight for UV. The burst count sample precedes all births.
+
+The atlas gate is **not** a count of distinct authored frames.
+Both loose `uvlist.tb` tables give runtime sprite 10004 one authored
+frame with a stored duration word of 10. The class-0 constructor
+computes the repeat count by truncating `(lifetime + lifetime bias)
+* 1000 / sum(runtime frame durations)` and multiplies by authored
+frame count (PAL5Q `0x65a093`–`0x65a12a`). A result greater than
+one selects advanced multikey UV in addition to the standard UV
+properties; the constructor then writes repeated keys
+(`0x65a217`–`0x65a245`, `0x65ad50`–`0x65afee`). The native UV
+loader copies the authored frames verbatim, `0x18` bytes per frame
+from record `+0x10`, then registers the runtime entry by the directory
+ID (PAL5 `0x653229`–`0x653368`, `0x653562`; PAL5Q
+`0x654009`–`0x654148`, `0x654342`). Walking both files the native
+way, sequential records starting at file `+0x10` with the ID
+from directory row `+0x08`, uniquely resolves ID 10004 to a single
+frame with duration 10 ms in each. The emitter constructor sums
+runtime frame `+0x10` directly, so 2182 gets 140 keys in both titles
+despite having only one UV rectangle.
+
+The ordinary box emit callbacks run standard (`0x4966f0`), advanced
+color (`0x49d1b0`), then advanced UV (`0x49c3a0`) if installed, before
+standard end-update. The ordering comes from the callback table
+assembly at `0x49ac4f`–`0x49b088`, not from the observed draw order.
+For a valid newborn span, each advanced callback advances the
+shared seed once before looping its births. The advanced color
+property holds only the `authored count - 2` interior keys
+(PAL5Q `0x65e72c`–`0x65e780`); the start and end go into the
+standard color property. Advanced color consumes five draws per
+interior key, including the first (`0x49d37e`,
+`0x49d4f6`–`0x49da7d`). Three authored keys therefore add five
+draws per birth, not fifteen.
+Advanced UV uses five draws for its first key and five for each
+subsequent key (`0x49c45f`, `0x49c54b`–`0x49c9b8`), even when
+repeating the same UV rectangle. Callback assembly and these RNG
+instruction slices agree across both binaries. These are counts
+for the traced valid-span paths, not a reconstruction of pool
+history, failed allocations, or an entire exterior tick stream.
+
+**Source-only checkpoint.** Start 2182 fresh, with emission on,
+an empty tank and successful batch allocation. On a synthetic
+first admitted tick of 0.03125 seconds, the count sample requests
+three births. Standard emission advances the seed 85 times
+(count plus 28 per birth), advanced color 16 times (one plus five
+per birth), advanced UV 2,101 times (one plus 700 per birth), and
+end-update once. The seed after these four stages is respectively
+`0x74bd1744`, `0xa5f9f314`, `0x74bfc523`, and `0x9bec3faa`. The
+three birth lifetimes have f32 bits `0x3f905d92`, `0x3f846d40`,
+and `0x3f9c59d3`; the next deadline is `0x3dd31399` (about
+0.103065 seconds). A second 0.03125-second tick leaves the three
+births and the seed unchanged; a second 0.09375-second tick is due
+and ends with six live particles and seed `0x8161555f`. These
+predictions use authored inputs and static callback rules only,
+not captured queue entries or a wall-clock estimate of the save's
+history. Both regular scene dispatchers forward their incoming
+f32 delta directly to the particle manager (PAL5 `0x821b99`–`0x821bab`,
+PAL5Q `0x856a76`–`0x856a88`).
+
+**Where admitted deltas come from.** The field owner stores its
+scene at `+0x330` and samples its timer at `+0x338` before calling
+scene vtable `+0x08` (PAL5 `0x81dc59`–`0x81dca8`; PAL5Q
+`0x850ca9`–`0x850d2d`). Initialization reads `QueryPerformanceFrequency`
+and `QueryPerformanceCounter`, stores the initial counter as the
+previous sample, and computes scale by dividing `1.0f` by the
+frequency converted to f32 (PAL5 `0x5a4e50`; PAL5Q `0x5a5bc0`).
+Each sample calls `QueryPerformanceCounter`, converts **current
+and previous separately** through f64 to f32, subtracts them in
+f32, multiplies by scale in f32, and stores the current full
+counter as previous (PAL5 `0x5a4f80`–`0x5a5007`; PAL5Q
+`0x5a5cf0`–`0x5a5d77`). Subtracting the integers before conversion
+does not match. For example, at a synthetic 10 MHz with four
+samples spaced 100,000 counts apart starting at `2^42`, the
+three returned deltas have bits `0x00000000`, `0x00000000`,
+and `0x3d56bf95`, not three 0.01-second steps.
+
+A nonzero owner word `+0x328` returns before sampling. Otherwise
+the previous counter advances even if no scene exists, the owner
+gate rejects the scene call, or the scene returns before the
+manager. PAL5's owner requires byte `+0x337`; PAL5Q also admits
+the disabled-byte case when mode is 2 and the subtype is `0x0d`
+or a separate predicate succeeds (both alternatives still require
+mode 2; PAL5Q `0x850cba`–`0x850d2d`). Once admitted to the regular
+manager, a quantized zero is still a tick: there is no positive
+minimum before forwarding it to the live emitters. For a fresh
+standard emitter with emission on and clock/deadline both zero,
+the inclusive due test therefore permits a first burst at zero
+delta. This is different from a rejected update, which invokes no
+particle callbacks.
+
+The retained Shushan and Mingzhou queue fixtures do not record
+the pre-frame clock samples, admitted deltas, or the factory/reset
+event stream. The original slot and an observed camera do not
+determine that history. To qualify an independent producer
+prediction, a separate input trace must start before scene
+registration and record ordered lifecycle inputs and admitted
+delta bits. Include script creation calls and the keyed state
+they read, group rebuild requests, manager clears/reloads, and
+particle factory requests (descriptor ID, third argument, and
+stable owner identity). Across a pruning sweep, record the
+retirement/sweep millisecond samples and the sweep setting; QPC
+deltas alone cannot reproduce those decisions. Track instance
+generations separately from addresses. Keep counts,
+seeds after stepping, submission identities
+and queue slots out of the predictor's inputs; compare them only
+as outputs. The existing fixtures remain useful for testing the
+queue comparator and mutation rules with recorded submissions.
+
+The Prequel rigid insertion pre-scan (`0x538e25`–`0x538e73`) looks
+for an existing kind-1 entry with the same atomic pointer, but only
+writes an unused local on a match. It does not suppress the second
+submission. The original PAL5 routine has no such pre-scan. In both
+titles replay slots may therefore share one live comparison key; an
+implementation must not deduplicate by atomic pointer.
+
+The offline checker (`check-pal5q-offline-lanes.py`, session artifacts)
+mapped retained call stacks to those static stages. Each of 47
+complete Mingzhou frames had seven world rigids, one NPC rigid and 13
+NPC skin packets, two model-effect rigids, and eight particle-manager
+rigids; none came from the following actor-manager call. The reference
+matched all 1,457 drain slots in those frames and every recorded key
+bit in both files. The first non-steady sample had only 25 insertion
+records for a 31-slot drain: six identities had no insertion record,
+the first at slot 12. Projecting the native drain to the recorded
+identities matched all 25 slots. This is an incomplete input sample,
+not evidence of an insertion-rule mismatch.
+
+The checker also reproduced 24 Shushan drains with interleaved direct
+appends. Across 37 retained trace files there were 993 populated
+flush records, including repeated capture conditions. Of 801 records
+with atomic identity for every entry, none showed a within-flush
+alias. Of 825 with complete key fields, 559 contained a comparison
+tie, but none contained a sorted rigid/skin tie. All 384 directly
+sampled append keys had zero distance and unset priority. These
+results validate static stage order and recorded-input replay, not an
+independently generated producer list. The static follow-up establishes
+how the world and NPC draw lists are assembled and how the inspected
+effect and particle lists preserve order through registration and
+retirement, including the distinction between stop requests and
+actual unlinking. The common NPC creation and removal operations, map
+attachment registration, and the alternate child's immediate draw
+path are also traced. Still open are the full set of roster/activation
+callers and the state feeding the traced emitter step (including
+initial seeds, callback-specific random draws, and admitted frame
+deltas) needed to derive a complete exterior producer list
+independently.
+Pre-submit snapshots can test the result but are not its source.
+A Vulkan-visible draw list cannot distinguish unobserved, immediate,
+and off-view queued producers. No renderer behavior changes follow
+from this trace.
+
 Using the frame origin in place of each offset rigid sphere, one
 submission at a time, moved that producer in 192 of 216 substitutions.
 The moved producers crossed 434 slots in total, all occupied by other
@@ -2392,8 +4376,10 @@ full per-pass transparent producer stream.
 `YAOBOW_PAL5_SHUSHAN_MIXED_PROBE=closed-packet` tests a stricter
 placement contract. The proposed order must cover a contiguous span
 of already admitted draws exactly once, with no water or after-water
-draws. If that check fails, the renderer leaves the existing order
-intact. This fixture actually exercises the fallback: in capture
+draws. An accepted move keeps each draw's metadata and any qualified
+untested-alpha-head override attached to that draw, not to its old
+slot. A rejected span publishes neither a new order nor an alpha
+override. This fixture actually exercises the fallback: in capture
 `45931114`, replay atomic 15 was at transparent bucket index 5,
 immediate atomic 17 was unclaimed by the replay probe at index 6,
 and the remaining replay members were at 13–21. All nine replay
@@ -2435,10 +4421,196 @@ all 48 samples. This is placement and queue evidence, not a native
 texture, device draw or particle-expansion join, and it does not
 identify a direct append.
 
+The retained native skin-state probe samples `DrawIndexedPrimitive`
+only while a skin callback is active and caps unsequenced samples at
+eight per role, phase, and ordinal. It cannot establish that the rigid
+sprite or buildings issued no draw, or that a main skin callback's
+material expansion was complete. A parity capture needs an ordered
+main-pass draw stream that also covers non-skin submissions, with queue
+slots attached during the flush and immediate draws identified separately.
+
+The session capture script now has a PAL5-only `--main-replay-device`
+mode. It samples up to two eligible main flushes and records all four
+D3D9 primitive draw methods in call order, the active replay slot (or
+no slot), stage-zero texture identity, and depth/alpha state. Use its
+queue inputs and order to reject partial flushes before interpreting
+zero-draw slots. The mode also records pre-flush device submissions
+from the main NPC and player producers (return addresses `0x822473`
+and `0x822489`) separately from replay. This is not a capture of all
+pre-flush producers. Texture addresses still need a native resource-name
+join. The recorder was checked offline, not against a live retail frame.
+The session checker `check-shushan-replay-device.py` validates the
+arrival/flush membership and the five Shushan anchor slots before
+reporting per-slot draws. It rejects unattributed submissions and
+missing or failed device results rather than counting them as zero.
+An empty slot in the report means no captured D3D9 draw call, not
+proof that its producer had no effect on ordering.
+
+The live PAL5 slot-27 capture `retail-shushan-device-1d74c622.jsonl`
+qualified two complete main flushes at eye `[4403, 86, 2654]`.
+Both produced the same 90 successful D3D9 draws across all 70 slots.
+In particular, each of slots 39–49 issued a draw despite the retained
+Vulkan main view having no matching device draw for those producers.
+The three building slots 38–40 submitted 4, 4 and 29 primitives.
+Slot 50 submitted 10 triangles with `SRCALPHA/INVSRCALPHA`,
+`LESSEQUAL`, no alpha test and no depth write; the Vulkan sprite in
+the retained fixture uses `LESS`. The native bound texture is stable
+across the two flushes, but its resource name is not yet resolved.
+These are device submissions, not proof that the off-view draws
+produced pixels or that the two backends had synchronized poses.
+
+The same native captures place role 592 atomics 3 and 1 and ten role 2
+atomics in pre-flush producer calls. Slot 0 has three role 592 replay
+pairs: one from ordinal 0, two from ordinal 2. Slot 51 has 16 player
+draws; heads for ordinals 6, 8 and 13 disable alpha testing, and ordinal
+15 uses reference 200. This is not a two-packet closed interval in the
+port: native slots 39–49 cannot be treated as non-submitting, and native
+immediate draws are not replay members. Keep production fallback for
+this scope until the port's pass attribution and differing raster
+states are qualified.
+
+The repeat native capture `retail-shushan-frustum-a538b4e5.jsonl` and
+rebuilt Vulkan capture `6f083a26` match the scene-color camera for
+this placement: centered view window 0.6000 × 0.3750 and clips 10
+and 5000. The Vulkan comparison uses target `ResourceId::9102` (253
+draws), not the separate far-50000 target. In both native flushes
+the transformed geometry bounds for building slots 39 and 40 are
+wholly beyond the left plane (maximum unnormalized distances
+−244.55 and −43.23); slot 38 is the positive control at +42.50.
+For slots 41–49, the authored particle envelopes remain behind the
+eye even after padding for spawn, travel and card extents; the
+smallest clearance is 57.09 world units at slot 44. None have a
+matching Vulkan scene-color transform; the slot-50 control matches
+event 3743. These bounds explain why omitting those 11 device draws
+is consistent with the matched view. The emitter calculation is an
+authored envelope, not a readback of native particle vertices.
+None of these results license removing the producers from the
+queue or bypassing the sprite and skin raster-state differences.
+
+The opt-in Shushan control now shares Shenjiang's role-2 replay
+alpha policy. In rebuilt Vulkan capture `2371c81d`, only ordinals
+6, 8 and 13 change split heads from tested `>=250` to untested;
+the tails and other draw states remain unchanged. The strict
+control `e697da84` rejected the span, relocated zero members and
+retained the baseline draw membership and raster states. These
+are separate launches, so they do not prove equal posed sort
+order. Ordinal 15 was not an alpha-reference gap: RenderDoc
+read `199.5/255` from its Vulkan material uniform, implementing
+the native `>=200` cutoff. Sprite depth and complete production
+queue attribution remain separate gates.
+
+`YAOBOW_PAL5_SHUSHAN_SPRITE_DEPTH_PROBE=1` is an independent Vulkan
+control for original PAL5 Shushan node 77, role 11063, particle 1400.
+It changes only that emitter's depth comparison, not replay ordering.
+Captures `b958c2d6` (off) and `73951eb7` (on) each contain 253
+scene-color draws. The matching sprite remains event 3743 with 54
+indices, depth writes disabled, and the same camera, transform,
+cull and blend settings; `LESS` changes to the observed native
+`LESSEQUAL`. The other draws' raster-state counts are unchanged.
+These are separate launches, not a same-pose pixel comparison.
+The source of the native depth state (set by the sprite or inherited)
+is not yet qualified; the control is not a production particle rule.
+
+Slot 53 is the sibling attachment on node 76 (also role 11063,
+particle 1400), at `[4434.02246, 24.76627, 2494.96655]`. It arrives
+before node 77 but replays after the marker at slot 52. In all four
+complete device samples, slots 50 and 53 bind the same native texture
+and use the same active depth, alpha, blend, and cull settings. Their
+stored alpha references differ, but both tests are disabled. The probe
+now covers both nodes. The same-build Vulkan captures `e4d2e258` and
+`9a3c0a1c` have 253 scene-color draws each. Both 54-index sprite
+draws switch from `LESS` to `LESSEQUAL` with depth writes still off,
+the same camera and model transforms, and unchanged blend/cull settings.
+All other draws retain their raster-state counts.
+
+For the same retail placement, the role-2 immediate draw sequence is
+`[17, 14, 12, 10, 7, 5, 3, 2, 1, 0]`. In the rebuilt Vulkan baseline
+`6f083a26`, the corresponding atomics appear in order
+`[1, 2, 5, 14, 0, 3, 7, 10, 12, 17]`; the cutout subset also uses
+`LESS` while the sampled native draws use `LESSEQUAL`. This difference
+is pre-replay and must not be hidden by treating those atomics as
+queued entries. The baseline trace does not show whether correcting
+the immediate sequence changes color/depth for this snapshot.
+
+With `YAOBOW_PAL5_SHUSHAN_MAIN_IMMEDIATE_PROBE=1`, capture `0d2edaab`
+joins all ten role-2 immediate Vulkan draws to retail by atomic ordinal
+(events 3669–3720). Their order matches retail, with `LESSEQUAL` depth
+tests, depth writes enabled, the six `>=200` tests, and the other four
+draws untested. The baseline and control have identical scene-color
+camera uniforms and 253 draws each. The 16 role-2 replay draws retain
+their membership and raster-state multiset. The control is off by
+default and does not qualify NPC/player phase ordering, the combined
+replay stream, or same-pose color/depth output.
+
+The same capture resolves the NPC 201 / native role 592 immediate draws
+by their clump placement and exact triangle index sequences (renumbered
+by first vertex reference). Vulkan events 3638 and 3732 match
+`NpcP5/shushan/092.dff` atomics 3 and 1, respectively. Their 156 and 72
+list indices correspond to 52 and 24 nondegenerate triangles; the
+source strips account for retail's 97 and 27 submitted primitives
+including degenerate connectors. In both complete retail frames in
+`1d74c622`, the NPC draws occur in order 3 then 1 before the player
+callbacks. In `0d2edaab`, the player block sits between them.
+
+NPC atomic 3 is an opaque `LESS` draw in Vulkan but an untested,
+blended `LESSEQUAL` draw in retail, with depth writes enabled in both.
+Atomic 1 has depth-writing `LESSEQUAL` and an alpha test in both;
+retail uses `>=200`, whereas Vulkan uses its material cutoff rather
+than an explicit immediate reference. Neither NPC atomic belongs in
+the reconstructed replay packet.
+
+`YAOBOW_PAL5_SHUSHAN_COMBINED_IMMEDIATE_PROBE=1` stages the two NPC
+draws and ten player draws together in the main cutout phase. It admits
+the attributed opaque NPC draw and checks every rank and material
+before modifying any bucket. In `a8bc68b0`, the twelve form one
+consecutive block: NPC 3, NPC 1, then the ten player atomics in retail
+order. NPC 3 now blends with `LESSEQUAL`, depth writes, and no alpha
+test. NPC 1 uses the explicit `>=200` test. The matched scene-color
+target still has 253 draws, and the 16 role-2 replay draws retain their
+membership and raster-state multiset. The one-unit camera offset in
+`80800bc8` stages zero. This does not qualify the other immediate
+producers, same-pose pixels, or production replay sorting.
+
 The seven intervening entries therefore expand to ten Vulkan commands
 before player replay resumes at command 840. The closed-span fallback
 protects real work from other owners and callback phases; these
 attributions do not make the span eligible for production replacement.
+
+The Vulkan main-view ordering handoff sits after legacy ordering and
+before grouped atomics are flattened for recording. A scene preparer
+may supply a full permutation of surviving draw groups, projected
+from its live queue after all submissions, including those outside
+the view, have been evaluated. Missing, duplicate, out-of-range,
+or cross-phase entries leave the entire legacy order intact.
+This hook changes neither culling nor raster state and does not
+reorder auxiliary mirror draws. The PAL5/PAL5Q scene preparer can
+accept an explicit queue source and invoke it for each main view.
+That source must supply the complete producer stream in submission
+order; the surviving draw groups are only used to identify payloads.
+The stream supplies initial comparison keys and explicit rigid, skin
+or append submissions. Evaluation uses the current camera, rigid
+atomic world transforms and the qualified skin lead placement. Aliased
+entries share their updated keys inside the view; an unsupported lead
+or placement rejects the entire stream instead of substituting a posed
+bound or carrying partial key writes to another view.
+The handoff is available by default without a probe or environment
+switch. No production publisher is registered yet, so normal scenes
+retain their existing draw order and CPU skin/bounds work. Qualifying
+retail visibility and reflection admission is separate from applying
+the main-view ordering hook.
+
+The PAL5/PAL5Q queue can project its drain onto that handoff by
+live entity identity and render-object index. Empty payloads
+still participate in insertion, so a hidden submission can
+publish a key without producing a Vulkan draw. Projection declines
+if a surviving draw is unmatched or claimed more than once.
+The loader also exposes a live skin-packet point for the
+identity-root modelling path: the authored and live root are
+identity, the skin draws use modelling space, and the draw's
+world matrix agrees with the live container matrix. It takes
+the translation from that matrix, never from posed vertices,
+asset names, or actor IDs. Other placement paths remain
+unqualified.
 
 A separate indoor Shushan capture traced three sorted rigid atomics to
 geometries 4–6 of `Model\BuildingP5\shinei\shushan\jz_shienei_shusanjingge.dff`.
@@ -2638,6 +4810,116 @@ and stop-and-drain, but PAL5 sets the full-matrix flag on these
 children whereas PAL5Q clears it. The serialized difference is not
 a live particle-parity result.
 
+The two later device captures have the same camera and the same raw
+recovery-atomic arrival order, but their live keys produce different
+replay orders within slots 2–8. For the three atomics arriving at
+indices 11–13, `1d74c622` replays 13, 12, 11; `a538b4e5` replays
+12, 11, 13, with 11 and 13 tied. All other slots retain the same
+arrival-to-replay mapping in the four device-sampled frames. The
+Rust native-key reference reproduced all 3,360 slots in the 48
+complete flushes from those traces. A runtime stream must sample the
+current transformed spheres, even off view; replaying a fixed slot
+roster from either capture would be wrong.
+
+Paused actor snapshots now include the static-mesh sphere center in
+local and world space, independently of draw admission. In the
+single-process camera bracket `5bf2d3b0`, NPC 150 exposes the same
+seven recovery-effect spheres and world transforms in all three views,
+with main transparent bucket membership `0 / 7 / 0`. Their local
+centers bit-match the seven native sources in slots 2–8; the unique
+nearest world centers are within 0.051 world units in the independently
+posed native trace. This qualifies the live geometry input on the
+port side, not retail arrival order or a runtime queue source.
+
+With rigid source capture enabled, paused bracket `4bd0f5cf` joins
+each recovery mesh by serialized DFF identity, local sphere and live
+placement, rather than by equal centers alone. Five model children
+contribute here, including one three-atomic DFF. The seven replay sources are
+`03:0`, `03:1`, `03:2`, `02:0`, `05:0` (offset 1), `05:0` (offset 35),
+and `06:0`, in native arrival order 11–17 in the matched trace. The
+captured port tree traverses these seven in that order, with the same
+source identities and `0 / 7 / 0` main bucket membership across the
+camera bracket. This is a fixture observation, not a general rule
+that scene-tree traversal reproduces native submission order.
+
+All seven report authored flags `0x24000000`; the native effect
+manager sets `0x01000000` on the six additive atomics. Only `02:0`
+retains `0x24000000` and uses `SRCALPHA/INVSRCALPHA`; the other six
+use `SRCALPHA/ONE`. The difference does not change the queue priority
+bit. Preserve live flags separately from serialized identity.
+
+The paused `shushan_recovery_replay` audit now sources this block from
+the active mounted SE 2259 children, publishes all seven live keys to
+`AlphaQueue`, and projects admitted draws only after replay is built.
+Capture `a00c4e30` bit-matches all seven distances and flags and matches
+native order in the sampled `a538b4e5` frame. Turning with the same eye
+changes survivor count `0 / 7 / 0` without changing arrivals or replay.
+Moving the eye from Z 2654 to 2600 with the pose frozen moves local
+arrival 0 ahead of 5 and 6 even though all seven remain off-view.
+Restoring the eye restores all keys and order. The audit neither
+reconstructs the surrounding producers nor changes the draw buckets.
+In capture `a80991a0`, four batches of 12 fixed steps left the sampled
+replay unchanged; the live crossing above is camera-driven, not pose-driven.
+
+The two retained device traces also pin down the surrounding arrival
+order. In all 48 complete flushes, 41 sorted rigid arrivals match a
+unique `.nod` record by exact frame translation. The first five are
+records 67–71; the later 36 visit nondecreasing record indices, with
+two consecutive arrivals for each of the six paired nodes. The earlier
+batch visits later records before the second batch restarts at record
+56, so a single traversal by `.nod` index (or by node ID) is not the
+native arrival rule.
+
+The same flushes place the sixteen direct appends at arrivals **18–24,
+40, 47–49, and 65–69**, in zero-based order. They drain at slots 54–69
+without changing their relative order. Their observed comparison
+distances are zero and none shares a key with another entry in these
+flushes. Across the four device-sampled flushes, each append emits one
+successful indexed triangle-list draw: `SRCALPHA/ONE`, `LESSEQUAL`,
+depth test on, depth writes and alpha test off, D3D9 cull mode `CW`.
+Normalizing textures by first use within the append lane gives labels
+`A B C C B B C D D D D A E F G G` in all four frames. Triangle counts
+change even between two frames at the same camera. Do not use the
+index count as a stable append identity or the texture class as an
+instance ID.
+
+The live particle-manager capture `225623` joins all 16 append
+producers by descriptor particle ID (`+0x08`), submitted atomic, and
+its frame origin. The probe reads the same descriptor on both calls
+from the manager (`0x6618c7` append, `0x6618dc` sorted); it does not
+deduce resource identity from the device texture pointer. All 52
+particle children (36 sorted and 16 appended) retain distinct live
+identities and the same resource/placement assignments across 24
+complete main flushes. The 16 append calls use descriptor kind 0 and
+selector 1, with distance bits zero before and after the call.
+
+| Arrival(s) | Authored owner | Particle IDs in arrival order |
+|---|---|---|
+| 18 | Node 98 | 2832 |
+| 19–20, 21–22, 23–24 | Nodes 48, 49, 50 | 2594/2595, 2595/2594, 2594/2595 |
+| 40 | Node 75 | 2159 |
+| 47–49 | Nodes 83, 82, 84 | 2901, 2901, 2901 |
+| 65 | Node 99 | 2832 |
+| 66–69 | NPC 150, mounted SE 2259 | 2174, 2175, 2218, 2219 |
+
+The last four origins match the recovery point plus the authored
+Y offsets `35,35,8,30`. All four issue device draws at the matched
+retail view (slots 66–69); Yaobow currently skips these children.
+That is missing replay membership and draw expansion, not a sort
+key discrepancy. Do not ignore these slots or substitute the seven
+already joined rigid meshes for them.
+
+The paused Vulkan bracket `9f9a1b0f` finds no draw at the four
+2159/2901 attachment origins in either matched view. Turning toward
+the 2901 group admits all three at their exact retail origins, in
+Vulkan order **82, 84, 83**. They share bound atlas bytes and use
+`SRCALPHA/ONE`, `LESS`, no depth writes and no culling. Their native
+append order in the matched retail view is **83, 82, 84**, with the
+raster state noted above. This identifies the port instances and the
+legacy order in the turned view; it does not establish a same-view
+order or pixel mismatch. The node-75 draw is not yet positively
+joined in a turned view.
+
 All four `Particle.tb` payloads and the three referenced
 `Model\spline` files are byte-identical across the two titles.
 The particle's stored sprite ID is one higher than the UV-list key.
@@ -2667,6 +4949,313 @@ is not its primary emission shape even though it points to the same
 file as 2218's primary shape. Do not feed the serialized triples
 directly into the box emitter or share the point list just because
 the atlas is shared.
+
+Yaobow now decodes the kind-3 spawn, mount and retirement fields,
+preserving each particle child's ordinal in the mixed child stream.
+The particle-table reader exposes the primary spline filename and
+sample count without enabling shape 3 in the existing billboard
+loader. The grouped `.rws` decoder returns finite open-form
+interpolation knots. The new readers were checked against both owned installations:
+all four children retain the title-specific mount mode, and the three
+spline files decode to 179, 55 and 49 knots. Playback is
+unchanged.
+
+For open splines, PAL5 `0x4080c0` calls `0x406750` to fit one
+control per knot, then reflects the second and penultimate controls
+across the ends of the control sequence. The fitter uses a window of
+up to ten knots, centered on the target and clamped at either end.
+Every observed coefficient for widths 4–10 agrees with solving the
+cubic interpolation system: diagonal 4, adjacent weights 1 (doubled
+at the reflected ends), and right-hand side scaled by 6. Yaobow
+generates the coefficients rather than embedding the retail tables.
+
+The mode-1 sampling path reaches PAL5 `0x406fa0` with selector `0x0a`.
+It scales the normalized time by `control_point_count - 3`, selects
+four consecutive controls, and linearly interpolates adjacent
+weight-table entries on a 256-subdivision grid. The four live position
+tables agree within `2.0e-8` with the uniform cubic B-spline basis;
+the four derivative tables match its analytic derivatives at the
+same grid points. Retail normalizes with the quantized reciprocal
+square root at `0x45b930`, falling back to `(0, 1, 0)` for zero.
+Across all 110 cached PAL5 samples, the Rust fitter and sampler differ
+by at most `3.4e-6` world units per position component and `1.05e-4`
+per direction component. Rust uses ordinary normalization, so the
+directions are not bit-identical. Both titles' assets yield identical
+Rust samples.
+
+The primary point-list emit callback is `0x49fdb0` in both titles.
+The three recovery profiles enable directions and random selection
+(disk `+0x108` and `+0x10c`); disk `+0x110` initializes the cursor to
+one, but random mode never uses it. Live PAL5 property reads confirmed
+these settings by matching both cached arrays for each emitter.
+The cursor branch reads the current index, then advances and wraps;
+the random branch takes a fresh signed generator value, scales it by
+`2^-32`, adds `0.5`, and truncates after multiplying by the sample
+count (`0x49ff49`–`0x49ffd0`). The generator advances for either mode.
+Do not substitute a modulo index or use the sequential cursor for the
+recovery profiles.
+
+One selected index supplies both the position and direction. The
+callback adds independent signed jitter to the local position axes and
+transforms the result as a point (`0x49ffd0`–`0x4a00d2`). It adds
+independent direction biases, normalizes, transforms as a vector
+without translation, then scales by base speed plus signed speed bias
+before writing velocity (`0x4a00d5`–`0x4a02a0`). The two retail
+binaries use the same operation sequence. This traces the spawn
+callback, not a live particle-by-particle Vulkan comparison.
+
+`YAOBOW_PAL5_SHUSHAN_RECOVERY_PARTICLE_PROBE=1` enables the four
+mounted emitters for unscaled SE 2259 on NPC 150 in original PAL5
+`sn_shushan`. It loads all four templates before creating any emitter.
+Live particles keep their world-space spawn positions when the mount
+moves; ending the effect stops emission and lets the remaining
+particles finish. The probe uses the existing billboard batch and
+particle clock, not a retail-identical particle simulation or draw
+expansion. It does not publish queue entries or enable production
+sorting, and leaves PAL5Q and default playback unchanged.
+Turned Vulkan capture `7c339579` admits four indexed `SRCALPHA/ONE`,
+`LESSEQUAL` draws with the authored recovery offsets. The draws are
+2218, 2175, 2174, 2219 in Vulkan submission order; the two 35-unit
+emitters are distinguished by 128x128 and 64x64 atlas bindings.
+Both use 600 indices; the 8- and 30-unit emitters use 1,650.
+These are full batch capacities, not counts of live particles. The
+capture disabled raster culling and did not implement native append
+scheduling. The turned view is not a same-view raster or replay comparison.
+The corrected probe also loaded all four templates at the matched
+camera, but RenderDoc could not replay either matched-view capture, so
+those captures could not establish admission.
+
+The paused Vulkan main-bucket audit `d62ae158` established admission
+without RenderDoc. In emitter ID order (2174, 2175, 2218, 2219), live
+counts stayed at 25, 28, 95 and 113 with identical origins and all four
+still visible and emitting. The matched, turned and restored cameras
+admitted 0, 4 and 0 draws respectively. The turned order was 2218,
+2219, 2175, 2174, with additive blending, less-equal depth testing
+without depth writes, and no culling. This records bucket membership
+and material configuration, not device execution or pixel equivalence.
+The mounted probe now uses the existing index buffer's live quad prefix
+instead of submitting its full capacity. Paused audit `0dc570bd`
+again measured 0/4/0 admissions, with 26, 26, 99 and 107 live particles
+and 156, 156, 594 and 642 indices in ID order in the turned view.
+RenderDoc rejected the separate turned capture `45917d53` as corrupt;
+the new counts are verified at the Vulkan bucket boundary, not by
+device replay. Stock emitters are unchanged.
+
+The retail PAL5 PTank indexed path fills its shared buffer with
+`[0,1,2,0,2,3]` per quad (`0x4269bc`–`0x426a22`) and draws two
+triangles per live particle (`0x4266a5`–`0x426732`). Its camera-basis
+setup negates the RenderWare frame's right axis and keeps its up axis
+at zero rotation (`0x429d83`–`0x429e9e`). The rotating billboard writers
+emit bottom-left, bottom-right, top-right, top-left in that screen basis
+(`0x427f84`–`0x428090` and `0x428753` onward). The matched retail camera
+trace confirms that the negated frame-right vector points screen-right.
+Yaobow keeps its existing top-left-first vertex and UV storage but
+indexes the mounted probe as `[3,2,1,3,1,0]`, retaining the retail
+counterclockwise winding and bottom-left/top-right diagonal after
+the effect shader's Y flip and the positive-height Vulkan viewport.
+With Vulkan's counterclockwise front face this uses back-face culling,
+the equivalent of rejecting clockwise triangles. This change is scoped
+to the four mounted probe emitters. A headless Vulkan readback matches
+the RGBA output of the unculled legacy quad for the same rotated test
+billboard. Live audit `53d4b9bc` retains 0/4/0 admissions and reports
+`Back` on all four turned draws, with six indices per live particle.
+Neither check qualifies the particle simulation, native append order,
+or retail color/depth output.
+
+In all 24 complete retail PAL5 flushes of `225623`, arrivals 18–65
+are the 48 kind-2 map attachments in serialized `.nod` record order,
+then role attachment order. Node IDs are not monotonic; node 49 also
+authored its `2595,2594` pair in that order. The 48 arrivals include
+36 sorted submissions and 12 direct appends. Earlier `.nod` matches
+in the interval are rigid producers, not members of this particle lane.
+The four mounted SE particles follow this lane.
+
+The loader removes the four-byte record kind before passing the
+body to the emitter constructor. PAL5 `0x659256`–`0x65925c` and
+PAL5Q `0x65a036`–`0x65a03c` copy body `+0x250` (disk `+0x254`)
+to emitter `+0x4c`. In retail PAL5 the manager rejects descriptor
+kind 2 and a nonpositive live count before queueing. Its argument
+zero also requires emitter `+0x50` (copied from disk `+0x264`);
+the captured main lane uses argument 1 and bypasses that check.
+At `0x6618b3` a nonzero `+0x4c` selects direct append; zero
+selects sorted insertion. Neither blend mode nor atlas selects it.
+All 864 sorted map samples have zero local/morph centers and an
+identity frame basis: the sort point is the frame origin, not the
+quad bounds. The existing RenderWare-rounded distance calculation
+reproduces all 864 stored keys bit-for-bit; none set priority bit
+`0x20000`.
+
+The opt-in paused Yaobow audit `de38bb81` matches all 48 source
+identities and selectors in that order. The 47 instantiated emitters
+are live and match the retail origins bit-for-bit; all 35 available
+sorted distances match too. Only nodes 76 and 77 appear in the
+matched Vulkan main transparent bucket. The missing emitter is
+`.nod` record 66 / node 64 / role 11777, attachment 0, particle
+2182, a sorted submission in retail. Its box profile has one atlas
+frame, but its authored interval `0.05` and bias `0.10` violate the
+port's strictly positive minimum-interval guard for catch-up emitters.
+
+The retail standard emitter advances its clock in the begin-update
+callback (`0x498500`–`0x498514`), dispatches the emit callbacks once
+per update (`0x493584`–`0x4935ed`), and emits when current time reaches
+the deadline (`0x496821`–`0x496838`). The end-update callback
+(`0x498600`–`0x498696`) schedules the next deadline from the current
+time plus the authored interval and signed bias, without a clamp.
+A negative sample leaves the next update immediately eligible; it
+never starts a same-update catch-up loop. The single-frame PTank takes
+its capacity from the same field used for batch allocation (`0x65c959`,
+`0x65d0b1`–`0x65d0b8`), which is 100 for particle 2182.
+`YAOBOW_PAL5_SHUSHAN_SPRITE_TIMING_PROBE=1` opts just this original-PAL5
+attachment into the once-per-update clock and tank capacity. Other
+emitters retain the existing guard and scheduler. This is a replay
+producer probe, not particle clock, seed history, or pixel parity.
+
+With the timing probe enabled, paused audit `e5721934` reports
+particle 2182 live with 74 particles and a bit-exact retail distance
+of `3507.760498046875`. Its origin matches retail and it still has
+no main transparent draw at the matched view. All 48 map emitters
+are live, and their origins, selectors, and 36 sorted keys match.
+Reconstructing the map-only queue from that snapshot agrees with
+the map projection of all 24 native flushes, including ties and
+12 appends. This comparison does not yet splice the map arrivals
+into the full mixed stream. The timing probe remains off by default.
+
+#### Leading rigid replay arrivals
+
+Paused audit `5cde4c5c` joins the nine leading native rigid arrivals
+in `225623` to live Shushan map roots and DFF atomics. The retail
+role tables resolve 11809 to `EXY_shibei_xiaoguo01.dff`, 11834 to
+`EXY_qigong_daolu01.dff`, 3324 to `jz_shienei_shusanjingge.dff`,
+and 10132 to `EX_RMjiantou1.dff`. The building role path agrees with
+the independent native geometry fingerprints. The audit captures the
+roots before Vulkan draw filtering and compares authored flags and
+local sphere centers, not just nearby frame origins.
+
+| Arrival | Map record / node | DFF clump:atomic:frame:geometry | Native replay slot | Last Vulkan main transparent bucket |
+|---:|---|---|---:|---:|
+| 0 | 67 / 65 | `0:0:1:0` | 1 | — |
+| 1 | 68 / 69 | `0:0:1:0` | 34 | — |
+| 2 | 69 / 67 | `0:0:1:0` | 9 | — |
+| 3 | 70 / 68 | `0:0:1:0` | 33 | — |
+| 4 | 71 / 70 | `0:0:1:0` | 30 | — |
+| 5 | 2 / 1 | `0:4:6:4` | 38 | 8 |
+| 6 | 2 / 1 | `0:5:7:5` | 40 | — |
+| 7 | 2 / 1 | `0:6:8:6` | 39 | — |
+| 8 | 46 / 43 | `0:0:2:0` | 52 | 19 |
+
+Local sphere bits, authored flags and replay slots agree in all 24
+native main flushes. The five stele/path arrivals also match frame
+origin and sort distance bit for bit in every flush, despite having no
+Vulkan main transparent draw. The building and animated marker fail
+the placement and sort-distance bit comparison. In this sample the
+building's candidate distances are about 10.5–11.0 units shorter than
+retail, and the marker's is about 0.93 units longer than the first
+native flush. An offline control reproduced all 70 slots in all 24
+flushes, then substituted just those four Vulkan distances while
+retaining native arrival, flags and every other key. No slot changed.
+This tests sensitivity at the matched view only; it does not qualify
+the transforms, a camera crossing or a fully live mixed queue.
+The three building atomics and marker remain distinct entries. The
+runtime audit changes no queue admission, draw state or order.
+
+#### Live skin keys and combined replay control
+
+Paused audit `bad9906f` captured both packet owners alongside the
+nine map rigids, seven mounted rigids and all 52 emitters. The
+stock-clone reference derived lead 0 for each clump and the native
+lead flags (`0x16020000` for NPC 201/model 592 and `0x32000000` for
+player role 2). The predicted immediate and replay atomic lists match
+the recorded native phases in the table above. No immediate atomic
+from either packet remained in the audited Vulkan transparent bucket
+with the combined immediate probe enabled. This does not establish
+replay command order or shader state.
+
+Both modelling roots are identity matrices, and the live candidate
+points come from the corresponding actor containers. NPC 201's
+`[4531, 5.208833, 2492]` gives the same quantized key as retail in
+all 24 samples. The player load calls the X/Z placement setter, so
+the port fixture reports Y=0 even though the fixture save includes
+Y≈5.20877. Its key is about 188.298 instead of the native 185.989;
+the audit does not replace that Y with the retail value.
+
+`check-shushan-live-mixed.py` assembled the 70 candidates offline
+from that single Vulkan snapshot, using the established fixture
+arrival lanes and keeping all 16 direct appends. Its reference pass
+first reproduced every native slot in `225623`. With the port keys,
+only off-view mounted rigid slots differed: 7–8 in 17 flushes and
+3–8 in seven. Projecting each sequence onto the last Vulkan
+transparent bucket retained the same six producers in all 24
+comparisons (native slots 0, 38, and 50–53), without dropping off-view
+key updates. The 16 append emitters were live but had no matching
+port main transparent draws at this eye; this projection is not a
+qualification of their retail visibility or raster. The closed-span
+probe still rejected replacement on unclaimed commands. The
+surviving producer order is an offline result, not a submitted
+Vulkan sequence, and does not qualify ordering within either packet.
+
+#### Direct append view and raster control
+
+The paused camera brackets `e84c09a2`, `c4576bee`, and `8ef4cc6c`
+held emitter origins and live counts constant within each run. All
+16 append bounds were outside the Vulkan main frustum at the matched
+view, and all 16 produced a transparent bucket draw when aimed into
+view, with none left on return. None were routed to an opaque or
+cutout bucket. Against the retained retail camera's forward axis,
+even the nearest of these sampled Vulkan bounds ended about 287
+world units behind the eye. This explains the missing Vulkan draws
+without licensing omission of their queue entries. It does not
+inspect the native live vertex streams or establish pixel parity.
+
+Both `225623` device samples drew all 16 appends as indexed
+triangle lists with `SRCALPHA/ONE`, `LESS_OR_EQUAL`, no depth writes
+or alpha test, and D3D9 CW cull. In turned Vulkan views, the 12 stock
+map emitters instead used additive `LESS`, no face cull, and full
+buffer index counts. `YAOBOW_PAL5_SHUSHAN_APPEND_PTANK_PROBE=1` now
+selects the already-qualified PTank winding/diagonal, `Back` cull and
+read-only `LESS_OR_EQUAL` for those exact map sources, guarded by their
+authored append selector and additive material. With the probe enabled
+all 16 issued six indices per live particle in the tested turned
+views. The same-build disabled control preserved all 12 stock map draw
+states and the same camera admission. Neither probe changes particle
+timing or makes the combined replay interval eligible to reorder.
+
+#### Offline mixed replay audit
+
+The `shushan_replay` integration test combines all 70 captured
+candidates offline with `AlphaQueue`. It
+validates the scoped producer roster before reporting a projection,
+retains all hidden keys and all 16 direct appends, and filters to
+Vulkan bucket ownership only after draining. NPC 201 atomic 2
+accounts for two Vulkan sections of one native atomic; the audit
+retains their bucket order within the atomic and does not claim
+native section or split-pass parity. The fixtures retain the queue
+inputs and historical replay outputs for the matched and crossed
+views from capture `65da1cda`, in a test-local format that does not
+depend on the agent's snapshot types or runtime capture code.
+Run them with
+`cargo test -p yaobow --no-default-features --features pal5 --test shushan_replay`.
+
+At the matched view in `65da1cda`, the audit agreed with the independent
+offline comparison: the six admitted producers have the same ordering
+as all 24 native projections, despite differences in the hidden
+mounted-rigid order. It claims 16 Vulkan transparent bucket entries
+with no holes in the claimed interval. Moving the paused camera to
+`[4403, 86, 2485]` keeps both the player packet and the marker admitted
+but puts the marker before the player. On restoring the camera, the
+entire audit result matched the original sample. The crossed view also
+exposes two unclaimed intervening commands: player atomic 17 and
+NPC 201 atomic 1. Both are native immediate callbacks, and the
+matched-view-only immediate control leaves them in the stock
+transparent bucket at the crossed eye. Do not treat this projection as
+a safe in-place reordering across those commands.
+
+The historical capture with the particle timing probe disabled
+(`05e77471`) lacked a live emitter for node 64 / particle 2182. The
+offline test recreates that omission and requires an error, not a
+partial order.
+The audit never mutates draw order, raster state or posed bounds.
+A crossed **submitted** sequence still requires qualifying the
+immediate phase at that eye and comparing device commands and output.
 
 For SE 2259, the parent and all four particle children have zero
 duration. Each child also has zero delay and repeat interval. The
@@ -2776,6 +5365,16 @@ The four archived Shushan traces with replay-atomic draw records
 contain 94 complete main flushes and 1,034 draw records, none
 keyed to these paired atomics or the slot-50 control. There is
 therefore no retained texture-to-native-slot join.
+
+The later complete device captures `1d74c622` and `a538b4e5` supply
+two distinct native texture bindings per tied node, consistently in
+the same texture-class order at both role-10387 nodes and at all four
+role-11847 nodes. This separates the paired submissions; it does not
+name either native texture or establish a retail/port order mismatch.
+Capture `225623` resolves the attachments themselves: nodes 93/94
+submit 2829 then 2830, and nodes 71–74 submit 2504 then 2505, in all
+24 main flushes. This joins particle IDs to the existing texture
+classes without requiring a texture-name read from the device.
 
 In the paused PAL5 Vulkan camera bracket `9f19cd87` (frames
 179/218/255), the eye stayed at `(4403, 86, 2654)` and only the
@@ -4404,6 +7003,18 @@ exact verdict matched actual membership for all 582 sampled rows.
 The same palettes and boxes were used, with no additional exact scans
 during the bracket. This qualifies a mirror-frustum fallback with a
 fixed clip plane, not a clip-height transition or a shadow result.
+
+Coarse admission proofs use the same plane arithmetic and inclusive
+boundaries as the exact tests. Nonfinite or reversed boxes, invalid
+clip or cascade parameters, and overflowing support evaluations leave
+the proof undecided. This changes only the diagnostic verdict; the
+renderer still computes exact bounds and uses them for admission.
+The rotated-cascade regression also checks decisive proofs against
+exact sub-boxes and requires fallback when those boxes disagree.
+The census and camera bracket now expand the current-palette envelope
+with the same per-object wind padding as the exact color box before
+comparing them. This is diagnostic only; it does not establish that
+the sampled retail packets use wind.
 
 Paused, same-process off/on/off captures now cover three exterior maps.
 All captures matched pixel for pixel with unchanged actor-pose inventories.

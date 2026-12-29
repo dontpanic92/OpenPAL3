@@ -41,6 +41,12 @@ pub struct SharedColorCameraClip {
 pub trait RenderObject {
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>));
 
+    /// Draw only the first `count` indices of the existing buffer.
+    /// Unsupported backends and out-of-range counts return false without mutation.
+    fn set_active_index_count(&self, _count: u32) -> bool {
+        false
+    }
+
     /// Optional alternate vertex pose for shadow depth. Backends without
     /// shadow maps do not need to evaluate the updater.
     fn update_shadow_vertices(&self, _updater: &dyn Fn(RefMut<VertexBuffer>)) {}

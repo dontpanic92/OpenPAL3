@@ -3,9 +3,10 @@
 use agent_server::protocol::{
     AgentCommand, AgentError, AgentErrorKind, AgentResponse, AxisInputParams, DialogSnapshot,
     FastForwardParams, KeyAction, KeyInputParams, LogRecordPayload, LogTailParams, LogTailResponse,
-    NameParams, NpcEntry, ObjectEntry, PartyMember, SceneObjectsResponse, SceneTriggersResponse,
-    ScreenshotResponse, ScriptEvalParams, ScriptEvalResponse, ScriptGlobalsParams,
-    ScriptGlobalsResponse, SlotParams, StateSnapshot, StepTimeParams, TeleportParams, TriggerEntry,
+    NameParams, NpcEntry, ObjectEntry, PartyMember, RigidAtomicSource, SceneObjectsResponse,
+    SceneTriggersResponse, ScreenshotResponse, ScriptEvalParams, ScriptEvalResponse,
+    ScriptGlobalsParams, ScriptGlobalsResponse, SlotParams, StateSnapshot, StepTimeParams,
+    TeleportParams, TriggerEntry,
 };
 
 fn roundtrip_command(cmd: &AgentCommand) {
@@ -20,6 +21,25 @@ fn roundtrip_response(resp: &AgentResponse) {
     let back: AgentResponse = serde_json::from_str(&json).expect("deserialize");
     let json2 = serde_json::to_string(&back).expect("re-serialize");
     assert_eq!(json, json2, "response JSON did not round-trip: {json}");
+}
+
+#[test]
+fn rigid_capture_distinguishes_unknown_secondary_flags_from_an_explicit_value() {
+    let legacy = serde_json::json!({
+        "clump_index": 0, "atomic_index": 0, "frame_index": 2, "geometry_index": 0,
+        "authored_flags": 0x0402_0080,
+    });
+    let mut source: RigidAtomicSource = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(source.authored_secondary_flags, None);
+    assert_eq!(serde_json::to_value(&source).unwrap(), legacy);
+
+    for flags in [0, 8] {
+        source.authored_secondary_flags = Some(flags);
+        let json = serde_json::to_value(&source).unwrap();
+        assert_eq!(json["authored_secondary_flags"], flags);
+        let decoded: RigidAtomicSource = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.authored_secondary_flags, Some(flags));
+    }
 }
 
 #[test]
@@ -188,6 +208,52 @@ fn every_response_roundtrips() {
             frame: 7,
             scene: "mingzhou".into(),
             actors: Vec::new(),
+            shushan_recovery_replay: None,
+            shushan_skin_packets: vec![agent_server::protocol::ShushanSkinPacket {
+                actor_id: 201,
+                role_id: 592,
+                lead_atomic: 0,
+                flags: 0x1602_0000,
+                point: [4531.0, 5.2, 2492.0],
+                distance: 221.7,
+                immediate_atomics: vec![3, 1],
+                replay_atomics: vec![0, 2],
+            }],
+            shushan_map_rigids: vec![agent_server::protocol::ShushanMapRigidSource {
+                record_index: 67,
+                node_id: 65,
+                role_id: 11809,
+                loaded: false,
+                meshes: Vec::new(),
+            }],
+            shushan_map_sprites: vec![agent_server::protocol::ShushanMapSpriteSource {
+                record_index: 72,
+                attachment_index: 1,
+                node_id: 76,
+                role_id: 11063,
+                particle_id: 1400,
+                appends: Some(false),
+                emitter: None,
+            }],
+            shushan_recovery_particles: vec![agent_server::protocol::ShushanRecoveryParticle {
+                particle_id: 2175,
+                origin: [546.0, 39.05, 2232.0],
+                visible: true,
+                emitting: true,
+                live_particles: 29,
+                main_draws: vec![agent_server::protocol::ShushanParticleDraw {
+                    bucket: "transparent".into(),
+                    bucket_index: 18,
+                    index_count: 600,
+                    material_blend: "Additive".into(),
+                    material_depth: "TestOnlyLessEqual".into(),
+                    material_cull: "None".into(),
+                }],
+                cull_sample: Some(agent_server::protocol::ShushanParticleCullSample {
+                    world_bounds: ([540.0, 30.0, 2225.0], [552.0, 48.0, 2240.0]),
+                    intersects_main_frustum: true,
+                }),
+            }],
         }),
         AgentResponse::Log(LogTailResponse {
             next_seq: 7,

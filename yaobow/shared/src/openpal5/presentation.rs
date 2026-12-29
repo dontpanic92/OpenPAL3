@@ -11,13 +11,14 @@ use crosscom::ComRc;
 use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
 use radiance::components::mesh::StaticMeshComponent;
 use radiance::rendering::{
-    ImmediatePacketMember, MainImmediateProbe, ReflectionImmediateProbe,
+    ImmediatePacketMember, MainImmediateProbe, MainTransparentDraw, ReflectionImmediateProbe,
     ReflectionImmediateSectionsProbe, ReflectionPacketProbe, ReflectionSectionRaster,
     TransparentPacketMember, TransparentPacketNeighborProbe, TransparentPacketProbe,
 };
-use radiance::scene::{Camera, CoreEntity, SceneLighting};
+use radiance::scene::{Camera, CoreEntity, CoreScene, SceneLighting};
+use std::{cell::RefCell, rc::Rc};
 
-use super::alpha_queue::{AlphaQueue, LiveSortKey, SortKey, rigid_sort_point};
+use super::alpha_queue::{AlphaQueue, LiveSortKey, MainAlphaStream, SortKey, rigid_sort_point};
 use crate::loaders::dff::{Pal5SkinAtomicSource, Pal5SkinSectionSource};
 
 /// Lighting overrides for PAL5 scenes without sun shadows (e.g. retail PAL5).
@@ -100,6 +101,7 @@ pub fn set_gloss_specular(lighting: &mut SceneLighting, specular: f32) {
 /// other view preparation to an inner preparer.
 pub struct Pal5ScenePreparer {
     inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
+    main_alpha_source: RefCell<Option<Rc<MainAlphaSource>>>,
     has_static_map_props: bool,
     half_size_planar_reflection: bool,
     reflect_before_shadows: bool,
@@ -109,12 +111,20 @@ pub struct Pal5ScenePreparer {
     shenjiang_mirror_probe: bool,
     shenjiang_immediate_probe: bool,
     shenjiang_main_immediate_probe: bool,
+    shushan_main_immediate_probe: bool,
+    shushan_combined_immediate_probe: bool,
     harbor_hull_immediate_probe: bool,
     harbor_hull_probe_control: Option<std::ffi::OsString>,
     shushan_mixed_probe: Option<ShushanMixedKey>,
 }
 
+/// Supplies the complete producer stream for this view, or declines the whole
+/// pass. Survivors label queue payloads; they must not drive producer arrival
+/// order. The source must not retain its owning scene.
+pub type MainAlphaSource = dyn Fn(&Camera, &[MainTransparentDraw<'_>]) -> Option<MainAlphaStream>;
+
 struct AlphaReplayPlayer;
+struct ShushanImmediateNpc;
 struct ShushanMixedMarker([f32; 3]);
 
 #[derive(Clone, Copy)]
@@ -143,6 +153,14 @@ fn shenjiang_main_immediate_probe_enabled() -> bool {
     std::env::var_os("YAOBOW_PAL5_SHENJIANG_MAIN_IMMEDIATE_PROBE").is_some_and(|v| v == "1")
 }
 
+fn shushan_main_immediate_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHUSHAN_MAIN_IMMEDIATE_PROBE").is_some_and(|v| v == "1")
+}
+
+fn shushan_combined_immediate_probe_enabled() -> bool {
+    std::env::var_os("YAOBOW_PAL5_SHUSHAN_COMBINED_IMMEDIATE_PROBE").is_some_and(|v| v == "1")
+}
+
 fn shushan_mixed_probe() -> Option<ShushanMixedKey> {
     let mode = std::env::var_os("YAOBOW_PAL5_SHUSHAN_MIXED_PROBE")?;
     if mode == "packet" {
@@ -162,6 +180,8 @@ pub fn mark_alpha_replay_player(player: &ComRc<IEntity>) {
         && !shenjiang_mirror_probe_enabled()
         && !shenjiang_immediate_probe_enabled()
         && !shenjiang_main_immediate_probe_enabled()
+        && !shushan_main_immediate_probe_enabled()
+        && !shushan_combined_immediate_probe_enabled()
         && shushan_mixed_probe().is_none())
         || !player
             .name()
@@ -169,9 +189,23 @@ pub fn mark_alpha_replay_player(player: &ComRc<IEntity>) {
     {
         return;
     }
-    let container = player.transform();
-    let marker = std::rc::Rc::new(AlphaReplayPlayer);
-    let mut pending = player.children();
+    mark_immediate_clump(player, 27, AlphaReplayPlayer);
+}
+
+pub fn mark_shushan_immediate_npc(npc: &ComRc<IEntity>) {
+    if shushan_combined_immediate_probe_enabled()
+        && npc
+            .name()
+            .eq_ignore_ascii_case("/Model/NpcP5/shushan/092.dff")
+    {
+        mark_immediate_clump(npc, 5, ShushanImmediateNpc);
+    }
+}
+
+fn mark_immediate_clump<T: 'static>(actor: &ComRc<IEntity>, atomics: usize, marker: T) {
+    let container = actor.transform();
+    let marker = std::rc::Rc::new(marker);
+    let mut pending = actor.children();
     while let Some(node) = pending.pop() {
         pending.extend(node.children());
         let entity = node.inner::<CoreEntity>();
@@ -179,7 +213,7 @@ pub fn mark_alpha_replay_player(player: &ComRc<IEntity>) {
             .user_data::<Pal5SkinAtomicSource>()
             .is_some_and(|source| {
                 source.clump.clump_index == 0
-                    && source.clump.atomics.len() == 27
+                    && source.clump.atomics.len() == atomics
                     && source.clump.placement.as_ref().is_some_and(|placement| {
                         placement.container.as_ptr() == std::rc::Rc::as_ptr(&container)
                     })
@@ -237,13 +271,21 @@ fn shenjiang_replay_member_for_view(
     mirror_y: Option<f32>,
 ) -> Option<TransparentPacketMember> {
     let (packet, atomic, point, eye) = shenjiang_packet_fixture(entity, camera)?;
-    let rank = SHENJIANG_REPLAY.iter().position(|&i| i == atomic)?;
     let distance = SortKey::from_point(
         0,
         point,
         mirror_y.map_or(eye, |y| [eye[0], 2.0 * y - eye[1], eye[2]]),
     )
     .distance();
+    role2_replay_member(packet, atomic, distance)
+}
+
+fn role2_replay_member(
+    packet: usize,
+    atomic: usize,
+    distance: f32,
+) -> Option<TransparentPacketMember> {
+    let rank = SHENJIANG_REPLAY.iter().position(|&i| i == atomic)?;
     Some(TransparentPacketMember {
         packet,
         count: SHENJIANG_REPLAY.len(),
@@ -267,11 +309,16 @@ fn shenjiang_main_immediate_member(
     camera: &Camera,
 ) -> Option<ImmediatePacketMember> {
     let (packet, atomic, _, _) = shenjiang_packet_fixture(entity, camera)?;
+    role2_immediate_member(packet, atomic)
+}
+
+fn role2_immediate_member(packet: usize, atomic: usize) -> Option<ImmediatePacketMember> {
     Some(ImmediatePacketMember {
         packet,
         count: SHENJIANG_IMMEDIATE.len(),
         rank: SHENJIANG_IMMEDIATE.iter().position(|&i| i == atomic)?,
         alpha_ref: (!matches!(atomic, 1 | 2 | 5 | 14)).then_some(200),
+        opaque_source: false,
     })
 }
 
@@ -311,6 +358,7 @@ fn harbor_hull_immediate_section(
         count: 72,
         rank: first_rank + section,
         alpha_ref: None,
+        opaque_source: false,
     })
 }
 
@@ -371,20 +419,68 @@ fn shushan_packet_member(
     entity: &ComRc<IEntity>,
     camera: &Camera,
 ) -> Option<TransparentPacketMember> {
-    let (packet, atomic, point, eye) = player_packet_fixture(entity, camera)?;
+    let (packet, atomic, point, eye) = shushan_packet_fixture(entity, camera)?;
+    let distance = SortKey::from_point(0, point, eye).distance();
+    role2_replay_member(packet, atomic, distance)
+}
+
+fn shushan_main_immediate_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ImmediatePacketMember> {
+    let (packet, atomic, _, _) = shushan_packet_fixture(entity, camera)?;
+    role2_immediate_member(packet, atomic)
+}
+
+fn shushan_combined_immediate_member(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ImmediatePacketMember> {
+    const NPC_COUNT: usize = 2;
+    const COUNT: usize = NPC_COUNT + SHENJIANG_IMMEDIATE.len();
+    if let Some(player) = shushan_main_immediate_member(entity, camera) {
+        // Rank uniqueness is checked across both actors before either is moved.
+        return Some(ImmediatePacketMember {
+            packet: 0,
+            count: COUNT,
+            rank: NPC_COUNT + player.rank,
+            ..player
+        });
+    }
+    let core = entity.inner::<CoreEntity>();
+    core.user_data::<ShushanImmediateNpc>()?;
+    let source = core.user_data::<Pal5SkinAtomicSource>()?;
+    let placement = source.clump.placement.as_ref()?.container.upgrade()?;
+    let point = placement.borrow().position();
+    let eye = camera.transform().position();
+    if !near([point.x, point.y, point.z], [4531.0, 5.2089844, 2492.0])
+        || !near([eye.x, eye.y, eye.z], [4403.0, 86.0, 2654.0])
+    {
+        return None;
+    }
+    let (rank, alpha_ref, opaque_source) = match source.atomic_index {
+        3 => (0, None, true),
+        1 => (1, Some(200), false),
+        _ => return None,
+    };
+    Some(ImmediatePacketMember {
+        packet: 0,
+        count: COUNT,
+        rank,
+        alpha_ref,
+        opaque_source,
+    })
+}
+
+fn shushan_packet_fixture(
+    entity: &ComRc<IEntity>,
+    camera: &Camera,
+) -> Option<ShenjiangPacketFixture> {
+    let fixture @ (_, _, point, eye) = player_packet_fixture(entity, camera)?;
     if !near(point, [4527.2524, 0.0, 2541.656]) || !near(eye, [4403.0, 86.0, 2654.0]) {
         return None;
     }
-    // Both traces expanded the same role-2 clump in this callback order.
-    let rank = SHENJIANG_REPLAY.iter().position(|&i| i == atomic)?;
-    let distance = SortKey::from_point(0, point, eye).distance();
-    Some(TransparentPacketMember {
-        packet,
-        count: SHENJIANG_REPLAY.len(),
-        rank,
-        distance,
-        untested_alpha_head: false,
-    })
+    Some(fixture)
 }
 
 fn shushan_marker_distance(entity: &ComRc<IEntity>, camera: &Camera) -> Option<f32> {
@@ -426,11 +522,11 @@ impl Pal5ScenePreparer {
         game: crate::GameType,
         exterior_name: Option<&str>,
     ) {
-        use radiance::scene::CoreScene;
         let core = scene.inner::<CoreScene>();
         let inner = core.scene_preparer();
-        core.set_scene_preparer(std::rc::Rc::new(Self {
+        let preparer = Rc::new(Self {
             inner,
+            main_alpha_source: RefCell::new(None),
             has_static_map_props,
             half_size_planar_reflection: game == crate::GameType::PAL5
                 && std::env::var_os("YAOBOW_PAL5_HALF_REFLECTION").is_some_and(|v| v == "1"),
@@ -452,6 +548,12 @@ impl Pal5ScenePreparer {
             shenjiang_main_immediate_probe: game == crate::GameType::PAL5
                 && exterior_name == Some("shenjiangmijing4")
                 && shenjiang_main_immediate_probe_enabled(),
+            shushan_main_immediate_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("sn_shushan")
+                && shushan_main_immediate_probe_enabled(),
+            shushan_combined_immediate_probe: game == crate::GameType::PAL5
+                && exterior_name == Some("sn_shushan")
+                && shushan_combined_immediate_probe_enabled(),
             harbor_hull_immediate_probe: game == crate::GameType::PAL5Q
                 && exterior_name == Some("jiemian")
                 && std::env::var_os("YAOBOW_PAL5Q_HARBOR_HULL_CAPTURE").is_some_and(|v| v == "1")
@@ -462,14 +564,34 @@ impl Pal5ScenePreparer {
                 && exterior_name == Some("sn_shushan"))
             .then(shushan_mixed_probe)
             .flatten(),
-        }));
+        });
+        core.set_user_data(Some(Rc::new(Rc::downgrade(&preparer))));
+        core.set_scene_preparer(preparer);
+    }
+
+    pub fn set_main_alpha_source(
+        scene: &CoreScene,
+        source: Option<Rc<MainAlphaSource>>,
+    ) -> anyhow::Result<()> {
+        let preparer = scene
+            .user_data::<std::rc::Weak<Self>>()
+            .and_then(|preparer| preparer.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("scene has no PAL5 presentation policy"))?;
+        preparer.main_alpha_source.replace(source);
+        Ok(())
     }
 }
 
 impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
     fn main_immediate_probe(&self) -> Option<MainImmediateProbe> {
-        self.shenjiang_main_immediate_probe
-            .then_some(shenjiang_main_immediate_member)
+        if self.shushan_combined_immediate_probe {
+            Some(shushan_combined_immediate_member)
+        } else if self.shushan_main_immediate_probe {
+            Some(shushan_main_immediate_member)
+        } else {
+            self.shenjiang_main_immediate_probe
+                .then_some(shenjiang_main_immediate_member)
+        }
     }
 
     fn reflection_immediate_probe(&self) -> Option<ReflectionImmediateProbe> {
@@ -592,6 +714,21 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
 
     fn reorder_deferred_pass(&self, pass: u8, entries: &mut [(f32, u64, usize)]) -> bool {
         self.inner.reorder_deferred_pass(pass, entries)
+    }
+
+    fn main_transparent_order(
+        &self,
+        camera: &Camera,
+        draws: &mut dyn ExactSizeIterator<Item = MainTransparentDraw<'_>>,
+    ) -> Option<Vec<usize>> {
+        let Some(source) = self.main_alpha_source.borrow().clone() else {
+            return self.inner.main_transparent_order(camera, draws);
+        };
+        let candidates: Vec<_> = draws.collect();
+        let eye = camera.transform().position();
+        source(camera, &candidates)?
+            .evaluate([eye.x, eye.y, eye.z])?
+            .project_main(&mut candidates.into_iter())
     }
 
     fn select_instance_lights(
@@ -717,6 +854,7 @@ mod tests {
     fn preparer() -> Pal5ScenePreparer {
         Pal5ScenePreparer {
             inner: Rc::new(DefaultScenePreparer),
+            main_alpha_source: RefCell::new(None),
             has_static_map_props: false,
             half_size_planar_reflection: false,
             reflect_before_shadows: false,
@@ -726,10 +864,96 @@ mod tests {
             shenjiang_mirror_probe: false,
             shenjiang_immediate_probe: false,
             shenjiang_main_immediate_probe: false,
+            shushan_main_immediate_probe: false,
+            shushan_combined_immediate_probe: false,
             harbor_hull_immediate_probe: false,
             harbor_hull_probe_control: None,
             shushan_mixed_probe: None,
         }
+    }
+
+    #[test]
+    fn live_alpha_source_rebuilds_for_the_view_and_declines_incomplete_streams() {
+        use super::super::alpha_queue::{
+            MainAlphaDraw, MainAlphaSubmission, MainAlphaSubmissionKind,
+        };
+        use radiance::math::Vec3;
+
+        let scene = CoreScene::create();
+        Pal5ScenePreparer::install(&scene, false, crate::GameType::PAL5Q, None);
+        let scene = scene.inner::<CoreScene>();
+        let policy = scene.scene_preparer();
+        let camera = Camera::new();
+        let near = CoreEntity::create("a".into(), true);
+        let far = CoreEntity::create("b".into(), true);
+        let candidates = [
+            MainTransparentDraw {
+                entity: Some(&near),
+                entity_index: 0,
+                object_index: Some(0),
+            },
+            MainTransparentDraw {
+                entity: Some(&far),
+                entity_index: 1,
+                object_index: Some(0),
+            },
+        ];
+        let order =
+            |camera: &Camera| policy.main_transparent_order(camera, &mut candidates.into_iter());
+        assert_eq!(order(&camera), None);
+
+        let [near, far] = [near.clone(), far.clone()];
+        Pal5ScenePreparer::set_main_alpha_source(
+            scene,
+            Some(Rc::new(move |camera, _| {
+                let mut submissions = vec![
+                    MainAlphaSubmission {
+                        key_index: 0,
+                        kind: MainAlphaSubmissionKind::Append,
+                        draws: vec![MainAlphaDraw {
+                            entity: near.clone(),
+                            object_index: Some(0),
+                        }],
+                    },
+                    MainAlphaSubmission {
+                        key_index: 0,
+                        kind: MainAlphaSubmissionKind::SortedRigid {
+                            atomic: near.clone(),
+                            local_sphere_center: [6., 0., 0.],
+                            live_flags: 0,
+                        },
+                        draws: vec![],
+                    },
+                ];
+                if camera.transform().position().x != 10. {
+                    submissions.push(MainAlphaSubmission {
+                        key_index: 1,
+                        kind: MainAlphaSubmissionKind::SortedRigid {
+                            atomic: far.clone(),
+                            local_sphere_center: [4., 0., 0.],
+                            live_flags: 0,
+                        },
+                        draws: vec![MainAlphaDraw {
+                            entity: far.clone(),
+                            object_index: Some(0),
+                        }],
+                    });
+                }
+                Some(MainAlphaStream {
+                    initial_keys: vec![SortKey::new(0, 0.); 2],
+                    submissions,
+                })
+            })),
+        )
+        .unwrap();
+        assert_eq!(order(&camera), Some(vec![0, 1]));
+        let mut camera = camera;
+        camera.transform_mut().set_position(&Vec3::new(8., 0., 0.));
+        assert_eq!(order(&camera), Some(vec![1, 0]));
+        camera.transform_mut().set_position(&Vec3::new(10., 0., 0.));
+        assert_eq!(order(&camera), None);
+        Pal5ScenePreparer::set_main_alpha_source(scene, None).unwrap();
+        assert_eq!(order(&camera), None);
     }
 
     #[test]

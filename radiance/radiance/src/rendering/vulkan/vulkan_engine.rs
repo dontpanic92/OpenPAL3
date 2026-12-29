@@ -1190,7 +1190,10 @@ impl VulkanRenderingEngine {
                 other_mirror.into_iter().flatten(),
                 shadow.into_iter().flatten(),
             );
-            let owner = |meta: &super::culling::CandidateMeta| {
+            let owner = |(meta, object): (
+                &super::culling::CandidateMeta,
+                &Rc<super::render_object::VulkanRenderObject>,
+            )| {
                 let entity = entities
                     .entity(meta.entity_index)
                     .expect("main bucket source ordinal");
@@ -1199,12 +1202,26 @@ impl VulkanRenderingEngine {
                     object_index: meta.object_index,
                     world_bounds: meta.world_bounds,
                     camera_distance_sq: meta.camera_distance_sq,
+                    index_count: object.active_index_count(),
+                    material: *object.material().key(),
                 }
             };
             scene.set_capture_main_draws(
-                self.scratch.opaque_meta.iter().map(owner),
-                self.scratch.cutout_meta.iter().map(owner),
-                self.scratch.transparent_meta.iter().map(owner),
+                self.scratch
+                    .opaque_meta
+                    .iter()
+                    .zip(&self.scratch.opaque)
+                    .map(owner),
+                self.scratch
+                    .cutout_meta
+                    .iter()
+                    .zip(&self.scratch.cutout)
+                    .map(owner),
+                self.scratch
+                    .transparent_meta
+                    .iter()
+                    .zip(&self.scratch.transparent_ordered)
+                    .map(owner),
             );
         }
         if crate::perf::enabled() && scene.and_then(CoreScene::capture_producer_index).is_some() {

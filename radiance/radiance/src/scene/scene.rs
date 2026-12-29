@@ -58,6 +58,8 @@ pub struct MainDrawCapture {
     pub object_index: usize,
     pub world_bounds: Option<([f32; 3], [f32; 3])>,
     pub camera_distance_sq: f32,
+    pub index_count: u32,
+    pub material: crate::rendering::MaterialKey,
 }
 
 pub struct MirrorSkinDrawCapture {

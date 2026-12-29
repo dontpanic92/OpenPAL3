@@ -767,6 +767,44 @@ pub struct Pal5ClumpPlacementSource {
     pub container: std::rc::Weak<std::cell::RefCell<radiance::math::Transform>>,
     /// Present only when the streamed clump has an unambiguous root.
     pub root: Option<Pal5ClumpRootSource>,
+    /// The skinned render children use the container or modelling root as
+    /// their parent, not an intermediate HAnim frame.
+    pub skin_in_modelling_space: bool,
+}
+
+impl Pal5ClumpPlacementSource {
+    /// Read placement for the qualified identity-root path. The current
+    /// render world must be exactly the container modelling matrix: mounted
+    /// transforms or local edits that change that relation need their own
+    /// packet-placement implementation.
+    fn live_identity_root_point(&self, draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        if !self.skin_in_modelling_space {
+            return None;
+        }
+        let root = self.root.as_ref()?;
+        let identity = Mat44::new_identity();
+        if root.authored_local.floats() != identity.floats()
+            || root
+                .current_local
+                .upgrade()?
+                .try_borrow()
+                .ok()?
+                .matrix()
+                .floats()
+                != identity.floats()
+            || draw.transform().try_borrow().ok()?.matrix().floats() != identity.floats()
+        {
+            return None;
+        }
+        let container = self.container.upgrade()?;
+        let container = container.try_borrow().ok()?;
+        let modelling = container.matrix();
+        let world = draw.world_transform();
+        (world.matrix().floats() == modelling.floats()
+            && modelling[3] == identity[3]
+            && modelling.floats().iter().flatten().all(|v| v.is_finite()))
+        .then(|| std::array::from_fn(|i| modelling[i][3]))
+    }
 }
 
 pub struct Pal5ClumpRootSource {
@@ -792,7 +830,28 @@ pub struct Pal5SkinAtomicSource {
     pub geometry_index: u32,
 }
 
+impl Pal5SkinAtomicSource {
+    pub fn live_packet_point(draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        draw.inner::<CoreEntity>()
+            .user_data::<Self>()?
+            .clump
+            .placement
+            .as_ref()?
+            .live_identity_root_point(draw)
+    }
+}
+
 pub struct Pal5SkinSectionSource(pub u16);
+
+/// Serialized identity of a rigid draw on a frame with one source atomic.
+pub struct Pal5RigidAtomicSource {
+    pub clump_index: usize,
+    pub atomic_index: usize,
+    pub frame_index: u32,
+    pub geometry_index: u32,
+    pub authored_flags: u32,
+    pub authored_secondary_flags: u32,
+}
 
 pub(crate) struct SkinnedMeshInfo {
     pal5_source: Option<Rc<Pal5SkinAtomicSource>>,
@@ -1131,11 +1190,16 @@ fn load_clump(
 
     let pal5_skin_source =
         (config.pal5_material_rules && armature.is_some() && has_skinned_geometry).then(|| {
+            let root = pal5_clump_root_source(&chunk.frames, &entities);
+            let skin_in_modelling_space = root
+                .as_ref()
+                .is_some_and(|root| skin_root_frame.is_none_or(|frame| frame == root.frame_index));
             Rc::new(Pal5SkinClumpSource {
                 clump_index,
                 placement: Some(Pal5ClumpPlacementSource {
                     container: Rc::downgrade(&parent.transform()),
-                    root: pal5_clump_root_source(&chunk.frames, &entities),
+                    root,
+                    skin_in_modelling_space,
                 }),
                 atomics: chunk
                     .atomics
@@ -1158,6 +1222,17 @@ fn load_clump(
                     .collect(),
             })
         });
+    static CAPTURE_RIGID_SOURCES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("YAOBOW_PAL5_RIGID_SOURCE_CAPTURE").is_some_and(|v| v == "1")
+    });
+    let rigid_source_frames = (config.pal5_material_rules && *CAPTURE_RIGID_SOURCES).then(|| {
+        let mut counts = vec![0u8; chunk.frames.len()];
+        for atomic in &chunk.atomics {
+            let count = &mut counts[atomic.frame as usize];
+            *count = count.saturating_add(1);
+        }
+        counts
+    });
     let mut helper_only =
         single_clump && config.hide_pal5_percent_helpers && !chunk.atomics.is_empty();
     #[cfg(all(feature = "pal4", vulkan))]
@@ -1424,6 +1499,25 @@ fn load_clump(
             hooks.uses_pal4_field_skin_lighting() && is_skinned && !atomic.matfx_enabled(),
             captures().next().map(|_| &material_draw),
         );
+        if !is_skinned
+            && !billboard
+            && rigid_source_frames
+                .as_ref()
+                .is_some_and(|counts| counts[atomic.frame as usize] == 1)
+        {
+            let (authored_flags, authored_secondary_flags) =
+                pal5_authored_atomic_flags(frame, &geometry.materials);
+            entity
+                .inner::<CoreEntity>()
+                .set_user_data(Some(Rc::new(Pal5RigidAtomicSource {
+                    clump_index,
+                    atomic_index,
+                    frame_index: atomic.frame,
+                    geometry_index: atomic.geometry,
+                    authored_flags,
+                    authored_secondary_flags,
+                })));
+        }
         if let Some(draw) = material_draw.into_inner() {
             for (_, capture) in captures() {
                 capture.set(Some(draw.clone()));
@@ -4892,7 +4986,11 @@ mod lightmap_cache_key_tests {
             ("DFD", &PAL4_PROP_PRELIT_PROGRAM, true),
             ("JQF", &PAL4_PROP_PRELIT_PROGRAM, false),
             ("CKI", &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM, false),
-            ("OQ20", &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM, false),
+            (
+                "OQ20",
+                &crate::programs::PAL4_BUMP_REFLECTION_PROGRAM,
+                false,
+            ),
             ("OJ13", &crate::programs::PAL4_PROP_AMBIENT_PROGRAM, false),
             ("OJ19", &crate::programs::PAL4_PROP_AMBIENT_PROGRAM, false),
         ] {
@@ -4921,7 +5019,10 @@ mod lightmap_cache_key_tests {
             let geometry = &geometries[0];
             assert_eq!(geometry.material.program(), expected, "{model}");
             if matches!(model, "JQF" | "CKI" | "OQ20" | "OJ13" | "OJ19") {
-                assert!(geometry.material.params().shared_clip_depth_write, "{model}");
+                assert!(
+                    geometry.material.params().shared_clip_depth_write,
+                    "{model}"
+                );
             }
             if matches!(model, "OJ13" | "OJ19") {
                 assert_eq!(geometry.material.params().ambient[0], 1., "{model}");
@@ -5457,6 +5558,77 @@ mod lightmap_cache_key_tests {
                 assert_eq!(material.textures()[1].name(), "dual-uv-color");
             }
         }
+    }
+
+    #[test]
+    fn pal5_live_packet_point_uses_each_instances_modelling_placement() {
+        let make_instance = |position: Vec3| {
+            let container = CoreEntity::create("model".into(), true);
+            let root = CoreEntity::create("modelling root".into(), true);
+            let draw = CoreEntity::create("draw".into(), true);
+            root.attach(draw.clone());
+            container.attach(root.clone());
+            container.transform().borrow_mut().set_position(&position);
+            container.update_world_transform(&radiance::math::Transform::new());
+            let placement = Pal5ClumpPlacementSource {
+                container: Rc::downgrade(&container.transform()),
+                root: Some(Pal5ClumpRootSource {
+                    frame_index: 3,
+                    authored_local: Mat44::new_identity(),
+                    current_local: Rc::downgrade(&root.transform()),
+                }),
+                skin_in_modelling_space: true,
+            };
+            (container, root, draw, placement)
+        };
+        let (model, root, draw, mut placement) = make_instance(Vec3::new(1., 2., 3.));
+        let (other_model, _, other_draw, other) = make_instance(Vec3::new(7., 8., 9.));
+        assert_eq!(
+            placement.live_identity_root_point(&draw),
+            Some([1., 2., 3.])
+        );
+        assert_eq!(Pal5SkinAtomicSource::live_packet_point(&other_draw), None);
+        other_draw
+            .inner::<CoreEntity>()
+            .set_user_data(Some(Rc::new(Pal5SkinAtomicSource {
+                clump: Rc::new(Pal5SkinClumpSource {
+                    clump_index: 0,
+                    atomics: Box::new([]),
+                    placement: Some(other),
+                }),
+                atomic_index: 0,
+                frame_index: 3,
+                geometry_index: 0,
+            })));
+        assert_eq!(
+            Pal5SkinAtomicSource::live_packet_point(&other_draw),
+            Some([7., 8., 9.])
+        );
+        assert_eq!(placement.live_identity_root_point(&other_draw), None);
+
+        model
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(4., 5., 6.));
+        model.update_world_transform(&radiance::math::Transform::new());
+        assert_eq!(
+            placement.live_identity_root_point(&draw),
+            Some([4., 5., 6.])
+        );
+
+        placement.skin_in_modelling_space = false;
+        assert_eq!(placement.live_identity_root_point(&draw), None);
+        placement.skin_in_modelling_space = true;
+        root.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 1., 0.));
+        model.update_world_transform(&radiance::math::Transform::new());
+        assert_eq!(placement.live_identity_root_point(&draw), None);
+
+        let mut ancestor = radiance::math::Transform::new();
+        ancestor.set_position(&Vec3::new(0., 1., 0.));
+        other_model.update_world_transform(&ancestor);
+        assert_eq!(Pal5SkinAtomicSource::live_packet_point(&other_draw), None);
     }
 
     #[test]
@@ -6586,6 +6758,10 @@ mod foliage_tag_tests {
         assert_eq!(super::pal5_authored_tag_flags("[@4m]"), (4, 4));
         assert_eq!(super::pal5_authored_tag_flags("[+]"), (0, 0x2000));
         assert_eq!(super::pal5_authored_tag_flags("[A]"), (0x2000, 0));
+        assert_eq!(
+            super::pal5_authored_atomic_flags(&frame_with_prt("[*XOG]"), &[]),
+            (0x0402_0080, 8),
+        );
     }
 
     #[test]
@@ -6629,7 +6805,10 @@ mod foliage_tag_tests {
             &[],
         ));
         let socket = frame_with_prt("[@1]box01");
-        assert!(super::is_pal5_percent_helper_atomic(&socket, &[flags("[%]")]));
+        assert!(super::is_pal5_percent_helper_atomic(
+            &socket,
+            &[flags("[%]")]
+        ));
         assert!(!super::is_pal5_percent_helper_atomic(&socket, &[]));
         assert!(!super::is_pal5_percent_helper_atomic(
             &frame_with_prt("[%]box"),

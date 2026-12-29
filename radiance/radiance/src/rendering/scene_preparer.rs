@@ -156,6 +156,17 @@ pub struct DeferredEntityDecision {
     pub sort_token: u64,
 }
 
+/// One surviving main-view draw group, in the backend's fallback order.
+#[derive(Clone, Copy)]
+pub struct MainTransparentDraw<'a> {
+    pub entity_index: usize,
+    /// The live owner, if resolved from the view roster. An unresolved
+    /// candidate cannot be matched to a live submission.
+    pub entity: Option<&'a ComRc<IEntity>>,
+    /// `None` denotes an indivisible deferred atomic, not an individual mesh.
+    pub object_index: Option<usize>,
+}
+
 /// An already-admitted member of a transparent packet ordering probe.
 #[derive(Clone, Copy)]
 pub struct TransparentPacketMember {
@@ -185,6 +196,7 @@ pub struct ImmediatePacketMember {
     pub count: usize,
     pub rank: usize,
     pub alpha_ref: Option<u8>,
+    pub opaque_source: bool,
 }
 
 pub type MainImmediateProbe = fn(&ComRc<IEntity>, &Camera) -> Option<ImmediatePacketMember>;
@@ -315,6 +327,21 @@ pub trait ScenePreparer {
     /// Return `true` when `entries` was reordered and should be applied.
     fn reorder_deferred_pass(&self, _pass: u8, _entries: &mut [(f32, u64, usize)]) -> bool {
         false
+    }
+
+    /// Project the complete live main-view queue onto surviving draw groups.
+    /// Indices refer to the supplied fallback order. Return `None` if the
+    /// producer stream is incomplete. Culled producers must already have been
+    /// accounted for by the caller's queue; they are not in this iterator.
+    /// Vulkan accepts only a complete permutation that preserves raster
+    /// phases. It applies the permutation before expanding grouped atomics
+    /// and does not consult the hook for auxiliary views.
+    fn main_transparent_order(
+        &self,
+        _camera: &Camera,
+        _draws: &mut dyn ExactSizeIterator<Item = MainTransparentDraw<'_>>,
+    ) -> Option<Vec<usize>> {
+        None
     }
 
     /// Optional paused-view probe. Admission and material state remain unchanged.

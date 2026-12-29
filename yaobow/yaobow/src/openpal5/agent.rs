@@ -84,10 +84,18 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
             let Some(context) = &ctx.context else {
                 return AgentResponse::err(AgentError::bad_request("PAL5 scene not ready"));
             };
+            let context = context.borrow();
+            let (actors, shushan_recovery_replay, shushan_map_rigids, shushan_skin_packets) =
+                context.capture_actor_poses();
             AgentResponse::ActorPoses(agent_server::protocol::ActorPosesSnapshot {
                 frame: state.frame,
                 scene: state.scene,
-                actors: context.borrow().capture_actor_poses(),
+                actors,
+                shushan_recovery_replay,
+                shushan_recovery_particles: context.capture_recovery_particles(),
+                shushan_map_sprites: context.capture_map_sprites(),
+                shushan_map_rigids,
+                shushan_skin_packets,
             })
         }
         C::KeyInput(p) => handlers::handle_key_input(ctx.bridge, p),

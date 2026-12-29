@@ -230,13 +230,27 @@ pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChil
 pub struct ModelEffectRecord {
     pub duration: f32,
     pub children: Vec<ModelEffectChild>,
-    pub skipped_children: usize,
+    pub particle_children: Vec<ParticleEffectChild>,
+    pub other_children: usize,
     pub trailing_events: usize,
 }
 
-/// Read v114 type-3 effects, extracting all `kind == 1` model children while
-/// validating and skipping non-model children (nested sub-SE kind `2`,
-/// particle kind `3`, etc.) and trailing `0x18`-byte event records.
+#[derive(Debug, PartialEq)]
+pub struct ParticleEffectChild {
+    pub ordinal: usize,
+    pub particle_id: u16,
+    pub socket: Option<u8>,
+    pub offset: [f32; 3],
+    pub start_delay: f32,
+    pub duration: f32,
+    pub repeat_interval: f32,
+    pub follow: bool,
+    pub full_matrix: bool,
+    pub delete_immediately: bool,
+}
+
+/// Read v114 type-3 model and particle children, skipping other child kinds
+/// and trailing `0x18`-byte event records.
 pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectRecord> {
     const CHILD_SIZE: usize = 0xd8;
     const KEY_SIZE: usize = 0x30;
@@ -264,12 +278,14 @@ pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectR
         return None;
     }
     let mut children = Vec::with_capacity(count);
-    let mut skipped_children = 0;
-    for _ in 0..count {
+    let mut particle_children = Vec::new();
+    let mut other_children = 0;
+    for ordinal in 0..count {
         let (child, following) = remaining.split_at_checked(CHILD_SIZE)?;
         let key_bytes = (word(child, 0x38)? as usize).checked_mul(KEY_SIZE)?;
         let (keys, following) = following.split_at_checked(key_bytes)?;
-        if word(child, 4)? == 1 {
+        let kind = word(child, 4)?;
+        if kind == 1 {
             children.push(ModelEffectChild {
                 model_id: u16::from_le_bytes(child.get(..2)?.try_into().ok()?),
                 socket: *child.get(0x2c)?,
@@ -287,15 +303,29 @@ pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectR
                     .collect::<Option<_>>()?,
                 end: model_effect_key(child.get(0x7c..)?)?,
             });
+        } else if kind == 3 {
+            particle_children.push(ParticleEffectChild {
+                ordinal,
+                particle_id: u16::from_le_bytes(child.get(..2)?.try_into().ok()?),
+                socket: (word(child, 0x1c)? != 0).then_some(child[0x2c]),
+                offset: effect_vec3(child, 0x0c)?,
+                start_delay: f32::from_bits(word(child, 8)?),
+                duration: f32::from_bits(word(child, 0x18)?),
+                repeat_interval: f32::from_bits(word(child, 0x34)?),
+                follow: word(child, 0x20)? != 0,
+                full_matrix: word(child, 0x24)? != 0,
+                delete_immediately: word(child, 0xd4)? != 0,
+            });
         } else {
-            skipped_children += 1;
+            other_children += 1;
         }
         remaining = following;
     }
     (remaining.len() == trailing_bytes).then_some(ModelEffectRecord {
         duration,
         children,
-        skipped_children,
+        particle_children,
+        other_children,
         trailing_events,
     })
 }
@@ -614,7 +644,8 @@ mod tests {
 
         let effect = indexed_model_effect_record(&bytes, 3922).unwrap();
         assert_eq!(effect.duration, 4.5);
-        assert_eq!((effect.skipped_children, effect.trailing_events), (0, 0));
+        assert_eq!((effect.other_children, effect.trailing_events), (0, 0));
+        assert!(effect.particle_children.is_empty());
         let children = effect.children;
         assert_eq!(children[0].model_id, 13580);
         assert_eq!(children[0].start_delay, 2.25);
@@ -626,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_type3_effect_extracts_model_children_and_validates_trailing_events() {
+    fn mixed_type3_effect_preserves_particle_settings_and_validates_trailing_events() {
         let mut bytes = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
         // 3 children: particle (kind 3, 1 key) + model (kind 1, 0 keys) + sub-SE (kind 2, 0 keys)
         // + 2 trailing 0x18-byte event records.
@@ -645,7 +676,15 @@ mod tests {
             // Child 0: particle with 1 intermediate key
             (c0, 777),
             (c0 + 4, 3),
+            (c0 + 8, 0.125f32.to_bits()),
+            (c0 + 0x10, 35.0f32.to_bits()),
+            (c0 + 0x18, 3.0f32.to_bits()),
+            (c0 + 0x20, 1),
+            (c0 + 0x24, 1),
+            (c0 + 0x2c, 42),
+            (c0 + 0x34, 0.5f32.to_bits()),
             (c0 + 0x38, 1),
+            (c0 + 0xd4, 1),
             // Child 1: model child
             (c1, 13580),
             (c1 + 4, 1),
@@ -665,7 +704,22 @@ mod tests {
         assert_eq!(effect.children.len(), 1);
         assert_eq!(effect.children[0].model_id, 13580);
         assert_eq!(effect.children[0].start_delay, 0.75);
-        assert_eq!(effect.skipped_children, 2);
+        assert_eq!(
+            effect.particle_children,
+            [ParticleEffectChild {
+                ordinal: 0,
+                particle_id: 777,
+                socket: None,
+                offset: [0., 35., 0.],
+                start_delay: 0.125,
+                duration: 3.,
+                repeat_interval: 0.5,
+                follow: true,
+                full_matrix: true,
+                delete_immediately: true,
+            }]
+        );
+        assert_eq!(effect.other_children, 1);
         assert_eq!(effect.trailing_events, 2);
 
         // Mismatched trailing event count must be rejected.
@@ -696,7 +750,8 @@ mod tests {
 
         let effect = indexed_model_effect_record(&bytes, 4200).unwrap();
         assert!(effect.children.is_empty());
-        assert_eq!((effect.skipped_children, effect.trailing_events), (1, 0));
+        assert_eq!((effect.other_children, effect.trailing_events), (0, 0));
+        assert_eq!(effect.particle_children[0].particle_id, 501);
     }
 
     #[test]

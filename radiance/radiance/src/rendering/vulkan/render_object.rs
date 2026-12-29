@@ -33,6 +33,7 @@ pub struct VulkanRenderObject {
     descriptor_manager: Rc<DescriptorManager>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Buffer,
+    active_index_count: Cell<u32>,
     material: Rc<VulkanMaterial>,
     follow_up: Option<(Rc<VulkanMaterial>, vk::DescriptorSet)>,
     follow_up_requires_translucency: bool,
@@ -379,6 +380,14 @@ struct ColorOverride {
 }
 
 impl RenderObject for VulkanRenderObject {
+    fn set_active_index_count(&self, count: u32) -> bool {
+        if count > self.index_buffer.element_count() {
+            return false;
+        }
+        self.active_index_count.set(count);
+        true
+    }
+
     fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
         let Some(color) = color else {
             if let Some(state) = self.color_override.get() {
@@ -662,6 +671,7 @@ impl VulkanRenderObject {
             weighted_pose: RefCell::new(None),
             dub_manager: dub_manager.clone(),
             vertex_buffer,
+            active_index_count: Cell::new(index_buffer.element_count()),
             index_buffer,
             per_object_descriptor_set,
             dub_index,
@@ -1119,6 +1129,10 @@ impl VulkanRenderObject {
 
     pub fn index_buffer(&self) -> &Buffer {
         &self.index_buffer
+    }
+
+    pub(super) fn active_index_count(&self) -> u32 {
+        self.active_index_count.get()
     }
 
     pub fn dub_index(&self) -> usize {

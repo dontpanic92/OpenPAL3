@@ -2063,6 +2063,9 @@ impl Pal5ScriptContext {
         });
         if let Some((e, origin)) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
+            if self.game == GameType::PAL5 && handle == 201.0 && model_id == 592 {
+                shared::openpal5::presentation::mark_shushan_immediate_npc(&e);
+            }
             let anim_speed = Rc::new(Cell::new(1.0));
             if let Some(armature) = npc_armature(&e) {
                 armature

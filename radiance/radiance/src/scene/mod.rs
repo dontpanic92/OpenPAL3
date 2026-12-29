@@ -14,7 +14,7 @@ pub use light::{
     SceneLighting, WaterReflectionScope, sun_billboard_frame,
 };
 pub use scene::{
-    CoreScene, ISceneExt, MainDrawCapture, MirrorSkinDrawCapture, PlanarDrawCapture,
+    CoreScene, ISceneExt, MainDrawCapture, MainDrawOwners, MirrorSkinDrawCapture, PlanarDrawCapture,
     SceneCaptureClock,
 };
 #[cfg(vulkan)]

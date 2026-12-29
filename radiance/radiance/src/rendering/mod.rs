@@ -56,7 +56,7 @@ pub use rendering_component::RenderingComponent;
 pub use sampler::{AddressMode, FilterMode, MipmapMode, SamplerDef};
 pub use scene_preparer::{
     BucketedDraws, DefaultScenePreparer, DeferredEntityDecision, FrameClocks,
-    ImmediatePacketMember, MainImmediateProbe, PreparedDraw, PreparedView,
+    ImmediatePacketMember, MainImmediateProbe, MainTransparentDraw, PreparedDraw, PreparedView,
     ReflectionImmediateProbe, ReflectionImmediateSectionsProbe, ReflectionPacketProbe,
     ReflectionRole, ReflectionSectionRaster, RenderCandidate, ScenePrepareContext, ScenePreparer,
     SecondaryViewKind, SecondaryViewRequest, TransparentPacketMember,

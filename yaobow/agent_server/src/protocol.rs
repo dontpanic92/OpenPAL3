@@ -533,6 +533,116 @@ pub struct ActorPosesSnapshot {
     pub frame: u64,
     pub scene: String,
     pub actors: Vec<ActorPose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shushan_recovery_replay: Option<ShushanRecoveryReplay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shushan_recovery_particles: Vec<ShushanRecoveryParticle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shushan_map_sprites: Vec<ShushanMapSpriteSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shushan_map_rigids: Vec<ShushanMapRigidSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shushan_skin_packets: Vec<ShushanSkinPacket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanSkinPacket {
+    pub actor_id: i32,
+    pub role_id: i32,
+    pub lead_atomic: usize,
+    pub flags: u32,
+    pub point: [f32; 3],
+    pub distance: f32,
+    pub immediate_atomics: Vec<usize>,
+    pub replay_atomics: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanMapRigidSource {
+    pub record_index: usize,
+    pub node_id: u32,
+    pub role_id: u32,
+    pub loaded: bool,
+    pub meshes: Vec<ShushanMapRigidMesh>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanMapRigidMesh {
+    pub frame_origin: [f32; 3],
+    pub sphere: Option<RigidSortSphere>,
+    pub distance: Option<f32>,
+    pub main_transparent_draws: Vec<CapturedBucketDraw>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanMapSpriteSource {
+    pub record_index: usize,
+    pub attachment_index: usize,
+    pub node_id: u32,
+    pub role_id: u32,
+    pub particle_id: u32,
+    pub appends: Option<bool>,
+    pub emitter: Option<ShushanMapSprite>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanMapSprite {
+    pub origin: [f32; 3],
+    pub live_particles: usize,
+    pub visible: bool,
+    pub distance: Option<f32>,
+    pub main_transparent_draws: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_draws: Vec<ShushanParticleDraw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull_sample: Option<ShushanParticleCullSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanRecoveryParticle {
+    pub particle_id: u16,
+    pub origin: [f32; 3],
+    pub visible: bool,
+    pub emitting: bool,
+    pub live_particles: usize,
+    pub main_draws: Vec<ShushanParticleDraw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull_sample: Option<ShushanParticleCullSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanParticleCullSample {
+    pub world_bounds: ([f32; 3], [f32; 3]),
+    pub intersects_main_frustum: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanParticleDraw {
+    pub bucket: String,
+    pub bucket_index: usize,
+    pub index_count: u32,
+    pub material_blend: String,
+    pub material_depth: String,
+    pub material_cull: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanRecoveryReplay {
+    pub eye: [f32; 3],
+    pub arrivals: Vec<ShushanRecoveryArrival>,
+    pub replay: Vec<usize>,
+    pub main_transparent_survivors: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShushanRecoveryArrival {
+    pub model_id: u16,
+    pub atomic_index: usize,
+    pub world_center: [f32; 3],
+    pub distance: f32,
+    pub flags: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_transparent_draws: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -659,6 +769,25 @@ pub struct CapturedPlanarDraw {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RigidSortSphere {
+    pub local_center: [f32; 3],
+    pub world_center: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RigidAtomicSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RigidAtomicSource {
+    pub clump_index: usize,
+    pub atomic_index: usize,
+    pub frame_index: u32,
+    pub geometry_index: u32,
+    pub authored_flags: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_secondary_flags: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoseNode {
     pub name: String,
     pub visible: bool,
@@ -666,6 +795,9 @@ pub struct PoseNode {
     pub world: [[f32; 4]; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin_source: Option<SkinDrawSource>,
+    /// Mesh sphere transformed before frustum admission, not a queued submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigid_sort_sphere: Option<RigidSortSphere>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub main_opaque_draws: Vec<CapturedBucketDraw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

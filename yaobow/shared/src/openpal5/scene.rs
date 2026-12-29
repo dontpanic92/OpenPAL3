@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::{
@@ -5,6 +7,7 @@ use fileformats::{
         mapinfo::DEFAULT_VIS_LEN_SCALE,
         pth::{CameraTrack, PathFile},
         server_map::ServerMapFile,
+        special_effect::ParticleEffectChild,
     },
     role_bin::AssetItem,
 };
@@ -21,12 +24,20 @@ use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
 use super::ground::GroundCollision;
 use super::lens_flare::LensFlare;
-use super::particles::{ParticleTemplates, SpriteEmitter};
+use super::particles::{MountedSprites, ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
 use crate::loaders::anm::load_anm;
 
 pub const DEFAULT_VERTICAL_HALF_TAN: f32 = 0.375;
 pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
+
+#[cfg(feature = "agent")]
+pub struct ShushanRigidRoot {
+    pub record_index: usize,
+    pub node_id: u32,
+    pub role_id: u32,
+    pub entity: Option<ComRc<IEntity>>,
+}
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
@@ -41,6 +52,14 @@ pub struct Pal5Scene {
     lens_flare: Option<LensFlare>,
     weather: Option<Pal5WeatherSystem>,
     sprite_emitters: Vec<SpriteEmitter>,
+    mounted_sprites: Vec<MountedSprites>,
+    #[cfg(feature = "agent")]
+    map_sprite_sources: Vec<(
+        agent_server::protocol::ShushanMapSpriteSource,
+        Option<usize>,
+    )>,
+    #[cfg(feature = "agent")]
+    shushan_rigid_roots: Vec<ShushanRigidRoot>,
     fog: FogController,
     prequel_light_scales: Option<(f32, f32)>,
     prelight_enabled_mix: f32,
@@ -546,8 +565,47 @@ impl Pal5Scene {
         let mut static_tagged_nodes = 0usize;
         let mut particle_templates = ParticleTemplates::new(asset_loader);
         let mut sprite_emitters = Vec::new();
+        let shushan_sprite_depth_probe = asset_loader.game == crate::GameType::PAL5
+            && scene_name == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_SHUSHAN_SPRITE_DEPTH_PROBE").is_some_and(|v| v == "1");
+        let shushan_sprite_timing_probe = asset_loader.game == crate::GameType::PAL5
+            && scene_name == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_SHUSHAN_SPRITE_TIMING_PROBE")
+                .is_some_and(|v| v == "1");
+        let shushan_append_ptank_probe = asset_loader.game == crate::GameType::PAL5
+            && scene_name == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_SHUSHAN_APPEND_PTANK_PROBE").is_some_and(|v| v == "1");
 
-        for node in &nod.nodes {
+        #[cfg(feature = "agent")]
+        let mut map_sprite_sources = Vec::new();
+        #[cfg(feature = "agent")]
+        let capture_map_sprites = asset_loader.game == crate::GameType::PAL5
+            && scene_name == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_SHUSHAN_MAP_SPRITE_CAPTURE").is_some_and(|v| v == "1");
+        #[cfg(feature = "agent")]
+        let mut shushan_rigid_roots = Vec::new();
+        #[cfg(feature = "agent")]
+        let capture_rigids = asset_loader.game == crate::GameType::PAL5
+            && scene_name == "sn_shushan"
+            && std::env::var_os("YAOBOW_PAL5_RIGID_SOURCE_CAPTURE").is_some_and(|v| v == "1");
+
+        for (_record_index, node) in nod.nodes.iter().enumerate() {
+            #[cfg(feature = "agent")]
+            let rigid_root = (capture_rigids
+                && matches!(
+                    (node.id, node.asset_id),
+                    (65 | 69 | 67 | 68, 11809) | (70, 11834) | (1, 3324) | (43, 10132)
+                ))
+            .then(|| {
+                let index = shushan_rigid_roots.len();
+                shushan_rigid_roots.push(ShushanRigidRoot {
+                    record_index: _record_index,
+                    node_id: node.id,
+                    role_id: node.asset_id,
+                    entity: None,
+                });
+                index
+            });
             // Resolve the node's asset entry from the role index. Many
             // `.nod` nodes reference ids that are absent from the
             // `role_*.bin` index (gameplay markers, server-only props);
@@ -560,6 +618,29 @@ impl Pal5Scene {
                 );
                 continue;
             };
+
+            #[cfg(feature = "agent")]
+            let mut source_index = map_sprite_sources.len();
+            #[cfg(feature = "agent")]
+            if capture_map_sprites {
+                for (attachment_index, attachment) in asset.attachments.iter().enumerate() {
+                    if attachment.kind == 2 {
+                        map_sprite_sources.push((
+                            agent_server::protocol::ShushanMapSpriteSource {
+                                record_index: _record_index,
+                                attachment_index,
+                                node_id: node.id,
+                                role_id: node.asset_id,
+                                particle_id: attachment.resource_id,
+                                appends: particle_templates
+                                    .map_sprite_appends_to_alpha_queue(attachment.resource_id),
+                                emitter: None,
+                            },
+                            None,
+                        ));
+                    }
+                }
+            }
 
             let file_path = asset.file_path.to_string();
 
@@ -626,17 +707,65 @@ impl Pal5Scene {
                 static_tagged_nodes += tagged;
             }
             scene.add_entity(model.clone());
+            #[cfg(feature = "agent")]
+            if let Some(index) = rigid_root {
+                shushan_rigid_roots[index].entity = Some(model.clone());
+            }
             if particle_templates.load_embedded(&model, &clumps) || !asset.attachments.is_empty() {
                 model.update_world_transform(&radiance::math::Transform::new());
             }
             particle_templates.attach_embedded(&scene, &model, node.id, &mut sprite_emitters);
             for (i, attachment) in asset.attachments.iter().enumerate() {
-                if let Some(emitter) = particle_templates.attach(
+                let depth_override = (shushan_sprite_depth_probe
+                    && matches!(node.id, 76 | 77)
+                    && node.asset_id == 11063
+                    && attachment.resource_id == 1400)
+                    .then_some(radiance::rendering::DepthMode::TestOnlyLessEqual);
+                let append_ptank = shushan_append_ptank_probe
+                    && attachment.kind == 2
+                    && matches!(
+                        (node.id, attachment.resource_id),
+                        (98 | 99, 2832)
+                            | (48 | 49 | 50, 2594 | 2595)
+                            | (75, 2159)
+                            | (83 | 82 | 84, 2901)
+                    );
+                let draw_style = if append_ptank {
+                    super::particles::SpriteDrawStyle::RetailPtank
+                } else {
+                    super::particles::SpriteDrawStyle::Stock(depth_override)
+                };
+                let retail_tick = shushan_sprite_timing_probe
+                    && node.id == 64
+                    && node.asset_id == 11777
+                    && i == 0
+                    && attachment.kind == 2
+                    && attachment.resource_id == 2182;
+                let emitter = particle_templates.attach(
                     &scene,
                     &model,
                     attachment,
                     node.id.wrapping_add(i as u32),
-                ) {
+                    draw_style,
+                    retail_tick,
+                );
+                if retail_tick && emitter.is_none() {
+                    log::warn!("PAL5 Shushan timing probe could not load node 64 particle 2182");
+                }
+                if append_ptank && emitter.is_none() {
+                    log::warn!(
+                        "PAL5 Shushan PTank probe could not load node {} particle {}",
+                        node.id,
+                        attachment.resource_id
+                    );
+                }
+                #[cfg(feature = "agent")]
+                if capture_map_sprites && attachment.kind == 2 {
+                    map_sprite_sources[source_index].1 =
+                        emitter.as_ref().map(|_| sprite_emitters.len());
+                    source_index += 1;
+                }
+                if let Some(emitter) = emitter {
                     sprite_emitters.push(emitter);
                 }
             }
@@ -716,6 +845,11 @@ impl Pal5Scene {
             lens_flare,
             weather: None,
             sprite_emitters,
+            mounted_sprites: Vec::new(),
+            #[cfg(feature = "agent")]
+            map_sprite_sources,
+            #[cfg(feature = "agent")]
+            shushan_rigid_roots,
             fog: fog_controller,
             prequel_light_scales,
             prelight_enabled_mix,
@@ -857,6 +991,11 @@ impl Pal5Scene {
             lens_flare: None,
             weather: None,
             sprite_emitters: Vec::new(),
+            mounted_sprites: Vec::new(),
+            #[cfg(feature = "agent")]
+            map_sprite_sources: Vec::new(),
+            #[cfg(feature = "agent")]
+            shushan_rigid_roots: Vec::new(),
             fog: fog_controller,
             prequel_light_scales: None,
             prelight_enabled_mix: asset_loader.skin_ambient_mix(map_pre_lit),
@@ -923,6 +1062,67 @@ impl Pal5Scene {
         }
     }
 
+    pub fn start_recovery_particles(
+        &mut self,
+        loader: &AssetLoader,
+        owner: &ComRc<IEntity>,
+        specs: &[ParticleEffectChild],
+        visible: &Rc<Cell<bool>>,
+    ) -> anyhow::Result<()> {
+        self.mounted_sprites.push(MountedSprites::spawn(
+            loader,
+            &self.scene,
+            owner,
+            specs,
+            Rc::downgrade(visible),
+        )?);
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    pub fn capture_recovery_particles(
+        &self,
+    ) -> Vec<agent_server::protocol::ShushanRecoveryParticle> {
+        let draws = self.scene.inner::<CoreScene>().capture_main_draws();
+        let frustum = self.scene.camera().frustum();
+        self.mounted_sprites
+            .iter()
+            .flat_map(|group| group.capture(&draws, frustum))
+            .collect()
+    }
+
+    #[cfg(feature = "agent")]
+    pub fn capture_map_sprites(&self) -> Vec<agent_server::protocol::ShushanMapSpriteSource> {
+        if self.map_sprite_sources.is_empty() {
+            return Vec::new();
+        }
+        let draws = self.scene.inner::<CoreScene>().capture_main_draws();
+        let camera = self.scene.camera();
+        let frustum = camera.frustum();
+        let eye = camera.transform().position();
+        let eye = [eye.x, eye.y, eye.z];
+        self.map_sprite_sources
+            .iter()
+            .map(|(source, emitter)| {
+                let mut source = source.clone();
+                source.emitter = emitter.map(|index| {
+                    self.sprite_emitters[index].capture_map_sprite(
+                        &draws,
+                        &frustum,
+                        eye,
+                        source.appends,
+                    )
+                });
+                source
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "agent")]
+    pub fn shushan_rigid_roots(&self) -> &[ShushanRigidRoot] {
+        &self.shushan_rigid_roots
+    }
+
     pub fn update_camera_effects(
         &mut self,
         dt: f32,
@@ -948,6 +1148,8 @@ impl Pal5Scene {
         for emitter in &mut self.sprite_emitters {
             emitter.update(dt, right, up);
         }
+        self.mounted_sprites
+            .retain_mut(|group| group.update(&self.scene, dt, right, up));
     }
 
     pub fn update_camera_view(

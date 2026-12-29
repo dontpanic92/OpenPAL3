@@ -1,6 +1,19 @@
 //! PAL5/PAL5Q field alpha queue rules, independent of Vulkan draw preparation.
 
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
+
+use crosscom::ComRc;
+use radiance::{
+    comdef::{IEntity, IEntityExt},
+    rendering::MainTransparentDraw,
+    scene::CoreEntity,
+};
+
+use crate::loaders::dff::Pal5SkinAtomicSource;
 
 const PRIORITY: u32 = 0x0002_0000;
 const ALPHA_TEST: u32 = 0x0200_0000;
@@ -252,6 +265,10 @@ pub struct SkinPacketLead {
 }
 
 impl SkinPacketLead {
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+
     /// Collection calls the rebuild only for the model request or a
     /// request bit in a collected primary member's second flag word.
     pub fn after_clump_collection(
@@ -467,12 +484,227 @@ impl<T> AlphaQueue<T> {
     }
 }
 
+/// One surviving Vulkan draw group identified by its live render instance.
+#[derive(Clone)]
+pub struct MainAlphaDraw {
+    pub entity: ComRc<IEntity>,
+    /// `None` represents an entire backend atomic group.
+    pub object_index: Option<usize>,
+}
+
+/// One main-view replay submission in producer order. The producer owns
+/// admission, packet membership, and payload selection, including empty
+/// payloads for admitted submissions that did not produce visible draws.
+pub struct MainAlphaSubmission {
+    /// Index into the stream's initial keys, shared by submissions that
+    /// reference the same live atomic or packet lead.
+    pub key_index: usize,
+    pub kind: MainAlphaSubmissionKind,
+    pub draws: Vec<MainAlphaDraw>,
+}
+
+pub enum MainAlphaSubmissionKind {
+    SortedRigid {
+        atomic: ComRc<IEntity>,
+        local_sphere_center: [f32; 3],
+        live_flags: u32,
+    },
+    SortedSkin {
+        lead_atomic: ComRc<IEntity>,
+        lead: SkinPacketLead,
+        opacity: f32,
+    },
+    Append,
+}
+
+/// All submissions for one view, including key values before its first
+/// submission. In particular, append must not assume a zero initial key.
+pub struct MainAlphaStream {
+    pub initial_keys: Vec<SortKey>,
+    pub submissions: Vec<MainAlphaSubmission>,
+}
+
+impl MainAlphaStream {
+    pub(super) fn evaluate(self, eye: [f32; 3]) -> Option<AlphaQueue<Vec<MainAlphaDraw>>> {
+        use MainAlphaSubmissionKind::*;
+
+        if !eye.iter().all(|v| v.is_finite())
+            || self
+                .initial_keys
+                .iter()
+                .any(|key| !key.distance.is_finite())
+        {
+            return None;
+        }
+        let keys: Vec<_> = self
+            .initial_keys
+            .into_iter()
+            .map(LiveSortKey::new)
+            .collect();
+        let mut queue = AlphaQueue::default();
+        for submission in self.submissions {
+            let key = keys.get(submission.key_index)?;
+            let incoming = match submission.kind {
+                SortedRigid {
+                    atomic,
+                    local_sphere_center,
+                    live_flags,
+                } => {
+                    let world = atomic.world_transform();
+                    let mat = world.matrix();
+                    let basis = std::array::from_fn(|i| [mat[0][i], mat[1][i], mat[2][i]]);
+                    SortKey::from_point(
+                        live_flags,
+                        rigid_sort_point(local_sphere_center, basis),
+                        eye,
+                    )
+                }
+                SortedSkin {
+                    lead_atomic,
+                    lead,
+                    opacity,
+                } => {
+                    let source = lead_atomic
+                        .inner::<CoreEntity>()
+                        .user_data::<Pal5SkinAtomicSource>()?;
+                    if source.atomic_index != lead.atomic_index || !opacity.is_finite() {
+                        return None;
+                    }
+                    let point = Pal5SkinAtomicSource::live_packet_point(&lead_atomic)?;
+                    lead.replay_key(opacity, SkinPacketPoint::from_translation(point), eye)?
+                }
+                Append => {
+                    queue.append(key, submission.draws);
+                    continue;
+                }
+            };
+            if !incoming.distance.is_finite() {
+                return None;
+            }
+            queue.submit_sorted(key, incoming, submission.draws);
+        }
+        Some(queue)
+    }
+}
+
+impl AlphaQueue<Vec<MainAlphaDraw>> {
+    /// Project a complete producer stream onto the backend's fallback
+    /// candidates. A submission with no surviving draws still enters the
+    /// queue with an empty payload, so it can mutate keys and insertion order.
+    pub fn project_main(
+        mut self,
+        candidates: &mut dyn ExactSizeIterator<Item = MainTransparentDraw<'_>>,
+    ) -> Option<Vec<usize>> {
+        let count = candidates.len();
+        let mut pending = HashMap::with_capacity(count);
+        for (index, candidate) in candidates.enumerate() {
+            let id = (candidate.entity?.ptr_value(), candidate.object_index);
+            if pending.insert(id, index).is_some() {
+                return None;
+            }
+        }
+        let mut order = Vec::with_capacity(count);
+        for draw in self.drain().flatten() {
+            order.push(pending.remove(&(draw.entity.ptr_value(), draw.object_index))?);
+        }
+        pending.is_empty().then_some(order)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn submit_unique<T>(queue: &mut AlphaQueue<T>, key: SortKey, entry: T) {
         queue.submit_sorted(&LiveSortKey::new(key), key, entry);
+    }
+
+    #[test]
+    fn live_skin_submission_uses_the_matching_leads_modelling_transform() {
+        use crate::loaders::dff::{
+            Pal5ClumpPlacementSource, Pal5ClumpRootSource, Pal5SkinClumpSource,
+        };
+        use radiance::math::{Mat44, Transform, Vec3};
+
+        let container = CoreEntity::create("model".into(), true);
+        let root = CoreEntity::create("root".into(), true);
+        let draw = CoreEntity::create("skin".into(), true);
+        let rigid = CoreEntity::create("rigid".into(), true);
+        root.attach(draw.clone());
+        container.attach(root.clone());
+        let move_model = |x| {
+            container
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 0., 0.));
+            container.update_world_transform(&Transform::new());
+        };
+        draw.inner::<CoreEntity>()
+            .set_user_data(Some(Rc::new(Pal5SkinAtomicSource {
+                clump: Rc::new(Pal5SkinClumpSource {
+                    clump_index: 0,
+                    atomics: Box::new([]),
+                    placement: Some(Pal5ClumpPlacementSource {
+                        container: Rc::downgrade(&container.transform()),
+                        root: Some(Pal5ClumpRootSource {
+                            frame_index: 3,
+                            authored_local: Mat44::new_identity(),
+                            current_local: Rc::downgrade(&root.transform()),
+                        }),
+                        skin_in_modelling_space: true,
+                    }),
+                }),
+                atomic_index: 0,
+                frame_index: 3,
+                geometry_index: 0,
+            })));
+        let payload = |entity: &ComRc<IEntity>| {
+            vec![MainAlphaDraw {
+                entity: entity.clone(),
+                object_index: Some(0),
+            }]
+        };
+        let order = |atomic_index| {
+            MainAlphaStream {
+                initial_keys: vec![SortKey::new(0, 0.); 2],
+                submissions: vec![
+                    MainAlphaSubmission {
+                        key_index: 0,
+                        kind: MainAlphaSubmissionKind::SortedRigid {
+                            atomic: rigid.clone(),
+                            local_sphere_center: [4., 0., 0.],
+                            live_flags: 0,
+                        },
+                        draws: payload(&rigid),
+                    },
+                    MainAlphaSubmission {
+                        key_index: 1,
+                        kind: MainAlphaSubmissionKind::SortedSkin {
+                            lead_atomic: draw.clone(),
+                            lead: SkinPacketLead {
+                                atomic_index,
+                                flags: 0,
+                            },
+                            opacity: 0.5,
+                        },
+                        draws: payload(&draw),
+                    },
+                ],
+            }
+            .evaluate([0.; 3])
+            .map(|mut queue| {
+                queue
+                    .drain()
+                    .flatten()
+                    .map(|d| d.entity.ptr_value())
+                    .collect::<Vec<_>>()
+            })
+        };
+        move_model(6.);
+        assert_eq!(order(0), Some(vec![draw.ptr_value(), rigid.ptr_value()]));
+        move_model(4.);
+        assert_eq!(order(0), Some(vec![rigid.ptr_value(), draw.ptr_value()]));
+        assert_eq!(order(1), None);
     }
 
     #[test]
@@ -505,6 +737,38 @@ mod tests {
         };
         assert_eq!(replay(sphere), ["offset sphere", "neighbor"]);
         assert_eq!(replay(origin), ["neighbor", "offset sphere"]);
+    }
+
+    #[test]
+    fn shushan_recovery_replay_changes_with_refreshed_spheres_at_fixed_eye() {
+        let eye = [4403., 86., 2654.];
+        let live: [_; 3] = std::array::from_fn(|_| LiveSortKey::new(SortKey::new(0, 0.)));
+        let mut queue = AlphaQueue::default();
+        let mut replay = |centers: [[f32; 2]; 3]| {
+            for (arrival, ([x, z], live)) in centers.into_iter().zip(&live).enumerate() {
+                let key = SortKey::from_point(0x25000000, [x, 42.785645, z], eye);
+                queue.submit_sorted(live, key, arrival);
+            }
+            queue.drain().collect::<Vec<_>>()
+        };
+        // The three collocated atomics arrive in the same order in both
+        // captures; the second capture ties the first and last arrivals.
+        assert_eq!(
+            replay([
+                [547.0465, 2231.8613],
+                [545.6062, 2232.9705],
+                [545.35675, 2231.163]
+            ]),
+            [2, 1, 0]
+        );
+        assert_eq!(
+            replay([
+                [546.3998, 2232.9768],
+                [544.9613, 2231.8655],
+                [546.6462, 2231.1653]
+            ]),
+            [1, 0, 2]
+        );
     }
 
     #[test]
@@ -581,6 +845,63 @@ mod tests {
         };
         assert_eq!(replay(true), ["visible append", "visible rigid"]);
         assert_eq!(replay(false), ["visible rigid", "visible append"]);
+    }
+
+    #[test]
+    fn main_projection_uses_instance_identity_after_hidden_publications() {
+        use radiance::scene::CoreEntity;
+
+        let left = CoreEntity::create("same mesh".into(), true);
+        let right = CoreEntity::create("same mesh".into(), true);
+        let candidate = |entity, entity_index, object_index| MainTransparentDraw {
+            entity: Some(entity),
+            entity_index,
+            object_index,
+        };
+        let fallback = [
+            candidate(&right, 4, None),
+            candidate(&left, 9, Some(0)),
+            candidate(&left, 9, Some(1)),
+        ];
+        let left_draws = [
+            MainAlphaDraw {
+                entity: left.clone(),
+                object_index: Some(0),
+            },
+            MainAlphaDraw {
+                entity: left.clone(),
+                object_index: Some(1),
+            },
+        ];
+        let right_draw = MainAlphaDraw {
+            entity: right.clone(),
+            object_index: None,
+        };
+        let build_queue = |left_draws: Vec<_>| {
+            let lead = LiveSortKey::new(SortKey::new(0, 2.));
+            let mut queue = AlphaQueue::default();
+            queue.append(&lead, left_draws);
+            queue.submit_sorted(&lead, SortKey::new(0, 30.), vec![]);
+            submit_unique(&mut queue, SortKey::new(0, 20.), vec![right_draw.clone()]);
+            queue
+        };
+        assert_eq!(
+            build_queue(left_draws.to_vec()).project_main(&mut fallback.into_iter()),
+            Some(vec![1, 2, 0]),
+        );
+        assert_eq!(
+            build_queue(vec![left_draws[0].clone()]).project_main(&mut fallback.into_iter()),
+            None
+        );
+        assert_eq!(
+            build_queue(vec![
+                left_draws[0].clone(),
+                left_draws[0].clone(),
+                left_draws[1].clone()
+            ])
+            .project_main(&mut fallback.into_iter()),
+            None,
+        );
     }
 
     #[test]
