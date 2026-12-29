@@ -219,6 +219,22 @@ removal show the previous state on release and the new state on the next
 frame. `active_modal` describes the blocker presented in the inspected frame,
 including on the frame that dismisses it.
 
+For native menu acceptance, use the original PAL4 assets:
+
+```sh
+PAL4_ASSET_ROOT=/path/to/PAL4 YAOBOW_UI_INSPECT=1 \
+  cargo test -p shared --features pal4,agent --lib -- --include-ignored \
+  openpal4::game_menu:: openpal4::magic_menu:: openpal4::forging_menu:: \
+  openpal4::mission_menu:: openpal4::system_menu:: openpal4::agent_ui_inspection::
+```
+
+The suite replays the native menu at 800×600, at a letterboxed 1440×900,
+and with a 1280×891 logical viewport whose agent snapshot reports a 2×
+framebuffer. It checks gameplay and inspector state separately from recorded
+draw calls. For a live presentation check, set a highlight on a visible
+node and compare its outline in `/v1/screenshot` to the inspected bounds
+multiplied by `framebuffer_scale`.
+
 ### UI mouse
 
 `POST /v1/input/mouse` injects app-local UI pointer events through the

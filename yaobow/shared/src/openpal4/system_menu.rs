@@ -1343,6 +1343,12 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 system assets; set PAL4_ASSET_ROOT"]
     fn shipped_system_routes_save_rows_audio_and_confirmation_lifecycle() {
+        for (fitted, scale) in super::super::native_ui::acceptance_viewports() {
+            shipped_system_save_audio_and_confirmations(fitted, scale);
+        }
+    }
+
+    fn shipped_system_save_audio_and_confirmations(fitted: Rect, scale: f32) {
         use radiance_scripting::services::{
             texture_cache::ImguiTextureCache,
             ui_host_recording::{RecordingUiHost, UiCall},
@@ -1368,7 +1374,17 @@ mod tests {
         panel.game.inner::<Pal4MenuState>().set_available(true);
         let (recording, ui) = RecordingUiHost::create();
         let frame = |[x, y]: [f32; 2], down, press, release| {
-            panel.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
+            panel.paint(
+                ui.clone(),
+                fitted.x,
+                fitted.y,
+                scale,
+                x,
+                y,
+                down,
+                press,
+                release,
+            );
         };
         let button = |name, origin: [f32; 2]| {
             let rect = panel
@@ -1420,8 +1436,46 @@ mod tests {
         assert_eq!(session.borrow().take_system_action(), None);
         click(ok);
 
+        panel
+            .game
+            .inner::<Pal4MenuState>()
+            .install_test_save_slots(Pal4SaveSlots::with_readable_slot(1));
+        click(row);
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Confirm(Confirmation::Load(1))
+        );
+        click(button("BtNo", [263.5, 230.]));
+        assert_eq!(panel.state.borrow().flow, Flow::Browsing);
+        assert_eq!(session.borrow().take_system_action(), None);
+        click(row);
+        click(button("BtYes", [263.5, 230.]));
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Waiting(Confirmation::Load(1))
+        );
+        assert_eq!(
+            session.borrow().take_system_action(),
+            Some(SystemAction::Load(1))
+        );
+        session
+            .borrow_mut()
+            .finish_system_action("Load failed.".into());
+        menu.tick();
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Feedback("Load failed.".into())
+        );
+        click(ok);
+
         click(center(settings.rect("BtnSystemSetting")));
         assert_eq!(panel.state.borrow().mode, 2);
+        panel.game.set_gameplay_setting(1, 0);
+        let option = center(settings.rect("BtnSeq2"));
+        frame(option, true, true, false);
+        assert_eq!(panel.game.gameplay_setting(1), 0);
+        frame(option, false, false, true);
+        assert_eq!(panel.game.gameplay_setting(1), 1);
         let volume = panel.game.audio_volume(true);
         let slider = settings.rect(AUDIO_NAMES[0]);
         let start = [slider.x + 2., slider.y + slider.h / 2.];

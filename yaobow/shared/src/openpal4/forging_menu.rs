@@ -1324,6 +1324,12 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_forging_routes_bound_rows_and_commits_after_paint() {
+        for (fitted, scale) in super::super::native_ui::acceptance_viewports() {
+            stock_forging_bound_rows_and_transactions(fitted, scale);
+        }
+    }
+
+    fn stock_forging_bound_rows_and_transactions(fitted: Rect, scale: f32) {
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
             openpal4::{gameplay::PrescriptionDefinition, platforms::tests::UnrenderedFactory},
@@ -1422,8 +1428,8 @@ mod tests {
             let result = panel.paint_native(
                 MenuFrameContext {
                     ui: &ui,
-                    origin: [0.; 2],
-                    scale: 1.,
+                    origin: [fitted.x, fitted.y],
+                    scale,
                     pointer,
                     clock: 0.,
                 },
@@ -1478,11 +1484,15 @@ mod tests {
             .iter()
             .find(|node| node.binding_key == Some(9011))
             .unwrap();
-        assert_eq!(
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(
             last.bounds.height,
-            super::super::native_ui::MENU_LIST_ROW_HEIGHT
-        );
-        assert_eq!(last.bounds.y + last.bounds.height, recipes.y + recipes.h);
+            super::super::native_ui::MENU_LIST_ROW_HEIGHT * scale
+        ));
+        assert!(near(
+            last.bounds.y + last.bounds.height,
+            fitted.y + (recipes.y + recipes.h) * scale
+        ));
         let action = center("anniu1");
         let stock = game.item_quantity(weapon);
         assert!(game.can_forge(9000), "fixture must allow Founding");
@@ -1535,7 +1545,10 @@ mod tests {
             .find(|node| node.name == "BtYes")
             .unwrap()
             .bounds;
-        let yes = [yes.x + yes.width * 0.5, yes.y + yes.height * 0.5];
+        let yes = [
+            (yes.x + yes.width * 0.5 - fitted.x) / scale,
+            (yes.y + yes.height * 0.5 - fitted.y) / scale,
+        ];
         let original = panel.equipment_instance(0, 1).unwrap();
         session
             .borrow_mut()

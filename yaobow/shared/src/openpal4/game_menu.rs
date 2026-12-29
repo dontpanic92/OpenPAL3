@@ -1539,7 +1539,51 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn stock_retained_menu_preserves_hover_paint_and_control_routing() {
+    fn stock_retained_menu_acceptance_native_resolution() {
+        stock_retained_menu_acceptance(800, 600, None);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_retained_menu_acceptance_letterboxed() {
+        stock_retained_menu_acceptance(1440, 900, None);
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_retained_menu_acceptance_high_dpi() {
+        use radiance_scripting::services::{
+            texture_resolver::TextureResolver,
+            ui_host::{ImguiFrameState, with_imgui_frame},
+        };
+
+        struct NoTextures;
+        impl TextureResolver for NoTextures {
+            fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+                None
+            }
+        }
+
+        let mut context = crate::test_imgui::context();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [1280., 891.];
+        context.io_mut().display_framebuffer_scale = [2., 2.];
+        context.fonts().build_rgba32_texture();
+        let mut textures = NoTextures;
+        let mut frame = ImguiFrameState::new(context.frame(), &mut textures, &[], 1.);
+        with_imgui_frame(&mut frame, || {
+            stock_retained_menu_acceptance(1280, 891, Some([2., 2.]));
+        });
+    }
+
+    fn stock_retained_menu_acceptance(
+        width: i32,
+        height: i32,
+        #[cfg_attr(not(feature = "agent"), allow(unused_variables))] framebuffer_scale: Option<
+            [f32; 2],
+        >,
+    ) {
         use super::super::common_dialog::MenuDialogs;
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
@@ -1595,6 +1639,7 @@ mod tests {
         let menu = Pal4GameMenu::create(game.clone(), InputService::create(input.clone()), load);
         let panel = menu.inner::<Pal4GameMenu>();
         let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(width, height);
         #[cfg(feature = "agent")]
         use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
         #[cfg(feature = "agent")]
@@ -1616,6 +1661,10 @@ mod tests {
             let AgentResponse::UiInspection(frame) = dispatch(AgentCommand::InspectUi) else {
                 panic!("expected rendered menu snapshot");
             };
+            assert_eq!(
+                frame["framebuffer_scale"],
+                serde_json::json!(framebuffer_scale)
+            );
             frame
         };
         #[cfg(feature = "agent")]
@@ -1629,7 +1678,6 @@ mod tests {
                 AgentResponse::Error(_)
             ));
             assert!(session.borrow().request_menu(1, false));
-            recording.set_display_size(1440, 900);
             menu.tick();
             menu.render(ui.clone(), 0.);
             let frame = inspect();
@@ -1646,7 +1694,10 @@ mod tests {
             let bounds = control["bounds"].as_array().unwrap();
             let x = bounds[0].as_f64().unwrap() as f32;
             let y = bounds[1].as_f64().unwrap() as f32;
-            assert!(x > 120. && y > 0.);
+            let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+            let authored = panel.art(1).rect("PropCure");
+            assert!((x - (fitted.x + authored.x * scale)).abs() < 0.01);
+            assert!((y - (fitted.y + authored.y * scale)).abs() < 0.01);
             let set = |layer: &str| {
                 AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: layer.into(),
@@ -1923,7 +1974,7 @@ mod tests {
             assert_eq!(status_node(&status, original_leader)["selected"], true);
             let target = status_node(&status, other);
             let [x, y, w, h] = bounds(&target);
-            assert!(x > 120. && w > 0. && h > 0.);
+            assert!(x >= fitted.x && w > 0. && h > 0.);
             assert!(matches!(
                 dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
                     layer: "status".into(),
@@ -2005,7 +2056,6 @@ mod tests {
         }
         assert!(session.borrow().request_menu(6, false));
         menu.tick();
-        recording.set_display_size(1440, 900);
         menu.render(ui.clone(), 0.);
         #[cfg(feature = "agent")]
         {
@@ -2170,8 +2220,7 @@ mod tests {
             menu.tick();
         }
 
-        for (width, height) in [(800, 600), (1440, 900)] {
-            recording.set_display_size(width, height);
+        {
             let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
             for (tab, name) in [(1, "PropertyList"), (2, "List")] {
                 assert!(session.borrow().request_menu(tab, false));
@@ -2284,6 +2333,66 @@ mod tests {
         };
         let row_x = list.x + 30.;
         let row_y = list.y + 38.;
+        let role = panel.state.borrow().role;
+        let medicine = catalog
+            .properties
+            .values()
+            .filter(|item| {
+                item.category == 0
+                    && item.target == 1
+                    && item.usable_in_menu
+                    && item.usable_by[role as usize]
+                    && game.item_quantity(item.id) == 0
+                    && catalog
+                        .recovery_effects(item.skill_id)
+                        .is_some_and(|effects| {
+                            !effects.is_empty() && effects.iter().all(|effect| effect.hp)
+                        })
+            })
+            .map(|item| item.id)
+            .min()
+            .expect("stock single-target HP medicine");
+        session
+            .borrow_mut()
+            .state_mut()
+            .add_property(medicine, 1, &catalog)
+            .unwrap();
+        let medicine_row = (0..game.inventory_count(1, -1))
+            .find(|&index| panel.row(&panel.state.borrow(), 1, index) == medicine)
+            .unwrap();
+        let use_medicine = || {
+            move_pointer(row_x, row_y + medicine_row as f32 * 27.);
+            menu.render(ui.clone(), 0.);
+            assert_eq!(panel.state.borrow().hovered, medicine_row);
+            input.borrow().tap(Key::Space);
+            menu.tick();
+            input.borrow().end_frame();
+        };
+        let max_hp = game.member_value(role, 2);
+        let set_hp = |hp| {
+            session
+                .borrow_mut()
+                .state_mut()
+                .player_mut(role as usize)
+                .hp = hp
+        };
+        set_hp(max_hp);
+        use_medicine();
+        assert_eq!(
+            game.item_quantity(medicine),
+            1,
+            "full HP must not spend medicine"
+        );
+        set_hp(1);
+        assert!(
+            game.can_use(role, medicine),
+            "injured role must be eligible"
+        );
+        use_medicine();
+        assert!(game.member_value(role, 1) > 1);
+        assert_eq!(game.item_quantity(medicine), 0);
+        set_hp(max_hp);
+
         move_pointer(row_x, row_y);
         menu.render(ui.clone(), 0.);
         let previous = panel.row(&panel.state.borrow(), 1, 0);

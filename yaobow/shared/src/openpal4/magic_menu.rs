@@ -721,6 +721,12 @@ mod tests {
     #[test]
     #[ignore = "requires PAL4_ASSET_ROOT with the retail layouts"]
     fn stock_magic_menu_uses_retained_capture_for_art_and_learning() {
+        for (fitted, scale) in super::super::native_ui::acceptance_viewports() {
+            stock_magic_menu_capture_and_learning(fitted, scale);
+        }
+    }
+
+    fn stock_magic_menu_capture_and_learning(fitted: Rect, scale: f32) {
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
             openpal4::platforms::tests::UnrenderedFactory,
@@ -765,8 +771,8 @@ mod tests {
             panel.paint_inspected(
                 MenuFrameContext {
                     ui: &ui,
-                    origin: [120., 60.],
-                    scale: 1.5,
+                    origin: [fitted.x, fitted.y],
+                    scale,
                     pointer: UiPointer {
                         x,
                         y,
@@ -826,10 +832,10 @@ mod tests {
                         u1,
                         v1,
                         ..
-                    } if near(*x0, 120. + fire_art.x * 1.5)
-                        && near(*y0, 60. + fire_art.y * 1.5)
-                        && near(*x1 - *x0, fire_art.width * 1.5)
-                        && near(*y1 - *y0, fire_art.height * 1.5) =>
+                    } if near(*x0, fitted.x + fire_art.x * scale)
+                        && near(*y0, fitted.y + fire_art.y * scale)
+                        && near(*x1 - *x0, fire_art.width * scale)
+                        && near(*y1 - *y0, fire_art.height * scale) =>
                     {
                         Some([*u0, *v0, *u1, *v1])
                     }

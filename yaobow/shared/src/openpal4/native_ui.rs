@@ -30,6 +30,13 @@ pub(super) struct MenuFrameContext<'a> {
     pub clock: f32,
 }
 
+#[cfg(test)]
+pub(super) fn acceptance_viewports() -> impl Iterator<Item = (Rect, f32)> {
+    [(800., 600.), (1440., 900.), (1280., 891.)]
+        .into_iter()
+        .map(|(w, h)| Rect { x: 0., y: 0., w, h }.fit(800., 600.))
+}
+
 impl<'a> MenuFrameContext<'a> {
     pub fn from_viewport(
         ui: &'a ComRc<IUiHost>,

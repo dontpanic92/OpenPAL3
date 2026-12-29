@@ -571,6 +571,12 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_mission_keeps_release_frames_and_row_bindings_consistent() {
+        for (fitted, scale) in super::super::native_ui::acceptance_viewports() {
+            stock_mission_release_frames_and_bindings(fitted, scale);
+        }
+    }
+
+    fn stock_mission_release_frames_and_bindings(fitted: Rect, scale: f32) {
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
             openpal4::platforms::tests::UnrenderedFactory,
@@ -598,8 +604,8 @@ mod tests {
             panel.paint_native(
                 MenuFrameContext {
                     ui: &ui,
-                    origin: [120., 60.],
-                    scale: 1.5,
+                    origin: [fitted.x, fitted.y],
+                    scale,
                     pointer: UiPointer {
                         x,
                         y,
@@ -636,7 +642,8 @@ mod tests {
         let press = render(point, true, true, false, 0.);
         let old = named(&press, "MissionRow1");
         assert!(old.captured && has_text("Details 0"));
-        assert_eq!(old.bounds.y, 60. + rows.top(1, 0.) * 1.5);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(old.bounds.y, fitted.y + rows.top(1, 0.) * scale));
         session
             .borrow_mut()
             .state_mut()
@@ -684,11 +691,11 @@ mod tests {
             .iter()
             .find(|node| node.binding_key == Some(19 << 32))
             .unwrap();
-        assert_eq!(last.bounds.height, MENU_LIST_ROW_HEIGHT * 1.5);
-        assert_eq!(
+        assert!(near(last.bounds.height, MENU_LIST_ROW_HEIGHT * scale));
+        assert!(near(
             last.bounds.y + last.bounds.height,
-            60. + (rows.body.y + rows.body.h) * 1.5
-        );
+            fitted.y + (rows.body.y + rows.body.h) * scale
+        ));
         input.borrow().tap(Key::Down);
         menu.tick();
         assert_eq!(panel.state.borrow().list.scroll, MENU_LIST_ROW_HEIGHT);

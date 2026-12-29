@@ -525,6 +525,11 @@ impl Pal4MenuState {
         self.available.set(available);
     }
 
+    #[cfg(test)]
+    pub(super) fn install_test_save_slots(&self, slots: ComRc<super::comdef::IPal4SaveSlots>) {
+        *self.slots.borrow_mut() = slots;
+    }
+
     pub(super) fn ui_timer_displayed(&self) -> Option<i32> {
         self.session.borrow().ui_timer_displayed()
     }
