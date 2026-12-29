@@ -15,7 +15,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual, set_node_
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
     menu_state::{MinimapHover, Pal4MenuState},
-    native_ui::{NativeLayout, Rect, Sprite},
+    native_ui::{NativeLayout, Rect, Sprite, hit_button},
     scene::FieldReveal,
     ui_action::ui_action,
 };
@@ -64,7 +64,6 @@ struct State {
     rage: i32,
     map_role: i32,
     locomotion: i32,
-    held: i32,
 }
 impl Default for State {
     fn default() -> Self {
@@ -74,7 +73,6 @@ impl Default for State {
             rage: -1,
             map_role: -1,
             locomotion: -1,
-            held: -1,
         }
     }
 }
@@ -404,19 +402,22 @@ impl Pal4GameHud {
         state.map_role = role;
     }
 
+    pub(super) fn reset_pointer(&self) {
+        for tree in [&self.portrait_tree, &self.minimap_tree] {
+            if let Some(tree) = tree.borrow_mut().as_mut() {
+                tree.reset_pointer();
+            }
+        }
+    }
+
     fn draw(
         ui: &ComRc<IUiHost>,
         tree: &mut Option<UiTree>,
         portrait: bool,
         hidden_nodes: &[u32],
-        ox: f32,
-        oy: f32,
+        origin: [f32; 2],
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        pointer: UiPointer,
     ) -> Vec<UiEvent> {
         let Some(tree) = tree.as_mut() else {
             return Vec::new();
@@ -431,6 +432,7 @@ impl Pal4GameHud {
                     "ImgRageMask",
                     "zoupaoanniudi",
                     "BtnRun",
+                    "BtnHelp",
                 ]
                 .contains(&node.name.as_str())
             } else {
@@ -438,30 +440,7 @@ impl Pal4GameHud {
                     && !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str())
             };
         }
-        let pointer = UiPointer {
-            x: ox + x * scale,
-            y: oy + y * scale,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
-        };
-        tree.render(ui, [ox, oy], scale, pointer)
-    }
-
-    fn hit(
-        state: &mut State,
-        key: i32,
-        rect: Rect,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        if press && rect.contains(x, y) {
-            state.held = key;
-        }
-        release && rect.contains(x, y) && state.held == key
+        tree.render(ui, origin, scale, pointer)
     }
 
     /// Bottom-left Y offset of `minimap.xml` on the 800×600 HUD canvas
@@ -647,8 +626,22 @@ impl Pal4GameHud {
 
 impl IPal4GameHudImpl for Pal4GameHud {
     fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
-        *self.portrait_tree.borrow_mut() = portrait.as_ref().map(build_ui_tree);
         let art = NativeLayout(portrait.clone());
+        *self.portrait_tree.borrow_mut() = portrait.as_ref().map(|layout| {
+            let mut tree = build_ui_tree(layout);
+            if let Some(id) = art.find("BtnHelp") {
+                // The hit-only Help region takes priority where it overlaps the portrait.
+                let button = hit_button(id as u32, "BtnHelp", art.rect("BtnHelp"));
+                let roots = tree.roots_mut();
+                if let Some(index) = roots.iter().position(|node| node.name == "BtnHelp") {
+                    roots[index] = button;
+                    roots[index..].rotate_left(1);
+                } else {
+                    tree.push_root(button);
+                }
+            }
+            tree
+        });
         let font = art.property("StaticTimer", "Font");
         let digits = art.bitmap_font(&font);
         if !font.is_empty() && digits.is_empty() {
@@ -657,7 +650,11 @@ impl IPal4GameHudImpl for Pal4GameHud {
         *self.timer_digits.borrow_mut() = digits;
         *self.portrait.borrow_mut() = portrait;
         self.bind_field_actions();
-        self.state.borrow_mut().locomotion = -1;
+        let mut state = self.state.borrow_mut();
+        state.role = -1;
+        state.hp = -1;
+        state.rage = -1;
+        state.locomotion = -1;
     }
     fn install_minimap(&self, minimap: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(minimap.clone());
@@ -701,15 +698,23 @@ impl IPal4GameHudImpl for Pal4GameHud {
         minimap_visible: bool,
     ) -> i32 {
         if !self.game.available() {
+            self.reset_pointer();
             return 0;
         }
         let viewport = Rect::viewport(&ui);
         let (fitted, scale) = viewport.fit(800., 600.);
         if scale <= 0. {
+            self.reset_pointer();
             return 0;
         }
-        let x = (mouse_x - fitted.x) / scale;
-        let y = (mouse_y - fitted.y) / scale;
+        let pointer = UiPointer {
+            x: mouse_x,
+            y: mouse_y,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
         let mut state = self.state.borrow_mut();
         let portrait = self.portrait();
         self.prepare_portrait(&mut state);
@@ -719,35 +724,20 @@ impl IPal4GameHudImpl for Pal4GameHud {
             &mut self.portrait_tree.borrow_mut(),
             true,
             &[],
-            fitted.x,
-            fitted.y,
+            [fitted.x, fitted.y],
             scale,
-            x,
-            y,
-            down,
-            press,
-            release,
+            pointer,
         ) {
             if let UiEvent::Clicked { name, .. } = ev {
-                if name == "BtnRun" {
-                    self.game.cycle_field_locomotion();
-                } else if name == "BtnSystem" {
-                    event = 1;
+                match name.as_str() {
+                    "BtnRun" => self.game.cycle_field_locomotion(),
+                    "BtnSystem" => event = 1,
+                    "BtnHelp" if release => event = 2,
+                    _ => {}
                 }
             }
         }
         self.draw_timer(&ui, &portrait, fitted, scale);
-        if Self::hit(
-            &mut state,
-            2003,
-            portrait.rect("BtnHelp"),
-            x,
-            y,
-            press,
-            release,
-        ) {
-            event = 2;
-        }
         let map = self.minimap();
         if map.0.is_some() {
             // Retail (`pal4_dump.exe` `0x00478590..0x004785f4`) anchors
@@ -757,8 +747,6 @@ impl IPal4GameHudImpl for Pal4GameHud {
             let root_height = map.rect("Root").h;
             let map_oy =
                 viewport.y + viewport.h - (600. - Self::minimap_offset_y(root_height)) * map_scale;
-            let map_x = (mouse_x - viewport.x) / map_scale;
-            let map_y = (mouse_y - map_oy) / map_scale;
             let menu = self.game.inner::<Pal4MenuState>();
             let visible = menu.minimap_surface_visible(minimap_visible);
             let receiver = if visible {
@@ -794,14 +782,9 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 &mut self.minimap_tree.borrow_mut(),
                 false,
                 hidden,
-                viewport.x,
-                map_oy,
+                [viewport.x, map_oy],
                 map_scale,
-                map_x,
-                map_y,
-                down,
-                press,
-                release,
+                pointer,
             ) {
                 if let UiEvent::Clicked { name, .. } = ev {
                     match name.as_str() {
@@ -857,9 +840,6 @@ impl IPal4GameHudImpl for Pal4GameHud {
             }
             self.paint_minimap_hint(&ui, map_scale);
         }
-        if !down {
-            state.held = -1;
-        }
         event
     }
 }
@@ -869,24 +849,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_game_hud_press_latch_requires_release_inside() {
-        let mut state = State::default();
-        let rect = Rect {
-            x: 10.,
-            y: 20.,
-            w: 30.,
-            h: 40.,
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn field_help_requires_a_captured_release_in_the_current_hud() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::{
+            gameplay::GameplayCatalog, platforms::tests::UnrenderedFactory, session::Pal4Session,
         };
-        assert!(!Pal4GameHud::hit(
-            &mut state, 2000, rect, 15., 25., true, false
-        ));
-        assert_eq!(state.held, 2000);
-        assert!(!Pal4GameHud::hit(
-            &mut state, 2000, rect, 50., 25., false, true
-        ));
-        assert!(Pal4GameHud::hit(
-            &mut state, 2000, rect, 15., 25., false, true
-        ));
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+        };
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout =
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/portrait.xml", cache).unwrap();
+        let mut session = Pal4Session::new();
+        session
+            .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))
+            .unwrap();
+        let game = Pal4MenuState::create(Rc::new(RefCell::new(session)));
+        game.inner::<Pal4MenuState>().set_available(true);
+        let hud = Pal4GameHud::create(game);
+        hud.install(Some(layout));
+        let inner = hud.inner::<Pal4GameHud>();
+        let rect = inner.portrait().rect("BtnHelp");
+        assert!(rect.w > 0. && rect.h > 0.);
+        let (recording, ui) = RecordingUiHost::create();
+        for (w, h) in [(800, 600), (1440, 900)] {
+            recording.set_display_size(w, h);
+            let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+            let inside = [
+                fitted.x + (rect.x + rect.w / 2.) * scale,
+                fitted.y + (rect.y + rect.h / 2.) * scale,
+            ];
+            let outside = [-1., -1.];
+            let frame = |[x, y]: [f32; 2], down, press, release| {
+                hud.paint(ui.clone(), x, y, down, press, release, false)
+            };
+            assert_eq!(frame(outside, true, true, false), 0);
+            assert_eq!(frame(inside, false, false, true), 0);
+            assert_eq!(frame(inside, true, true, false), 0);
+            assert_eq!(frame(outside, false, false, true), 0);
+            assert_eq!(frame(inside, true, true, false), 0);
+            inner.reset_pointer();
+            assert_eq!(frame(inside, false, false, true), 0);
+            assert_eq!(frame(inside, true, true, false), 0);
+            assert_eq!(frame(inside, false, false, true), 2);
+        }
     }
 
     #[test]
@@ -967,12 +978,9 @@ mod tests {
         let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
             UnrenderedFactory(false),
         ))));
-        let layout = UiLayoutHandle::try_create(
-            &vfs,
-            "/gamedata/ui/layouts/minimaphintWindow.xml",
-            cache,
-        )
-        .unwrap();
+        let layout =
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/minimaphintWindow.xml", cache)
+                .unwrap();
         let mut session = Pal4Session::new();
         session
             .install_catalog(Rc::new(GameplayCatalog::load(&vfs).unwrap()))

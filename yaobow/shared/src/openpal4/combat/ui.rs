@@ -9,7 +9,8 @@ use mini_fs::MiniFs;
 use radiance::{
     comdef::IUiHost,
     ui::{
-        UiEvent, UiNineSlice, UiPointer, UiRect, UiSprite, UiVisual, surface::draw_visual_scaled,
+        UiEvent, UiNineSlice, UiPointer, UiRect, UiSprite, UiTree, UiVisual,
+        surface::draw_visual_scaled,
     },
 };
 use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
@@ -17,8 +18,8 @@ use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        CeguiButtonState, CombatCeguiLayouts, ScreenRect, draw_layout_filtered, draw_named_widget,
-        find_window_rect,
+        CeguiButtonState, CombatCeguiLayouts, CombatLayout, ScreenRect, draw_layout_filtered,
+        draw_named_widget, find_window_rect,
     },
     presentation::{CombatPresentation, PopupKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -28,7 +29,7 @@ use super::{
     },
 };
 use crate::loaders::cegui::imageset as cegui_imageset;
-use crate::openpal4::native_ui::{ListChrome, Rect};
+use crate::openpal4::native_ui::{ListChrome, ListPainter, Rect, hit_button};
 use crate::openpal4::states::persistent_state::Pal4PersistentState;
 
 /// Uploaded PAL4 combat portrait atlas (`zhangdouxiaotouxiang_0.imageset`).
@@ -529,11 +530,118 @@ fn popup_opacity(kind: PopupKind, age: f32, lifetime: f32) -> f32 {
     opacity.clamp(0.0, 1.0)
 }
 
-#[derive(Debug, Default)]
+const LIST_BODY: u32 = 0;
+const LIST_UP: u32 = 1;
+const LIST_DOWN: u32 = 2;
+
+#[derive(Debug)]
 struct CombatListCursor {
     hover: usize,
     selected: Option<usize>,
-    pressed: bool,
+    controls: UiTree,
+}
+
+impl Default for CombatListCursor {
+    fn default() -> Self {
+        let controls = UiTree::from_roots(
+            [(LIST_BODY, "List"), (LIST_UP, "Up"), (LIST_DOWN, "Down")]
+                .into_iter()
+                .map(|(id, name)| {
+                    let mut button = hit_button(id, name, Rect::default());
+                    button.report_pointer_press = true;
+                    button
+                })
+                .collect(),
+        );
+        Self {
+            hover: 0,
+            selected: None,
+            controls,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CombatTabControls(UiTree);
+
+impl Default for CombatTabControls {
+    fn default() -> Self {
+        let mut tree = UiTree::from_roots(
+            (0..6)
+                .map(|id| hit_button(id, "Combat submenu", Rect::default()))
+                .collect(),
+        );
+        tree.root_hit_first = true;
+        Self(tree)
+    }
+}
+
+enum CombatTabAction<T> {
+    Close,
+    Select(T),
+}
+
+impl CombatTabControls {
+    fn paint<T: Copy + PartialEq>(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        layout: &CombatLayout,
+        [w, h]: [f32; 2],
+        pointer: UiPointer,
+        tabs: &[(&str, T, bool)],
+        active: Option<T>,
+    ) -> Option<CombatTabAction<T>> {
+        let tree = &mut self.0;
+        let controls = std::iter::once(("anniu-shu", true))
+            .chain(tabs.iter().map(|&(name, _, enabled)| (name, enabled)))
+            .map(Some)
+            .chain(std::iter::repeat(None));
+        for (node, control) in tree.roots_mut().iter_mut().zip(controls) {
+            node.visible = false;
+            if let Some((name, enabled)) = control
+                && let Some(rect) = find_window_rect(layout, name, w, h)
+            {
+                node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+                node.visible = true;
+                node.enabled = enabled;
+            }
+        }
+        let (frame, events) =
+            tree.update_frame(ui, [0.; 2], [1.; 2], press_activation(pointer), None);
+        let action = events.into_iter().find_map(|event| match event {
+            UiEvent::Clicked { id: 0, .. } => Some(CombatTabAction::Close),
+            UiEvent::Clicked { id, .. } => tabs.get(id as usize - 1).and_then(|&(_, value, _)| {
+                (Some(value) != active).then_some(CombatTabAction::Select(value))
+            }),
+            _ => None,
+        });
+        if matches!(action, Some(CombatTabAction::Close)) {
+            return action;
+        }
+        for ((name, value, enabled), node) in tabs.iter().zip(tree.roots().iter().skip(1)) {
+            let control = frame.root_control_state(node);
+            let art = if !enabled {
+                CeguiButtonState::Disabled
+            } else if active == Some(*value) {
+                CeguiButtonState::Pressed
+            } else if control.hovered {
+                CeguiButtonState::Hover
+            } else {
+                CeguiButtonState::Normal
+            };
+            draw_named_widget(ui, layout, name, w, h, art, 1.0);
+        }
+        action
+    }
+}
+
+fn press_activation(pointer: UiPointer) -> UiPointer {
+    UiPointer {
+        down: pointer.clicked,
+        released: pointer.clicked,
+        wheel: 0.,
+        ..pointer
+    }
 }
 
 #[derive(Debug, Default)]
@@ -546,6 +654,7 @@ pub struct CombatHudState {
     pub submenu_tab_delta: i32,
     pub submenu_confirm: bool,
     list_cursor: CombatListCursor,
+    tabs: CombatTabControls,
     last_list_pointer: Option<(f32, f32)>,
     pub magic_element_filter: Option<usize>,
     pub item_category_filter: Option<i32>,
@@ -668,15 +777,14 @@ pub(super) fn render_automatic_entry_prompt(ui: &ComRc<IUiHost>, text: &str) -> 
     let y = h * 0.3;
     ui.fill_rect(x, y, w - x, h * 0.7, 0.08, 0.08, 0.12, 0.95);
     ui.text_at_size(x + 24.0, y + 28.0, 20.0, 1.0, 1.0, 1.0, 1.0, text);
-    let mx = ui.mouse_pos_x();
-    let my = ui.mouse_pos_y();
+    let pointer = UiPointer::sample_host(ui);
     let by = h * 0.7 - 52.0;
     for (automatic, label, bx) in [(true, "是", w * 0.4 - 40.0), (false, "否", w * 0.6 - 40.0)] {
-        let hovered = (bx..bx + 80.0).contains(&mx) && (by..by + 32.0).contains(&my);
+        let hovered = pointer.over(UiRect::new(bx, by, 80., 32.));
         let shade = if hovered { 0.38 } else { 0.23 };
         ui.fill_rect(bx, by, bx + 80.0, by + 32.0, shade, shade, shade, 1.0);
         ui.text_at_size(bx + 31.0, by + 5.0, 18.0, 1.0, 1.0, 1.0, 1.0, label);
-        if hovered && ui.mouse_clicked(0) {
+        if hovered && pointer.clicked {
             return Some(automatic);
         }
     }
@@ -695,9 +803,12 @@ pub(super) fn render_automatic_battle_hud(
 
     let w = ui.display_size_x().max(640) as f32;
     let h = ui.display_size_y().max(480) as f32;
-    let mx = ui.mouse_pos_x();
-    let my = ui.mouse_pos_y();
-    let clicked = ui.mouse_clicked(0);
+    let UiPointer {
+        x: mx,
+        y: my,
+        clicked,
+        ..
+    } = UiPointer::sample_host(ui);
     match phase {
         BattleDirectorPhase::Fighting => {
             render_atb_bar(
@@ -780,9 +891,14 @@ pub fn render_combat_hud(
     let w = (ui.display_size_x().max(640)) as f32;
     let h = (ui.display_size_y().max(480)) as f32;
     let aspect = (w / h).max(0.5);
-    let mx = ui.mouse_pos_x();
-    let my = ui.mouse_pos_y();
-    let clicked = ui.mouse_clicked(0);
+    let pointer = UiPointer::sample_host(ui);
+    let UiPointer {
+        x: mx,
+        y: my,
+        clicked,
+        ..
+    } = pointer;
+    let cancel = ui.mouse_clicked(1);
 
     let waiting_actor = if pres.is_action_busy() {
         None
@@ -1253,7 +1369,7 @@ pub fn render_combat_hud(
         && let Some(actor_id) = waiting_actor
         && action.is_none()
     {
-        action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
+        action = render_command_panel(ui, sim, state, actor_id, w, h, pointer, cancel, hud);
     }
     // Selector exit clears the marker before the next effect update (`0x53b5a0`).
     pres.set_highlighted_target(
@@ -2228,18 +2344,23 @@ fn render_command_panel(
     actor_id: CombatantId,
     w: f32,
     h: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
+    pointer: UiPointer,
+    cancel: bool,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let actor = sim.combatant(actor_id)?;
     let x0 = 16.0;
     let panel_w = 212.0;
+    let UiPointer {
+        x: mx,
+        y: my,
+        clicked,
+        ..
+    } = pointer;
     let pointer_moved = hud.last_list_pointer.replace((mx, my)) != Some((mx, my));
 
     // Right-click cancels any open combat submenu back to the root action console.
-    if hud.submenu != CommandSubmenu::Root && ui.mouse_clicked(1) {
+    if hud.submenu != CommandSubmenu::Root && cancel {
         hud.set_submenu(CommandSubmenu::Root);
         return None;
     }
@@ -2270,29 +2391,27 @@ fn render_command_panel(
                     ("BtnDefend", true),
                     ("BtnFlee", sim.config.allow_flee),
                 ];
-                let pointer = UiPointer {
-                    x: mx,
-                    y: my,
-                    down: clicked,
-                    clicked,
-                    released: clicked,
-                    ..UiPointer::default()
-                };
-                let events = console_layout.render_interactive(ui, w, h, pointer, |tree| {
-                    for node in tree.roots_mut() {
-                        if node.name.eq_ignore_ascii_case("StaticControlPanel") {
-                            node.visible = true;
-                        } else if let Some(&(_, enabled)) = btns
-                            .iter()
-                            .find(|&&(n, _)| node.name.eq_ignore_ascii_case(n))
-                        {
-                            node.visible = true;
-                            node.enabled = enabled;
-                        } else {
-                            node.visible = false;
+                let events = console_layout.render_interactive(
+                    ui,
+                    w,
+                    h,
+                    press_activation(pointer),
+                    |tree| {
+                        for node in tree.roots_mut() {
+                            if node.name.eq_ignore_ascii_case("StaticControlPanel") {
+                                node.visible = true;
+                            } else if let Some(&(_, enabled)) = btns
+                                .iter()
+                                .find(|&&(n, _)| node.name.eq_ignore_ascii_case(n))
+                            {
+                                node.visible = true;
+                                node.enabled = enabled;
+                            } else {
+                                node.visible = false;
+                            }
                         }
-                    }
-                });
+                    },
+                );
                 for ev in events {
                     let UiEvent::Clicked { name, .. } = ev else {
                         continue;
@@ -2536,12 +2655,6 @@ fn render_command_panel(
                             "BtnWater" | "BtnFire" | "BtnThunder" | "BtnAir" | "BtnEarth"
                         )
                 });
-                if let Some(badge) = find_window_rect(ml, "anniu-shu", w, h) {
-                    if badge.contains(mx, my) && clicked {
-                        hud.set_submenu(CommandSubmenu::Root);
-                        return None;
-                    }
-                }
                 // Native 5-element filter tabs (`BtnWater`..`BtnEarth`); empty tabs are disabled
                 // (`CombatMagicSelectWindow::setTab` at `0x552520`).
                 let elem_btns = [
@@ -2550,27 +2663,22 @@ fn render_command_panel(
                     ("BtnThunder", 2),
                     ("BtnAir", 3),
                     ("BtnEarth", 4),
-                ];
-                for (btn_name, elem_idx) in elem_btns {
-                    let enabled = has_magic_in_elem(elem_idx);
-                    let rect = find_window_rect(ml, btn_name, w, h);
-                    let hov = enabled && rect.is_some_and(|r| r.contains(mx, my));
-                    let active = enabled && active_elem == elem_idx;
-                    let st = if !enabled {
-                        CeguiButtonState::Disabled
-                    } else if active {
-                        CeguiButtonState::Pressed
-                    } else if hov {
-                        CeguiButtonState::Hover
-                    } else {
-                        CeguiButtonState::Normal
-                    };
-                    draw_named_widget(ui, ml, btn_name, w, h, st, 1.0);
-                    if hov && clicked && active_elem != elem_idx {
+                ]
+                .map(|(name, elem)| (name, elem, has_magic_in_elem(elem)));
+                match hud
+                    .tabs
+                    .paint(ui, ml, [w, h], pointer, &elem_btns, Some(active_elem))
+                {
+                    Some(CombatTabAction::Close) => {
+                        hud.set_submenu(CommandSubmenu::Root);
+                        return None;
+                    }
+                    Some(CombatTabAction::Select(elem_idx)) => {
                         hud.magic_element_filter = Some(elem_idx);
                         hud.submenu_scroll = 0;
                         hud.list_cursor = CombatListCursor::default();
                     }
+                    None => {}
                 }
                 let r = find_window_rect(ml, "List", w, h)
                     .or_else(|| find_window_rect(ml, "WinSelect1", w, h))
@@ -2656,9 +2764,7 @@ fn render_command_panel(
                 &mut hud.submenu_selected,
                 nav_delta,
                 kb_confirm,
-                mx,
-                my,
-                clicked,
+                pointer,
                 magic_layout.and_then(|layout| layout.list_chrome.as_ref()),
                 &mut hud.list_cursor,
                 pointer_moved,
@@ -2723,11 +2829,12 @@ fn render_command_panel(
             let stunt_layout = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref());
             let (list_rect, desc_rect, using_cegui) = if let Some(sl) = stunt_layout {
                 draw_layout_filtered(ui, sl, w, h, |n| n.starts_with("Edit") || n == "List");
-                if let Some(badge) = find_window_rect(sl, "anniu-shu", w, h) {
-                    if badge.contains(mx, my) && clicked {
-                        hud.set_submenu(CommandSubmenu::Root);
-                        return None;
-                    }
+                if matches!(
+                    hud.tabs.paint::<()>(ui, sl, [w, h], pointer, &[], None),
+                    Some(CombatTabAction::Close)
+                ) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return None;
                 }
                 let r = find_window_rect(sl, "List", w, h)
                     .or_else(|| find_window_rect(sl, "WinSelect", w, h))
@@ -2846,9 +2953,7 @@ fn render_command_panel(
                 &mut hud.submenu_selected,
                 nav_delta,
                 kb_confirm,
-                mx,
-                my,
-                clicked,
+                pointer,
                 stunt_layout.and_then(|layout| layout.list_chrome.as_ref()),
                 &mut hud.list_cursor,
                 pointer_moved,
@@ -2940,36 +3045,25 @@ fn render_command_panel(
                         || n == "List"
                         || matches!(n, "BtnCure" | "BtnAuxiliary" | "BtnAttackable")
                 });
-                if let Some(badge) = find_window_rect(pl, "anniu-shu", w, h) {
-                    if badge.contains(mx, my) && clicked {
-                        hud.set_submenu(CommandSubmenu::Root);
-                        return None;
-                    }
-                }
                 // Native 3-category filter tabs (`CombatPropertySelectWindow::setTab` `0x553320`
                 // and `hasUsableItemsInTab` `0x553610`): tab 0 -> Cure(0), tab 1 -> Auxiliary(2),
                 // tab 2 -> Attackable(1). Tabs with zero combat-usable items are disabled.
-                let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)];
-                for (btn_name, cat) in cat_btns {
-                    let rect = find_window_rect(pl, btn_name, w, h);
-                    let enabled = tab_has_items(cat);
-                    let hov = enabled && rect.is_some_and(|r| r.contains(mx, my));
-                    let active = active_cat == cat;
-                    let st = if !enabled {
-                        CeguiButtonState::Disabled
-                    } else if active {
-                        CeguiButtonState::Pressed
-                    } else if hov {
-                        CeguiButtonState::Hover
-                    } else {
-                        CeguiButtonState::Normal
-                    };
-                    draw_named_widget(ui, pl, btn_name, w, h, st, 1.0);
-                    if hov && clicked && !active {
+                let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)]
+                    .map(|(name, cat)| (name, cat, tab_has_items(cat)));
+                match hud
+                    .tabs
+                    .paint(ui, pl, [w, h], pointer, &cat_btns, Some(active_cat))
+                {
+                    Some(CombatTabAction::Close) => {
+                        hud.set_submenu(CommandSubmenu::Root);
+                        return None;
+                    }
+                    Some(CombatTabAction::Select(cat)) => {
                         hud.item_category_filter = Some(cat);
                         hud.submenu_scroll = 0;
                         hud.list_cursor = CombatListCursor::default();
                     }
+                    None => {}
                 }
                 let r = find_window_rect(pl, "List", w, h)
                     .or_else(|| find_window_rect(pl, "WinSelect2", w, h))
@@ -3033,9 +3127,7 @@ fn render_command_panel(
                 &mut hud.submenu_selected,
                 nav_delta,
                 kb_confirm,
-                mx,
-                my,
-                clicked,
+                pointer,
                 prop_layout.and_then(|layout| layout.list_chrome.as_ref()),
                 &mut hud.list_cursor,
                 pointer_moved,
@@ -4594,9 +4686,7 @@ fn render_scrollable_list(
     selected: &mut usize,
     nav_delta: i32,
     kb_confirm: bool,
-    mx: f32,
-    my: f32,
-    clicked: bool,
+    pointer: UiPointer,
     chrome: Option<&ListChrome>,
     cursor: &mut CombatListCursor,
     pointer_moved: bool,
@@ -4631,10 +4721,17 @@ fn render_scrollable_list(
         step_submenu_selection(selected, scroll, items.len(), visible, nav_delta);
     }
 
+    let UiPointer {
+        x: mx,
+        y: my,
+        clicked,
+        down,
+        wheel,
+        ..
+    } = pointer;
     // Mouse-wheel scrolling when pointer is over the list region.
     let over_list = mx >= x && mx <= x + w && my >= y && my <= y + h;
     if over_list && max_scroll > 0 {
-        let wheel = ui.mouse_wheel();
         if wheel > 0.1 {
             *scroll = scroll.saturating_sub(1);
         } else if wheel < -0.1 {
@@ -4648,42 +4745,68 @@ fn render_scrollable_list(
 
     let mut picked = None;
     let mut hovered = None;
-    let end = (*scroll + visible).min(items.len());
-    let down = chrome.is_some() && ui.mouse_down(0);
+    let first = *scroll;
+    let end = (first + visible).min(items.len());
+    let up = Rect {
+        x: x + w - bar_w,
+        y,
+        w: bar_w,
+        h: 18.0,
+    };
+    let down_button = Rect {
+        y: y + h - up.h,
+        ..up
+    };
+    let list_painter = ListPainter::new(ui, [0.; 2], 1.);
     if let Some(chrome) = chrome {
-        let over_body = over_list && mx <= x + item_w;
-        let hit = over_body
-            .then(|| *scroll + ((my - y) / row_step) as usize)
+        let body = Rect { x, y, w: item_w, h };
+        let hit = body
+            .contains(mx, my)
+            .then(|| first + ((my - y) / row_step) as usize)
             .filter(|&idx| idx < end);
         if pointer_moved && let Some(idx) = hit {
             cursor.hover = idx;
         }
-        if clicked && over_body {
-            cursor.selected = hit;
+        for (node, (rect, visible)) in cursor.controls.roots_mut().iter_mut().zip([
+            (body, true),
+            (up, need_bar),
+            (down_button, need_bar),
+        ]) {
+            node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+            node.visible = visible;
         }
-        let released = cursor.pressed && !down;
-        cursor.pressed = down && (cursor.pressed || (clicked && over_body));
+        let (_, events) = cursor
+            .controls
+            .update_frame(ui, [0.; 2], [1.; 2], pointer, None);
+        let mut released = false;
+        for event in events {
+            match event {
+                UiEvent::Pressed { id: LIST_BODY, .. } => cursor.selected = hit,
+                UiEvent::Pressed { id: LIST_UP, .. } => *scroll = scroll.saturating_sub(1),
+                UiEvent::Pressed { id: LIST_DOWN, .. } => *scroll = (*scroll + 1).min(max_scroll),
+                UiEvent::Clicked { id: LIST_BODY, .. } => released = true,
+                _ => {}
+            }
+        }
         hovered = Some(cursor.hover);
-        if (kb_confirm || (released && over_body)) && items[cursor.hover].2 {
+        // The native click confirms the hover cursor, not the selected row on mouse-down.
+        if (kb_confirm || released) && items[cursor.hover].2 {
             picked = hovered;
         }
-        for vis_idx in 0..end - *scroll {
+        for vis_idx in 0..end - first {
             let ry = y + vis_idx as f32 * row_step;
-            chrome.row_sep.draw(
-                ui,
+            list_painter.sprite(
+                &chrome.row_sep,
                 Rect {
                     x,
                     y: ry + row_h,
                     w: item_w,
                     h: row_step - row_h,
                 },
-                0.0,
-                0.0,
-                1.0,
             );
         }
     }
-    for (vis_idx, idx) in (*scroll..end).enumerate() {
+    for (vis_idx, idx) in (first..end).enumerate() {
         let (left_col, right_col, enabled) = items[idx];
         let ry = y + vis_idx as f32 * row_step;
         let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
@@ -4699,12 +4822,13 @@ fn render_scrollable_list(
                 w: item_w,
                 h: row_h,
             };
-            if cursor.selected == Some(idx) {
-                chrome.selection.draw(ui, row, 0.0, 0.0, 1.0);
-            }
-            if cursor.hover == idx {
-                chrome.hover.draw(ui, row, 0.0, 0.0, 1.0);
-            }
+            chrome.paint_brushes(
+                list_painter,
+                row,
+                cursor.selected == Some(idx),
+                cursor.hover == idx,
+                false,
+            );
             let (tr, tg, tb, ta) = if !enabled {
                 (0.42, 0.48, 0.55, 0.88)
             } else {
@@ -4748,30 +4872,15 @@ fn render_scrollable_list(
     }
 
     if need_bar && let Some(chrome) = chrome {
-        let bx = x + w - bar_w;
-        let button_h = 18.0;
-        let up = Rect {
-            x: bx,
-            y,
-            w: bar_w,
-            h: button_h,
-        };
-        let down_button = Rect {
-            y: y + h - button_h,
-            ..up
-        };
         let track = Rect {
-            y: y + button_h,
-            h: h - 2.0 * button_h,
+            y: y + up.h,
+            h: h - 2.0 * up.h,
             ..up
         };
         chrome.track.draw(ui, track, 0.0, 0.0, 1.0);
-        for (rect, art, delta) in [(up, &chrome.up, -1), (down_button, &chrome.down, 1)] {
+        for (rect, art) in [(up, &chrome.up), (down_button, &chrome.down)] {
             let over = rect.contains(mx, my);
             art[if over && down { 2 } else { usize::from(over) }].draw(ui, rect, 0.0, 0.0, 1.0);
-            if over && clicked {
-                *scroll = scroll.saturating_add_signed(delta).min(max_scroll);
-            }
         }
         let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12.0, track.h);
         let thumb = Rect {
@@ -4905,6 +5014,38 @@ mod tests {
             let track = texture("MultiList0", "tiao");
 
             for (width, height) in [(800.0, 600.0), (1440.0, 900.0)] {
+                let mut tabs = CombatTabControls::default();
+                let positions = [width, height];
+                let click = |name| {
+                    let rect = find_window_rect(&layout, name, width, height).unwrap();
+                    UiPointer::new([rect.x + rect.w / 2., rect.y + rect.h / 2.], true, true)
+                };
+                let names = match name {
+                    "Magic" => Some(["BtnWater", "BtnFire"]),
+                    "Property" => Some(["BtnCure", "BtnAuxiliary"]),
+                    _ => None,
+                };
+                if let Some([first, second]) = names {
+                    let choices = [(first, 0, true), (second, 1, false)];
+                    assert!(
+                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(0))
+                            .is_none()
+                    );
+                    let choices = [(first, 0, true), (second, 1, true)];
+                    assert!(matches!(
+                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(0)),
+                        Some(CombatTabAction::Select(1))
+                    ));
+                    assert!(
+                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(1))
+                            .is_none()
+                    );
+                }
+                assert!(matches!(
+                    tabs.paint::<()>(&ui, &layout, positions, click("anniu-shu"), &[], None),
+                    Some(CombatTabAction::Close)
+                ));
+
                 let list = find_window_rect(&layout, "List", width, height).unwrap();
                 let mut cursor = CombatListCursor::default();
                 let (mut scroll, mut selected) = (0, 0);
@@ -4915,7 +5056,6 @@ mod tests {
                     ("disabled", "", false),
                 ]);
                 let mut frame = |nav, confirm, moved, pressed, held| {
-                    recording.set_mouse_down(held);
                     render_scrollable_list(
                         &ui,
                         list.x,
@@ -4927,9 +5067,7 @@ mod tests {
                         &mut selected,
                         nav,
                         confirm,
-                        list.x + 10.0,
-                        list.y + 8.0,
-                        pressed,
+                        UiPointer::new([list.x + 10.0, list.y + 8.0], held, pressed),
                         Some(chrome),
                         &mut cursor,
                         moved,
@@ -4966,6 +5104,49 @@ mod tests {
                 assert_eq!(frame(1, true, false, false, false), (None, Some(2)));
                 assert_eq!(frame(-1, true, false, false, false), (Some(1), Some(1)));
                 assert_eq!(frame(1, false, true, false, false), (None, Some(0)));
+
+                let mut frame = |pointer| {
+                    render_scrollable_list(
+                        &ui,
+                        list.x,
+                        list.y,
+                        list.w,
+                        list.h,
+                        &rows,
+                        &mut scroll,
+                        &mut selected,
+                        0,
+                        false,
+                        pointer,
+                        Some(chrome),
+                        &mut cursor,
+                        true,
+                        "",
+                    )
+                };
+                let body = [list.x + 10., list.y + 8.];
+                let down_arrow = [list.x + list.w - 8., list.y + list.h - 8.];
+                assert_eq!(frame(UiPointer::new(body, true, true)).0, None);
+                assert_eq!(frame(UiPointer::new(down_arrow, false, false)).0, None);
+                recording.calls.borrow_mut().clear();
+                assert_eq!(frame(UiPointer::new(down_arrow, true, true)).0, None);
+                assert!(
+                    recording
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "first"))
+                );
+                recording.calls.borrow_mut().clear();
+                assert_eq!(frame(UiPointer::new(body, false, false)), (None, Some(1)));
+                assert!(
+                    !recording
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "first"))
+                );
+                assert_eq!(scroll, 1);
             }
         }
     }

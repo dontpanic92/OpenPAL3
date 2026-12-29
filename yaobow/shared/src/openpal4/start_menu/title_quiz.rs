@@ -185,7 +185,12 @@ impl TitleQuiz {
         self.screen = Screen::Result;
     }
 
-    pub(super) fn paint(&mut self, ui: &ComRc<IUiHost>, service: &ComRc<IPal4Service>) {
+    pub(super) fn paint(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        service: &ComRc<IPal4Service>,
+        pointer: UiPointer,
+    ) {
         let (fitted, scale) = fit(ui, &self.layout);
         if scale <= 0. {
             return;
@@ -193,7 +198,7 @@ impl TitleQuiz {
         let route = self.result_input.route(
             matches!(self.screen, Screen::Result),
             UiInputFrame {
-                pointer: UiPointer::sample_host(ui),
+                pointer,
                 ..Default::default()
             },
         );

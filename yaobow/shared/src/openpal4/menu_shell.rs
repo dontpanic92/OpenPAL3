@@ -23,7 +23,8 @@ use super::{
     menu_preview::PreviewGesture,
     native_ui::{
         ArtworkBindings, ListChrome, ListPainter, MenuFrameContext, MenuScreenAction,
-        MenuScreenResult, NativeLayout, NativeTable, Rect, Sprite, bitmap_level, hit_button,
+        MenuScreenResult, NativeAuthoredLabel, NativeLayout, NativeTable, Rect, Sprite,
+        bitmap_level, hit_button,
     },
     ui_action::ui_action,
 };
@@ -50,6 +51,39 @@ const ELEMENTS: [&str; 5] = [
     "RoleWind",
     "RoleDust",
 ];
+
+struct StatusCardArt {
+    glow: Rect,
+    name: Rect,
+    level: NativeAuthoredLabel,
+    resources: [NativeAuthoredLabel; 3],
+    stats: [NativeAuthoredLabel; 4],
+    elements: [NativeAuthoredLabel; 5],
+}
+
+impl StatusCardArt {
+    fn new(art: &NativeLayout, role: usize) -> Self {
+        let suffix = role + 1;
+        let label = |name: &str| NativeAuthoredLabel::from_layout(art, name);
+        Self {
+            glow: art.rect(&format!("baise{suffix}")),
+            name: art.rect(&format!("RoleName{suffix}")),
+            level: label(&format!("RoleLevel{suffix}")),
+            resources: ["jing", "shen", "qi"].map(|name| label(&format!("{name}{suffix}"))),
+            stats: std::array::from_fn(|i| label(&format!("RoleInfo{suffix}_{}", i + 1))),
+            elements: ELEMENTS.map(|name| label(&format!("{name}{suffix}"))),
+        }
+    }
+}
+
+struct StatusCard {
+    role: usize,
+    visual: usize,
+    level: i32,
+    resources: [String; 3],
+    stats: [String; 4],
+    elements: [String; 5],
+}
 
 const UP: u32 = 0;
 const DOWN: u32 = 1;
@@ -217,6 +251,7 @@ pub(crate) struct Pal4MenuShell {
     levels: RefCell<Vec<(Sprite, f32, f32)>>,
     glows: RefCell<Vec<Sprite>>,
     names: RefCell<Vec<Sprite>>,
+    status_cards: RefCell<Option<[StatusCardArt; 4]>>,
     status_controls: RefCell<UiTree>,
     legacy_status_down: Cell<bool>,
     property_rows: RefCell<(ListChrome, [Sprite; 2])>,
@@ -242,6 +277,7 @@ impl Pal4MenuShell {
             levels: RefCell::new(Vec::new()),
             glows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
+            status_cards: RefCell::new(None),
             status_controls: RefCell::new(UiTree::from_roots(Vec::new())),
             legacy_status_down: Cell::new(false),
             property_rows: RefCell::new((
@@ -266,67 +302,34 @@ impl Pal4MenuShell {
         NativeLayout(self.equipment_list.borrow().clone())
     }
 
-    fn art(&self) -> NativeLayout {
-        NativeLayout(self.status.borrow().clone())
-    }
-
-    fn label(&self, ui: &ComRc<IUiHost>, name: &str, text: &str, ox: f32, oy: f32, scale: f32) {
-        let art = self.art();
-        let rect = art.rect(name);
-        if rect.w <= 0. || rect.h <= 0. {
-            return;
-        }
-        let font = if art.property(name, "Font") == "systemBold" {
-            0
-        } else {
-            1
-        };
-        let alignment = art.property(name, "HorzFormatting");
-        let width = ui.text_width_native(font, 13., text);
-        let offset = if alignment == "RightAligned" {
-            (rect.w - width).max(0.)
-        } else if alignment == "HorzCentred" {
-            ((rect.w - width) / 2.).max(0.)
-        } else {
-            0.
-        };
-        let colors = [
-            art.color(name, 0),
-            art.color(name, 1),
-            art.color(name, 2),
-            art.color(name, 3),
-        ];
-        let paint_ui = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + rect.x * scale,
-            oy + rect.y * scale,
-            ox + (rect.x + rect.w) * scale,
-            oy + (rect.y + rect.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    font,
-                    ox + (rect.x + offset) * scale,
-                    oy + rect.y * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    colors[0],
-                    colors[1],
-                    colors[2],
-                    colors[3],
-                    &text,
-                )
-            }),
-        );
-    }
-
     fn resource(&self, role: i32, current: i32, max: i32) -> String {
         format!(
             "{}/{}",
             self.game.member_value(role, current),
             self.game.member_value(role, max)
         )
+    }
+
+    fn prepare_status_card(&self, role: usize, visual: usize) -> StatusCard {
+        let id = role as i32;
+        let value = |stat| self.game.member_value(id, stat);
+        StatusCard {
+            role,
+            visual,
+            level: value(0),
+            resources: [(1, 2), (3, 4), (16, 17)]
+                .map(|(current, max)| self.resource(id, current, max)),
+            stats: std::array::from_fn(|i| {
+                let label = ["武 ", "防 ", "速 ", "运 "][i];
+                let stat = value(5 + i as i32);
+                if i == 3 {
+                    format!("{label}{stat}  灵 {}", value(9))
+                } else {
+                    format!("{label}{stat}")
+                }
+            }),
+            elements: std::array::from_fn(|i| value(11 + i as i32).to_string()),
+        }
     }
 
     fn slot_position(control: i32) -> i32 {
@@ -1387,6 +1390,9 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         *self.glows.borrow_mut() = glows;
         *self.names.borrow_mut() = names;
         *self.levels.borrow_mut() = equipment_art.bitmap_font("Level_font");
+        *self.status_cards.borrow_mut() = status
+            .as_ref()
+            .map(|_| std::array::from_fn(|role| StatusCardArt::new(&art, role)));
         *self.status.borrow_mut() = status;
     }
 
@@ -1475,14 +1481,15 @@ impl Pal4MenuShell {
             pointer,
             ..
         } = context;
-        let art = self.art();
-        if art.0.is_none() {
+        let cards_art = self.status_cards.borrow();
+        let Some(cards_art) = cards_art.as_ref() else {
             return MenuScreenResult::default();
-        }
+        };
         let leader = self.game.leader();
+        let present: [bool; 4] = std::array::from_fn(|role| self.game.member_present(role as i32));
         let mut controls = self.status_controls.borrow_mut();
         for node in controls.roots_mut() {
-            let present = self.game.member_present(node.id as i32);
+            let present = present[node.id as usize];
             node.visible = present && node.rect.width > 0. && node.rect.height > 0.;
             node.set_selected(present && node.id as i32 == leader);
         }
@@ -1493,95 +1500,45 @@ impl Pal4MenuShell {
             }
             _ => None,
         });
+        let cards: Vec<_> = controls
+            .roots()
+            .iter()
+            .filter(|node| present[node.id as usize])
+            .map(|node| {
+                let control = resolved.root_control_state(node);
+                let visual = if control.selected {
+                    2
+                } else if control.hovered {
+                    1
+                } else {
+                    0
+                };
+                self.prepare_status_card(node.id as usize, visual)
+            })
+            .collect();
+        let painter = context.painter();
         let glows = self.glows.borrow();
         let names = self.names.borrow();
         let levels = self.levels.borrow();
-        for node in controls.roots() {
-            let role = node.id as i32;
-            if !self.game.member_present(role) {
-                continue;
+        for card in cards {
+            let art = &cards_art[card.role];
+            if card.visual > 0 && glows.len() == 2 {
+                painter.sprite(&glows[card.visual - 1], art.glow);
             }
-            let suffix = (role + 1).to_string();
-            let control = resolved.root_control_state(node);
-            let state = if control.selected {
-                2
-            } else if control.hovered {
-                1
-            } else {
-                0
-            };
-            if state > 0 && glows.len() == 2 {
-                glows[state - 1].draw(ui, art.rect(&format!("baise{suffix}")), ox, oy, scale);
+            if let Some(sprite) = names.get(card.visual * ROLES.len() + card.role) {
+                painter.sprite(sprite, art.name);
             }
-            if let Some(sprite) = names.get(state * 4 + role as usize) {
-                sprite.draw(ui, art.rect(&format!("RoleName{suffix}")), ox, oy, scale);
+            if !bitmap_level(&levels, ui, card.level, art.level.bounds, ox, oy, scale) {
+                art.level.paint(painter, card.level.to_string());
             }
-            let level = self.game.member_value(role, 0);
-            if !bitmap_level(
-                &levels,
-                ui,
-                level,
-                art.rect(&format!("RoleLevel{suffix}")),
-                ox,
-                oy,
-                scale,
-            ) {
-                self.label(
-                    ui,
-                    &format!("RoleLevel{suffix}"),
-                    &level.to_string(),
-                    ox,
-                    oy,
-                    scale,
-                );
-            }
-            self.label(
-                ui,
-                &format!("jing{suffix}"),
-                &self.resource(role, 1, 2),
-                ox,
-                oy,
-                scale,
-            );
-            self.label(
-                ui,
-                &format!("shen{suffix}"),
-                &self.resource(role, 3, 4),
-                ox,
-                oy,
-                scale,
-            );
-            self.label(
-                ui,
-                &format!("qi{suffix}"),
-                &self.resource(role, 16, 17),
-                ox,
-                oy,
-                scale,
-            );
-            for (i, label) in ["武 ", "防 ", "速 ", "运 "].iter().enumerate() {
-                let mut value = format!("{label}{}", self.game.member_value(role, 5 + i as i32));
-                if i == 3 {
-                    value.push_str(&format!("  灵 {}", self.game.member_value(role, 9)));
-                }
-                self.label(
-                    ui,
-                    &format!("RoleInfo{suffix}_{}", i + 1),
-                    &value,
-                    ox,
-                    oy,
-                    scale,
-                );
-            }
-            for (i, name) in ELEMENTS.iter().enumerate() {
-                self.label(
-                    ui,
-                    &format!("{name}{suffix}"),
-                    &self.game.member_value(role, 11 + i as i32).to_string(),
-                    ox,
-                    oy,
-                    scale,
-                );
+            for (label, text) in art
+                .resources
+                .iter()
+                .zip(card.resources)
+                .chain(art.stats.iter().zip(card.stats))
+                .chain(art.elements.iter().zip(card.elements))
+            {
+                label.paint(painter, text);
             }
         }
         #[cfg(feature = "agent")]
@@ -1645,7 +1602,8 @@ mod tests {
         let game = Pal4MenuState::create(session);
         let menu = Pal4MenuShell::create(game);
         let panel = menu.inner::<Pal4MenuShell>();
-        assert_eq!(panel.resource(0, 1, 2), "100/100");
+        let card = panel.prepare_status_card(0, 0);
+        assert_eq!(&card.resources[..2], ["100/100", "20/20"]);
     }
 
     #[test]

@@ -845,9 +845,8 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
     }
 
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
-        self.hud
-            .inner::<super::game_hud::Pal4GameHud>()
-            .advance_minimap_hint(dt);
+        let hud = self.hud.inner::<super::game_hud::Pal4GameHud>();
+        hud.advance_minimap_hint(dt);
         let tab = self.game.active_tab();
         let help = self.help.active();
         if tab < 0 {
@@ -856,6 +855,7 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                 .cancel_preview_gesture();
         }
         if tab >= 0 || !self.game.available() || help {
+            hud.reset_pointer();
             self.leap_hud.reset();
         }
         if tab < 0 && !self.game.available() && !help {

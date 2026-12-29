@@ -12,7 +12,8 @@ use radiance_scripting::comdef::services::{IUiLayoutHandle, IVideoHandle};
 use crate::loaders::cegui::ui_tree::layout_visual;
 
 use super::{
-    IPal4Service, NativeLayout, Pal4Service, Rect, build_title_tree, fit, play_button_click,
+    IPal4Service, NativeLayout, Pal4Service, Rect, build_title_tree, fit, hovered_thumbnail,
+    play_button_click, prepare_thumbnail_selection,
 };
 use crate::openpal4::gameplay::{GameplayCatalog, MOVIE_PREVIEW_SLOTS, MoviePreview};
 
@@ -249,6 +250,7 @@ impl MovieGallery {
         ui: &ComRc<IUiHost>,
         service: &ComRc<IPal4Service>,
         input: &dyn InputEngine,
+        pointer: UiPointer,
     ) -> Option<String> {
         if input.get_key_state(Key::Escape).pressed() {
             self.close();
@@ -262,33 +264,28 @@ impl MovieGallery {
                     return None;
                 }
                 let origin = [fitted.x, fitted.y];
-                let pointer = UiPointer::sample_host(ui);
-                let hovered = self
-                    .slots
-                    .iter()
-                    .find(|slot| {
-                        self.movie_for_widget(slot.widget).is_some()
-                            && self
-                                .preview
-                                .screen_rect(slot.widget, origin, scale)
-                                .is_some_and(|rect| pointer.over(rect))
-                    })
-                    .map(|slot| slot.widget);
+                let hovered = hovered_thumbnail(
+                    &self.preview,
+                    self.slots.iter().map(|slot| slot.widget).filter(|&widget| {
+                        self.preview.node(widget).is_some_and(|node| node.enabled)
+                    }),
+                    origin,
+                    scale,
+                    pointer,
+                );
                 let caption = hovered
                     .and_then(|widget| self.movie_for_widget(widget))
                     .map(|row| row.description.clone());
                 if let Some(node) = self.preview.find_mut("StaticInfo") {
                     node.visible = caption.is_some();
-                    node.caption = caption;
                 }
-                for slot in &self.slots {
-                    let visual = if Some(slot.widget) == hovered {
-                        self.mask.clone()
-                    } else {
-                        UiVisual::None
-                    };
-                    self.preview.set_overlay(slot.widget, visual);
-                }
+                prepare_thumbnail_selection(
+                    &mut self.preview,
+                    self.slots.iter().map(|slot| slot.widget),
+                    hovered,
+                    &self.mask,
+                    caption,
+                );
                 for event in self.preview.render(ui, origin, scale, pointer) {
                     if let UiEvent::Clicked { id, name } = event {
                         if name == "BtnClose" {
@@ -338,10 +335,7 @@ impl MovieGallery {
                     1.,
                     1.,
                 );
-                for event in
-                    self.player
-                        .render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui))
-                {
+                for event in self.player.render(ui, [fitted.x, fitted.y], scale, pointer) {
                     if let UiEvent::Clicked { id, name } = event {
                         play_button_click(&self.player_layout, id, service);
                         match name.as_str() {

@@ -119,7 +119,7 @@ struct LoadInput {
 }
 
 impl LoadInput {
-    fn read(ui: &ComRc<IUiHost>, input: &dyn InputEngine) -> Self {
+    fn read(pointer: UiPointer, input: &dyn InputEngine) -> Self {
         let pressed = |key| input.get_key_state(key).pressed();
         let keyboard_step = isize::from(pressed(Key::Down) || pressed(Key::Right))
             - isize::from(pressed(Key::Up) || pressed(Key::Left));
@@ -132,7 +132,7 @@ impl LoadInput {
                 back,
             },
             frame: UiInputFrame {
-                pointer: UiPointer::sample_host(ui),
+                pointer,
                 keyboard_pressed: keyboard_step != 0 || confirm || back,
                 pad: UiPadInput::read(input),
                 ..UiInputFrame::default()
@@ -359,20 +359,22 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                 let mut movies = movies.borrow_mut();
                 let mut quiz = quiz.borrow_mut();
                 let load = state.borrow().load;
+                let pointer = UiPointer::sample_host(&paint_ui);
                 if let Some(gallery) = gallery.as_mut().filter(|gallery| gallery.is_open()) {
-                    gallery.paint(&paint_ui, &service, &*gallery_input.borrow());
+                    gallery.paint(&paint_ui, &service, &*gallery_input.borrow(), pointer);
                 } else if let Some(movies) = movies.as_mut().filter(|movies| movies.is_open()) {
-                    if let Some(file) = movies.paint(&paint_ui, &service, &*gallery_input.borrow())
+                    if let Some(file) =
+                        movies.paint(&paint_ui, &service, &*gallery_input.borrow(), pointer)
                     {
                         state.borrow_mut().intent = Intent::ReplayMovie(file);
                     }
                 } else if let Some(quiz) = quiz.as_mut().filter(|quiz| quiz.is_open()) {
-                    quiz.paint(&paint_ui, &service);
+                    quiz.paint(&paint_ui, &service, pointer);
                 } else if load {
                     if let Some(browser) = load_browser.borrow_mut().as_mut() {
                         let native = service.inner::<Pal4Service>();
                         let input = native.title_load_input(&gallery_input);
-                        let input = LoadInput::read(&paint_ui, &*input.borrow());
+                        let input = LoadInput::read(pointer, &*input.borrow());
                         browser.run_frame(&paint_ui, &mut state.borrow_mut(), input, |cue| {
                             native.play_title_cue(cue)
                         });
@@ -385,7 +387,15 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
                 } else if let (Some(layout), Some(tree)) =
                     (&layout, main_tree.borrow_mut().as_mut())
                 {
-                    match paint_main(&paint_ui, layout, tree, &state, &service, load_available) {
+                    match paint_main(
+                        &paint_ui,
+                        layout,
+                        tree,
+                        &state,
+                        &service,
+                        load_available,
+                        pointer,
+                    ) {
                         Some(TitlePanel::Gallery) => {
                             if let Some(gallery) = gallery.as_mut() {
                                 gallery.open();
@@ -517,12 +527,13 @@ fn paint_main(
     state: &RefCell<State>,
     service: &ComRc<IPal4Service>,
     load_available: bool,
+    pointer: UiPointer,
 ) -> Option<TitlePanel> {
     let (fitted, scale) = fit(ui, layout);
     if scale <= 0. {
         return None;
     }
-    let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
+    let events = tree.render(ui, [fitted.x, fitted.y], scale, pointer);
     for event in events {
         if let UiEvent::Clicked { id, name } = event {
             if name == "BtnLoadGame" && !load_available {
@@ -546,6 +557,40 @@ fn paint_main(
         }
     }
     None
+}
+
+fn hovered_thumbnail(
+    tree: &UiTree,
+    mut widgets: impl Iterator<Item = u32>,
+    origin: [f32; 2],
+    scale: f32,
+    pointer: UiPointer,
+) -> Option<u32> {
+    // The preview highlight follows the mouse even while another thumbnail owns the press.
+    widgets.find(|&widget| {
+        tree.screen_rect(widget, origin, scale)
+            .is_some_and(|rect| pointer.over(rect))
+    })
+}
+
+fn prepare_thumbnail_selection(
+    tree: &mut UiTree,
+    widgets: impl Iterator<Item = u32>,
+    selected: Option<u32>,
+    mask: &UiVisual,
+    caption: Option<String>,
+) {
+    for widget in widgets {
+        let overlay = if selected == Some(widget) {
+            mask.clone()
+        } else {
+            UiVisual::None
+        };
+        tree.set_overlay(widget, overlay);
+    }
+    if let Some(node) = tree.find_mut("StaticInfo") {
+        node.caption = caption;
+    }
 }
 
 struct LoadBrowser {

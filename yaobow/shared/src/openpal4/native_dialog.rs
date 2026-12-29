@@ -23,7 +23,10 @@ use crate::{
     },
 };
 
-use super::asset_loader::{AssetLoader, ImageSetImage};
+use super::{
+    asset_loader::{AssetLoader, ImageSetImage},
+    native_ui::{Rect as NativeRect, hit_button},
+};
 
 type Rect = [f32; 4];
 
@@ -725,7 +728,7 @@ pub(crate) struct NativeDialogPresenter {
     page: usize,
     selected: usize,
     armed: bool,
-    held_choice: Option<usize>,
+    choice_controls: UiTree,
     mouse_down: bool,
     pages: Option<Vec<Vec<Glyph>>>,
     scripted_common_layout: bool,
@@ -742,6 +745,7 @@ impl NativeDialogPresenter {
         choices: Vec<String>,
         position: [f32; 2],
     ) -> Self {
+        let choice_controls = build_choice_controls(choices.len());
         Self {
             art: loader.dialog_artwork(),
             kind,
@@ -750,7 +754,7 @@ impl NativeDialogPresenter {
             page: 0,
             selected: 0,
             armed: false,
-            held_choice: None,
+            choice_controls,
             mouse_down: false,
             pages: None,
             scripted_common_layout: false,
@@ -785,6 +789,7 @@ impl NativeDialogPresenter {
     }
 
     pub(crate) fn prime_input(&mut self, ui: &Ui, input: &dyn InputEngine) {
+        self.choice_controls.reset_pointer();
         self.pointer_position = Some(ui.io().mouse_pos);
         self.mouse_down = ui.is_mouse_down(MouseButton::Left);
         self.armed = !self.mouse_down
@@ -829,12 +834,9 @@ impl NativeDialogPresenter {
             return None;
         };
         let canvas = Canvas::new(ui.io().display_size);
-        let pointer_moved = self.pointer_position != Some(ui.io().mouse_pos);
-        self.pointer_position = Some(ui.io().mouse_pos);
-        let mouse = [
-            (ui.io().mouse_pos[0] - canvas.x) / canvas.scale,
-            (ui.io().mouse_pos[1] - canvas.y) / canvas.scale,
-        ];
+        let [x, y] = ui.io().mouse_pos;
+        let pointer_moved = self.pointer_position.replace([x, y]) != Some([x, y]);
+        let mouse = [(x - canvas.x) / canvas.scale, (y - canvas.y) / canvas.scale];
         if self.scripted_common_layout {
             if let Some((font, draw_size, _, line_spacing)) =
                 radiance::imgui::native_game_font_at(0)
@@ -1135,17 +1137,25 @@ impl NativeDialogPresenter {
                 self.selected = index;
             }
         }
-        let mut answer = None;
+        let surface = ForegroundSurface::new(ui, &art.sprites, 0.0);
+        bind_choice_controls(&mut self.choice_controls, &buttons);
+        let (frame, events) = self.choice_controls.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer {
+                x: mouse[0],
+                y: mouse[1],
+                down: inp.down,
+                clicked: inp.press,
+                released: inp.release,
+                ..UiPointer::default()
+            },
+            None,
+        );
         for (index, name, rect) in buttons {
-            let hovered = hovered_choice == Some(index);
-            if inp.press && hovered {
-                self.held_choice = Some(index);
-                self.selected = index;
-            }
-            if inp.release && hovered && self.held_choice == Some(index) {
-                answer = Some(index as i32 + 1);
-            }
-            let state = if inp.down && self.held_choice == Some(index) {
+            let control = frame.root_control_state(&self.choice_controls.roots()[index]);
+            let state = if inp.down && control.pressed {
                 2
             } else if self.selected == index {
                 1
@@ -1155,7 +1165,6 @@ impl NativeDialogPresenter {
             art.draw(ui, name, rect, state, canvas);
             if selection {
                 let text = dialog_markup::strip(&self.choices[index]);
-                let surface = ForegroundSurface::new(ui, &art.sprites, 0.0);
                 let clip = UiRect::new(rect[0], rect[1], rect[2], rect[3])
                     .scaled([canvas.x, canvas.y], canvas.scale);
                 surface.clip_rect(clip, &mut || {
@@ -1171,14 +1180,42 @@ impl NativeDialogPresenter {
                 });
             }
         }
-        if inp.release {
-            self.held_choice = None;
-        }
         if inp.confirm {
-            answer = Some(self.selected as i32 + 1);
+            Some(self.selected as i32 + 1)
+        } else if inp.release {
+            clicked_choice(events)
+        } else {
+            None
         }
-        answer
     }
+}
+
+fn build_choice_controls(count: usize) -> UiTree {
+    let mut tree = UiTree::from_roots(
+        (0..count.max(1))
+            .map(|index| hit_button(index as u32, "Choice", NativeRect::default()))
+            .collect(),
+    );
+    tree.root_hit_first = true;
+    tree
+}
+
+fn bind_choice_controls(tree: &mut UiTree, buttons: &[(usize, &str, Rect)]) {
+    let roots = tree.roots_mut();
+    for node in roots.iter_mut() {
+        node.visible = false;
+    }
+    for &(index, _, [x, y, w, h]) in buttons {
+        roots[index].rect = UiRect::new(x, y, w, h);
+        roots[index].visible = w > 0. && h > 0.;
+    }
+}
+
+fn clicked_choice(events: Vec<UiEvent>) -> Option<i32> {
+    events.into_iter().find_map(|event| match event {
+        UiEvent::Clicked { id, .. } => Some(id as i32 + 1),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1279,6 +1316,46 @@ fn draw_panel_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choice_capture_does_not_follow_a_replaced_visible_row() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (_, ui) = RecordingUiHost::create();
+        let mut tree = build_choice_controls(19);
+        let rect = [20., 50., 180., 24.];
+        let bind =
+            |tree: &mut UiTree, index| bind_choice_controls(tree, &[(index, "Answer", rect)]);
+        let update = |tree: &mut UiTree, pos, down, clicked| {
+            tree.update_frame(
+                &ui,
+                [0.; 2],
+                [1.; 2],
+                UiPointer::new(pos, down, clicked),
+                None,
+            )
+        };
+        let inside = [30., 60.];
+        bind(&mut tree, 0);
+        let (frame, events) = update(&mut tree, inside, true, true);
+        assert!(frame.root_control_state(&tree.roots()[0]).pressed);
+        assert_eq!(clicked_choice(events), None);
+
+        bind(&mut tree, 18);
+        let (frame, events) = update(&mut tree, inside, false, false);
+        assert!(!frame.root_control_state(&tree.roots()[18]).pressed);
+        assert_eq!(clicked_choice(events), None);
+        update(&mut tree, inside, true, true);
+        assert_eq!(
+            clicked_choice(update(&mut tree, [0., 0.], false, false).1),
+            None
+        );
+        update(&mut tree, inside, true, true);
+        assert_eq!(
+            clicked_choice(update(&mut tree, inside, false, false).1),
+            Some(19)
+        );
+    }
 
     #[test]
     fn stretched_dialog_images_never_filter_neighboring_atlas_cells() {

@@ -863,6 +863,28 @@ one slot window for row identities, clipped hit bounds, and painting. Save
 cards keep their 91-pixel pitch, portraits, and thumbnails, and the title
 load browser uses the same drawing primitives.
 
+Status prepares the visible party cards from the same retained frame used
+for inspection. Its labels keep the authored font, color, alignment, and
+clip bounds, and levels still prefer the original bitmap glyphs. Field HUD
+Help uses an invisible retained button in the portrait tree; a press must
+release inside it, and leaving the HUD clears the capture. The minimap
+keeps its separate bottom-left anchor and scale.
+
+The item popup, target picker, and discard/feedback dialogs share the
+routed menu pointer sample. The target picker prepares its HP, rage, and
+MP captions and gauge masks before painting; clicking a role still applies
+the item only after drawing the release frame.
+
+The title menu samples the pointer once for the active title screen.
+Picture and movie previews share thumbnail selection artwork and captions;
+picture thumbnails use retained capture and clear it when returning from
+the viewer. Trade quantity cells are prepared from the resolved, scrolled
+list rows before painting, so the geometry used to draw a spin control also
+identifies the item it will modify. Trade keeps its native repeat timing.
+Dialogue choices use retained capture keyed to the logical answer, not
+its visible row; their authored artwork, keyboard navigation, and
+typewriter timing remain unchanged.
+
 Native runtime menu IDs were verified independently of the database `UI` enum:
 
 | Runtime ID | Menu |
@@ -13716,6 +13738,16 @@ OIRAMLOOK list cache and CEGUI parent/child render path above. The
 recording-host regression uses all three stock layouts and compares
 submission order and activation at two viewport sizes. Exact native
 layout geometry and live visual/audio parity are not established here.
+
+The combat HUD samples the pointer once and passes it to command controls
+and target picking. Spell, stunt, and item lists use a retained hit-only
+list body so releasing outside it cannot confirm a command. The body,
+not the row selected on mouse-down, owns capture: releasing inside still
+confirms the current hover. Scroll arrows, the command console, category
+tabs, and the submenu return badge retain their press-time actions.
+Scroll arrows update the thumb on the press frame without replacing the
+rows already prepared for that frame. World-space targeting and fallback
+rendering keep their existing rules.
 
 ### M14 transport-button controllers
 

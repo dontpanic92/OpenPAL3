@@ -6,7 +6,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
     input::{InputEngine, Key},
-    ui::{UiEvent, UiPointer, UiTree, UiVisual},
+    ui::{ControlKind, UiEvent, UiPointer, UiTree, UiVisual},
 };
 use radiance_scripting::{
     comdef::services::{ISprite, IUiLayoutHandle},
@@ -18,7 +18,10 @@ use crate::{
     openpal4::{asset_loader::AssetLoader, gameplay::GameplayCatalog, native_ui::Sprite},
 };
 
-use super::{IPal4Service, Pal4Service, build_title_tree, fit, play_button_click};
+use super::{
+    IPal4Service, Pal4Service, build_title_tree, fit, hovered_thumbnail, play_button_click,
+    prepare_thumbnail_selection,
+};
 
 const PREVIEW_LAYOUT: &str = "/gamedata/ui/layouts/picturePreviewWindow.xml";
 const VIEWER_LAYOUT: &str = "/gamedata/ui/layouts/PictureViewWindow.xml";
@@ -49,7 +52,6 @@ pub(super) struct PictureGallery {
     slots: ThumbnailSlots,
     mask: UiVisual,
     last_pointer: Option<[f32; 2]>,
-    pressed_slot: Option<usize>,
     viewer_focus: Option<Key>,
     screen: Screen,
 }
@@ -79,7 +81,6 @@ impl PictureGallery {
             slots,
             mask,
             last_pointer: None,
-            pressed_slot: None,
             viewer_focus: None,
             screen: Screen::Closed,
         })
@@ -96,7 +97,7 @@ impl PictureGallery {
     fn show_preview(&mut self, slot: usize) {
         self.screen = Screen::Preview(preview_slot(&self.slots, slot));
         self.last_pointer = None;
-        self.pressed_slot = None;
+        self.preview.reset_pointer();
     }
 
     fn show_picture(&mut self, index: usize) {
@@ -114,6 +115,7 @@ impl PictureGallery {
             Ok(image) => {
                 if !matches!(self.screen, Screen::Viewer { .. }) {
                     self.viewer_focus = None;
+                    self.viewer.reset_pointer();
                 }
                 self.screen = Screen::Viewer { index, image };
             }
@@ -126,9 +128,9 @@ impl PictureGallery {
         ui: &ComRc<IUiHost>,
         service: &ComRc<IPal4Service>,
         input: &dyn InputEngine,
+        pointer: UiPointer,
     ) {
         let pressed = |key| input.get_key_state(key).pressed();
-        let pointer = UiPointer::sample_host(ui);
         match &self.screen {
             Screen::Closed => {}
             Screen::Preview(selected) => {
@@ -141,17 +143,20 @@ impl PictureGallery {
                     return;
                 }
                 let origin = [fitted.x, fitted.y];
-                let hovered = self.slots.iter().position(|slot| {
-                    slot.and_then(|(id, _)| self.preview.screen_rect(id, origin, scale))
-                        .is_some_and(|rect| pointer.over(rect))
-                });
+                let widgets = self.slots.iter().flatten().map(|&(widget, _)| widget);
+                let hovered =
+                    hovered_thumbnail(&self.preview, widgets.clone(), origin, scale, pointer)
+                        .and_then(|id| {
+                            self.slots
+                                .iter()
+                                .position(|slot| slot.is_some_and(|(widget, _)| widget == id))
+                        });
                 let mut selected = *selected;
                 let position = [pointer.x, pointer.y];
                 if self.last_pointer.is_some_and(|last| last != position) && hovered.is_some() {
                     selected = hovered;
                 }
                 self.last_pointer = Some(position);
-                let clicked = click_thumbnail(&mut self.pressed_slot, hovered, pointer);
                 if let Some(slot) = selected {
                     for key in [Key::Left, Key::Right, Key::Up, Key::Down] {
                         if pressed(key) {
@@ -162,21 +167,15 @@ impl PictureGallery {
                         }
                     }
                 }
-                for (slot, entry) in self.slots.iter().enumerate() {
-                    if let Some((id, _)) = entry {
-                        let overlay = if Some(slot) == selected {
-                            self.mask.clone()
-                        } else {
-                            UiVisual::None
-                        };
-                        self.preview.set_overlay(*id, overlay);
-                    }
-                }
-                if let Some(node) = self.preview.find_mut("StaticInfo") {
-                    node.caption = selected
-                        .and_then(|slot| self.slots[slot])
-                        .map(|(_, index)| self.catalog.picture_previews[index].description.clone());
-                }
+                let entry = selected.and_then(|slot| self.slots[slot]);
+                prepare_thumbnail_selection(
+                    &mut self.preview,
+                    widgets,
+                    entry.map(|(widget, _)| widget),
+                    &self.mask,
+                    entry
+                        .map(|(_, index)| self.catalog.picture_previews[index].description.clone()),
+                );
                 self.screen = Screen::Preview(selected);
                 let events = self.preview.render(ui, origin, scale, pointer);
                 if let Some(id) = events.iter().find_map(|event| match event {
@@ -185,14 +184,22 @@ impl PictureGallery {
                 }) {
                     play_button_click(&self.preview_layout, id, service);
                     self.screen = Screen::Closed;
-                } else if let Some((_, index)) = (if pressed(Key::Enter) {
-                    selected
                 } else {
-                    clicked
-                })
-                .and_then(|slot| self.slots[slot])
-                {
-                    self.show_picture(index);
+                    let index = if pressed(Key::Enter) {
+                        entry.map(|(_, index)| index)
+                    } else {
+                        events.iter().find_map(|event| match event {
+                            UiEvent::Clicked { id, .. } => self
+                                .slots
+                                .iter()
+                                .flatten()
+                                .find_map(|&(widget, index)| (widget == *id).then_some(index)),
+                            _ => None,
+                        })
+                    };
+                    if let Some(index) = index {
+                        self.show_picture(index);
+                    }
                 }
             }
             Screen::Viewer { index, image } => {
@@ -262,20 +269,6 @@ fn picture_path(file: &str) -> String {
     format!("/gamedata/ui/picture/{file}")
 }
 
-fn click_thumbnail(
-    pressed: &mut Option<usize>,
-    hovered: Option<usize>,
-    pointer: UiPointer,
-) -> Option<usize> {
-    if pointer.clicked {
-        *pressed = hovered;
-    }
-    if pointer.down {
-        return None;
-    }
-    pressed.take().filter(|&slot| hovered == Some(slot))
-}
-
 fn preview_slot(slots: &ThumbnailSlots, cursor: usize) -> Option<usize> {
     slots
         .get(cursor)
@@ -328,6 +321,11 @@ fn build_preview(
                 set_node_sprite(&mut tree, layout, &name, 0, "biaoti20", thumbnail),
                 "missing thumbnail art biaoti20/{thumbnail}"
             );
+            tree.node_mut(id).unwrap().kind = ControlKind::Button {
+                selected: false,
+                hover_sound: None,
+                click_sound: None,
+            };
             *entry = Some((id, index));
         } else {
             tree.set_visible(id, false);
@@ -359,25 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn picture_gallery_thumbnail_activates_on_release_over_the_pressed_slot() {
-        let mut pressed = None;
-        let down = UiPointer::new([0., 0.], true, true);
-        let up = UiPointer::default();
-        assert_eq!(click_thumbnail(&mut pressed, Some(2), down), None);
-        assert_eq!(click_thumbnail(&mut pressed, Some(3), up), None);
-        assert_eq!(click_thumbnail(&mut pressed, Some(2), up), None);
-        assert_eq!(click_thumbnail(&mut pressed, Some(2), down), None);
-        assert_eq!(click_thumbnail(&mut pressed, Some(2), up), Some(2));
-    }
-
-    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_picture_gallery_binds_archived_art_and_authored_windows() {
         use crate::{
             loaders::cegui::ui_layout_handle::UiLayoutHandle,
             openpal4::object_blend::tests::eft_fixture_loader,
         };
-        use radiance_scripting::services::ImguiTextureCache;
+        use radiance_scripting::services::{ImguiTextureCache, ui_host_recording::RecordingUiHost};
         use std::{cell::RefCell, path::PathBuf};
 
         let data = PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
@@ -398,7 +384,7 @@ mod tests {
         let preview =
             UiLayoutHandle::try_create(loader.vfs(), PREVIEW_LAYOUT, cache.clone()).unwrap();
         let viewer = UiLayoutHandle::try_create(loader.vfs(), VIEWER_LAYOUT, cache).unwrap();
-        let (tree, slots, mask) = build_preview(&preview, &catalog).unwrap();
+        let (mut tree, slots, mask) = build_preview(&preview, &catalog).unwrap();
         assert!(!mask.is_empty());
         assert!(!tree.find("StaticInfo").unwrap().visible);
         assert_eq!(catalog.picture_previews.len(), 10);
@@ -427,6 +413,35 @@ mod tests {
         );
         for name in ["BtnLeft", "BtnRight", "BtnClose", "shangkuang"] {
             assert!(viewer.find(name).is_some(), "{name}");
+        }
+
+        let (_, ui) = RecordingUiHost::create();
+        let (first, _) = slots[0].unwrap();
+        let (second, _) = slots[1].unwrap();
+        for (origin, scale) in [([0., 0.], 1.), ([100., 0.], 1.5)] {
+            let center = |id| {
+                let rect = tree.screen_rect(id, origin, scale).unwrap();
+                [rect.x + rect.width / 2., rect.y + rect.height / 2.]
+            };
+            let a = center(first);
+            let b = center(second);
+            let clicks = |tree: &mut UiTree, pos, down, clicked| {
+                tree.render(&ui, origin, scale, UiPointer::new(pos, down, clicked))
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        UiEvent::Clicked { id, .. } => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(clicks(&mut tree, a, true, true).is_empty());
+            assert!(clicks(&mut tree, b, false, false).is_empty());
+            assert!(clicks(&mut tree, a, false, false).is_empty());
+            assert!(clicks(&mut tree, a, true, true).is_empty());
+            tree.reset_pointer();
+            assert!(clicks(&mut tree, a, false, false).is_empty());
+            assert!(clicks(&mut tree, a, true, true).is_empty());
+            assert_eq!(clicks(&mut tree, a, false, false), [first]);
         }
     }
 }

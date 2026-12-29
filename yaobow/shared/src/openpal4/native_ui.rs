@@ -109,6 +109,12 @@ impl<'a> NativePainter<'a> {
         );
     }
 
+    pub fn mask_gauge(self, bounds: Rect, fraction: f32) {
+        let [left, top] = self.point(bounds.x + bounds.w * fraction.clamp(0., 1.), bounds.y);
+        let [right, bottom] = self.point(bounds.x + bounds.w, bounds.y + bounds.h);
+        self.ui.fill_rect(left, top, right, bottom, 0., 0., 0., 1.);
+    }
+
     fn point(self, x: f32, y: f32) -> [f32; 2] {
         [
             self.origin[0] + x * self.scale,
@@ -174,6 +180,48 @@ impl<'a> NativePainter<'a> {
                 gray,
                 &text,
             );
+        });
+    }
+}
+
+pub(super) struct NativeAuthoredLabel {
+    pub bounds: Rect,
+    font: i32,
+    alignment: f32,
+    color: [f32; 4],
+}
+
+impl NativeAuthoredLabel {
+    pub fn from_layout(art: &NativeLayout, name: &str) -> Self {
+        Self {
+            bounds: art.rect(name),
+            font: i32::from(art.property(name, "Font") != "systemBold"),
+            alignment: match art.property(name, "HorzFormatting").as_str() {
+                "RightAligned" => 1.,
+                "HorzCentred" => 0.5,
+                _ => 0.,
+            },
+            color: std::array::from_fn(|i| art.color(name, i as i32)),
+        }
+    }
+
+    pub fn paint(&self, painter: NativePainter<'_>, text: String) {
+        let Self {
+            bounds,
+            font,
+            alignment,
+            color: [r, g, b, a],
+        } = *self;
+        if bounds.w <= 0. || bounds.h <= 0. {
+            return;
+        }
+        let width = painter.ui.text_width_native(font, 13., &text);
+        let x = bounds.x + ((bounds.w - width) * alignment).max(0.);
+        painter.clipped(bounds, move |painter| {
+            let [x, y] = painter.point(x, bounds.y);
+            painter
+                .ui
+                .text_at_native(font, x, y, 13. * painter.scale, 0., 0., r, g, b, a, &text);
         });
     }
 }

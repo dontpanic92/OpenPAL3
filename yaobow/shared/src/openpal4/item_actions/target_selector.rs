@@ -1,13 +1,10 @@
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
-};
+use radiance::ui::{UiEvent, UiNodeInspection, UiRect, UiTree};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::build_ui_tree;
 
-use super::{ActionCursor, IPal4MenuState, NativeLayout, NativePainter, Rect};
+use super::{ActionCursor, IPal4MenuState, MenuFrameContext, NativeLayout, Rect};
 
 pub(super) enum TargetAction {
     Close,
@@ -85,18 +82,47 @@ impl TargetSelector {
 
     pub(super) fn paint(
         &mut self,
-        ui: &ComRc<IUiHost>,
+        context: MenuFrameContext<'_>,
         game: &ComRc<IPal4MenuState>,
         item: i32,
         cursor: &mut ActionCursor,
-        [ox, oy]: [f32; 2],
-        scale: f32,
-        pointer: UiPointer,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> Option<TargetAction> {
+        let MenuFrameContext {
+            ui,
+            origin,
+            scale,
+            pointer,
+            ..
+        } = context;
         let layout = TargetLayout::new(&self.art, game);
         let moved = cursor.move_pointer(pointer.x, pointer.y);
-        let painter = NativePainter::new(ui, [ox, oy], scale);
+        let painter = context.painter();
+        let meters: Vec<_> = (0..4)
+            .filter(|&role| layout.present[role])
+            .flat_map(|role| {
+                [
+                    ("StaticHp", 1, 2, "ImgHp"),
+                    ("StaticRage", 16, 17, "ImgRage"),
+                    ("StaticMp", 3, 4, "ImgMp"),
+                ]
+                .map(|(label, field, max, gauge)| {
+                    let current = game.member_value(role as i32, field);
+                    let maximum = game.member_value(role as i32, max);
+                    let fraction = if maximum > 0 {
+                        current as f32 / maximum as f32
+                    } else {
+                        0.
+                    };
+                    (
+                        layout.rect(&format!("{label}{role}")),
+                        format!("{current}/{maximum}"),
+                        layout.rect(&format!("{gauge}{role}")),
+                        fraction,
+                    )
+                })
+            })
+            .collect();
         for role in 0..4 {
             if layout.present[role]
                 && (moved || pointer.clicked)
@@ -128,17 +154,8 @@ impl TargetSelector {
                     && (0..4).contains(&cursor.focus)
                     && node.name == format!("BtnRole{}", cursor.focus);
             }
-            let (frame, frame_events) = tree.update_frame(
-                ui,
-                [ox, oy],
-                [scale; 2],
-                UiPointer {
-                    x: ox + pointer.x * scale,
-                    y: oy + pointer.y * scale,
-                    ..pointer
-                },
-                None,
-            );
+            let (frame, frame_events) =
+                tree.update_frame(ui, origin, [scale; 2], context.screen_pointer(), None);
             if let Some(nodes) = inspection {
                 *nodes = tree.inspect_frame(&frame);
             }
@@ -150,40 +167,9 @@ impl TargetSelector {
             tree.paint_frame(ui, &frame);
             events = frame_events;
         }
-        for role in 0..4 {
-            if !layout.present[role] {
-                continue;
-            }
-            for (label, field, max, gauge) in [
-                ("StaticHp", 1, 2, "ImgHp"),
-                ("StaticRage", 16, 17, "ImgRage"),
-                ("StaticMp", 3, 4, "ImgMp"),
-            ] {
-                let current = game.member_value(role as i32, field);
-                let maximum = game.member_value(role as i32, max);
-                painter.label(
-                    layout.rect(&format!("{label}{role}")),
-                    &format!("{current}/{maximum}"),
-                    0.,
-                    false,
-                );
-                let r = layout.rect(&format!("{gauge}{role}"));
-                let fraction = if maximum <= 0 {
-                    0.
-                } else {
-                    (current as f32 / maximum as f32).clamp(0., 1.)
-                };
-                ui.fill_rect(
-                    ox + (r.x + r.w * fraction) * scale,
-                    oy + r.y * scale,
-                    ox + (r.x + r.w) * scale,
-                    oy + (r.y + r.h) * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                );
-            }
+        for (label, caption, gauge, fraction) in meters {
+            painter.label(label, &caption, 0., false);
+            painter.mask_gauge(gauge, fraction);
         }
         if !pointer.released {
             return None;

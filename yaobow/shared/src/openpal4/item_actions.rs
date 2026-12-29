@@ -17,7 +17,7 @@ use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     inventory_list::InventoryLayers,
-    native_ui::{MenuFrameContext, NativeLayout, NativePainter, Rect, Sprite, confirmation_text},
+    native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
     ui_action::ui_action,
 };
 
@@ -367,7 +367,23 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         press: bool,
         release: bool,
     ) {
-        self.paint_inspected(ui, ox, oy, scale, x, y, down, press, release, None);
+        self.paint_inspected(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            None,
+        );
     }
 }
 
@@ -387,47 +403,39 @@ impl Pal4ItemActions {
             _ => "Item action feedback",
         };
         let nodes = inspection.map(|layers| &mut layers.modal.insert((name, Vec::new())).1);
-        let [ox, oy] = frame.origin;
-        let pointer = frame.pointer;
-        self.paint_inspected(
-            frame.ui.clone(),
-            ox,
-            oy,
-            frame.scale,
-            pointer.x,
-            pointer.y,
-            pointer.down,
-            pointer.clicked,
-            pointer.released,
-            nodes,
-        );
+        self.paint_inspected(frame, nodes);
         Some(name)
     }
 
     fn paint_inspected(
         &self,
-        ui: ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        context: MenuFrameContext<'_>,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer:
+                UiPointer {
+                    x,
+                    y,
+                    clicked: press,
+                    released: release,
+                    ..
+                },
+            ..
+        } = context;
         let mut state = self.state.borrow_mut();
         let mode = state.mode;
         if mode == 0 {
-            let painter = NativePainter::new(&ui, [ox, oy], scale);
+            let painter = context.painter();
             let panel = Rect {
                 x: state.x,
                 y: state.y,
                 w: 76.,
                 h: 66.,
             };
-            painter.visual(&self.art.borrow().popup_panel, panel);
             let moved = state.cursor.move_pointer(x, y);
             let buttons = [self.enabled(&state), self.game.can_discard(state.item)];
             let rects = [0, 1].map(|i| Rect {
@@ -442,17 +450,10 @@ impl Pal4ItemActions {
                 node.enabled = enabled;
             }
             let (frame, events) = tree.update_frame(
-                &ui,
-                [ox, oy],
+                ui,
+                context.origin,
                 [scale; 2],
-                UiPointer {
-                    x: ox + x * scale,
-                    y: oy + y * scale,
-                    down,
-                    clicked: press,
-                    released: release,
-                    ..UiPointer::default()
-                },
+                context.screen_pointer(),
                 None,
             );
             let controls = [0, 1].map(|i| frame.root_control_state(&tree.roots()[i]));
@@ -469,6 +470,8 @@ impl Pal4ItemActions {
                 }
             }
             drop(tree);
+            let art = self.art.borrow();
+            painter.visual(&art.popup_panel, panel);
             for (i, (r, control)) in rects.into_iter().zip(controls).enumerate() {
                 let image = if !control.enabled || control.pressed {
                     2
@@ -477,7 +480,6 @@ impl Pal4ItemActions {
                 } else {
                     0
                 };
-                let art = self.art.borrow();
                 if art.buttons.len() == 3 {
                     painter.sprite(&art.buttons[image], r);
                 }
@@ -499,6 +501,7 @@ impl Pal4ItemActions {
                     true,
                 );
             }
+            drop(art);
             if release {
                 for event in events {
                     if let UiEvent::Clicked { id, .. } = event {
@@ -518,20 +521,10 @@ impl Pal4ItemActions {
             }
         } else if mode == 1 {
             let action = self.targets.borrow_mut().paint(
-                &ui,
+                context,
                 &self.game,
                 state.item,
                 &mut state.cursor,
-                [ox, oy],
-                scale,
-                UiPointer {
-                    x,
-                    y,
-                    down,
-                    clicked: press,
-                    released: release,
-                    ..UiPointer::default()
-                },
                 inspection,
             );
             match action {
@@ -549,20 +542,12 @@ impl Pal4ItemActions {
             } else {
                 DialogButtons::YesNo
             };
-            let pointer = UiPointer {
-                x: ox + x * scale,
-                y: oy + y * scale,
-                down,
-                clicked: press,
-                released: release,
-                ..UiPointer::default()
-            };
             let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
                 dialogs.get_mut(buttons).run_pointer_frame_inspected(
-                    &ui,
+                    ui,
                     [ox + dx * scale, oy + dy * scale],
                     scale,
-                    pointer,
+                    context.screen_pointer(),
                     inspection,
                 )
             });
@@ -573,7 +558,7 @@ impl Pal4ItemActions {
                 h: 37.,
             };
             if mode == 3 {
-                Self::message(&ui, text, &state.message, ox, oy, scale);
+                Self::message(ui, text, &state.message, ox, oy, scale);
             } else {
                 let prefix = if state.tab == 1 {
                     "确定要丢弃所有"
@@ -581,7 +566,7 @@ impl Pal4ItemActions {
                     "确定要丢弃"
                 };
                 confirmation_text(
-                    &ui,
+                    ui,
                     text,
                     prefix,
                     self.game.item_name(state.item),
@@ -870,15 +855,19 @@ mod tests {
         let [x, y] = target("BtnRole2");
         let mut nodes = Vec::new();
         panel.paint_inspected(
-            ui.clone(),
-            20.,
-            30.,
-            1.5,
-            x,
-            y,
-            true,
-            true,
-            false,
+            MenuFrameContext {
+                ui: &ui,
+                origin: [20., 30.],
+                scale: 1.5,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down: true,
+                    clicked: true,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
             Some(&mut nodes),
         );
         let role = nodes.iter().find(|node| node.name == "BtnRole2").unwrap();

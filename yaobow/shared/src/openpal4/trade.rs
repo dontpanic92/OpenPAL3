@@ -200,6 +200,91 @@ struct SpinTarget {
     delta: i32,
 }
 
+struct SpinRow {
+    row: usize,
+    id: i32,
+    bounds: UiRect,
+    quantity: i32,
+    limit: i32,
+}
+
+impl SpinRow {
+    fn cells(&self) -> [UiRect; 3] {
+        let width = self.bounds.width * 0.08;
+        let left = self.bounds.x + self.bounds.width * 0.73;
+        std::array::from_fn(|column| {
+            UiRect::new(
+                left + column as f32 * width,
+                self.bounds.y,
+                width,
+                self.bounds.height,
+            )
+        })
+    }
+
+    fn enabled(&self) -> [bool; 3] {
+        [self.quantity > 0, true, self.quantity < self.limit]
+    }
+
+    fn target_at(&self, pointer: UiPointer) -> Option<SpinTarget> {
+        self.cells()
+            .into_iter()
+            .zip(self.enabled())
+            .zip([-1, 0, 1])
+            .find_map(|((cell, enabled), delta)| {
+                (enabled && delta != 0 && pointer.over(cell)).then_some(SpinTarget {
+                    row: self.row,
+                    id: self.id,
+                    delta,
+                })
+            })
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>, scale: f32, hovered: Option<SpinTarget>) {
+        let quantity = self.quantity.to_string();
+        for (column, ((cell, enabled), label)) in self
+            .cells()
+            .into_iter()
+            .zip(self.enabled())
+            .zip(["-", &quantity, "+"])
+            .enumerate()
+        {
+            if hovered
+                == Some(SpinTarget {
+                    row: self.row,
+                    id: self.id,
+                    delta: column as i32 - 1,
+                })
+            {
+                ui.fill_rect(
+                    cell.x,
+                    cell.y,
+                    cell.x + cell.width,
+                    cell.y + cell.height,
+                    1.,
+                    1.,
+                    1.,
+                    0.2,
+                );
+            }
+            let shade = if enabled { 1. } else { 0.5 };
+            ui.text_at_native(
+                0,
+                cell.x + 5. * scale,
+                cell.y + 3. * scale,
+                13. * scale,
+                cell.width,
+                0.,
+                shade,
+                shade,
+                shade,
+                1.,
+                label,
+            );
+        }
+    }
+}
+
 struct HeldSpin {
     target: SpinTarget,
     delay: Option<f32>,
@@ -937,12 +1022,21 @@ impl TradeWindow {
         let (frame, events) = self
             .child
             .update_frame(ui, origin, [scale; 2], child_pointer, None);
+        let spins = if property_mode {
+            self.prepare_spins(&frame, mode, &entries, session.state())
+        } else {
+            Vec::new()
+        };
+        let spin_hover = spins.iter().find_map(|row| row.target_at(child_pointer));
         for event in &events {
             if let UiEvent::SoundRequested { sound_id } = event {
                 ui.play_sound(*sound_id);
             }
         }
         self.child.paint_frame(ui, &frame);
+        for spin in &spins {
+            spin.paint(ui, scale, spin_hover);
+        }
         if child_pointer.clicked
             && self
                 .child
@@ -951,19 +1045,6 @@ impl TradeWindow {
         {
             self.arrow_focus = None;
         }
-        let spin_hover = property_mode
-            .then(|| {
-                self.draw_spins(
-                    ui,
-                    &frame,
-                    scale,
-                    child_pointer,
-                    mode,
-                    &entries,
-                    session.state(),
-                )
-            })
-            .flatten();
         if dialog_was_open {
             if let Some(yes) = self.draw_dialog(ui, screen, scale, pointer, key, &catalog) {
                 self.answer_dialog(yes, &catalog, session.state_mut(), globals);
@@ -1070,59 +1151,26 @@ impl TradeWindow {
         None
     }
 
-    fn draw_spins(
+    fn prepare_spins(
         &self,
-        ui: &ComRc<IUiHost>,
         frame: &UiTreeFrame,
-        scale: f32,
-        pointer: UiPointer,
         mode: TradeList,
         entries: &[(i32, Option<u64>, usize)],
         state: &Pal4PersistentState,
-    ) -> Option<SpinTarget> {
-        let mut hovered = None;
-        for (row, rect) in frame.list_box_rows(self.list_id) {
-            let (id, _, _) = entries[row];
-            let quantity = self.quantity(id);
-            let limit = quantity_limit(mode, state, id);
-            let width = rect.width * 0.08;
-            let left = rect.x + rect.width * 0.73;
-            for (column, label, enabled, delta) in [
-                (0., "-", quantity > 0, -1),
-                (1., &quantity.to_string(), true, 0),
-                (2., "+", quantity < limit, 1),
-            ] {
-                let cell = UiRect::new(left + column * width, rect.y, width, rect.height);
-                if enabled && delta != 0 && cell.contains(pointer.x, pointer.y) {
-                    ui.fill_rect(
-                        cell.x,
-                        cell.y,
-                        cell.x + width,
-                        cell.y + cell.height,
-                        1.,
-                        1.,
-                        1.,
-                        0.2,
-                    );
-                    hovered = Some(SpinTarget { row, id, delta });
+    ) -> Vec<SpinRow> {
+        frame
+            .list_box_rows(self.list_id)
+            .map(|(row, bounds)| {
+                let (id, _, _) = entries[row];
+                SpinRow {
+                    row,
+                    id,
+                    bounds,
+                    quantity: self.quantity(id),
+                    limit: quantity_limit(mode, state, id),
                 }
-                let shade = if enabled { 1. } else { 0.5 };
-                ui.text_at_native(
-                    0,
-                    cell.x + 5. * scale,
-                    cell.y + 3. * scale,
-                    13. * scale,
-                    width,
-                    0.,
-                    shade,
-                    shade,
-                    shade,
-                    1.,
-                    label,
-                );
-            }
-        }
-        hovered
+            })
+            .collect()
     }
 }
 
