@@ -1,6 +1,11 @@
-use super::native_ui::Rect;
+use radiance::ui::UiNode;
+
+use super::native_ui::{Rect, paint_region};
 
 const ROW_HEIGHT: f32 = 27.;
+pub(super) const LIST_BODY: u32 = 0;
+pub(super) const LIST_HEADER: u32 = 9;
+pub(super) const LIST_SCROLLBAR: u32 = 10;
 
 #[derive(Clone, Copy)]
 pub(super) struct InventoryListLayout {
@@ -15,6 +20,38 @@ pub(super) struct InventoryListLayout {
 }
 
 impl InventoryListLayout {
+    pub(super) fn paint_bounds(self) -> [(u32, Rect); 3] {
+        [
+            (LIST_HEADER, self.header),
+            (LIST_BODY, self.paint_clip),
+            (
+                LIST_SCROLLBAR,
+                Rect {
+                    h: self.bounds.h,
+                    ..self.up
+                },
+            ),
+        ]
+    }
+
+    pub(super) fn paint_nodes(self) -> [UiNode; 3] {
+        let [
+            (header, header_bounds),
+            (body, body_bounds),
+            (bar, bar_bounds),
+        ] = self.paint_bounds();
+        let mut header = paint_region(header, "InventoryListHeader", header_bounds);
+        // The separator extends below the clipped column headings.
+        header.clip_custom_paint = false;
+        let mut scrollbar = paint_region(bar, "InventoryListScrollbar", bar_bounds);
+        scrollbar.clip_custom_paint = false;
+        [
+            header,
+            paint_region(body, "InventoryListContent", body_bounds),
+            scrollbar,
+        ]
+    }
+
     pub(super) fn new(bounds: Rect) -> Self {
         let activation = Rect {
             x: bounds.x + 2.,

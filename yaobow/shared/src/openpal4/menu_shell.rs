@@ -6,7 +6,10 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
+    ui::{
+        ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame,
+        UiVisual,
+    },
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -18,15 +21,15 @@ use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
     game_menu::menu_toolbar::TAB_NAMES,
     inventory_layout::{
-        InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
+        InventoryListFrame, InventoryListLayout, LIST_BODY, LIST_HEADER, LIST_SCROLLBAR,
+        ScrollbarGeometry, legacy_text_cells,
     },
     menu_preview::PreviewGesture,
     native_ui::{
         ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
         NativeAuthoredLabel, NativeLayout, NativePainter, NativeTable, Rect, Sprite, bitmap_level,
-        hit_button,
+        hit_button, paint_region,
     },
-    ui_action::ui_action,
 };
 
 const STATUS_NAMES: [&str; 12] = [
@@ -44,6 +47,69 @@ const STATUS_NAMES: [&str; 12] = [
     "renwuanniu3d3",
 ];
 const ROLES: [&str; 4] = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
+const EQUIPMENT_SLOTS: [&str; 6] = [
+    "ImageRoleEquip1",
+    "ImageRoleEquip4",
+    "ImageRoleEquip2",
+    "ImageRoleEquip3",
+    "ImageRoleEquip5",
+    "ImageRoleEquip6",
+];
+const LEVEL_LABEL: u32 = 4;
+const FIRST_STAT: u32 = 5;
+const FIRST_SLOT: u32 = 15;
+
+struct EquipmentStats {
+    role: i32,
+    level: i32,
+    portrait_tint: [f32; 3],
+    values: [(String, i32); 10],
+    equipped: [Option<String>; 6],
+}
+
+struct InventoryCell {
+    name: String,
+    value: String,
+    gray: f32,
+}
+
+pub(super) struct InventoryRowsPaint {
+    chrome: ListChrome,
+    headers: [Sprite; 2],
+    fractions: [f32; 2],
+    cells: Vec<Option<InventoryCell>>,
+}
+
+fn equipment_stats_tree(art: &NativeLayout) -> UiTree {
+    let mut nodes = Vec::new();
+    for role in 0..4 {
+        let name = format!("ImgRole{role}");
+        let mut node = paint_region(role, "EquipmentPortrait", art.rect(&name));
+        node.clip_custom_paint = false;
+        nodes.push(node);
+    }
+    let mut level = paint_region(LEVEL_LABEL, "EquipmentLevel", art.rect("StaticLevel"));
+    level.clip_custom_paint = false;
+    nodes.push(level);
+    for index in 0..10 {
+        let name = format!("StaticAttr{}", index + 1);
+        nodes.push(paint_region(FIRST_STAT + index, &name, art.rect(&name)));
+    }
+    for (index, name) in EQUIPMENT_SLOTS.into_iter().enumerate() {
+        let r = art.rect(name);
+        nodes.push(paint_region(
+            FIRST_SLOT + index as u32,
+            &format!("EquipmentSlotName{index}"),
+            Rect {
+                x: r.x + 24.,
+                y: r.y + 4.,
+                w: r.w - 24.,
+                h: r.h - 4.,
+            },
+        ));
+    }
+    UiTree::from_roots(nodes)
+}
 const ELEMENTS: [&str; 5] = [
     "RoleWater",
     "RoleFire",
@@ -259,6 +325,7 @@ pub(crate) struct Pal4MenuShell {
     property_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_portraits: RefCell<Vec<Sprite>>,
+    equipment_stats: RefCell<UiTree>,
     preview: RefCell<PreviewGesture>,
     saved: RefCell<(Vec<i32>, Vec<i32>, i32, i32)>,
     scroll: RefCell<InventoryScrollbar>,
@@ -291,6 +358,7 @@ impl Pal4MenuShell {
             property_list: RefCell::new(None),
             equipment_list: RefCell::new(None),
             equipment_portraits: RefCell::new(Vec::new()),
+            equipment_stats: RefCell::new(UiTree::from_roots(Vec::new())),
             preview: RefCell::default(),
             saved: RefCell::new((Vec::new(), Vec::new(), 0, 0)),
             scroll: RefCell::new(InventoryScrollbar::new()),
@@ -298,8 +366,34 @@ impl Pal4MenuShell {
         })
     }
 
-    fn equipment_art(&self) -> NativeLayout {
-        NativeLayout(self.equipment_list.borrow().clone())
+    fn prepare_equipment_stats(&self, role: i32, detail: i32, retained: bool) -> EquipmentStats {
+        let level = self.game.member_value(role, 0);
+        let required = self.game.equipment_level_limit(role, detail);
+        let portrait_tint = if detail > 0 && (required <= 0 || level < required) {
+            [147. / 255., 185. / 255., 222. / 255.]
+        } else {
+            [1.; 3]
+        };
+        EquipmentStats {
+            role,
+            level,
+            portrait_tint,
+            values: std::array::from_fn(|index| {
+                let i = index as i32;
+                let field = if i < 5 { i + 5 } else { i + 6 };
+                let base = format!(" {}", self.game.member_value(role, field));
+                let delta = if retained {
+                    0
+                } else {
+                    self.game.equipment_comparison_delta(role, detail, field)
+                };
+                (base, delta)
+            }),
+            equipped: std::array::from_fn(|index| {
+                let id = self.game.equipped_item(role, index as i32);
+                (id > 0).then(|| self.game.item_name(id).to_owned())
+            }),
+        }
     }
 
     fn resource(&self, role: i32, current: i32, max: i32) -> String {
@@ -358,17 +452,7 @@ impl Pal4MenuShell {
         }
     }
 
-    fn paint_item_cells(
-        &self,
-        ui: &ComRc<IUiHost>,
-        tab: i32,
-        role: i32,
-        id: i32,
-        quantity: i32,
-        origin: [f32; 2],
-        scale: f32,
-        cells: [Rect; 2],
-    ) {
+    fn prepare_cell(&self, tab: i32, role: i32, id: i32, quantity: i32) -> InventoryCell {
         let level = if tab == 2 {
             self.game.equipment_level_limit(role, id)
         } else {
@@ -386,127 +470,149 @@ impl Pal4MenuShell {
         } else {
             "--".into()
         };
-        let [ox, oy] = origin;
-        let name = self.game.item_name(id).to_owned();
-        for (bounds, text) in cells.into_iter().zip([name, value]) {
-            let paint_ui = ui.clone();
-            ui.clip_rect(
-                ox + bounds.x * scale,
-                oy + bounds.y * scale,
-                ox + (bounds.x + bounds.w) * scale,
-                oy + (bounds.y + bounds.h) * scale,
-                ui_action(move || {
-                    paint_ui.text_at_native(
-                        1,
-                        ox + (bounds.x + 7.) * scale,
-                        oy + (bounds.y + 6.) * scale,
-                        13. * scale,
-                        0.,
-                        0.,
-                        gray,
-                        gray,
-                        gray,
-                        1.,
-                        &text,
-                    )
-                }),
-            );
+        InventoryCell {
+            name: self.game.item_name(id).to_owned(),
+            value,
+            gray,
         }
     }
 
-    pub(super) fn paint_rows(
+    pub(super) fn prepare_rows(
         &self,
-        ui: &ComRc<IUiHost>,
         tab: i32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        frame: InventoryListFrame,
-        selected: i32,
-        hovered: i32,
-        scroll_visuals: InventoryScrollbarVisuals,
         role: i32,
-    ) {
+        frame: &InventoryListFrame,
+    ) -> InventoryRowsPaint {
         let (chrome, headers) = if tab == 1 {
             self.property_rows.borrow().clone()
         } else {
             self.equipment_rows.borrow().clone()
         };
-        let InventoryListFrame {
-            layout,
-            scrollbar,
-            rows,
-            ..
-        } = frame;
-        let list = layout.bounds;
-        let header = layout.header;
-        let body = layout.paint_clip;
-        let column0 =
-            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
-        let column1 =
-            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
-        let painter = NativePainter::new(ui, [ox, oy], scale);
-        let table = NativeTable {
-            columns: [column0, column1],
-        };
-        table.paint_header(
-            painter,
-            &chrome,
-            header,
-            Rect {
-                x: body.x,
-                y: body.y - 4.,
-                w: body.w,
-                h: 4.,
-            },
-            [(&headers[0], 37.), (&headers[1], 37.)],
-            true,
-        );
-        table.paint_body(painter, &chrome, body, |painter, chrome| {
-            for row in &rows {
-                chrome.paint_separator(painter, body, row.separator_y);
-            }
-            for row in &rows {
-                chrome.paint_brushes(
-                    painter,
-                    row.paint,
-                    selected == row.index,
-                    hovered == row.index,
-                    false,
+        InventoryRowsPaint {
+            chrome,
+            headers,
+            fractions: if tab == 1 { [0.5, 0.4] } else { [0.6, 0.35] },
+            cells: frame
+                .rows
+                .iter()
+                .map(|row| {
+                    row.cell
+                        .filter(|&(id, _)| id > 0)
+                        .map(|(id, quantity)| self.prepare_cell(tab, role, id, quantity))
+                })
+                .collect(),
+        }
+    }
+}
+
+impl InventoryCell {
+    fn paint(&self, painter: NativePainter<'_>, cells: [Rect; 2]) {
+        let gray = self.gray;
+        for (bounds, text) in cells.into_iter().zip([&self.name, &self.value]) {
+            painter.clipped(bounds, |painter| {
+                painter.font_label(
+                    [bounds.x + 7., bounds.y + 6.],
+                    0.,
+                    1,
+                    [gray, gray, gray, 1.],
+                    text,
                 );
-                if let Some((id, quantity)) = row.cell.filter(|cell| cell.0 > 0) {
-                    self.paint_item_cells(
+            });
+        }
+    }
+}
+
+impl InventoryRowsPaint {
+    pub(super) fn paint(
+        &self,
+        ui: &ComRc<IUiHost>,
+        tree: &UiTree,
+        resolved: &UiTreeFrame,
+        frame: &InventoryListFrame,
+        selected: i32,
+        hovered: i32,
+        scroll_visuals: InventoryScrollbarVisuals,
+    ) {
+        let Self {
+            chrome,
+            headers,
+            fractions,
+            cells,
+        } = self;
+        let body = frame.layout.paint_clip;
+        tree.paint_frame_with(ui, resolved, &|_, ctx| {
+            let scale = ctx.scale[0];
+            let width = frame.layout.bounds.w * scale;
+            let columns =
+                fractions.map(|fraction| ui.pixel_aligned_native(width * fraction) / scale);
+            let table = NativeTable { columns };
+            let painter = NativePainter::for_node(ui, ctx);
+            let [w, h] = ctx.logical_size;
+            let bounds = Rect {
+                w,
+                h,
+                ..Rect::default()
+            };
+            match ctx.id {
+                LIST_HEADER => table.paint_header(
+                    painter,
+                    chrome,
+                    bounds,
+                    Rect {
+                        h: 4.,
+                        y: body.y - 4.,
+                        ..body
+                    }
+                    .relative_to(frame.layout.header),
+                    [(&headers[0], 37.), (&headers[1], 37.)],
+                    true,
+                ),
+                LIST_BODY => {
+                    table.paint_columns(painter, chrome, bounds);
+                    for row in &frame.rows {
+                        chrome.paint_separator(painter, bounds, row.separator_y - body.y);
+                    }
+                    for (row, cell) in frame.rows.iter().zip(cells) {
+                        chrome.paint_brushes(
+                            painter,
+                            row.paint.relative_to(body),
+                            selected == row.index,
+                            hovered == row.index,
+                            false,
+                        );
+                        if let Some(cell) = cell {
+                            cell.paint(
+                                painter,
+                                row.text_cells(columns).map(|cell| cell.relative_to(body)),
+                            );
+                        }
+                    }
+                }
+                LIST_SCROLLBAR => {
+                    let ScrollbarGeometry {
+                        up,
+                        down,
+                        track,
+                        thumb,
+                        ..
+                    } = frame.scrollbar;
+                    let origin = [ctx.bounds.x, ctx.bounds.y];
+                    painter.sprite(&chrome.track, track.relative_to(up));
+                    painter.sprite(&chrome.up[scroll_visuals.up], up.relative_to(up));
+                    painter.sprite(&chrome.down[scroll_visuals.down], down.relative_to(up));
+                    chrome.draw_thumb(
                         ui,
-                        tab,
-                        role,
-                        id,
-                        quantity,
-                        [ox, oy],
+                        thumb.relative_to(up),
+                        2.,
+                        scroll_visuals.thumb_highlighted,
+                        origin[0],
+                        origin[1],
                         scale,
-                        row.text_cells([column0, column1]),
                     );
                 }
+                _ => {}
             }
         });
-        let ScrollbarGeometry {
-            up,
-            down: bottom,
-            track,
-            thumb,
-            ..
-        } = scrollbar;
-        chrome.track.draw(ui, track, ox, oy, scale);
-        chrome.up[scroll_visuals.up].draw(ui, up, ox, oy, scale);
-        chrome.down[scroll_visuals.down].draw(ui, bottom, ox, oy, scale);
-        chrome.draw_thumb(
-            ui,
-            thumb,
-            2.,
-            scroll_visuals.thumb_highlighted,
-            ox,
-            oy,
-            scale,
-        );
     }
 }
 
@@ -1001,14 +1107,8 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         first_width: f32,
         second_width: f32,
     ) {
-        self.paint_item_cells(
-            &ui,
-            tab,
-            role,
-            id,
-            quantity,
-            [ox, oy],
-            scale,
+        self.prepare_cell(tab, role, id, quantity).paint(
+            NativePainter::new(&ui, [ox, oy], scale),
             legacy_text_cells(x, y, [first_width, second_width]),
         );
     }
@@ -1023,175 +1123,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         oy: f32,
         scale: f32,
     ) {
-        let art = self.equipment_art();
-        let level = self.game.member_value(role, 0);
-        let required = self.game.equipment_level_limit(role, detail);
-        let ineligible = detail > 0 && (required <= 0 || level < required);
-        if let Some(sprite) = usize::try_from(role)
-            .ok()
-            .and_then(|i| self.equipment_portraits.borrow().get(i).cloned())
-        {
-            let color = if ineligible {
-                [147. / 255., 185. / 255., 222. / 255.]
-            } else {
-                [1., 1., 1.]
-            };
-            sprite.draw_tinted(
-                &ui,
-                art.rect(&format!("ImgRole{role}")),
-                ox,
-                oy,
-                scale,
-                color,
-            );
-        }
-        if !bitmap_level(
-            &self.levels.borrow(),
-            &ui,
-            level,
-            art.rect("StaticLevel"),
-            ox,
-            oy,
-            scale,
-        ) {
-            let rect = art.rect("StaticLevel");
-            if rect.w > 0. && rect.h > 0. {
-                let paint_ui = ui.clone();
-                let text = level.to_string();
-                ui.clip_rect(
-                    ox + rect.x * scale,
-                    oy + rect.y * scale,
-                    ox + (rect.x + rect.w) * scale,
-                    oy + (rect.y + rect.h) * scale,
-                    ui_action(move || {
-                        paint_ui.text_at_native(
-                            1,
-                            ox + rect.x * scale,
-                            oy + rect.y * scale,
-                            13. * scale,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            1.,
-                            &text,
-                        )
-                    }),
-                );
-            }
-        }
-        for i in 0..10 {
-            let field = if i < 5 { i + 5 } else { i + 6 };
-            let delta = if retained {
-                0
-            } else {
-                self.game.equipment_comparison_delta(role, detail, field)
-            };
-            let name = format!("StaticAttr{}", i + 1);
-            let rect = art.rect(&name);
-            if rect.w <= 0. || rect.h <= 0. {
-                continue;
-            }
-            let base = format!(" {}", self.game.member_value(role, field));
-            let paint_ui = ui.clone();
-            let size = 13. * scale;
-            ui.clip_rect(
-                ox + rect.x * scale,
-                oy + rect.y * scale,
-                ox + (rect.x + rect.w) * scale,
-                oy + (rect.y + rect.h) * scale,
-                ui_action(move || {
-                    paint_ui.text_at_native(
-                        0,
-                        ox + rect.x * scale,
-                        oy + rect.y * scale,
-                        size,
-                        0.,
-                        0.,
-                        0.,
-                        0.,
-                        0.,
-                        1.,
-                        &base,
-                    );
-                    if delta != 0 {
-                        let positive = delta > 0;
-                        let text = if positive {
-                            format!("+{delta}")
-                        } else {
-                            delta.to_string()
-                        };
-                        let x = ox + rect.x * scale + paint_ui.text_width_native(0, size, &base);
-                        let color = if positive {
-                            [20. / 255., 84. / 255., 208. / 255.]
-                        } else {
-                            [204. / 255., 48. / 255., 0.]
-                        };
-                        paint_ui.text_at_native(
-                            0,
-                            x,
-                            oy + rect.y * scale,
-                            size,
-                            0.,
-                            0.,
-                            color[0],
-                            color[1],
-                            color[2],
-                            1.,
-                            &text,
-                        );
-                    }
-                }),
-            );
-        }
-        let slots = [
-            "ImageRoleEquip1",
-            "ImageRoleEquip4",
-            "ImageRoleEquip2",
-            "ImageRoleEquip3",
-            "ImageRoleEquip5",
-            "ImageRoleEquip6",
-        ];
-        for (i, slot) in slots.iter().enumerate() {
-            let id = self.game.equipped_item(role, i as i32);
-            if id <= 0 {
-                continue;
-            }
-            let r = art.rect(slot);
-            if r.w <= 24. || r.h <= 4. {
-                continue;
-            }
-            let text = self.game.item_name(id).to_owned();
-            let paint_ui = ui.clone();
-            let rect = Rect {
-                x: r.x + 24.,
-                y: r.y + 4.,
-                w: r.w - 24.,
-                h: r.h - 4.,
-            };
-            ui.clip_rect(
-                ox + rect.x * scale,
-                oy + rect.y * scale,
-                ox + (rect.x + rect.w) * scale,
-                oy + (rect.y + rect.h) * scale,
-                ui_action(move || {
-                    paint_ui.text_at_native(
-                        1,
-                        ox + rect.x * scale,
-                        oy + rect.y * scale,
-                        13. * scale,
-                        0.,
-                        0.,
-                        0.,
-                        0.,
-                        0.,
-                        1.,
-                        &text,
-                    )
-                }),
-            );
-        }
+        self.paint_equipment_stats(&ui, role, detail, retained, [ox, oy], scale, None);
     }
 
     fn preview(
@@ -1322,17 +1254,16 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 offset,
                 [],
             );
-            self.paint_rows(
+            let tree = UiTree::from_roots(Vec::from(frame.layout.paint_nodes()));
+            let resolved = tree.artwork_frame([ox, oy], scale, None, None);
+            self.prepare_rows(tab, 0, &frame).paint(
                 &ui,
-                tab,
-                ox,
-                oy,
-                scale,
-                frame,
+                &tree,
+                &resolved,
+                &frame,
                 selected,
                 hovered,
                 self.scroll.borrow().visuals(),
-                0,
             );
         }
     }
@@ -1346,6 +1277,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         let art = NativeLayout(status.clone());
         let property_art = NativeLayout(properties.clone());
         let equipment_art = NativeLayout(equipment.clone());
+        *self.equipment_stats.borrow_mut() = equipment_stats_tree(&equipment_art);
         *self.property_rows.borrow_mut() = (
             ListChrome::from_window(&property_art, "PropertyList"),
             [
@@ -1438,35 +1370,98 @@ impl Pal4MenuShell {
     }
 
     pub(super) fn paint_preview(&self, frame: MenuFrameContext<'_>, id: i32, area: Rect) -> i32 {
-        let Some(yaw) = self.preview.borrow_mut().update(frame, id, area) else {
+        self.paint_preview_inspected(frame, id, area, None)
+    }
+
+    pub(super) fn paint_preview_inspected(
+        &self,
+        frame: MenuFrameContext<'_>,
+        id: i32,
+        area: Rect,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> i32 {
+        let mut preview = self.preview.borrow_mut();
+        let Some((resolved, yaw)) = preview.prepare(frame, id, area) else {
             return 0;
         };
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            ..
-        } = frame;
+        let scale = frame.scale;
         let texture = self
             .game
             .preview_texture(id, area.w * scale, area.h * scale, yaw);
-        if texture != 0 {
-            let paint_ui = ui.clone();
-            let [x0, y0, x1, y1] = [
-                ox + area.x * scale,
-                oy + area.y * scale,
-                ox + (area.x + area.w) * scale,
-                oy + (area.y + area.h) * scale,
-            ];
-            ui.clip_rect(
-                x0,
-                y0,
-                x1,
-                y1,
-                ui_action(move || paint_ui.image_rect(texture, x0, y0, x1, y1, 0., 0., 1., 1.)),
-            );
-        }
+        preview.present(frame, &resolved, texture, inspection);
         texture
+    }
+
+    pub(super) fn paint_equipment_stats(
+        &self,
+        ui: &ComRc<IUiHost>,
+        role: i32,
+        detail: i32,
+        retained: bool,
+        origin: [f32; 2],
+        scale: f32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        let stats = self.prepare_equipment_stats(role, detail, retained);
+        let mut tree = self.equipment_stats.borrow_mut();
+        for node in tree.roots_mut() {
+            node.visible = node.rect.width > 0.
+                && node.rect.height > 0.
+                && match node.id {
+                    0..LEVEL_LABEL => node.id as i32 == stats.role,
+                    FIRST_SLOT.. => stats.equipped[(node.id - FIRST_SLOT) as usize].is_some(),
+                    _ => true,
+                };
+        }
+        let frame = tree.artwork_frame(origin, scale, None, None);
+        let portraits = self.equipment_portraits.borrow();
+        let levels = self.levels.borrow();
+        tree.paint_frame_with(ui, &frame, &|_, ctx| {
+            let painter = NativePainter::for_node(ui, ctx);
+            let [w, h] = ctx.logical_size;
+            let bounds = Rect {
+                w,
+                h,
+                ..Rect::default()
+            };
+            let [x, y] = [ctx.bounds.x, ctx.bounds.y];
+            let black = [0., 0., 0., 1.];
+            match ctx.id {
+                0..LEVEL_LABEL => {
+                    if let Some(sprite) = portraits.get(ctx.id as usize) {
+                        sprite.draw_tinted(ui, bounds, x, y, scale, stats.portrait_tint);
+                    }
+                }
+                LEVEL_LABEL => {
+                    if !bitmap_level(&levels, ui, stats.level, bounds, x, y, scale) {
+                        painter.clipped(bounds, |painter| {
+                            painter.font_label([0.; 2], 0., 1, black, &stats.level.to_string());
+                        });
+                    }
+                }
+                FIRST_STAT..FIRST_SLOT => {
+                    let (base, delta) = &stats.values[(ctx.id - FIRST_STAT) as usize];
+                    painter.font_label([0.; 2], 0., 0, black, base);
+                    if *delta != 0 {
+                        let color = if *delta > 0 {
+                            [20. / 255., 84. / 255., 208. / 255., 1.]
+                        } else {
+                            [204. / 255., 48. / 255., 0., 1.]
+                        };
+                        let x = ui.text_width_native(0, 13. * scale, base) / scale;
+                        painter.font_label([x, 0.], 0., 0, color, &format!("{delta:+}"));
+                    }
+                }
+                FIRST_SLOT.. => {
+                    if let Some(text) = &stats.equipped[(ctx.id - FIRST_SLOT) as usize] {
+                        painter.font_label([0.; 2], 0., 1, black, text);
+                    }
+                }
+            }
+        });
+        if let Some(nodes) = inspection {
+            nodes.extend(tree.inspect_frame(&frame));
+        }
     }
 
     pub(super) fn paint_status_screen(
@@ -1561,14 +1556,78 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
     use super::super::{
-        gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
+        gameplay::{
+            CharacterStats, GameplayCatalog, LevelDefinition, PropertyDefinition, RoleDefinition,
+        },
         menu_state::Pal4MenuState,
         session::Pal4Session,
     };
     use super::*;
 
     #[test]
-    fn native_menu_shell_formats_status_resources() {
+    fn inventory_cells_replay_after_the_game_source_is_dropped() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let layout = InventoryListLayout::new(Rect {
+            x: 10.,
+            y: 20.,
+            w: 240.,
+            h: 120.,
+        });
+        let list = layout.prepare(0, 1, 1, 0., [(3001, 7)]);
+        let rows = {
+            let mut catalog = test_catalog();
+            catalog.properties.insert(
+                3001,
+                PropertyDefinition {
+                    id: 3001,
+                    name: "Test herb".into(),
+                    description: String::new(),
+                    detail: String::new(),
+                    category: 0,
+                    ai_cmd_type: 0,
+                    target: 0,
+                    model: String::new(),
+                    texture: String::new(),
+                    usable_by: [true; 4],
+                    usable_in_menu: true,
+                    droppable: true,
+                    price: 0,
+                    skill_id: 0,
+                },
+            );
+            let shell = test_shell(catalog);
+            shell.inner::<Pal4MenuShell>().prepare_rows(1, 0, &list)
+        };
+        let tree = UiTree::from_roots(Vec::from(layout.paint_nodes()));
+        let frame = tree.artwork_frame([50., 70.], 2., None, None);
+        let (recording, ui) = RecordingUiHost::create();
+        let replay = || {
+            rows.paint(
+                &ui,
+                &tree,
+                &frame,
+                &list,
+                0,
+                -1,
+                InventoryScrollbar::new().visuals(),
+            )
+        };
+        replay();
+        let first = std::mem::take(&mut *recording.calls.borrow_mut());
+        for expected in ["Test herb", "7"] {
+            assert!(
+                first
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == expected)),
+                "missing prepared cell text {expected}"
+            );
+        }
+        replay();
+        assert_eq!(*recording.calls.borrow(), first);
+    }
+
+    fn test_catalog() -> GameplayCatalog {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -1594,13 +1653,21 @@ mod tests {
                 },
             );
         }
+        catalog
+    }
+
+    fn test_shell(catalog: GameplayCatalog) -> ComRc<IPal4MenuShell> {
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         session
             .borrow_mut()
             .install_catalog(Rc::new(catalog))
             .unwrap();
-        let game = Pal4MenuState::create(session);
-        let menu = Pal4MenuShell::create(game);
+        Pal4MenuShell::create(Pal4MenuState::create(session))
+    }
+
+    #[test]
+    fn native_menu_shell_formats_status_resources() {
+        let menu = test_shell(test_catalog());
         let panel = menu.inner::<Pal4MenuShell>();
         let card = panel.prepare_status_card(0, 0);
         assert_eq!(&card.resources[..2], ["100/100", "20/20"]);

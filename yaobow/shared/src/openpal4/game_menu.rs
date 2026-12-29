@@ -498,8 +498,14 @@ impl Pal4GameMenu {
                 scale,
             );
         } else {
-            self.item_details
-                .paint_role_name(frame.painter(), &self.game, state.role);
+            self.item_details.paint_role_name(
+                frame,
+                &self.game,
+                state.role,
+                inspection
+                    .as_deref_mut()
+                    .map(|layers| &mut layers.role_name),
+            );
         }
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let portable = self.game.portable_save_active();
@@ -509,9 +515,8 @@ impl Pal4GameMenu {
             self.game.inventory_count(tab, state.category)
         };
         let update = self.inventory_list.borrow_mut().update(
-            ui,
+            frame,
             list,
-            list_pointer,
             tab,
             count,
             state.first,
@@ -540,13 +545,12 @@ impl Pal4GameMenu {
             state.hovered = hovered;
         }
         let activated = update.activated;
-        update.paint(
+        self.inventory_list.borrow().paint(
+            update,
             self.shell.inner::<Pal4MenuShell>(),
             ui,
             tab,
             state.role,
-            origin,
-            scale,
             state.marked,
             state.hovered,
         );
@@ -578,6 +582,10 @@ impl Pal4GameMenu {
         if let Some(layers) = inspection.as_mut() {
             layers.details_item = (detail > 0).then_some(detail);
         }
+        let (detail_nodes, stats_nodes) =
+            inspection.as_deref_mut().map_or((None, None), |layers| {
+                (Some(&mut layers.details), Some(&mut layers.equipment_stats))
+            });
         self.item_details.paint(
             frame,
             &self.game,
@@ -586,6 +594,8 @@ impl Pal4GameMenu {
             state.role,
             detail,
             state.detail > 0,
+            detail_nodes,
+            stats_nodes,
         );
         let preview = if !portable {
             let preview = if id > 0 {
@@ -1232,7 +1242,11 @@ impl Pal4GameMenu {
                 } else {
                     screen
                 };
-                preview.paint(preview_frame, &self.shell);
+                preview.paint_inspected(
+                    preview_frame,
+                    &self.shell,
+                    inspection.as_mut().map(|layers| &mut layers.preview),
+                );
             } else {
                 shell.cancel_preview_gesture();
             }
@@ -2147,6 +2161,14 @@ mod tests {
                 .find(|node| node["layer"] == "system" && node["name"] == "SaveRow0")
                 .unwrap();
             assert_eq!(row["binding_key_text"], "1");
+            let list = system["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "system" && node["name"] == "SystemSaveList")
+                .unwrap();
+            assert_eq!(list["custom_paint"], true);
+            assert_eq!(row["parent"], list["id"]);
         }
         let items = center(
             panel
@@ -2180,6 +2202,20 @@ mod tests {
             let confirmation = inspect();
             assert_eq!(confirmation["active_modal"], "System confirmation");
             assert_eq!(confirmation["system"]["action"], "title");
+            for name in ["SystemModalShade", "DialogMessage"] {
+                assert!(
+                    confirmation["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|node| {
+                            node["name"] == name
+                                && node["visible"] == true
+                                && node["custom_paint"] == true
+                        }),
+                    "missing retained {name}"
+                );
+            }
             assert!(
                 confirmation["nodes"]
                     .as_array()
@@ -2324,6 +2360,12 @@ mod tests {
                         let frame = inspect();
                         assert_eq!(frame["browsed_row"], 1);
                         assert_eq!(frame["details_item"], row1);
+                        assert!(frame["nodes"].as_array().unwrap().iter().any(|node| {
+                            node["layer"] == "details"
+                                && node["name"] == "InventoryDescription"
+                                && node["visible"] == true
+                                && node["custom_paint"] == true
+                        }));
                         let row = frame["nodes"]
                             .as_array()
                             .unwrap()
@@ -2696,6 +2738,28 @@ mod tests {
         assert!(!panel.actions.active());
         #[cfg(feature = "agent")]
         let before_filter = inspect();
+        #[cfg(feature = "agent")]
+        {
+            let nodes = before_filter["nodes"].as_array().unwrap();
+            let body = nodes
+                .iter()
+                .find(|node| node["layer"] == "list" && node["name"] == "InventoryListContent")
+                .unwrap();
+            assert_eq!(body["custom_paint"], true);
+            for (bound, clip) in body["bounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(before_filter["paint_clip"].as_array().unwrap())
+            {
+                assert!((bound.as_f64().unwrap() - clip.as_f64().unwrap()).abs() < 0.01);
+            }
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| node["layer"] == "rows" && node["parent"] == body["id"])
+            );
+        }
         click(filter_x, filter_y);
         assert_eq!(panel.state.borrow().category, 0);
         assert_eq!(panel.state.borrow().scroll, 0.);
@@ -3001,6 +3065,19 @@ mod tests {
             );
             menu.render(ui.clone(), 0.);
             assert!(slot_state());
+            let frame = inspect();
+            for (layer, name) in [
+                ("equipment_role", "EquipmentRoleName"),
+                ("equipment_stats", "EquipmentLevel"),
+                ("equipment_stats", "StaticAttr1"),
+            ] {
+                assert!(
+                    frame["nodes"].as_array().unwrap().iter().any(|node| {
+                        node["layer"] == layer && node["name"] == name && node["visible"] == true
+                    }),
+                    "missing retained Equipment region {name}"
+                );
+            }
         }
         let (weapon_x, weapon_y) = center(2, "ImageRoleEquip1");
         click(weapon_x, weapon_y);

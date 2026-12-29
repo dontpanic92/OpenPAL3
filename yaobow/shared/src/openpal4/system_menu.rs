@@ -16,10 +16,10 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, layout_visual, set_node_spri
 use super::agent_ui_inspection::{BoundsSpace, InspectionCollector, SystemDetails};
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
-    common_dialog::{DialogButtons, DialogResult, MenuDialogs},
+    common_dialog::{DialogButtons, DialogResult, MenuDialogs, modal_shade, paint_modal_shade},
     native_ui::{
-        MenuFrameContext, NativeCellText, NativeLayout, PreparedSaveRows, Rect, SaveRowWindow,
-        SaveRows, confirmation_text, hit_button,
+        MenuFrameContext, NativeCellText, NativeLayout, NativePainter, PreparedSaveRows, Rect,
+        SaveRowWindow, SaveRows, confirmation_text, hit_button, paint_region,
     },
     save_slots::Pal4SaveSlots,
 };
@@ -48,6 +48,11 @@ const NEXT: [[i32; 10]; 4] = [
 ];
 const SLOT_ROW: u32 = u32::MAX - 40;
 const SLOT_ARROW: u32 = SLOT_ROW + 4;
+const SAVE_LIST: u32 = SLOT_ROW - 1;
+const SAVE_ARROWS: u32 = SLOT_ARROW + 2;
+const PAGE_LABEL: u32 = 0x30000;
+const MODAL_SHADE: u32 = 0x30100;
+const WAITING_LABEL: u32 = MODAL_SHADE + 1;
 const AUDIO_NAMES: [&str; 2] = ["ScroolAudio1", "ScroolAudio2"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +89,7 @@ pub(super) struct SystemCommand {
 }
 
 struct SystemLabel {
+    id: u32,
     bounds: Rect,
     style: NativeCellText,
     color: [f32; 4],
@@ -366,6 +372,7 @@ impl Pal4SystemMenu {
         window: SaveRowWindow,
         state: &State,
         portable: bool,
+        labels: &[SystemLabel],
     ) -> (Option<UiTreeFrame>, Vec<UiEvent>) {
         let mut tree_guard = if portable {
             self.portable_tree.borrow_mut()
@@ -396,23 +403,43 @@ impl Pal4SystemMenu {
         };
         for node in tree.roots_mut() {
             let id = node.id as i32;
-            if (SLOT_ROW..SLOT_ARROW + 2).contains(&node.id) {
+            if matches!(node.id, MODAL_SHADE | WAITING_LABEL) {
+                node.visible = match node.id {
+                    MODAL_SHADE => matches!(state.flow, Flow::Confirm(_) | Flow::Feedback(_)),
+                    _ => matches!(state.flow, Flow::Waiting(_)),
+                };
+                continue;
+            }
+            if matches!(node.id, SAVE_LIST | SAVE_ARROWS) {
                 let viewport = window.bounds.w > 34. && window.bounds.h > 0.;
                 node.visible = viewport && state.mode < 2;
-                let r = if node.id < SLOT_ARROW {
-                    let visible = (node.id - SLOT_ROW) as i32;
-                    let Some(row) = window.row(visible) else {
-                        node.visible = false;
-                        node.binding_key = None;
-                        continue;
+                for child in &mut node.children {
+                    let r = if child.id < SLOT_ARROW {
+                        let Some(row) = window.row((child.id - SLOT_ROW) as i32) else {
+                            child.visible = false;
+                            child.binding_key = None;
+                            continue;
+                        };
+                        child.binding_key = Some(((state.mode as u64) << 32) | row.slot as u64);
+                        child.set_selected(row.selected);
+                        row.bounds
+                    } else {
+                        SaveRows::arrow(window.bounds, (child.id - SLOT_ARROW) as i32)
                     };
-                    node.binding_key = Some(((state.mode as u64) << 32) | row.slot as u64);
-                    node.set_selected(row.selected);
-                    row.bounds
-                } else {
-                    SaveRows::arrow(window.bounds, (node.id - SLOT_ARROW) as i32)
-                };
-                node.rect = window.hit_bounds(r);
+                    child.visible = true;
+                    child.rect = window.hit_bounds(r);
+                    child.rect.x -= window.bounds.x;
+                    child.rect.y -= window.bounds.y;
+                }
+                continue;
+            }
+            if node.id >= PAGE_LABEL && node.id < PAGE_LABEL + 22 {
+                let label = labels.iter().find(|label| label.id == node.id);
+                node.visible = label.is_some();
+                if let Some(label) = label {
+                    let r = label.bounds;
+                    node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+                }
                 continue;
             }
             if node.name == "__page_marker" {
@@ -557,6 +584,7 @@ impl Pal4SystemMenu {
             NativeCellText::Centered
         };
         Some(SystemLabel {
+            id: PAGE_LABEL + page as u32,
             bounds: r,
             style: mode,
             color: std::array::from_fn(|i| art.color(color, i as i32)),
@@ -577,21 +605,56 @@ fn attach_page_marker(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
     tree.push_root(marker);
 }
 
-fn attach_save_controls(tree: &mut UiTree) {
+fn attach_save_controls(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
+    let art = NativeLayout(Some(layout.clone()));
+    let bounds = art.rect("List");
+    for index in 0..22 {
+        let name = if index < 10 {
+            format!("SystemSavePageLabel{index}")
+        } else {
+            format!("SystemStatistic{}", index - 9)
+        };
+        let r = if index < 10 {
+            Rect::default()
+        } else {
+            art.rect(&format!("StaticInfo{}", index - 9))
+        };
+        let mut node = paint_region(PAGE_LABEL + index, &name, r);
+        node.clip_custom_paint = false;
+        tree.push_root(node);
+    }
+    let mut list = paint_region(SAVE_LIST, "SystemSaveList", bounds);
+    let mut arrows = paint_region(SAVE_ARROWS, "SystemSaveScroll", bounds);
+    arrows.clip_custom_paint = false;
     for row in 0..4 {
-        tree.push_root(hit_button(
+        list.children.push(hit_button(
             SLOT_ROW + row,
             &format!("SaveRow{row}"),
             Rect::default(),
         ));
     }
     for (direction, name) in ["SaveUp", "SaveDown"].into_iter().enumerate() {
-        tree.push_root(hit_button(
+        arrows.children.push(hit_button(
             SLOT_ARROW + direction as u32,
             name,
             Rect::default(),
         ));
     }
+    tree.push_root(list);
+    tree.push_root(arrows);
+    tree.push_root(modal_shade(MODAL_SHADE, "SystemModalShade"));
+    let mut waiting = paint_region(
+        WAITING_LABEL,
+        "SystemWaitingMessage",
+        Rect {
+            x: 290.,
+            y: 70.,
+            w: 300.,
+            h: 30.,
+        },
+    );
+    waiting.clip_custom_paint = false;
+    tree.push_root(waiting);
 }
 
 fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
@@ -662,10 +725,11 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             let mut t = build_ui_tree(l);
             attach_page_marker(&mut t, l);
             attach_audio_sliders(&mut t, l);
-            attach_save_controls(&mut t);
+            attach_save_controls(&mut t, l);
             t
         });
-        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "system");
+        *self.dialogs.borrow_mut() =
+            MenuDialogs::install(dialog, "system").map(|dialogs| dialogs.with_message(45.));
         art.layout = layout;
     }
 
@@ -675,7 +739,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         *self.portable_tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut t = build_ui_tree(l);
             attach_page_marker(&mut t, l);
-            attach_save_controls(&mut t);
+            attach_save_controls(&mut t, l);
             t
         });
         art.portable = layout;
@@ -933,16 +997,6 @@ impl Pal4SystemMenu {
             first: state.first,
             selected: state.selected,
         };
-        let (controls, events) = layout.0.as_ref().map_or_else(
-            || (None, Vec::new()),
-            |handle| self.resolve_controls(frame, handle, window, state, portable),
-        );
-        let waiting = matches!(state.flow, Flow::Waiting(_));
-        let (dialog, command) = if state.flow == Flow::Browsing {
-            (None, self.resolve_events(state, portable, pointer, events))
-        } else {
-            self.prepare_dialog(frame, &state.flow, portable, layout.0.is_some())
-        };
         let (labels, rows) = if state.mode < 2 {
             let labels = (0..10)
                 .filter_map(|page| Self::page_label(&layout, page, page == state.page, portable))
@@ -964,6 +1018,7 @@ impl Pal4SystemMenu {
                         return None;
                     }
                     Some(SystemLabel {
+                        id: PAGE_LABEL + 10 + i as u32,
                         bounds: r,
                         style: NativeCellText::Wrapped,
                         color: std::array::from_fn(|i| layout.color(&name, i as i32)),
@@ -974,6 +1029,16 @@ impl Pal4SystemMenu {
             (labels, None)
         } else {
             (Vec::new(), None)
+        };
+        let (controls, events) = layout.0.as_ref().map_or_else(
+            || (None, Vec::new()),
+            |handle| self.resolve_controls(frame, handle, window, state, portable, &labels),
+        );
+        let waiting = matches!(state.flow, Flow::Waiting(_));
+        let (dialog, command) = if state.flow == Flow::Browsing {
+            (None, self.resolve_events(state, portable, pointer, events))
+        } else {
+            self.prepare_dialog(frame, &state.flow, portable, layout.0.is_some())
         };
         (
             SystemPage {
@@ -1086,62 +1151,69 @@ impl Pal4SystemMenu {
                 inspection.add_screen_layer("system", &nodes, BoundsSpace::Screen);
                 inspection.set_system_details(Self::inspect_state(tree, state, page.portable));
             }
-            tree.paint_frame(frame.ui, controls);
-        }
-        let painter = frame.painter();
-        for label in &page.labels {
-            painter.cell_label(label.bounds, label.style, label.color, &label.text);
-        }
-        if let Some(rows) = &page.rows {
             let art = self.art.borrow();
             let artwork = if page.portable {
                 &art.portable_rows
             } else {
                 &art.rows
             };
-            artwork.present(painter, rows);
+            tree.paint_frame_with(frame.ui, controls, &|_, ctx| {
+                let painter = NativePainter::for_node(frame.ui, ctx);
+                let [w, h] = ctx.logical_size;
+                let bounds = Rect {
+                    w,
+                    h,
+                    ..Rect::default()
+                };
+                match ctx.id {
+                    SAVE_LIST => {
+                        if let Some(rows) = &page.rows {
+                            artwork.paint_node(painter, rows);
+                        }
+                    }
+                    SAVE_ARROWS => artwork.paint_arrows(painter, bounds),
+                    MODAL_SHADE => paint_modal_shade(frame.ui, ctx),
+                    WAITING_LABEL => painter.wrapped_label(
+                        bounds,
+                        1,
+                        [0.08, 0.08, 0.08, 1.],
+                        "正在处理，请稍候……",
+                    ),
+                    id => {
+                        if let Some(label) = page.labels.iter().find(|label| label.id == id) {
+                            painter.cell_label(bounds, label.style, label.color, &label.text);
+                        }
+                    }
+                }
+            });
         }
+        let painter = frame.painter();
         if let Some(dialog) = &page.dialog {
-            let MenuFrameContext {
-                ui,
-                origin: [ox, oy],
-                scale,
-                ..
-            } = frame;
-            ui.fill_rect(
-                ox,
-                oy,
-                ox + 800. * scale,
-                oy + 524. * scale,
-                0.,
-                0.,
-                0.,
-                0.35,
-            );
             #[cfg(feature = "agent")]
             let mut nodes = inspection.is_some().then(Vec::new);
             if let (Some(dialogs), Some(controls)) =
                 (self.dialogs.borrow().as_ref(), dialog.controls.as_ref())
             {
-                dialogs.get(dialog.buttons).present(
-                    ui,
+                dialogs.get(dialog.buttons).present_message(
+                    frame.ui,
                     controls,
+                    dialog.prompt,
+                    &dialog.text,
                     #[cfg(feature = "agent")]
                     nodes.as_mut(),
                     #[cfg(not(feature = "agent"))]
                     None,
                 );
+            } else if let Some(prompt) = dialog.prompt {
+                confirmation_text(painter, dialog.bounds, prompt, &dialog.text);
+            } else {
+                painter.wrapped_label(dialog.bounds, 0, [1.; 4], &dialog.text);
             }
             #[cfg(feature = "agent")]
             if let (Some(inspection), Some(nodes)) = (inspection, nodes) {
                 inspection.add_layer("system_dialog", &nodes, BoundsSpace::Screen);
             }
-            if let Some(prompt) = dialog.prompt {
-                confirmation_text(painter, dialog.bounds, prompt, &dialog.text);
-            } else {
-                painter.wrapped_label(dialog.bounds, 0, [1.; 4], &dialog.text);
-            }
-        } else if page.waiting {
+        } else if page.waiting && page.controls.is_none() {
             painter.wrapped_label(
                 Rect {
                     x: 290.,

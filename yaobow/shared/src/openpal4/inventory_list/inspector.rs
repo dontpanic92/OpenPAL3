@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use radiance::ui::{UiEvent, UiNodeInspection, UiRect, UiSurface};
 
-use super::InventoryListFrame;
+use super::{FIRST_ROW_CONTROL, InventoryListFrame};
 #[cfg(feature = "agent")]
 use crate::openpal4::agent_ui_inspection::{BoundsSpace, InspectionCollector, InventoryDetails};
 use crate::openpal4::native_ui::Rect;
@@ -13,6 +13,10 @@ const EVENT_LIMIT: usize = 5;
 pub(in crate::openpal4) struct InventoryLayers {
     pub(in crate::openpal4) toolbar: Vec<UiNodeInspection>,
     pub(in crate::openpal4) controls: Vec<UiNodeInspection>,
+    pub(in crate::openpal4) role_name: Vec<UiNodeInspection>,
+    pub(in crate::openpal4) details: Vec<UiNodeInspection>,
+    pub(in crate::openpal4) equipment_stats: Vec<UiNodeInspection>,
+    pub(in crate::openpal4) preview: Vec<UiNodeInspection>,
     pub(in crate::openpal4) modal: Option<(&'static str, Vec<UiNodeInspection>)>,
     pub(in crate::openpal4) input_blocker: Option<&'static str>,
     pub(in crate::openpal4) equipment_focus: Option<i32>,
@@ -41,6 +45,45 @@ mod tests {
     use super::*;
     use crate::openpal4::inventory_layout::InventoryListLayout;
     use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn row_identity_ignores_inserted_regions_and_traversal_order() {
+        use crate::openpal4::native_ui::{hit_button, paint_region};
+        use radiance::ui::UiTree;
+
+        let layout = InventoryListLayout::new(Rect {
+            x: 10.,
+            y: 20.,
+            w: 210.,
+            h: 110.,
+        });
+        let prepared = layout.prepare(5, 7, 8, 135., [(3001, 1), (3002, 1)]);
+        let tree = UiTree::from_roots(vec![
+            paint_region(0, "InventoryListContent", layout.paint_clip),
+            hit_button(
+                FIRST_ROW_CONTROL + 1,
+                "InventoryRow",
+                prepared.rows[1].activation,
+            ),
+            hit_button(
+                FIRST_ROW_CONTROL,
+                "InventoryRow",
+                prepared.rows[0].activation,
+            ),
+        ]);
+        let nodes = tree.inspect_frame(&tree.artwork_frame([0.; 2], 1., None, None));
+        let mut inspector = InventoryInspector::default();
+        inspector.record(nodes, &prepared, 135., false, std::iter::empty());
+        assert_eq!(inspector.row_for(&inspector.nodes[0]), None);
+        assert_eq!(
+            inspector.row_for(&inspector.nodes[1]),
+            Some((6, prepared.rows[1].hover))
+        );
+        assert_eq!(
+            inspector.row_for(&inspector.nodes[2]),
+            Some((5, prepared.rows[0].hover))
+        );
+    }
 
     #[test]
     fn overlay_uses_prepared_geometry_and_keeps_event_history_bounded() {
@@ -84,6 +127,14 @@ mod tests {
 }
 
 impl InventoryInspector {
+    fn row_for(&self, node: &UiNodeInspection) -> Option<(i32, Rect)> {
+        if !node.interactive {
+            return None;
+        }
+        let slot = node.id.checked_sub(FIRST_ROW_CONTROL)?;
+        self.rows.get(slot as usize).copied()
+    }
+
     #[cfg(feature = "agent")]
     pub(super) fn collect(
         &self,
@@ -92,16 +143,25 @@ impl InventoryInspector {
         hovered: i32,
     ) {
         let ui_rect = |r: Rect| UiRect::new(r.x, r.y, r.w, r.h);
-        for (index, node) in self.nodes.iter().enumerate() {
+        for node in self.nodes.iter().filter(|node| node.interactive) {
             collector.add_inventory_row(
                 node,
-                self.rows
-                    .get(index)
-                    .map(|&(row, hover)| (row, ui_rect(hover))),
+                self.row_for(node).map(|(row, hover)| (row, ui_rect(hover))),
             );
+        }
+        for node in self.nodes.iter().filter(|node| node.custom_paint) {
+            collector.add_layer("list", std::slice::from_ref(node), BoundsSpace::MenuLocal);
         }
         for (layer, controls) in [("toolbar", &layers.toolbar), ("controls", &layers.controls)] {
             collector.add_layer(layer, controls, BoundsSpace::MenuLocal);
+        }
+        for (layer, nodes) in [
+            ("equipment_role", &layers.role_name),
+            ("details", &layers.details),
+            ("equipment_stats", &layers.equipment_stats),
+            ("preview", &layers.preview),
+        ] {
+            collector.add_layer(layer, nodes, BoundsSpace::Screen);
         }
         if let Some((name, controls)) = &layers.modal {
             let layer = match *name {
@@ -288,14 +348,14 @@ impl InventoryInspector {
             "Nodes: order / row / key / visible enabled hover capture focus",
             green,
         );
-        for (slot, node) in self.nodes.iter().enumerate() {
+        for node in &self.nodes {
             line(
                 &format!(
                     "{} {} {:?} {:?} {:?} {}{}{}{}{}",
                     node.name,
                     node.id,
                     node.paint_order,
-                    self.rows.get(slot).map(|(index, _)| index),
+                    self.row_for(node).map(|(index, _)| index),
                     node.binding_key,
                     if node.visible { "V" } else { "-" },
                     if node.enabled { "E" } else { "-" },

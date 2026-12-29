@@ -1,44 +1,82 @@
+use std::cell::RefCell;
+
 use crosscom::ComRc;
+use radiance::ui::{UiNodeInspection, UiTree, UiVisual};
 
 use super::{MenuPreview, NativeLayout, Rect};
 use crate::openpal4::comdef::{IPal4MenuShell, IPal4MenuState};
-use crate::openpal4::native_ui::{MenuFrameContext, NativePainter, NativeTextBlock, Sprite};
+use crate::openpal4::{
+    menu_shell::Pal4MenuShell,
+    native_ui::{MenuFrameContext, NativeTextBlock, Sprite, paint_region},
+};
 
 pub(super) struct ItemDetails {
     property: [NativeTextBlock; 2],
     equipment: [NativeTextBlock; 2],
     role_name: NativeTextBlock,
     role_names: [Sprite; 4],
+    role_tree: RefCell<UiTree>,
+    detail_trees: [UiTree; 2],
 }
 
 impl ItemDetails {
     pub(super) fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
+        let property_blocks = [
+            NativeTextBlock::from_layout(property, "PropertyDescription", 10.),
+            NativeTextBlock::from_layout(property, "PropertyProp", 10.),
+        ];
+        let equipment_blocks = [
+            NativeTextBlock::from_layout(equipment, "StaticDescription", 9.),
+            NativeTextBlock::from_layout(equipment, "StaticProperty", 9.),
+        ];
+        let role_name = NativeTextBlock::from_layout(equipment, "StaticRoleName", 0.);
+        let detail_trees = [&property_blocks, &equipment_blocks].map(|[description, effect]| {
+            UiTree::from_roots(vec![
+                paint_region(0, "InventoryDescription", description.bounds),
+                paint_region(1, "InventoryEffect", effect.bounds),
+            ])
+        });
         Self {
-            property: [
-                NativeTextBlock::from_layout(property, "PropertyDescription", 10.),
-                NativeTextBlock::from_layout(property, "PropertyProp", 10.),
-            ],
-            equipment: [
-                NativeTextBlock::from_layout(equipment, "StaticDescription", 9.),
-                NativeTextBlock::from_layout(equipment, "StaticProperty", 9.),
-            ],
-            role_name: NativeTextBlock::from_layout(equipment, "StaticRoleName", 0.),
+            property: property_blocks,
+            equipment: equipment_blocks,
+            role_tree: RefCell::new(UiTree::from_roots(vec![paint_region(
+                0,
+                "EquipmentRoleName",
+                role_name.bounds,
+            )])),
+            role_name,
             role_names: ["yuntianhe", "hanlingsha", "liumengli", "murongziying"]
                 .map(|image| equipment.sprite("zi0", image)),
+            detail_trees,
         }
     }
 
     pub(super) fn paint_role_name(
         &self,
-        painter: NativePainter<'_>,
+        frame: MenuFrameContext<'_>,
         game: &ComRc<IPal4MenuState>,
         role: i32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         if let Some(sprite) = self.role_names.get(role as usize) {
-            if sprite.texture() != 0 {
-                painter.sprite(sprite, self.role_name.bounds);
+            let artwork = sprite.texture() != 0;
+            let text = (!artwork).then(|| game.member_name(role).to_owned());
+            let mut tree = self.role_tree.borrow_mut();
+            let node = &mut tree.roots_mut()[0];
+            node.visual = if artwork {
+                sprite.to_ui_visual()
             } else {
-                self.role_name.paint(painter, game.member_name(role));
+                UiVisual::None
+            };
+            node.custom_paint = !artwork;
+            let resolved = tree.artwork_frame(frame.origin, frame.scale, None, None);
+            tree.paint_frame_with(frame.ui, &resolved, &|_, ctx| {
+                if let Some(text) = &text {
+                    self.role_name.paint_retained(frame.ui, ctx, text);
+                }
+            });
+            if let Some(nodes) = inspection {
+                nodes.extend(tree.inspect_frame(&resolved));
             }
         }
     }
@@ -52,15 +90,16 @@ impl ItemDetails {
         role: i32,
         item: i32,
         retained: bool,
+        details: Option<&mut Vec<UiNodeInspection>>,
+        stats: Option<&mut Vec<UiNodeInspection>>,
     ) {
         if item > 0 {
-            let [description, effect] = if equipment {
+            let blocks = if equipment {
                 &self.equipment
             } else {
                 &self.property
             };
-            let painter = frame.painter();
-            description.paint(painter, game.item_description(item));
+            let description = game.item_description(item).to_owned();
             let effect_text = if equipment && retained {
                 (0..6)
                     .find(|&slot| game.equipped_item(role, slot) == item)
@@ -69,17 +108,26 @@ impl ItemDetails {
             } else {
                 game.item_effect(item)
             };
-            effect.paint(painter, effect_text);
+            let texts = [description, effect_text.to_owned()];
+            let tree = &self.detail_trees[usize::from(equipment)];
+            let resolved = tree.artwork_frame(frame.origin, frame.scale, None, None);
+            tree.paint_frame_with(frame.ui, &resolved, &|_, ctx| {
+                let index = ctx.id as usize;
+                blocks[index].paint_retained(frame.ui, ctx, &texts[index]);
+            });
+            if let Some(nodes) = details {
+                nodes.extend(tree.inspect_frame(&resolved));
+            }
         }
         if equipment {
-            shell.equipment_stats(
-                frame.ui.clone(),
+            shell.inner::<Pal4MenuShell>().paint_equipment_stats(
+                frame.ui,
                 role,
                 item,
                 retained,
-                frame.origin[0],
-                frame.origin[1],
+                frame.origin,
                 frame.scale,
+                stats,
             );
         }
     }

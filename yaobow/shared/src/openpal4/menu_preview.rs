@@ -9,7 +9,7 @@ use radiance::{
     math::{Vec3, transform_aabb},
     rendering::{RenderTarget, RenderingEngine},
     scene::{Camera, CoreScene},
-    ui::{UiPointer, UiRect, UiTree},
+    ui::{UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame},
 };
 use radiance_scripting::{
     comdef::services::IRenderTarget,
@@ -56,12 +56,12 @@ impl PreviewGesture {
         self.item = None;
     }
 
-    pub(super) fn update(
+    pub(super) fn prepare(
         &mut self,
         frame: MenuFrameContext<'_>,
         item: i32,
         area: Rect,
-    ) -> Option<f32> {
+    ) -> Option<(UiTreeFrame, f32)> {
         if item <= 0 {
             self.reset();
             return None;
@@ -82,9 +82,13 @@ impl PreviewGesture {
         }
         self.viewport = (frame.origin, frame.scale);
         self.tree.roots_mut()[0].rect = rect;
-        let (resolved, _) = self
-            .tree
-            .update_frame(frame.ui, [0.; 2], [1.; 2], frame.pointer, None);
+        let (resolved, _) = self.tree.update_frame(
+            frame.ui,
+            frame.origin,
+            [frame.scale; 2],
+            frame.screen_pointer(),
+            None,
+        );
         let held = resolved.root_control_state(&self.tree.roots()[0]).pressed;
         let last = self.last_x.take();
         let UiPointer { x, y, released, .. } = frame.pointer;
@@ -96,7 +100,31 @@ impl PreviewGesture {
             }
             self.last_x = held.then_some(x);
         }
-        Some(self.yaw - (frame.clock - self.started_at) * 50_f32.to_radians())
+        Some((
+            resolved,
+            self.yaw - (frame.clock - self.started_at) * 50_f32.to_radians(),
+        ))
+    }
+
+    pub(super) fn present(
+        &mut self,
+        frame: MenuFrameContext<'_>,
+        resolved: &UiTreeFrame,
+        texture: i32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        self.tree.set_texture(0, (texture != 0).then_some(texture));
+        self.tree.paint_frame(frame.ui, resolved);
+        if texture != 0
+            && let Some(nodes) = inspection
+        {
+            nodes.extend(self.tree.inspect_frame(resolved));
+        }
+    }
+
+    #[cfg(test)]
+    fn update(&mut self, frame: MenuFrameContext<'_>, item: i32, area: Rect) -> Option<f32> {
+        self.prepare(frame, item, area).map(|(_, yaw)| yaw)
     }
 }
 
@@ -387,7 +415,51 @@ fn read_preview_model(
 mod tests {
     use super::*;
     use crate::loaders::TextureResolver;
-    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn preview_texture_uses_the_captured_nodes_scaled_bounds() {
+        let (recording, ui) = RecordingUiHost::create();
+        let frame = MenuFrameContext {
+            ui: &ui,
+            origin: [100., 60.],
+            scale: 2.,
+            clock: 0.,
+            pointer: UiPointer::new([20., 30.], true, true),
+        };
+        let mut gesture = PreviewGesture::default();
+        let (resolved, _) = gesture
+            .prepare(
+                frame,
+                1,
+                Rect {
+                    x: 10.,
+                    y: 20.,
+                    w: 60.,
+                    h: 40.,
+                },
+            )
+            .unwrap();
+        assert!(gesture.tree.inspect_frame(&resolved)[0].captured);
+        let mut nodes = Vec::new();
+        gesture.present(frame, &resolved, 17, Some(&mut nodes));
+        assert_eq!(nodes[0].bounds, UiRect::new(120., 100., 120., 80.));
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { x0, y0, x1, y1, .. }
+                if [*x0, *y0, *x1, *y1] == [120., 100., 240., 180.]
+        )));
+        recording.calls.borrow_mut().clear();
+        nodes.clear();
+        gesture.present(frame, &resolved, 0, Some(&mut nodes));
+        assert!(nodes.is_empty());
+        assert!(
+            !recording
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::ImageRect { .. }))
+        );
+    }
 
     #[test]
     fn preview_samples_explicit_release_but_not_cancellation_or_replacement() {

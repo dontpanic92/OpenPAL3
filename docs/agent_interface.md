@@ -178,8 +178,9 @@ requests.
    scrollbars, and the action button in `forging`. Recipe rows are clipped
    to `ForgingRecipeList` and their bindings change as they scroll.
    `ForgingEquipmentList` contains the equipment rows. The layer also exposes
-   the retained table headers, descriptions, properties, and action caption. A visible
-   confirmation or feedback dialog appears in `forging_dialog` and blocks
+   the retained table headers, descriptions, properties, and action caption.
+   `ForgingModalShade` is in `forging`; a visible confirmation or feedback
+   dialog, including its `DialogMessage` region, appears in `forging_dialog` and blocks
    body input. Selection changes and dialog opening appear on the next
    painted frame; a dialog remains in the snapshot on its dismissal frame.
    Mission (tab 5) reports the Mission/Scenario tabs, scrollbar, and visible
@@ -190,7 +191,9 @@ requests.
    the menu, the `help` layer includes its category and tip list regions and
    `HelpDescription`, including on the mouse release that closes Help.
    System (tab 6) reports its controls in `system` and visible confirmation
-   or feedback controls in `system_dialog`. `system.mode` is `save`, `load`,
+   or feedback controls in `system_dialog`. `SystemSaveList` contains the
+   save row controls, and `SystemModalShade` and `DialogMessage` describe
+   the visible modal overlay and text. `system.mode` is `save`, `load`,
    `settings`, or `exit`; `system.operation` is `browsing`, `confirm`,
    `waiting`, or `feedback`. Confirmation and waiting expose `action` and,
    for save/load, `target_slot`. `page` and `first_row` are zero-based;
@@ -203,8 +206,16 @@ requests.
    `portable_save` identifies a save browser painted over Items;
    `field_save` identifies a standalone save browser without a toolbar.
    Snapshots and highlights do not carry across these modes.
-   Inventory uses `rows`, `controls`,
+   Inventory uses `rows`, `list`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
+   The `list` layer exposes the retained header, scrollbar art, and
+   `InventoryListContent` clip. Inventory row parent IDs refer to that
+   content region; the row activation bounds can extend below its paint
+   clip, as in retail.
+   `details` exposes retained Inventory description and effect text.
+   Equipment also reports the role-name artwork or text in `equipment_role`
+   and the prepared stat labels in `equipment_stats`. The `preview` layer
+   reports the preview bounds and capture state only when a texture was drawn.
    IDs are scoped to their layers. Disabled but visible nodes can still
    be highlighted.
    Multiply x and width by `framebuffer_scale[0]`, and y and height by

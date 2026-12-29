@@ -334,8 +334,8 @@ impl NativeTextBlock {
         .paint_content(NativePainter::for_node(ui, ctx), text, scroll);
     }
 
-    pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
-        self.paint_scrolled(painter, text, 0.);
+    pub fn paint_retained(&self, ui: &ComRc<IUiHost>, ctx: UiPaintContext, text: &str) {
+        Self::paint_node(ui, ctx, self.font, self.spacing, text, 0.);
     }
 
     pub fn height(&self, painter: NativePainter<'_>, text: &str) -> f32 {
@@ -352,7 +352,8 @@ impl NativeTextBlock {
         ) / scale
     }
 
-    pub fn paint_scrolled(&self, painter: NativePainter<'_>, text: &str, scroll: f32) {
+    #[cfg(test)]
+    fn paint_scrolled(&self, painter: NativePainter<'_>, text: &str, scroll: f32) {
         painter.clipped(self.bounds, |painter| {
             self.paint_content(painter, text, scroll)
         });
@@ -417,12 +418,17 @@ pub(super) enum MenuPreview {
 }
 
 impl MenuPreview {
-    pub fn paint(self, frame: MenuFrameContext<'_>, shell: &ComRc<IPal4MenuShell>) {
+    pub fn paint_inspected(
+        self,
+        frame: MenuFrameContext<'_>,
+        shell: &ComRc<IPal4MenuShell>,
+        inspection: Option<&mut Vec<radiance::ui::UiNodeInspection>>,
+    ) {
         match self {
             Self::Show { item, area } => {
                 shell
                     .inner::<super::menu_shell::Pal4MenuShell>()
-                    .paint_preview(frame, item, area);
+                    .paint_preview_inspected(frame, item, area, inspection);
             }
             Self::Reset => shell.reset_preview(),
         }
@@ -605,6 +611,14 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    pub fn relative_to(self, parent: Self) -> Self {
+        Self {
+            x: self.x - parent.x,
+            y: self.y - parent.y,
+            ..self
+        }
+    }
+
     pub fn contains(self, x: f32, y: f32) -> bool {
         self.w > 0.
             && self.h > 0.
@@ -1323,76 +1337,89 @@ impl SaveRows {
 
     pub(super) fn present(&self, painter: NativePainter<'_>, page: &PreparedSaveRows) {
         painter.clipped(page.bounds, |painter| {
-            let text = |x, y, width, value: &str| {
-                painter.clipped_label(
-                    Rect {
-                        x,
-                        y,
-                        w: width,
-                        h: 20.,
-                    },
-                    value,
-                )
-            };
-            for (row, content) in &page.rows {
-                let SaveRow {
-                    slot,
-                    selected,
-                    bounds: r,
-                } = *row;
-                if self.frames.len() == 3 {
-                    let readable = matches!(content, SaveRowContent::Readable { .. });
-                    painter.sprite(&self.frames[usize::from(readable)], r);
-                    if selected {
-                        painter.sprite(&self.frames[2], r);
-                    }
-                }
-                text(r.x + 7., r.y + 35., 26., &slot.to_string());
-                if let SaveRowContent::Readable {
-                    leader,
-                    level,
-                    details,
-                    thumbnail,
-                } = content
-                {
-                    if let Some(portrait) = usize::try_from(*leader)
-                        .ok()
-                        .and_then(|i| self.portraits.get(i))
-                    {
-                        painter.sprite(
-                            portrait,
-                            Rect {
-                                x: r.x + 26.,
-                                y: r.y + 4.,
-                                w: 53.,
-                                h: 65.,
-                            },
-                        );
-                    }
-                    text(r.x + 42., r.y + 73., 90., level);
-                    text(r.x + 258., r.y + 10., 228., &details[0]);
-                    text(r.x + 258., r.y + 37., 65., &details[2]);
-                    text(r.x + 324., r.y + 37., 162., &details[1]);
-                    text(r.x + 258., r.y + 64., 228., &details[3]);
-                    if let Some(image) = thumbnail {
-                        painter.texture(
-                            image.com_id(),
-                            Rect {
-                                x: r.x + 495.,
-                                y: r.y + 7.,
-                                w: 98.,
-                                h: 75.,
-                            },
-                        );
-                    }
-                } else if matches!(content, SaveRowContent::Unreadable) {
-                    text(r.x + 258., r.y + 37., 228., "存档损坏或无法读取");
+            self.paint_content(painter, page, Rect::default());
+        });
+        self.paint_arrows(painter, page.bounds);
+    }
+
+    pub(super) fn paint_node(&self, painter: NativePainter<'_>, page: &PreparedSaveRows) {
+        self.paint_content(painter, page, page.bounds);
+    }
+
+    fn paint_content(&self, painter: NativePainter<'_>, page: &PreparedSaveRows, origin: Rect) {
+        let text = |x, y, width, value: &str| {
+            painter.clipped_label(
+                Rect {
+                    x,
+                    y,
+                    w: width,
+                    h: 20.,
+                },
+                value,
+            )
+        };
+        for (row, content) in &page.rows {
+            let SaveRow {
+                slot,
+                selected,
+                bounds,
+            } = *row;
+            let r = bounds.relative_to(origin);
+            if self.frames.len() == 3 {
+                let readable = matches!(content, SaveRowContent::Readable { .. });
+                painter.sprite(&self.frames[usize::from(readable)], r);
+                if selected {
+                    painter.sprite(&self.frames[2], r);
                 }
             }
-        });
+            text(r.x + 7., r.y + 35., 26., &slot.to_string());
+            if let SaveRowContent::Readable {
+                leader,
+                level,
+                details,
+                thumbnail,
+            } = content
+            {
+                if let Some(portrait) = usize::try_from(*leader)
+                    .ok()
+                    .and_then(|i| self.portraits.get(i))
+                {
+                    painter.sprite(
+                        portrait,
+                        Rect {
+                            x: r.x + 26.,
+                            y: r.y + 4.,
+                            w: 53.,
+                            h: 65.,
+                        },
+                    );
+                }
+                text(r.x + 42., r.y + 73., 90., level);
+                text(r.x + 258., r.y + 10., 228., &details[0]);
+                text(r.x + 258., r.y + 37., 65., &details[2]);
+                text(r.x + 324., r.y + 37., 162., &details[1]);
+                text(r.x + 258., r.y + 64., 228., &details[3]);
+                if let Some(image) = thumbnail {
+                    painter.texture(
+                        image.com_id(),
+                        Rect {
+                            x: r.x + 495.,
+                            y: r.y + 7.,
+                            w: 98.,
+                            h: 75.,
+                        },
+                    );
+                }
+            } else if matches!(content, SaveRowContent::Unreadable) {
+                text(r.x + 258., r.y + 37., 228., "存档损坏或无法读取");
+            }
+        }
+    }
+
+    pub(super) fn paint_arrows(&self, painter: NativePainter<'_>, bounds: Rect) {
         if self.arrows.len() == 2 {
             for (direction, arrow) in self.arrows.iter().enumerate() {
-                painter.sprite(arrow, Self::arrow(page.bounds, direction as i32));
+                painter.sprite(arrow, Self::arrow(bounds, direction as i32));
             }
         }
     }

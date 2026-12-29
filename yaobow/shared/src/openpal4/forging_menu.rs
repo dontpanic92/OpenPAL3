@@ -16,7 +16,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
-    common_dialog::{DialogButtons, DialogResult, MenuDialogs},
+    common_dialog::{DialogButtons, DialogResult, MenuDialogs, modal_shade, paint_modal_shade},
     native_ui::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
         MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
@@ -47,6 +47,7 @@ const RECIPE_ATTR: u32 = PRODUCT_CAPTION + 8;
 const ACT_CAPTION: u32 = PRODUCT_CAPTION + 9;
 const PRODUCT_INFO: u32 = PRODUCT_CAPTION + 10;
 const PRODUCT_ATTR: u32 = PRODUCT_CAPTION + 11;
+const MODAL_SHADE: u32 = PRODUCT_CAPTION + 12;
 const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
 const DIALOG_ORIGIN: [f32; 2] = [263.5, 230.];
 const ROW_STYLE: NativeListStyle = NativeListStyle {
@@ -936,6 +937,7 @@ impl Pal4ForgingMenu {
         &self,
         context: MenuFrameContext<'_>,
         page: &ForgingPage,
+        modal: bool,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         let mut tree = self.tree.borrow_mut();
@@ -945,6 +947,7 @@ impl Pal4ForgingMenu {
         let mut visibility_changed = false;
         for node in tree.roots_mut().iter_mut().filter(|node| node.custom_paint) {
             let visible = match node.id {
+                MODAL_SHADE => modal,
                 PRODUCT_CAPTION => page.product_caption.is_some(),
                 EQUIPMENT_HEADER | EQUIPMENT_BODY => page.equipment.is_some(),
                 EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
@@ -976,6 +979,7 @@ impl Pal4ForgingMenu {
             ..Rect::default()
         };
         match ctx.id {
+            MODAL_SHADE => paint_modal_shade(ui, ctx),
             PRODUCT_CAPTION if w > 0. && h > 0. => {
                 if let Some(text) = &page.product_caption {
                     painter.font_label([0., 4.], w, 1, [0., 0., 0., 1.], text);
@@ -1039,28 +1043,17 @@ impl Pal4ForgingMenu {
         dialog: ForgingDialog,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            ..
-        } = context;
-        ui.fill_rect(
-            ox,
-            oy,
-            ox + 800. * scale,
-            oy + 524. * scale,
-            0.,
-            0.,
-            0.,
-            0.35,
-        );
         if let (Some(dialogs), Some(controls)) =
             (self.dialogs.borrow().as_ref(), dialog.controls.as_ref())
         {
-            dialogs
-                .get(dialog.buttons)
-                .present(ui, controls, inspection);
+            dialogs.get(dialog.buttons).present_message(
+                context.ui,
+                controls,
+                None,
+                &dialog.message,
+                inspection,
+            );
+            return;
         }
         let [dx, dy] = DIALOG_ORIGIN;
         context
@@ -1120,6 +1113,7 @@ impl Pal4ForgingMenu {
         self.present_page(
             controls,
             &page,
+            modal,
             inspection.as_mut().map(|frame| &mut frame.controls),
         );
         let command = if let Some((dialog, command)) = dialog {
@@ -1202,6 +1196,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 );
             }
             install_content(&mut tree, &art);
+            tree.push_root(modal_shade(MODAL_SHADE, "ForgingModalShade"));
             tree.node_mut(RECIPE_BODY)
                 .expect("installed recipe list")
                 .children
@@ -1224,7 +1219,8 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 }));
             tree
         });
-        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "forging");
+        *self.dialogs.borrow_mut() =
+            MenuDialogs::install(dialog, "forging").map(|dialogs| dialogs.with_message(45.));
         *self.layout.borrow_mut() = layout;
     }
     fn preview_product_id(&self) -> i32 {
@@ -1602,8 +1598,15 @@ mod tests {
         panel.commit(0, command.expect("Smithery release command"));
         assert!(menu.captures_input());
         let (open, _) = render(action, false, false, false, 0.);
+        let shade = named(&open, "ForgingModalShade");
+        assert!(shade.visible && shade.custom_paint);
         let (name, nodes) = open.modal.unwrap();
         assert_eq!(name, "Forging confirmation");
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.name == "DialogMessage" && node.visible && node.custom_paint)
+        );
         assert!(
             open.controls
                 .iter()

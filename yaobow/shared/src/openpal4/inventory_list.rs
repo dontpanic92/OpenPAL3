@@ -2,8 +2,8 @@ use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
     ui::{
-        ControlKind, UiBoundList, UiEvent, UiLayeredPointer, UiNode, UiPointer, UiRect, UiSurface,
-        UiTree,
+        ControlKind, UiBoundList, UiEvent, UiLayeredPointer, UiNode, UiPointer, UiRect, UiTree,
+        UiTreeFrame,
     },
 };
 
@@ -18,6 +18,7 @@ mod inspector;
 use super::agent_ui_inspection::InspectionCollector;
 use inspector::InventoryInspector;
 pub(super) use inspector::InventoryLayers;
+const FIRST_ROW_CONTROL: u32 = 1;
 
 pub(super) struct InventoryList {
     tree: UiTree,
@@ -30,6 +31,7 @@ pub(super) struct InventoryList {
 
 pub(super) struct InventoryListUpdate {
     layout: InventoryListFrame,
+    frame: UiTreeFrame,
     scroll_visuals: InventoryScrollbarVisuals,
     pub(super) first: i32,
     pub(super) offset: f32,
@@ -41,24 +43,24 @@ pub(super) struct InventoryListUpdate {
 impl InventoryList {
     pub(super) fn new() -> Self {
         let overlay = std::env::var_os("YAOBOW_UI_INSPECT").is_some_and(|value| value == "1");
-        let controls = 1..=8;
-        let tree = UiTree::from_roots(
-            controls
-                .clone()
-                .map(|id| {
-                    UiNode::new(
-                        id,
-                        "InventoryRow",
-                        UiRect::default(),
-                        ControlKind::Button {
-                            selected: false,
-                            hover_sound: None,
-                            click_sound: None,
-                        },
-                    )
-                })
-                .collect(),
-        );
+        let controls = FIRST_ROW_CONTROL..FIRST_ROW_CONTROL + 8;
+        let mut roots = InventoryListLayout::new(Rect::default()).paint_nodes();
+        roots[1].children = controls
+            .clone()
+            .map(|id| {
+                UiNode::new(
+                    id,
+                    "InventoryRow",
+                    UiRect::default(),
+                    ControlKind::Button {
+                        selected: false,
+                        hover_sound: None,
+                        click_sound: None,
+                    },
+                )
+            })
+            .collect();
+        let tree = UiTree::from_roots(Vec::from(roots));
         Self {
             tree,
             rows: UiBoundList::new(controls),
@@ -77,9 +79,8 @@ impl InventoryList {
 
     pub(super) fn update(
         &mut self,
-        surface: &dyn UiSurface,
+        frame: MenuFrameContext<'_>,
         list: Rect,
-        pointer: UiPointer,
         tab: i32,
         count: i32,
         first: i32,
@@ -88,6 +89,7 @@ impl InventoryList {
         moved: bool,
         cell: impl FnMut(i32) -> (i32, i32),
     ) -> InventoryListUpdate {
+        let pointer = frame.pointer;
         let layout = InventoryListLayout::new(list);
         let geometry = layout.scrollbar(count, offset);
         let over_scrollbar = geometry.contains(pointer.x, pointer.y);
@@ -101,7 +103,7 @@ impl InventoryList {
         };
         let offset =
             self.scrollbar
-                .update_prepared(surface, geometry, offset, scrollbar_pointer, wheel);
+                .update_prepared(frame.ui, geometry, offset, scrollbar_pointer, wheel);
         let (first, offset) = if frozen_window {
             (first, offset)
         } else {
@@ -129,8 +131,8 @@ impl InventoryList {
         } else {
             None
         };
-        let activated = self.update_rows(
-            surface,
+        let (resolved, activated) = self.update_rows(
+            frame,
             UiPointer {
                 wheel: 0.,
                 ..row_pointer
@@ -141,6 +143,7 @@ impl InventoryList {
         );
         InventoryListUpdate {
             layout,
+            frame: resolved,
             scroll_visuals: self.scrollbar.visuals(),
             first,
             offset,
@@ -152,12 +155,18 @@ impl InventoryList {
 
     fn update_rows(
         &mut self,
-        surface: &dyn UiSurface,
+        frame: MenuFrameContext<'_>,
         pointer: UiPointer,
         layout: &InventoryListFrame,
         offset: f32,
         dragging: bool,
-    ) -> bool {
+    ) -> (UiTreeFrame, bool) {
+        for (id, r) in layout.layout.paint_bounds() {
+            self.tree
+                .node_mut(id)
+                .expect("retained inventory region")
+                .rect = UiRect::new(r.x, r.y, r.w, r.h);
+        }
         let first = layout.first as usize;
         self.rows.bind_range(
             &mut self.tree,
@@ -172,6 +181,7 @@ impl InventoryList {
                     node.visible = false;
                     return None;
                 };
+                let bounds = bounds.relative_to(layout.layout.paint_clip);
                 node.rect = UiRect::new(bounds.x, bounds.y, bounds.w, bounds.h);
                 node.visible = node.rect.width > 0. && node.rect.height > 0.;
                 Some(id as u64)
@@ -179,22 +189,26 @@ impl InventoryList {
         );
         // Native highlights follow the marked and keyboard-hovered rows, not
         // UiTree's pointer hover. Paint uses the same prepared layout instead.
-        let (frame, events) = self
-            .tree
-            .update_frame(surface, [0.; 2], [1.; 2], pointer, None);
+        let pointer = frame.with_pointer(pointer).screen_pointer();
+        let (resolved, events) =
+            self.tree
+                .update_frame(frame.ui, frame.origin, [frame.scale; 2], pointer, None);
         if let Some(inspector) = &mut self.inspector {
-            inspector.record(
-                self.tree.inspect_frame(&frame),
-                layout,
-                offset,
-                dragging,
-                events.iter(),
-            );
+            let mut nodes = self.tree.inspect_frame(&resolved);
+            for node in &mut nodes {
+                let bounds = &mut node.bounds;
+                bounds.x = (bounds.x - frame.origin[0]) / frame.scale;
+                bounds.y = (bounds.y - frame.origin[1]) / frame.scale;
+                bounds.width /= frame.scale;
+                bounds.height /= frame.scale;
+            }
+            inspector.record(nodes, layout, offset, dragging, events.iter());
         }
-        pointer.released
+        let activated = pointer.released
             && events
                 .iter()
-                .any(|event| matches!(event, UiEvent::Clicked { .. }))
+                .any(|event| matches!(event, UiEvent::Clicked { .. }));
+        (resolved, activated)
     }
 
     pub(super) fn finish_inspection(
@@ -243,19 +257,18 @@ impl InventoryList {
     }
 }
 
-impl InventoryListUpdate {
+impl InventoryList {
     pub(super) fn paint(
-        self,
+        &self,
+        update: InventoryListUpdate,
         shell: &Pal4MenuShell,
         ui: &ComRc<IUiHost>,
         tab: i32,
         role: i32,
-        origin: [f32; 2],
-        scale: f32,
         marked: i32,
         hovered: i32,
     ) {
-        let marked_index = self
+        let marked_index = update
             .layout
             .rows
             .iter()
@@ -266,17 +279,14 @@ impl InventoryListUpdate {
                     .map(|_| row.index)
             })
             .unwrap_or(-1);
-        shell.paint_rows(
+        shell.prepare_rows(tab, role, &update.layout).paint(
             ui,
-            tab,
-            origin[0],
-            origin[1],
-            scale,
-            self.layout,
+            &self.tree,
+            &update.frame,
+            &update.layout,
             marked_index,
             hovered,
-            self.scroll_visuals,
-            role,
+            update.scroll_visuals,
         );
     }
 }

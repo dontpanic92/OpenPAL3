@@ -250,11 +250,7 @@ impl ShopSmith {
         let pointer_in_menu = UiPointer {
             x: (pointer.x - screen.x) / scale,
             y: (pointer.y - screen.y) / scale,
-            wheel: ui.mouse_wheel(),
-            down: pointer.down,
-            clicked: pointer.clicked,
-            released: pointer.released,
-            ..UiPointer::default()
+            ..pointer
         };
         let (result, forging) = self.menu.inner::<Pal4ForgingMenu>().paint_screen(
             MenuFrameContext {

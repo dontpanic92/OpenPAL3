@@ -1,18 +1,39 @@
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
+use radiance::comdef::IUiHost;
 use radiance::ui::{
     UiEvent, UiFocusEntry, UiInputFrame, UiNavigationKeys, UiNodeInspection, UiOrderedNavigation,
-    UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
+    UiPaintContext, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use super::native_ui::{Rect, build_title_tree};
+use super::native_ui::{NativePainter, Rect, build_title_tree, confirmation_text, paint_region};
 use crate::{
     loaders::cegui::ui_tree::{build_pal4_dialog_tree, nine_slice_visual},
     ui::dialog_markup,
 };
 
 pub(super) const LAYOUT: &str = "/gamedata/ui/layouts/CommonDialog.xml";
+const MESSAGE: u32 = u32::MAX - 50;
+
+pub(super) fn modal_shade(id: u32, name: &str) -> radiance::ui::UiNode {
+    let mut node = paint_region(
+        id,
+        name,
+        Rect {
+            w: 800.,
+            h: 524.,
+            ..Rect::default()
+        },
+    );
+    node.clip_custom_paint = false;
+    node
+}
+
+pub(super) fn paint_modal_shade(ui: &ComRc<IUiHost>, ctx: UiPaintContext) {
+    let r = ctx.bounds;
+    ui.fill_rect(r.x, r.y, r.x + r.width, r.y + r.height, 0., 0., 0., 0.35);
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum DialogButtons {
@@ -42,6 +63,24 @@ pub(super) struct MenuDialogs {
 }
 
 impl MenuDialogs {
+    pub(super) fn with_message(mut self, height: f32) -> Self {
+        for dialog in [&mut self.confirm, &mut self.notice] {
+            let mut node = paint_region(
+                MESSAGE,
+                "DialogMessage",
+                Rect {
+                    x: 22.,
+                    y: 18.,
+                    w: 232.,
+                    h: height,
+                },
+            );
+            node.clip_custom_paint = false;
+            dialog.tree.push_root(node);
+        }
+        self
+    }
+
     pub(super) fn install(layout: Option<ComRc<IUiLayoutHandle>>, menu: &str) -> Option<Self> {
         match Self::from_layout(layout?) {
             Ok(dialogs) => Some(dialogs),
@@ -303,6 +342,35 @@ impl CommonDialog {
             *nodes = self.tree.inspect_frame(frame);
         }
         self.tree.paint_frame(surface, frame);
+    }
+
+    pub(super) fn present_message(
+        &self,
+        ui: &ComRc<IUiHost>,
+        frame: &UiTreeFrame,
+        prompt: Option<&str>,
+        text: &str,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        if let Some(nodes) = inspection {
+            *nodes = self.tree.inspect_frame(frame);
+        }
+        self.tree.paint_frame_with(ui, frame, &|_, ctx| {
+            if ctx.id == MESSAGE {
+                let [w, h] = ctx.logical_size;
+                let bounds = Rect {
+                    w,
+                    h,
+                    ..Rect::default()
+                };
+                let painter = NativePainter::for_node(ui, ctx);
+                if let Some(prompt) = prompt {
+                    confirmation_text(painter, bounds, prompt, text);
+                } else {
+                    painter.wrapped_label(bounds, 0, [1.; 4], text);
+                }
+            }
+        });
     }
 
     #[cfg(test)]

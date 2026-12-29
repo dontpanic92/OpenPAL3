@@ -302,7 +302,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
         self.targets.borrow_mut().install(targets);
-        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog.clone(), "item action");
+        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog.clone(), "item action")
+            .map(|dialogs| dialogs.with_message(37.));
         *self._dialog_owner.borrow_mut() = dialog;
     }
 
@@ -667,7 +668,8 @@ impl Pal4ItemActions {
                 {
                     dialogs
                         .get(*buttons)
-                        .present(context.ui, controls, inspection);
+                        .present_message(context.ui, controls, *prompt, text, inspection);
+                    return;
                 }
                 let [dx, dy] = DIALOG_ORIGIN;
                 let bounds = Rect {

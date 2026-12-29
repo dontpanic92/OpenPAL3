@@ -452,20 +452,12 @@ impl<const N: usize> NativeTable<N> {
         list.paint_rows(painter, chrome);
     }
 
-    pub fn paint_body(
+    pub(in crate::openpal4) fn paint_columns(
         &self,
         painter: NativePainter<'_>,
         chrome: &ListChrome,
         body: Rect,
-        mut paint: impl FnMut(NativePainter<'_>, &ListChrome),
     ) {
-        painter.clipped(body, |painter| {
-            self.paint_columns(painter, chrome, body);
-            paint(painter, chrome);
-        });
-    }
-
-    fn paint_columns(&self, painter: NativePainter<'_>, chrome: &ListChrome, body: Rect) {
         let mut edge = body.x;
         for width in self.columns.into_iter().filter(|width| *width > 0.) {
             edge += width;
