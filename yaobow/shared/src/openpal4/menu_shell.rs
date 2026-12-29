@@ -14,6 +14,7 @@ use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
+    game_menu::menu_toolbar::TAB_NAMES,
     inventory_layout::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
@@ -700,15 +701,6 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         clock: f32,
     ) {
         layout.set_animation_time(clock);
-        let tabs = [
-            "Role",
-            "Property",
-            "Equipment",
-            "Magic",
-            "Forging",
-            "Task",
-            "System",
-        ];
         let properties = [
             "NewProp",
             "PropCure",
@@ -809,7 +801,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 }
             }
             if kind == 4 {
-                for (tab, button) in tabs.iter().enumerate() {
+                for (tab, button) in TAB_NAMES.iter().enumerate() {
                     if name == *button {
                         enabled = self.game.tab_enabled(tab as i32);
                         sel = (if self.game.portable_save_active() {

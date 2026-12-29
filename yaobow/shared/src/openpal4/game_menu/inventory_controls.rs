@@ -1,6 +1,36 @@
-use radiance::ui::{UiEvent, UiLayeredPointer, UiPointer, UiSurface, UiTree};
+use crosscom::ComRc;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiEvent, UiLayeredPointer, UiNode, UiPointer, UiTree},
+};
 
-use super::{EQUIPMENT, NativeLayout, PROPERTY, SLOTS, hit_button};
+use super::{NativeLayout, Rect, hit_button};
+use crate::openpal4::{comdef::IPal4MenuState, menu_state::Pal4MenuState, native_ui::Sprite};
+
+const PROPERTY: [&str; 6] = [
+    "NewProp",
+    "PropCure",
+    "Attack",
+    "Auxiliary",
+    "PropMaterial",
+    "PropScenario",
+];
+const EQUIPMENT: [&str; 6] = [
+    "BtnEquipmentClass5",
+    "BtnEquipmentClass0",
+    "BtnEquipmentClass1",
+    "BtnEquipmentClass2",
+    "BtnEquipmentClass3",
+    "BtnEquipmentClass4",
+];
+const SLOTS: [&str; 6] = [
+    "ImageRoleEquip1",
+    "ImageRoleEquip4",
+    "ImageRoleEquip2",
+    "ImageRoleEquip3",
+    "ImageRoleEquip5",
+    "ImageRoleEquip6",
+];
 
 const LEFT: u32 = PROPERTY.len() as u32;
 const RIGHT: u32 = LEFT + 1;
@@ -13,37 +43,137 @@ pub(super) enum InventoryClick {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct EquippedSlot {
-    pub(super) id: i32,
-    pub(super) handle: Option<u64>,
+struct EquippedSlot {
+    id: i32,
+    handle: Option<u64>,
+}
+
+struct CategorySelector {
+    title_rect: Rect,
+    titles: [Sprite; PROPERTY.len()],
+}
+
+impl CategorySelector {
+    fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
+        property.image("PropertyClassImage", 0, "zi0", "wupin");
+        equipment.image("PropertyClassImage", 0, "zi0", "zhuangbei");
+        Self {
+            title_rect: property.rect("PropertyText"),
+            titles: [
+                "xinzenga",
+                "huifu",
+                "gongjiwupin",
+                "fuzhuwuping",
+                "cailiao",
+                "juqing",
+            ]
+            .map(|image| property.sprite("zi0", image)),
+        }
+    }
+
+    fn nodes(art: &NativeLayout, equipment: bool) -> impl Iterator<Item = UiNode> + '_ {
+        let names = if equipment { EQUIPMENT } else { PROPERTY };
+        names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| hit_button(i as u32, name, art.rect(name)))
+    }
+}
+
+struct EquippedSlots {
+    bounds: [Rect; SLOTS.len()],
+    bindings: [Option<EquippedSlot>; SLOTS.len()],
+}
+
+impl EquippedSlots {
+    fn new(art: &NativeLayout) -> Self {
+        Self {
+            bounds: SLOTS.map(|name| art.rect(name)),
+            bindings: [None; SLOTS.len()],
+        }
+    }
+
+    fn nodes(&self) -> impl Iterator<Item = UiNode> + '_ {
+        SLOTS
+            .into_iter()
+            .zip(self.bounds)
+            .enumerate()
+            .map(|(i, (name, bounds))| hit_button(FIRST_SLOT + i as u32, name, bounds))
+    }
+
+    fn bind(&mut self, nodes: &mut [UiNode], game: &ComRc<IPal4MenuState>, role: i32) {
+        let handles = game.inner::<Pal4MenuState>().equipped_handles(role);
+        for (i, ((node, previous), handle)) in nodes
+            .iter_mut()
+            .zip(&mut self.bindings)
+            .zip(handles)
+            .enumerate()
+        {
+            let id = game.equipped_item(role, i as i32);
+            node.enabled = i != 0 && id > 0;
+            let current = node.enabled.then_some(EquippedSlot { id, handle });
+            if *previous != current {
+                // Version both tracked copies and legacy slots without a handle.
+                node.binding_key = Some(node.binding_key.unwrap_or(0).wrapping_add(1));
+                *previous = current;
+            }
+        }
+    }
+
+    fn hovered(&self, pointer: UiPointer) -> Option<i32> {
+        self.bounds
+            .iter()
+            .zip(self.bindings)
+            .rposition(|(rect, binding)| binding.is_some() && rect.contains(pointer.x, pointer.y))
+            .map(|i| i as i32)
+    }
+}
+
+pub(super) struct InventoryControlsFrame {
+    pub(super) list_pointer: UiPointer,
+    pub(super) controls_pointer: UiPointer,
+    pub(super) click: Option<InventoryClick>,
+    pub(super) hovered_slot: Option<i32>,
 }
 
 pub(super) struct InventoryControls {
     property: UiTree,
     equipment: UiTree,
-    slots: [Option<EquippedSlot>; SLOTS.len()],
+    categories: CategorySelector,
+    slots: EquippedSlots,
     pointer: UiLayeredPointer,
 }
 
 impl InventoryControls {
     pub(super) fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
-        let build = |art: &NativeLayout, names: &[&str]| {
-            UiTree::from_roots(
-                names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &name)| hit_button(i as u32, name, art.rect(name)))
-                    .collect(),
-            )
-        };
+        let categories = CategorySelector::new(property, equipment);
+        let slots = EquippedSlots::new(equipment);
+        let arrows = [(LEFT, "BtnLeftArrow"), (RIGHT, "BtnRightArrow")]
+            .into_iter()
+            .map(|(id, name)| hit_button(id, name, equipment.rect(name)));
         Self {
-            property: build(property, &PROPERTY),
-            equipment: build(
-                equipment,
-                &[&EQUIPMENT[..], &["BtnLeftArrow", "BtnRightArrow"], &SLOTS].concat(),
+            property: UiTree::from_roots(CategorySelector::nodes(property, false).collect()),
+            equipment: UiTree::from_roots(
+                CategorySelector::nodes(equipment, true)
+                    .chain(arrows)
+                    .chain(slots.nodes())
+                    .collect(),
             ),
-            slots: [None; SLOTS.len()],
+            categories,
+            slots,
             pointer: UiLayeredPointer::default(),
+        }
+    }
+
+    pub(super) fn paint_category_title(
+        &self,
+        ui: &ComRc<IUiHost>,
+        category: i32,
+        [ox, oy]: [f32; 2],
+        scale: f32,
+    ) {
+        if let Some(sprite) = self.categories.titles.get((category + 1) as usize) {
+            sprite.draw(ui, self.categories.title_rect, ox, oy, scale);
         }
     }
 
@@ -55,25 +185,17 @@ impl InventoryControls {
 
     pub(super) fn update(
         &mut self,
-        surface: &dyn UiSurface,
+        ui: &ComRc<IUiHost>,
         pointer: UiPointer,
-        equipment: Option<[EquippedSlot; SLOTS.len()]>,
-    ) -> (UiPointer, UiPointer, Option<InventoryClick>) {
-        let tree = if let Some(items) = equipment {
-            for (i, ((node, previous), item)) in self.equipment.roots_mut()[FIRST_SLOT as usize..]
-                .iter_mut()
-                .zip(&mut self.slots)
-                .zip(items)
-                .enumerate()
-            {
-                node.enabled = i != 0 && item.id > 0;
-                let current = node.enabled.then_some(item);
-                if *previous != current {
-                    // Version both tracked copies and legacy slots without a handle.
-                    node.binding_key = Some(node.binding_key.unwrap_or(0).wrapping_add(1));
-                    *previous = current;
-                }
-            }
+        game: &ComRc<IPal4MenuState>,
+        equipment_role: Option<i32>,
+    ) -> InventoryControlsFrame {
+        let tree = if let Some(role) = equipment_role {
+            self.slots.bind(
+                &mut self.equipment.roots_mut()[FIRST_SLOT as usize..],
+                game,
+                role,
+            );
             &mut self.equipment
         } else {
             &mut self.property
@@ -82,7 +204,7 @@ impl InventoryControls {
             .pointer_target([0.; 2], 1., pointer.x, pointer.y)
             .is_some();
         let (list_pointer, controls_pointer) = self.pointer.route(pointer, over);
-        let (_, events) = tree.update_frame(surface, [0.; 2], [1.; 2], controls_pointer, None);
+        let (_, events) = tree.update_frame(ui, [0.; 2], [1.; 2], controls_pointer, None);
         let click = if controls_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: LEFT, .. } => Some(InventoryClick::ChangeRole(-1)),
@@ -98,6 +220,11 @@ impl InventoryControls {
         } else {
             None
         };
-        (list_pointer, controls_pointer, click)
+        InventoryControlsFrame {
+            list_pointer,
+            controls_pointer,
+            click,
+            hovered_slot: equipment_role.and_then(|_| self.slots.hovered(controls_pointer)),
+        }
     }
 }

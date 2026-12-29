@@ -10,7 +10,10 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual};
+use crate::loaders::cegui::ui_tree::nine_slice_visual;
+
+mod target_selector;
+use target_selector::{TargetAction, TargetSelector};
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
@@ -29,12 +32,21 @@ struct State {
     detail: i32,
     x: f32,
     y: f32,
-    focus: i32,
-    pointer_x: f32,
-    pointer_y: f32,
-    pointer_ready: bool,
-    target_keyboard: bool,
+    cursor: ActionCursor,
     message: String,
+}
+
+struct ActionCursor {
+    focus: i32,
+    pointer: Option<[f32; 2]>,
+}
+
+impl ActionCursor {
+    fn move_pointer(&mut self, x: f32, y: f32) -> bool {
+        self.pointer
+            .replace([x, y])
+            .is_some_and(|previous| previous != [x, y])
+    }
 }
 
 impl Default for State {
@@ -49,18 +61,16 @@ impl Default for State {
             detail: 0,
             x: 0.,
             y: 0.,
-            focus: -1,
-            pointer_x: 0.,
-            pointer_y: 0.,
-            pointer_ready: false,
-            target_keyboard: false,
+            cursor: ActionCursor {
+                focus: -1,
+                pointer: None,
+            },
             message: String::new(),
         }
     }
 }
 
 struct Artwork {
-    targets: Option<ComRc<IUiLayoutHandle>>,
     popup_panel: UiVisual,
     buttons: Vec<Sprite>,
 }
@@ -68,7 +78,6 @@ struct Artwork {
 impl Default for Artwork {
     fn default() -> Self {
         Self {
-            targets: None,
             popup_panel: UiVisual::None,
             buttons: Vec::new(),
         }
@@ -81,7 +90,7 @@ pub(crate) struct Pal4ItemActions {
     art: RefCell<Artwork>,
     _dialog_owner: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     popup_tree: RefCell<UiTree>,
-    targets_tree: RefCell<Option<UiTree>>,
+    targets: RefCell<TargetSelector>,
     dialogs: RefCell<Option<MenuDialogs>>,
     state: RefCell<State>,
 }
@@ -116,7 +125,7 @@ impl Pal4ItemActions {
                     })
                     .collect(),
             )),
-            targets_tree: RefCell::new(None),
+            targets: RefCell::new(TargetSelector::default()),
             dialogs: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
@@ -134,9 +143,7 @@ impl Pal4ItemActions {
 
     fn set_mode(&self, state: &mut State, mode: i32) {
         self.popup_tree.borrow_mut().reset_pointer();
-        if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
+        self.targets.borrow_mut().reset_capture();
         if state.mode >= 2 || mode >= 2 {
             if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
                 dialogs.reset();
@@ -163,17 +170,6 @@ impl Pal4ItemActions {
         true
     }
 
-    fn reset_target_focus(&self, state: &mut State) {
-        state.focus = -1;
-        for role in 0..4 {
-            if self.game.member_present(role) {
-                state.focus = role;
-                break;
-            }
-        }
-        state.pointer_ready = false;
-    }
-
     fn confirm_target(&self, state: &mut State, role: i32) {
         if !(0..4).contains(&role) || !self.game.can_target(role, state.item) {
             return;
@@ -186,7 +182,9 @@ impl Pal4ItemActions {
         self.finish(state, ok, "目前无法使用");
         if ok && self.game.item_quantity(state.item) > 0 {
             self.set_mode(state, 1);
-            self.reset_target_focus(state);
+            self.targets
+                .borrow()
+                .reset_focus(&self.game, &mut state.cursor);
         }
     }
 
@@ -204,72 +202,15 @@ impl Pal4ItemActions {
         let target = self.game.item_target(state.item);
         if target == 1 || target == 3 {
             self.set_mode(state, 1);
-            self.reset_target_focus(state);
-            state.target_keyboard = false;
+            self.targets
+                .borrow_mut()
+                .open(&self.game, &mut state.cursor);
         } else {
             let ok = self
                 .game
                 .use_item_in_category(state.role, state.item, state.category);
             self.finish(state, ok, "目前无法使用");
         }
-    }
-
-    fn target_count(&self) -> i32 {
-        (0..4)
-            .filter(|&role| self.game.member_present(role))
-            .count() as i32
-    }
-
-    fn target_slot(&self, role: i32) -> i32 {
-        let mut slot = if self.target_count() < 3 { 1 } else { 0 };
-        for i in 0..role {
-            if self.game.member_present(i) {
-                slot += 1;
-            }
-        }
-        slot
-    }
-
-    fn target_rect(&self, name: &str) -> Rect {
-        let art = NativeLayout(self.art.borrow().targets.clone());
-        let r = art.rect(name);
-        let Some(handle) = &art.0 else { return r };
-        let Some(mut node) = art.find(name) else {
-            return r;
-        };
-        while node >= 0 {
-            let ancestor = handle.window_name(node).to_owned();
-            if ancestor == "PanelClose" && self.target_count() > 0 {
-                let count = self.target_count();
-                let first = if count < 3 { 1 } else { 0 };
-                let left = art.rect(&format!("PanelRole{first}"));
-                let right = art.rect(&format!("PanelRole{}", first + count - 1));
-                let close = art.rect("PanelClose");
-                return Rect {
-                    x: r.x + (left.x + right.x + right.w - close.w) / 2. - close.x,
-                    ..r
-                };
-            }
-            for role in 0..4 {
-                let panel = format!("PanelRole{role}");
-                let button = format!("BtnRole{role}");
-                if ancestor == panel || ancestor == button {
-                    let from = art.rect(&ancestor);
-                    let to = art.rect(&if ancestor == panel {
-                        format!("PanelRole{}", self.target_slot(role))
-                    } else {
-                        format!("BtnRole{}", self.target_slot(role))
-                    });
-                    return Rect {
-                        x: r.x + to.x - from.x,
-                        y: r.y + to.y - from.y,
-                        ..r
-                    };
-                }
-            }
-            node = handle.window_parent(node);
-        }
-        r
     }
 
     fn text(
@@ -337,56 +278,6 @@ impl Pal4ItemActions {
             }),
         );
     }
-
-    fn draw_targets(
-        &self,
-        ui: &ComRc<IUiHost>,
-        layout: &NativeLayout,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
-        state: &State,
-    ) -> Vec<UiEvent> {
-        let mut tree_guard = self.targets_tree.borrow_mut();
-        let (Some(tree), Some(handle)) = (tree_guard.as_mut(), layout.0.as_ref()) else {
-            return Vec::new();
-        };
-        for node in tree.roots_mut() {
-            let mut cur = node.id as i32;
-            let mut visible = true;
-            while cur >= 0 {
-                let ancestor = handle.window_name(cur);
-                for role in 0..4 {
-                    if (ancestor == format!("PanelRole{role}")
-                        || ancestor == format!("BtnRole{role}"))
-                        && !self.game.member_present(role)
-                    {
-                        visible = false;
-                    }
-                }
-                cur = handle.window_parent(cur);
-            }
-            node.visible = visible;
-            let r = self.target_rect(&node.name);
-            node.rect = UiRect::new(r.x, r.y, r.w, r.h);
-            node.focused = state.target_keyboard
-                && (0..4).any(|role| node.name == format!("BtnRole{role}") && state.focus == role);
-        }
-        let pointer = UiPointer {
-            x: ox + x * scale,
-            y: oy + y * scale,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
-        };
-        tree.render(ui, [ox, oy], scale, pointer)
-    }
 }
 
 impl IPal4ItemActionsImpl for Pal4ItemActions {
@@ -405,10 +296,9 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         art.buttons = (0..3)
             .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
-        *self.targets_tree.borrow_mut() = targets.as_ref().map(build_ui_tree);
+        self.targets.borrow_mut().install(targets);
         *self.dialogs.borrow_mut() = MenuDialogs::install(dialog.clone(), "item action");
         *self._dialog_owner.borrow_mut() = dialog;
-        art.targets = targets;
     }
 
     fn reset(&self) {
@@ -451,8 +341,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         state.x = x;
         state.y = y;
         self.set_mode(&mut state, 0);
-        state.pointer_ready = false;
-        state.focus = if self.enabled(&state) {
+        state.cursor.pointer = None;
+        state.cursor.focus = if self.enabled(&state) {
             0
         } else if self.game.can_discard(item) {
             1
@@ -469,21 +359,11 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
     fn tick(&self) {
         let mut state = self.state.borrow_mut();
         if state.mode == 1 {
-            if self.input.key_pressed(39) || self.input.key_pressed(41) {
-                let direction = if self.input.key_pressed(39) { -1 } else { 1 };
-                let mut candidate = state.focus;
-                for _ in 0..4 {
-                    candidate = (candidate + direction + 4) % 4;
-                    if self.game.member_present(candidate) {
-                        state.focus = candidate;
-                        break;
-                    }
-                }
-                state.target_keyboard = true;
-            }
-            if self.input.key_pressed(51) {
-                state.target_keyboard = true;
-                let role = state.focus;
+            let role = self
+                .targets
+                .borrow_mut()
+                .tick(&self.game, &self.input, &mut state.cursor);
+            if let Some(role) = role {
                 self.confirm_target(&mut state, role);
             }
             return;
@@ -493,22 +373,22 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         }
         if self.input.key_pressed(40) || self.input.key_pressed(42) {
             for step in 1..3 {
-                let candidate = (state.focus + step) % 2;
+                let candidate = (state.cursor.focus + step) % 2;
                 let enabled = if candidate == 0 {
                     self.enabled(&state)
                 } else {
                     self.game.can_discard(state.item)
                 };
                 if enabled {
-                    state.focus = candidate;
+                    state.cursor.focus = candidate;
                     break;
                 }
             }
         }
         if self.input.key_pressed(51) {
-            if state.focus == 0 {
+            if state.cursor.focus == 0 {
                 self.use_item(&mut state);
-            } else if state.focus == 1 && self.game.can_discard(state.item) {
+            } else if state.cursor.focus == 1 && self.game.can_discard(state.item) {
                 self.set_mode(&mut state, 2);
             }
         } else if self.input.key_pressed(0) || self.input.key_pressed(44) {
@@ -548,10 +428,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 ),
                 scale,
             );
-            let moved = state.pointer_ready && (x != state.pointer_x || y != state.pointer_y);
-            state.pointer_x = x;
-            state.pointer_y = y;
-            state.pointer_ready = true;
+            let moved = state.cursor.move_pointer(x, y);
             let buttons = [self.enabled(&state), self.game.can_discard(state.item)];
             let rects = [0, 1].map(|i| Rect {
                 x: state.x + 6.,
@@ -569,7 +446,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 node.rect = UiRect::new(r.x, r.y, r.w, r.h);
                 node.enabled = enabled;
                 if enabled && (moved || press) && r.contains(x, y) {
-                    state.focus = i as i32;
+                    state.cursor.focus = i as i32;
                 }
             }
             let (_, events) = tree.update_frame(
@@ -588,7 +465,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
             );
             drop(tree);
             for (i, (r, enabled)) in rects.into_iter().zip(buttons).enumerate() {
-                let over = enabled && state.focus == i as i32;
+                let over = enabled && state.cursor.focus == i as i32;
                 let image = if over {
                     if down { 2 } else { 1 }
                 } else if enabled {
@@ -640,80 +517,28 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 state.detail = 0;
             }
         } else if mode == 1 {
-            let moved = state.pointer_ready && (x != state.pointer_x || y != state.pointer_y);
-            state.pointer_x = x;
-            state.pointer_y = y;
-            state.pointer_ready = true;
-            for role in 0..4 {
-                if self.game.member_present(role)
-                    && (moved || press)
-                    && self.target_rect(&format!("BtnRole{role}")).contains(x, y)
-                {
-                    state.focus = role;
-                    state.target_keyboard = false;
-                }
-            }
-            let targets = NativeLayout(self.art.borrow().targets.clone());
-            let events = self.draw_targets(
-                &ui, &targets, ox, oy, scale, x, y, down, press, release, &state,
+            let action = self.targets.borrow_mut().paint(
+                &ui,
+                &self.game,
+                state.item,
+                &mut state.cursor,
+                [ox, oy],
+                scale,
+                UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
             );
-            for role in 0..4 {
-                if !self.game.member_present(role) {
-                    continue;
+            match action {
+                Some(TargetAction::Close) => {
+                    self.cancel_state(&mut state);
                 }
-                for (label, field, max, gauge) in [
-                    ("StaticHp", 1, 2, "ImgHp"),
-                    ("StaticRage", 16, 17, "ImgRage"),
-                    ("StaticMp", 3, 4, "ImgMp"),
-                ] {
-                    let current = self.game.member_value(role, field);
-                    let maximum = self.game.member_value(role, max);
-                    Self::text(
-                        &ui,
-                        self.target_rect(&format!("{label}{role}")),
-                        &format!("{current}/{maximum}"),
-                        ox,
-                        oy,
-                        scale,
-                        0.,
-                        false,
-                    );
-                    let r = self.target_rect(&format!("{gauge}{role}"));
-                    let fraction = if maximum <= 0 {
-                        0.
-                    } else {
-                        (current as f32 / maximum as f32).clamp(0., 1.)
-                    };
-                    ui.fill_rect(
-                        ox + (r.x + r.w * fraction) * scale,
-                        oy + r.y * scale,
-                        ox + (r.x + r.w) * scale,
-                        oy + (r.y + r.h) * scale,
-                        0.,
-                        0.,
-                        0.,
-                        1.,
-                    );
-                }
-            }
-            for event in events {
-                if release && let UiEvent::Clicked { name, .. } = event {
-                    if name == "BtnClose" {
-                        self.cancel_state(&mut state);
-                        break;
-                    }
-                    if let Some(role) = name
-                        .strip_prefix("BtnRole")
-                        .and_then(|s| s.parse::<i32>().ok())
-                        && (0..4).contains(&role)
-                        && self.game.member_present(role)
-                        && self.game.can_target(role, state.item)
-                    {
-                        state.target_keyboard = false;
-                        self.confirm_target(&mut state, role);
-                        break;
-                    }
-                }
+                Some(TargetAction::Choose(role)) => self.confirm_target(&mut state, role),
+                None => {}
             }
         } else if mode == 2 || mode == 3 {
             let dx = 263.5;
@@ -911,7 +736,10 @@ mod tests {
         let use_y = 212.;
         let discard_y = 240.;
         open();
-        assert_eq!(menu.inner::<Pal4ItemActions>().state.borrow().focus, 1);
+        assert_eq!(
+            menu.inner::<Pal4ItemActions>().state.borrow().cursor.focus,
+            1
+        );
         frame(use_y, true, true, false);
         frame(discard_y, false, false, true);
         assert_eq!(menu.mode(), 0);
@@ -989,12 +817,21 @@ mod tests {
             frame(pos, false, false, true);
         };
         let target = |name| {
-            let r = panel.target_rect(name);
+            let r = panel.targets.borrow().rect(&game, name);
             assert!(r.w > 0. && r.h > 0.);
             [r.x + r.w * 0.5, r.y + r.h * 0.5]
         };
         let hp = game.member_value(2, 1);
         assert!(game.can_target(2, 3000));
+        menu.open(1, 0, 3000, 100., 200., -1);
+        click([120., 212.]);
+        assert_eq!(menu.mode(), 1);
+        let close = [352.5, 438.];
+        frame(close, false, false, true);
+        assert_eq!(menu.mode(), 1);
+        click(close);
+        assert!(!menu.active());
+        assert_eq!(game.item_quantity(3000), 1);
         menu.open(1, 0, 3000, 100., 200., -1);
         click([120., 212.]);
         assert_eq!(menu.mode(), 1);

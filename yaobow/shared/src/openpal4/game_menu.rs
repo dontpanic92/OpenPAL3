@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiLayeredPointer, UiNode, UiPointer, UiRect, UiTree},
+    ui::{ControlKind, UiNode, UiPointer, UiRect},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -11,48 +11,16 @@ use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::InventoryList,
     menu_shell::Pal4MenuShell,
-    native_ui::{NativeLayout, Rect, Sprite},
+    native_ui::{NativeLayout, Rect},
     ui_action::ui_action,
 };
 
 mod inventory_controls;
-use inventory_controls::{EquippedSlot, InventoryClick, InventoryControls};
-
-const TABS: [&str; 7] = [
-    "Role",
-    "Property",
-    "Equipment",
-    "Magic",
-    "Forging",
-    "Task",
-    "System",
-];
-const HELP: u32 = TABS.len() as u32;
-const CLOSE: u32 = HELP + 1;
-const PROPERTY: [&str; 6] = [
-    "NewProp",
-    "PropCure",
-    "Attack",
-    "Auxiliary",
-    "PropMaterial",
-    "PropScenario",
-];
-const EQUIPMENT: [&str; 6] = [
-    "BtnEquipmentClass5",
-    "BtnEquipmentClass0",
-    "BtnEquipmentClass1",
-    "BtnEquipmentClass2",
-    "BtnEquipmentClass3",
-    "BtnEquipmentClass4",
-];
-const SLOTS: [&str; 6] = [
-    "ImageRoleEquip1",
-    "ImageRoleEquip4",
-    "ImageRoleEquip2",
-    "ImageRoleEquip3",
-    "ImageRoleEquip5",
-    "ImageRoleEquip6",
-];
+mod inventory_details;
+pub(super) mod menu_toolbar;
+use inventory_controls::{InventoryClick, InventoryControls, InventoryControlsFrame};
+use inventory_details::{InventoryPreview, ItemDetails};
+use menu_toolbar::{MenuToolbar, ToolbarAction, ToolbarLayer};
 
 struct State {
     role: i32,
@@ -70,7 +38,6 @@ struct State {
     portable: bool,
     first: i32,
     scroll: f32,
-    preview: i32,
     clock: f32,
     pointer: [f32; 2],
     minimap: bool,
@@ -93,7 +60,6 @@ impl Default for State {
             portable: false,
             first: 0,
             scroll: 0.,
-            preview: 0,
             clock: 0.,
             pointer: [-1., -1.],
             minimap: true,
@@ -104,7 +70,7 @@ impl Default for State {
 pub(crate) struct Pal4GameMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
-    layouts: [Option<ComRc<IUiLayoutHandle>>; 7],
+    layouts: [Option<ComRc<IUiLayoutHandle>>; 4],
     hud: ComRc<super::comdef::IPal4GameHud>,
     leap_hud: super::leap_hud::LeapHud,
     shell: ComRc<super::comdef::IPal4MenuShell>,
@@ -114,12 +80,11 @@ pub(crate) struct Pal4GameMenu {
     forging: ComRc<super::comdef::IPal4ForgingMenu>,
     mission: ComRc<super::comdef::IPal4MissionMenu>,
     help: ComRc<super::comdef::IPal4HelpWindow>,
-    titles: Vec<Sprite>,
-    role_names: Vec<Sprite>,
-    toolbar: RefCell<UiTree>,
-    toolbar_pointer: RefCell<UiLayeredPointer>,
+    toolbar: RefCell<MenuToolbar>,
     inventory_controls: RefCell<InventoryControls>,
     inventory_list: RefCell<InventoryList>,
+    item_details: ItemDetails,
+    inventory_preview: InventoryPreview,
     state: RefCell<State>,
 }
 
@@ -137,10 +102,12 @@ impl Pal4GameMenu {
             layout("PropertyWindow"),
             layout("EquipmentWindow"),
             layout("portrait"),
+        ];
+        let toolbar = MenuToolbar::new(
             layout("sysToolBar"),
             layout("frameToolbar"),
             layout("gameInfo"),
-        ];
+        );
         let hud = game.create_game_hud();
         hud.install(layouts[3].clone());
         hud.install_minimap(layout("minimap"));
@@ -171,45 +138,12 @@ impl Pal4GameMenu {
         help.install(layout("HelpWindow"));
         let properties = NativeLayout(layouts[1].clone());
         let equipment = NativeLayout(layouts[2].clone());
-        let titles = [
-            "xinzenga",
-            "huifu",
-            "gongjiwupin",
-            "fuzhuwuping",
-            "cailiao",
-            "juqing",
-        ]
-        .iter()
-        .map(|image| properties.sprite("zi0", image))
-        .collect();
-        properties.image("PropertyClassImage", 0, "zi0", "wupin");
-        equipment.image("PropertyClassImage", 0, "zi0", "zhuangbei");
-        let role_names = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"]
-            .iter()
-            .map(|image| equipment.sprite("zi0", image))
-            .collect();
         let inventory_controls = InventoryControls::new(&properties, &equipment);
-        let tabs = NativeLayout(layouts[4].clone());
-        let toolbar = UiTree::from_roots(
-            [
-                hit_button(
-                    HELP,
-                    "btnHelp",
-                    NativeLayout(layouts[6].clone()).rect("btnHelp"),
-                ),
-                hit_button(
-                    CLOSE,
-                    "btnClose",
-                    NativeLayout(layouts[5].clone()).rect("btnClose"),
-                ),
-            ]
-            .into_iter()
-            .chain(
-                TABS.into_iter()
-                    .enumerate()
-                    .map(|(i, name)| hit_button(i as u32, name, tabs.rect(name))),
-            )
-            .collect(),
+        let item_details = ItemDetails::new(&properties, &equipment);
+        let inventory_preview = InventoryPreview::new(
+            &properties,
+            &equipment,
+            toolbar.art(ToolbarLayer::Tabs).rect("Role").y,
         );
         ComRc::from_object(Self {
             game,
@@ -224,12 +158,11 @@ impl Pal4GameMenu {
             forging,
             mission,
             help,
-            titles,
-            role_names,
             toolbar: RefCell::new(toolbar),
-            toolbar_pointer: RefCell::default(),
             inventory_controls: RefCell::new(inventory_controls),
             inventory_list: RefCell::new(InventoryList::new()),
+            item_details,
+            inventory_preview,
             state: RefCell::new(State::default()),
         })
     }
@@ -238,53 +171,9 @@ impl Pal4GameMenu {
         NativeLayout(self.layouts[index].clone())
     }
 
-    fn reset_toolbar(&self) {
-        self.toolbar.borrow_mut().reset_pointer();
-        *self.toolbar_pointer.borrow_mut() = UiLayeredPointer::default();
-    }
-
-    fn route_toolbar(
-        &self,
-        ui: &ComRc<IUiHost>,
-        pointer: UiPointer,
-        tab: i32,
-        blocked: bool,
-    ) -> (UiPointer, Option<u32>) {
-        if blocked {
-            self.reset_toolbar();
-            return (UiPointer::disabled(), None);
-        }
-        let mut toolbar = self.toolbar.borrow_mut();
-        for node in toolbar.roots_mut() {
-            node.enabled = match node.id {
-                HELP => tab != 6,
-                CLOSE => true,
-                id => self.game.tab_enabled(id as i32),
-            };
-        }
-        let (inventory_pointer, toolbar_pointer) = if matches!(tab, 1 | 2) {
-            let over = toolbar
-                .pointer_target([0.; 2], 1., pointer.x, pointer.y)
-                .is_some();
-            self.toolbar_pointer.borrow_mut().route(pointer, over)
-        } else {
-            (UiPointer::disabled(), pointer)
-        };
-        let (_, events) = toolbar.update_frame(ui, [0.; 2], [1.; 2], toolbar_pointer, None);
-        let click = if toolbar_pointer.released {
-            events.into_iter().find_map(|event| match event {
-                UiEvent::Clicked { id, .. } => Some(id),
-                _ => None,
-            })
-        } else {
-            None
-        };
-        (inventory_pointer, click)
-    }
-
     fn reset(&self, state: &mut State) {
         self.actions.reset();
-        self.reset_toolbar();
+        self.toolbar.borrow_mut().reset();
         self.inventory_controls.borrow_mut().reset();
         self.inventory_list.borrow_mut().reset();
         self.shell.reset_state(self.game.active_tab());
@@ -305,7 +194,6 @@ impl Pal4GameMenu {
         state.marked = 0;
         state.detail = 0;
         state.guard = true;
-        state.preview = 0;
         state.first = 0;
         state.scroll = 0.;
     }
@@ -320,7 +208,7 @@ impl Pal4GameMenu {
         let portable = tab == 6 && self.game.portable_save_active();
         if portable {
             self.actions.reset();
-            self.reset_toolbar();
+            self.toolbar.borrow_mut().reset();
             self.inventory_controls.borrow_mut().reset();
             self.inventory_list.borrow_mut().reset();
             state.guard = true;
@@ -388,9 +276,6 @@ impl Pal4GameMenu {
                 state.first = 0;
                 state.scroll = 0.;
                 state.detail = self.actions.equipped_detail();
-                if state.detail > 0 {
-                    state.preview = 0;
-                }
             }
             self.actions.set_equipped_detail(0);
         }
@@ -419,7 +304,6 @@ impl Pal4GameMenu {
             state.selected = state.hovered.max(0);
             state.marked = 0;
             state.detail = 0;
-            state.preview = 0;
             self.ensure(state);
         }
     }
@@ -455,7 +339,7 @@ impl Pal4GameMenu {
     }
 
     fn open_actions(&self, state: &State, tab: i32, id: i32, x: f32, y: f32) {
-        self.reset_toolbar();
+        self.toolbar.borrow_mut().reset();
         self.inventory_controls.borrow_mut().reset();
         self.inventory_list.borrow_mut().reset();
         if tab == 1 {
@@ -486,161 +370,6 @@ impl Pal4GameMenu {
         }
     }
 
-    fn label(&self, ui: &ComRc<IUiHost>, name: &str, text: &str, ox: f32, oy: f32, scale: f32) {
-        let art = self.art(6);
-        let r = art.rect(name);
-        if r.w <= 0. || r.h <= 0. {
-            return;
-        }
-        let font = if art.property(name, "Font") == "systemBold" {
-            0
-        } else {
-            1
-        };
-        let alignment = art.property(name, "HorzFormatting");
-        let width = ui.text_width_native(font, 13., text);
-        let offset = if alignment == "RightAligned" {
-            (r.w - width).max(0.)
-        } else if alignment == "HorzCentred" {
-            ((r.w - width) / 2.).max(0.)
-        } else {
-            0.
-        };
-        let colors = [
-            art.color(name, 0),
-            art.color(name, 1),
-            art.color(name, 2),
-            art.color(name, 3),
-        ];
-        let paint_ui = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    font,
-                    ox + (r.x + offset) * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    0.,
-                    0.,
-                    colors[0],
-                    colors[1],
-                    colors[2],
-                    colors[3],
-                    &text,
-                )
-            }),
-        );
-    }
-
-    fn formatted(
-        &self,
-        ui: &ComRc<IUiHost>,
-        art: &NativeLayout,
-        name: &str,
-        text: &str,
-        spacing: f32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-    ) {
-        let r = art.rect(name);
-        if r.w <= 0. || r.h <= 0. {
-            return;
-        }
-        let font = if art.property(name, "Font") == "systemBold" {
-            0
-        } else {
-            1
-        };
-        let paint_ui = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native_sc(
-                    font,
-                    ox + r.x * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    r.w * scale,
-                    spacing * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    &text,
-                )
-            }),
-        );
-    }
-
-    fn preview(
-        &self,
-        ui: &ComRc<IUiHost>,
-        state: &mut State,
-        art: &NativeLayout,
-        tab: i32,
-        id: i32,
-        x: f32,
-        y: f32,
-        press: bool,
-        down: bool,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-    ) {
-        if id <= 0 {
-            state.preview = 0;
-            self.shell.reset_preview();
-            return;
-        }
-        let label = art.rect("PropertyClassImage");
-        let panel = art.rect(if tab == 1 {
-            "PropertyWindow"
-        } else {
-            "PanelList"
-        });
-        let bottom = if tab == 1 {
-            self.art(4).rect("Role").y
-        } else {
-            art.rect("touxiang").y
-        };
-        let area = Rect {
-            x: label.x + label.w,
-            y: 0.,
-            w: panel.x - label.x - label.w,
-            h: bottom,
-        };
-        if area.w <= 0. || area.h <= 0. {
-            return;
-        }
-        state.preview = id;
-        self.shell.preview(
-            ui.clone(),
-            id,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            press,
-            down,
-            state.clock,
-            area.x,
-            area.y,
-            area.w,
-            area.h,
-        );
-    }
-
     fn paint_items(
         &self,
         ui: &ComRc<IUiHost>,
@@ -652,41 +381,28 @@ impl Pal4GameMenu {
         scale: f32,
     ) {
         let art = if tab == 1 { self.art(1) } else { self.art(2) };
-        let equipment = (tab == 2).then(|| {
-            let handles = self
-                .game
-                .inner::<super::menu_state::Pal4MenuState>()
-                .equipped_handles(state.role);
-            std::array::from_fn(|i| EquippedSlot {
-                id: self.game.equipped_item(state.role, i as i32),
-                handle: handles[i],
-            })
-        });
-        let (list_pointer, controls_pointer, click) = self
-            .inventory_controls
-            .borrow_mut()
-            .update(ui, pointer, equipment);
-        if let Some(items) = equipment {
-            for (i, (slot, item)) in SLOTS.iter().zip(items).enumerate() {
-                if i == 0 || item.id <= 0 {
-                    continue;
-                }
-                let r = art.rect(slot);
-                if r.contains(controls_pointer.x, controls_pointer.y) {
-                    if [controls_pointer.x, controls_pointer.y] != state.pointer {
-                        state.highlight = -1;
-                    }
-                    if controls_pointer.released && state.focus >= 0 {
-                        for index in 0..6 {
-                            if self
-                                .shell
-                                .equipment_position(self.shell.equipment_control(index))
-                                == i as i32
-                            {
-                                state.focus = index;
-                            }
-                        }
-                    }
+        let InventoryControlsFrame {
+            list_pointer,
+            controls_pointer,
+            click,
+            hovered_slot,
+        } = self.inventory_controls.borrow_mut().update(
+            ui,
+            pointer,
+            &self.game,
+            (tab == 2).then_some(state.role),
+        );
+        if let Some(slot) = hovered_slot {
+            if [controls_pointer.x, controls_pointer.y] != state.pointer {
+                state.highlight = -1;
+            }
+            if controls_pointer.released && state.focus >= 0 {
+                if let Some(index) = (0..6).find(|&index| {
+                    self.shell
+                        .equipment_position(self.shell.equipment_control(index))
+                        == slot
+                }) {
+                    state.focus = index;
                 }
             }
         }
@@ -713,26 +429,15 @@ impl Pal4GameMenu {
             None => {}
         }
         if tab == 1 {
-            if let Some(sprite) = self.titles.get((state.category + 1) as usize) {
-                sprite.draw(ui, art.rect("PropertyText"), ox, oy, scale);
-            }
+            self.inventory_controls.borrow().paint_category_title(
+                ui,
+                state.category,
+                [ox, oy],
+                scale,
+            );
         } else {
-            if let Some(sprite) = self.role_names.get(state.role as usize) {
-                if sprite.texture() != 0 {
-                    sprite.draw(ui, art.rect("StaticRoleName"), ox, oy, scale);
-                } else {
-                    self.formatted(
-                        ui,
-                        &art,
-                        "StaticRoleName",
-                        self.game.member_name(state.role),
-                        0.,
-                        ox,
-                        oy,
-                        scale,
-                    );
-                }
-            }
+            self.item_details
+                .paint_role_name(ui, &self.game, state.role, [ox, oy], scale);
         }
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let portable = self.game.portable_save_active();
@@ -808,77 +513,34 @@ impl Pal4GameMenu {
         } else {
             id
         };
-        if detail > 0 {
-            self.formatted(
-                ui,
-                &art,
-                if tab == 1 {
-                    "PropertyDescription"
-                } else {
-                    "StaticDescription"
-                },
-                self.game.item_description(detail),
-                if tab == 1 { 10. } else { 9. },
-                ox,
-                oy,
-                scale,
-            );
-            let mut effect = self.game.item_effect(detail).to_owned();
-            if tab == 2 && state.detail > 0 {
-                for slot in 0..6 {
-                    if self.game.equipped_item(state.role, slot) == state.detail {
-                        effect = self.game.equipped_item_effect(state.role, slot).to_owned();
-                        break;
-                    }
-                }
-            }
-            self.formatted(
-                ui,
-                &art,
-                if tab == 1 {
-                    "PropertyProp"
-                } else {
-                    "StaticProperty"
-                },
-                &effect,
-                if tab == 1 { 10. } else { 9. },
-                ox,
-                oy,
-                scale,
-            );
-        }
-        if tab == 2 {
-            self.shell.equipment_stats(
-                ui.clone(),
-                state.role,
-                detail,
-                state.detail > 0,
-                ox,
-                oy,
-                scale,
-            );
-        }
-        let preview = if id > 0 {
-            id
-        } else if tab == 2 {
-            self.game.equipped_item(state.role, 0)
-        } else {
-            0
-        };
+        self.item_details.paint(
+            ui,
+            &self.game,
+            &self.shell,
+            tab == 2,
+            state.role,
+            detail,
+            state.detail > 0,
+            [ox, oy],
+            scale,
+        );
         if !portable {
-            self.preview(
+            let preview = if id > 0 {
+                id
+            } else if tab == 2 {
+                self.game.equipped_item(state.role, 0)
+            } else {
+                0
+            };
+            self.inventory_preview.paint(
                 ui,
-                state,
-                &art,
-                tab,
+                &self.shell,
+                tab == 2,
                 preview,
-                list_pointer.x,
-                list_pointer.y,
-                list_pointer.clicked,
-                list_pointer.down,
-                ox,
-                oy,
+                list_pointer,
+                [ox, oy],
                 scale,
+                state.clock,
             );
         }
     }
@@ -1052,7 +714,6 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                     state.selected = 0;
                     state.hovered = 0;
                     state.detail = 0;
-                    state.preview = 0;
                     return;
                 }
                 if self.input.key_pressed(40) || self.input.key_pressed(51) {
@@ -1140,7 +801,7 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
             let release = !down && state.mouse && !state.guard;
             state.guard = false;
             if tab < 0 && !help {
-                self.reset_toolbar();
+                self.toolbar.borrow_mut().reset();
                 let event = self.hud.paint(
                     ui.clone(),
                     ui.mouse_pos_x(),
@@ -1210,7 +871,7 @@ impl Pal4GameMenu {
         let release = !down && state.mouse && !state.guard;
         state.guard = false;
         if self.game.field_save_active() {
-            self.reset_toolbar();
+            self.toolbar.borrow_mut().reset();
             self.system
                 .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
             self.sync(&mut state);
@@ -1218,7 +879,7 @@ impl Pal4GameMenu {
             return;
         }
         if tab < 0 {
-            self.reset_toolbar();
+            self.toolbar.borrow_mut().reset();
             if self.help.active() {
                 self.help
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
@@ -1242,8 +903,9 @@ impl Pal4GameMenu {
                 || (tab == 4 && self.forging.captures_input())
                 || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
             let toolbar_blocked = blocked || portable;
-            let (inventory_pointer, click) = self.route_toolbar(
+            let (inventory_pointer, click) = self.toolbar.borrow_mut().update(
                 ui,
+                &self.game,
                 UiPointer {
                     x,
                     y,
@@ -1257,27 +919,18 @@ impl Pal4GameMenu {
                 toolbar_blocked,
             );
             let ix = if toolbar_blocked { -1. } else { x };
+            let toolbar_paint_pointer = UiPointer::new([ix, y], down && !toolbar_blocked, false);
             if tab != 6 || portable {
-                if let Some(layout) = &self.layouts[6] {
-                    self.shell.draw_layout(
-                        ui.clone(),
-                        layout.clone(),
-                        6,
-                        state.role,
-                        state.category,
-                        state.header,
-                        state.focus,
-                        state.highlight,
-                        ox,
-                        oy,
-                        scale,
-                        ix,
-                        y,
-                        down && !toolbar_blocked,
-                        state.clock,
-                    );
-                }
-                if click == Some(HELP) {
+                self.toolbar.borrow().paint(
+                    ui,
+                    &self.shell,
+                    ToolbarLayer::Info,
+                    [ox, oy],
+                    scale,
+                    toolbar_paint_pointer,
+                    state.clock,
+                );
+                if click == Some(ToolbarAction::Help) {
                     self.help.open(match tab {
                         0 => 2,
                         1 => 3,
@@ -1289,25 +942,15 @@ impl Pal4GameMenu {
                     });
                 }
             }
-            if let Some(layout) = &self.layouts[5] {
-                self.shell.draw_layout(
-                    ui.clone(),
-                    layout.clone(),
-                    5,
-                    state.role,
-                    state.category,
-                    state.header,
-                    state.focus,
-                    state.highlight,
-                    ox,
-                    oy,
-                    scale,
-                    ix,
-                    y,
-                    down && !toolbar_blocked,
-                    state.clock,
-                );
-            }
+            self.toolbar.borrow().paint(
+                ui,
+                &self.shell,
+                ToolbarLayer::Frame,
+                [ox, oy],
+                scale,
+                toolbar_paint_pointer,
+                state.clock,
+            );
             if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 let index = if tab == 0 {
                     0
@@ -1337,58 +980,27 @@ impl Pal4GameMenu {
                 }
             }
             if tab != 2 {
-                if let Some(layout) = &self.layouts[4] {
-                    self.shell.draw_layout(
-                        ui.clone(),
-                        layout.clone(),
-                        4,
-                        state.role,
-                        state.category,
-                        state.header,
-                        state.focus,
-                        state.highlight,
-                        ox,
-                        oy,
-                        scale,
-                        ix,
-                        y,
-                        down && !toolbar_blocked,
-                        state.clock,
-                    );
-                }
+                self.toolbar.borrow().paint(
+                    ui,
+                    &self.shell,
+                    ToolbarLayer::Tabs,
+                    [ox, oy],
+                    scale,
+                    toolbar_paint_pointer,
+                    state.clock,
+                );
             }
             if tab != 6 || portable {
-                self.label(
-                    ui,
-                    "staticMoney",
-                    &self.game.money().to_string(),
-                    ox,
-                    oy,
-                    scale,
-                );
-                self.label(
-                    ui,
-                    "staticTimeInfo",
-                    &play_time(self.game.play_seconds(false)),
-                    ox,
-                    oy,
-                    scale,
-                );
-                self.label(
-                    ui,
-                    "staticGameTimeInfo",
-                    &play_time(self.game.play_seconds(true)),
-                    ox,
-                    oy,
-                    scale,
-                );
+                self.toolbar
+                    .borrow()
+                    .paint_labels(ui, &self.game, [ox, oy], scale);
             }
             match click {
-                Some(CLOSE) => {
+                Some(ToolbarAction::Close) => {
                     self.game.close();
                     self.sync(&mut state);
                 }
-                Some(id) if id < HELP && self.game.open(id as i32) => {
+                Some(ToolbarAction::OpenTab(id)) if self.game.open(id) => {
                     self.reset(&mut state);
                 }
                 _ => {}
@@ -1455,8 +1067,6 @@ impl Pal4GameMenu {
                             r.w,
                             r.h,
                         );
-                    } else {
-                        state.preview = 0;
                     }
                 }
                 5 => self
@@ -1479,25 +1089,15 @@ impl Pal4GameMenu {
                 _ => self.paint_items(ui, &mut state, tab, inventory_pointer, ox, oy, scale),
             }
             if tab == 2 {
-                if let Some(layout) = &self.layouts[4] {
-                    self.shell.draw_layout(
-                        ui.clone(),
-                        layout.clone(),
-                        4,
-                        state.role,
-                        state.category,
-                        state.header,
-                        state.focus,
-                        state.highlight,
-                        ox,
-                        oy,
-                        scale,
-                        ix,
-                        y,
-                        down && !toolbar_blocked,
-                        state.clock,
-                    );
-                }
+                self.toolbar.borrow().paint(
+                    ui,
+                    &self.shell,
+                    ToolbarLayer::Tabs,
+                    [ox, oy],
+                    scale,
+                    toolbar_paint_pointer,
+                    state.clock,
+                );
             }
             if self.actions.active() {
                 self.actions.paint(
@@ -1532,15 +1132,6 @@ fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
             hover_sound: None,
             click_sound: None,
         },
-    )
-}
-
-fn play_time(seconds: i32) -> String {
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        (seconds / 60) % 60,
-        seconds % 60
     )
 }
 
@@ -1932,7 +1523,12 @@ mod tests {
         assert_eq!(panel.row(&panel.state.borrow(), 1, 0), previous);
 
         let center = |tab, name| {
-            let r = panel.art(tab).rect(name);
+            let r = match tab {
+                4 => panel.toolbar.borrow().art(ToolbarLayer::Tabs).rect(name),
+                5 => panel.toolbar.borrow().art(ToolbarLayer::Frame).rect(name),
+                6 => panel.toolbar.borrow().art(ToolbarLayer::Info).rect(name),
+                _ => panel.art(tab).rect(name),
+            };
             assert!(r.w > 0. && r.h > 0., "{name} has no hit rectangle");
             (r.x + r.w * 0.5, r.y + r.h * 0.5)
         };
@@ -2056,11 +1652,12 @@ mod tests {
         assert_eq!(panel.state.borrow().scroll, offset);
         assert!(!panel.actions.active() && !panel.help.active());
 
-        let original_help = {
-            let mut toolbar = panel.toolbar.borrow_mut();
-            let help = toolbar.node_mut(HELP).unwrap();
-            std::mem::replace(&mut help.rect, UiRect::new(left, first_visible_y, 12., 12.))
-        };
+        let original_help = panel.toolbar.borrow_mut().replace_help_bounds(UiRect::new(
+            left,
+            first_visible_y,
+            12.,
+            12.,
+        ));
         click(left + 1., first_visible_y + 1.);
         assert!(panel.help.active());
         assert!(
@@ -2068,7 +1665,10 @@ mod tests {
             "an overlapping toolbar target owns the whole click"
         );
         panel.help.close();
-        panel.toolbar.borrow_mut().node_mut(HELP).unwrap().rect = original_help;
+        panel
+            .toolbar
+            .borrow_mut()
+            .replace_help_bounds(original_help);
 
         click(filter_x, filter_y);
         assert_eq!(panel.state.borrow().scroll, 0.);
@@ -2123,12 +1723,12 @@ mod tests {
         let (right_x, right_y) = center(2, "BtnRightArrow");
         click(right_x, right_y);
         assert_eq!(panel.state.borrow().role, 2);
-        let (weapon_x, weapon_y) = center(2, SLOTS[0]);
+        let (weapon_x, weapon_y) = center(2, "ImageRoleEquip1");
         click(weapon_x, weapon_y);
         assert_eq!(game.equipped_item(2, 0), weapon);
         assert!(!panel.actions.active());
 
-        let (head_x, head_y) = center(2, SLOTS[1]);
+        let (head_x, head_y) = center(2, "ImageRoleEquip4");
         let handle = || {
             session
                 .borrow()
@@ -2139,9 +1739,16 @@ mod tests {
                 .unwrap()
         };
         let old_copy = handle();
+        {
+            let mut state = panel.state.borrow_mut();
+            state.focus = 1;
+            state.highlight = 1;
+        }
         move_pointer(head_x, head_y);
         recording.set_mouse_down(true);
         menu.render(ui.clone(), 0.);
+        assert_eq!(panel.state.borrow().highlight, -1);
+        assert_eq!(panel.state.borrow().focus, 1);
         session
             .borrow_mut()
             .state_mut()
@@ -2152,6 +1759,7 @@ mod tests {
         recording.set_mouse_down(false);
         menu.render(ui.clone(), 0.);
         assert_eq!(handle(), new_copy);
+        assert_eq!(panel.state.borrow().focus, 3);
         let before = game.item_quantity(hat);
         click(head_x, head_y);
         assert_eq!(game.equipped_item(2, 1), 0);

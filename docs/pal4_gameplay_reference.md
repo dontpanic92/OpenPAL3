@@ -2089,6 +2089,11 @@ active prompt before closing the main menu; target-selector dismissal
 returns directly to the list without reopening item actions. Outside
 selector clicks are captured without dismissing it. Target selection accepts
 completed pointer clicks or explicit Enter on the focused member.
+In the Rust popup, `TargetSelector` owns the packed party layout, resource
+labels, focus routing and pointer capture. It reports a close or chosen
+member to `Pal4ItemActions`, which owns the inventory transaction and
+decides whether to keep the selector open. Discard and feedback prompts
+continue to use `CommonDialog`.
 Destructive confirmation requires completed pointer clicks, with no
 Enter/Space default for discard. Discard removes the
 whole current property stack through the property-history helper, or one
@@ -3136,6 +3141,16 @@ successful Discard clear the retained item. Legacy Space/GamePadSouth
 direct-equip actions keep their previous browsing/feedback behavior rather
 than silently adopting the native popup rebuild; they clear any obsolete
 retained details after their own successful operation.
+
+The Rust inventory controller resolves the retained detail and browsed item
+separately. `ItemDetails` paints the description, effect, and equipment
+stats, while `InventoryPreview` renders the browsed item (or the equipped
+weapon when the equipment list is empty). Portable save suppresses the
+preview without changing the displayed details.
+The native category selector and equipped slots share one retained input
+tree. Only occupied nonweapon slots bind to an unequip gesture; replacing
+the equipped copy cancels that gesture without preventing the ordinary
+pointer-to-keyboard focus handoff on release.
 
 All 39 menu/UI tests pass. New 1x/1.5x/2x cases cover a hovered non-first
 item at 33.75-pixel scroll with an independent keyboard cursor, live
@@ -13576,7 +13591,9 @@ and tab-availability rules are unchanged. In inventory, the toolbar,
 category and equipment controls, rows, and scrollbar route a press to
 one owner through release. Crossing into another control does not
 transfer the gesture. Wheel input still scrolls the whole list when
-the list owns the pointer.
+the list owns the pointer. The toolbar component presents the authored
+art and money/time labels; the menu controller handles its tab, Help,
+and Close actions.
 
 The inventory scrollbar keeps its pixel offset and native artwork.
 Its retained arrows step on a completed click, the track pages on
