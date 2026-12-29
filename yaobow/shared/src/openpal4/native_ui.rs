@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
@@ -10,7 +12,7 @@ use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use crate::loaders::cegui::{
     layout::parse_image_ref,
-    ui_tree::{build_ui_tree, layout_visual},
+    ui_tree::{attach_pal4_scrollbar, build_ui_tree, layout_visual, sync_pal4_scrollbar},
 };
 
 use super::{
@@ -124,7 +126,10 @@ pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
 
 /// Resolved against the flat CEGUI draw list and its retained control roots at
 /// installation. Neither root list may be reordered without rebuilding it.
-pub(super) struct ArtworkBindings(Vec<(usize, usize)>);
+pub(super) struct ArtworkBindings {
+    bindings: Vec<(usize, usize)>,
+    hidden_for_paint: RefCell<Vec<usize>>,
+}
 
 impl ArtworkBindings {
     pub(super) fn new<'a>(
@@ -158,7 +163,10 @@ impl ArtworkBindings {
                 log::warn!("PAL4 {layout_name}: missing artwork binding for '{name}'");
             }
         }
-        Self(bindings)
+        Self {
+            hidden_for_paint: RefCell::new(Vec::with_capacity(bindings.len())),
+            bindings,
+        }
     }
 
     pub(super) fn paint(
@@ -172,12 +180,18 @@ impl ArtworkBindings {
     ) {
         let mut hovered = None;
         let mut pressed = None;
-        for &(art, control) in &self.0 {
+        let mut hidden = self.hidden_for_paint.borrow_mut();
+        for &(art, control) in &self.bindings {
             let node = &mut artwork.roots_mut()[art];
             if !node.visible {
                 continue;
             }
             let state = frame.root_control_state(&controls.roots()[control]);
+            if !state.visible {
+                node.visible = false;
+                hidden.push(art);
+                continue;
+            }
             node.enabled = state.enabled;
             node.focused = state.focused;
             node.set_selected(state.selected);
@@ -189,6 +203,9 @@ impl ArtworkBindings {
             }
         }
         artwork.paint_artwork(surface, origin, scale, hovered, pressed);
+        for art in hidden.drain(..) {
+            artwork.roots_mut()[art].visible = true;
+        }
     }
 }
 
@@ -301,25 +318,40 @@ impl Rect {
 pub(super) const MENU_LIST_ROW_HEIGHT: f32 = 27.;
 
 #[derive(Clone, Copy)]
-pub(super) struct MenuListRows(pub Rect);
+pub(super) struct MenuListGeometry {
+    viewport: Rect,
+    pub body: Rect,
+}
 
-impl MenuListRows {
+impl MenuListGeometry {
+    pub fn new(viewport: Rect, header_height: f32) -> Self {
+        Self {
+            viewport,
+            body: Rect {
+                x: viewport.x + 2.,
+                y: viewport.y + 4. + header_height,
+                w: (viewport.w - 34.).max(0.),
+                h: (viewport.h - 6. - header_height).max(0.),
+            },
+        }
+    }
+
     pub fn slots(self) -> u32 {
-        (self.0.h / MENU_LIST_ROW_HEIGHT).ceil() as u32 + 1
+        (self.body.h / MENU_LIST_ROW_HEIGHT).ceil() as u32 + 1
     }
 
     pub fn visible(self, scroll: f32, count: usize) -> std::ops::Range<usize> {
         let first = ((scroll / MENU_LIST_ROW_HEIGHT).floor() as usize).min(count);
-        let end = (((scroll + self.0.h) / MENU_LIST_ROW_HEIGHT).ceil() as usize).min(count);
+        let end = (((scroll + self.body.h) / MENU_LIST_ROW_HEIGHT).ceil() as usize).min(count);
         first..end
     }
 
     pub fn top(self, index: usize, scroll: f32) -> f32 {
-        self.0.y + index as f32 * MENU_LIST_ROW_HEIGHT - scroll
+        self.body.y + index as f32 * MENU_LIST_ROW_HEIGHT - scroll
     }
 
     pub fn clipped(self, index: usize, scroll: f32) -> UiRect {
-        let body = self.0;
+        let body = self.body;
         let top = self.top(index, scroll);
         let y = top.max(body.y);
         UiRect::new(
@@ -328,6 +360,107 @@ impl MenuListRows {
             body.w,
             ((top + MENU_LIST_ROW_HEIGHT).min(body.y + body.h) - y).max(0.),
         )
+    }
+
+    fn scrollbar_bounds(self) -> UiRect {
+        let list = self.viewport;
+        UiRect::new(list.x + list.w - 34., list.y, 34., list.h)
+    }
+
+    pub fn install_scrollbar(
+        self,
+        tree: &mut UiTree,
+        layout: &ComRc<IUiLayoutHandle>,
+        id: u32,
+        name: &str,
+        style_window: &str,
+    ) {
+        attach_pal4_scrollbar(
+            tree,
+            layout,
+            id,
+            name,
+            style_window,
+            self.scrollbar_bounds(),
+            29.,
+            Some((15., 5.)),
+            Some((11., 12.)),
+            11.,
+            MENU_LIST_ROW_HEIGHT,
+        );
+    }
+
+    pub fn sync_scrollbar(
+        self,
+        tree: &mut UiTree,
+        name: &str,
+        count: i32,
+        scroll: f32,
+        visible: bool,
+    ) {
+        sync_pal4_scrollbar(
+            tree,
+            name,
+            self.scrollbar_bounds(),
+            self.page(),
+            count as f32 * MENU_LIST_ROW_HEIGHT,
+            scroll,
+            visible && self.body.w > 0. && self.viewport.h > 58.,
+        );
+    }
+
+    fn page(self) -> f32 {
+        self.body.h.max(1.)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MenuListState {
+    pub selected: i32,
+    pub scroll: f32,
+}
+
+impl MenuListState {
+    pub fn navigate(&mut self, geometry: MenuListGeometry, count: i32, up: bool, down: bool) {
+        let previous = self.selected;
+        self.clamp_selection(count);
+        if up && self.selected > 0 {
+            self.selected -= 1;
+        }
+        if down && self.selected + 1 < count {
+            self.selected += 1;
+        }
+        let scroll = if self.selected != previous {
+            let top = self.selected as f32 * MENU_LIST_ROW_HEIGHT;
+            let page = geometry.page().max(MENU_LIST_ROW_HEIGHT);
+            self.scroll.min(top).max(top + MENU_LIST_ROW_HEIGHT - page)
+        } else {
+            self.scroll
+        };
+        self.set_scroll(geometry, count, scroll);
+    }
+
+    pub fn update_pointer(&mut self, geometry: MenuListGeometry, count: i32, pointer: UiPointer) {
+        self.clamp_selection(count);
+        let wheel = if geometry.viewport.contains(pointer.x, pointer.y) {
+            pointer.wheel
+        } else {
+            0.
+        };
+        self.set_scroll(
+            geometry,
+            count,
+            self.scroll - wheel * (geometry.page() * 0.1).max(1.),
+        );
+    }
+
+    pub fn set_scroll(&mut self, geometry: MenuListGeometry, count: i32, scroll: f32) {
+        let limit = (count as f32 * MENU_LIST_ROW_HEIGHT - geometry.page()).max(0.);
+        self.scroll = scroll.clamp(0., limit);
+    }
+
+    fn clamp_selection(&mut self, count: i32) {
+        self.selected = self.selected.clamp(0, (count - 1).max(0));
     }
 }
 
@@ -956,6 +1089,21 @@ mod tests {
         let (frame, _) = controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
         bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
         assert_eq!(textures(), [1, 4]);
+
+        for (control_visible, art_visible, expected) in [
+            (false, true, &[1][..]),
+            (true, false, &[1][..]),
+            (true, true, &[1, 4][..]),
+        ] {
+            recording.calls.borrow_mut().clear();
+            controls.root_mut().visible = control_visible;
+            artwork.roots_mut()[1].visible = art_visible;
+            let (frame, _) =
+                controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
+            bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+            assert_eq!(textures(), expected);
+            assert_eq!(artwork.roots()[1].visible, art_visible);
+        }
     }
 
     #[test]

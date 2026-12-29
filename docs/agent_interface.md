@@ -159,6 +159,9 @@ requests.
    The snapshot contains node names, IDs, layers, logical UI bounds
    `[x, y, width, height]`, binding keys, row indices, visibility, enabled
    state, hover, capture, focus, selection, and paint order within each tree.
+   Use `binding_key_text` (a decimal string or `null`) to compare bindings
+   losslessly. The legacy numeric `binding_key` remains available, but
+   JavaScript numbers can round large keys.
    The inventory screens also report scroll state and recent events. Magic
    reports its category buttons, role arrows, spell/learn/stunt rows in the
    `magic` layer and the shared toolbar in `toolbar`. `selected` marks both

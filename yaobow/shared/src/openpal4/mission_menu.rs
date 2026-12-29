@@ -7,15 +7,13 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{
-    attach_pal4_scrollbar, build_ui_tree, set_node_sprite, sync_pal4_scrollbar,
-};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
     menu_state::Pal4MenuState,
     native_ui::{
-        ListChrome, MENU_LIST_ROW_HEIGHT, MenuFrameContext, MenuListRows, MenuScreenResult,
+        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuScreenResult,
         NativeLayout, Rect, hit_button,
     },
     ui_action::ui_action,
@@ -29,25 +27,10 @@ enum MissionAction {
     Select(i32),
 }
 
-fn list_rows(list: Rect) -> MenuListRows {
-    MenuListRows(Rect {
-        x: list.x + 2.,
-        y: list.y + 4.,
-        w: (list.w - 34.).max(0.),
-        h: (list.h - 6.).max(0.),
-    })
-}
-
-fn clamp_scroll(body: Rect, count: usize, scroll: f32) -> f32 {
-    let limit = (count as f32 * MENU_LIST_ROW_HEIGHT - body.h.max(1.)).max(0.);
-    scroll.clamp(0., limit)
-}
-
 #[derive(Default)]
 struct State {
     mode: i32,
-    selected: i32,
-    scroll: f32,
+    list: MenuListState,
 }
 
 pub(crate) struct Pal4MissionMenu {
@@ -113,7 +96,7 @@ impl Pal4MissionMenu {
         &self,
         frame: MenuFrameContext<'_>,
         state: &mut State,
-        list: Rect,
+        geometry: MenuListGeometry,
         items: &[(u64, &str)],
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> (Option<MissionAction>, Option<usize>) {
@@ -147,32 +130,30 @@ impl Pal4MissionMenu {
                     || (node.name == "BtnScenario" && state.mode == 1),
             );
         }
-        let rows = list_rows(list);
-        sync_pal4_scrollbar(
+        geometry.sync_scrollbar(
             tree,
             "__list_scrollbar",
-            UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
-            rows.0.h.max(1.),
-            items.len() as f32 * MENU_LIST_ROW_HEIGHT,
-            state.scroll,
-            list.w > 34. && list.h > 58.,
+            items.len() as i32,
+            state.list.scroll,
+            true,
         );
         let bindings = self.rows.borrow();
+        let selected = state.list.selected as usize;
         let bind = |tree: &mut UiTree, scroll| {
-            let visible = rows.visible(scroll, items.len());
+            let visible = geometry.visible(scroll, items.len());
             let first = visible.start;
             bindings.bind_range(tree, visible, |tree, row| {
                 let node = tree.node_mut(row.control).expect("installed mission row");
                 node.rect = row
                     .item
-                    .map_or(UiRect::default(), |item| rows.clipped(item, scroll));
+                    .map_or(UiRect::default(), |item| geometry.clipped(item, scroll));
                 node.visible = node.rect.width > 0. && node.rect.height > 0.;
-                node.set_selected(row.item == Some(state.selected as usize));
+                node.set_selected(row.item == Some(selected));
                 row.item.filter(|_| node.visible).map(|item| items[item].0)
             });
             first
         };
-        let mut first = bind(tree, state.scroll);
+        let mut first = bind(tree, state.list.scroll);
         let (resolved, events) = tree.update_frame(
             frame.ui,
             frame.origin,
@@ -201,8 +182,8 @@ impl Pal4MissionMenu {
                     value,
                     ..
                 } => {
-                    state.scroll = clamp_scroll(rows.0, items.len(), value);
-                    first = bind(tree, state.scroll);
+                    state.list.set_scroll(geometry, items.len() as i32, value);
+                    first = bind(tree, state.list.scroll);
                 }
                 _ => {}
             }
@@ -254,24 +235,12 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
-        let list = art.rect("List");
-        let rows = FIRST_ROW..FIRST_ROW + list_rows(list).slots();
+        let geometry = MenuListGeometry::new(art.rect("List"), 0.);
+        let rows = FIRST_ROW..FIRST_ROW + geometry.slots();
         *self.rows.borrow_mut() = UiBoundList::new(rows.clone());
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
-            attach_pal4_scrollbar(
-                &mut tree,
-                l,
-                SCROLLBAR,
-                "__list_scrollbar",
-                "List",
-                UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
-                29.,
-                Some((15., 5.)),
-                Some((11., 12.)),
-                11.,
-                MENU_LIST_ROW_HEIGHT,
-            );
+            geometry.install_scrollbar(&mut tree, l, SCROLLBAR, "__list_scrollbar", "List");
             for id in rows {
                 tree.push_root(hit_button(
                     id,
@@ -294,23 +263,12 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn tick(&self) {
         let mut state = self.state.borrow_mut();
         let count = self.count(state.mode);
-        let previous = state.selected;
-        if state.selected >= count {
-            state.selected = (count - 1).max(0);
-        }
-        if self.input.key_pressed(40) && state.selected > 0 {
-            state.selected -= 1;
-        }
-        if self.input.key_pressed(42) && state.selected + 1 < count {
-            state.selected += 1;
-        }
-        let body = list_rows(self.art().rect("List")).0;
-        if state.selected != previous {
-            let top = state.selected as f32 * MENU_LIST_ROW_HEIGHT;
-            let page = body.h.max(MENU_LIST_ROW_HEIGHT);
-            state.scroll = state.scroll.min(top).max(top + MENU_LIST_ROW_HEIGHT - page);
-        }
-        state.scroll = clamp_scroll(body, count as usize, state.scroll);
+        state.list.navigate(
+            MenuListGeometry::new(self.art().rect("List"), 0.),
+            count,
+            self.input.key_pressed(40),
+            self.input.key_pressed(42),
+        );
     }
 
     fn paint(
@@ -361,23 +319,18 @@ impl Pal4MissionMenu {
         } = frame;
         let mut state = self.state.borrow_mut();
         let art = self.art();
-        let list = art.rect("List");
-        let rows = list_rows(list);
-        let body = rows.0;
+        let rows = MenuListGeometry::new(art.rect("List"), 0.);
+        let body = rows.body;
         let items = self
             .game
             .inner::<Pal4MenuState>()
             .mission_menu_rows(state.mode != 0);
-        state.selected = state.selected.min((items.len() as i32 - 1).max(0));
-        if list.contains(pointer.x, pointer.y) && pointer.wheel != 0. {
-            state.scroll -= pointer.wheel * (body.h * 0.1).max(1.);
-        }
-        state.scroll = clamp_scroll(body, items.len(), state.scroll);
-        let (action, hovered) = self.prepare_layout(frame, &mut state, list, &items, inspection);
+        state.list.update_pointer(rows, items.len() as i32, pointer);
+        let (action, hovered) = self.prepare_layout(frame, &mut state, rows, &items, inspection);
         if body.w > 0. && body.h > 0. {
             let paint_ui = ui.clone();
             let chrome = self.chrome.borrow().clone();
-            let (selected, scroll) = (state.selected as usize, state.scroll);
+            let (selected, scroll) = (state.list.selected as usize, state.list.scroll);
             let visible = rows.visible(scroll, items.len());
             let titles: Vec<_> = items[visible.clone()]
                 .iter()
@@ -436,7 +389,7 @@ impl Pal4MissionMenu {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");
                 if pic.w > 0. && pic.h > 0. {
-                    if let Some(image) = self.game.mission_picture(state.selected) {
+                    if let Some(image) = self.game.mission_picture(state.list.selected) {
                         ui.image_rect(
                             image.com_id(),
                             ox + pic.x * scale,
@@ -453,7 +406,7 @@ impl Pal4MissionMenu {
                 self.text(
                     ui,
                     art.rect("EditDescription"),
-                    self.game.mission_description(state.selected),
+                    self.game.mission_description(state.list.selected),
                     ox,
                     oy,
                     scale,
@@ -469,7 +422,7 @@ impl Pal4MissionMenu {
                 self.text(
                     ui,
                     text,
-                    self.game.story_memo(state.selected),
+                    self.game.story_memo(state.list.selected),
                     ox,
                     oy,
                     scale,
@@ -479,10 +432,9 @@ impl Pal4MissionMenu {
         match action {
             Some(MissionAction::Mode(mode)) => {
                 state.mode = mode;
-                state.selected = 0;
-                state.scroll = 0.;
+                state.list = MenuListState::default();
             }
-            Some(MissionAction::Select(index)) => state.selected = index,
+            Some(MissionAction::Select(index)) => state.list.selected = index,
             None => {}
         }
         MenuScreenResult::default()
@@ -491,6 +443,7 @@ impl Pal4MissionMenu {
 
 #[cfg(test)]
 mod tests {
+    use super::super::native_ui::MENU_LIST_ROW_HEIGHT;
     use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
     use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
@@ -598,21 +551,21 @@ mod tests {
         assert_eq!(panel.count(1), 1);
         input.borrow().tap(Key::Down);
         menu.tick();
-        assert_eq!(panel.state.borrow().selected, 1);
+        assert_eq!(panel.state.borrow().list.selected, 1);
         input.borrow().end_frame();
         input.borrow().tap(Key::Down);
         menu.tick();
-        assert_eq!(panel.state.borrow().selected, 2);
+        assert_eq!(panel.state.borrow().list.selected, 2);
         input.borrow().end_frame();
         input.borrow().tap(Key::Down);
         menu.tick();
-        assert_eq!(panel.state.borrow().selected, 2);
+        assert_eq!(panel.state.borrow().list.selected, 2);
         panel.state.borrow_mut().mode = 1;
         menu.tick();
-        assert_eq!(panel.state.borrow().selected, 0);
+        assert_eq!(panel.state.borrow().list.selected, 0);
         menu.reset();
         assert_eq!(panel.state.borrow().mode, 0);
-        assert_eq!(panel.state.borrow().selected, 0);
+        assert_eq!(panel.state.borrow().list.selected, 0);
     }
 
     #[test]
@@ -677,8 +630,8 @@ mod tests {
             })
         };
         let list = art.rect("List");
-        let rows = list_rows(list);
-        let point = [rows.0.x + 10., rows.top(1, 0.) + 10.];
+        let rows = MenuListGeometry::new(list, 0.);
+        let point = [rows.body.x + 10., rows.top(1, 0.) + 10.];
 
         let press = render(point, true, true, false, 0.);
         let old = named(&press, "MissionRow1");
@@ -690,7 +643,7 @@ mod tests {
             .set_script_globals(vec![1, 1]);
         let release = render(point, false, false, true, 0.);
         assert_ne!(named(&release, "MissionRow1").binding_key, old.binding_key);
-        assert_eq!(panel.state.borrow().selected, 0);
+        assert_eq!(panel.state.borrow().list.selected, 0);
         assert!(has_text("Replacement mission") && has_text("Details 0"));
 
         render(point, true, true, false, 0.);
@@ -706,10 +659,10 @@ mod tests {
             named(&press, "MissionRow1").binding_key,
             named(&release, "MissionRow1").binding_key
         );
-        assert_eq!(panel.state.borrow().selected, 0);
-        let scroll = panel.state.borrow().scroll;
+        assert_eq!(panel.state.borrow().list.selected, 0);
+        let scroll = panel.state.borrow().list.scroll;
         menu.tick();
-        assert_eq!(panel.state.borrow().scroll, scroll);
+        assert_eq!(panel.state.borrow().list.scroll, scroll);
 
         render(point, false, false, false, 100.);
         let thumb = [list.x + list.w - 17., list.y + 31.];
@@ -717,7 +670,7 @@ mod tests {
         assert!(named(&press, "__list_scrollbar").captured);
         let drag = [point[0], thumb[1] + 45.];
         let dragged = render(drag, true, false, false, 0.);
-        assert!(panel.state.borrow().scroll > 0.);
+        assert!(panel.state.borrow().list.scroll > 0.);
         assert!(
             dragged
                 .iter()
@@ -734,11 +687,11 @@ mod tests {
         assert_eq!(last.bounds.height, MENU_LIST_ROW_HEIGHT * 1.5);
         assert_eq!(
             last.bounds.y + last.bounds.height,
-            60. + (rows.0.y + rows.0.h) * 1.5
+            60. + (rows.body.y + rows.body.h) * 1.5
         );
         input.borrow().tap(Key::Down);
         menu.tick();
-        assert_eq!(panel.state.borrow().scroll, MENU_LIST_ROW_HEIGHT);
+        assert_eq!(panel.state.borrow().list.scroll, MENU_LIST_ROW_HEIGHT);
 
         let scenario = art.rect("BtnScenario");
         let tab = [scenario.x + scenario.w * 0.5, scenario.y + scenario.h * 0.5];

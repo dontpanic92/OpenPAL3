@@ -155,6 +155,8 @@ struct Node {
     parent: Option<u32>,
     bounds: [f32; 4],
     binding_key: Option<u64>,
+    #[serde(serialize_with = "Node::serialize_binding_key_text")]
+    binding_key_text: Option<u64>,
     visible: bool,
     enabled: bool,
     hovered: bool,
@@ -176,6 +178,7 @@ impl Node {
             parent: node.parent,
             bounds: rect_array(bounds),
             binding_key: node.binding_key,
+            binding_key_text: node.binding_key,
             visible: node.visible,
             enabled: node.enabled,
             hovered: node.hovered,
@@ -186,6 +189,16 @@ impl Node {
             paint_order: node.paint_order,
             row_index: None,
             hover_bounds: None,
+        }
+    }
+
+    fn serialize_binding_key_text<S: serde::Serializer>(
+        key: &Option<u64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match key {
+            Some(key) => serializer.collect_str(key),
+            None => serializer.serialize_none(),
         }
     }
 
@@ -234,7 +247,7 @@ mod tests {
             parent: None,
             name: "Button".into(),
             bounds: UiRect::new(4., 8., 10., 12.),
-            binding_key: Some(17),
+            binding_key: Some((1 << 63) + 1),
             visible: true,
             enabled: true,
             hovered: false,
@@ -248,8 +261,16 @@ mod tests {
         let nodes = std::slice::from_ref(&node);
         let mut collector = InspectionCollector::new(frame, 4, false);
         collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
-        collector.add_screen_layer("forging", nodes, BoundsSpace::Screen);
-        collector.add_modal("forging_dialog", "Forging confirmation", nodes);
+        let adjacent = UiNodeInspection {
+            binding_key: Some((1 << 63) + 2),
+            ..node.clone()
+        };
+        let unbound = UiNodeInspection {
+            binding_key: None,
+            ..node.clone()
+        };
+        collector.add_screen_layer("forging", &[adjacent], BoundsSpace::Screen);
+        collector.add_modal("forging_dialog", "Forging confirmation", &[unbound]);
         collector.set_blocker("Help");
         collector.publish(&mut agent);
 
@@ -268,6 +289,22 @@ mod tests {
             serde_json::json!([4., 8., 10., 12.])
         );
         assert_eq!(snapshot["nodes"][2]["layer"], "forging_dialog");
+        assert_eq!(
+            snapshot["nodes"][0]["binding_key_text"],
+            "9223372036854775809"
+        );
+        assert_eq!(
+            snapshot["nodes"][1]["binding_key_text"],
+            "9223372036854775810"
+        );
+        assert_eq!(
+            snapshot["nodes"][0]["binding_key"].as_u64(),
+            node.binding_key
+        );
+        assert_eq!(
+            snapshot["nodes"][2].get("binding_key_text"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(
             snapshot["nodes"][2]["bounds"],
             snapshot["nodes"][1]["bounds"]
