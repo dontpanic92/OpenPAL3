@@ -506,6 +506,7 @@ impl Pal4MagicMenu {
                     frame.scale,
                     &controls.tree,
                     resolved,
+                    None,
                 );
                 if let Some(nodes) = inspection {
                     *nodes = controls.tree.inspect_frame(resolved);

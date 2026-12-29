@@ -86,7 +86,7 @@ impl UiPointer {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct WidgetInput {
     pub x: f32,
     pub y: f32,
@@ -234,6 +234,9 @@ pub struct UiNode {
     pub focus_visual: UiVisual,
     /// Request custom drawing during [`UiTree::paint_frame_with`].
     pub custom_paint: bool,
+    /// Clip this node's custom callback to its screen-space bounds.
+    /// Authored visuals and children keep their own clipping policy.
+    pub clip_custom_paint: bool,
     pub hovered: bool,
     /// Keep a button's press capture when dragged out, but stop drawing its pressed skin.
     pub press_visual_requires_hover: bool,
@@ -270,6 +273,7 @@ impl UiNode {
             focused: false,
             focus_visual: UiVisual::None,
             custom_paint: false,
+            clip_custom_paint: false,
             hovered: false,
             press_visual_requires_hover: false,
             press_on_hover_while_held: false,
@@ -751,6 +755,7 @@ pub struct UiNodeInspection {
     pub captured: bool,
     pub focused: bool,
     pub interactive: bool,
+    pub custom_paint: bool,
     pub selected: bool,
     /// Position in the visible node traversal, not a renderer draw-call index.
     pub paint_order: Option<usize>,
@@ -1128,14 +1133,26 @@ impl UiTree {
     ) {
         self.paint_frame(
             surface,
-            &UiTreeFrame {
-                origin,
-                scale: [scale; 2],
-                hovered,
-                pressed,
-                widgets: HashMap::new(),
-            },
+            &self.artwork_frame(origin, scale, hovered, pressed),
         );
+    }
+
+    /// Prepare mapped artwork state for paint, custom paint, or inspection.
+    /// Does not perform input processing or prepare stateful widgets.
+    pub fn artwork_frame(
+        &self,
+        origin: [f32; 2],
+        scale: f32,
+        hovered: Option<u32>,
+        pressed: Option<u32>,
+    ) -> UiTreeFrame {
+        UiTreeFrame {
+            origin,
+            scale: [scale; 2],
+            hovered,
+            pressed,
+            widgets: HashMap::new(),
+        }
     }
 
     /// Hovered interactive control at a screen position, using render order.
@@ -1349,6 +1366,52 @@ impl UiTree {
         }
 
         (frame, events)
+    }
+
+    /// Resolve the current layout after rebinding a frame's presentation.
+    /// Use the same screen-space pointer sample sent to `update_frame`.
+    /// Capture is read, not modified; this never emits events or advances timers.
+    pub fn refresh_frame(
+        &self,
+        surface: &dyn UiSurface,
+        previous: &UiTreeFrame,
+        pointer: [f32; 2],
+    ) -> UiTreeFrame {
+        let [x, y] = pointer;
+        let (origin, scale) = (previous.origin, previous.scale);
+        let pressed = self
+            .capture
+            .filter(|capture| {
+                self.roots
+                    .iter()
+                    .find_map(|root| active_node(root, capture.id))
+                    .is_some_and(|node| {
+                        is_interactive_kind(&node.kind) && node.binding_key == capture.binding_key
+                    })
+            })
+            .map(|capture| capture.id);
+        let hovered = self
+            .hit_test_pointer(origin, scale, x, y)
+            .and_then(|hit| hit.interactive)
+            .filter(|&id| pressed.is_none_or(|pressed| id == pressed));
+        let mut frame = UiTreeFrame {
+            origin,
+            scale,
+            hovered,
+            pressed,
+            widgets: HashMap::new(),
+        };
+        for root in &self.roots {
+            resolve_node(
+                root,
+                surface,
+                origin,
+                self.root_uses_local_offset,
+                pointer,
+                &mut frame,
+            );
+        }
+        frame
     }
 
     /// Draw a frame without changing interaction state or playing sounds.
@@ -1644,6 +1707,7 @@ fn inspect_node(
         captured: state.pressed,
         focused: state.focused,
         interactive: is_interactive_kind(&node.kind),
+        custom_paint: node.custom_paint,
         selected: state.selected,
         paint_order,
     });
@@ -1657,6 +1721,49 @@ fn inspect_node(
             next_order,
             nodes,
         );
+    }
+}
+
+fn resolve_node(
+    node: &UiNode,
+    surface: &dyn UiSurface,
+    origin: [f32; 2],
+    local_offset: bool,
+    [x, y]: [f32; 2],
+    frame: &mut UiTreeFrame,
+) {
+    if !node.visible {
+        return;
+    }
+    let rect = frame_rect(node, origin, local_offset, frame.scale);
+    let scale = frame.scale[0].min(frame.scale[1]);
+    let input = WidgetInput {
+        x,
+        y,
+        hovered: frame.hovered == Some(node.id),
+        ..WidgetInput::default()
+    };
+    let widget = match &node.kind {
+        ControlKind::ScrollBar { .. } => Some(WidgetFrame::ScrollBar(ScrollBarFrame::new(
+            &node.kind,
+            rect,
+            scale,
+            node.enabled,
+            input,
+        ))),
+        ControlKind::ListBox { .. } => Some(WidgetFrame::ListBox(ListBoxFrame::layout(
+            node, rect, scale, input,
+        ))),
+        ControlKind::ScrollText { .. } => Some(WidgetFrame::ScrollText(ScrollTextFrame::layout(
+            node, surface, rect, scale,
+        ))),
+        _ => None,
+    };
+    if let Some(widget) = widget {
+        frame.widgets.insert(node.id, widget);
+    }
+    for child in &node.children {
+        resolve_node(child, surface, [rect.x, rect.y], true, [x, y], frame);
     }
 }
 
@@ -1681,19 +1788,28 @@ fn paint_node(
         if node.custom_paint
             && let Some(painter) = painter
         {
-            painter(
-                surface,
-                UiPaintContext {
-                    id: node.id,
-                    bounds: rect,
-                    logical_size: [node.rect.width, node.rect.height],
-                    scale: scale_xy,
-                    enabled: node.enabled,
-                    hovered,
-                    pressed: pressed_visual,
-                    focused: node.focused,
-                },
-            );
+            let mut draw = || {
+                painter(
+                    surface,
+                    UiPaintContext {
+                        id: node.id,
+                        bounds: rect,
+                        logical_size: [node.rect.width, node.rect.height],
+                        scale: scale_xy,
+                        enabled: node.enabled,
+                        hovered,
+                        pressed: pressed_visual,
+                        focused: node.focused,
+                    },
+                )
+            };
+            if node.clip_custom_paint {
+                if rect.width > 0. && rect.height > 0. {
+                    surface.clip_rect(rect, &mut draw);
+                }
+            } else {
+                draw();
+            }
         }
         if node.focused && node.enabled {
             draw_visual_scaled(surface, &node.focus_visual, rect, scale);
@@ -2632,6 +2748,60 @@ mod tests {
     }
 
     #[test]
+    fn artwork_custom_paint_tracks_parent_visibility_and_clips_only_the_callback() {
+        let mut parent = UiNode::new(
+            1,
+            "parent",
+            UiRect::new(10., 20., 80., 60.),
+            ControlKind::Panel,
+        );
+        let mut custom = UiNode::new(
+            2,
+            "custom",
+            UiRect::new(3., 4., 30., 10.),
+            ControlKind::Static,
+        );
+        custom.custom_paint = true;
+        custom.clip_custom_paint = true;
+        custom.visual = UiVisual::Symbol(1);
+        let mut sibling = UiNode::new(3, "sibling", custom.rect, ControlKind::Static);
+        sibling.visual = UiVisual::Symbol(3);
+        parent.children = vec![custom, sibling];
+        let mut tree = UiTree::from_roots(vec![parent]);
+        let surface = MockUiSurface::new();
+        let paint = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+            assert_eq!(ctx.id, 2);
+            assert!(ctx.hovered);
+            surface.draw_symbol(2, ctx.bounds);
+        };
+        for (x, expected) in [(10., 30.), (18., 46.)] {
+            tree.root_mut().rect.x = x;
+            let frame = tree.artwork_frame([4., 8.], 2., Some(2), None);
+            let rect = UiRect::new(expected, 56., 60., 20.);
+            let ops = [
+                DrawOp::Symbol(1, rect),
+                DrawOp::ClipStart(rect),
+                DrawOp::Symbol(2, rect),
+                DrawOp::ClipEnd,
+                DrawOp::Symbol(3, rect),
+            ];
+            surface.ops.borrow_mut().clear();
+            tree.paint_frame_with(&surface, &frame, &paint);
+            tree.paint_frame_with(&surface, &frame, &paint);
+            assert_eq!(surface.ops(), [&ops[..], &ops[..]].concat());
+            let nodes = tree.inspect_frame(&frame);
+            assert!(nodes[1].custom_paint);
+            assert_eq!(nodes[1].bounds, rect);
+        }
+        tree.root_mut().visible = false;
+        let frame = tree.artwork_frame([4., 8.], 2., Some(2), None);
+        surface.ops.borrow_mut().clear();
+        tree.paint_frame_with(&surface, &frame, &paint);
+        assert!(surface.ops().is_empty());
+        assert!(!tree.inspect_frame(&frame)[1].visible);
+    }
+
+    #[test]
     fn disabled_ancestors_and_rebinding_cancel_capture_until_a_new_press() {
         let rect = UiRect::new(0., 0., 100., 40.);
         let mut parent = UiNode::new(1, "parent", rect, ControlKind::Panel);
@@ -2674,8 +2844,19 @@ mod tests {
             assert!(update(&mut tree, true, false).is_empty());
             assert!(update(&mut tree, false, false).is_empty());
         }
-        update(&mut tree, true, true);
+        let (pressed, _) = tree.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new([10., 25.], true, true),
+            None,
+        );
+        assert!(tree.inspect_frame(&pressed)[1].captured);
         tree.node_mut(2).unwrap().binding_key = Some(11);
+        let refreshed = tree.refresh_frame(&surface, &pressed, [10., 25.]);
+        let rows = tree.inspect_frame(&refreshed);
+        assert!(rows[1].hovered);
+        assert!(!rows[1].captured);
         assert!(update(&mut tree, true, false).is_empty());
         assert!(update(&mut tree, false, false).is_empty());
         update(&mut tree, true, true);

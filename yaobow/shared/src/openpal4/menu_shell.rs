@@ -735,7 +735,7 @@ impl Pal4MenuShell {
             }
         }
         if let Some((bindings, controls, frame)) = bindings {
-            bindings.paint(tree, ui, origin, scale, controls, frame);
+            bindings.paint(tree, ui, origin, scale, controls, frame, None);
         } else if kind == 0 {
             tree.paint_artwork(ui, origin, scale, None, None);
         } else {

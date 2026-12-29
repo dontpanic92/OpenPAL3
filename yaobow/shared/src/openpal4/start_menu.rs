@@ -846,7 +846,7 @@ impl LoadBrowser {
             {
                 let [w, h] = ctx.logical_size;
                 self.rows.paint(
-                    NativePainter::new(ui, [ctx.bounds.x, ctx.bounds.y], ctx.scale[0]),
+                    NativePainter::for_node(ui, ctx),
                     slots,
                     SaveRowWindow {
                         bounds: Rect { x: 0., y: 0., w, h },

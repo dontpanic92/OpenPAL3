@@ -150,7 +150,7 @@ impl Pal4MissionMenu {
             true,
         );
         let mut rows = list.bind(tree, &state.list, items.len(), |index| items[index].0);
-        let (resolved, events) = InteractiveList::resolve_tree(tree, frame);
+        let (mut resolved, events) = InteractiveList::resolve_tree(tree, frame);
         let mut action = None;
         let before_scroll = state.list.scroll;
         for event in events {
@@ -174,8 +174,10 @@ impl Pal4MissionMenu {
         }
         if state.list.scroll != before_scroll {
             rows = list.bind(tree, &state.list, items.len(), |index| items[index].0);
+            let pointer = frame.screen_pointer();
+            resolved = tree.refresh_frame(frame.ui, &resolved, [pointer.x, pointer.y]);
         }
-        let presentation = list.prepare(tree, Some(&resolved), rows, ROW_STYLE, |index| {
+        let presentation = list.prepare(tree, &resolved, rows, ROW_STYLE, |index| {
             (items[index].1.to_owned(), None)
         });
         tree.paint_frame(frame.ui, &resolved);

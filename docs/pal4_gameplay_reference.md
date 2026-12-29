@@ -869,7 +869,12 @@ and keyboard reveal; pointer selection applies after painting. Help keeps its
 24-pixel rows, one-row wheel steps, and unread-icon indent. Its categories,
 tips, close button, and scrollbars share one pointer capture. A category
 release rebinds the tip rows and updates the detail and scrollbar before
-painting, without passing the release to the new rows.
+painting, without passing the release to the new rows. Help and Mission
+refresh presentation after rebinding geometry; this does not replay input or
+advance timers. Help paints its outgoing lists and detail before closing.
+Artwork traversal can invoke custom painting with node-local `NativePainter`
+coordinates. A custom paint node can opt into clipping its callback without
+clipping the authored decorations or children.
 Forging and Inventory share table headers, column dividers, and row brushes.
 Forging retains its mode-specific columns and unavailable-recipe tint.
 Its prepared page and dialog are painted and inspected before the host

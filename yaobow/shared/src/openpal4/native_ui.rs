@@ -3,7 +3,10 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame},
+    ui::{
+        ControlKind, UiNode, UiPaintContext, UiPainter, UiPointer, UiRect, UiSurface, UiTree,
+        UiTreeFrame,
+    },
 };
 use radiance_scripting::comdef::services::{ISprite, IUiLayoutHandle};
 
@@ -98,6 +101,14 @@ pub(super) enum NativeCellText {
 impl<'a> NativePainter<'a> {
     pub fn new(ui: &'a ComRc<IUiHost>, origin: [f32; 2], scale: f32) -> Self {
         Self { ui, origin, scale }
+    }
+
+    pub fn for_node(ui: &'a ComRc<IUiHost>, ctx: UiPaintContext) -> Self {
+        Self::new(
+            ui,
+            [ctx.bounds.x, ctx.bounds.y],
+            ctx.scale[0].min(ctx.scale[1]),
+        )
     }
 
     pub fn sprite(self, sprite: &Sprite, bounds: Rect) {
@@ -448,6 +459,7 @@ impl ArtworkBindings {
         scale: f32,
         controls: &UiTree,
         frame: &UiTreeFrame,
+        painter: Option<&UiPainter<'_>>,
     ) {
         let mut hovered = None;
         let mut pressed = None;
@@ -473,7 +485,12 @@ impl ArtworkBindings {
                 pressed = Some(node.id);
             }
         }
-        artwork.paint_artwork(surface, origin, scale, hovered, pressed);
+        let frame = artwork.artwork_frame(origin, scale, hovered, pressed);
+        if let Some(painter) = painter {
+            artwork.paint_frame_with(surface, &frame, painter);
+        } else {
+            artwork.paint_frame(surface, &frame);
+        }
         for art in hidden.drain(..) {
             artwork.roots_mut()[art].visible = true;
         }
@@ -1440,26 +1457,39 @@ mod tests {
             UiPointer::new([10., 10.], true, true),
             None,
         );
-        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame, None);
         assert_eq!(textures(), [1, 3]);
 
         recording.calls.borrow_mut().clear();
         controls.root_mut().enabled = false;
         let (frame, _) = controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
-        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame, None);
         assert_eq!(textures(), [1, 4]);
 
+        artwork.roots_mut()[1].custom_paint = true;
+        let paint = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+            assert!(!ctx.enabled);
+            surface.draw_texture(5, ctx.bounds);
+        };
         for (control_visible, art_visible, expected) in [
             (false, true, &[1][..]),
             (true, false, &[1][..]),
-            (true, true, &[1, 4][..]),
+            (true, true, &[1, 4, 5][..]),
         ] {
             recording.calls.borrow_mut().clear();
             controls.root_mut().visible = control_visible;
             artwork.roots_mut()[1].visible = art_visible;
             let (frame, _) =
                 controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
-            bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+            bindings.paint(
+                &mut artwork,
+                &ui,
+                [0.; 2],
+                1.,
+                &controls,
+                &frame,
+                Some(&paint),
+            );
             assert_eq!(textures(), expected);
             assert_eq!(artwork.roots()[1].visible, art_visible);
         }

@@ -91,7 +91,7 @@ impl InteractiveList {
     pub fn prepare(
         &self,
         tree: &UiTree,
-        frame: Option<&UiTreeFrame>,
+        frame: &UiTreeFrame,
         rows: BoundRows,
         style: NativeListStyle,
         content: impl Fn(usize) -> (String, Option<Sprite>),
@@ -104,11 +104,9 @@ impl InteractiveList {
                 .visible
                 .map(|index| {
                     let id = self.first_control + (index - first) as u32;
-                    let hovered = frame.is_some_and(|frame| {
-                        tree.node(id).is_some_and(|node| {
-                            node.visible && frame.root_control_state(node).hovered
-                        })
-                    });
+                    let hovered = tree
+                        .node(id)
+                        .is_some_and(|node| node.visible && frame.root_control_state(node).hovered);
                     let (label, leading_icon) = content(index);
                     NativeListRow {
                         top: self.geometry.top(index, rows.scroll),
@@ -171,9 +169,7 @@ mod tests {
             text_top: 6.,
             selection_uses_hover: true,
         };
-        let presentation = list.prepare(&tree, Some(&resolved), rows, style, |i| {
-            (i.to_string(), None)
-        });
+        let presentation = list.prepare(&tree, &resolved, rows, style, |i| (i.to_string(), None));
         assert_eq!(
             presentation
                 .rows

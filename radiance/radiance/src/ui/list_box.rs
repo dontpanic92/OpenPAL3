@@ -19,32 +19,22 @@ pub(super) struct ListBoxFrame {
 }
 
 impl ListBoxFrame {
-    pub(super) fn update(
-        node: &mut UiNode,
-        rect: UiRect,
-        scale: f32,
-        input: WidgetInput,
-        events: &mut Vec<UiEvent>,
-    ) -> Self {
+    pub(super) fn layout(node: &UiNode, rect: UiRect, scale: f32, input: WidgetInput) -> Self {
         let ControlKind::ListBox {
             items,
             row_ends,
-            selected,
             row_height,
             visible_rows,
             row_pitch,
             scroll,
-            click_sound,
-            activate_on_click,
             ..
-        } = &mut node.kind
+        } = &node.kind
         else {
-            unreachable!("list interaction requires a list box");
+            unreachable!("list layout requires a list box");
         };
         let capacity = capacity(node.rect.height, *row_height, *visible_rows);
         let len = row_ends.last().copied().unwrap_or(items.len());
         let visible = visible_range(*scroll, len, capacity);
-        *scroll = visible.start;
         let pitch = row_pitch.map(|pitch| pitch * scale).unwrap_or_else(|| {
             if let Some(visible) = visible_rows {
                 rect.height / (*visible).max(1) as f32
@@ -65,6 +55,28 @@ impl ListBoxFrame {
                 .find_map(|(index, bounds)| input.over(bounds).then_some(index));
             frame.hovered = hovered;
         }
+        frame
+    }
+
+    pub(super) fn update(
+        node: &mut UiNode,
+        rect: UiRect,
+        scale: f32,
+        input: WidgetInput,
+        events: &mut Vec<UiEvent>,
+    ) -> Self {
+        let frame = Self::layout(node, rect, scale, input);
+        let ControlKind::ListBox {
+            selected,
+            scroll,
+            click_sound,
+            activate_on_click,
+            ..
+        } = &mut node.kind
+        else {
+            unreachable!("list interaction requires a list box");
+        };
+        *scroll = frame.visible.start;
 
         if let Some(row) = frame.hovered {
             if input.pressed {

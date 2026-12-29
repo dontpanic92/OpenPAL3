@@ -159,6 +159,8 @@ requests.
    The snapshot contains node names, IDs, layers, logical UI bounds
    `[x, y, width, height]`, binding keys, row indices, visibility, enabled
    state, hover, capture, focus, selection, and paint order within each tree.
+   `custom_paint` identifies retained nodes whose content is supplied by a
+   paint callback rather than an authored visual alone.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.

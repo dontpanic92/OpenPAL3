@@ -209,6 +209,7 @@ struct Node {
     focused: bool,
     selected: bool,
     interactive: bool,
+    custom_paint: bool,
     paint_order: Option<usize>,
     row_index: Option<i32>,
     hover_bounds: Option<[f32; 4]>,
@@ -231,6 +232,7 @@ impl Node {
             focused: node.focused,
             selected: node.selected,
             interactive: node.interactive,
+            custom_paint: node.custom_paint,
             paint_order: node.paint_order,
             row_index: None,
             hover_bounds: None,
@@ -300,6 +302,7 @@ mod tests {
             captured: false,
             focused: false,
             interactive: true,
+            custom_paint: true,
             selected: false,
             paint_order: Some(0),
         };

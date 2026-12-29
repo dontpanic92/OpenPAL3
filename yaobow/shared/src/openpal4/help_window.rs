@@ -422,7 +422,7 @@ impl Pal4HelpWindow {
         };
         set_mask(tree, state.focus);
 
-        let (resolved, events) = InteractiveList::resolve_tree(tree, frame);
+        let (mut resolved, events) = InteractiveList::resolve_tree(tree, frame);
         let mut category = None;
         let mut tip = None;
         let mut close = false;
@@ -449,13 +449,6 @@ impl Pal4HelpWindow {
                 _ => {}
             }
         }
-        if close {
-            tree.paint_frame(ui, &resolved);
-            drop(tree_guard);
-            self.dismiss(&mut state);
-            return;
-        }
-
         // Resolve release against the old bindings; present Help's new selection immediately.
         if let Some(category) = category {
             state.cat.selected = category;
@@ -482,43 +475,39 @@ impl Pal4HelpWindow {
         if category.is_some() || tip.is_some() || before[1] != state.tip.scroll {
             tip_rows = bind_tips(tree, &state, cat_id, tip_count);
         }
+        if category.is_some() || tip.is_some() || before != [state.cat.scroll, state.tip.scroll] {
+            let screen = frame.screen_pointer();
+            resolved = tree.refresh_frame(ui, &resolved, [screen.x, screen.y]);
+        }
         tree.paint_frame(ui, &resolved);
         let chrome = self.chrome.borrow();
         let unread = self.unread_icon.borrow();
         categories
-            .prepare(
-                tree,
-                (before[0] == state.cat.scroll).then_some(&resolved),
-                cat_rows,
-                HELP_ROW_STYLE,
-                |index| {
-                    let index = index as i32;
-                    (
-                        self.game.help_category_name(index).to_owned(),
-                        self.game
-                            .help_category_unread(index)
-                            .then(|| unread.clone()),
-                    )
-                },
-            )
-            .paint(painter, &chrome);
-        tips.prepare(
-            tree,
-            (before[1] == state.tip.scroll).then_some(&resolved),
-            tip_rows,
-            HELP_ROW_STYLE,
-            |index| {
+            .prepare(tree, &resolved, cat_rows, HELP_ROW_STYLE, |index| {
                 let index = index as i32;
                 (
-                    self.game.help_tip_title(cat_id, index).to_owned(),
+                    self.game.help_category_name(index).to_owned(),
                     self.game
-                        .help_tip_unread(cat_id, index)
+                        .help_category_unread(index)
                         .then(|| unread.clone()),
                 )
-            },
-        )
+            })
+            .paint(painter, &chrome);
+        tips.prepare(tree, &resolved, tip_rows, HELP_ROW_STYLE, |index| {
+            let index = index as i32;
+            (
+                self.game.help_tip_title(cat_id, index).to_owned(),
+                self.game
+                    .help_tip_unread(cat_id, index)
+                    .then(|| unread.clone()),
+            )
+        })
         .paint(painter, &chrome);
         detail.paint_scrolled(painter, &text, state.info_scroll);
+        if close {
+            drop(tree_guard);
+            self.dismiss(&mut state);
+        }
     }
 }
 
@@ -720,6 +709,24 @@ mod tests {
         ));
     }
 
+    fn identify_detail_thumb(help: &Pal4HelpWindow, texture: i32) {
+        use radiance::ui::{ControlKind, StateVisuals, ThumbVisual};
+        let mut tree = help.tree.borrow_mut();
+        let ControlKind::ScrollBar { thumb, .. } = &mut tree
+            .as_mut()
+            .unwrap()
+            .find_mut("__info_scrollbar")
+            .unwrap()
+            .kind
+        else {
+            panic!("missing Help detail scrollbar")
+        };
+        *thumb = ThumbVisual::Single(StateVisuals {
+            normal: Sprite::from_parts(texture, [0., 0., 1., 1.]).to_ui_visual(),
+            ..StateVisuals::default()
+        });
+    }
+
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
     fn stock_help_category_release_rebinds_tips_and_detail_before_paint() {
@@ -730,6 +737,14 @@ mod tests {
         panel.open(0);
         let help = panel.inner::<Pal4HelpWindow>();
         let (recording, ui) = RecordingUiHost::create();
+        let thumb_sprite = i32::MAX;
+        identify_detail_thumb(help, thumb_sprite);
+        let thumb_drawn = || {
+            recording.calls.borrow().iter().any(|call| {
+                matches!(call,
+            UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == thumb_sprite)
+            })
+        };
         let origin = [90., 24.];
         let scale = 1.5;
         let edit = help.rect("EditInfo");
@@ -757,6 +772,7 @@ mod tests {
         };
         frame([edit.x + 8., edit.y + 12.], false, false, false, -1.);
         assert_eq!(help.state.borrow().info_scroll, 36.);
+        assert!(thumb_drawn());
 
         frame(cat_point, true, true, false, 0.);
         frame(tip_point, false, false, true, 0.);
@@ -769,6 +785,7 @@ mod tests {
         assert!(!session.borrow().state().is_help_tip_read(3));
         assert_eq!(panel.focus(), 0);
         assert_eq!(help.state.borrow().info_scroll, 0.);
+        assert!(!thumb_drawn(), "stale detail thumb on category release");
         assert!(recording.calls.borrow().iter().any(|call| matches!(call,
             UiCall::TextAt { x, s, .. } if (*x - (origin[0] + (edit.x + 4.) * scale)).abs() < 0.001 && s == "B"
         )));
@@ -790,12 +807,26 @@ mod tests {
         frame(tip_point, false, false, true, 0.);
         assert!(session.borrow().state().is_help_tip_read(3));
         assert_eq!(panel.focus(), 1);
+
+        let close = help.rect("BtnClose");
+        let close_point = [close.x + close.w * 0.5, close.y + close.h * 0.5];
+        frame(close_point, true, true, false, 0.);
+        frame(close_point, false, false, true, 0.);
+        assert!(!panel.active());
+        let calls = recording.calls.borrow();
+        for label in ["Second", "B", "C"] {
+            assert!(
+                calls.iter().any(|call| matches!(call,
+                UiCall::TextAt { s, .. } if s == label)),
+                "missing {label} on closing frame"
+            );
+        }
     }
 
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
     fn stock_help_wheel_updates_detail_and_thumb_on_the_same_frame() {
-        use radiance::ui::{ControlKind, StateVisuals, ThumbVisual};
+        use radiance::ui::ControlKind;
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
         let (panel, _, _) = setup();
         install_stock_layout(&panel);
@@ -804,22 +835,7 @@ mod tests {
         let (recording, ui) = RecordingUiHost::create();
         let edit = help.rect("EditInfo");
         let thumb_sprite = i32::MAX;
-        {
-            let mut tree = help.tree.borrow_mut();
-            let ControlKind::ScrollBar { thumb, .. } = &mut tree
-                .as_mut()
-                .unwrap()
-                .find_mut("__info_scrollbar")
-                .unwrap()
-                .kind
-            else {
-                panic!("missing Help detail scrollbar")
-            };
-            *thumb = ThumbVisual::Single(StateVisuals {
-                normal: Sprite::from_parts(thumb_sprite, [0., 0., 1., 1.]).to_ui_visual(),
-                ..StateVisuals::default()
-            });
-        }
+        identify_detail_thumb(help, thumb_sprite);
         let frame = |wheel| {
             recording.calls.borrow_mut().clear();
             help.paint_screen(MenuFrameContext {
