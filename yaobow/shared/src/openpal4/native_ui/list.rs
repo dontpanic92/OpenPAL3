@@ -4,7 +4,7 @@ use radiance::ui::{UiBoundList, UiEvent, UiPointer, UiRect, UiTree, UiTreeFrame}
 
 use super::{
     ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, NativePainter, Rect, Sprite,
-    hit_button,
+    hit_button, paint_region,
 };
 
 /// Binds clipped rows in the caller's tree and presents that same range.
@@ -22,20 +22,32 @@ pub(in crate::openpal4) struct BoundRows {
 }
 
 impl InteractiveList {
-    pub fn install(tree: &mut UiTree, geometry: MenuListGeometry, first: u32, name: &str) -> Self {
+    pub fn install(
+        tree: &mut UiTree,
+        geometry: MenuListGeometry,
+        first: u32,
+        name: &str,
+        region_name: &str,
+    ) -> Self {
         let controls = first..first + geometry.slots();
+        let mut region = paint_region(first - 1, region_name, geometry.body);
         for id in controls.clone() {
-            tree.push_root(hit_button(
+            region.children.push(hit_button(
                 id,
                 &format!("{name}{}", id - first),
                 Rect::default(),
             ));
         }
+        tree.push_root(region);
         Self {
             geometry,
             first_control: first,
             bindings: UiBoundList::new(controls),
         }
+    }
+
+    pub fn paint_node(&self) -> u32 {
+        self.first_control - 1
     }
 
     pub fn bind(
@@ -53,7 +65,10 @@ impl InteractiveList {
                     .node_mut(row.control)
                     .expect("installed interactive list row");
                 node.rect = row.item.map_or_else(UiRect::default, |item| {
-                    self.geometry.clipped(item, state.scroll)
+                    let mut rect = self.geometry.clipped(item, state.scroll);
+                    rect.x -= self.geometry.body.x;
+                    rect.y -= self.geometry.body.y;
+                    rect
                 });
                 node.visible = node.rect.width > 0. && node.rect.height > 0.;
                 node.set_selected(row.item == Some(selected));
@@ -98,7 +113,11 @@ impl InteractiveList {
     ) -> NativeList {
         let first = rows.visible.start;
         NativeList {
-            body: self.geometry.body,
+            body: Rect {
+                w: self.geometry.body.w,
+                h: self.geometry.body.h,
+                ..Rect::default()
+            },
             style,
             rows: rows
                 .visible
@@ -109,7 +128,7 @@ impl InteractiveList {
                         .is_some_and(|node| node.visible && frame.root_control_state(node).hovered);
                     let (label, leading_icon) = content(index);
                     NativeListRow {
-                        top: self.geometry.top(index, rows.scroll),
+                        top: self.geometry.top(index, rows.scroll) - self.geometry.body.y,
                         selected: index == rows.selected,
                         hovered,
                         label,
@@ -139,7 +158,7 @@ mod tests {
         };
         let geometry = MenuListGeometry::with_body(body, body, 24., 24.);
         let mut tree = UiTree::from_roots(Vec::new());
-        let list = InteractiveList::install(&mut tree, geometry, 10, "Row");
+        let list = InteractiveList::install(&mut tree, geometry, 10, "Row", "List");
         let mut state = MenuListState {
             selected: 1,
             scroll: 30.,
@@ -159,8 +178,8 @@ mod tests {
         let (resolved, _) =
             InteractiveList::resolve_tree(&mut tree, frame(UiPointer::new(point, true, true)));
         let bounds = |id| tree.node(id).unwrap().rect;
-        assert_eq!(bounds(10), UiRect::new(10., 20., 60., 18.));
-        assert_eq!(bounds(11), UiRect::new(10., 38., 60., 22.));
+        assert_eq!(bounds(10), UiRect::new(0., 0., 60., 18.));
+        assert_eq!(bounds(11), UiRect::new(0., 18., 60., 22.));
         assert_eq!(list.clicked(&tree, &rows, 10), Some(1));
         let style = NativeListStyle {
             brush_top: 1.,
@@ -176,7 +195,7 @@ mod tests {
                 .iter()
                 .map(|r| (r.top, r.label.as_str(), r.selected, r.hovered))
                 .collect::<Vec<_>>(),
-            [(14., "1", true, true), (38., "2", false, false)]
+            [(-6., "1", true, true), (18., "2", false, false)]
         );
 
         state.scroll += 24.;
@@ -206,15 +225,21 @@ mod tests {
             row_sep: sprite(3),
             ..ListChrome::default()
         };
-        let painter = NativePainter::new(&ui, [100., 50.], 2.);
+        let body = Rect {
+            x: 10.,
+            y: 20.,
+            w: 60.,
+            h: 40.,
+        };
+        let tree = UiTree::from_roots(vec![paint_region(1, "list", body)]);
+        let frame = tree.artwork_frame([100., 50.], 2., None, None);
         let paint = |selection_uses_hover, leading_icon| {
             recording.calls.borrow_mut().clear();
-            NativeList {
+            let list = NativeList {
                 body: Rect {
-                    x: 10.,
-                    y: 20.,
-                    w: 60.,
-                    h: 40.,
+                    w: body.w,
+                    h: body.h,
+                    ..Rect::default()
                 },
                 style: NativeListStyle {
                     brush_top: 1.,
@@ -224,7 +249,7 @@ mod tests {
                     selection_uses_hover,
                 },
                 rows: vec![NativeListRow {
-                    top: 16.,
+                    top: -4.,
                     selected: true,
                     hovered: true,
                     label: "Row".to_owned(),
@@ -232,8 +257,10 @@ mod tests {
                     gray: 0.,
                     extra_cells: Vec::new(),
                 }],
-            }
-            .paint(painter, &chrome);
+            };
+            tree.paint_frame_with(&ui, &frame, &|_, ctx| {
+                list.paint_rows(NativePainter::for_node(&ui, ctx), &chrome)
+            });
             assert!(matches!(
                 recording.calls.borrow().first(),
                 Some(UiCall::ClipRect {
@@ -296,13 +323,7 @@ pub(in crate::openpal4) struct NativeList {
 }
 
 impl NativeList {
-    pub fn paint(self, painter: NativePainter<'_>, chrome: &ListChrome) {
-        painter.clipped(self.body, |painter| {
-            self.paint_rows(painter, chrome);
-        });
-    }
-
-    fn paint_rows(&self, painter: NativePainter<'_>, chrome: &ListChrome) {
+    pub fn paint_rows(&self, painter: NativePainter<'_>, chrome: &ListChrome) {
         let Self { body, style, rows } = self;
         for row in rows {
             let brush = Rect {

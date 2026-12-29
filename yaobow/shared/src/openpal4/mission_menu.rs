@@ -5,7 +5,7 @@ use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiNodeInspection, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -16,12 +16,17 @@ use super::{
     menu_state::Pal4MenuState,
     native_ui::{
         InteractiveList, ListChrome, MenuFrameContext, MenuListGeometry, MenuListState,
-        MenuScreenResult, NativeLayout, NativeList, NativeListStyle, NativeTextBlock, Rect, Sprite,
+        MenuScreenResult, NativeLayout, NativeListStyle, NativePainter, NativeTextBlock, Rect,
+        paint_region,
     },
 };
 
 const FIRST_ROW: u32 = 0x10000;
 const SCROLLBAR: u32 = u32::MAX - 10;
+const DETAILS: u32 = u32::MAX - 11;
+const PICTURE: u32 = u32::MAX - 12;
+const DESCRIPTION: u32 = u32::MAX - 13;
+const STORY: u32 = u32::MAX - 14;
 const ROW_STYLE: NativeListStyle = NativeListStyle {
     brush_top: 2.,
     brush_height: 24.,
@@ -100,17 +105,17 @@ impl Pal4MissionMenu {
         true
     }
 
-    fn prepare_layout(
+    fn present_layout(
         &self,
         frame: MenuFrameContext<'_>,
         state: &mut State,
         items: &[(u64, &str)],
         inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> (Option<MissionAction>, Option<NativeList>) {
+    ) -> Option<MissionAction> {
         let mut tree_guard = self.tree.borrow_mut();
         let rows_guard = self.rows.borrow();
         let (Some(tree), Some(list)) = (tree_guard.as_mut(), rows_guard.as_ref()) else {
-            return (None, None);
+            return None;
         };
         let geometry = list.geometry;
         state
@@ -142,6 +147,26 @@ impl Pal4MissionMenu {
                     || (node.name == "BtnScenario" && state.mode == 1),
             );
         }
+        let selected = state.list.selected;
+        let mission = !items.is_empty() && state.mode == 0;
+        let scenario = !items.is_empty() && state.mode != 0;
+        let picture = mission
+            .then(|| self.game.mission_picture(selected))
+            .flatten();
+        let picture_node = tree.node_mut(PICTURE).expect("installed Mission picture");
+        picture_node.texture = picture.as_ref().map(|image| image.com_id());
+        picture_node.visible = picture_node.texture.is_some()
+            && picture_node.rect.width > 0.
+            && picture_node.rect.height > 0.;
+        tree.node_mut(DESCRIPTION).unwrap().visible = mission;
+        tree.node_mut(STORY).unwrap().visible = scenario;
+        let text = if mission {
+            self.game.mission_description(selected).to_owned()
+        } else if scenario {
+            self.game.story_memo(selected).to_owned()
+        } else {
+            String::new()
+        };
         geometry.sync_scrollbar(
             tree,
             "__list_scrollbar",
@@ -180,11 +205,18 @@ impl Pal4MissionMenu {
         let presentation = list.prepare(tree, &resolved, rows, ROW_STYLE, |index| {
             (items[index].1.to_owned(), None)
         });
-        tree.paint_frame(frame.ui, &resolved);
+        let chrome = self.chrome.borrow();
+        tree.paint_frame_with(frame.ui, &resolved, &|_, ctx| match ctx.id {
+            id if id == list.paint_node() => {
+                presentation.paint_rows(NativePainter::for_node(frame.ui, ctx), &chrome);
+            }
+            DESCRIPTION | STORY => NativeTextBlock::paint_node(frame.ui, ctx, 1, 10., &text, 0.),
+            _ => {}
+        });
         if let Some(nodes) = inspection {
             *nodes = tree.inspect_frame(&resolved);
         }
-        (action, Some(presentation))
+        action
     }
 }
 
@@ -202,7 +234,40 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 geometry,
                 FIRST_ROW,
                 "MissionRow",
+                "MissionListContent",
             ));
+            let picture = art.rect("ImgMission");
+            let story = art.rect("ListStory");
+            let mut details = UiNode::new(
+                DETAILS,
+                "MissionDetails",
+                UiRect::default(),
+                ControlKind::Panel,
+            );
+            details.children = vec![
+                UiNode::new(
+                    PICTURE,
+                    "MissionPicture",
+                    UiRect::new(picture.x, picture.y, picture.w, picture.h),
+                    ControlKind::Static,
+                ),
+                paint_region(
+                    DESCRIPTION,
+                    "MissionDescription",
+                    art.rect("EditDescription"),
+                ),
+                paint_region(
+                    STORY,
+                    "MissionStory",
+                    Rect {
+                        x: story.x + 8.,
+                        y: story.y + 8.,
+                        w: (story.w - 44.).max(0.),
+                        h: (story.h - 16.).max(0.),
+                    },
+                ),
+            ];
+            tree.push_root(details);
             tree
         });
         *self.rows.borrow_mut() = rows;
@@ -282,39 +347,11 @@ impl Pal4MissionMenu {
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> MenuScreenResult {
         let mut state = self.state.borrow_mut();
-        let art = self.art();
         let items = self
             .game
             .inner::<Pal4MenuState>()
             .mission_menu_rows(state.mode != 0);
-        let (action, list) = self.prepare_layout(frame, &mut state, &items, inspection);
-        let painter = frame.painter();
-        let selected = state.list.selected;
-        if let Some(list) = list {
-            list.paint(painter, &self.chrome.borrow());
-        }
-        if !items.is_empty() {
-            if state.mode == 0 {
-                let pic = art.rect("ImgMission");
-                if pic.w > 0.
-                    && pic.h > 0.
-                    && let Some(image) = self.game.mission_picture(selected)
-                {
-                    painter.sprite(&Sprite::from_parts(image.com_id(), [0., 0., 1., 1.]), pic);
-                }
-                NativeTextBlock::new(art.rect("EditDescription"), 1, 10.)
-                    .paint(painter, self.game.mission_description(selected));
-            } else {
-                let story = art.rect("ListStory");
-                let text = Rect {
-                    x: story.x + 8.,
-                    y: story.y + 8.,
-                    w: (story.w - 44.).max(0.),
-                    h: (story.h - 16.).max(0.),
-                };
-                NativeTextBlock::new(text, 1, 10.).paint(painter, self.game.story_memo(selected));
-            }
-        }
+        let action = self.present_layout(frame, &mut state, &items, inspection);
         match action {
             Some(MissionAction::Mode(mode)) => {
                 state.mode = mode;
@@ -530,6 +567,9 @@ mod tests {
         assert!(old.captured && has_text("Details 0"));
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         assert!(near(old.bounds.y, fitted.y + rows.top(1, 0.) * scale));
+        let list_content = named(&press, "MissionListContent");
+        assert!(list_content.custom_paint && old.parent == Some(list_content.id));
+        assert!(near(list_content.bounds.x, fitted.x + rows.body.x * scale));
         session
             .borrow_mut()
             .state_mut()
@@ -594,5 +634,26 @@ mod tests {
         assert!(has_text("Replacement details") && !has_text("Memo"));
         let story = render(tab, false, false, false, 0.);
         assert!(named(&story, "BtnScenario").selected && has_text("Memo"));
+
+        assert!(named(&story, "MissionStory").custom_paint);
+        assert!(!named(&story, "MissionDescription").visible);
+        {
+            let mut tree = panel.tree.borrow_mut();
+            tree.as_mut().unwrap().node_mut(DETAILS).unwrap().rect.x += 16.;
+        }
+        let moved = render(tab, false, false, false, 0.);
+        let memo = named(&moved, "MissionStory");
+        assert!(near(
+            memo.bounds.x,
+            named(&story, "MissionStory").bounds.x + 16. * scale
+        ));
+        assert!(recording.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::TextAt { x, s, .. } if s == "Memo" && near(*x, memo.bounds.x))));
+        {
+            let mut tree = panel.tree.borrow_mut();
+            tree.as_mut().unwrap().node_mut(DETAILS).unwrap().visible = false;
+        }
+        let hidden = render(tab, false, false, false, 0.);
+        assert!(!named(&hidden, "MissionStory").visible && !has_text("Memo"));
     }
 }

@@ -181,6 +181,10 @@ requests.
    Mission (tab 5) reports the Mission/Scenario tabs, scrollbar, and visible
    mission or story rows in `mission`. Row bounds are clipped to the list;
    the selected row and tab describe the details painted in that frame.
+   `MissionListContent`, `MissionPicture`, `MissionDescription`, and
+   `MissionStory` identify the retained visual regions. When Help overlays
+   the menu, the `help` layer includes its category and tip list regions and
+   `HelpDescription`, including on the mouse release that closes Help.
    System (tab 6) reports its controls in `system` and visible confirmation
    or feedback controls in `system_dialog`. `system.mode` is `save`, `load`,
    `settings`, or `exit`; `system.operation` is `browsing`, `confirm`,

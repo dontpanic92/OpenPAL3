@@ -1009,7 +1009,11 @@ impl Pal4GameMenu {
             if self.help.active() {
                 self.help
                     .inner::<super::help_window::Pal4HelpWindow>()
-                    .paint_screen(frame);
+                    .paint_screen(
+                        frame,
+                        #[cfg(feature = "agent")]
+                        None,
+                    );
             }
         } else {
             if tab != 6 {
@@ -1252,7 +1256,11 @@ impl Pal4GameMenu {
             if help_painted {
                 self.help
                     .inner::<super::help_window::Pal4HelpWindow>()
-                    .paint_screen(frame);
+                    .paint_screen(
+                        frame,
+                        #[cfg(feature = "agent")]
+                        collector.as_mut(),
+                    );
             }
             let inspecting = inspection.is_some();
             if self.game.active_tab() == tab {
@@ -1938,6 +1946,39 @@ mod tests {
             assert!(!scenario_state("selected"));
             menu.render(ui.clone(), 0.);
             assert!(scenario_state("selected"));
+            let snapshot = inspect();
+            let nodes = snapshot["nodes"].as_array().unwrap();
+            let help_button = nodes
+                .iter()
+                .find(|node| node["layer"] == "toolbar" && node["name"] == "btnHelp")
+                .unwrap();
+            let [x, y, w, h] = bounds(help_button);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            let help = inspect();
+            assert_eq!(help["active_modal"], "Help");
+            let nodes = help["nodes"].as_array().unwrap();
+            for name in ["HelpCategoryContent", "HelpTipContent", "HelpDescription"] {
+                assert!(nodes.iter().any(|node| {
+                    node["layer"] == "help" && node["name"] == name && node["custom_paint"] == true
+                }));
+            }
+            let close = nodes
+                .iter()
+                .find(|node| node["layer"] == "help" && node["name"] == "BtnClose")
+                .unwrap();
+            let [x, y, w, h] = bounds(close);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            assert_eq!(inspect()["active_modal"], "Help");
+            menu.render(ui.clone(), 0.);
+            assert!(inspect()["active_modal"].is_null());
             *recording.mouse_pos.borrow_mut() = (0., 0.);
 
             let original_leader = game.leader();

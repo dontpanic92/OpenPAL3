@@ -872,9 +872,11 @@ release rebinds the tip rows and updates the detail and scrollbar before
 painting, without passing the release to the new rows. Help and Mission
 refresh presentation after rebinding geometry; this does not replay input or
 advance timers. Help paints its outgoing lists and detail before closing.
-Artwork traversal can invoke custom painting with node-local `NativePainter`
-coordinates. A custom paint node can opt into clipping its callback without
-clipping the authored decorations or children.
+Mission and Help paint their list and text content in retained traversal with
+node-local `NativePainter` coordinates and per-region clips. Each list's hit
+rows move with its retained paint region. Mission pictures are texture nodes
+in the retained details group; hiding or moving the group also hides or moves
+its content. Inspection reports the visual regions as well as input controls.
 Forging and Inventory share table headers, column dividers, and row brushes.
 Forging retains its mode-specific columns and unavailable-recipe tint.
 Its prepared page and dialog are painted and inspected before the host

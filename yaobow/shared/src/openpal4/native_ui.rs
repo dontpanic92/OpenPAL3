@@ -313,6 +313,27 @@ impl NativeTextBlock {
         }
     }
 
+    pub fn paint_node(
+        ui: &ComRc<IUiHost>,
+        ctx: UiPaintContext,
+        font: i32,
+        spacing: f32,
+        text: &str,
+        scroll: f32,
+    ) {
+        let [w, h] = ctx.logical_size;
+        Self::new(
+            Rect {
+                w,
+                h,
+                ..Rect::default()
+            },
+            font,
+            spacing,
+        )
+        .paint_content(NativePainter::for_node(ui, ctx), text, scroll);
+    }
+
     pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
         self.paint_scrolled(painter, text, 0.);
     }
@@ -332,25 +353,40 @@ impl NativeTextBlock {
     }
 
     pub fn paint_scrolled(&self, painter: NativePainter<'_>, text: &str, scroll: f32) {
-        let (bounds, font, spacing) = (self.bounds, self.font, self.spacing);
-        painter.clipped(bounds, |painter| {
-            let [x, y] = painter.point(bounds.x, bounds.y - scroll);
-            let scale = painter.scale;
-            painter.ui.text_at_native_sc(
-                font,
-                x,
-                y,
-                13. * scale,
-                bounds.w * scale,
-                spacing * scale,
-                0.,
-                0.,
-                0.,
-                1.,
-                text,
-            );
+        painter.clipped(self.bounds, |painter| {
+            self.paint_content(painter, text, scroll)
         });
     }
+
+    fn paint_content(&self, painter: NativePainter<'_>, text: &str, scroll: f32) {
+        let [x, y] = painter.point(self.bounds.x, self.bounds.y - scroll);
+        let scale = painter.scale;
+        painter.ui.text_at_native_sc(
+            self.font,
+            x,
+            y,
+            13. * scale,
+            self.bounds.w * scale,
+            self.spacing * scale,
+            0.,
+            0.,
+            0.,
+            1.,
+            text,
+        );
+    }
+}
+
+pub(super) fn paint_region(id: u32, name: &str, bounds: Rect) -> UiNode {
+    let mut node = UiNode::new(
+        id,
+        name,
+        UiRect::new(bounds.x, bounds.y, bounds.w, bounds.h),
+        ControlKind::Panel,
+    );
+    node.custom_paint = true;
+    node.clip_custom_paint = true;
+    node
 }
 
 #[derive(Default)]

@@ -1,9 +1,11 @@
 use std::cell::RefCell;
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -13,7 +15,7 @@ use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
     native_ui::{
         InteractiveList, ListChrome, MenuFrameContext, MenuListGeometry, MenuListState,
-        NativeLayout, NativeListStyle, NativeTextBlock, Rect, Sprite,
+        NativeLayout, NativeListStyle, NativePainter, NativeTextBlock, Rect, Sprite, paint_region,
     },
 };
 
@@ -118,8 +120,18 @@ fn list_geometry(list: Rect) -> MenuListGeometry {
     MenuListGeometry::with_body(list, list_body(list), HELP_ROW_HEIGHT, HELP_ROW_HEIGHT)
 }
 
+fn detail_bounds(edit: Rect) -> Rect {
+    Rect {
+        x: edit.x + 4.,
+        y: edit.y + 4.,
+        w: (edit.w - 24.).max(0.),
+        h: (edit.h - 8.).max(0.),
+    }
+}
+
 const FIRST_HELP_CATEGORY: u32 = 0x10000;
 const FIRST_HELP_TIP: u32 = 0x20000;
+const HELP_DETAIL: u32 = u32::MAX - 13;
 const HELP_ROW_HEIGHT: f32 = 24.;
 const HELP_FONT: i32 = 1;
 const HELP_LINE_SPACE: f32 = 8.;
@@ -139,20 +151,6 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         *self.unread_icon.borrow_mut() = art.sprite("gy0", "equiped");
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
-            rows = Some([
-                InteractiveList::install(
-                    &mut tree,
-                    list_geometry(art.rect("List1")),
-                    FIRST_HELP_CATEGORY,
-                    "HelpCategoryRow",
-                ),
-                InteractiveList::install(
-                    &mut tree,
-                    list_geometry(art.rect("List2")),
-                    FIRST_HELP_TIP,
-                    "HelpTipRow",
-                ),
-            ]);
             for (idx, (node_name, win_name, step)) in [
                 ("__cat_scrollbar", "List1", 24.0),
                 ("__tip_scrollbar", "List2", 24.0),
@@ -176,6 +174,27 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
                     step,
                 );
             }
+            rows = Some([
+                InteractiveList::install(
+                    &mut tree,
+                    list_geometry(art.rect("List1")),
+                    FIRST_HELP_CATEGORY,
+                    "HelpCategoryRow",
+                    "HelpCategoryContent",
+                ),
+                InteractiveList::install(
+                    &mut tree,
+                    list_geometry(art.rect("List2")),
+                    FIRST_HELP_TIP,
+                    "HelpTipRow",
+                    "HelpTipContent",
+                ),
+            ]);
+            tree.push_root(paint_region(
+                HELP_DETAIL,
+                "HelpDescription",
+                detail_bounds(art.rect("EditInfo")),
+            ));
             tree
         });
         *self.rows.borrow_mut() = rows;
@@ -280,26 +299,48 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         press: bool,
         release: bool,
     ) {
-        self.paint_screen(MenuFrameContext {
-            ui: &ui,
-            origin: [ox, oy],
-            scale,
-            pointer: UiPointer {
-                x,
-                y,
-                down,
-                clicked: press,
-                released: release,
-                wheel: ui.mouse_wheel(),
-                ..UiPointer::default()
+        self.paint_native(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    wheel: ui.mouse_wheel(),
+                    ..UiPointer::default()
+                },
+                clock: 0.,
             },
-            clock: 0.,
-        });
+            None,
+        );
     }
 }
 
 impl Pal4HelpWindow {
-    pub(super) fn paint_screen(&self, frame: MenuFrameContext<'_>) {
+    pub(super) fn paint_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) {
+        #[cfg(feature = "agent")]
+        if let Some(inspection) = inspection {
+            let mut nodes = Vec::new();
+            self.paint_native(frame, Some(&mut nodes));
+            inspection.add_screen_layer("help", &nodes, BoundsSpace::Screen);
+            return;
+        }
+        self.paint_native(frame, None);
+    }
+
+    fn paint_native(
+        &self,
+        frame: MenuFrameContext<'_>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
         let MenuFrameContext { ui, pointer, .. } = frame;
         let mut state = self.state.borrow_mut();
         if !state.active {
@@ -324,14 +365,8 @@ impl Pal4HelpWindow {
         let list1 = self.rect("List1");
         let list2 = self.rect("List2");
         let edit = self.rect("EditInfo");
-        let text_rect = Rect {
-            x: edit.x + 4.,
-            y: edit.y + 4.,
-            w: (edit.w - 24.).max(0.),
-            h: (edit.h - 8.).max(0.),
-        };
         let painter = frame.painter();
-        let detail = NativeTextBlock::new(text_rect, HELP_FONT, HELP_LINE_SPACE);
+        let detail = NativeTextBlock::new(detail_bounds(edit), HELP_FONT, HELP_LINE_SPACE);
         let detail_page = detail.bounds.h.max(1.);
         let sync = |tree: &mut UiTree, name, pane: Rect, page, content, scroll| {
             sync_pal4_scrollbar(
@@ -479,11 +514,10 @@ impl Pal4HelpWindow {
             let screen = frame.screen_pointer();
             resolved = tree.refresh_frame(ui, &resolved, [screen.x, screen.y]);
         }
-        tree.paint_frame(ui, &resolved);
         let chrome = self.chrome.borrow();
         let unread = self.unread_icon.borrow();
-        categories
-            .prepare(tree, &resolved, cat_rows, HELP_ROW_STYLE, |index| {
+        let category_list =
+            categories.prepare(tree, &resolved, cat_rows, HELP_ROW_STYLE, |index| {
                 let index = index as i32;
                 (
                     self.game.help_category_name(index).to_owned(),
@@ -491,9 +525,8 @@ impl Pal4HelpWindow {
                         .help_category_unread(index)
                         .then(|| unread.clone()),
                 )
-            })
-            .paint(painter, &chrome);
-        tips.prepare(tree, &resolved, tip_rows, HELP_ROW_STYLE, |index| {
+            });
+        let tip_list = tips.prepare(tree, &resolved, tip_rows, HELP_ROW_STYLE, |index| {
             let index = index as i32;
             (
                 self.game.help_tip_title(cat_id, index).to_owned(),
@@ -501,9 +534,23 @@ impl Pal4HelpWindow {
                     .help_tip_unread(cat_id, index)
                     .then(|| unread.clone()),
             )
-        })
-        .paint(painter, &chrome);
-        detail.paint_scrolled(painter, &text, state.info_scroll);
+        });
+        let scroll = state.info_scroll;
+        tree.paint_frame_with(ui, &resolved, &|_, ctx| match ctx.id {
+            id if id == categories.paint_node() => {
+                category_list.paint_rows(NativePainter::for_node(ui, ctx), &chrome);
+            }
+            id if id == tips.paint_node() => {
+                tip_list.paint_rows(NativePainter::for_node(ui, ctx), &chrome);
+            }
+            HELP_DETAIL => {
+                NativeTextBlock::paint_node(ui, ctx, HELP_FONT, HELP_LINE_SPACE, &text, scroll)
+            }
+            _ => {}
+        });
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(&resolved);
+        }
         if close {
             drop(tree_guard);
             self.dismiss(&mut state);
@@ -632,13 +679,16 @@ mod tests {
         let body = list_body(help.rect("List2"));
         let pos = [body.x + 8., body.y + 1.5 * HELP_ROW_HEIGHT];
         let frame = |pointer| {
-            help.paint_screen(MenuFrameContext {
-                ui: &ui,
-                origin: [0.; 2],
-                scale: 1.,
-                pointer,
-                clock: 0.,
-            })
+            help.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [0.; 2],
+                    scale: 1.,
+                    pointer,
+                    clock: 0.,
+                },
+                None,
+            )
         };
         let press = UiPointer::new(pos, true, true);
         let release = UiPointer {
@@ -754,21 +804,26 @@ mod tests {
         let tip_point = [tips.x + 8., tips.y + 1.5 * HELP_ROW_HEIGHT];
         let frame = |[x, y]: [f32; 2], down, clicked, released, wheel| {
             recording.calls.borrow_mut().clear();
-            help.paint_screen(MenuFrameContext {
-                ui: &ui,
-                origin,
-                scale,
-                clock: 0.,
-                pointer: UiPointer {
-                    x,
-                    y,
-                    down,
-                    clicked,
-                    released,
-                    wheel,
-                    ..UiPointer::default()
+            let mut nodes = Vec::new();
+            help.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin,
+                    scale,
+                    clock: 0.,
+                    pointer: UiPointer {
+                        x,
+                        y,
+                        down,
+                        clicked,
+                        released,
+                        wheel,
+                        ..UiPointer::default()
+                    },
                 },
-            });
+                Some(&mut nodes),
+            );
+            nodes
         };
         frame([edit.x + 8., edit.y + 12.], false, false, false, -1.);
         assert_eq!(help.state.borrow().info_scroll, 36.);
@@ -811,8 +866,15 @@ mod tests {
         let close = help.rect("BtnClose");
         let close_point = [close.x + close.w * 0.5, close.y + close.h * 0.5];
         frame(close_point, true, true, false, 0.);
-        frame(close_point, false, false, true, 0.);
+        let outgoing = frame(close_point, false, false, true, 0.);
         assert!(!panel.active());
+        for name in ["HelpCategoryContent", "HelpTipContent", "HelpDescription"] {
+            assert!(
+                outgoing
+                    .iter()
+                    .any(|node| node.name == name && node.visible && node.custom_paint)
+            );
+        }
         let calls = recording.calls.borrow();
         for label in ["Second", "B", "C"] {
             assert!(
@@ -838,18 +900,21 @@ mod tests {
         identify_detail_thumb(help, thumb_sprite);
         let frame = |wheel| {
             recording.calls.borrow_mut().clear();
-            help.paint_screen(MenuFrameContext {
-                ui: &ui,
-                origin: [0.; 2],
-                scale: 1.,
-                clock: 0.,
-                pointer: UiPointer {
-                    x: edit.x + 8.,
-                    y: edit.y + 12.,
-                    wheel,
-                    ..UiPointer::default()
+            help.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [0.; 2],
+                    scale: 1.,
+                    clock: 0.,
+                    pointer: UiPointer {
+                        x: edit.x + 8.,
+                        y: edit.y + 12.,
+                        wheel,
+                        ..UiPointer::default()
+                    },
                 },
-            });
+                None,
+            );
         };
         let text_y = || {
             recording
