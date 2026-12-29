@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
@@ -14,7 +16,7 @@ use super::{
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
-        MenuScreenResult, NativeLayout, Rect, Sprite, hit_button,
+        MenuScreenAction, MenuScreenResult, NativeLayout, Rect, Sprite, hit_button,
     },
     ui_action::ui_action,
 };
@@ -40,9 +42,9 @@ enum ForgingAction {
 }
 
 #[derive(Default)]
-pub(super) struct ForgingInspection {
-    pub controls: Vec<UiNodeInspection>,
-    pub modal: Option<(&'static str, Vec<UiNodeInspection>)>,
+struct ForgingInspection {
+    controls: Vec<UiNodeInspection>,
+    modal: Option<(&'static str, Vec<UiNodeInspection>)>,
 }
 
 fn list_geometry(list: Rect) -> MenuListGeometry {
@@ -1042,7 +1044,9 @@ impl Pal4ForgingMenu {
             ..MenuScreenResult::default()
         };
         match action {
-            Some(ForgingAction::Role(direction)) => result.role_delta = direction,
+            Some(ForgingAction::Role(direction)) => {
+                result.action = Some(MenuScreenAction::CycleRole(direction));
+            }
             Some(ForgingAction::Mode(mode)) => {
                 state.mode = mode;
                 state.recipes = MenuListState::default();
@@ -1055,7 +1059,27 @@ impl Pal4ForgingMenu {
         result
     }
 
-    pub(super) fn paint_native(
+    pub(super) fn paint_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        dialog_pointer: UiPointer,
+        role: i32,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) -> MenuScreenResult {
+        #[cfg(feature = "agent")]
+        if let Some(inspection) = inspection {
+            let mut painted = ForgingInspection::default();
+            let result = self.paint_native(frame, dialog_pointer, role, Some(&mut painted));
+            inspection.add_screen_layer("forging", &painted.controls, BoundsSpace::Screen);
+            if let Some((name, nodes)) = painted.modal {
+                inspection.add_modal("forging_dialog", name, &nodes);
+            }
+            return result;
+        }
+        self.paint_native(frame, dialog_pointer, role, None)
+    }
+
+    fn paint_native(
         &self,
         context: MenuFrameContext<'_>,
         dialog_pointer: UiPointer,
@@ -1252,7 +1276,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             role,
             None,
         )
-        .role_delta
+        .role_delta()
     }
 }
 

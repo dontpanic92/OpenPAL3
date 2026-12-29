@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
@@ -305,7 +307,22 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
 }
 
 impl Pal4MissionMenu {
-    pub(super) fn paint_native(
+    pub(super) fn paint_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) -> MenuScreenResult {
+        #[cfg(feature = "agent")]
+        if let Some(inspection) = inspection {
+            let mut nodes = Vec::new();
+            let result = self.paint_native(frame, Some(&mut nodes));
+            inspection.add_screen_layer("mission", &nodes, BoundsSpace::Screen);
+            return result;
+        }
+        self.paint_native(frame, None)
+    }
+
+    fn paint_native(
         &self,
         frame: MenuFrameContext<'_>,
         inspection: Option<&mut Vec<UiNodeInspection>>,

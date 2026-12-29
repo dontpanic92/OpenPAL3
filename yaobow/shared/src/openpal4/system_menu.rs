@@ -918,6 +918,24 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
 }
 
 impl Pal4SystemMenu {
+    pub(super) fn paint_in_menu(
+        &self,
+        frame: MenuFrameContext<'_>,
+        modal_pointer: UiPointer,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) {
+        let frame = if self.standalone_save_active() || self.captures_input() {
+            frame.with_pointer(modal_pointer)
+        } else {
+            frame
+        };
+        self.paint_screen(
+            frame,
+            #[cfg(feature = "agent")]
+            inspection,
+        );
+    }
+
     pub(super) fn paint_screen(
         &self,
         frame: MenuFrameContext<'_>,

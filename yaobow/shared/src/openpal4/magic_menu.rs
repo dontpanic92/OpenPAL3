@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
@@ -12,7 +14,8 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
     native_ui::{
-        ArtworkBindings, MenuFrameContext, MenuScreenResult, NativeLayout, Rect, hit_button,
+        ArtworkBindings, MenuFrameContext, MenuScreenAction, MenuScreenResult, NativeLayout, Rect,
+        hit_button,
     },
     ui_action::ui_action,
 };
@@ -395,12 +398,28 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
             role,
             None,
         )
-        .role_delta
+        .role_delta()
     }
 }
 
 impl Pal4MagicMenu {
-    pub(super) fn paint_inspected(
+    pub(super) fn paint_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        role: i32,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
+    ) -> MenuScreenResult {
+        #[cfg(feature = "agent")]
+        if let Some(inspection) = inspection {
+            let mut nodes = Vec::new();
+            let result = self.paint_inspected(frame, role, Some(&mut nodes));
+            inspection.add_screen_layer("magic", &nodes, BoundsSpace::MenuLocal);
+            return result;
+        }
+        self.paint_inspected(frame, role, None)
+    }
+
+    fn paint_inspected(
         &self,
         frame: MenuFrameContext<'_>,
         role: i32,
@@ -600,7 +619,7 @@ impl Pal4MagicMenu {
         match action {
             Some(MagicAction::Role(role_delta)) => {
                 return MenuScreenResult {
-                    role_delta,
+                    action: Some(MenuScreenAction::CycleRole(role_delta)),
                     ..MenuScreenResult::default()
                 };
             }

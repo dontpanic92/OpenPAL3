@@ -829,6 +829,12 @@ equipment, Q/E change the equipment party member, arrows select items/change pag
 Space confirms a supported use/equip action. Mouse controls use press/release
 latching in a shared letterboxed 800x600 coordinate system.
 
+For the retained menu, each screen registers its painted controls and dialogs
+with the shared inspector in the screen's own coordinate space. The host routes
+input, presents previews, and publishes one snapshot before applying actions
+that span screens, such as changing the active role or field leader. The old
+selection therefore remains visible and inspectable on the release frame.
+
 Native runtime menu IDs were verified independently of the database `UI` enum:
 
 | Runtime ID | Menu |

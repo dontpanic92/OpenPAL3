@@ -6,12 +6,14 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree, UiVisual},
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::build_ui_tree;
 
+#[cfg(feature = "agent")]
+use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
     game_menu::menu_toolbar::TAB_NAMES,
@@ -19,8 +21,8 @@ use super::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
     native_ui::{
-        ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenResult, NativeLayout, Rect,
-        Sprite, bitmap_level, hit_button,
+        ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
+        NativeLayout, Rect, Sprite, bitmap_level, hit_button,
     },
     ui_action::ui_action,
 };
@@ -1477,7 +1479,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         // The script ABI carries edges, but not the held state.
         let down = x >= 0. && !release && (press || self.legacy_status_down.get());
         self.legacy_status_down.set(down);
-        self.paint_status_screen(
+        let result = self.paint_status_screen(
             MenuFrameContext {
                 ui: &ui,
                 origin: [ox, oy],
@@ -1492,10 +1494,10 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 },
                 clock: 0.,
             },
+            #[cfg(feature = "agent")]
             None,
-        )
-        .leader
-        .is_some_and(|role| self.game.set_leader(role))
+        );
+        matches!(result.action, Some(MenuScreenAction::SelectLeader(role)) if self.game.set_leader(role))
     }
 }
 
@@ -1503,7 +1505,7 @@ impl Pal4MenuShell {
     pub(super) fn paint_status_screen(
         &self,
         context: MenuFrameContext<'_>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
+        #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
     ) -> MenuScreenResult {
         let MenuFrameContext {
             ui,
@@ -1621,11 +1623,16 @@ impl Pal4MenuShell {
                 );
             }
         }
-        if let Some(nodes) = inspection {
-            *nodes = controls.inspect_frame(&resolved);
+        #[cfg(feature = "agent")]
+        if let Some(inspection) = inspection {
+            inspection.add_screen_layer(
+                "status",
+                &controls.inspect_frame(&resolved),
+                BoundsSpace::MenuLocal,
+            );
         }
         MenuScreenResult {
-            leader: next_leader,
+            action: next_leader.map(MenuScreenAction::SelectLeader),
             ..MenuScreenResult::default()
         }
     }

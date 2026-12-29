@@ -19,7 +19,8 @@ use target_selector::{TargetAction, TargetSelector};
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{NativeLayout, Rect, Sprite, confirmation_text},
+    inventory_list::InventoryLayers,
+    native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
     ui_action::ui_action,
 };
 
@@ -414,7 +415,39 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
 }
 
 impl Pal4ItemActions {
-    pub(super) fn paint_inspected(
+    pub(super) fn paint_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        inspection: Option<&mut InventoryLayers>,
+    ) -> Option<&'static str> {
+        if !self.active() {
+            return None;
+        }
+        let name = match self.mode() {
+            0 => "Item action popup",
+            1 => "Target selector",
+            2 => "Discard confirmation",
+            _ => "Item action feedback",
+        };
+        let nodes = inspection.map(|layers| &mut layers.modal.insert((name, Vec::new())).1);
+        let [ox, oy] = frame.origin;
+        let pointer = frame.pointer;
+        self.paint_inspected(
+            frame.ui.clone(),
+            ox,
+            oy,
+            frame.scale,
+            pointer.x,
+            pointer.y,
+            pointer.down,
+            pointer.clicked,
+            pointer.released,
+            nodes,
+        );
+        Some(name)
+    }
+
+    fn paint_inspected(
         &self,
         ui: ComRc<IUiHost>,
         ox: f32,

@@ -6,6 +6,8 @@ use radiance::{
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use super::{MenuFrameContext, NativeLayout, ui_action};
+#[cfg(feature = "agent")]
+use crate::openpal4::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell, native_ui::hit_button};
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
@@ -145,6 +147,15 @@ impl MenuToolbar {
 
     pub(super) fn inspect(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
         self.tree.inspect_frame(frame)
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn collect_inspection(
+        &self,
+        frame: &UiTreeFrame,
+        inspection: &mut InspectionCollector<'_>,
+    ) {
+        inspection.add_layer("toolbar", &self.inspect(frame), BoundsSpace::MenuLocal);
     }
 
     pub(super) fn paint(

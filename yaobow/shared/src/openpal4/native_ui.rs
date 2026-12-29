@@ -81,12 +81,23 @@ impl<'a> MenuFrameContext<'a> {
 
 #[derive(Default)]
 pub(super) struct MenuScreenResult {
-    /// Applied by the host after it presents and inspects the current role.
-    pub role_delta: i32,
-    /// Status card selection changes the field leader as well as the menu role.
-    pub leader: Option<i32>,
+    pub action: Option<MenuScreenAction>,
     /// Preview of the model painted this frame. `None` leaves preview state alone.
     pub preview: Option<MenuPreview>,
+}
+
+pub(super) enum MenuScreenAction {
+    CycleRole(i32),
+    SelectLeader(i32),
+}
+
+impl MenuScreenResult {
+    pub fn role_delta(&self) -> i32 {
+        match self.action {
+            Some(MenuScreenAction::CycleRole(delta)) => delta,
+            _ => 0,
+        }
+    }
 }
 
 pub(super) enum MenuPreview {

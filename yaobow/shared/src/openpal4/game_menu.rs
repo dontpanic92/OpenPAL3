@@ -5,12 +5,14 @@ use radiance::{comdef::IUiHost, ui::UiPointer};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 #[cfg(feature = "agent")]
-use super::agent_ui_inspection::{BoundsSpace, InspectionCollector, supports_inspection};
+use super::agent_ui_inspection::{InspectionCollector, supports_inspection};
 use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::{InventoryLayers, InventoryList},
     menu_shell::Pal4MenuShell,
-    native_ui::{MenuFrameContext, MenuPreview, MenuScreenResult, NativeLayout, Rect},
+    native_ui::{
+        MenuFrameContext, MenuPreview, MenuScreenAction, MenuScreenResult, NativeLayout, Rect,
+    },
     ui_action::ui_action,
 };
 
@@ -1019,10 +1021,6 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
-            #[cfg(feature = "agent")]
-            let agent_collecting = collector.is_some();
-            #[cfg(not(feature = "agent"))]
-            let agent_collecting = false;
             let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
@@ -1055,7 +1053,7 @@ impl Pal4GameMenu {
                     .as_ref()
                     .map_or(body_pointer, |controls| controls.list_pointer),
             );
-            let toolbar_nodes = if inspection.is_some() || agent_collecting {
+            let toolbar_nodes = if inspection.is_some() {
                 self.toolbar.borrow().inspect(&toolbar_frame)
             } else {
                 Vec::new()
@@ -1064,7 +1062,9 @@ impl Pal4GameMenu {
             if inspection.is_none()
                 && let Some(collector) = collector.as_mut()
             {
-                collector.add_layer("toolbar", &toolbar_nodes, BoundsSpace::MenuLocal);
+                self.toolbar
+                    .borrow()
+                    .collect_inspection(&toolbar_frame, collector);
             }
             if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
                 layers.controls = self
@@ -1140,6 +1140,15 @@ impl Pal4GameMenu {
             if tab != 6 || portable {
                 self.toolbar.borrow().paint_labels(frame, &self.game);
             }
+            let help_active = self.help.active();
+            let (help_routed_screen, modal_pointer) = if help_active {
+                (
+                    screen.with_pointer(UiPointer::disabled()),
+                    UiPointer::disabled(),
+                )
+            } else {
+                (screen, pointer)
+            };
             let result = match tab {
                 6 => {
                     let result = if portable {
@@ -1147,92 +1156,49 @@ impl Pal4GameMenu {
                     } else {
                         MenuScreenResult::default()
                     };
-                    let system_frame = if self.help.active() {
-                        frame.with_pointer(UiPointer::disabled())
-                    } else if portable || self.system.captures_input() {
-                        frame
-                    } else {
-                        screen
-                    };
                     self.system
                         .inner::<super::system_menu::Pal4SystemMenu>()
-                        .paint_screen(
-                            system_frame,
+                        .paint_in_menu(
+                            help_routed_screen,
+                            modal_pointer,
                             #[cfg(feature = "agent")]
                             collector.as_mut(),
                         );
                     self.sync(&mut state);
                     result
                 }
-                3 => {
-                    let mut nodes = agent_collecting.then(Vec::new);
-                    let result = self
-                        .magic
-                        .inner::<super::magic_menu::Pal4MagicMenu>()
-                        .paint_inspected(screen, state.role, nodes.as_mut());
+                3 => self
+                    .magic
+                    .inner::<super::magic_menu::Pal4MagicMenu>()
+                    .paint_screen(
+                        screen,
+                        state.role,
+                        #[cfg(feature = "agent")]
+                        collector.as_mut(),
+                    ),
+                4 => self
+                    .forging
+                    .inner::<super::forging_menu::Pal4ForgingMenu>()
+                    .paint_screen(
+                        screen,
+                        modal_pointer,
+                        state.role,
+                        #[cfg(feature = "agent")]
+                        collector.as_mut(),
+                    ),
+                5 => self
+                    .mission
+                    .inner::<super::mission_menu::Pal4MissionMenu>()
+                    .paint_screen(
+                        screen,
+                        #[cfg(feature = "agent")]
+                        collector.as_mut(),
+                    ),
+                0 => shell.paint_status_screen(
+                    help_routed_screen,
                     #[cfg(feature = "agent")]
-                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
-                        collector.add_screen_layer("magic", &nodes, BoundsSpace::MenuLocal);
-                    }
-                    result
-                }
-                4 => {
-                    let mut inspection =
-                        agent_collecting.then(super::forging_menu::ForgingInspection::default);
-                    let result = self
-                        .forging
-                        .inner::<super::forging_menu::Pal4ForgingMenu>()
-                        .paint_native(
-                            screen,
-                            if self.help.active() {
-                                UiPointer::disabled()
-                            } else {
-                                pointer
-                            },
-                            state.role,
-                            inspection.as_mut(),
-                        );
-                    #[cfg(feature = "agent")]
-                    if let (Some(collector), Some(inspection)) = (collector.as_mut(), inspection) {
-                        collector.add_screen_layer(
-                            "forging",
-                            &inspection.controls,
-                            BoundsSpace::Screen,
-                        );
-                        if let Some((name, nodes)) = inspection.modal {
-                            collector.add_modal("forging_dialog", name, &nodes);
-                        }
-                    }
-                    result
-                }
-                5 => {
-                    let mut nodes = agent_collecting.then(Vec::new);
-                    let result = self
-                        .mission
-                        .inner::<super::mission_menu::Pal4MissionMenu>()
-                        .paint_native(screen, nodes.as_mut());
-                    #[cfg(feature = "agent")]
-                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
-                        collector.add_screen_layer("mission", &nodes, BoundsSpace::Screen);
-                    }
-                    result
-                }
-                0 => {
-                    let mut nodes = agent_collecting.then(Vec::new);
-                    let result = shell.paint_status_screen(
-                        if self.help.active() {
-                            screen.with_pointer(UiPointer::disabled())
-                        } else {
-                            screen
-                        },
-                        nodes.as_mut(),
-                    );
-                    #[cfg(feature = "agent")]
-                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
-                        collector.add_screen_layer("status", &nodes, BoundsSpace::MenuLocal);
-                    }
-                    result
-                }
+                    collector.as_mut(),
+                ),
                 _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
             };
             if let Some(preview) = result.preview {
@@ -1245,27 +1211,15 @@ impl Pal4GameMenu {
             }
             let item_modal = self
                 .actions
-                .active()
-                .then(|| item_modal_name(self.actions.mode()));
-            if let Some(name) = item_modal {
-                let nodes = inspection
-                    .as_mut()
-                    .map(|layers| &mut layers.modal.insert((name, Vec::new())).1);
-                self.actions
-                    .inner::<super::item_actions::Pal4ItemActions>()
-                    .paint_inspected(
-                        ui.clone(),
-                        ox,
-                        oy,
-                        scale,
-                        x,
-                        y,
-                        down,
-                        press && blocked && !self.help.active(),
-                        release && blocked && !self.help.active(),
-                        nodes,
-                    );
-            }
+                .inner::<super::item_actions::Pal4ItemActions>()
+                .paint_screen(
+                    frame.with_pointer(UiPointer {
+                        clicked: press && blocked && !help_active,
+                        released: release && blocked && !help_active,
+                        ..pointer
+                    }),
+                    inspection.as_mut(),
+                );
             let help_painted = self.help.active();
             if help_painted {
                 self.help
@@ -1283,15 +1237,13 @@ impl Pal4GameMenu {
                         item_modal
                     };
                     layers.equipment_focus = (tab == 2 && state.focus >= 0).then_some(state.focus);
-                    self.inventory_list
-                        .borrow_mut()
-                        .inspect_modal(layers.input_blocker);
-                    let list = self.inventory_list.borrow();
-                    list.paint_inspector(ui, [ox, oy], scale, state.hovered, &layers);
-                    #[cfg(feature = "agent")]
-                    if let Some(collector) = collector.as_mut() {
-                        list.collect_inspection(collector, &layers, state.hovered);
-                    }
+                    self.inventory_list.borrow_mut().finish_inspection(
+                        frame,
+                        state.hovered,
+                        &layers,
+                        #[cfg(feature = "agent")]
+                        collector.as_mut(),
+                    );
                 }
                 #[cfg(feature = "agent")]
                 if let Some(mut collector) = collector
@@ -1311,13 +1263,12 @@ impl Pal4GameMenu {
                         inspecting,
                     );
                 }
-                if result.role_delta != 0 {
-                    self.next_role(&mut state, result.role_delta);
-                }
-                if let Some(role) = result.leader
-                    && self.game.set_leader(role)
-                {
-                    state.role = role;
+                match result.action {
+                    Some(MenuScreenAction::CycleRole(delta)) => self.next_role(&mut state, delta),
+                    Some(MenuScreenAction::SelectLeader(role)) if self.game.set_leader(role) => {
+                        state.role = role;
+                    }
+                    _ => {}
                 }
                 match click {
                     Some(ToolbarAction::Close) => {
@@ -1333,15 +1284,6 @@ impl Pal4GameMenu {
         }
         state.mouse = down;
         state.pointer = [x, y];
-    }
-}
-
-fn item_modal_name(mode: i32) -> &'static str {
-    match mode {
-        0 => "Item action popup",
-        1 => "Target selector",
-        2 => "Discard confirmation",
-        _ => "Item action feedback",
     }
 }
 

@@ -10,7 +10,7 @@ use radiance::{
 use super::{
     inventory_layout::{InventoryListFrame, InventoryListLayout},
     menu_shell::{InventoryScrollbar, Pal4MenuShell},
-    native_ui::Rect,
+    native_ui::{MenuFrameContext, Rect},
 };
 
 mod inspector;
@@ -199,18 +199,22 @@ impl InventoryList {
                 .any(|event| matches!(event, UiEvent::Clicked { .. }))
     }
 
-    pub(super) fn paint_inspector(
-        &self,
-        surface: &dyn UiSurface,
-        origin: [f32; 2],
-        scale: f32,
+    pub(super) fn finish_inspection(
+        &mut self,
+        frame: MenuFrameContext<'_>,
         hovered: i32,
         layers: &InventoryLayers,
+        #[cfg(feature = "agent")] collector: Option<&mut InspectionCollector<'_>>,
     ) {
-        if self.overlay
-            && let Some(inspector) = &self.inspector
-        {
-            inspector.paint(surface, origin, scale, hovered, layers);
+        if let Some(inspector) = &mut self.inspector {
+            inspector.record_modal(layers.input_blocker);
+            if self.overlay {
+                inspector.paint(frame.ui, frame.origin, frame.scale, hovered, layers);
+            }
+            #[cfg(feature = "agent")]
+            if let Some(collector) = collector {
+                inspector.collect(collector, layers, hovered);
+            }
         }
     }
 
@@ -226,18 +230,6 @@ impl InventoryList {
     #[cfg(feature = "agent")]
     pub(super) fn enable_inspection(&mut self) {
         self.inspector.get_or_insert_default();
-    }
-
-    #[cfg(feature = "agent")]
-    pub(super) fn collect_inspection(
-        &self,
-        collector: &mut InspectionCollector<'_>,
-        layers: &InventoryLayers,
-        hovered: i32,
-    ) {
-        if let Some(inspector) = &self.inspector {
-            inspector.collect(collector, layers, hovered);
-        }
     }
 
     pub(super) fn inspect_event(&mut self, event: impl FnOnce() -> String) {
