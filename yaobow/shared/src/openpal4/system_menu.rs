@@ -690,11 +690,13 @@ fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
             node.kind = kind;
             node.state_visuals = None;
             node.report_pointer_press = true;
+            node.blocks_wheel_while_captured = true;
             node.scrollbar_policy = policy;
         } else {
             let mut node = UiNode::new(u32::MAX - 20 - idx as u32, name, rect, kind);
             node.visible = false;
             node.report_pointer_press = true;
+            node.blocks_wheel_while_captured = true;
             node.scrollbar_policy = policy;
             tree.push_root(node);
         }
@@ -1515,6 +1517,17 @@ mod tests {
         panel.game.set_audio_volume(true, 0.5);
         let travel = slider.w - 25.;
         let grab = slider.x + travel / 2. + 8.;
+        let sound = center(settings.rect(AUDIO_NAMES[1]));
+        panel.game.set_audio_volume(false, 0.5);
+        frame([grab, start[1]], true, true, false);
+        recording.set_mouse_wheel(6.);
+        frame(sound, true, false, false);
+        assert_eq!(panel.game.audio_volume(false), 0.5);
+        assert!(menu.cancel());
+        check_volume(0.5);
+        recording.set_mouse_wheel(0.);
+        frame(sound, false, false, true);
+
         frame([grab, start[1]], true, true, false);
         check_volume(0.5);
         frame([grab + travel * 0.1, start[1]], true, false, false);
@@ -1528,6 +1541,19 @@ mod tests {
         check_volume(0.7);
         assert!(matches!(panel.state.borrow().flow, Flow::Feedback(_)));
         assert!(menu.cancel());
+
+        panel.game.set_audio_volume(true, 0.5);
+        frame([grab, start[1]], true, true, false);
+        recording.set_mouse_wheel(6.);
+        frame(sound, false, false, true);
+        assert_eq!(panel.game.audio_volume(false), 0.5);
+        if matches!(panel.state.borrow().flow, Flow::Feedback(_)) {
+            assert!(menu.cancel());
+        }
+        frame(sound, false, false, false);
+        assert!((panel.game.audio_volume(false) - 0.56).abs() < 0.000002);
+        assert!(menu.cancel());
+
         panel.game.set_audio_volume(true, 0.5);
         for (wheel, expected) in [(2.5, 0.525), (-0.5, 0.52)] {
             recording.set_mouse_wheel(wheel);

@@ -1,66 +1,13 @@
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
 
-use super::{MenuPreview, NativeLayout, Rect, ui_action};
+use super::{MenuPreview, NativeLayout, Rect};
 use crate::openpal4::comdef::{IPal4MenuShell, IPal4MenuState};
-use crate::openpal4::native_ui::Sprite;
-
-struct TextField {
-    bounds: Rect,
-    font: i32,
-    spacing: f32,
-}
-
-impl TextField {
-    fn new(art: &NativeLayout, name: &str, spacing: f32) -> Self {
-        Self {
-            bounds: art.rect(name),
-            font: if art.property(name, "Font") == "systemBold" {
-                0
-            } else {
-                1
-            },
-            spacing,
-        }
-    }
-
-    fn paint(&self, ui: &ComRc<IUiHost>, text: &str, [ox, oy]: [f32; 2], scale: f32) {
-        let r = self.bounds;
-        if r.w <= 0. || r.h <= 0. {
-            return;
-        }
-        let font = self.font;
-        let spacing = self.spacing;
-        let paint_ui = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native_sc(
-                    font,
-                    ox + r.x * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    r.w * scale,
-                    spacing * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    &text,
-                )
-            }),
-        );
-    }
-}
+use crate::openpal4::native_ui::{MenuFrameContext, NativePainter, NativeTextBlock, Sprite};
 
 pub(super) struct ItemDetails {
-    property: [TextField; 2],
-    equipment: [TextField; 2],
-    role_name: TextField,
+    property: [NativeTextBlock; 2],
+    equipment: [NativeTextBlock; 2],
+    role_name: NativeTextBlock,
     role_names: [Sprite; 4],
 }
 
@@ -68,14 +15,14 @@ impl ItemDetails {
     pub(super) fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
         Self {
             property: [
-                TextField::new(property, "PropertyDescription", 10.),
-                TextField::new(property, "PropertyProp", 10.),
+                NativeTextBlock::from_layout(property, "PropertyDescription", 10.),
+                NativeTextBlock::from_layout(property, "PropertyProp", 10.),
             ],
             equipment: [
-                TextField::new(equipment, "StaticDescription", 9.),
-                TextField::new(equipment, "StaticProperty", 9.),
+                NativeTextBlock::from_layout(equipment, "StaticDescription", 9.),
+                NativeTextBlock::from_layout(equipment, "StaticProperty", 9.),
             ],
-            role_name: TextField::new(equipment, "StaticRoleName", 0.),
+            role_name: NativeTextBlock::from_layout(equipment, "StaticRoleName", 0.),
             role_names: ["yuntianhe", "hanlingsha", "liumengli", "murongziying"]
                 .map(|image| equipment.sprite("zi0", image)),
         }
@@ -83,33 +30,28 @@ impl ItemDetails {
 
     pub(super) fn paint_role_name(
         &self,
-        ui: &ComRc<IUiHost>,
+        painter: NativePainter<'_>,
         game: &ComRc<IPal4MenuState>,
         role: i32,
-        [ox, oy]: [f32; 2],
-        scale: f32,
     ) {
         if let Some(sprite) = self.role_names.get(role as usize) {
             if sprite.texture() != 0 {
-                sprite.draw(ui, self.role_name.bounds, ox, oy, scale);
+                painter.sprite(sprite, self.role_name.bounds);
             } else {
-                self.role_name
-                    .paint(ui, game.member_name(role), [ox, oy], scale);
+                self.role_name.paint(painter, game.member_name(role));
             }
         }
     }
 
     pub(super) fn paint(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         game: &ComRc<IPal4MenuState>,
         shell: &ComRc<IPal4MenuShell>,
         equipment: bool,
         role: i32,
         item: i32,
         retained: bool,
-        origin: [f32; 2],
-        scale: f32,
     ) {
         if item > 0 {
             let [description, effect] = if equipment {
@@ -117,7 +59,8 @@ impl ItemDetails {
             } else {
                 &self.property
             };
-            description.paint(ui, game.item_description(item), origin, scale);
+            let painter = frame.painter();
+            description.paint(painter, game.item_description(item));
             let effect_text = if equipment && retained {
                 (0..6)
                     .find(|&slot| game.equipped_item(role, slot) == item)
@@ -126,17 +69,17 @@ impl ItemDetails {
             } else {
                 game.item_effect(item)
             };
-            effect.paint(ui, effect_text, origin, scale);
+            effect.paint(painter, effect_text);
         }
         if equipment {
             shell.equipment_stats(
-                ui.clone(),
+                frame.ui.clone(),
                 role,
                 item,
                 retained,
-                origin[0],
-                origin[1],
-                scale,
+                frame.origin[0],
+                frame.origin[1],
+                frame.scale,
             );
         }
     }

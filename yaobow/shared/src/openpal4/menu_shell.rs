@@ -20,6 +20,7 @@ use super::{
     inventory_layout::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
+    menu_preview::PreviewGesture,
     native_ui::{
         ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
         NativeLayout, Rect, Sprite, bitmap_level, hit_button,
@@ -58,6 +59,14 @@ const THUMB: u32 = 3;
 pub(super) struct InventoryScrollbar {
     tree: UiTree,
     grab: Option<f32>,
+    visuals: InventoryScrollbarVisuals,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct InventoryScrollbarVisuals {
+    up: usize,
+    down: usize,
+    thumb_highlighted: bool,
 }
 
 impl InventoryScrollbar {
@@ -88,16 +97,22 @@ impl InventoryScrollbar {
                 .collect(),
             ),
             grab: None,
+            visuals: InventoryScrollbarVisuals::default(),
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.tree.reset_pointer();
         self.grab = None;
+        self.visuals = InventoryScrollbarVisuals::default();
     }
 
     pub(super) fn dragging(&self) -> bool {
         self.grab.is_some()
+    }
+
+    pub(super) fn visuals(&self) -> InventoryScrollbarVisuals {
+        self.visuals
     }
 
     fn update(
@@ -141,12 +156,26 @@ impl InventoryScrollbar {
             node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
             node.enabled = geometry.limit > 0.;
         }
-        if !pointer.down || geometry.limit <= 0. {
-            self.grab = None;
-        }
-        let (_, events) = self
+        let (frame, events) = self
             .tree
             .update_frame(surface, [0.; 2], [1.; 2], pointer, None);
+        let state = |id| frame.root_control_state(&self.tree.roots()[id as usize]);
+        let arrow = |id| {
+            let control = state(id);
+            if control.pressed {
+                2
+            } else if control.hovered {
+                1
+            } else {
+                0
+            }
+        };
+        let thumb = state(THUMB);
+        self.visuals = InventoryScrollbarVisuals {
+            up: arrow(UP),
+            down: arrow(DOWN),
+            thumb_highlighted: thumb.hovered || thumb.pressed,
+        };
         for event in events {
             match event {
                 UiEvent::Pressed { id: THUMB, .. } => {
@@ -164,11 +193,17 @@ impl InventoryScrollbar {
                 _ => {}
             }
         }
-        if let Some(grab) = self.grab {
+        let released = pointer.released && pointer.x.is_finite() && pointer.y.is_finite();
+        if let Some(grab) = self.grab
+            && (thumb.pressed || (released && thumb.enabled))
+        {
             let span = geometry.track.h - geometry.thumb.h;
             if span > 0. {
                 offset = (pointer.y - grab - geometry.track.y) / span * geometry.limit;
             }
+        }
+        if !thumb.pressed {
+            self.grab = None;
         }
         offset - wheel * step
     }
@@ -189,7 +224,7 @@ pub(crate) struct Pal4MenuShell {
     property_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_portraits: RefCell<Vec<Sprite>>,
-    preview: RefCell<(i32, f32, f32, bool)>,
+    preview: RefCell<PreviewGesture>,
     saved: RefCell<(Vec<i32>, Vec<i32>, i32, i32)>,
     scroll: RefCell<InventoryScrollbar>,
     state: RefCell<[i32; 8]>,
@@ -220,7 +255,7 @@ impl Pal4MenuShell {
             property_list: RefCell::new(None),
             equipment_list: RefCell::new(None),
             equipment_portraits: RefCell::new(Vec::new()),
-            preview: RefCell::new((0, 0., 0., false)),
+            preview: RefCell::default(),
             saved: RefCell::new((Vec::new(), Vec::new(), 0, 0)),
             scroll: RefCell::new(InventoryScrollbar::new()),
             state: RefCell::new([0, -1, 0, -1, 0, 0, 0, 0]),
@@ -383,13 +418,10 @@ impl Pal4MenuShell {
         ox: f32,
         oy: f32,
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
         frame: InventoryListFrame,
         selected: i32,
         hovered: i32,
-        dragging: bool,
+        scroll_visuals: InventoryScrollbarVisuals,
         role: i32,
     ) {
         let (chrome, headers) = if tab == 1 {
@@ -530,23 +562,13 @@ impl Pal4MenuShell {
             ..
         } = scrollbar;
         chrome.track.draw(ui, track, ox, oy, scale);
-        chrome.up[if up.contains(x, y) {
-            if down { 2 } else { 1 }
-        } else {
-            0
-        }]
-        .draw(ui, up, ox, oy, scale);
-        chrome.down[if bottom.contains(x, y) {
-            if down { 2 } else { 1 }
-        } else {
-            0
-        }]
-        .draw(ui, bottom, ox, oy, scale);
+        chrome.up[scroll_visuals.up].draw(ui, up, ox, oy, scale);
+        chrome.down[scroll_visuals.down].draw(ui, bottom, ox, oy, scale);
         chrome.draw_thumb(
             ui,
             thumb,
             2.,
-            dragging || thumb.contains(x, y),
+            scroll_visuals.thumb_highlighted,
             ox,
             oy,
             scale,
@@ -806,6 +828,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
 
     fn reset_state(&self, tab: i32) {
         self.status_controls.borrow_mut().reset_pointer();
+        self.cancel_preview_gesture();
         self.legacy_status_down.set(false);
         let mut state = self.state.borrow_mut();
         *state = [
@@ -1254,64 +1277,26 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         aw: f32,
         ah: f32,
     ) -> i32 {
-        let mut preview = self.preview.borrow_mut();
-        if id <= 0 {
-            preview.0 = 0;
-            return 0;
-        }
-        let area = Rect {
-            x: ax,
-            y: ay,
-            w: aw,
-            h: ah,
-        };
-        if area.w <= 0. || area.h <= 0. {
-            return 0;
-        }
-        if preview.0 != id {
-            *preview = (id, -0.1745329252, clock, false);
-        }
-        if press && area.contains(x, y) {
-            preview.3 = true;
-        }
-        if !down {
-            preview.3 = false;
-        }
-        if preview.3 {
-            preview.1 += ui.mouse_drag_delta_x(0) * 0.01;
-            ui.reset_mouse_drag_delta(0);
-        }
-        let yaw = preview.1 - (clock - preview.2) * 0.8726646260;
-        let texture = self
-            .game
-            .preview_texture(id, area.w * scale, area.h * scale, yaw);
-        if texture != 0 {
-            let paint_ui = ui.clone();
-            ui.clip_rect(
-                ox + area.x * scale,
-                oy + area.y * scale,
-                ox + (area.x + area.w) * scale,
-                oy + (area.y + area.h) * scale,
-                ui_action(move || {
-                    paint_ui.image_rect(
-                        texture,
-                        ox + area.x * scale,
-                        oy + area.y * scale,
-                        ox + (area.x + area.w) * scale,
-                        oy + (area.y + area.h) * scale,
-                        0.,
-                        0.,
-                        1.,
-                        1.,
-                    )
-                }),
-            );
-        }
-        texture
+        self.paint_preview(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer::new([x, y], down, press),
+                clock,
+            },
+            id,
+            Rect {
+                x: ax,
+                y: ay,
+                w: aw,
+                h: ah,
+            },
+        )
     }
 
     fn reset_preview(&self) {
-        *self.preview.borrow_mut() = (0, 0., 0., false);
+        self.preview.borrow_mut().reset();
     }
 
     fn role_direction(&self, input: ComRc<IInputService>, tab: i32) -> i32 {
@@ -1384,16 +1369,16 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         ox: f32,
         oy: f32,
         scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
+        _x: f32,
+        _y: f32,
+        _down: bool,
         first: i32,
         offset: f32,
         count: i32,
         visible: i32,
         selected: i32,
         hovered: i32,
-        dragging: bool,
+        _dragging: bool,
     ) {
         if scale > 0. {
             let frame = InventoryListLayout::new(self.list(if tab == 1 { 1 } else { 2 })).prepare(
@@ -1404,7 +1389,16 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 [],
             );
             self.paint_rows(
-                &ui, tab, ox, oy, scale, x, y, down, frame, selected, hovered, dragging, 0,
+                &ui,
+                tab,
+                ox,
+                oy,
+                scale,
+                frame,
+                selected,
+                hovered,
+                self.scroll.borrow().visuals(),
+                0,
             );
         }
     }
@@ -1502,6 +1496,42 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
 }
 
 impl Pal4MenuShell {
+    pub(super) fn cancel_preview_gesture(&self) {
+        self.preview.borrow_mut().cancel();
+    }
+
+    pub(super) fn paint_preview(&self, frame: MenuFrameContext<'_>, id: i32, area: Rect) -> i32 {
+        let Some(yaw) = self.preview.borrow_mut().update(frame, id, area) else {
+            return 0;
+        };
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            ..
+        } = frame;
+        let texture = self
+            .game
+            .preview_texture(id, area.w * scale, area.h * scale, yaw);
+        if texture != 0 {
+            let paint_ui = ui.clone();
+            let [x0, y0, x1, y1] = [
+                ox + area.x * scale,
+                oy + area.y * scale,
+                ox + (area.x + area.w) * scale,
+                oy + (area.y + area.h) * scale,
+            ];
+            ui.clip_rect(
+                x0,
+                y0,
+                x1,
+                y1,
+                ui_action(move || paint_ui.image_rect(texture, x0, y0, x1, y1, 0., 0., 1., 1.)),
+            );
+        }
+        texture
+    }
+
     pub(super) fn paint_status_screen(
         &self,
         context: MenuFrameContext<'_>,
@@ -1950,6 +1980,11 @@ mod tests {
         };
         let near = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.001);
         near(frame(&mut scroll, press(25.)), 50.);
+        near(
+            frame(&mut scroll, UiPointer::new([x, 210.], true, false)),
+            50.,
+        );
+        assert_eq!((scroll.visuals().up, scroll.visuals().down), (2, 0));
         near(frame(&mut scroll, release(210.)), 50.);
         near(frame(&mut scroll, press(210.)), 50.);
         near(frame(&mut scroll, release(210.)), 67.4);
@@ -1964,7 +1999,21 @@ mod tests {
             frame(&mut scroll, UiPointer::new([0., moved], true, false)),
             114.5,
         );
-        near(frame(&mut scroll, release(210.)), 50.);
+        let final_y = y + (geometry.track.h - geometry.thumb.h) * 0.5;
+        near(
+            frame(
+                &mut scroll,
+                UiPointer {
+                    x: 0.,
+                    ..release(final_y)
+                },
+            ),
+            179.,
+        );
+        assert!(scroll.grab.is_none());
+
+        frame(&mut scroll, press(y));
+        near(frame(&mut scroll, UiPointer::disabled()), 50.);
         assert!(scroll.grab.is_none());
 
         frame(&mut scroll, press(210.));

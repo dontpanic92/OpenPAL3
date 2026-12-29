@@ -9,6 +9,7 @@ use radiance::{
     math::{Vec3, transform_aabb},
     rendering::{RenderTarget, RenderingEngine},
     scene::{Camera, CoreScene},
+    ui::{UiRect, UiTree},
 };
 use radiance_scripting::{
     comdef::services::IRenderTarget,
@@ -18,8 +19,79 @@ use radiance_scripting::{
 use super::{
     asset_loader::{AssetLoader, CatalogTextureResolver, read_catalog_model},
     gameplay::GameplayCatalog,
+    native_ui::{MenuFrameContext, Rect, hit_button},
 };
 use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_chunks};
+
+pub(super) struct PreviewGesture {
+    tree: UiTree,
+    item: Option<i32>,
+    yaw: f32,
+    started_at: f32,
+    last_x: Option<f32>,
+}
+
+impl Default for PreviewGesture {
+    fn default() -> Self {
+        Self {
+            tree: UiTree::from_roots(vec![hit_button(0, "Preview", Rect::default())]),
+            item: None,
+            yaw: 0.,
+            started_at: 0.,
+            last_x: None,
+        }
+    }
+}
+
+impl PreviewGesture {
+    pub(super) fn cancel(&mut self) {
+        self.tree.reset_pointer();
+        self.last_x = None;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.cancel();
+        self.item = None;
+    }
+
+    pub(super) fn update(
+        &mut self,
+        frame: MenuFrameContext<'_>,
+        item: i32,
+        area: Rect,
+    ) -> Option<f32> {
+        if item <= 0 {
+            self.reset();
+            return None;
+        }
+        if area.w <= 0. || area.h <= 0. {
+            self.cancel();
+            return None;
+        }
+        let rect = UiRect::new(area.x, area.y, area.w, area.h);
+        if self.item != Some(item) {
+            self.reset();
+            self.item = Some(item);
+            self.yaw = -10_f32.to_radians();
+            self.started_at = frame.clock;
+        } else if self.tree.roots()[0].rect != rect {
+            self.cancel();
+        }
+        self.tree.roots_mut()[0].rect = rect;
+        let (resolved, _) = self
+            .tree
+            .update_frame(frame.ui, [0.; 2], [1.; 2], frame.pointer, None);
+        if resolved.root_control_state(&self.tree.roots()[0]).pressed {
+            let x = frame.pointer.x;
+            if let Some(last) = self.last_x.replace(x) {
+                self.yaw += (x - last) * frame.scale * 0.01;
+            }
+        } else {
+            self.last_x = None;
+        }
+        Some(self.yaw - (frame.clock - self.started_at) * 50_f32.to_radians())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Request {
@@ -308,6 +380,43 @@ fn read_preview_model(
 mod tests {
     use super::*;
     use crate::loaders::TextureResolver;
+    use radiance::ui::UiPointer;
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+    #[test]
+    fn preview_rotation_uses_only_captured_routed_motion() {
+        let (_, ui) = RecordingUiHost::create();
+        let area = Rect {
+            x: 10.,
+            y: 20.,
+            w: 60.,
+            h: 60.,
+        };
+        let frame = |pointer| MenuFrameContext {
+            ui: &ui,
+            origin: [120., 60.],
+            scale: 1.5,
+            pointer,
+            clock: 0.,
+        };
+        let at = |x, down, pressed| frame(UiPointer::new([x, 30.], down, pressed));
+        let mut gesture = PreviewGesture::default();
+        let initial = gesture.update(at(80., true, true), 1, area);
+        assert_eq!(gesture.update(at(20., true, false), 1, area), initial);
+        assert_eq!(gesture.update(at(20., false, false), 1, area), initial);
+        assert_eq!(gesture.update(at(20., true, true), 1, area), initial);
+        let dragged = gesture.update(at(90., true, false), 1, area).unwrap();
+        assert!((dragged - initial.unwrap() - 1.05).abs() < 0.00001);
+        assert_eq!(
+            gesture.update(frame(UiPointer::disabled()), 1, area),
+            Some(dragged)
+        );
+        assert_eq!(gesture.update(at(30., true, false), 1, area), Some(dragged));
+        gesture.update(at(30., false, false), 1, area);
+        gesture.update(at(30., true, true), 1, area);
+        assert_eq!(gesture.update(at(40., true, false), 2, area), initial);
+        assert_eq!(gesture.update(at(50., true, false), 2, area), initial);
+    }
 
     #[test]
     fn extent_and_camera_framing_preserve_portrait_and_landscape_models() {

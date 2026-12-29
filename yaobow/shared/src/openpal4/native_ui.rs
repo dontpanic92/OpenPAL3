@@ -38,6 +38,10 @@ pub(super) fn acceptance_viewports() -> impl Iterator<Item = (Rect, f32)> {
 }
 
 impl<'a> MenuFrameContext<'a> {
+    pub fn painter(self) -> NativePainter<'a> {
+        NativePainter::new(self.ui, self.origin, self.scale)
+    }
+
     pub fn from_viewport(
         ui: &'a ComRc<IUiHost>,
         was_down: bool,
@@ -79,6 +83,129 @@ impl<'a> MenuFrameContext<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct NativePainter<'a> {
+    ui: &'a ComRc<IUiHost>,
+    origin: [f32; 2],
+    scale: f32,
+}
+
+impl<'a> NativePainter<'a> {
+    pub fn new(ui: &'a ComRc<IUiHost>, origin: [f32; 2], scale: f32) -> Self {
+        Self { ui, origin, scale }
+    }
+
+    pub fn sprite(self, sprite: &Sprite, bounds: Rect) {
+        sprite.draw(self.ui, bounds, self.origin[0], self.origin[1], self.scale);
+    }
+
+    pub fn visual(self, visual: &radiance::ui::UiVisual, bounds: Rect) {
+        let [x, y] = self.point(bounds.x, bounds.y);
+        radiance::ui::surface::draw_visual_scaled(
+            self.ui,
+            visual,
+            UiRect::new(x, y, bounds.w * self.scale, bounds.h * self.scale),
+            self.scale,
+        );
+    }
+
+    fn point(self, x: f32, y: f32) -> [f32; 2] {
+        [
+            self.origin[0] + x * self.scale,
+            self.origin[1] + y * self.scale,
+        ]
+    }
+
+    fn clipped(self, bounds: Rect, draw: impl Fn(NativePainter<'_>) + 'static) {
+        if bounds.w <= 0. || bounds.h <= 0. {
+            return;
+        }
+        let [x0, y0] = self.point(bounds.x, bounds.y);
+        let [x1, y1] = self.point(bounds.x + bounds.w, bounds.y + bounds.h);
+        let ui = self.ui.clone();
+        let (origin, scale) = (self.origin, self.scale);
+        IUiHost::clip_rect(
+            self.ui,
+            x0,
+            y0,
+            x1,
+            y1,
+            ui_action(move || draw(NativePainter::new(&ui, origin, scale))),
+        );
+    }
+
+    pub fn label(self, bounds: Rect, text: &str, gray: f32, centered: bool) {
+        let offset = if centered {
+            ((bounds.w - self.ui.text_width_native(1, 13., text)) / 2.).max(0.)
+        } else {
+            0.
+        };
+        let text = text.to_owned();
+        self.clipped(bounds, move |painter| {
+            let [x, y] = painter.point(bounds.x + offset, bounds.y);
+            painter.ui.text_at_native(
+                1,
+                x,
+                y,
+                13. * painter.scale,
+                if centered {
+                    0.
+                } else {
+                    bounds.w * painter.scale
+                },
+                0.,
+                gray,
+                gray,
+                gray,
+                1.,
+                &text,
+            );
+        });
+    }
+}
+
+pub(super) struct NativeTextBlock {
+    pub bounds: Rect,
+    font: i32,
+    spacing: f32,
+}
+
+impl NativeTextBlock {
+    pub fn from_layout(art: &NativeLayout, name: &str, spacing: f32) -> Self {
+        Self {
+            bounds: art.rect(name),
+            font: if art.property(name, "Font") == "systemBold" {
+                0
+            } else {
+                1
+            },
+            spacing,
+        }
+    }
+
+    pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
+        let (bounds, font, spacing) = (self.bounds, self.font, self.spacing);
+        let text = text.to_owned();
+        painter.clipped(bounds, move |painter| {
+            let [x, y] = painter.point(bounds.x, bounds.y);
+            let scale = painter.scale;
+            painter.ui.text_at_native_sc(
+                font,
+                x,
+                y,
+                13. * scale,
+                bounds.w * scale,
+                spacing * scale,
+                0.,
+                0.,
+                0.,
+                1.,
+                &text,
+            );
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MenuScreenResult {
     pub action: Option<MenuScreenAction>,
@@ -109,22 +236,9 @@ impl MenuPreview {
     pub fn paint(self, frame: MenuFrameContext<'_>, shell: &ComRc<IPal4MenuShell>) {
         match self {
             Self::Show { item, area } => {
-                shell.preview(
-                    frame.ui.clone(),
-                    item,
-                    frame.origin[0],
-                    frame.origin[1],
-                    frame.scale,
-                    frame.pointer.x,
-                    frame.pointer.y,
-                    frame.pointer.clicked,
-                    frame.pointer.down,
-                    frame.clock,
-                    area.x,
-                    area.y,
-                    area.w,
-                    area.h,
-                );
+                shell
+                    .inner::<super::menu_shell::Pal4MenuShell>()
+                    .paint_preview(frame, item, area);
             }
             Self::Reset => shell.reset_preview(),
         }

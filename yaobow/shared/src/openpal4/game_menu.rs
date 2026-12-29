@@ -499,7 +499,7 @@ impl Pal4GameMenu {
             );
         } else {
             self.item_details
-                .paint_role_name(ui, &self.game, state.role, origin, scale);
+                .paint_role_name(frame.painter(), &self.game, state.role);
         }
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let portable = self.game.portable_save_active();
@@ -579,15 +579,13 @@ impl Pal4GameMenu {
             layers.details_item = (detail > 0).then_some(detail);
         }
         self.item_details.paint(
-            ui,
+            frame,
             &self.game,
             &self.shell,
             tab == 2,
             state.role,
             detail,
             state.detail > 0,
-            origin,
-            scale,
         );
         let preview = if !portable {
             let preview = if id > 0 {
@@ -852,6 +850,11 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
             .advance_minimap_hint(dt);
         let tab = self.game.active_tab();
         let help = self.help.active();
+        if tab < 0 {
+            self.shell
+                .inner::<super::menu_shell::Pal4MenuShell>()
+                .cancel_preview_gesture();
+        }
         if tab >= 0 || !self.game.available() || help {
             self.leap_hud.reset();
         }
@@ -861,11 +864,11 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
         {
             let mut state = self.state.borrow_mut();
             state.clock += dt.max(0.);
-            let down = ui.mouse_down(0);
-            let press = down && !state.mouse && !state.guard;
-            let release = !down && state.mouse && !state.guard;
-            state.guard = false;
             if tab < 0 && !help {
+                let down = ui.mouse_down(0);
+                let press = down && !state.mouse && !state.guard;
+                let release = !down && state.mouse && !state.guard;
+                state.guard = false;
                 self.toolbar.borrow_mut().reset();
                 let event = self.hud.paint(
                     ui.clone(),
@@ -946,6 +949,9 @@ impl Pal4GameMenu {
         let Some(frame) =
             MenuFrameContext::from_viewport(ui, state.mouse, state.guard, state.clock)
         else {
+            self.shell
+                .inner::<super::menu_shell::Pal4MenuShell>()
+                .cancel_preview_gesture();
             #[cfg(feature = "agent")]
             if let Some(agent) = agent_inspection.borrow_mut().as_mut() {
                 agent.clear_frame();
@@ -971,6 +977,9 @@ impl Pal4GameMenu {
         let mut collector = (agent_inspection.borrow().is_some() && supports_inspection(tab))
             .then(|| InspectionCollector::new(frame, tab, portable, field_save));
         if field_save {
+            self.shell
+                .inner::<super::menu_shell::Pal4MenuShell>()
+                .cancel_preview_gesture();
             self.toolbar.borrow_mut().reset();
             self.system
                 .inner::<super::system_menu::Pal4SystemMenu>()
@@ -1202,7 +1211,14 @@ impl Pal4GameMenu {
                 _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
             };
             if let Some(preview) = result.preview {
-                preview.paint(screen, &self.shell);
+                let preview_frame = if blocked || self.help.active() || self.actions.active() {
+                    screen.with_pointer(UiPointer::disabled())
+                } else {
+                    screen
+                };
+                preview.paint(preview_frame, &self.shell);
+            } else {
+                shell.cancel_preview_gesture();
             }
             if tab == 2 {
                 self.toolbar
@@ -1998,7 +2014,27 @@ mod tests {
         }
         assert!(session.borrow().request_menu(6, false));
         menu.tick();
-        menu.render(ui.clone(), 0.);
+        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+        let center = |rect: Rect| {
+            assert!(rect.w > 0. && rect.h > 0.);
+            (
+                fitted.x + (rect.x + rect.w / 2.) * scale,
+                fitted.y + (rect.y + rect.h / 2.) * scale,
+            )
+        };
+        let exit =
+            center(NativeLayout(load("/gamedata/ui/layouts/SystemSetting.xml")).rect("BtnExit"));
+        let system_pointer = |position, down| {
+            *recording.mouse_pos.borrow_mut() = position;
+            recording.set_mouse_down(down);
+            menu.render(ui.clone(), 0.);
+        };
+        system_pointer(exit, true);
+        system_pointer(exit, false);
+        assert!(
+            !panel.system.captures_input(),
+            "a press on the first frame after transition must not open the exit dialog"
+        );
         #[cfg(feature = "agent")]
         {
             let system = inspect();
@@ -2012,16 +2048,6 @@ mod tests {
                 .unwrap();
             assert_eq!(row["binding_key_text"], "1");
         }
-        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
-        let center = |rect: Rect| {
-            assert!(rect.w > 0. && rect.h > 0.);
-            (
-                fitted.x + (rect.x + rect.w / 2.) * scale,
-                fitted.y + (rect.y + rect.h / 2.) * scale,
-            )
-        };
-        let exit =
-            center(NativeLayout(load("/gamedata/ui/layouts/SystemSetting.xml")).rect("BtnExit"));
         let items = center(
             panel
                 .toolbar
@@ -2029,11 +2055,6 @@ mod tests {
                 .art(ToolbarLayer::Tabs)
                 .rect("Property"),
         );
-        let system_pointer = |position, down| {
-            *recording.mouse_pos.borrow_mut() = position;
-            recording.set_mouse_down(down);
-            menu.render(ui.clone(), 0.);
-        };
         system_pointer(items, true);
         system_pointer(exit, false);
         assert_eq!(game.active_tab(), 6);

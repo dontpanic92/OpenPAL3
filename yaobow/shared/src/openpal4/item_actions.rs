@@ -4,10 +4,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{
-        ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual,
-        surface::draw_visual_scaled,
-    },
+    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -20,7 +17,7 @@ use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     inventory_list::InventoryLayers,
-    native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
+    native_ui::{MenuFrameContext, NativeLayout, NativePainter, Rect, Sprite, confirmation_text},
     ui_action::ui_action,
 };
 
@@ -213,46 +210,6 @@ impl Pal4ItemActions {
                 .use_item_in_category(state.role, state.item, state.category);
             self.finish(state, ok, "目前无法使用");
         }
-    }
-
-    fn text(
-        ui: &ComRc<IUiHost>,
-        r: Rect,
-        value: &str,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        gray: f32,
-        center: bool,
-    ) {
-        let offset = if center {
-            ((r.w - ui.text_width_native(1, 13., value)) / 2.).max(0.)
-        } else {
-            0.
-        };
-        let value = value.to_owned();
-        let paint_ui = ui.clone();
-        ui.clip_rect(
-            ox + r.x * scale,
-            oy + r.y * scale,
-            ox + (r.x + r.w) * scale,
-            oy + (r.y + r.h) * scale,
-            ui_action(move || {
-                paint_ui.text_at_native(
-                    1,
-                    ox + (r.x + offset) * scale,
-                    oy + r.y * scale,
-                    13. * scale,
-                    if center { 0. } else { r.w * scale },
-                    0.,
-                    gray,
-                    gray,
-                    gray,
-                    1.,
-                    &value,
-                )
-            }),
-        );
     }
 
     fn message(ui: &ComRc<IUiHost>, r: Rect, value: &str, ox: f32, oy: f32, scale: f32) {
@@ -463,23 +420,14 @@ impl Pal4ItemActions {
         let mut state = self.state.borrow_mut();
         let mode = state.mode;
         if mode == 0 {
+            let painter = NativePainter::new(&ui, [ox, oy], scale);
             let panel = Rect {
                 x: state.x,
                 y: state.y,
                 w: 76.,
                 h: 66.,
             };
-            draw_visual_scaled(
-                &ui,
-                &self.art.borrow().popup_panel,
-                UiRect::new(
-                    ox + panel.x * scale,
-                    oy + panel.y * scale,
-                    panel.w * scale,
-                    panel.h * scale,
-                ),
-                scale,
-            );
+            painter.visual(&self.art.borrow().popup_panel, panel);
             let moved = state.cursor.move_pointer(x, y);
             let buttons = [self.enabled(&state), self.game.can_discard(state.item)];
             let rects = [0, 1].map(|i| Rect {
@@ -489,17 +437,9 @@ impl Pal4ItemActions {
                 h: 28.,
             });
             let mut tree = self.popup_tree.borrow_mut();
-            for (i, ((r, enabled), node)) in rects
-                .into_iter()
-                .zip(buttons)
-                .zip(tree.roots_mut())
-                .enumerate()
-            {
+            for ((r, enabled), node) in rects.into_iter().zip(buttons).zip(tree.roots_mut()) {
                 node.rect = UiRect::new(r.x, r.y, r.w, r.h);
                 node.enabled = enabled;
-                if enabled && (moved || press) && r.contains(x, y) {
-                    state.cursor.focus = i as i32;
-                }
             }
             let (frame, events) = tree.update_frame(
                 &ui,
@@ -515,6 +455,13 @@ impl Pal4ItemActions {
                 },
                 None,
             );
+            let controls = [0, 1].map(|i| frame.root_control_state(&tree.roots()[i]));
+            if (moved || press)
+                && let Some(control) = controls.iter().find(|control| control.hovered)
+            {
+                state.cursor.focus = control.id as i32;
+            }
+            let captured = controls.iter().any(|control| control.pressed);
             if let Some(nodes) = inspection {
                 *nodes = tree.inspect_frame(&frame);
                 for node in nodes {
@@ -522,21 +469,19 @@ impl Pal4ItemActions {
                 }
             }
             drop(tree);
-            for (i, (r, enabled)) in rects.into_iter().zip(buttons).enumerate() {
-                let over = enabled && state.cursor.focus == i as i32;
-                let image = if over {
-                    if down { 2 } else { 1 }
-                } else if enabled {
-                    0
-                } else {
+            for (i, (r, control)) in rects.into_iter().zip(controls).enumerate() {
+                let image = if !control.enabled || control.pressed {
                     2
+                } else if !captured && state.cursor.focus == i as i32 {
+                    1
+                } else {
+                    0
                 };
                 let art = self.art.borrow();
                 if art.buttons.len() == 3 {
-                    art.buttons[image].draw(&ui, r, ox, oy, scale);
+                    painter.sprite(&art.buttons[image], r);
                 }
-                Self::text(
-                    &ui,
+                painter.label(
                     Rect {
                         x: r.x,
                         y: r.y + 7.,
@@ -550,10 +495,7 @@ impl Pal4ItemActions {
                     } else {
                         "装备"
                     },
-                    ox,
-                    oy,
-                    scale,
-                    if enabled { 0. } else { 0.3 },
+                    if control.enabled { 0. } else { 0.3 },
                     true,
                 );
             }
@@ -827,7 +769,8 @@ mod tests {
             openpal4::platforms::tests::UnrenderedFactory,
         };
         use radiance_scripting::services::{
-            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
         };
 
         let root = std::env::var_os("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
@@ -868,7 +811,10 @@ mod tests {
             None,
         );
         let panel = menu.inner::<Pal4ItemActions>();
-        let (_, ui) = RecordingUiHost::create();
+        panel.art.borrow_mut().buttons = [101, 102, 103]
+            .map(|texture| Sprite::from_parts(texture, [0., 0., 1., 1.]))
+            .into();
+        let (recording, ui) = RecordingUiHost::create();
         let frame = |[x, y]: [f32; 2], down, press, release| {
             menu.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
         };
@@ -883,7 +829,23 @@ mod tests {
         };
         let hp = game.member_value(2, 1);
         assert!(game.can_target(2, 3000));
+        assert!(game.can_discard(3000));
         menu.open(1, 0, 3000, 100., 200., -1);
+        frame([120., 212.], true, true, false);
+        recording.calls.borrow_mut().clear();
+        frame([120., 240.], true, false, false);
+        let images: Vec<_> = recording
+            .calls
+            .borrow()
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::ImageRect { texture_com_id, .. } => Some(*texture_com_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, [103, 101]);
+        frame([120., 240.], false, false, true);
+        assert_eq!(menu.mode(), 0);
         click([120., 212.]);
         assert_eq!(menu.mode(), 1);
         let close = [352.5, 438.];

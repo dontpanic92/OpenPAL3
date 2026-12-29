@@ -241,6 +241,8 @@ pub struct UiNode {
     pub press_on_hover_while_held: bool,
     /// Report a pointer-down edge in addition to the normal click on release.
     pub report_pointer_press: bool,
+    /// Suppress hit-tested wheel input for the entire captured gesture, including release.
+    pub blocks_wheel_while_captured: bool,
     pub scrollbar_policy: super::ScrollBarPolicy,
     pub visual: UiVisual,
     pub state_visuals: Option<StateVisuals>,
@@ -272,6 +274,7 @@ impl UiNode {
             press_visual_requires_hover: false,
             press_on_hover_while_held: false,
             report_pointer_press: false,
+            blocks_wheel_while_captured: false,
             scrollbar_policy: super::ScrollBarPolicy::default(),
             visual: UiVisual::None,
             state_visuals: None,
@@ -1233,6 +1236,10 @@ impl UiTree {
             });
         }
 
+        let wheel_blocked = self
+            .capture
+            .and_then(|capture| self.node(capture.id))
+            .is_some_and(|node| node.blocks_wheel_while_captured);
         self.prev_down = pointer.down;
 
         let released_id = if released {
@@ -1246,7 +1253,7 @@ impl UiTree {
         let clicked_id = released_id.filter(|&id| Some(id) == hovered_id);
 
         // Scroll wheel routes to the topmost ScrollText / ScrollBar / ListBox under pointer.
-        if pointer.wheel.abs() > f32::EPSILON {
+        if !wheel_blocked && pointer.wheel.abs() > f32::EPSILON {
             if let Some(scroll_target) = hit.and_then(|hit| hit.scrollable) {
                 let delta = -pointer.wheel;
                 if let Some(node) = self.node_mut(scroll_target) {

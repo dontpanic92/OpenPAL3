@@ -7,7 +7,7 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::build_ui_tree;
 
-use super::{ActionCursor, IPal4MenuState, NativeLayout, Pal4ItemActions, Rect};
+use super::{ActionCursor, IPal4MenuState, NativeLayout, NativePainter, Rect};
 
 pub(super) enum TargetAction {
     Close,
@@ -96,6 +96,7 @@ impl TargetSelector {
     ) -> Option<TargetAction> {
         let layout = TargetLayout::new(&self.art, game);
         let moved = cursor.move_pointer(pointer.x, pointer.y);
+        let painter = NativePainter::new(ui, [ox, oy], scale);
         for role in 0..4 {
             if layout.present[role]
                 && (moved || pointer.clicked)
@@ -160,13 +161,9 @@ impl TargetSelector {
             ] {
                 let current = game.member_value(role as i32, field);
                 let maximum = game.member_value(role as i32, max);
-                Pal4ItemActions::text(
-                    ui,
+                painter.label(
                     layout.rect(&format!("{label}{role}")),
                     &format!("{current}/{maximum}"),
-                    ox,
-                    oy,
-                    scale,
                     0.,
                     false,
                 );

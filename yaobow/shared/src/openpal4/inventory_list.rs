@@ -9,7 +9,7 @@ use radiance::{
 
 use super::{
     inventory_layout::{InventoryListFrame, InventoryListLayout},
-    menu_shell::{InventoryScrollbar, Pal4MenuShell},
+    menu_shell::{InventoryScrollbar, InventoryScrollbarVisuals, Pal4MenuShell},
     native_ui::{MenuFrameContext, Rect},
 };
 
@@ -30,8 +30,7 @@ pub(super) struct InventoryList {
 
 pub(super) struct InventoryListUpdate {
     layout: InventoryListFrame,
-    pointer: UiPointer,
-    dragging: bool,
+    scroll_visuals: InventoryScrollbarVisuals,
     pub(super) first: i32,
     pub(super) offset: f32,
     pub(super) marked: Option<i32>,
@@ -142,8 +141,7 @@ impl InventoryList {
         );
         InventoryListUpdate {
             layout,
-            pointer: scrollbar_pointer,
-            dragging,
+            scroll_visuals: self.scrollbar.visuals(),
             first,
             offset,
             marked,
@@ -274,13 +272,10 @@ impl InventoryListUpdate {
             origin[0],
             origin[1],
             scale,
-            self.pointer.x,
-            self.pointer.y,
-            self.pointer.down,
             self.layout,
             marked_index,
             hovered,
-            self.dragging,
+            self.scroll_visuals,
             role,
         );
     }

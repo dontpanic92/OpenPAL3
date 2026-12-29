@@ -834,6 +834,17 @@ with the shared inspector in the screen's own coordinate space. The host routes
 input, presents previews, and publishes one snapshot before applying actions
 that span screens, such as changing the active role or field leader. The old
 selection therefore remains visible and inspectable on the release frame.
+The menu's first-frame transition guard suppresses pointer edges before
+routing. Item and equipment previews rotate from captured, routed pointer
+movement rather than the backend's global drag state; closing or changing the
+preview ends its gesture.
+The item popup paints the captured button independently of keyboard focus;
+dragging onto the other button neither presses its artwork nor activates it.
+Inventory scrollbar arrows and thumb use retained control state. A thumb
+drag takes its last position from the release, even outside the list, but
+a cancelled drag does not apply another sample.
+`NativePainter` handles authored coordinates, clipping, and typography for
+the popup labels and inventory detail text without changing their layout.
 
 Native runtime menu IDs were verified independently of the database `UI` enum:
 
@@ -1424,6 +1435,9 @@ relevant slider and outside a modal/captured gesture. Existing capture,
 Escape rollback, independent gains and explicit persistence-error feedback
 remain. Completed pointer gestures and wheel input use the existing
 configuration writer; this does not establish original config commit timing.
+In the retained System menu, either slider's capture suppresses wheel input
+on both sliders through the release frame. Scrolling over a slider works again
+once the pointer gesture ends.
 
 All four focused audio-menu tests pass. Two new 1x/1.5x/2x regressions
 cover left/center/right thumb grabs without jumps, exact travel deltas,
